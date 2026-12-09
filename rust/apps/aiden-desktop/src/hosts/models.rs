@@ -56,6 +56,11 @@ pub fn load_agent_slider(stores: &aiden_config::PortableConfigStores) -> Option<
     load_agent_slider_state(stores).0
 }
 
+/// The slider's wire JSON for the analytics stop report (`analyticsSliderStop(slider, ...)`).
+pub fn agent_slider_value(stores: &aiden_config::PortableConfigStores) -> Option<aiden_json::Value> {
+    load_agent_slider(stores).map(|slider| wire_settings(&slider).to_value())
+}
+
 /// The slider, and whether `config.json` holds one that can't be read (`agentSliderUnreadable`:
 /// present but invalid, `null` included, so the composer shows the model list only).
 pub fn load_agent_slider_state(stores: &aiden_config::PortableConfigStores) -> (Option<AgentSliderSettings>, bool) {

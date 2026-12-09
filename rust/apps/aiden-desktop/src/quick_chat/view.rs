@@ -10,6 +10,7 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::{Pal, ShapeExt, Type, pal::to_shadow};
 use rune::{El, Key, Tx, col, el, icon, row, text, text_input};
 
+use aiden_feature_approvals::ApprovalsHost;
 use aiden_feature_models::ModelsHost;
 
 use crate::quick_chat::state::{
@@ -70,7 +71,7 @@ fn with_popover_shadow(mut node: El, p: &Pal) -> El {
 }
 
 /// Top-level `FloatingChatApp` view.
-pub fn floating_chat_view<H: QuickChatHost + ModelsHost>(host: &H) -> El {
+pub fn floating_chat_view<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H) -> El {
     let st = host.qc_state();
     let (p, t, m) = host.qc_look();
     match st.stage {
@@ -92,7 +93,7 @@ fn starter_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, red
     stage.child(bar)
 }
 
-fn modal_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
+fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal, t: &Type, reduced: bool) -> El {
     let st = host.qc_state();
     let workspaces = host.qc_workspaces();
     let chat = st.chat.as_ref();
@@ -234,8 +235,11 @@ fn modal_stage<H: QuickChatHost + ModelsHost>(host: &H, p: &Pal, t: &Type, reduc
         );
     }
 
-    // Footer stack: queued indicator + composer
+    // Footer stack: approval card, queued indicator, docked composer
     let mut footer = col().key("quick-chat-footer").w_full().gap(8.0).px(12.0).pb(12.0).pt(8.0);
+    if host.approvals().pending.is_some() {
+        footer = footer.child(aiden_feature_approvals::view_with(host, p, t));
+    }
     if !st.queued_messages.is_empty() {
         let count_label = if st.queued_messages.len() == 1 {
             "1 follow-up queued".to_owned()

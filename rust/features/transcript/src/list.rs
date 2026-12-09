@@ -11,8 +11,8 @@
 //! when it needs to run again. The host calls it after every snapshot change and at that time.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -249,11 +249,20 @@ struct Live<'a> {
 /// One reply's content: what `AssistantResponse` takes.
 struct Reply<'a> {
     row_key: &'a str,
+    message_id: Option<&'a str>,
     scope: String,
     content: &'a str,
     timeline: Option<&'a GenerationTimeline>,
     reasoning: &'a str,
     attachments: &'a [Attachment],
+    /// The message's own attachments (`message.attachments`), for its native visuals' `<Image>`.
+    visual_attachments: &'a [Attachment],
+    ui_visuals: &'a [aiden_genui_core::aiden_ui::ChatUiVisualV1],
+    ui_drafts: &'a BTreeMap<String, aiden_genui_core::aiden_ui::ChatUiVisualV1>,
+    html_visuals: &'a [crate::host::HtmlVisualItem],
+    html_placements: &'a BTreeMap<String, String>,
+    html_wide: &'a BTreeSet<String>,
+    html_drafts: &'a BTreeMap<String, crate::host::HtmlVisualDraft>,
     /// The settled message whose `TurnFooter` follows the actions, built after they are painted.
     footer: Option<&'a ChatMessage>,
     fork: Option<ForkOffer>,
@@ -329,6 +338,17 @@ fn reply_view<H: TranscriptHost + 'static>(
             .then(|| ui.sticky_lives_for(&key));
         reasoning::view_with_find_and_sticky::<H>(&props, &r_ui, theme, find, sticky_top, lives.as_ref())
     };
+    let ui_slots = aiden_transcript_core::ui_visual_transcript::ui_visual_slots(
+        rows.as_deref(),
+        reply.ui_visuals,
+        reply.ui_drafts,
+    );
+    let html_slots = crate::visuals::html_visual_slots(
+        rows.as_deref(),
+        reply.html_visuals,
+        reply.html_placements,
+        reply.html_drafts,
+    );
     match (rows, reply.timeline) {
         (Some(rows), Some(timeline)) => {
             let count = rows.len();
@@ -353,6 +373,46 @@ fn reply_view<H: TranscriptHost + 'static>(
                     PresentationRow::Activity { key, steps, .. } => {
                         let fragment = activity_timeline_fragment(timeline, steps);
                         out.extend(feed(format!("{row_key}-{key}"), Some(&fragment)));
+                        if let Some(drafts) = html_slots.drafts_by_row_key.get(key) {
+                            for (call_id, draft) in drafts {
+                                out.push(crate::visuals::html_draft_view(
+                                    call_id,
+                                    draft,
+                                    theme,
+                                    host.now_ms() / 1000.0,
+                                ));
+                            }
+                        }
+                        if let Some(items) = html_slots.by_row_key.get(key) {
+                            for item in items {
+                                let is_wide = reply.html_wide.contains(&item.media_id);
+                                out.push(crate::visuals::html_visual_view::<H>(item, is_wide, theme));
+                            }
+                        }
+                        if let Some(visuals) = ui_slots.by_row_key.get(key) {
+                            for visual in visuals {
+                                out.push(crate::visuals::native_visual_view::<H>(
+                                    host,
+                                    reply.message_id,
+                                    visual,
+                                    false,
+                                    reply.visual_attachments,
+                                    theme,
+                                ));
+                            }
+                        }
+                        if let Some(drafts) = ui_slots.drafts_by_row_key.get(key) {
+                            for draft in drafts {
+                                out.push(crate::visuals::native_visual_view::<H>(
+                                    host,
+                                    reply.message_id,
+                                    draft,
+                                    true,
+                                    &[],
+                                    theme,
+                                ));
+                            }
+                        }
                     }
                     PresentationRow::Text { key, content, .. } => out.push(text_row(key, content, i + 1 < count)),
                     // Web extraction recaps and browser recordings arrive in v0.2.
@@ -391,6 +451,20 @@ fn reply_view<H: TranscriptHost + 'static>(
                 out.push(text_row("text-0", reply.content, false));
             }
         }
+    }
+    for item in &html_slots.trailing {
+        let is_wide = reply.html_wide.contains(&item.media_id);
+        out.push(crate::visuals::html_visual_view::<H>(item, is_wide, theme));
+    }
+    for visual in &ui_slots.trailing {
+        out.push(crate::visuals::native_visual_view::<H>(
+            host,
+            reply.message_id,
+            visual,
+            false,
+            reply.visual_attachments,
+            theme,
+        ));
     }
     // Settled replies' stored images get Copy and Save (`MessageImageActions`).
     let image_chat = (!streaming).then(|| host.transcript().chat_id.as_str()).filter(|id| !id.is_empty());
@@ -459,14 +533,36 @@ fn settled_row<H: TranscriptHost + 'static>(
     match message.role {
         ChatRole::Assistant => {
             let attachments = crate::attachments::attachments_shown_with_visuals(message);
+            let live_ui_ids: BTreeSet<&str> = snap.streaming_ui_visuals.iter().map(|v| v.id.as_str()).collect();
+            let streaming_visible = snap.streaming_text.is_some()
+                || snap.streaming_reasoning.is_some()
+                || !snap.streaming_ui_visuals.is_empty()
+                || !snap.streaming_ui_drafts.is_empty()
+                || !snap.streaming_html_artifacts.is_empty()
+                || !snap.streaming_html_drafts.is_empty();
+            let ui_visuals: Vec<_> = crate::visuals::parse_message_ui_visuals(message)
+                .into_iter()
+                .filter(|v| !streaming_visible || !live_ui_ids.contains(v.id.as_str()))
+                .collect();
+            let (html_visuals, html_placements, html_wide) = crate::visuals::parse_message_html_visuals(message);
+            let empty_ui_drafts = BTreeMap::new();
+            let empty_html_drafts = BTreeMap::new();
             let footer = Some(message);
             let reply = Reply {
                 row_key: key,
+                message_id: Some(message.id.as_str()),
                 scope,
                 content: message.content.as_str(),
                 timeline: message.timeline.as_ref(),
                 reasoning: message.reasoning.as_ref().map_or("", |r| r.as_str()),
                 attachments: &attachments,
+                visual_attachments: message.attachments.as_deref().unwrap_or(&[]),
+                ui_visuals: &ui_visuals,
+                ui_drafts: &empty_ui_drafts,
+                html_visuals: &html_visuals,
+                html_placements: &html_placements,
+                html_wide: &html_wide,
+                html_drafts: &empty_html_drafts,
                 footer,
                 fork: offer.clone(),
                 retain: snap.retain_latest_work_details && index >= plan.latest_exchange_start,
@@ -485,6 +581,10 @@ fn settled_row<H: TranscriptHost + 'static>(
                     ),
                 ));
             }
+        }
+        // NOTE S-final2: a follow-up notice shows as `AgentNoticeCard` in place of the bubble.
+        ChatRole::User if let Some(notice) = crate::notice_card::parse_notice(message) => {
+            row_el = row_el.child(crate::notice_card::notice_card(host, key, message, &notice, theme));
         }
         ChatRole::User => {
             row_el =
@@ -544,11 +644,19 @@ fn live_row<H: TranscriptHost + 'static>(
     let settling_index = plan.settling.as_ref().and_then(|id| snap.messages.iter().position(|m| &m.id == id));
     let reply = Reply {
         row_key: key,
+        message_id: None,
         scope: format!("{}:{key}", snap.chat_id),
         content: snap.streaming_text.as_deref().unwrap_or(""),
         timeline,
         reasoning: snap.streaming_reasoning.as_deref().unwrap_or(""),
         attachments: &snap.streaming_artifacts,
+        visual_attachments: &[],
+        ui_visuals: &snap.streaming_ui_visuals,
+        ui_drafts: &snap.streaming_ui_drafts,
+        html_visuals: &snap.streaming_html_artifacts,
+        html_placements: &snap.streaming_html_placements,
+        html_wide: &snap.streaming_wide_visuals,
+        html_drafts: &snap.streaming_html_drafts,
         footer: None,
         fork: None,
         retain: snap.retain_latest_work_details && settling_index.is_none_or(|i| i >= plan.latest_exchange_start),
@@ -1108,6 +1216,11 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         crate::attachments::image_lightbox_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
     {
         root = root.child(lightbox.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    if let Some(prompt) =
+        crate::link_open::link_open_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
+    {
+        root = root.child(prompt.paint_order(OVERLAY_PAINT_ORDER));
     }
     root
 }

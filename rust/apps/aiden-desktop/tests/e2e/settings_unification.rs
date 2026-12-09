@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_feature_composer::COMPOSER_KEY;
 use aiden_feature_settings::appearance::{
-    BUSY_SEND_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, MODE_GROUP_KEY, THEME_GROUP_KEY, WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
+    BUSY_SEND_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, INLINE_VISUALS_KEY, MODE_GROUP_KEY, THEME_GROUP_KEY,
+    WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
 };
 use aiden_feature_settings::shell::{CONTENT_KEY, SIDEBAR_SCROLL_KEY};
 use aiden_feature_transcript::list::{SCROLL_KEY, STACK_KEY};
@@ -168,6 +169,11 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     let destinations: Vec<String> =
         keyed(&app, "button", "settings-nav-").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    // NOTE R-sched-A2: TS reads every destination from the nav (settings-unification.spec.ts:459);
+    // the order is `SETTINGS_PAGES` (renderer/shared/settings-section.ts:412-433): "Hooks" (:419)
+    // follows Connectors, "Scheduled tasks" (:424) follows Approvals, "Voice & Speech" (:427) shows
+    // its one available tab's title "Voice" (`availableSettingsPages`, :513-520), and "Storage" (:431)
+    // follows Keyboard shortcuts.
     assert_eq!(
         destinations,
         [
@@ -176,12 +182,18 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
             "Context & Limits",
             "Skills",
             "Connectors",
+            "Hooks",
             "Web Search",
             "Memory",
             "Approvals",
-            "Control this device",
+            "Scheduled tasks",
+            "Voice",
+            // NOTE R-sched-B: Connections has both tabs now (Apps using Aiden landed), so TS
+            // `availableSettingsPages` keeps the page title (settings-section.ts:518-520).
+            "Connections",
             "Appearance",
             "Keyboard shortcuts",
+            "Storage",
             "About"
         ]
     );
@@ -813,4 +825,74 @@ fn disabling_skills_removes_hidden_instructions_from_the_next_provider_request()
     app.wait_until("Skills listbox", |a| a.role("listbox", "Skills").is_some());
     let listbox = app.role("listbox", "Skills").expect("Skills listbox");
     assert_eq!(app.within(&listbox.info.path, "option").len(), 0);
+}
+
+/// The value a select trigger shows (`toHaveText`): the text drawn inside the combobox.
+fn select_shows(app: &AppHarness, key: &str) -> Option<String> {
+    let trigger = app.h.by_key(key)?.info.rect;
+    app.h
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.role != "combobox"
+                && e.text.is_some()
+                && e.rect[0] >= trigger[0]
+                && e.rect[1] >= trigger[1]
+                && e.rect[0] + e.rect[2] <= trigger[0] + trigger[2] + 0.5
+                && e.rect[1] + e.rect[3] <= trigger[1] + trigger[3] + 0.5
+        })
+        .find_map(|e| e.text)
+}
+
+/// ts: inline visuals preference is chosen in Appearance and survives relaunch
+#[test]
+fn inline_visuals_preference_is_chosen_in_appearance_and_survives_relaunch() {
+    let mut app = launched();
+    opened_appearance(&mut app);
+    reveal(&mut app, INLINE_VISUALS_KEY);
+    let control = app.role("combobox", "Inline visuals").expect("Inline visuals combobox");
+    assert_eq!(control.info.key.as_deref(), Some(INLINE_VISUALS_KEY));
+    assert_eq!(select_shows(&app, INLINE_VISUALS_KEY).as_deref(), Some("Automatic"));
+
+    click_revealed(&mut app, INLINE_VISUALS_KEY);
+    app.wait_until("Inline visuals options", |a| a.role("menuitemradio", "Off").is_some());
+    app.click_role("menuitemradio", "Off");
+    app.wait_until("Inline visuals shows Off", |a| select_shows(a, INLINE_VISUALS_KEY).as_deref() == Some("Off"));
+    wait_for_saved(&mut app, "inlineVisuals saved as off", |saved| {
+        saved.get("inlineVisuals").and_then(Value::as_str) == Some("off")
+    });
+
+    let mut reopened = app.relaunch();
+    opened_appearance(&mut reopened);
+    reveal(&mut reopened, INLINE_VISUALS_KEY);
+    assert!(reopened.role("combobox", "Inline visuals").is_some());
+    assert_eq!(select_shows(&reopened, INLINE_VISUALS_KEY).as_deref(), Some("Off"));
+}
+
+/// ts: text fields rest on a fill and deepen it on focus without an accent edge
+#[test]
+fn text_fields_rest_on_a_fill_and_deepen_it_on_focus_without_an_accent_edge() {
+    let mut app = launched();
+    app.click_button("Settings");
+    app.click_button("Voice");
+    app.wait_until("the Heard as field", |a| a.role("textbox", "Heard as").is_some());
+    let shell = |app: &AppHarness| {
+        app.h
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.inert
+                    && e.key.as_deref().is_some_and(|k| k == "dict-heard-shell" || k.ends_with("/dict-heard-shell"))
+            })
+            .expect("the Heard as field's box")
+    };
+    let rest = shell(&app);
+    assert!(rest.fill.a > 0.0, "the field rests on a fill");
+    assert!(rest.border_color.is_some_and(|c| c.a > 0.0), "a 1 px border at rest");
+    app.h.focus("dict-heard");
+    app.pump();
+    app.wait_until("the fill deepens on focus", |a| shell(a).fill != rest.fill);
+    let focused = shell(&app);
+    assert_eq!(focused.border_color, rest.border_color, "focus never changes the border");
+    assert!(app.role("textbox", "Heard as").expect("the field").info.focused, "the field holds focus");
 }

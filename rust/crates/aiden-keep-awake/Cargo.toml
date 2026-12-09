@@ -1,0 +1,16 @@
+[package]
+name = "aiden-keep-awake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Keep the computer awake while Aiden works: the pure controller, its inputs, the status projection and the host power-save blocker (main/services/keep-awake/*, renderer/shared/keep-awake.ts)."
+
+[dependencies]
+aiden-json.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

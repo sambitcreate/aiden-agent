@@ -152,7 +152,20 @@ fn header_content_width<H: ShellHost>(h: &H, left_pad: f32, right_pad: f32) -> f
     let ui = h.ui();
     let split = ui.split.state();
     let sidebar_taken = if split.collapsed || split.compact() { 0.0 } else { split.rendered_width() };
-    (ui.viewport.0 - sidebar_taken - left_pad - right_pad).max(0.0)
+    (ui.viewport.0 - sidebar_taken - h.docked_right_panel_width() - left_pad - right_pad).max(0.0)
+}
+
+/// The header's right padding: `px-4`, plus the trailing window-controls clearance only while
+/// the header reaches the window's trailing edge (`useTrailingWindowControlsClearance`). A docked
+/// Environment panel is laid out beside the chat column and owns that corner, so the header then
+/// keeps its plain `px-4`.
+fn header_right_pad<H: ShellHost>(h: &H) -> f32 {
+    let ui = h.ui();
+    if ui.docked_right_panel || h.docked_right_panel_width() > 0.0 {
+        16.0
+    } else {
+        16.0 + crate::look::window_controls_inset(ui.window_chrome, ui.window_full_screen)
+    }
 }
 
 fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
@@ -223,8 +236,13 @@ fn workspace_tool_buttons<H: ShellHost>(
             .size(Size::Small)
             .icon(&lucide::PANEL_RIGHT)
             .icon_only()
-            .disabled(tools.git_busy)
-            .on_press(|s: &mut H, tx| ChatTopBarHost::toggle_quick_view(s, tx))
+            .disabled(tools.git_dimmed)
+            .on_press(|s: &mut H, tx| {
+                if s.top_bar_tools().is_some_and(|t| t.git_busy) {
+                    return;
+                }
+                ChatTopBarHost::toggle_quick_view(s, tx);
+            })
             .build(p, t)
             .checked(tools.quick_view_open)
             .help(qv_label.to_owned()),
@@ -241,8 +259,13 @@ fn workspace_tool_buttons<H: ShellHost>(
             .size(Size::Small)
             .icon(&lucide::SQUARE_TERMINAL)
             .icon_only()
-            .disabled(tools.git_busy)
-            .on_press(|s: &mut H, tx| ChatTopBarHost::toggle_terminal(s, tx))
+            .disabled(tools.git_dimmed)
+            .on_press(|s: &mut H, tx| {
+                if s.top_bar_tools().is_some_and(|t| t.git_busy) {
+                    return;
+                }
+                ChatTopBarHost::toggle_terminal(s, tx);
+            })
             .build(p, t)
             .checked(tools.terminal_open)
             .help(term_label.to_owned())
@@ -271,8 +294,13 @@ fn workspace_tool_buttons<H: ShellHost>(
                 .size(Size::Small)
                 .icon(tool_icon(tab))
                 .icon_only()
-                .disabled(tools.git_busy)
-                .on_press(move |s: &mut H, tx| ChatTopBarHost::activate_workspace_tool(s, tab, tx))
+                .disabled(tools.git_dimmed)
+                .on_press(move |s: &mut H, tx| {
+                    if s.top_bar_tools().is_some_and(|t| t.git_busy) {
+                        return;
+                    }
+                    ChatTopBarHost::activate_workspace_tool(s, tab, tx);
+                })
                 .build(p, t)
                 .checked(pressed)
                 .help(tab.label().to_owned())
@@ -301,9 +329,12 @@ fn workspace_tool_buttons<H: ShellHost>(
                 .size(Size::Small)
                 .icon(&lucide::ELLIPSIS)
                 .icon_only()
-                .disabled(tools.git_busy)
+                .disabled(tools.git_dimmed)
                 .expanded(open)
                 .on_press(|s: &mut H, tx| {
+                    if s.top_bar_tools().is_some_and(|t| t.git_busy) {
+                        return;
+                    }
                     let keyboard = tx.focus_visible();
                     open_menu(s, OpenMenu::WorkspaceTools, TOOLS_MENU_POPUP_KEY, None, keyboard, tx);
                 })
@@ -321,8 +352,13 @@ fn workspace_tool_buttons<H: ShellHost>(
             .size(Size::Small)
             .icon(&lucide::PANEL_RIGHT_OPEN)
             .icon_only()
-            .disabled(tools.git_busy)
-            .on_press(|s: &mut H, tx| ChatTopBarHost::toggle_environment(s, tx))
+            .disabled(tools.git_dimmed)
+            .on_press(|s: &mut H, tx| {
+                if s.top_bar_tools().is_some_and(|t| t.git_busy) {
+                    return;
+                }
+                ChatTopBarHost::toggle_environment(s, tx);
+            })
             .build(p, t)
             .checked(tools.environment_open)
             .help(env_label.to_owned()),
@@ -336,11 +372,7 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
     let p = &look.p;
     let ui = h.ui();
     let left_pad = inset.unwrap_or(16.0) + 12.0;
-    let right_pad = if ui.docked_right_panel {
-        420.0 + 16.0
-    } else {
-        16.0 + crate::look::window_controls_inset(ui.window_chrome, ui.window_full_screen)
-    };
+    let right_pad = header_right_pad(h);
     let tools = h.top_bar_tools();
     // The container query measures the header's content box: its padding only, not the
     // `gap-3` after the (empty) leading slot that `left_pad` also carries.
@@ -559,11 +591,7 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
     } else {
         28.0
     };
-    let right_pad = if ui.docked_right_panel {
-        420.0 + 16.0
-    } else {
-        16.0 + crate::look::window_controls_inset(ui.window_chrome, ui.window_full_screen)
-    };
+    let right_pad = header_right_pad(h);
     let compact = header_content_width(h, left_pad, right_pad) < COMPACT_TOOLBAR_CONTENT_WIDTH;
     let mut entries = Vec::new();
     if compact {

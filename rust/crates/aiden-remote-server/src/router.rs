@@ -17,7 +17,7 @@ use aiden_remote_host::streams::StreamService;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::{HostError, HostResult, ServiceError};
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
-use aiden_remote_proto::routes::{Method, RouteLabel, match_route, templates_of};
+use aiden_remote_proto::routes::{Method, RouteLabel, RouteMatch, match_route, templates_of};
 use aiden_remote_proto::tokens::{
     HOST_CAPABILITIES, MOBILE_SIMULATOR_CAPABILITIES, NEGOTIABLE_CAPABILITIES, PROGRESS_CAPABILITIES,
 };
@@ -28,8 +28,8 @@ use tokio_util::sync::CancellationToken;
 use crate::chats::{self, ChatService};
 use crate::devices::{self, Credentials, Device, Devices, HostSupport};
 use crate::http::{
-    self, Negotiation, Reply, endpoint_unavailable, error_reply, idempotency_key, invalid, is_safe_id, is_workspace_id,
-    require_no_query, single_raw_query_value, url_search_params, write_json,
+    self, Negotiation, Reply, ReplyBody, endpoint_unavailable, error_reply, idempotency_key, invalid, is_safe_id,
+    is_workspace_id, require_no_query, single_raw_query_value, url_search_params, write_json,
 };
 use crate::sse::{SseTiming, open_cursor_sse};
 
@@ -65,6 +65,11 @@ pub struct Request {
     pub body: Box<dyn BodySource>,
     /// The peer address (pairing budgets).
     pub peer: Option<IpAddr>,
+    /// True on the loopback companion Tailscale Serve proxies to (`acceptStrippedBasePath`).
+    pub tailscale: bool,
+    /// Whether the requesting connection is gone (a socket close aborts a project clone);
+    /// `None` when the caller cannot observe it.
+    pub aborted: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Request {
@@ -76,7 +81,16 @@ impl Request {
             headers: http::HeaderPairs::default(),
             body: Box::new(BytesBody(Vec::new())),
             peer: None,
+            tailscale: false,
+            aborted: None,
         }
+    }
+
+    /// Reports the requesting connection's closure (a socket close aborts a clone).
+    #[must_use]
+    pub fn with_aborted(mut self, aborted: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        self.aborted = Some(aborted);
+        self
     }
 
     /// Adds a header.
@@ -173,50 +187,117 @@ pub struct RouterDeps {
     pub shutdown: CancellationToken,
 }
 
+/// The v0.3 surfaces a desktop host wires in addition to the core router ports. Kept apart from
+/// [`RouterDeps`] so the core (and `aiden serve`) construct unchanged; a host that wires these
+/// gets the matching `/server` features, capability vocabulary and routes.
+#[derive(Clone, Default)]
+pub struct RouterExtensions {
+    /// Exactly which feature tokens the host announces (default: derived from the core ports).
+    pub features: Option<ServerFeatureSupport>,
+    /// Every legacy grant is served (a full desktop host; `aiden serve` keeps the v0.1 subset).
+    pub all_legacy_capabilities: bool,
+    /// Progress grants this host serves beyond the core (tasks, agents, …).
+    pub progress: Vec<Capability>,
+    /// Opt-in grants this host serves.
+    pub opt_ins: Vec<Capability>,
+    /// Workspace creation/rename/deletion.
+    pub workspaces: Option<Arc<dyn aiden_remote_host::ports::WorkspaceManagementPort>>,
+    /// `GET /workspaces` and `GET /workspaces/{id}` when the host projects more than
+    /// `RouterDeps::workspaces` (the desktop's cached Git summaries).
+    pub workspace_read: Option<Arc<dyn aiden_remote_host::ports::WorkspacesPort>>,
+    /// The folder browser.
+    pub workspace_browser: Option<Arc<dyn aiden_remote_host::ports::WorkspaceBrowserPort>>,
+    /// Workspace files.
+    pub files: Option<Arc<dyn aiden_remote_host::ports::FilesPort>>,
+    /// Workspace Git.
+    pub git: Option<Arc<dyn aiden_remote_host::ports::GitPort>>,
+    /// Scheduled tasks.
+    pub schedules: Option<Arc<dyn aiden_remote_host::ports::SchedulesPort>>,
+    /// Approval mode and rules.
+    pub approval_settings: Option<Arc<dyn aiden_remote_host::ports::ApprovalSettingsPort>>,
+    /// Provider creation.
+    pub providers: Option<Arc<dyn aiden_remote_host::ports::ProvidersPort>>,
+    /// The host feed.
+    pub host_feed: Option<Arc<dyn aiden_remote_host::ports::HostFeedPort>>,
+    /// A live host feed (`HostFeedService`); preferred over [`RouterExtensions::host_feed`].
+    pub host_feed_live: Option<Arc<aiden_remote_host::host_feed::HostFeedService>>,
+    /// Chat progress projections and agent controls.
+    pub progress_port: Option<Arc<dyn aiden_remote_host::ports::ChatProgressPort>>,
+    /// Host run streams and controls (`/runs/*`).
+    pub host_runs: Option<Arc<dyn aiden_remote_host::ports::HostRunsPort>>,
+    /// The host's background jobs.
+    pub background_jobs: Option<Arc<dyn aiden_remote_host::ports::BackgroundJobsPort>>,
+    /// Chat UI panels.
+    pub app_controls: Option<Arc<dyn aiden_remote_host::ports::AppControlsPort>>,
+    /// Whether the person allows paired-device chat controls right now (drives the advertisement).
+    pub app_controls_enabled: bool,
+    /// Unauthenticated desktop connection requests.
+    pub pairing_requests: Option<Arc<aiden_remote_host::pairing_requests::PairingRequestService>>,
+    /// The global Memory switch (`GET`/`PATCH /memory/settings`).
+    pub memory_settings: Option<Arc<dyn aiden_remote_host::memory_settings::MemorySettingsPort>>,
+}
+
+impl RouterExtensions {
+    /// A full desktop host: every feature advertised, every legacy grant served, and the
+    /// revision-71 progress vocabulary offered when the progress port is wired.
+    pub fn desktop_progress(port: Arc<dyn aiden_remote_host::ports::ChatProgressPort>) -> Self {
+        Self {
+            features: Some(ServerFeatureSupport {
+                tasks: true,
+                agents: true,
+                agent_interrupt: true,
+                ..ServerFeatureSupport::default()
+            }),
+            all_legacy_capabilities: true,
+            progress: vec![
+                Capability::TasksRead,
+                Capability::AgentsRead,
+                Capability::AgentsWorktrees,
+                Capability::AgentsBackgroundV1,
+                Capability::AgentsControlV1,
+                Capability::AgentsQuestionsV1,
+                Capability::AgentsAcceptanceV1,
+                Capability::AgentsCustomV1,
+                Capability::AgentsUsageV1,
+                Capability::AgentsWatchdogV1,
+                Capability::AgentsWorkflowsV1,
+                Capability::AgentsWorkflowResumeV1,
+            ],
+            progress_port: Some(port),
+            ..Self::default()
+        }
+    }
+}
+
 /// The request handler.
 pub struct Router {
     deps: RouterDeps,
+    extensions: RouterExtensions,
 }
 
-/// `aidenRemoteServerFeatures(device, support)`: the feature tokens this host announces to
-/// `device`, in the TS order. Host-wide Inbox signals are desktop-only; phones decode the
-/// summary fields without the token.
-pub fn server_features(deps: &RouterDeps, device: &Device) -> Vec<&'static str> {
-    let desktop = device.is_desktop();
-    let mut out = Vec::new();
+pub use crate::features::{ServerFeatureSupport, server_features};
+
+/// The feature support this router's own surfaces imply.
+fn support_from_deps(deps: &RouterDeps) -> ServerFeatureSupport {
     let Some(chats) = deps.chats.as_ref() else {
-        return out;
+        return ServerFeatureSupport::default();
     };
-    out.push("chat-summaries-v1");
-    if chats.supports_read_markers() {
-        out.push("chat-read-state-v1");
+    ServerFeatureSupport {
+        chat_summaries: true,
+        read_state: chats.supports_read_markers(),
+        triage: chats.supports_triage(),
+        // Host-wide Inbox signals are desktop-only; `server_features` filters the audience.
+        inbox_signals: true,
+        run_input: deps.streams.as_ref().is_some_and(StreamService::supports_run_input),
+        question_prompts: deps.streams.as_ref().is_some_and(StreamService::supports_question_prompts),
+        skills: chats.supports_skills(),
+        messages_window: true,
+        visuals: true,
+        fork: chats.supports_forks(),
+        fork_summary: chats.supports_fork_summaries(),
+        context_pressure: chats.supports_context_pressure(),
+        ..ServerFeatureSupport::default()
     }
-    // Inbox triage (revision 52): every device type; the route still needs `chat:write`.
-    if chats.supports_triage() {
-        out.push("chat-triage-v1");
-    }
-    if desktop {
-        out.push("inbox-signals-v1");
-    }
-    if deps.streams.as_ref().is_some_and(StreamService::supports_run_input) {
-        out.push("chat-run-input-v1");
-    }
-    if deps.streams.as_ref().is_some_and(StreamService::supports_question_prompts) {
-        out.push("chat-question-prompts-v1");
-    }
-    if chats.supports_skills() {
-        out.push("chat-skills-v1");
-    }
-    out.push("chat-messages-window-v1");
-    out.push("chat-messages-window-metadata-v1");
-    out.push("chat-visuals-v1");
-    if chats.supports_forks() {
-        out.push("chat-fork-v1");
-    }
-    if chats.supports_fork_summaries() {
-        out.push("chat-fork-summary-v1");
-    }
-    out
 }
 
 struct Ctx {
@@ -388,6 +469,46 @@ fn usage_query(query: &str) -> HostResult<String> {
     Ok(range.to_owned())
 }
 
+/// `AIDEN_REMOTE_CONTEXT_MODEL_ID`: the characters a provider or model id uses on the wire
+/// (`org/model:tag@version`, `custom:local`), whether sent literally or encoded.
+fn is_context_model_id(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'.' | b'_' | b'~' | b':' | b'@' | b'/' | b'!' | b'$' | b'(' | b')' | b'*' | b',' | b';' | b'-'
+                )
+        })
+}
+
+/// `chatContextQuery(query)`: no query prices the chat's own model; otherwise exactly one
+/// `providerId` and one `modelId`.
+fn chat_context_query(query: &str) -> HostResult<Option<(String, String)>> {
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let invalid_query = || invalid("The chat context query is invalid.");
+    let params = url_search_params(query);
+    if params.len() != 2 {
+        return Err(invalid_query());
+    }
+    let one = |key: &str| {
+        let found: Vec<&String> = params.iter().filter(|(name, _)| name == key).map(|(_, value)| value).collect();
+        match found.as_slice() {
+            [value] => Some((*value).clone()),
+            _ => None,
+        }
+    };
+    let (Some(provider_id), Some(model_id)) = (one("providerId"), one("modelId")) else {
+        return Err(invalid_query());
+    };
+    if !is_context_model_id(&provider_id) || !is_context_model_id(&model_id) {
+        return Err(invalid_query());
+    }
+    Ok(Some((provider_id, model_id)))
+}
+
 /// `chatMessagesQuery(query)`.
 fn chat_messages_query(query: &str) -> HostResult<(Option<String>, u32)> {
     let mut before: Option<String> = None;
@@ -419,6 +540,36 @@ fn chat_messages_query(query: &str) -> HostResult<(Option<String>, u32)> {
 }
 
 /// `streamAfter(request, query)`.
+/// `hostFeedCursor(request, query)`: `?after=` or `Last-Event-ID` (they must agree), a visible
+/// ASCII token of at most 128 bytes; empty means "from a snapshot".
+fn host_feed_cursor(request: &Request, query: &str) -> HostResult<Option<String>> {
+    let refused = || invalid("The feed cursor is invalid.");
+    let after = if query.is_empty() {
+        None
+    } else {
+        let raw = query.strip_prefix("after=").filter(|raw| !raw.contains('&')).ok_or_else(refused)?;
+        Some(http::decode_uri_component(raw).ok_or_else(refused)?)
+    };
+    if request.headers.count("last-event-id") > 1 {
+        return Err(invalid("Last-Event-ID is invalid."));
+    }
+    let last_event_id = header_value(request, "last-event-id").map(str::to_owned);
+    if let (Some(after), Some(last)) = (&after, &last_event_id)
+        && after != last
+    {
+        return Err(invalid("Stream cursors disagree."));
+    }
+    match after.or(last_event_id) {
+        None => Ok(None),
+        Some(value) if value.is_empty() => Ok(None),
+        Some(value) if value.len() <= 128 && value.bytes().all(|b| (0x21..=0x7e).contains(&b)) => Ok(Some(value)),
+        Some(_) => Err(refused()),
+    }
+}
+
+/// `MAX_FILE_REQUEST_BODY_BYTES`: the workspace file write body limit (6 MiB).
+const MAX_FILE_REQUEST_BODY_BYTES: usize = 6 * 1_048_576;
+
 fn stream_after(request: &Request, query: &str) -> HostResult<u64> {
     let message = "The stream cursor is invalid.";
     let after = single_raw_query_value(query, "after", message)?;
@@ -583,6 +734,47 @@ fn require_chat_access(chats: &ChatService, chat_id: &str, resource: &str) -> Ho
     }
 }
 
+/// `runChatMutation`'s access check inside a run control: chat classification with write intent.
+fn run_chat_access(chats: Arc<ChatService>, resource: &'static str) -> aiden_remote_host::host_runs::RunChatAccess {
+    Arc::new(move |chat_id: &str| {
+        let chats = Arc::clone(&chats);
+        let chat_id = chat_id.to_owned();
+        Box::pin(async move { require_chat_access(&chats, &chat_id, resource) })
+    })
+}
+
+/// `requirePhoneRunGrant(device, capability)`: desktops always pass; a phone needs the inner grant.
+fn require_phone_run_grant(device: &Device, capability: Capability) -> HostResult<()> {
+    if device.is_desktop() || device.has(capability) { Ok(()) } else { Err(devices::capability_denied()) }
+}
+
+/// `streamApprovalProjection`: the cards this device asked for (`schedule:cards` + `schedule:read`,
+/// `approval:cards`, and `approval:plain-words` inside them).
+fn stream_approval_projection(device: &Device) -> aiden_remote_host::streams::ApprovalProjection {
+    let card = device.has(Capability::ApprovalCards);
+    aiden_remote_host::streams::ApprovalProjection {
+        schedule_card: device.has(Capability::ScheduleCards) && device.has(Capability::ScheduleRead),
+        card,
+        plain_words: card && device.has(Capability::ApprovalPlainWords),
+    }
+}
+
+/// `AidenRemoteHostRunDevice` from an authenticated device.
+fn run_device(device: &Device) -> aiden_remote_host::host_runs::RunDevice {
+    aiden_remote_host::host_runs::RunDevice {
+        id: device.id.clone(),
+        capabilities: device.capabilities.clone(),
+        device_type: Some(device.device_type.as_str().to_owned()),
+    }
+}
+
+/// `^[A-Za-z0-9._:-]{1,64}$` (`aiden-progress-epoch`).
+fn progress_epoch(value: &str) -> HostResult<String> {
+    let valid = (1..=64).contains(&value.len())
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+    if valid { Ok(value.to_owned()) } else { Err(invalid("The progress epoch is invalid.")) }
+}
+
 /// Why a negotiable capability cannot be granted here, checked in the TS order.
 fn negotiation_refusal(device: &Device, capability: Capability, support: HostSupport) -> Option<HostError> {
     let token = capability.as_str();
@@ -738,10 +930,267 @@ fn label_param_ok(label: RouteLabel, value: &str) -> bool {
     }
 }
 
+/// `hasBody(request)` with the empty-object requirement for retry/detach/workflow-resume.
+async fn optional_empty_body(request: &mut Request) -> HostResult<()> {
+    let has_body = header_value(request, "content-type").is_some()
+        || header_value(request, "content-length").is_some_and(|value| value != "0")
+        || header_value(request, "transfer-encoding").is_some();
+    if !has_body {
+        return Ok(());
+    }
+    let body = read_json_body(request, 64).await?;
+    require_empty_object(&body)
+}
+
+/// A single free-text field (`instruction`, `reply`) for the agent controls: one exact key, a
+/// visible string, no control or bidi characters (the TS shared text guard).
+fn agent_text(body: &Value, key: &str, maximum: usize) -> HostResult<String> {
+    let bad = || invalid("The agent request is invalid.");
+    let record = body.as_object().ok_or_else(bad)?;
+    if record.len() != 1 {
+        return Err(bad());
+    }
+    let text = record.get(key).and_then(Value::as_str).ok_or_else(bad)?;
+    if text.chars().count() > maximum || !text.chars().any(|c| !c.is_whitespace()) {
+        return Err(bad());
+    }
+    let guarded = |c: char| {
+        !matches!(c,
+            '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2060}'
+        ) && (c == '\n' || c == '\t' || !c.is_control())
+    };
+    if !text.chars().all(guarded) {
+        return Err(bad());
+    }
+    Ok(text.to_owned())
+}
+
+/// `sourceIdentity(request, tailscale)`: the LAN address, or the identity tailscaled sets.
+fn pairing_request_source(request: &Request) -> String {
+    if request.tailscale {
+        if let Some(forwarded) = header_value(request, "x-forwarded-for").and_then(|value| value.rsplit(',').next()) {
+            let forwarded = forwarded.trim();
+            if (2..=45).contains(&forwarded.len())
+                && forwarded.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+            {
+                return format!("tailscale:{forwarded}");
+            }
+        }
+        if let Some(login) = header_value(request, "tailscale-user-login") {
+            let login = login.trim();
+            if (1..=128).contains(&login.len()) && login.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+                return format!("tailscale-user:{login}");
+            }
+        }
+    }
+    request.peer.map_or_else(|| "unknown".to_owned(), source_identity)
+}
+
+fn pairing_request_created(created: &aiden_remote_host::pairing_requests::PairingRequestCreated) -> Value {
+    aiden_json::json!({
+        "requestId": created.request_id.as_str(),
+        "pollSecret": created.poll_secret.as_str(),
+        "expiresAt": created.expires_at.as_str(),
+        "hostCommitment": created.host_commitment.as_str(),
+    })
+}
+
+fn pairing_request_status(status: &aiden_remote_host::pairing_requests::PairingRequestStatus) -> Value {
+    let mut out = Object::new();
+    out.insert("requestId", status.request_id.as_str().into());
+    out.insert("state", status.state.as_str().into());
+    out.insert("expiresAt", status.expires_at.as_str().into());
+    if let Some(envelope) = &status.envelope
+        && let Ok(value) = aiden_json::to_value(envelope)
+    {
+        out.insert("envelope", value);
+    }
+    Value::Object(out)
+}
+
+fn pairing_request_decision(result: &aiden_remote_host::pairing_requests::PairingRequestDecisionResult) -> Value {
+    let mut out = Object::new();
+    out.insert("requestId", result.request_id.as_str().into());
+    out.insert("state", result.state.as_str().into());
+    if result.failed {
+        out.insert("failed", true.into());
+    }
+    Value::Object(out)
+}
+
+/// An SSE reply over a finite frame list (a feed that ends after its snapshot).
+fn sse_frames_reply(frames: Vec<(u64, Value)>) -> Reply {
+    let mut body = String::new();
+    for (id, event) in frames {
+        body.push_str(&format!("id: {id}\ndata: {}\n\n", aiden_json::to_string(&event)));
+    }
+    let mut headers = crate::sse::sse_headers();
+    headers.push(("content-length".into(), body.len().to_string()));
+    Reply { status: 200, headers, body: ReplyBody::Full(body.into_bytes()) }
+}
+
+/// `requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/)`.
+fn management_key(request: &Request) -> HostResult<String> {
+    match header_value(request, "idempotency-key") {
+        Some(value) if (16..=128).contains(&value.len()) && value.bytes().all(|b| (0x21..=0x7e).contains(&b)) => {
+            Ok(value.to_owned())
+        }
+        _ => Err(invalid("Idempotency-Key is required and invalid.")),
+    }
+}
+
+/// `browserQuery(query)`: exactly one opaque `location`, optionally one opaque `cursor`.
+fn browser_query(query: &str) -> HostResult<(String, Option<String>)> {
+    let bad = || invalid("The folder-browser query is invalid.");
+    let mut location: Option<String> = None;
+    let mut cursor: Option<String> = None;
+    for component in query.split('&') {
+        let (key, value) = component.split_once('=').ok_or_else(bad)?;
+        if key.is_empty() || (key != "location" && key != "cursor") {
+            return Err(bad());
+        }
+        let slot = if key == "location" { &mut location } else { &mut cursor };
+        if slot.is_some() {
+            return Err(bad());
+        }
+        *slot = Some(value.to_owned());
+    }
+    let location = location.ok_or_else(bad)?;
+    let opaque = |value: &str, prefix: &str| {
+        value.len() == prefix.len() + 43
+            && value.starts_with(prefix)
+            && value[prefix.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    if !opaque(&location, "loc_") || cursor.as_ref().is_some_and(|cursor| !opaque(cursor, "cur_")) {
+        return Err(bad());
+    }
+    Ok((location, cursor))
+}
+
+/// `selectionLocation(body)`: exactly `{ location }` with an opaque location.
+fn selection_location(body: &Value) -> HostResult<String> {
+    let bad = || invalid("The folder selection request is invalid.");
+    let record = body.as_object().ok_or_else(bad)?;
+    if record.len() != 1 {
+        return Err(bad());
+    }
+    let location = record.get("location").and_then(Value::as_str).ok_or_else(bad)?;
+    if location.len() != 47
+        || !location.starts_with("loc_")
+        || !location[4..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(bad());
+    }
+    Ok(location.to_owned())
+}
+
+/// The files page query: empty (the index), or `tree=1` with optional directory and cursor.
+fn files_tree_query(query: &str) -> HostResult<Option<(Option<String>, Option<String>)>> {
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let bad = || invalid("The file page request is invalid.");
+    let params = url_search_params(query);
+    let mut tree: Option<String> = None;
+    let mut directory: Option<String> = None;
+    let mut cursor: Option<String> = None;
+    for (key, value) in &params {
+        if params.iter().filter(|(k, _)| k == key).count() != 1 {
+            return Err(bad());
+        }
+        match key.as_str() {
+            "tree" => tree = Some(value.clone()),
+            "directory" => directory = Some(value.clone()),
+            "cursor" => cursor = Some(value.clone()),
+            _ => return Err(bad()),
+        }
+    }
+    let opaque = |value: &str, prefix: &str| {
+        value.len() == prefix.len() + 43
+            && value.starts_with(prefix)
+            && value[prefix.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    if tree.as_deref() != Some("1")
+        || directory.as_ref().is_some_and(|value| !opaque(value, "file_"))
+        || cursor.as_ref().is_some_and(|value| !opaque(value, "cur_"))
+    {
+        return Err(bad());
+    }
+    Ok(Some((directory, cursor)))
+}
+
+/// `chatAgentsQuery(query)`: no query, or exactly one safe `turnId`.
+fn chat_agents_query(query: &str) -> HostResult<Option<String>> {
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let bad = || invalid("The chat agent roster query is invalid.");
+    let params = url_search_params(query);
+    if params.len() != 1 || params[0].0 != "turnId" {
+        return Err(bad());
+    }
+    let turn_id = &params[0].1;
+    if !is_safe_id(turn_id) || turn_id.len() > 128 {
+        return Err(bad());
+    }
+    Ok(Some(turn_id.clone()))
+}
+
+/// `progressEventsQuery(query)`: no query, or exactly one `after` cursor.
+fn progress_after(query: &str) -> HostResult<u64> {
+    let after = single_raw_query_value(query, "after", "The progress cursor is invalid.")?;
+    let Some(value) = after else {
+        return Ok(0);
+    };
+    let well_formed = value == "0"
+        || ((1..=16).contains(&value.len()) && !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit()));
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|_| well_formed)
+        .filter(|n| *n <= aiden_remote_proto::MAX_SAFE_INTEGER)
+        .ok_or_else(|| invalid("The progress cursor is invalid."))
+}
+
+/// `scheduledScriptsQuery(query)`: no query, or exactly one safe `workspaceId`.
+fn scheduled_scripts_query(query: &str) -> HostResult<Option<String>> {
+    let workspace = single_raw_query_value(query, "workspaceId", "The scheduled scripts query is invalid.")?;
+    if workspace.as_ref().is_some_and(|id| !is_safe_id(id)) {
+        return Err(invalid("The scheduled scripts query is invalid."));
+    }
+    Ok(workspace)
+}
+
+/// `scheduledNotificationsQuery(query)`: no query, or exactly one `since` cursor.
+fn scheduled_notifications_query(query: &str) -> HostResult<String> {
+    let since = single_raw_query_value(query, "since", "The scheduled notifications query is invalid.")?;
+    let Some(since) = since else {
+        return Ok(String::new());
+    };
+    let well_formed = since == "0"
+        || ((1..=16).contains(&since.len()) && !since.starts_with('0') && since.bytes().all(|b| b.is_ascii_digit()));
+    let within_safe_integer =
+        since.parse::<u64>().ok().is_some_and(|value| value <= aiden_remote_proto::MAX_SAFE_INTEGER);
+    if !well_formed || !within_safe_integer {
+        return Err(invalid("The scheduled notifications query is invalid."));
+    }
+    Ok(since)
+}
+
 impl Router {
     /// A router over `deps`.
     pub fn new(deps: RouterDeps) -> Self {
-        Self { deps }
+        Self { deps, extensions: RouterExtensions::default() }
+    }
+
+    /// Adds the v0.3 host surfaces.
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: RouterExtensions) -> Self {
+        self.extensions = extensions;
+        self
     }
 
     /// The dependencies (the server reads the shutdown token).
@@ -756,6 +1205,155 @@ impl Router {
             skills: self.deps.chats.as_ref().is_some_and(|chats| chats.supports_skills()),
             questions: self.deps.streams.as_ref().is_some_and(StreamService::supports_question_prompts),
         }
+    }
+
+    fn feature_support(&self) -> ServerFeatureSupport {
+        let mut support = self.extensions.features.unwrap_or_else(|| support_from_deps(&self.deps));
+        // TS `aidenRemoteServerFeatures`: connection requests are advertised by hosts whose
+        // router dependencies carry a pairing-request service.
+        support.pairing_requests = self.extensions.pairing_requests.is_some();
+        // The v0.3 surfaces a host wires through `RouterExtensions` imply their feature tokens.
+        support.tasks |= self.extensions.progress_port.is_some();
+        support.agents |= self.extensions.progress.contains(&Capability::AgentsRead);
+        support.runs |= self.extensions.host_runs.is_some();
+        support.host_events |= self.extensions.host_feed.is_some() || self.extensions.host_feed_live.is_some();
+        // TS `workspaceClone: dependencies.workspaces?.supportsClone === true`.
+        support.workspace_clone |= self.extensions.workspaces.as_ref().is_some_and(|port| port.supports_clone());
+        support.app_controls_enabled |= self.extensions.app_controls.is_some() && self.extensions.app_controls_enabled;
+        support
+    }
+
+    /// `advertisedServerCapabilities(device)` with the v0.3 surfaces merged in.
+    fn advertised_capabilities(&self, device: &Device) -> Vec<Capability> {
+        let support = self.support();
+        let mut out: Vec<Capability> = aiden_remote_proto::tokens::LEGACY_CAPABILITIES
+            .iter()
+            .copied()
+            .filter(|c| self.extensions.all_legacy_capabilities || support.serves_legacy(*c))
+            .collect();
+        if device.accepts_bot && support.bots {
+            out.extend_from_slice(aiden_remote_proto::tokens::BOT_CAPABILITIES);
+        }
+        out.extend(self.wired_card_opt_ins());
+        out.extend(self.extensions.opt_ins.iter().copied());
+        out.extend(support.opt_ins());
+        if let Some(chats) = self.deps.chats.as_ref() {
+            if chats.supports_continue_in_new_chat() {
+                out.push(Capability::ChatContinueInNewChat);
+            }
+            if chats.supports_agent_slider() {
+                out.push(Capability::ChatAgentSlider);
+            }
+            if chats.supports_new_worktrees() {
+                out.push(Capability::ChatNewWorktree);
+            }
+            if self.extensions.background_jobs.is_some() {
+                out.push(Capability::ChatJobs);
+            }
+        }
+        if device.accepts_progress {
+            out.extend(support.progress());
+            out.extend(self.extensions.progress.iter().copied());
+            if self.extensions.app_controls.is_some() && self.extensions.app_controls_enabled {
+                out.push(Capability::AppControlsRead);
+                out.push(Capability::AppControlsRespond);
+            }
+        }
+        // TS: paired computers that accept progress grants are offered the host grants this host
+        // serves; phones are offered only the phone-scoped run subset (contract revision 24).
+        if device.is_desktop() {
+            if device.accepts_progress {
+                out.extend(
+                    aiden_remote_proto::tokens::HOST_CAPABILITIES
+                        .iter()
+                        .copied()
+                        .filter(|capability| self.host_capability_supported(*capability)),
+                );
+            }
+        } else {
+            out.extend(
+                aiden_remote_proto::tokens::HOST_CAPABILITIES
+                    .iter()
+                    .copied()
+                    .filter(|capability| aiden_remote_host::state::document::is_phone_run(*capability))
+                    .filter(|capability| self.host_capability_supported(*capability)),
+            );
+        }
+        // Host-wide run and feed grants are desktop-only (`AIDEN_REMOTE_HOST_CAPABILITIES`).
+        if !device.is_desktop() {
+            out.retain(|capability| {
+                !aiden_remote_proto::tokens::HOST_CAPABILITIES.contains(capability)
+                    || aiden_remote_host::state::document::is_phone_run(*capability)
+            });
+        }
+        // A host may describe the same wired surface through two seams; each grant is offered once.
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|capability| seen.insert(*capability));
+        out
+    }
+
+    /// `servedDeviceCapabilities(device, capabilities)`: grants the device may hold, within what
+    /// this host offers.
+    fn served_capabilities(&self, device: &Device, capabilities: &[Capability]) -> Vec<Capability> {
+        use aiden_remote_proto::tokens::PROGRESS_CAPABILITIES;
+        let advertised: std::collections::BTreeSet<&'static str> =
+            self.advertised_capabilities(device).into_iter().map(Capability::as_str).collect();
+        if devices::receives_server_capabilities(device) {
+            let mut served: Vec<Capability> =
+                capabilities.iter().copied().filter(|c| advertised.contains(c.as_str())).collect();
+            if !device.is_desktop() {
+                served.retain(|capability| {
+                    !aiden_remote_proto::tokens::HOST_CAPABILITIES.contains(capability)
+                        || aiden_remote_host::state::document::is_phone_run(*capability)
+                });
+            }
+            return served;
+        }
+        capabilities
+            .iter()
+            .copied()
+            .filter(|c| !PROGRESS_CAPABILITIES.contains(c))
+            .filter(|c| !devices::is_bot_opt_in(*c) || advertised.contains(c.as_str()))
+            .collect()
+    }
+
+    /// `hostCapabilitySupported`: `host:events` while a host feed is wired; the run grants while
+    /// host runs and chats are.
+    fn host_capability_supported(&self, capability: Capability) -> bool {
+        if capability == Capability::HostEvents {
+            self.extensions.host_feed.is_some() || self.extensions.host_feed_live.is_some()
+        } else {
+            self.extensions.host_runs.is_some() && self.deps.chats.is_some()
+        }
+    }
+
+    /// The display opt-ins that ride on approvals, offered while approvals are served (TS
+    /// `scheduleCardsWired` / `approvalCardsWired`: stream approvals or phone run approvals).
+    /// Revision 39 `schedule:cards`, revision 61 `approval:cards`, revision 69
+    /// `approval:plain-words`; none of them ever changes `canAllow`.
+    fn wired_card_opt_ins(&self) -> Vec<Capability> {
+        if self.deps.streams.is_some() || self.extensions.host_runs.is_some() {
+            vec![Capability::ScheduleCards, Capability::ApprovalCards, Capability::ApprovalPlainWords]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Whether a capability is served by the v0.3 extensions (or a core verb).
+    fn extension_serves(&self, capability: Capability) -> bool {
+        self.wired_card_opt_ins().contains(&capability)
+            || self.extensions.progress.contains(&capability)
+            || self.extensions.opt_ins.contains(&capability)
+            || (capability == Capability::ChatContinueInNewChat
+                && self.deps.chats.as_ref().is_some_and(|chats| chats.supports_continue_in_new_chat()))
+            || (capability == Capability::ChatAgentSlider
+                && self.deps.chats.as_ref().is_some_and(|chats| chats.supports_agent_slider()))
+            || (capability == Capability::ChatNewWorktree
+                && self.deps.chats.as_ref().is_some_and(|chats| chats.supports_new_worktrees()))
+            || (capability == Capability::ChatJobs && self.extensions.background_jobs.is_some())
+            || (matches!(capability, Capability::AppControlsRead | Capability::AppControlsRespond)
+                && self.extensions.app_controls.is_some()
+                && self.extensions.app_controls_enabled)
     }
 
     fn request_id(&self) -> String {
@@ -874,7 +1472,10 @@ impl Router {
                         body.insert("platform", platform.as_str().into());
                     }
                     body.insert("contractRevision", Value::from(f64::from(aiden_remote_proto::CONTRACT_REVISION)));
-                    body.insert("pairingRequests", false.into());
+                    body.insert(
+                        "pairingRequests",
+                        self.extensions.pairing_requests.as_ref().is_some_and(|service| service.accepting()).into(),
+                    );
                 }
                 self.json(request, 200, &Value::Object(body))
             }
@@ -893,11 +1494,57 @@ impl Router {
                 {
                     granted.retain(|c| {
                         c.as_str().and_then(Capability::parse).is_none_or(|c| {
-                            !aiden_remote_proto::tokens::LEGACY_CAPABILITIES.contains(&c) || support.serves_legacy(c)
+                            !aiden_remote_proto::tokens::LEGACY_CAPABILITIES.contains(&c)
+                                || self.extensions.all_legacy_capabilities
+                                || support.serves_legacy(c)
                         })
                     });
                 }
                 self.json(request, 200, &result)
+            }
+            RouteLabel::PairingRequests | RouteLabel::PairingRequest | RouteLabel::PairingRequestReveal => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let service = self.extensions.pairing_requests.as_ref().ok_or_else(endpoint_unavailable)?;
+                let request_id = found.param("requestId");
+                if label != RouteLabel::PairingRequests
+                    && request_id.is_some_and(|id| {
+                        !(1..=64).contains(&id.len())
+                            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    })
+                {
+                    return Err(endpoint_unavailable());
+                }
+                let secret = header_value(request, "aiden-pairing-secret").map(str::to_owned);
+                match (label, request.method.as_str()) {
+                    (RouteLabel::PairingRequests, "POST") => {
+                        let body = read_json_body(request, 2_048).await?;
+                        let context = aiden_remote_host::pairing_requests::PairingRequestContext {
+                            source: pairing_request_source(request),
+                            transport: if request.tailscale {
+                                aiden_remote_host::pairing_requests::PairingRequestTransport::Tailscale
+                            } else {
+                                aiden_remote_host::pairing_requests::PairingRequestTransport::Lan
+                            },
+                        };
+                        let created = service.create(&body, &context).await?;
+                        self.json(request, 201, &pairing_request_created(&created))
+                    }
+                    (RouteLabel::PairingRequestReveal, "POST") => {
+                        let body = read_json_body(request, 256).await?;
+                        let host_nonce = service.reveal(request_id.unwrap_or_default(), secret.as_deref(), &body)?;
+                        self.json(request, 200, &aiden_json::json!({ "hostNonce": host_nonce.as_str() }))
+                    }
+                    (RouteLabel::PairingRequest, "GET") => {
+                        let status = service.poll(request_id.unwrap_or_default(), secret.as_deref(), None).await?;
+                        self.json(request, 200, &pairing_request_status(&status))
+                    }
+                    (RouteLabel::PairingRequest, "DELETE") => {
+                        let result = service.cancel(request_id.unwrap_or_default(), secret.as_deref()).await?;
+                        self.json(request, 200, &pairing_request_decision(&result))
+                    }
+                    _ => Err(endpoint_unavailable()),
+                }
             }
             RouteLabel::PairingManualBootstrap => {
                 require_no_query(&query)?;
@@ -929,10 +1576,15 @@ impl Router {
                 ctx.route = label;
                 let device = self.authenticate(request, ctx, &[Capability::ServerRead], &path).await?;
                 let accepts = parse_capability_update(&read_json_body(request, 1_024).await?)?;
+                let advertised = self.advertised_capabilities(&device);
                 let support = self.support();
-                let advertised = devices::advertised_server_capabilities(&device, support);
                 for capability in &accepts {
-                    if let Some(refusal) = negotiation_refusal(&device, *capability, support) {
+                    let host_grant = aiden_remote_proto::tokens::HOST_CAPABILITIES.contains(capability)
+                        && (device.is_desktop() || aiden_remote_host::state::document::is_phone_run(*capability))
+                        && self.host_capability_supported(*capability);
+                    if host_grant || self.extension_serves(*capability) {
+                        // A wired v0.3 surface serves the grant the feature advertises.
+                    } else if let Some(refusal) = negotiation_refusal(&device, *capability, support) {
                         return Err(refusal);
                     }
                     if devices::is_bot_opt_in(*capability) && !advertised.contains(capability) {
@@ -952,7 +1604,7 @@ impl Router {
                         || accepts.iter().any(|c| PROGRESS_CAPABILITIES.contains(c)),
                     ..device
                 };
-                let served = devices::served_capabilities(&negotiated, &updated, support);
+                let served = self.served_capabilities(&negotiated, &updated);
                 let list: Vec<Value> = served.iter().map(|c| Value::from(c.as_str())).collect();
                 let mut body = Object::new();
                 body.insert("capabilities", Value::Array(list));
@@ -962,7 +1614,12 @@ impl Router {
                 require_no_query(&query)?;
                 ctx.route = label;
                 self.authenticate(request, ctx, &[Capability::WorkspaceRead], &path).await?;
-                let workspaces = self.deps.workspaces.as_ref().ok_or_else(endpoint_unavailable)?;
+                let workspaces = self
+                    .extensions
+                    .workspace_read
+                    .as_ref()
+                    .or(self.deps.workspaces.as_ref())
+                    .ok_or_else(endpoint_unavailable)?;
                 let mut body = Object::new();
                 body.insert("workspaces", Value::Array(workspaces.list()?));
                 self.json(request, 200, &Value::Object(body))
@@ -971,11 +1628,686 @@ impl Router {
                 require_no_query(&query)?;
                 ctx.route = label;
                 self.authenticate(request, ctx, &[Capability::WorkspaceRead], &path).await?;
-                let workspaces = self.deps.workspaces.as_ref().ok_or_else(endpoint_unavailable)?;
+                let workspaces = self
+                    .extensions
+                    .workspace_read
+                    .as_ref()
+                    .or(self.deps.workspaces.as_ref())
+                    .ok_or_else(endpoint_unavailable)?;
                 let workspace = workspaces.get(&first_param)?.ok_or_else(|| {
                     HostError::service(ErrorCode::NotFound, "This Aiden workspace no longer exists.", 404)
                 })?;
                 self.json(request, 200, &workspace)
+            }
+            RouteLabel::Workspaces if request.method == "POST" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                let device = self.authenticate(request, ctx, &[Capability::WorkspaceManage], &path).await?;
+                let port = self.extensions.workspaces.as_ref().ok_or_else(endpoint_unavailable)?;
+                let key = management_key(request)?;
+                let cloning = body.get("mode").and_then(Value::as_str) == Some("clone");
+                if cloning && (!device.is_desktop() || !device.has(Capability::WorkspaceBrowse)) {
+                    return Err(HostError::service(
+                        ErrorCode::CapabilityDenied,
+                        "Cloning projects requires a paired computer with folder browsing access.",
+                        403,
+                    ));
+                }
+                let never = || false;
+                let aborted: &(dyn Fn() -> bool + Send + Sync) = request.aborted.as_deref().unwrap_or(&never);
+                let result = port.create(&device.id, &key, &body, aborted).await?;
+                self.json(request, 201, &result)
+            }
+            RouteLabel::Workspace if request.method == "PATCH" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                self.authenticate(request, ctx, &[Capability::WorkspaceManage], &path).await?;
+                let port = self.extensions.workspaces.as_ref().ok_or_else(endpoint_unavailable)?;
+                let revision = required_header(request, "if-match")?;
+                let updated = port.update(&first_param, &revision, &body)?;
+                self.json(request, 200, &updated)
+            }
+            RouteLabel::Workspace if request.method == "DELETE" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::WorkspaceManage], &path).await?;
+                let port = self.extensions.workspaces.as_ref().ok_or_else(endpoint_unavailable)?;
+                let revision = required_header(request, "if-match")?;
+                port.remove(&first_param, &revision)?;
+                Ok(http::empty_reply(204))
+            }
+            RouteLabel::WorkspaceBrowserRoots => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::WorkspaceBrowse], &path).await?;
+                let port = self.extensions.workspace_browser.as_ref().ok_or_else(endpoint_unavailable)?;
+                let roots = port.list_roots(&device.id)?;
+                self.json(request, 200, &roots)
+            }
+            RouteLabel::WorkspaceBrowserChildren => {
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::WorkspaceBrowse], &path).await?;
+                let port = self.extensions.workspace_browser.as_ref().ok_or_else(endpoint_unavailable)?;
+                let (location, cursor) = browser_query(&query)?;
+                let children = port.list_children(&device.id, &location, cursor.as_deref())?;
+                self.json(request, 200, &children)
+            }
+            RouteLabel::WorkspaceBrowserSelection => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, 4_096).await?;
+                let device = self.authenticate(request, ctx, &[Capability::WorkspaceBrowse], &path).await?;
+                let port = self.extensions.workspace_browser.as_ref().ok_or_else(endpoint_unavailable)?;
+                let location = selection_location(&body)?;
+                let selection = port.create_selection(&device.id, &location)?;
+                self.json(request, 201, &selection)
+            }
+            RouteLabel::WorkspaceFiles if request.method == "GET" => {
+                ctx.route = label;
+                let tree = files_tree_query(&query)?;
+                let device = self.authenticate(request, ctx, &[Capability::FilesRead], &path).await?;
+                let port = self.extensions.files.as_ref().ok_or_else(endpoint_unavailable)?;
+                let page = match tree {
+                    None => port.list(&device.id, &first_param)?,
+                    Some((directory, cursor)) => {
+                        port.children(&device.id, &first_param, directory.as_deref(), cursor.as_deref())?
+                    }
+                };
+                self.json(request, 200, &page)
+            }
+            RouteLabel::WorkspaceFile if request.method == "GET" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::FilesRead], &path).await?;
+                let port = self.extensions.files.as_ref().ok_or_else(endpoint_unavailable)?;
+                let file_id = found.param("fileId").unwrap_or_default();
+                let document = port.read(&device.id, &first_param, file_id)?;
+                self.json(request, 200, &document)
+            }
+            RouteLabel::WorkspaceFile if request.method == "PUT" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                // `MAX_FILE_REQUEST_BODY_BYTES`: a 5 MiB draft still fits once JSON-escaped.
+                let body = read_json_body(request, MAX_FILE_REQUEST_BODY_BYTES).await?;
+                let device = self.authenticate(request, ctx, &[Capability::FilesWrite], &path).await?;
+                let port = self.extensions.files.as_ref().ok_or_else(endpoint_unavailable)?;
+                let file_id = found.param("fileId").unwrap_or_default();
+                let saved = port.write(&device.id, &first_param, file_id, &body)?;
+                self.json(request, 200, &saved)
+            }
+            RouteLabel::WorkspaceGit => {
+                ctx.route = label;
+                let action = found.spec.template.rsplit('/').next().unwrap_or_default();
+                // The OpenAPI grants: diff/compare/comparison-diff are `git:read` POSTs.
+                let write = matches!(
+                    (action, request.method.as_str()),
+                    ("branches", "POST")
+                        | ("checkout", "POST")
+                        | ("commit", "POST")
+                        | ("push", "POST")
+                        | ("worktrees", "POST")
+                        | ("managed-worktree", "DELETE")
+                );
+                let read = matches!(
+                    (action, request.method.as_str()),
+                    ("review", "GET")
+                        | ("diff", "POST")
+                        | ("compare", "POST")
+                        | ("comparison-diff", "POST")
+                        | ("branches", "GET")
+                        | ("push-capability", "GET")
+                        | ("worktrees", "GET")
+                );
+                if !(read || write) {
+                    self.authenticate(request, ctx, &[], &path).await?;
+                    return Err(endpoint_unavailable());
+                }
+                require_no_query(&query)?;
+                let body = if request.method == "POST" || request.method == "DELETE" {
+                    Some(read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?)
+                } else {
+                    None
+                };
+                let required = if write { Capability::GitWrite } else { Capability::GitRead };
+                let device = self.authenticate(request, ctx, &[required], &path).await?;
+                let port = self.extensions.git.as_ref().ok_or_else(endpoint_unavailable)?;
+                if action == "managed-worktree" && request.method == "DELETE" {
+                    let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
+                    let revision = required_header(request, "if-match")?;
+                    let key = management_key(request)?;
+                    let deleted = port.delete_managed_worktree(&device.id, &first_param, &revision, &key, body).await?;
+                    return self.json(request, 202, &deleted);
+                }
+                let value = match (action, request.method.as_str()) {
+                    ("review", _) => port.review(&device.id, &first_param)?,
+                    ("diff", _) => port.diff(&device.id, &first_param, body.as_ref().unwrap_or(&Value::Null))?,
+                    ("branches", "GET") => port.branches(&device.id, &first_param)?,
+                    ("push-capability", _) => port.push_capability(&device.id, &first_param)?,
+                    ("compare", _) => port.compare(&device.id, &first_param, body.as_ref().unwrap_or(&Value::Null))?,
+                    ("comparison-diff", _) => {
+                        port.comparison_diff(&device.id, &first_param, body.as_ref().unwrap_or(&Value::Null))?
+                    }
+                    ("worktrees", "GET") => port.worktrees(&device.id, &first_param)?,
+                    ("worktrees", "POST") => {
+                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
+                        let key = management_key(request)?;
+                        let created = port.create_worktree(&device.id, &first_param, &key, body).await?;
+                        return self.json(request, 202, &created);
+                    }
+                    ("branches", "POST") => {
+                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
+                        let key = management_key(request)?;
+                        let created = port.create_branch(&device.id, &first_param, &key, body).await?;
+                        return self.json(request, 202, &created);
+                    }
+                    ("checkout", "POST") => {
+                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
+                        let key = management_key(request)?;
+                        let checked = port.checkout(&device.id, &first_param, &key, body).await?;
+                        return self.json(request, 202, &checked);
+                    }
+                    ("commit", "POST") => {
+                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
+                        let key = management_key(request)?;
+                        let committed = port.commit(&device.id, &first_param, &key, body).await?;
+                        return self.json(request, 202, &committed);
+                    }
+                    ("push", "POST") => {
+                        let Some(body) = body.as_ref() else { return Err(endpoint_unavailable()) };
+                        let key = management_key(request)?;
+                        let pushed = port.push(&device.id, &first_param, &key, body).await?;
+                        return self.json(request, 202, &pushed);
+                    }
+                    _ => return Err(endpoint_unavailable()),
+                };
+                self.json(request, 200, &value)
+            }
+            RouteLabel::ScheduledTasks => self.scheduled_tasks(request, ctx, &query, &path, &found).await,
+            RouteLabel::ChatTasks => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
+                if !device.accepts_progress || !device.has(Capability::TasksRead) {
+                    return Err(devices::capability_denied());
+                }
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let snapshot = port.task_snapshot(&device.id, &first_param).await?.ok_or_else(endpoint_unavailable)?;
+                self.json(request, 200, &snapshot)
+            }
+            RouteLabel::ChatAgents => {
+                ctx.route = label;
+                let turn_id = chat_agents_query(&query)?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
+                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
+                    return Err(devices::capability_denied());
+                }
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let roster = port
+                    .agent_roster(&device.id, &first_param, turn_id.as_deref())?
+                    .ok_or_else(endpoint_unavailable)?;
+                self.json(request, 200, &roster)
+            }
+            RouteLabel::ChatAgentInterrupt => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
+                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
+                    return Err(devices::capability_denied());
+                }
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let agent_id = found.param("agentId").unwrap_or_default();
+                let roster =
+                    port.interrupt_agent(&device.id, &first_param, agent_id)?.ok_or_else(endpoint_unavailable)?;
+                self.json(request, 200, &roster)
+            }
+            RouteLabel::AppControls => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let write = request.method == "POST";
+                let device = self
+                    .authenticate(
+                        request,
+                        ctx,
+                        &[if write { Capability::AppControlsRespond } else { Capability::AppControlsRead }],
+                        &path,
+                    )
+                    .await?;
+                let port =
+                    self.extensions.app_controls.as_ref().ok_or_else(|| {
+                        HostError::service(ErrorCode::NotFound, "Chat controls are unavailable.", 404)
+                    })?;
+                let chats = self
+                    .chats()
+                    .map_err(|_| HostError::service(ErrorCode::NotFound, "Chat controls are unavailable.", 404))?;
+                if !device.has(Capability::ChatRead) || !device.has(Capability::AppControlsRead) {
+                    return Err(devices::capability_denied());
+                }
+                require_chat_access(chats, &first_param, "chat")?;
+                let panel_id = found.param("panelId").unwrap_or_default();
+                let value = if write {
+                    let body = read_json_body(request, 2_048).await?;
+                    port.apply(&device.id, &first_param, panel_id, &body).await?
+                } else {
+                    port.get(&device.id, &first_param, panel_id)?
+                };
+                self.json(request, 200, &value)
+            }
+            RouteLabel::ChatAgentSteer
+            | RouteLabel::ChatAgentRetry
+            | RouteLabel::ChatAgentDetach
+            | RouteLabel::ChatAgentDiscardWorktree => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let port = self.extensions.progress_port.clone().ok_or_else(endpoint_unavailable)?;
+                let chats = self.chats()?;
+                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
+                    return Err(devices::capability_denied());
+                }
+                if !device.has(Capability::AgentsControlV1) {
+                    return Err(HostError::service(
+                        ErrorCode::CapabilityDenied,
+                        "This device does not have access to delegated agent controls.",
+                        403,
+                    ));
+                }
+                let chat_id = first_param.clone();
+                let agent_id = found.param("agentId").unwrap_or_default().to_owned();
+                let action = found.spec.template.rsplit('/').next().unwrap_or_default();
+                let value = match action {
+                    "steer" => {
+                        let body = read_json_body(request, 16_384).await?;
+                        let instruction = agent_text(&body, "instruction", 4_000)?;
+                        require_chat_access(chats, &chat_id, "chat")?;
+                        port.steer_agent(&device.id, &chat_id, &agent_id, &instruction)?
+                            .ok_or_else(endpoint_unavailable)?
+                    }
+                    "retry" => {
+                        optional_empty_body(request).await?;
+                        require_chat_access(chats, &chat_id, "chat")?;
+                        port.retry_agent(&device.id, &chat_id, &agent_id)?.ok_or_else(endpoint_unavailable)?
+                    }
+                    "detach" => {
+                        optional_empty_body(request).await?;
+                        if !device.has(Capability::AgentsBackgroundV1) {
+                            return Err(HostError::service(
+                                ErrorCode::CapabilityDenied,
+                                "Detaching an agent to the background requires agents:background-v1.",
+                                403,
+                            ));
+                        }
+                        require_chat_access(chats, &chat_id, "chat")?;
+                        port.detach_agent(&device.id, &chat_id, &agent_id)?.ok_or_else(endpoint_unavailable)?
+                    }
+                    _ => {
+                        let body = read_json_body(request, 256).await?;
+                        let confirmed = body.get("confirmed").and_then(Value::as_bool) == Some(true)
+                            && body.as_object().is_some_and(|record| record.len() == 1);
+                        if !confirmed {
+                            return Err(invalid("The discard-worktree request is invalid."));
+                        }
+                        if !device.has(Capability::AgentsWorktrees) {
+                            return Err(HostError::service(
+                                ErrorCode::CapabilityDenied,
+                                "Discarding a worktree requires agents:worktrees.",
+                                403,
+                            ));
+                        }
+                        require_chat_access(chats, &chat_id, "chat")?;
+                        port.discard_agent_worktree(&device.id, &chat_id, &agent_id, true)?
+                            .ok_or_else(endpoint_unavailable)?
+                    }
+                };
+                self.json(request, 200, &value)
+            }
+            RouteLabel::ChatAgentQuestionAnswer => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
+                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
+                    return Err(devices::capability_denied());
+                }
+                if !device.has(Capability::AgentsQuestionsV1) {
+                    return Err(HostError::service(
+                        ErrorCode::CapabilityDenied,
+                        "This device does not have access to delegated agent questions.",
+                        403,
+                    ));
+                }
+                let body = read_json_body(request, 16_384).await?;
+                let reply = agent_text(&body, "reply", 4_000)?;
+                let chat_id = first_param.clone();
+                let agent_id = found.param("agentId").unwrap_or_default();
+                let question_id = found.param("questionId").unwrap_or_default();
+                let chats = self.chats()?;
+                require_chat_access(chats, &chat_id, "chat")?;
+                let value = port
+                    .answer_agent_question(&device.id, &chat_id, agent_id, question_id, &Value::from(reply))?
+                    .ok_or_else(endpoint_unavailable)?;
+                self.json(request, 200, &value)
+            }
+            RouteLabel::ChatWorkflowResume => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
+                if !device.accepts_progress || !device.has(Capability::AgentsRead) {
+                    return Err(devices::capability_denied());
+                }
+                if !device.has(Capability::AgentsWorkflowResumeV1) {
+                    return Err(HostError::service(
+                        ErrorCode::CapabilityDenied,
+                        "This device does not have access to workflow resume.",
+                        403,
+                    ));
+                }
+                optional_empty_body(request).await?;
+                let chat_id = first_param.clone();
+                let workflow_id = found.param("workflowId").unwrap_or_default();
+                let chats = self.chats()?;
+                require_chat_access(chats, &chat_id, "chat")?;
+                let value =
+                    port.resume_workflow(&device.id, &chat_id, workflow_id)?.ok_or_else(endpoint_unavailable)?;
+                self.json(request, 200, &value)
+            }
+            RouteLabel::ChatProgressEvents => {
+                ctx.route = label;
+                let after = progress_after(&query)?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let port = self.extensions.progress_port.as_ref().ok_or_else(endpoint_unavailable)?;
+                let chats = self.chats()?;
+                let can_tasks = device.accepts_progress && device.has(Capability::TasksRead);
+                // A host that does not serve the roster (`agents:read`) never passes the grant on.
+                let can_agents = device.accepts_progress
+                    && device.has(Capability::AgentsRead)
+                    && self.extensions.progress.contains(&Capability::AgentsRead);
+                let can_controls = match self.extensions.app_controls.as_ref() {
+                    Some(controls) if device.accepts_progress && device.has(Capability::AppControlsRead) => {
+                        controls.enabled().await
+                    }
+                    _ => false,
+                };
+                require_chat_access(chats, &first_param, "chat")?;
+                if !can_tasks && !can_agents && !can_controls {
+                    return Err(if device.accepts_progress {
+                        HostError::service(
+                            ErrorCode::NotFound,
+                            "This progress capability is unavailable on this Aiden installation.",
+                            404,
+                        )
+                    } else {
+                        devices::capability_denied()
+                    });
+                }
+                let epoch = match header_value(request, "aiden-progress-epoch") {
+                    Some(value) => Some(progress_epoch(value)?),
+                    None => None,
+                };
+                let mut grants: Vec<Capability> = Vec::new();
+                if can_controls {
+                    grants.push(Capability::AppControlsRead);
+                }
+                if can_tasks {
+                    grants.push(Capability::TasksRead);
+                }
+                if can_agents {
+                    grants.push(Capability::AgentsRead);
+                    for capability in [
+                        Capability::AgentsWorktrees,
+                        Capability::AgentsBackgroundV1,
+                        Capability::AgentsQuestionsV1,
+                        Capability::AgentsAcceptanceV1,
+                        Capability::AgentsCustomV1,
+                        Capability::AgentsUsageV1,
+                        Capability::AgentsWatchdogV1,
+                        Capability::AgentsWorkflowsV1,
+                    ] {
+                        if device.has(capability) {
+                            grants.push(capability);
+                        }
+                    }
+                    if device.has(Capability::AgentsWorkflowsV1) && device.has(Capability::AgentsWorkflowResumeV1) {
+                        grants.push(Capability::AgentsWorkflowResumeV1);
+                    }
+                }
+                if let Some(cursor) =
+                    port.open_stream(&device.id, &first_param, &grants, after, epoch.as_deref()).await?
+                {
+                    return Ok(crate::progress_events_sse::open_progress_sse(
+                        cursor,
+                        self.deps.sse,
+                        self.deps.shutdown.child_token(),
+                    ));
+                }
+                let frames = port.events(&device.id, &first_param, after, &grants)?;
+                Ok(sse_frames_reply(frames))
+            }
+            RouteLabel::ApprovalSettings => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let template = found.spec.template;
+                let method = request.method.clone();
+                let (write, allowed) = match (template, method.as_str()) {
+                    ("/approvals/mode", "GET") => (false, true),
+                    ("/approvals/mode", "PUT") => (true, true),
+                    ("/approvals/rules", "GET") => (false, true),
+                    ("/approvals/rules", "POST") => (true, true),
+                    ("/approvals/rules/picker", "GET") => (false, true),
+                    ("/approvals/rules/change", "POST") => (true, true),
+                    ("/approvals/rules/remove", "POST") => (true, true),
+                    _ => (false, false),
+                };
+                if !allowed {
+                    self.authenticate(request, ctx, &[], &path).await?;
+                    return Err(endpoint_unavailable());
+                }
+                let body = if write { Some(read_json_body(request, 8_192).await?) } else { None };
+                let device = self.authenticate(request, ctx, &[Capability::ApprovalRespond], &path).await?;
+                let port = self.extensions.approval_settings.as_ref().ok_or_else(endpoint_unavailable)?;
+                if !device.has(Capability::ApprovalsSettings) {
+                    return Err(devices::capability_denied());
+                }
+                let body = body.unwrap_or(Value::Null);
+                let value = match (template, write) {
+                    ("/approvals/mode", false) => port.mode()?,
+                    ("/approvals/mode", true) => port.set_mode(&body)?,
+                    ("/approvals/rules", false) => port.rules()?,
+                    ("/approvals/rules", true) => port.add_rule(&body)?,
+                    ("/approvals/rules/picker", _) => port.picker()?,
+                    ("/approvals/rules/change", _) => port.change(&device.id, "", &body).await?,
+                    ("/approvals/rules/remove", _) => match port.remove(&device.id, "", &body).await? {
+                        aiden_remote_host::ports::ActionOutcome::Body(value) => value,
+                        aiden_remote_host::ports::ActionOutcome::Empty => Value::Null,
+                    },
+                    _ => return Err(endpoint_unavailable()),
+                };
+                self.json(request, 200, &value)
+            }
+            RouteLabel::HostEvents => {
+                ctx.route = label;
+                let cursor = host_feed_cursor(request, &query)?;
+                let device = self.authenticate(request, ctx, &[Capability::HostEvents], &path).await?;
+                // Phones never read the Mac's host feed, even holding the grant.
+                if !device.is_desktop() {
+                    return Err(devices::capability_denied());
+                }
+                if let Some(service) = self.extensions.host_feed_live.clone() {
+                    let fed_device = aiden_remote_host::host_feed::HostFeedDevice {
+                        id: device.id.clone(),
+                        bot_visible: device.has(Capability::BotRead),
+                        observer: device.has(Capability::RunsObserve),
+                        bot_handoffs: device.has(Capability::BotHandoffs),
+                    };
+                    let devices = Arc::clone(&self.deps.devices);
+                    let device_id = device.id.clone();
+                    let admit = Box::new(move || devices.acquire(&device_id, false).map(drop));
+                    return crate::sse::open_host_feed_sse(
+                        service,
+                        fed_device,
+                        cursor,
+                        admit,
+                        self.deps.shutdown.clone(),
+                    )
+                    .await;
+                }
+                let port = self.extensions.host_feed.as_ref().ok_or_else(endpoint_unavailable)?;
+                let frames = port.open(&device.id, device.has(Capability::BotHandoffs), cursor.as_deref())?;
+                // The feed re-checks the authorization fence after its opening read: a revocation
+                // that won while the feed was opening refuses the subscription.
+                self.deps.devices.acquire(&device.id, false)?;
+                Ok(sse_frames_reply(frames))
+            }
+            RouteLabel::ChatCurrentRunEvents => {
+                ctx.route = label;
+                let after = stream_after(request, &query)?;
+                let device = self.authenticate(request, ctx, &[Capability::RunsObserve], &path).await?;
+                require_phone_run_grant(&device, Capability::ChatRead)?;
+                let port = self.extensions.host_runs.as_ref().ok_or_else(endpoint_unavailable)?;
+                if after != 0 {
+                    return Err(invalid("Resume a run through its run ID."));
+                }
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, "stream")?;
+                let run_id = port.current_run_id(&first_param)?;
+                let checkpoint = header_value(request, "aiden-run-checkpoint") == Some("1");
+                let cursor = port.open_events(&run_device(&device), &run_id, 0, checkpoint)?;
+                // `admitDevice`: a revocation that won while the stream registered refuses it.
+                self.deps.devices.acquire(&device.id, false)?;
+                Ok(crate::run_events::open_run_sse(
+                    cursor,
+                    port.epoch(),
+                    self.deps.sse,
+                    self.deps.shutdown.child_token(),
+                ))
+            }
+            RouteLabel::RunEvents => {
+                ctx.route = label;
+                let after = stream_after(request, &query)?;
+                let device = self.authenticate(request, ctx, &[Capability::RunsObserve], &path).await?;
+                require_phone_run_grant(&device, Capability::ChatRead)?;
+                let port = self.extensions.host_runs.as_ref().ok_or_else(endpoint_unavailable)?;
+                let chats = self.chats()?;
+                let chat_id = port.chat_id_for_run(&first_param)?;
+                require_chat_access(chats, &chat_id, "stream")?;
+                let checkpoint = header_value(request, "aiden-run-checkpoint") == Some("1");
+                let cursor = port.open_events(&run_device(&device), &first_param, after, checkpoint)?;
+                self.deps.devices.acquire(&device.id, false)?;
+                Ok(crate::run_events::open_run_sse(
+                    cursor,
+                    port.epoch(),
+                    self.deps.sse,
+                    self.deps.shutdown.child_token(),
+                ))
+            }
+            RouteLabel::RunCancel
+            | RouteLabel::RunApprovalRespond
+            | RouteLabel::RunQuestionRespond
+            | RouteLabel::RunInputs => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                let device = self.authenticate(request, ctx, &[Capability::RunsControl], &path).await?;
+                let phone_grant = match label {
+                    RouteLabel::RunApprovalRespond => Capability::ApprovalRespond,
+                    RouteLabel::RunQuestionRespond => Capability::QuestionsRespond,
+                    _ => Capability::ChatWrite,
+                };
+                require_phone_run_grant(&device, phone_grant)?;
+                let key = management_key(request)?;
+                let port = self.extensions.host_runs.as_ref().ok_or_else(endpoint_unavailable)?;
+                let chats = Arc::clone(self.chats()?);
+                let resource = match label {
+                    RouteLabel::RunApprovalRespond => "approval",
+                    RouteLabel::RunQuestionRespond => "question",
+                    _ => "stream",
+                };
+                let access = run_chat_access(Arc::clone(&chats), resource);
+                match label {
+                    RouteLabel::RunCancel => {
+                        require_empty_object(&body)?;
+                        let value = port.cancel(&device.id, &first_param, &key, access).await?;
+                        self.json(request, 202, &value)
+                    }
+                    RouteLabel::RunInputs => {
+                        let value = port.submit_input(&device.id, &first_param, &body, &key, access).await?;
+                        self.json(request, 200, &value)
+                    }
+                    RouteLabel::RunApprovalRespond => {
+                        let approval_id = found.param("approvalId").unwrap_or_default();
+                        let value = port
+                            .respond_approval(
+                                &run_device(&device),
+                                &first_param,
+                                approval_id,
+                                &body,
+                                &key,
+                                access,
+                                !device.is_desktop(),
+                            )
+                            .await?;
+                        self.json(request, 200, &value)
+                    }
+                    _ => {
+                        let prompt_id = found.param("promptId").unwrap_or_default();
+                        let value =
+                            port.respond_question(&device.id, &first_param, prompt_id, &body, &key, access).await?;
+                        self.json(request, 200, &value)
+                    }
+                }
+            }
+            RouteLabel::Providers => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::WorkspaceManage], &path).await?;
+                if !device.has(Capability::ServerRead) {
+                    return Err(devices::capability_denied());
+                }
+                let port = self.extensions.providers.as_ref().ok_or_else(|| {
+                    HostError::service(
+                        ErrorCode::NotFound,
+                        "Creating providers needs a newer Aiden Agent on your computer.",
+                        404,
+                    )
+                })?;
+                let key = management_key(request)?;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                // No Bot starts from this path, and provider creation never leaves the foreground.
+                let admission = self.deps.devices.acquire(&device.id, true)?;
+                // TS `admitDevice(device.id)`: the service re-checks the device before and after
+                // each await, so a revocation that lands mid-creation stops it.
+                let devices = Arc::clone(&self.deps.devices);
+                let device_id = device.id.clone();
+                let admitted = move || devices.acquire(&device_id, false).is_ok();
+                let created = port.create(&device.id, &key, &body, &admitted).await?;
+                drop(admission);
+                self.json(request, 201, &created)
+            }
+            RouteLabel::MemorySettings if request.method == "GET" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::WorkspaceRead], &path).await?;
+                let port = self.extensions.memory_settings.as_ref().ok_or_else(endpoint_unavailable)?;
+                let value = port.get().await?;
+                self.json(request, 200, &value)
+            }
+            RouteLabel::MemorySettings if request.method == "PATCH" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                self.authenticate(request, ctx, &[Capability::WorkspaceManage], &path).await?;
+                let port = self.extensions.memory_settings.as_ref().ok_or_else(endpoint_unavailable)?;
+                let revision = required_header(request, "if-match")?;
+                let value = port.update(&revision, &body).await?;
+                self.json(request, 200, &value)
             }
             RouteLabel::Models => {
                 require_no_query(&query)?;
@@ -1186,7 +2518,9 @@ impl Router {
                 let (streams, chats) = self.streams()?;
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
                 require_chat_access(chats, &chat_id, "stream")?;
-                let pending = streams.pending_approval(&device.id, &first_param)?;
+                // Revision 39/61/69: the cards a device asked for, never a wider allow.
+                let projection = stream_approval_projection(&device);
+                let pending = streams.pending_approval_with(&device.id, &first_param, projection)?;
                 let approval = match pending {
                     None => Value::Null,
                     Some(pending) => {
@@ -1276,8 +2610,72 @@ impl Router {
                         return Err(devices::capability_denied());
                     }
                 }
-                let answer = streams.respond_approval(&device.id, &approval_id, decision, &key, scope).await?;
+                let answer = streams
+                    .respond_approval_with(
+                        &device.id,
+                        &approval_id,
+                        decision,
+                        &key,
+                        scope,
+                        stream_approval_projection(&device),
+                    )
+                    .await?;
                 self.json(request, 200, &answer)
+            }
+            RouteLabel::ChatNewWorktree => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let body = read_json_body(request, 32_768).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let chats = self
+                    .deps
+                    .chats
+                    .as_ref()
+                    .filter(|chats| chats.supports_new_worktrees())
+                    .ok_or_else(endpoint_unavailable)?;
+                if !device.has(Capability::GitWrite) || !device.has(Capability::ChatNewWorktree) {
+                    return Err(devices::capability_denied());
+                }
+                let revision = required_header(request, "if-match")?;
+                let key = management_key(request)?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let moved = chats.move_to_new_worktree(&device.id, &first_param, &revision, &key, &body).await?;
+                self.json(request, 200, &moved)
+            }
+            RouteLabel::ChatBackgroundJobs => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let stop = request.method == "POST";
+                if stop {
+                    require_empty_object(&read_json_body(request, 64).await?)?;
+                }
+                let device = self
+                    .authenticate(
+                        request,
+                        ctx,
+                        &[if stop { Capability::ChatWrite } else { Capability::ChatRead }],
+                        &path,
+                    )
+                    .await?;
+                let port = self.extensions.background_jobs.as_ref().ok_or_else(endpoint_unavailable)?;
+                if !device.has(Capability::ChatJobs) {
+                    return Err(devices::capability_denied());
+                }
+                let chats = self.chats()?;
+                require_chat_access(chats, &first_param, if stop { "write" } else { "read" })?;
+                let value = if stop {
+                    let job_id = found.param("jobId").unwrap_or_default();
+                    if !(job_id.len() == 12
+                        && job_id.starts_with("job_")
+                        && job_id[4..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+                    {
+                        return Err(HostError::service(ErrorCode::NotFound, "This job is no longer available.", 404));
+                    }
+                    port.stop(&first_param, job_id).await?
+                } else {
+                    port.list(&first_param)?
+                };
+                self.json(request, 200, &value)
             }
             RouteLabel::ChatFork if request.method == "POST" => {
                 require_no_query(&query)?;
@@ -1330,6 +2728,25 @@ impl Router {
                     chats.chat_skill_catalog(&device.id, &first_param, device.has(Capability::AppControlsRead)).await?;
                 self.json(request, 200, &catalog)
             }
+            RouteLabel::ChatContext if request.method == "GET" => {
+                let selection = chat_context_query(&query)?;
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let chats = self
+                    .deps
+                    .chats
+                    .as_ref()
+                    .filter(|chats| chats.supports_context_pressure())
+                    .ok_or_else(endpoint_unavailable)?;
+                require_chat_access(chats, &first_param, "chat")?;
+                let pressure = chats
+                    .context_pressure(
+                        &first_param,
+                        selection.as_ref().map(|(provider, model)| (provider.as_str(), model.as_str())),
+                    )
+                    .await?;
+                self.json(request, 200, &pressure)
+            }
             RouteLabel::ChatMessages => {
                 ctx.route = label;
                 let (before, limit) = chat_messages_query(&query)?;
@@ -1338,6 +2755,33 @@ impl Router {
                 require_chat_access(chats, &first_param, "chat")?;
                 let window = chats.messages_window(&first_param, before.as_deref(), limit)?;
                 self.json(request, 200, &window)
+            }
+            // NOTE R-remote/F5: `/server/keep-awake` (revision 71), `not_found` unless the host's
+            // schedules support keep-awake.
+            RouteLabel::KeepAwake => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let write = request.method == "PATCH";
+                let body = if write { Some(read_json_body(request, 256).await?) } else { None };
+                let capability = if write { Capability::ScheduleWrite } else { Capability::ScheduleRead };
+                self.authenticate(request, ctx, &[capability], &path).await?;
+                let schedules = self
+                    .extensions
+                    .schedules
+                    .as_ref()
+                    .filter(|schedules| schedules.supports_keep_awake())
+                    .ok_or_else(endpoint_unavailable)?;
+                match body {
+                    None => {
+                        let status = schedules.keep_awake().await?;
+                        self.json(request, 200, &status)
+                    }
+                    Some(body) => {
+                        let revision = required_header(request, "if-match")?;
+                        let status = schedules.update_keep_awake(&revision, &body).await?;
+                        self.json(request, 200, &status)
+                    }
+                }
             }
             _ => {
                 // Declared but not served by a v0.1 host.
@@ -1350,10 +2794,149 @@ impl Router {
         }
     }
 
+    /// The scheduled-task routes (`/scheduled-tasks*`).
+    async fn scheduled_tasks(
+        &self,
+        request: &mut Request,
+        ctx: &mut Ctx,
+        query: &str,
+        path: &str,
+        found: &RouteMatch,
+    ) -> HostResult<Reply> {
+        let template = found.spec.template;
+        let method = request.method.clone();
+        let port = || self.extensions.schedules.as_ref().ok_or_else(endpoint_unavailable);
+        match (method.as_str(), template) {
+            ("GET", "/scheduled-tasks") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                let device = self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let list = port()?.list_async(&device.id).await?;
+                self.json(request, 200, &list)
+            }
+            ("POST", "/scheduled-tasks") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ScheduleWrite], path).await?;
+                let key = management_key(request)?;
+                let created = port()?.create(&device.id, &key, &body).await?;
+                self.json(request, 201, &created)
+            }
+            ("GET", "/scheduled-tasks/scripts") => {
+                ctx.route = RouteLabel::ScheduledTasks;
+                let workspace = scheduled_scripts_query(query)?;
+                let device = self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let scripts = port()?.scripts_async(&device.id, workspace.as_deref()).await?;
+                self.json(request, 200, &scripts)
+            }
+            ("GET", "/scheduled-tasks/mcp-servers") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let servers = port()?.mcp_servers_async().await?;
+                self.json(request, 200, &servers)
+            }
+            ("GET", "/scheduled-tasks/notifications") => {
+                ctx.route = RouteLabel::ScheduledTasks;
+                let since = scheduled_notifications_query(query)?;
+                self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let feed = port()?.notifications_async(&since).await?;
+                self.json(request, 200, &feed)
+            }
+            ("GET", "/scheduled-tasks/{taskId}/runs") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let task_id = found.param("taskId").unwrap_or_default();
+                let runs = port()?.runs_async(task_id).await?;
+                self.json(request, 200, &runs)
+            }
+            (
+                "POST",
+                "/scheduled-tasks/{taskId}/pause"
+                | "/scheduled-tasks/{taskId}/resume"
+                | "/scheduled-tasks/{taskId}/run",
+            ) => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                let device = self.authenticate(request, ctx, &[Capability::ScheduleWrite], path).await?;
+                let task_id = found.param("taskId").unwrap_or_default();
+                let action = template.rsplit('/').next().unwrap_or_default();
+                let key = management_key(request)?;
+                let revision = required_header(request, "if-match")?;
+                let outcome = port()?.action(&device.id, task_id, action, &revision, &key, None).await?;
+                match outcome {
+                    aiden_remote_host::ports::ActionOutcome::Body(value) => self.json(request, 202, &value),
+                    aiden_remote_host::ports::ActionOutcome::Empty => Ok(http::empty_reply(204)),
+                }
+            }
+            // NOTE R-remote/F5: the TS revision-71 schedule routes (preview, settings, one task).
+            ("POST", "/scheduled-tasks/preview") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let preview = port()?.preview(&body)?;
+                self.json(request, 200, &preview)
+            }
+            ("GET", "/scheduled-tasks/settings") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let settings = port()?.settings().await?;
+                self.json(request, 200, &settings)
+            }
+            ("PATCH", "/scheduled-tasks/settings") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                self.authenticate(request, ctx, &[Capability::ScheduleWrite], path).await?;
+                let port = port()?;
+                let revision = required_header(request, "if-match")?;
+                let settings = port.update_settings(&revision, &body).await?;
+                self.json(request, 200, &settings)
+            }
+            ("GET", "/scheduled-tasks/{taskId}") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                let device = self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
+                let task_id = found.param("taskId").unwrap_or_default();
+                let task = port()?.get(&device.id, task_id).await?;
+                self.json(request, 200, &task)
+            }
+            ("PATCH", "/scheduled-tasks/{taskId}") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ScheduleWrite], path).await?;
+                let port = port()?;
+                let task_id = found.param("taskId").unwrap_or_default();
+                let revision = required_header(request, "if-match")?;
+                let task = port.update(&device.id, task_id, &revision, &body).await?;
+                self.json(request, 200, &task)
+            }
+            ("DELETE", "/scheduled-tasks/{taskId}") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::ScheduledTasks;
+                self.authenticate(request, ctx, &[Capability::ScheduleWrite], path).await?;
+                let port = port()?;
+                let task_id = found.param("taskId").unwrap_or_default();
+                let revision = required_header(request, "if-match")?;
+                port.remove(task_id, &revision).await?;
+                Ok(http::empty_reply(204))
+            }
+            _ => {
+                ctx.route = RouteLabel::ScheduledTasks;
+                self.authenticate(request, ctx, &[], path).await?;
+                Err(endpoint_unavailable())
+            }
+        }
+    }
+
     /// The `/server` projection for `device`.
     pub fn server_projection(&self, device: &Device) -> Value {
-        let support = self.support();
-        let capabilities = devices::served_capabilities(device, &device.capabilities, support);
+        let capabilities = self.served_capabilities(device, &device.capabilities);
         let mut body = Object::new();
         body.insert("protocolVersion", Value::from(f64::from(aiden_remote_proto::PROTOCOL_VERSION)));
         body.insert("instanceId", self.deps.instance_id.as_str().into());
@@ -1364,7 +2947,7 @@ impl Router {
             body.insert("deviceName", device.name.as_str().into());
         }
         if devices::receives_server_capabilities(device) {
-            let advertised = devices::advertised_server_capabilities(device, support);
+            let advertised = self.advertised_capabilities(device);
             body.insert(
                 "serverCapabilities",
                 Value::Array(advertised.iter().map(|c| Value::from(c.as_str())).collect()),
@@ -1373,7 +2956,9 @@ impl Router {
         body.insert("connectionMode", (self.deps.connection_mode)().into());
         body.insert(
             "features",
-            Value::Array(server_features(&self.deps, device).into_iter().map(Value::from).collect()),
+            Value::Array(
+                server_features(&device.device_type, &self.feature_support()).into_iter().map(Value::from).collect(),
+            ),
         );
         body.insert("serverTime", aiden_remote_proto::time::iso_millis((self.deps.now)()).unwrap_or_default().into());
         let mut host = Object::new();

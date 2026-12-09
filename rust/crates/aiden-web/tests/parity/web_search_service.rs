@@ -735,3 +735,55 @@ fn legacy_keyed_exa_migration_uses_a_fixed_api_key_snapshot_without_putting_the_
     assert!(!req.body.as_deref().unwrap_or("").contains(PRIVATE_KEY));
     assert!(!format!("{:?}", prepared.route).contains(PRIVATE_KEY));
 }
+
+/// ts: a search that returned evidence counts its provider, and a failed or fenced one counts nothing
+#[test]
+fn search_that_returned_evidence_counts_its_provider_and_failed_or_fenced_counts_nothing() {
+    let sent = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let sent_ok = Arc::clone(&sent);
+    let working = WebSearchService::new(Arc::new(|entry: &RouteEntry| {
+        (entry.provider_id == "exa").then(|| {
+            Arc::new(FnAdapter(Arc::new(|_| {
+                Ok(WebSearchResultSet {
+                    provider_id: "exa".to_owned(),
+                    results: vec![WebSearchResult {
+                        title: "Result".to_owned(),
+                        url: "https://example.test/result".to_owned(),
+                        text: "Evidence".to_owned(),
+                    }],
+                })
+            }))) as Arc<dyn SearchAdapter>
+        })
+    }))
+    .with_on_search_used(Arc::new(move |provider| {
+        sent_ok.lock().unwrap().push(("web_search_used".to_owned(), provider.to_owned()));
+    }));
+
+    let cfg = settings(json!({
+        "version": 2,
+        "enabled": true,
+        "selection": { "mode": "fixed", "providerId": "exa", "credentialMode": "anonymous" }
+    }));
+    let prepared = working.prepare(&cfg, &|_| ProviderReadiness::default()).unwrap();
+    working.execute(&prepared, &request(), None).unwrap();
+    assert_eq!(*sent.lock().unwrap(), vec![("web_search_used".to_owned(), "exa".to_owned())]);
+
+    sent.lock().unwrap().clear();
+    let sent_fail = Arc::clone(&sent);
+    let failing = WebSearchService::new(Arc::new(|entry: &RouteEntry| {
+        (entry.provider_id == "exa").then(|| {
+            Arc::new(FnAdapter(Arc::new(|_| Err(CaughtError::Search(web_search_error("quota", Some("exa")))))))
+                as Arc<dyn SearchAdapter>
+        })
+    }))
+    .with_on_search_used(Arc::new(move |provider| {
+        sent_fail.lock().unwrap().push(("web_search_used".to_owned(), provider.to_owned()));
+    }));
+    let fail_prepared = failing.prepare(&cfg, &|_| ProviderReadiness::default()).unwrap();
+    assert!(failing.execute(&fail_prepared, &request(), None).is_err());
+
+    let reject_after = |_: &str, _: &WebSearchResultSet| false;
+    let hooks = SearchHooks { revalidate_after_attempt: Some(&reject_after), ..SearchHooks::default() };
+    assert!(working.execute_with(&prepared, &request(), None, &hooks).is_err());
+    assert!(sent.lock().unwrap().is_empty());
+}

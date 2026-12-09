@@ -585,10 +585,13 @@ fn local_done<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply)
 fn builtin_done<H: ProvidersHost>(s: &mut H, reply: ProvidersReply) {
     match reply {
         ProvidersReply::Provider(Ok(provider)) => {
+            let allow_no_chat_model = s.providers_ui().builtin.as_ref().is_some_and(|d| d.allow_no_chat_model);
             s.providers_ui_mut().builtin = None;
             s.refetch_providers();
             s.providers_ui_mut().chooser_open = false;
-            if crate::available_chat_model(&provider, s.hidden_models(), s.gemini_usage_scope()).is_some() {
+            if allow_no_chat_model
+                || crate::available_chat_model(&provider, s.hidden_models(), s.gemini_usage_scope()).is_some()
+            {
                 s.toast_success(&format!("{} is configured.", provider.label), None);
             } else {
                 s.toast_success(

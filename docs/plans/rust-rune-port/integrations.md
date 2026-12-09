@@ -145,6 +145,21 @@ Artifacts tab in the Environment panel: pages built with the `workspace_artifact
 | GitHub API, credentials, PR reader, PR chips, follow PR | `main/services/github/`, `chat-pull-request-*.ts`, `follow-through/pull-request-follow*.ts` |
 | Repo watcher | `git-repo-watcher.ts`, `workspace-git-watcher-main.ts` |
 
+**Git UI as shipped in v0.3** (recorded 2026-12-09, R-final). The branch menu is React's
+`GitBranchPicker` in both places it opens: the Environment card's branch row (overview trigger,
+`currentSummary` as `1 change · ↑2 · ↓1 · origin/main (last fetched)`) and, on a started chat,
+the composer branch chip (compact trigger with the warning changes badge; `/worktree` opens its
+form above that chip). The list has React's rows: "Local branches" caption, branch icon, the
+current branch checked with its summary, "Default branch" under the remote default, "Checked out
+in <folder>" (disabled) for a branch held by another worktree, the disabled "Remote tracking refs",
+then a separator and the always-offered "Create and checkout new branch…" (or "Create branch
+“<query>”…"). The other-worktree badges come from `GitService::worktrees` read when the list opens
+(React's `useGitWorktrees` while the list shows). Display reads run synchronously on the UI thread
+through the shared `GitService`; commit and push run on a worker (`GitJob`). The Environment
+folder row has React's "Open in <editor>" icon button when a preferred editor is known; a launch
+failure toasts "Couldn't open this workspace in <editor>." with the error as its description
+(React toasts the error text and re-discovers editors).
+
 ### 1.14 ACP harnesses
 
 Agent Client Protocol runtime used as a provider (Google Antigravity): pinned per-platform release (HTTPS URL, sha256, exact members), manual install with phases `downloading verifying extracting validating activating`, status `unsupported not_installed installing installed update_available failed`, process supervision, file I/O, permissions → Aiden approvals, MCP bridge, activity, sessions, usage. Source: `main/services/acp/` (25 files, 5,730), `main/services/antigravity/`, `renderer/shared/acp-harness.ts:1-50`.

@@ -1,8 +1,11 @@
-//! Read-only Git for the Rust port (`main/services/git.ts`, `git-executable.ts`,
-//! `generation-git-context.ts`): a hardened subprocess runner, NUL-safe parsers, and the
+//! Git for the Rust port (`main/services/git.ts`, `git-executable.ts`,
+//! `generation-git-context.ts`): a hardened subprocess runner, NUL-safe parsers, the
 //! repository metadata the workspace chrome shows (branch, upstream, default branch, remotes,
-//! workspace summary). Nothing here mutates a repository; commit, push, review and managed
-//! worktrees port at v0.3.
+//! workspace summary), and the reviewed mutation surface — review/diff over an authoritative
+//! content snapshot, commit through an isolated index and compare-and-swap ref, push frozen to
+//! the reviewed remote endpoint, branch operations, merge-base comparison, the managed-worktree
+//! creation/deletion journal with snapshot-aware recovery, the restore-deleted checkout, and the
+//! read-identity caches.
 //!
 //! Git resolves only from absolute `PATH` entries, never from the workspace, and on macOS never
 //! through Apple's install-on-demand shim. Every command runs with an environment built from an
@@ -12,26 +15,50 @@
 
 #![forbid(unsafe_code)]
 
+pub mod branches;
 pub mod cancel;
+pub mod commit;
+pub mod compare;
 pub mod env;
 pub mod error;
 pub mod executable;
 pub mod generation;
+pub mod managed;
 pub mod parse;
+pub mod push;
+pub mod read_cache;
 pub mod redact;
+pub mod review;
 pub mod runner;
 pub mod service;
 pub mod worktrees;
 
 pub use crate::cancel::CancelToken;
+pub use crate::commit::{CommitInput, CommitMode, CommitResult};
+pub use crate::compare::{Comparison, ComparisonDiffInput};
 pub use crate::error::{GitError, GitErrorCode};
 pub use crate::executable::{ExecPlatform, GitExecutableResolver, resolve_git_executable};
 pub use crate::generation::generation_git_context;
+pub use crate::managed::{
+    GitCreatedWorktree, GitDeleteWorktreeResult, GitWorktree, ManagedDeleteError, ManagedRemoverError,
+    ManagedRestoreHooks, ManagedWorktreeDeletionLifecycle, ManagedWorktreeDeletionSnapshot, RemovalPaths,
+    RemovalRequest, RemoverFailure, VerifiedRepoIdentityProof, WorktreeDirectoryRemover, WorktreeManifestFinalizer,
+    WorktreeManifestInspector, WorktreeRemovalJournal, WorktreeRollbackIdentity, is_worktree_ownership_token,
+    parse_git_worktrees, random_ownership_token, read_ownership_token, removal_manifest_present,
+    remove_managed_worktree_directory, scan_worktree_manifest_digest,
+};
 pub use crate::parse::{
     ParsedStatus, RemoteRefs, ReviewFile, ReviewFileStatus, parse_git_name_status, parse_git_numstat,
     parse_git_review_status, parse_git_status, parse_remote_refs,
 };
-pub use crate::service::{GitBranches, GitInfo, GitService, GitServiceOptions, WorkspaceSummary};
+pub use crate::push::{
+    PushCapability, PushInput, PushResult, PushTransport, pull_request_repository_from_push_endpoint,
+};
+pub use crate::review::{CommitState, DiffInput, FileDiff, GitReview, ReviewEntry, ReviewSummary};
+pub use crate::service::{
+    GitBranches, GitInfo, GitService, GitServiceOptions, GitServiceTuning, RepositoryPaths, ReviewFsHooks,
+    WorkspaceSummary,
+};
 pub use crate::worktrees::{
     AUTO_WORKTREE_BRANCH_PREFIX, AUTO_WORKTREE_FALLBACK_SLUG, AUTO_WORKTREE_SLUG_MAX_LENGTH, CreatedWorktree,
     WORKTREE_FOLDER_ALREADY_EXISTS, WorktreeListEntry, auto_worktree_branch_name, is_valid_branch_name,

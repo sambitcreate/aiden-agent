@@ -2,17 +2,39 @@
 //! `//! port-of: <ts path>` and `/// ts: <exact title>` above each test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
+#![allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    clippy::let_underscore_must_use,
+    clippy::derivable_impls,
+    reason = "test fakes mirror the TS fixtures' callback seams and fire-and-forget gates"
+)]
 
+mod aiden_remote_approval_plain_words;
+mod aiden_remote_approved_roots;
+mod aiden_remote_chat_progress;
+mod aiden_remote_chat_progress_authorize;
 mod aiden_remote_chat_summaries;
 mod aiden_remote_chats;
 mod aiden_remote_chats_attachments;
 mod aiden_remote_durable_operation;
+mod aiden_remote_files;
+mod aiden_remote_git;
+mod aiden_remote_host_feed;
+mod aiden_remote_host_runs;
 mod aiden_remote_lan_hostname;
+mod aiden_remote_memory_settings;
+mod aiden_remote_opaque_handles;
 mod aiden_remote_operation_contract;
 mod aiden_remote_pairing;
+mod aiden_remote_pairing_request_host;
+mod aiden_remote_pairing_requests;
 mod aiden_remote_ports;
+mod aiden_remote_protocol_host_signals;
 mod aiden_remote_revocation;
 mod aiden_remote_state;
 mod aiden_remote_streams;
+mod aiden_remote_workspace_browser;
+mod aiden_remote_workspaces;
 mod chat_application_attachments;
 mod support;

@@ -42,19 +42,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "0058bf7b4014d3f32b2f5fd0b606a0c6c5c78a0e4f458a1a26d5f989b93a1002"
-    },
-    "excludedCases": [
-      {
-        "title": "an imported on-device title preference stays explicit on an unsupported host",
-        "reason": "Chat title generation and Apple Foundation Models are hidden from Providers Advanced in v0.1 (master plan D27).",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "chat title generation is one row whose hint says what stays on the device",
-        "reason": "Chat title generation and Apple Foundation Models are hidden from Providers Advanced in v0.1 (master plan D27).",
-        "milestone": "v0.3"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/thinking-control.test.tsx",

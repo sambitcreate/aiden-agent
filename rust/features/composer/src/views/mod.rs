@@ -3,6 +3,7 @@
 pub mod approvals;
 pub mod btw_card;
 pub mod context_panel;
+pub mod goal_bar;
 pub mod headline;
 pub mod history;
 pub mod mentions;

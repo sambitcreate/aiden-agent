@@ -6,8 +6,10 @@
 //! reads from. [`assert_story`] compares the accessibility tree with the React `tree.json`, the
 //! manifest rects and the pixels against `reference.png`.
 //!
-//! Every scene also checks the v0.1 chrome rules: no Profile button and no window controls (D10,
-//! D23), and the chat title menu offers exactly Rename… and Copy title.
+//! Every scene also checks the chrome rules: no Profile button and no window controls (D10,
+//! D23), and the chat title menu offers Rename…, Duplicate chat (v0.2) and Copy title. The host
+//! has the desktop's v0.3 sidebar (Scheduled, `NavCapabilities::V0_3`), as the React references
+//! captured with `--milestone v0.3` do.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
@@ -73,6 +75,8 @@ fn fixture_host(story: &str, size: (f32, f32), dark: bool, active: Option<&str>)
     let mut s = FakeShell::new(host(), size);
     s.ui = ShellUi::new(host(), size, size.0 < 700.0, 272.0);
     s.ui.dark = dark;
+    s.data.caps = aiden_shell::host::NavCapabilities::V0_3;
+    s.duplicate = true;
     s.data.now = number(&fixture, "now");
     s.data.workspaces = list(&channels["workspaces:list"])
         .iter()
@@ -284,12 +288,13 @@ fn add_workspace_menu() {
     });
 }
 
-/// The top bar with its title menu open: exactly Rename… and Copy title.
+/// The top bar with its title menu open: Rename…, Duplicate chat and Copy title
+/// (`ChatTitleMenu` in `chat-top-bar.tsx`; Duplicate chat ships in v0.2).
 fn open_title_menu(h: &mut Harness<FakeShell>) {
     h.update(|s, tx| open_menu(s, OpenMenu::Title, TITLE_MENU, Some("rename"), false, tx));
     h.settle();
     let items: Vec<String> = h.all_by_role("menuitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
-    assert_eq!(items, ["Rename…", "Copy title"], "the title menu offers exactly two items");
+    assert_eq!(items, ["Rename…", "Duplicate chat", "Copy title"], "the title menu offers three items");
 }
 
 #[test]

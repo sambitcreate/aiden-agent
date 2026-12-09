@@ -23,14 +23,21 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_slider;
+pub mod approval_card;
+pub mod background_jobs;
 pub mod contract;
 pub mod dto;
 pub mod endpoint;
 mod error;
 pub mod fixture;
+pub mod fork;
+pub mod host_feed_fixture;
 pub mod limits;
+pub mod pairing_requests_fixture;
 pub mod private_fields;
+pub mod progress;
 pub mod routes;
+pub mod run_events;
 pub mod sse;
 pub mod strict_json;
 pub mod text;

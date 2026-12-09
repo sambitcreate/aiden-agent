@@ -6,11 +6,12 @@ use std::collections::HashSet;
 
 use aiden_theme::generated::RADII;
 use aiden_ui::components::controls::switch;
+use aiden_ui::components::overlay::{DialogActions, DialogFrame, DialogLayer, DialogSize, dialog, dialog_footer};
 use aiden_ui::components::settings::FieldLayout;
-use rune::{El, col, icon, row, text};
+use rune::{El, Tx, col, icon, row, text};
 
-use crate::Look;
 use crate::widgets::field;
+use crate::{Look, SettingsHost};
 
 /// How long a newly shown request keeps Allow off, so it needs a fresh, deliberate press.
 pub const PAIRING_ALLOW_ARM_MS: u64 = 1_000;
@@ -237,4 +238,87 @@ pub fn accept_connection_requests_field<S: 'static>(
         FieldLayout::Trailing,
         look,
     )
+}
+
+/// `PairingRequestSheet`: the app-wide approval sheet for connection requests from other
+/// computers. Deny is the safe default: it takes focus when the sheet opens, and dismissing the
+/// sheet denies the request.
+pub fn pairing_request_overlay<H: SettingsHost + 'static>(s: &H, look: &Look) -> Option<El> {
+    let prompts = s.remote_pairing_requests();
+    if prompts.is_empty() {
+        return None;
+    }
+    let ui = &s.settings_ui().remote;
+    let now = s.remote_now_ms();
+    let answered: HashSet<String> = ui.pairing_request_answered.iter().cloned().collect();
+    let next = next_pairing_request(&prompts, &answered, now, ui.pairing_request_pending.as_deref());
+    let current = next.current?;
+    let armed = ui.pairing_request_armed.iter().any(|id| id == &current.request_id);
+    let seconds = pairing_request_seconds_left(&current.expires_at, now);
+    let body = pairing_request_sheet_body(&current, seconds, next.waiting, look);
+    let deny_id = current.request_id.clone();
+    let allow_id = current.request_id.clone();
+    let can_allow = armed && !next.busy;
+    let footer = dialog_footer(
+        DialogActions {
+            key: "remote-pairing-request-sheet",
+            cancel_label: Some("Deny"),
+            confirm_label: Some(if next.busy { "Allowing…" } else { "Allow" }),
+            confirm_hidden: false,
+            confirm_disabled: !can_allow,
+            confirm_destructive: false,
+            on_cancel: Box::new(move |s: &mut H, _tx: &mut Tx| {
+                if let Err(err) = s.remote_respond_pairing_request(&deny_id, false) {
+                    s.toast_error(&err, None);
+                }
+                let ui = &mut s.settings_ui_mut().remote;
+                if !ui.pairing_request_answered.contains(&deny_id) {
+                    ui.pairing_request_answered.push(deny_id.clone());
+                }
+                ui.pairing_request_pending = None;
+            }),
+            on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
+                if let Err(err) = s.remote_respond_pairing_request(&allow_id, true) {
+                    s.toast_error(&err, None);
+                }
+                let ui = &mut s.settings_ui_mut().remote;
+                if !ui.pairing_request_answered.contains(&allow_id) {
+                    ui.pairing_request_answered.push(allow_id.clone());
+                }
+                ui.pairing_request_pending = None;
+            }),
+        },
+        &ui.pairing_request_dialog,
+        &look.p,
+        &look.t,
+    );
+    Some(dialog(
+        DialogFrame {
+            key: "remote-pairing-request-dialog",
+            title: "Connection request",
+            description: None,
+            size: DialogSize::Default,
+            layer: DialogLayer::Modal,
+            viewport: (s.viewport_width().max(600.0), s.settings_viewport_height()),
+        },
+        &ui.pairing_request_dialog,
+        body,
+        Some(footer),
+        |s: &mut H, _tx: &mut Tx| {
+            let current = s.remote_pairing_requests().into_iter().find(|prompt| {
+                !s.settings_ui().remote.pairing_request_answered.iter().any(|id| id == &prompt.request_id)
+            });
+            if let Some(prompt) = current {
+                if let Err(err) = s.remote_respond_pairing_request(&prompt.request_id, false) {
+                    s.toast_error(&err, None);
+                }
+                let ui = &mut s.settings_ui_mut().remote;
+                ui.pairing_request_answered.push(prompt.request_id);
+                ui.pairing_request_pending = None;
+            }
+        },
+        &look.m,
+        &look.p,
+        &look.t,
+    ))
 }

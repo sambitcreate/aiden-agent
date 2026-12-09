@@ -17,10 +17,12 @@ use aiden_generation_core::contracts::{
     GenerationOwner, GenerationOwnerKind,
 };
 use aiden_json::Value;
+use aiden_remote_host::progress_events::ChatProgressEvents;
 use aiden_remote_host::streams::project::notification_of;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
 use aiden_remote_server::chats::{TurnRefusal, TurnRunner, TurnStart};
+use aiden_remote_server::run_records::{RunRecordOrigin, RunRecorders};
 use aiden_remote_server::turn_start::{RemoteTurnEngine, RemoteTurnRoutes, start_remote_turn};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 
@@ -53,6 +55,11 @@ pub struct TurnBook {
     /// The started generation service, for each turn's visible-turn lease. Set once by
     /// [`Turns::attach`].
     service: OnceLock<GenerationService>,
+    /// `createHostRunRecorders`: this host's Remote run journal (an `aiden serve` Inbox is its own
+    /// store, so only the journal half is wired).
+    run_records: OnceLock<RunRecorders>,
+    /// `chatProgressEvents`: the paired-device progress channel's invalidations.
+    progress_events: OnceLock<Arc<ChatProgressEvents>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -72,7 +79,15 @@ impl TurnBook {
             next_attention: std::sync::atomic::AtomicU64::new(0),
             sessions: OnceLock::new(),
             service: OnceLock::new(),
+            run_records: OnceLock::new(),
+            progress_events: OnceLock::new(),
         })
+    }
+
+    /// Wires the run journal and the progress invalidations (`aiden serve`'s recorders).
+    pub fn attach_run_records(&self, records: RunRecorders, events: Arc<ChatProgressEvents>) {
+        self.run_records.set(records).ok();
+        self.progress_events.set(events).ok();
     }
 
     /// Tells run-state listeners a phone run settled: `failed` for an error, `done` otherwise,
@@ -97,6 +112,9 @@ impl TurnBook {
     /// Drops a finished (or refused) stream's route and its owner entry, so the book holds only
     /// live streams.
     fn forget(&self, stream_id: &str) {
+        if let Some(records) = self.run_records.get() {
+            records.settle(stream_id);
+        }
         if let Some(route) = lock(&self.routes).remove(stream_id) {
             lock(&self.owners).remove(route.controller.owner.document_id());
             // Terminal cleanup revokes the owner's authority (`controller.invalidate()`).
@@ -173,12 +191,21 @@ impl GenerationSink for TurnBook {
             };
         }
         if let Some((channel, payload)) = notification_of(&event) {
+            if let Some(records) = self.run_records.get() {
+                records.publish(&event.stream_id, channel, &Value::Object(payload.clone()));
+            }
             route.controller.owner.send(channel, &Value::Object(payload)).ok();
         }
         let chat_id = route.chat_id.clone();
         drop(routes);
         if terminal {
             self.forget(&event.stream_id);
+            if let Some(records) = self.run_records.get() {
+                records.settle(&event.stream_id);
+            }
+            if let Some(events) = self.progress_events.get() {
+                events.settle(&chat_id, &event.stream_id);
+            }
             let failed = matches!(event.body, GenerationEventBody::Error { .. });
             self.publish_settled(&event.stream_id, &chat_id, failed);
         }
@@ -239,6 +266,25 @@ impl Turns {
     /// The started generation service, once attached (a phone's steer/follow-up admission).
     pub fn service(&self) -> Option<GenerationService> {
         self.service.get().map(|(service, _)| service.clone())
+    }
+
+    /// `llmClient.cancel(runId, "user_stop")` for a host-run control: the run's remote owner, so
+    /// the phone's Stop and a desktop controller's Stop reach the same cancellation.
+    pub fn cancel_host_run(&self, stream_id: &str) -> bool {
+        let Some((_, commands)) = self.service.get() else { return false };
+        let Some(owner) =
+            lock(&self.book.routes).get(stream_id).map(|route| route.controller.owner.as_generation_owner())
+        else {
+            return false;
+        };
+        commands.send(AgentCommand::Cancel { stream_id: stream_id.to_owned(), owner, origin: CancelOrigin::UserStop })
+    }
+
+    /// The owner a run's questionnaire answers under.
+    pub fn owner_document_for_run(&self, stream_id: &str) -> String {
+        lock(&self.book.routes)
+            .get(stream_id)
+            .map_or_else(String::new, |route| route.controller.owner.document_id().to_owned())
     }
 
     /// Connects the started service.
@@ -305,6 +351,12 @@ impl RemoteTurnRoutes for Turns {
     }
 
     fn register(&self, start: &TurnStart, controller: Arc<RemoteGenerationOwnerController>) {
+        if let Some(records) = self.book.run_records.get() {
+            records.begin(&start.stream_id, &start.chat_id, RunRecordOrigin::Remote);
+        }
+        if let Some(events) = self.book.progress_events.get() {
+            events.begin(&start.chat_id, &start.stream_id);
+        }
         lock(&self.book.owners).insert(controller.owner.document_id().to_owned(), start.device_id.clone());
         lock(&self.book.routes).insert(
             start.stream_id.clone(),
@@ -669,6 +721,7 @@ mod tests {
                 attachments: Vec::new(),
                 skill: None,
                 question_prompts_unavailable: false,
+                inline_visuals: None,
             })
             .await;
         assert!(matches!(result, Err(TurnRefusal::Failed(_))));

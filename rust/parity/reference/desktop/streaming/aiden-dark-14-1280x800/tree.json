@@ -77,6 +77,19 @@
                               "name": "New chat in…",
                               "states": [],
                               "children": []
+                            },
+                            {
+                              "role": "button",
+                              "name": "Scheduled",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Scheduled",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
                             }
                           ]
                         },
@@ -714,6 +727,12 @@
                                               "children": []
                                             }
                                           ]
+                                        },
+                                        {
+                                          "role": "button",
+                                          "name": "Start voice input",
+                                          "states": [],
+                                          "children": []
                                         },
                                         {
                                           "role": "button",

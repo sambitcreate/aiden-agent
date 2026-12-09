@@ -576,3 +576,55 @@ fn copy_rejects_malformed_visible_fields_and_unbounded_retained_metadata() {
         .unwrap_err();
     assert!(error.to_string().to_lowercase().contains("provider identifier"), "{error}");
 }
+
+/// ts: native visuals persist across restart, drop malformed entries, and survive a copy
+#[test]
+fn native_visuals_persist_across_restart_drop_malformed_entries_and_survive_a_copy() {
+    let dir = Scratch::new("aiden-chat-ui-");
+    let st = store(dir.path());
+    let chat = st
+        .create(NewChat {
+            title: Some("Native".into()),
+            workspace_id: Some("w".into()),
+            provider_id: Some("p".into()),
+            model: Some("m".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let chat_id = id(&chat);
+    st.append_message(&chat_id, &json!({ "role": "user", "content": "Show it" }), AppendMeta::default()).unwrap();
+    let native_visual = json!({
+        "version": 1,
+        "kind": "ui",
+        "id": "ui-abc",
+        "title": "Board",
+        "catalogVersion": 1,
+        "tree": { "t": "Visual", "k": "0", "c": [{ "t": "Text", "k": "0.0", "c": [{ "t": "#text", "k": "0.0.0", "s": "Hi" }] }] },
+        "fallbackText": "Hi"
+    });
+    let mut bad = native_visual.clone();
+    bad.as_object_mut().unwrap().insert("id", "ui-bad".into());
+    bad.as_object_mut().unwrap().remove("tree");
+    let mut wide = native_visual.clone();
+    wide.as_object_mut().unwrap().insert("id", "ui-wide".into());
+    wide.as_object_mut().unwrap().insert("layout", "wide".into());
+
+    st.append_message(
+        &chat_id,
+        &json!({ "role": "assistant", "content": "Here", "uiVisuals": [native_visual, bad, wide] }),
+        AppendMeta::default(),
+    )
+    .unwrap();
+
+    let restarted = store(dir.path());
+    let stored_chat = restarted.get(&chat_id).unwrap().unwrap();
+    let stored = &messages(&stored_chat)[1];
+    let stored_visuals = stored.get("uiVisuals").and_then(Value::as_array).unwrap();
+    let ids: Vec<&str> = stored_visuals.iter().filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
+    assert_eq!(ids, vec!["ui-abc", "ui-wide"]);
+    assert_eq!(stored_visuals[1].get("layout").and_then(Value::as_str), Some("wide"));
+
+    let clone =
+        st.copy_visible_history_with(CopyVisibleHistory { source_chat_id: &chat_id, ..Default::default() }).unwrap();
+    assert_eq!(messages(&clone)[1].get("uiVisuals"), stored.get("uiVisuals"));
+}

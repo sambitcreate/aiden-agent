@@ -16,16 +16,24 @@ use aiden_json::{Object, Value};
 use aiden_remote_crypto::RandomSource;
 use aiden_remote_host::HostError;
 use aiden_remote_host::pairing::{
-    DesktopPairing, PairingDependencies, PairingService, PairingState, PairingStatus, PairingTransport,
+    DesktopPairing, PairingDependencies, PairingDevices, PairingService, PairingState, PairingStatus, PairingTransport,
 };
-use aiden_remote_host::state::{ConnectionMode, StateDocument, StateRegistry, TailscaleOwnership};
+use aiden_remote_host::pairing_requests::{
+    PairingAdmissionWindow, PairingRequestDecision, PairingRequestDecisionResult, PairingRequestDependencies,
+    PairingRequestPrompt, PairingRequestService, PairingRequestTransport as RequestTransport,
+    PairingRequestTransportIdentity, PairingRequestTrust,
+};
+use aiden_remote_host::state::{
+    ConnectionMode, IssueDeviceInput, IssuedCredential, StateDocument, StateRegistry, TailscaleOwnership,
+};
 use aiden_remote_host::streams::StreamService;
 use aiden_remote_host::util::BoxFut;
+use aiden_remote_tls::{ProbeFailure, TlsEndpointError, classify_tls_endpoint_failure};
 use tokio_util::sync::CancellationToken;
 
 use crate::chats::ChatService;
 use crate::loopback_ports::{PortRegistration, register_listening_port};
-use crate::router::{RequestLog, Router, RouterDeps, UsageSource};
+use crate::router::{RequestLog, Router, RouterDeps, RouterExtensions, UsageSource};
 use crate::server::{Admit, BindMode, ListenerOptions, RunningServer, TlsConfigCell};
 use crate::sse::SseTiming;
 use aiden_remote_host::ports::{ModelsPort, WorkspacesPort};
@@ -37,6 +45,8 @@ const BASE_PATH: &str = aiden_remote_proto::BASE_PATH;
 pub const BONJOUR_START_FAILED: &str = "Local network discovery could not start. Restart Remote Access to try again.";
 /// The status error after Bonjour stopped on its own.
 pub const BONJOUR_STOPPED: &str = "Local network discovery stopped unexpectedly. Restart Remote Access to try again.";
+/// How long a probed Serve certificate pin is reused for connection requests.
+const TAILSCALE_PIN_CACHE_MS: i64 = 60_000;
 
 /// Why a Remote Access operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +65,9 @@ pub enum AccessError {
     /// Anything else, with its safe message.
     #[error("{0}")]
     Failed(String),
+    /// `AidenRemoteTlsEndpointError`: a classified Tailscale HTTPS probe failure.
+    #[error("{0}")]
+    TlsEndpoint(TlsEndpointError),
 }
 
 impl AccessError {
@@ -66,11 +79,25 @@ impl AccessError {
     pub fn code(&self) -> Option<&'static str> {
         matches!(self, Self::PortInUse { .. } | Self::RelocationPreflight).then_some("remote_port_in_use")
     }
+
+    /// The classified TLS endpoint code, when the failure was a probe.
+    pub fn tls_code(&self) -> Option<&'static str> {
+        match self {
+            Self::TlsEndpoint(error) => Some(error.code.as_str()),
+            _ => None,
+        }
+    }
 }
 
 impl From<HostError> for AccessError {
     fn from(error: HostError) -> Self {
         Self::Failed(error.to_string())
+    }
+}
+
+impl From<TlsEndpointError> for AccessError {
+    fn from(error: TlsEndpointError) -> Self {
+        Self::TlsEndpoint(error)
     }
 }
 
@@ -154,6 +181,19 @@ pub struct TailscaleStatus {
     pub error_code: Option<String>,
     /// Canonical Aiden Serve targets configured on this machine (`target`, loopback port).
     pub serve_targets: Vec<(String, u32)>,
+    /// The parsed `tailscale serve status --json` document, when the controller reports it.
+    pub serve_status: Option<crate::tailscale::route::TailscaleStatus>,
+}
+
+impl TailscaleStatus {
+    /// The canonical Aiden Serve targets: the parsed document when available, else the
+    /// controller's already-derived list.
+    fn canonical_targets(&self) -> Vec<(String, u32)> {
+        match &self.serve_status {
+            Some(serve) => crate::tailscale::route::aiden_tailscale_canonical_loopback_targets(serve),
+            None => self.serve_targets.clone(),
+        }
+    }
 }
 
 /// `AidenTailscaleRouteAssessment`.
@@ -174,6 +214,18 @@ pub struct RouteInspection {
     /// The route assessment.
     pub assessment: RouteAssessment,
 }
+
+/// `AidenTailscaleTakeoverReview`: the main-owned token a confirmed takeover submits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailscaleTakeoverReview {
+    /// The one-time token.
+    pub token: String,
+    /// Wall-clock expiry.
+    pub expires_at: i64,
+}
+
+/// Persists a confirmed ownership record (TS `commitTailscaleOutcome`).
+pub type PersistOwnership = Arc<dyn Fn(TailscaleOwnership) -> BoxFut<'static, Result<(), String>> + Send + Sync>;
 
 /// The Tailscale Serve route controller (`AidenRemoteTailscaleController`). `connect` and
 /// `disconnect` change only Aiden's own route; the manager persists the ownership.
@@ -204,6 +256,27 @@ pub trait TailscalePort: Send + Sync {
     ) -> BoxFut<'_, Result<TailscaleOwnership, String>>;
     /// `disconnect(target, ownership)`.
     fn disconnect(&self, target: String, ownership: TailscaleOwnership) -> BoxFut<'_, Result<(), String>>;
+    /// `reviewTakeover(target, ownership)`, when the controller offers it.
+    fn review_takeover(
+        &self,
+        _target: String,
+        _ownership: Option<TailscaleOwnership>,
+    ) -> Option<BoxFut<'_, Result<TailscaleTakeoverReview, String>>> {
+        None
+    }
+    /// `takeOver(target, token, persist)`, when the controller offers it.
+    fn take_over(
+        &self,
+        _target: String,
+        _token: String,
+        _persist: PersistOwnership,
+    ) -> Option<BoxFut<'_, Result<TailscaleOwnership, String>>> {
+        None
+    }
+    /// `reconcilePendingOutcome()`, when the controller offers it.
+    fn reconcile_pending_outcome(&self) -> Option<BoxFut<'_, Result<&'static str, String>>> {
+        None
+    }
 }
 
 /// No Tailscale controller: the desktop host serves Local Network only until v0.3 (remote.md
@@ -286,6 +359,41 @@ pub type AfterListenerBound = Arc<dyn Fn(Transport, u16) -> BoxFut<'static, ()> 
 /// Resolves a public HTTPS endpoint's key pin from its DNS name and port.
 pub type ResolveEndpointPin = Arc<dyn Fn(String, u16) -> BoxFut<'static, Result<String, String>> + Send + Sync>;
 
+/// `pairingRequestSettings`: the persisted "Accept connection requests" choice, device
+/// issuance/revocation for approved requests, and the two change notifications attached to it.
+#[derive(Clone)]
+pub struct PairingRequestSettingsPort {
+    /// `load()`.
+    pub load: Arc<dyn Fn() -> BoxFut<'static, Result<bool, String>> + Send + Sync>,
+    /// `save(accept)`.
+    pub save: Arc<dyn Fn(bool) -> BoxFut<'static, Result<(), String>> + Send + Sync>,
+    /// `revokeDevice(deviceId)`: the runtime revocation, not a bare state write.
+    pub revoke_device: Arc<dyn Fn(String) -> BoxFut<'static, Result<bool, String>> + Send + Sync>,
+    /// `notifyPairingRequestsChanged`.
+    pub notify_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// `notifyPairingChanged`.
+    pub notify_pairing_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Device issuance for connection requests: issuance through the registry, revocation through
+/// the host's runtime transaction.
+struct RequestDevices {
+    registry: Arc<StateRegistry>,
+    revoke: Arc<dyn Fn(String) -> BoxFut<'static, Result<bool, String>> + Send + Sync>,
+}
+
+impl PairingDevices for RequestDevices {
+    fn issue_device(&self, input: IssueDeviceInput) -> BoxFut<'_, aiden_remote_host::HostResult<IssuedCredential>> {
+        Box::pin(self.registry.issue_device(input))
+    }
+
+    fn revoke_device<'a>(&'a self, device_id: &'a str) -> BoxFut<'a, aiden_remote_host::HostResult<bool>> {
+        let revoke = Arc::clone(&self.revoke);
+        let device_id = device_id.to_owned();
+        Box::pin(async move { revoke(device_id).await.map_err(HostError::msg) })
+    }
+}
+
 /// `AidenRemoteServiceOptions`.
 #[derive(Clone)]
 pub struct RemoteAccessOptions {
@@ -360,6 +468,8 @@ pub struct AccessStatus {
     pub error_code: Option<String>,
     /// A safe error for Settings.
     pub error: Option<String>,
+    /// The persisted "Accept connection requests" choice, on hosts that serve requests.
+    pub accept_pairing_requests: Option<bool>,
 }
 
 impl AccessStatus {
@@ -384,6 +494,9 @@ impl AccessStatus {
         optional("tailscaleErrorCode", &self.tailscale_error_code, &mut out);
         out.insert("pairedDeviceCount", Value::from(self.paired_device_count as i64));
         out.insert("approvedRootCount", Value::from(self.approved_root_count as i64));
+        if let Some(accept) = self.accept_pairing_requests {
+            out.insert("acceptPairingRequests", accept.into());
+        }
         optional("errorCode", &self.error_code, &mut out);
         optional("error", &self.error, &mut out);
         Value::Object(out)
@@ -446,6 +559,17 @@ struct Inner {
     active: Arc<Mutex<Option<(ConnectionMode, String)>>>,
     errors: Mutex<Errors>,
     setup_in_flight: AtomicBool,
+    /// The v0.3 router surfaces this host wires (pairing requests, workspaces, files, git,
+    /// schedules, host feed, progress); empty keeps the v0.1 router exactly as before.
+    extensions: Mutex<RouterExtensions>,
+    /// `options.pairingRequestSettings`, when this host serves desktop connection requests.
+    pairing_request_settings: Mutex<Option<PairingRequestSettingsPort>>,
+    /// The live connection-request service for the current listeners.
+    pairing_requests: Mutex<Option<Arc<PairingRequestService>>>,
+    /// `acceptPairingRequests`: the persisted choice, loaded once per process.
+    accept_pairing_requests: Mutex<Option<bool>>,
+    /// `tailscalePinCache`: the last probed Serve certificate pin for connection requests.
+    tailscale_pin_cache: Mutex<Option<(String, String, i64)>>,
 }
 
 /// The desktop Remote Access manager.
@@ -510,8 +634,88 @@ impl RemoteAccessService {
                 active: Arc::new(Mutex::new(None)),
                 errors: Mutex::new(Errors::default()),
                 setup_in_flight: AtomicBool::new(false),
+                extensions: Mutex::new(RouterExtensions::default()),
+                pairing_request_settings: Mutex::new(None),
+                pairing_requests: Mutex::new(None),
+                accept_pairing_requests: Mutex::new(None),
+                tailscale_pin_cache: Mutex::new(None),
             }),
         }
+    }
+
+    /// Wires the v0.3 host surfaces into every router this manager builds, including a live
+    /// listener restarted after a settings change. Empty extensions keep the v0.1 router.
+    pub fn set_router_extensions(&self, extensions: RouterExtensions) {
+        *lock(&self.inner.extensions) = extensions;
+    }
+
+    /// `options.pairingRequestSettings`: serve `/pairing/requests*` from this host. Turning the
+    /// setting off cancels open requests and refuses new ones; stopping Remote Access revokes an
+    /// approval nobody collected.
+    pub fn with_pairing_requests(&self, settings: PairingRequestSettingsPort) {
+        *lock(&self.inner.pairing_request_settings) = Some(settings);
+    }
+
+    /// Whether this host serves desktop connection requests at all.
+    pub fn serves_pairing_requests(&self) -> bool {
+        lock(&self.inner.pairing_request_settings).is_some()
+    }
+
+    /// `loadPairingRequestSetting()`: the persisted choice, read once.
+    async fn load_pairing_request_setting(&self) -> AccessResult<bool> {
+        let settings = lock(&self.inner.pairing_request_settings).clone();
+        let Some(settings) = settings else {
+            return Ok(true);
+        };
+        if let Some(accept) = *lock(&self.inner.accept_pairing_requests) {
+            return Ok(accept);
+        }
+        let accept = (settings.load)().await.map_err(AccessError::msg)?;
+        *lock(&self.inner.accept_pairing_requests) = Some(accept);
+        Ok(accept)
+    }
+
+    /// `setAcceptPairingRequests(accept)`: persist, cancel open requests when turned off.
+    pub async fn set_accept_pairing_requests(&self, accept: bool) -> AccessResult<()> {
+        let settings = lock(&self.inner.pairing_request_settings).clone();
+        let Some(settings) = settings else {
+            return Err(AccessError::msg("Connection requests are not available on this computer."));
+        };
+        let _live = self.queue().await;
+        (settings.save)(accept).await.map_err(AccessError::msg)?;
+        *lock(&self.inner.accept_pairing_requests) = Some(accept);
+        if !accept && let Some(requests) = lock(&self.inner.pairing_requests).clone() {
+            requests.cancel_open();
+        }
+        if let Some(notify) = &settings.notify_changed {
+            notify();
+        }
+        Ok(())
+    }
+
+    /// `listPairingRequests()`: promises waiting for a decision, oldest first.
+    pub fn list_pairing_requests(&self) -> Vec<PairingRequestPrompt> {
+        lock(&self.inner.pairing_requests).as_ref().map_or_else(Vec::new, |requests| requests.list())
+    }
+
+    /// Cancel every open connection request (the setting was turned off).
+    pub fn cancel_open_pairing_requests(&self) {
+        if let Some(requests) = lock(&self.inner.pairing_requests).clone() {
+            requests.cancel_open();
+        }
+    }
+
+    /// `respondPairingRequest(requestId, decision)`: `None` when it no longer exists.
+    pub async fn respond_pairing_request(
+        &self,
+        request_id: &str,
+        decision: PairingRequestDecision,
+    ) -> AccessResult<Option<PairingRequestDecisionResult>> {
+        let requests = lock(&self.inner.pairing_requests).clone();
+        let Some(requests) = requests else {
+            return Ok(None);
+        };
+        requests.respond(request_id, decision).await.map_err(AccessError::from)
     }
 
     fn state(&self) -> &StateRegistry {
@@ -589,56 +793,93 @@ impl RemoteAccessService {
         };
         let active = Arc::clone(&self.inner.active);
         *lock(&active) = Some((state.connection_mode, state.display_name.clone()));
+        let support = crate::devices::HostSupport {
+            stream_replay: api.chats.is_some() && api.streams.is_some(),
+            skills: api.chats.as_ref().is_some_and(|chats| chats.supports_skills()),
+            questions: api.streams.as_ref().is_some_and(|streams| streams.supports_question_prompts()),
+            bots: false,
+        };
+        // Every pairing-window change cancels open connection requests, exactly like the TS
+        // `onStatusChanged` callback, and tells Settings the pairing surface moved.
+        let pairing_changed = {
+            let weak = Arc::downgrade(&self.inner);
+            Arc::new(move || {
+                let Some(inner) = weak.upgrade() else { return };
+                if let Some(requests) = lock(&inner.pairing_requests).clone() {
+                    requests.cancel_open();
+                }
+                if let Some(settings) = lock(&inner.pairing_request_settings).as_ref()
+                    && let Some(notify) = &settings.notify_pairing_changed
+                {
+                    notify();
+                }
+            }) as Arc<dyn Fn() + Send + Sync>
+        };
         let pairing = {
             let active = Arc::clone(&active);
             let fallback = state.display_name.clone();
+            let mut hooks = crate::devices::pairing_hooks(
+                support,
+                Arc::new(move || lock(&active).as_ref().map_or_else(|| fallback.clone(), |(_, name)| name.clone())),
+            );
+            hooks.on_status_changed = Arc::clone(&pairing_changed);
+            // TS: "Desktop pairing earns host-wide run authority only where it is served"
+            // (`hostFeed && hostRuns && chats`), as for connection requests.
+            let host_capabilities = api.chats.is_some() && {
+                let extensions = lock(&self.inner.extensions);
+                (extensions.host_feed.is_some() || extensions.host_feed_live.is_some())
+                    && extensions.host_runs.is_some()
+            };
+            hooks.host_capabilities_supported = Arc::new(move || host_capabilities);
             Arc::new(PairingService::new(
                 &state.instance_id,
                 Arc::clone(&options.state) as _,
                 PairingDependencies { now: Arc::clone(&options.now), random: Arc::clone(&options.random) },
-                crate::devices::pairing_hooks(
-                    crate::devices::HostSupport {
-                        stream_replay: api.chats.is_some() && api.streams.is_some(),
-                        skills: api.chats.as_ref().is_some_and(|chats| chats.supports_skills()),
-                        questions: api.streams.as_ref().is_some_and(|streams| streams.supports_question_prompts()),
-                        bots: false,
-                    },
-                    Arc::new(move || lock(&active).as_ref().map_or_else(|| fallback.clone(), |(_, name)| name.clone())),
-                ),
+                hooks,
             ))
         };
+        let pairing_requests = self.build_pairing_requests(&state, &pairing, support, &api).await?;
         // One router per bound pair: stopping a rolled-back candidate cancels its shutdown token,
         // which must not reach the pair that is kept.
+        let extensions = {
+            let mut extensions = lock(&self.inner.extensions).clone();
+            extensions.pairing_requests.clone_from(&pairing_requests);
+            extensions
+        };
+        *lock(&self.inner.pairing_requests) = pairing_requests;
         let make_router = || {
             let display = Arc::clone(&active);
             let display_fallback = state.display_name.clone();
             let mode = Arc::clone(&active);
             let mode_fallback = state.connection_mode;
-            Arc::new(Router::new(RouterDeps {
-                instance_id: state.instance_id.clone(),
-                display_name: Arc::new(move || {
-                    lock(&display).as_ref().map_or_else(|| display_fallback.clone(), |(_, name)| name.clone())
-                }),
-                app_version: options.app_version.clone(),
-                platform: options.platform.clone(),
-                host_platform: options.host_platform,
-                host_kind: options.host_kind,
-                connection_mode: Arc::new(move || {
-                    lock(&mode).as_ref().map_or(mode_fallback, |(mode, _)| *mode).as_str().to_owned()
-                }),
-                devices: Arc::clone(&options.state) as _,
-                pairing: Some(Arc::clone(&pairing)),
-                chats: api.chats.clone(),
-                streams: api.streams.clone(),
-                workspaces: api.workspaces.clone(),
-                models: api.models.clone(),
-                usage: api.usage.clone(),
-                now: Arc::clone(&options.now),
-                random: Arc::clone(&options.random),
-                log: Arc::clone(&options.log),
-                sse: options.sse,
-                shutdown: CancellationToken::new(),
-            }))
+            Arc::new(
+                Router::new(RouterDeps {
+                    instance_id: state.instance_id.clone(),
+                    display_name: Arc::new(move || {
+                        lock(&display).as_ref().map_or_else(|| display_fallback.clone(), |(_, name)| name.clone())
+                    }),
+                    app_version: options.app_version.clone(),
+                    platform: options.platform.clone(),
+                    host_platform: options.host_platform,
+                    host_kind: options.host_kind,
+                    connection_mode: Arc::new(move || {
+                        lock(&mode).as_ref().map_or(mode_fallback, |(mode, _)| *mode).as_str().to_owned()
+                    }),
+                    devices: Arc::clone(&options.state) as _,
+                    pairing: Some(Arc::clone(&pairing)),
+                    chats: api.chats.clone(),
+                    streams: api.streams.clone(),
+                    workspaces: api.workspaces.clone(),
+                    models: api.models.clone(),
+                    usage: api.usage.clone(),
+                    now: Arc::clone(&options.now),
+                    random: Arc::clone(&options.random),
+                    log: Arc::clone(&options.log),
+                    sse: options.sse,
+                    shutdown: CancellationToken::new(),
+                })
+                .with_extensions(extensions.clone()),
+            )
         };
 
         let may_move_fresh =
@@ -647,7 +888,7 @@ impl RemoteAccessService {
         let mut reserved: Vec<u32> = Vec::new();
         match options.tailscale.status().await {
             Ok(status) => {
-                for (target, port) in status.serve_targets {
+                for (target, port) in status.canonical_targets() {
                     if state.tailscale_ownership.as_ref().is_none_or(|owned| owned.target != target) {
                         reserved.push(port);
                     }
@@ -787,6 +1028,80 @@ impl RemoteAccessService {
         crate::bonjour::discovery_hostname_hint(&self.inner.options.hostname)
     }
 
+    /// `new AidenRemotePairingRequestService({...})`: the live connection-request service for
+    /// this listener pair, with the persisted setting loaded before the first request can arrive.
+    async fn build_pairing_requests(
+        &self,
+        state: &StateDocument,
+        pairing: &Arc<PairingService>,
+        support: crate::devices::HostSupport,
+        api: &RemoteApi,
+    ) -> AccessResult<Option<Arc<PairingRequestService>>> {
+        let Some(settings) = lock(&self.inner.pairing_request_settings).clone() else {
+            return Ok(None);
+        };
+        self.load_pairing_request_setting().await?;
+        let devices: Arc<dyn PairingDevices> = Arc::new(RequestDevices {
+            registry: Arc::clone(&self.inner.options.state),
+            revoke: Arc::clone(&settings.revoke_device),
+        });
+        let weak_accepting = Arc::downgrade(&self.inner);
+        let weak_transport = Arc::downgrade(&self.inner);
+        let pair = Arc::clone(pairing);
+        let display = Arc::clone(&self.inner.active);
+        let fallback_name = state.display_name.clone();
+        let changed = settings.notify_changed.clone();
+        // TS `hostCapabilitiesSupported`: `hostFeed && hostRuns && chats` (either host-feed seam).
+        let host_capabilities = api.chats.is_some() && {
+            let extensions = lock(&self.inner.extensions);
+            (extensions.host_feed.is_some() || extensions.host_feed_live.is_some()) && extensions.host_runs.is_some()
+        };
+        let progress = support;
+        Ok(Some(Arc::new(PairingRequestService::new(PairingRequestDependencies {
+            instance_id: state.instance_id.clone(),
+            devices,
+            accepting: Arc::new(move || {
+                weak_accepting.upgrade().is_some_and(|inner| lock(&inner.accept_pairing_requests).unwrap_or(true))
+            }),
+            admission: Arc::new(move || {
+                pair.admission_window().map(|(id, expires_at)| PairingAdmissionWindow { id, expires_at })
+            }),
+            resolve_transport: Arc::new(move |transport| {
+                let service = weak_transport.upgrade().map(|inner| RemoteAccessService { inner });
+                Box::pin(async move {
+                    let Some(service) = service else {
+                        return Err("Aiden Remote is unavailable.".to_owned());
+                    };
+                    let (endpoint, pin, ca) = service
+                        .pairing_request_identity(match transport {
+                            RequestTransport::Lan => PairingTransport::Lan,
+                            RequestTransport::Tailscale => PairingTransport::Tailscale,
+                        })
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    Ok(PairingRequestTransportIdentity {
+                        endpoint,
+                        server_spki_sha256: pin,
+                        trust: ca.map_or(PairingRequestTrust::System, |ca_certificate_der_base64| {
+                            PairingRequestTrust::PrivateCa { ca_certificate_der_base64 }
+                        }),
+                    })
+                })
+            }),
+            display_name: Arc::new(move || {
+                lock(&display).as_ref().map_or_else(|| fallback_name.clone(), |(_, name)| name.clone())
+            }),
+            bot_capabilities_supported: Arc::new(|| false),
+            host_capabilities_supported: Arc::new(move || host_capabilities),
+            progress_capability_supported: Some(Arc::new(move |capability| progress.offers(capability))),
+            on_changed: changed,
+            now: Arc::clone(&self.inner.options.now),
+            random: Arc::clone(&self.inner.options.random),
+            schedule: None,
+            poll_timeout_ms: None,
+        }))))
+    }
+
     async fn publish_bonjour(&self, input: BonjourInput) -> AccessResult<()> {
         let weak = Arc::downgrade(&self.inner);
         let failed = (input.instance_id.clone(), input.port);
@@ -813,9 +1128,12 @@ impl RemoteAccessService {
     }
 
     async fn stop_listeners(&self, live: &mut Option<Live>) {
+        let requests = lock(&self.inner.pairing_requests).take();
         if let Some(pairing) = lock(&self.inner.pairing).take() {
+            // Cancels open connection requests through the pairing-changed hook.
             pairing.close(None);
         }
+        *lock(&self.inner.tailscale_pin_cache) = None;
         self.inner.options.bonjour.stop();
         *lock(&self.inner.active) = None;
         if let Some(running) = live.take() {
@@ -823,6 +1141,15 @@ impl RemoteAccessService {
             running.companion.stop(Duration::ZERO).await;
             if let Some(settle) = running.settle {
                 settle().await;
+            }
+        }
+        // Undelivered approvals are revoked: nobody can collect them any more.
+        if let Some(requests) = requests {
+            requests.close().await;
+            if let Some(settings) = lock(&self.inner.pairing_request_settings).as_ref()
+                && let Some(notify) = &settings.notify_changed
+            {
+                notify();
             }
         }
     }
@@ -926,6 +1253,14 @@ impl RemoteAccessService {
         if let Some((active_mode, _)) = lock(&self.inner.active).as_mut() {
             *active_mode = mode;
         }
+        // Sockets accepted by a transport that is now inactive are closed at once (TS
+        // `destroyConnections`), so a keep-alive client cannot outlive the mode change.
+        if mode == ConnectionMode::Tailscale {
+            running.lan.disconnect_connections();
+        }
+        if mode == ConnectionMode::Lan {
+            running.companion.disconnect_connections();
+        }
         if previously && !advertise {
             self.inner.options.bonjour.stop();
         } else if !previously && advertise {
@@ -1025,6 +1360,88 @@ impl RemoteAccessService {
         Ok(())
     }
 
+    /// `reviewTailscaleTakeover()`: another Aiden profile's route, reviewed by the main process
+    /// only. The review persists nothing; a confirmed takeover records the new ownership.
+    pub async fn review_tailscale_takeover(&self) -> AccessResult<TailscaleTakeoverReview> {
+        let live = self.queue().await;
+        let state = self.state().snapshot().await?;
+        if state.tailscale_pending_outcome.is_some() {
+            return Err(AccessError::msg("tailscale_reconciliation_required"));
+        }
+        if !state.enabled || !serves_tailscale(state.connection_mode) || live.is_none() {
+            return Err(AccessError::msg("tailscale_takeover_unavailable"));
+        }
+        let Some(review) =
+            self.inner.options.tailscale.review_takeover(loopback_target(&state), state.tailscale_ownership.clone())
+        else {
+            return Err(AccessError::msg("tailscale_takeover_unavailable"));
+        };
+        review.await.map_err(AccessError::msg)
+    }
+
+    /// `takeOverTailscale(token)`: the confirmed takeover records the ownership record.
+    pub async fn take_over_tailscale(&self, token: &str) -> AccessResult<()> {
+        let live = self.queue().await;
+        let state = self.state().snapshot().await?;
+        if state.tailscale_pending_outcome.is_some() {
+            return Err(AccessError::msg("tailscale_reconciliation_required"));
+        }
+        if !state.enabled || !serves_tailscale(state.connection_mode) || live.is_none() {
+            return Err(AccessError::msg("tailscale_takeover_unavailable"));
+        }
+        let registry = Arc::clone(&self.inner.options.state);
+        let persist: PersistOwnership = Arc::new(move |ownership| {
+            let registry = Arc::clone(&registry);
+            Box::pin(async move {
+                registry.commit_tailscale_outcome(Some(ownership)).await.map_err(|error| error.to_string())
+            })
+        });
+        let Some(taken) = self.inner.options.tailscale.take_over(loopback_target(&state), token.to_owned(), persist)
+        else {
+            return Err(AccessError::msg("tailscale_takeover_unavailable"));
+        };
+        taken.await.map_err(AccessError::msg)?;
+        Ok(())
+    }
+
+    /// `reconcileTailscale()`: resolve a durable unknown outcome through the controller.
+    pub async fn reconcile_tailscale(&self) -> AccessResult<()> {
+        let live = self.queue().await;
+        let state = self.state().snapshot().await?;
+        if state.tailscale_pending_outcome.is_none() || !state.enabled || live.is_none() {
+            return Err(AccessError::msg("tailscale_reconciliation_unavailable"));
+        }
+        let Some(reconcile) = self.inner.options.tailscale.reconcile_pending_outcome() else {
+            return Err(AccessError::msg("tailscale_reconciliation_unavailable"));
+        };
+        reconcile.await.map(|_| ()).map_err(AccessError::msg)
+    }
+
+    /// `pairingRequestTransportIdentity(transport)`: the address and TLS identity a computer that
+    /// connects over `transport` reached, for a connection request's match code and sealed grant.
+    /// LAN requests trust Aiden's private CA; Tailscale requests trust the system roots.
+    pub async fn pairing_request_identity(
+        &self,
+        transport: PairingTransport,
+    ) -> AccessResult<(String, String, Option<String>)> {
+        let state = self.state().snapshot().await?;
+        let identity = {
+            let live = self.queue().await;
+            live.as_ref().map(|running| running.identity.clone())
+        };
+        let Some(identity) = identity else {
+            return Err(AccessError::msg("Aiden Remote is enabled, but its local service is not running."));
+        };
+        let (endpoint, pin) = self.transport_endpoint(transport, &state, &identity, true).await?;
+        let trust = (transport == PairingTransport::Lan).then(|| identity.ca_certificate_der_base64.clone());
+        Ok((endpoint, pin, trust))
+    }
+
+    /// `pairingAdmissionWindow()`: the live Add-device window a connection request may join.
+    pub fn pairing_admission_window(&self) -> Option<(String, i64)> {
+        lock(&self.inner.pairing).as_ref().and_then(|pairing| pairing.admission_window())
+    }
+
     /// `disconnectTailscale()`.
     pub async fn disconnect_tailscale(&self) -> AccessResult<()> {
         let _live = self.queue().await;
@@ -1053,7 +1470,7 @@ impl RemoteAccessService {
                 "Aiden Remote is enabled, but its local service is not running. Check Connection settings before pairing.",
             ));
         };
-        let (endpoint, pin) = self.transport_endpoint(transport, &state, &running.identity).await?;
+        let (endpoint, pin) = self.transport_endpoint(transport, &state, &running.identity, false).await?;
         let opened = pairing.begin(&endpoint, &pin, transport)?;
         let qr_payload = match pairing_qr_payload(&opened.bootstrap, transport, &running.identity) {
             Ok(payload) => payload,
@@ -1074,6 +1491,7 @@ impl RemoteAccessService {
         transport: PairingTransport,
         state: &StateDocument,
         identity: &ServedIdentity,
+        cached_tailscale_pin: bool,
     ) -> AccessResult<(String, String)> {
         if transport == PairingTransport::Lan {
             if !serves_lan(state.connection_mode) {
@@ -1100,15 +1518,26 @@ impl RemoteAccessService {
             Some(inspection) => inspection.connection_status.clone(),
             None => tailscale.status().await.map_err(AccessError::msg)?,
         };
-        let assessment = match inspection.map(|inspection| inspection.assessment) {
-            Some(assessment) => Some(assessment),
-            None => match tailscale.assess_route(target, Some(owned)) {
-                Some(assess) => Some(assess.await.map_err(AccessError::msg)?),
-                None => None,
+        let connected = match &inspection {
+            Some(inspection) => inspection.assessment.state == "owned" && inspection.assessment.error_code.is_none(),
+            None => match tailscale.assess_route(target.clone(), Some(owned.clone())) {
+                Some(assess) => {
+                    let assessment = assess.await.map_err(AccessError::msg)?;
+                    assessment.state == "owned" && assessment.error_code.is_none()
+                }
+                // Without an assessment, the exact owned route is the plan's no-op.
+                None => match (&status.serve_status, status.https_available) {
+                    (Some(serve), Some(https)) => crate::tailscale::route::plan_aiden_tailscale_connect(
+                        serve,
+                        &target,
+                        state.tailscale_ownership.as_ref(),
+                        https,
+                    )
+                    .is_ok_and(|plan| plan.action == crate::tailscale::route::RoutePlanAction::Noop),
+                    _ => false,
+                },
             },
         };
-        let connected =
-            assessment.is_some_and(|assessment| assessment.state == "owned" && assessment.error_code.is_none());
         if !connected {
             return Err(AccessError::msg("The Tailscale route is not privately connected to this Aiden profile."));
         }
@@ -1118,7 +1547,19 @@ impl RemoteAccessService {
         let Some(resolve) = &self.inner.options.resolve_endpoint_pin else {
             return Err(AccessError::msg("tailscale_tls_unavailable"));
         };
-        let pin = resolve(dns_name.clone(), 443).await.map_err(AccessError::msg)?;
+        let cached = lock(&self.inner.tailscale_pin_cache).clone();
+        if cached_tailscale_pin
+            && let Some((cached_name, pin, expires_at)) = cached
+            && cached_name == dns_name
+            && (self.inner.options.now)() < expires_at
+        {
+            return Ok((format!("https://{dns_name}{BASE_PATH}"), pin));
+        }
+        let now = (self.inner.options.now)();
+        let pin = resolve(dns_name.clone(), 443)
+            .await
+            .map_err(|message| classify_tls_endpoint_failure(ProbeFailure::raw("", message)))?;
+        *lock(&self.inner.tailscale_pin_cache) = Some((dns_name.clone(), pin.clone(), now + TAILSCALE_PIN_CACHE_MS));
         Ok((format!("https://{dns_name}{BASE_PATH}"), pin))
     }
 
@@ -1332,6 +1773,19 @@ impl RemoteAccessService {
                 route_state = assessment.state;
                 error_code = assessment.error_code;
             } else if let Some(owned) = &state.tailscale_ownership
+                && let Some(serve) = &connection.serve_status
+            {
+                // No assessment surface: the exact owned route is the plan's no-op, which also
+                // requires the HTTPS 443 listener (TS `planAidenTailscaleConnect`).
+                connected = crate::tailscale::route::plan_aiden_tailscale_connect(
+                    serve,
+                    &target,
+                    Some(owned),
+                    connection.https_available == Some(true),
+                )
+                .is_ok_and(|plan| plan.action == crate::tailscale::route::RoutePlanAction::Noop);
+                route_state = if connected { "owned" } else { "unavailable" }.to_owned();
+            } else if let Some(owned) = &state.tailscale_ownership
                 && !connection.serve_targets.is_empty()
             {
                 connected =
@@ -1341,6 +1795,8 @@ impl RemoteAccessService {
                 route_state = "available".to_owned();
             }
         }
+        let accept_pairing_requests =
+            if self.serves_pairing_requests() { Some(self.load_pairing_request_setting().await?) } else { None };
         let errors = lock(&self.inner.errors);
         let tailscale_error_code = if errors.tailscale_permission_denied && !connected && error_code.is_none() {
             Some("permission_denied".to_owned())
@@ -1370,6 +1826,7 @@ impl RemoteAccessService {
                 .count(),
             error_code: errors.last_error_code.map(str::to_owned),
             error: errors.last_error.clone(),
+            accept_pairing_requests,
         })
     }
 }

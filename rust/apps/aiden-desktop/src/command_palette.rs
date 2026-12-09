@@ -884,6 +884,9 @@ pub fn close(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// `[data-new-chat-in-footer]`.
+pub const NEW_CHAT_IN_FOOTER_KEY: &str = "new-chat-in-footer";
+
 /// Activates `item` inside the command palette.
 pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
     if item.disabled {
@@ -1095,6 +1098,19 @@ pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if let Some(sel_id) = current
                 && let Some(item) = items.iter().find(|item| item.id == sel_id && !item.disabled)
             {
+                // NOTE R-worktrees: ⌥↵ on a New chat in… row opens the draft with New worktree
+                // selected (`openNewChatIn(workspaceId, { newWorktree: true })`).
+                if ev.mods.alt
+                    && state.mode == PaletteMode::Workspaces
+                    && let PaletteAction::SelectWorkspace(ws_id) = &item.action
+                {
+                    let ws_id = ws_id.clone();
+                    remember_command(s, CommandId::ChatNewIn);
+                    close(s, tx);
+                    crate::worktree_send::open_new_chat_in_new_worktree(s, &ws_id);
+                    tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
+                    return true;
+                }
                 activate(s, item, tx);
             }
             true
@@ -1344,7 +1360,15 @@ pub fn view(s: &App) -> Option<El> {
         content = content.box_shadow(aiden_ui::pal::to_shadow(shadow));
     }
     if state.mode == PaletteMode::Workspaces {
-        content = content.child(text("⌥↵ in a new worktree").font(t.mini).color(p.text3).px(20.0).pt(4.0).pb(12.0));
+        content = content.child(
+            text("⌥↵ in a new worktree")
+                .key(NEW_CHAT_IN_FOOTER_KEY)
+                .font(t.mini)
+                .color(p.text3)
+                .px(20.0)
+                .pt(4.0)
+                .pb(12.0),
+        );
     }
     Some(
         popup_motion(

@@ -18,6 +18,7 @@ mod chat_title_reveal;
 mod command_palette_recent;
 mod command_palette_results;
 mod dock_icon;
+mod draft_worktree_seed;
 mod drafts_support;
 mod guarded_history;
 mod inbox_dock_badge;

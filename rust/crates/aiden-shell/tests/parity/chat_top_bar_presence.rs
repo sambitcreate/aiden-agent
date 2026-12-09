@@ -8,13 +8,14 @@ use std::path::PathBuf;
 
 use aiden_rune_test::Harness;
 use aiden_shell::host::{
-    ChatTopBarHost, ChipData, GitInfo, ShellUi, SidebarChat, SidebarData, SidebarHost, TopBarData, TopBarTools,
+    ChatTopBarHost, ChipData, GitInfo, ShellUi, SidebarChat, SidebarData, SidebarHost, TopBarData, TopBarToolTab,
+    TopBarTools,
 };
 use aiden_shell::look::Look;
 use aiden_shell::top_bar::{TOOLS_MENU_KEY, TOP_BAR_KEY, chat_top_bar, workspace_tools_menu};
 use aiden_shell::top_bar_presence::{
-    CHOOSE_EDITOR_KEY, Editor, EditorAccess, OPEN_IN_EDITOR_BUTTON_KEY, OPEN_IN_EDITOR_DIVIDER_KEY,
-    OPEN_IN_EDITOR_GROUP_KEY, OPEN_IN_EDITOR_PRESENCE_KEY, TitleReveal, title_reveal_text,
+    CHOOSE_EDITOR_KEY, DelayedFlag, Editor, EditorAccess, GIT_BUSY_DIM_DELAY_MS, OPEN_IN_EDITOR_BUTTON_KEY,
+    OPEN_IN_EDITOR_DIVIDER_KEY, OPEN_IN_EDITOR_GROUP_KEY, OPEN_IN_EDITOR_PRESENCE_KEY, TitleReveal, title_reveal_text,
 };
 use aiden_shell_core::sidebar::GroupMenuItem;
 use aiden_shell_core::title_reveal::create_chat_title_reveal;
@@ -31,6 +32,7 @@ struct Header {
     reveal: Option<TitleReveal>,
     opened: Vec<String>,
     menus: u32,
+    shown_tools: Vec<TopBarToolTab>,
 }
 
 impl Header {
@@ -55,6 +57,7 @@ impl Header {
             reveal: None,
             opened: Vec::new(),
             menus: 0,
+            shown_tools: Vec::new(),
         };
         header.sidebar.chats = vec![SidebarChat::new("chat-1", "site", "Fix sync", 0.0)];
         header.sidebar.open_chat = Some("chat-1".to_owned());
@@ -143,6 +146,9 @@ impl ChatTopBarHost for Header {
     }
     fn open_editor_menu(&mut self, _tx: &mut Tx) {
         self.menus += 1;
+    }
+    fn activate_workspace_tool(&mut self, tab: TopBarToolTab, _tx: &mut Tx) {
+        self.shown_tools.push(tab);
     }
 }
 
@@ -311,4 +317,66 @@ fn with_workspace_access_off_terminal_and_files_are_left_out_of_header_and_menu(
     assert!(!items.iter().any(|i| i == "Files"), "no greyed Files row either: {items:?}");
     assert!(!items.iter().any(|i| i == "Browser"), "Browser is v0.4: {items:?}");
     assert!(!items.iter().any(|i| i == "Device"), "Device is v0.5: {items:?}");
+}
+
+/// ts: a running Git operation refuses tool clicks at once but dims them only past the delay
+#[test]
+fn running_git_operation_refuses_tool_clicks_at_once_but_dims_only_past_delay() {
+    let mut header = Header::with_tools(true, 1000.0);
+    header.tools.as_mut().unwrap().git_busy = true;
+    header.tools.as_mut().unwrap().git_dimmed = false;
+    let mut h = Harness::mount(header, view, (1000.0, 200.0), false);
+    h.settle();
+
+    let files = h.by_role("button", "Show Files").expect("Show Files button");
+    assert!(!crate::support::states(&h, files.key()).iter().any(|s| s == "disabled"), "no dim for a quick commit");
+    h.click_node(&files);
+    h.settle();
+    assert!(h.state().shown_tools.is_empty(), "but the click does nothing while Git runs");
+
+    h.update(|s, _| {
+        let t = s.tools.as_mut().unwrap();
+        t.git_busy = false;
+        t.git_dimmed = false;
+    });
+    h.settle();
+    let files = h.by_role("button", "Show Files").expect("Show Files button");
+    h.click_node(&files);
+    h.settle();
+    assert_eq!(h.state().shown_tools, vec![TopBarToolTab::Files], "and works again once it ends");
+
+    h.update(|s, _| {
+        let t = s.tools.as_mut().unwrap();
+        t.git_busy = true;
+        t.git_dimmed = false;
+    });
+    h.settle();
+    h.update(|s, _| {
+        let t = s.tools.as_mut().unwrap();
+        t.git_busy = true;
+        t.git_dimmed = true;
+    });
+    h.settle();
+    let files = h.by_role("button", "Show Files").expect("Show Files");
+    let more = h.by_role("button", "More workspace tools").expect("More workspace tools");
+    assert!(crate::support::states(&h, files.key()).iter().any(|s| s == "disabled"));
+    assert!(crate::support::states(&h, more.key()).iter().any(|s| s == "disabled"));
+}
+
+/// ts: a Git operation shorter than the dim delay never dims; a longer one does until it ends
+#[test]
+fn git_operation_shorter_than_dim_delay_never_dims_longer_one_does_until_it_ends() {
+    let mut flag = DelayedFlag::new(GIT_BUSY_DIM_DELAY_MS);
+    let mut now = 1_000;
+    assert!(!flag.set_busy(true, now));
+    now += GIT_BUSY_DIM_DELAY_MS - 100;
+    assert!(!flag.tick(now), "a quick commit");
+    assert!(!flag.set_busy(false, now));
+    now += 1_000;
+    assert!(!flag.tick(now), "and it never flashes afterwards");
+
+    assert!(!flag.set_busy(true, now));
+    now += GIT_BUSY_DIM_DELAY_MS;
+    assert!(flag.tick(now), "a slow push dims");
+    assert!(!flag.set_busy(false, now), "and undims the moment it ends");
 }

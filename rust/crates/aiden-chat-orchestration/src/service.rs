@@ -50,7 +50,7 @@ use crate::admission::{
     ActiveGenerations, AppendUserMessageError, AppendUserMessageMeta, ChatRunInputAdmission, ChatRunInputAdmissionDeps,
     ChatRunInputAdmissionRequest, ChatRunInputAdmissionResult, ChatRunInputMode, OwedChatInput, OwedInputHold,
     QueueBlocked, QueueDispatchError, QueueReceipt, RunInputAdmissionError, RunInputGeneration, RunInputMessage,
-    RunInputQueue, RunInputRejectionReason, RunInputStore,
+    RunInputQueue, RunInputRejectionReason, RunInputScreening, RunInputStore,
 };
 use crate::generation::pi_turn::{PendingPiTurn, PiTurnSlot};
 use crate::generation::turn_prep::{PiTurnContextPreparation, TurnPreparationOptions};
@@ -218,6 +218,181 @@ pub struct TurnExtensionContext<'a> {
 /// Callback returning a refusal reason when a tool is unavailable for the turn's audience.
 pub type TurnToolRefusalFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+// NOTE R-hooksgoals: the person's Aiden hooks on the shared turn path (desktop, Remote phone turns
+// and `aiden-server` all start turns here), `llm-client.ts` `chatHooks`.
+/// What the host is told when it builds one turn's chat hooks.
+pub struct ChatHooksRequest<'a> {
+    /// The chat.
+    pub chat_id: &'a str,
+    /// The turn's owner (a paired phone's turn is a remote audience: no hooks tool).
+    pub owner: &'a GenerationOwner,
+    /// The turn's provider (`isAcpHarnessProvider` starts no hooks).
+    pub provider_id: &'a str,
+    /// Start fields (`mode: "assistant"`, `usageSource`, Bot fields).
+    pub extra: &'a Object,
+    /// Where hook messages and Aiden's hook notices go: the person, never the model
+    /// (`chat:status` `{ phase: "hook_messages" }`).
+    pub on_messages: Arc<dyn Fn(Vec<String>) + Send + Sync>,
+}
+
+/// One turn's chat hooks (`createWorkspaceChatHooks`), when `runsWorkspaceChatHooks` says the
+/// turn runs them.
+pub struct TurnChatHooks {
+    /// The hooks.
+    pub hooks: aiden_hooks::WorkspaceChatHooks,
+    /// The hook service the agent's `hooks` tool reads and proposes through; `None` offers no
+    /// tool (`offersHooksTool` false: unattended, remote audience, or no service).
+    pub tool_service: Option<aiden_hooks::HookService>,
+}
+
+/// Builds a turn's chat hooks; `None` when the turn runs none.
+pub type ChatHooksFactory = Arc<dyn Fn(&ChatHooksRequest<'_>) -> Option<TurnChatHooks> + Send + Sync>;
+
+/// The hook dispatcher of `service` as the chat hooks read it (`getHookDispatcher`).
+pub struct ServiceDispatcher(pub aiden_hooks::HookService);
+
+#[async_trait]
+impl aiden_hooks::HookDispatcher for ServiceDispatcher {
+    async fn dispatch(
+        &self,
+        event: aiden_hooks::HookEvent,
+        payload: aiden_hooks::HookPayload,
+        context: aiden_hooks::HookDispatchContext,
+    ) -> Result<aiden_hooks::HookOutcome, String> {
+        self.0.dispatcher().dispatch(event, payload, context).await
+    }
+
+    fn has_hooks(
+        &self,
+        event: aiden_hooks::HookEvent,
+        scopes: &[aiden_hooks::HookScope],
+        tool_name: Option<&str>,
+    ) -> bool {
+        self.0.dispatcher().has_hooks(event, scopes, tool_name)
+    }
+}
+
+/// A chat's workspace folder, `None` for a folderless or No-workspace chat.
+pub type ChatWorkspaceRootFn = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The shared [`ChatHooksFactory`] over the app's [`aiden_hooks::HookService`]
+/// (`runsWorkspaceChatHooks` + `createWorkspaceChatHooks` + `offersHooksTool`): ordinary chats
+/// run hooks; Bot chats, the attended Assistant, other usage sources and ACP harness providers
+/// start none. A paired phone's turn and an owed (unattended) turn get no `hooks` tool, since only
+/// the owner's card on this computer approves a hook. `workspace_root` answers the chat's folder
+/// (`None` for a folderless or No-workspace chat).
+pub fn workspace_chat_hooks_factory(
+    service: aiden_hooks::HookService,
+    home_dir: String,
+    workspace_root: ChatWorkspaceRootFn,
+) -> ChatHooksFactory {
+    Arc::new(move |request: &ChatHooksRequest<'_>| {
+        let surface = aiden_hooks::HooksToolSurface {
+            usage_source: request.extra.get("usageSource").and_then(Value::as_str).map(str::to_owned),
+            interaction_surface: request.extra.get("interactionSurface").and_then(Value::as_str).map(str::to_owned),
+            bot: request.extra.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty()),
+            assistant: request.extra.get("mode").and_then(Value::as_str) == Some("assistant"),
+            harness_provider: aiden_goals::core::is_acp_harness_provider(request.provider_id),
+            unattended: request.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Headless
+                || request.owner.id.starts_with("owed:"),
+            remote_audience: request.owner.kind == aiden_generation_core::contracts::GenerationOwnerKind::Remote,
+            excluded_tool_names: std::collections::HashSet::new(),
+        };
+        if !aiden_hooks::runs_workspace_chat_hooks(&surface) {
+            return None;
+        }
+        let dispatcher: Arc<dyn aiden_hooks::HookDispatcher> = Arc::new(ServiceDispatcher(service.clone()));
+        let on_messages = request.on_messages.clone();
+        let hooks = aiden_hooks::WorkspaceChatHooks::new(
+            aiden_hooks::WorkspaceChatHookTarget {
+                chat_id: request.chat_id.to_owned(),
+                workspace_root: workspace_root(request.chat_id),
+            },
+            &home_dir,
+            Arc::new(move || dispatcher.clone()),
+            aiden_hooks::WorkspaceChatHookOptions { on_messages: Some(Arc::new(move |lines| on_messages(lines))) },
+        );
+        let tool_service = aiden_hooks::offers_hooks_tool(&surface).then(|| service.clone());
+        Some(TurnChatHooks { hooks, tool_service })
+    })
+}
+
+/// Start fields carrying an owed turn's already-screened prompt (`options.screenedPrompt`).
+pub fn screened_prompt_extra(message_id: &str, context: Option<&str>) -> Object {
+    let mut screened = Object::new();
+    screened.insert("messageId", Value::from(message_id));
+    if let Some(context) = context {
+        screened.insert("context", Value::from(context));
+    }
+    let mut extra = Object::new();
+    extra.insert("screenedPrompt", Value::Object(screened));
+    extra
+}
+
+fn screened_prompt_of(extra: &Object) -> Option<aiden_hooks::ScreenedPrompt> {
+    let screened = extra.get("screenedPrompt")?.as_object()?;
+    Some(aiden_hooks::ScreenedPrompt {
+        message_id: screened.get("messageId")?.as_str()?.to_owned(),
+        context: screened.get("context").and_then(Value::as_str).map(str::to_owned),
+    })
+}
+
+/// `chat:status` `{ phase: "hook_messages", messages }` for `stream_id`.
+fn hook_messages_event(owner: &GenerationOwner, stream_id: &str, messages: Vec<String>) -> GenerationEvent {
+    let mut fields = Object::new();
+    fields.insert("messages", Value::Array(messages.into_iter().map(Value::from).collect()));
+    GenerationEvent {
+        owner: owner.clone(),
+        stream_id: stream_id.to_owned(),
+        body: GenerationEventBody::Status { phase: StatusPhase::HookMessages, fields },
+    }
+}
+
+/// The saved prompt's `hookBlocked` mark, through the chat store (`chatStore.setPromptHookBlock`).
+struct ChatStorePromptHookBlocks(Arc<ChatStore>);
+
+#[async_trait]
+impl aiden_hooks::PromptHookBlockStore for ChatStorePromptHookBlocks {
+    async fn set_prompt_hook_block(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        reason: Option<&str>,
+    ) -> Result<bool, String> {
+        let bounded = reason.map(aiden_hooks::bounded_hook_blocked_reason);
+        self.0.set_prompt_hook_block(chat_id, message_id, bounded.as_deref()).map_err(|err| err.to_string())
+    }
+}
+
+/// A store that is never written (a host without a chat store).
+struct NoPromptHookBlocks;
+
+#[async_trait]
+impl aiden_hooks::PromptHookBlockStore for NoPromptHookBlocks {
+    async fn set_prompt_hook_block(&self, _: &str, _: &str, _: Option<&str>) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+/// The run callbacks with the person's Stop hooks (`onStop: chatHooks.onStop(event)`).
+struct StopHookCallbacks {
+    inner: Arc<Projector>,
+    hooks: aiden_hooks::WorkspaceChatHooks,
+}
+
+#[async_trait]
+impl RunCallbacks for StopHookCallbacks {
+    async fn on_retry(&self, event: RetryEvent) -> Result<(), AgentError> {
+        self.inner.on_retry(event).await
+    }
+    async fn on_continue(&self, event: ContinueEvent) -> Result<(), AgentError> {
+        self.inner.on_continue(event).await
+    }
+    async fn on_stop(&self, event: aiden_agent_runtime::StopEvent) -> Result<Option<String>, AgentError> {
+        Ok(self.hooks.on_stop(&event, None).await)
+    }
+}
+
 /// Opens a chat's journal.
 pub trait SessionFactory: Send + Sync {
     /// The chat's journal.
@@ -352,6 +527,10 @@ struct Live {
     pi_turn: PiTurnSlot,
     /// The model the turn's journaled messages project against.
     model: PiModelRef,
+    /// The turn's chat hooks (`inputHooks`), screening mid-flight input with `UserPromptSubmit`.
+    chat_hooks: Option<aiden_hooks::WorkspaceChatHooks>,
+    /// Mid-flight input's `UserPromptSubmit` context (`hookInputContexts`).
+    input_contexts: aiden_hooks::RunInputContexts,
 }
 
 fn queue_blocked_from_rejection(rejection: QueueRejection) -> QueueBlocked {
@@ -418,6 +597,99 @@ impl RunInputGeneration for Live {
     fn hold_owed_turn(&self) -> Option<Box<dyn OwedInputHold>> {
         self.owed_turns.as_ref()?.hold(&self.stream_id).map(|hold| Box::new(hold) as Box<dyn OwedInputHold>)
     }
+
+    /// `inputHooks.screen`: `UserPromptSubmit` for a steer or queued follow-up; a refusal is
+    /// shown to the person as a hook message.
+    async fn screen(&self, text: &str, message_id: &str) -> Option<RunInputScreening> {
+        let hooks = self.chat_hooks.as_ref()?;
+        let key = format!("UserPromptSubmit:{}:{}:{message_id}", self.chat_id, self.stream_id);
+        match aiden_hooks::screen_run_input_with_hooks(hooks, text, key, None).await {
+            Ok(Some(context)) => Some(RunInputScreening::context(context)),
+            Ok(None) => Some(RunInputScreening::default()),
+            Err(blocked) => {
+                hooks_report(hooks, &blocked);
+                Some(RunInputScreening::blocked(blocked))
+            }
+        }
+    }
+
+    fn attach_context(&self, timestamp: f64, text: &str, message_id: &str, context: &str) {
+        self.input_contexts.attach(timestamp as i64, text, Some(message_id), context);
+    }
+}
+
+/// Shows one line to the person through the hooks' reporter.
+fn hooks_report(hooks: &aiden_hooks::WorkspaceChatHooks, line: &str) {
+    hooks.report_lines(vec![line.to_owned()]);
+}
+
+/// `createHooksTool({ requestApproval })`: a hook proposal's card on the owner's computer, once
+/// only, answered by the person (never Full access or a remembered approval).
+fn hooks_tool_approval(
+    service: Weak<Inner>,
+    owner: GenerationOwner,
+    stream_id: String,
+    hooks: aiden_hooks::WorkspaceChatHooks,
+) -> aiden_hooks::HooksToolApprovalFn {
+    Arc::new(move |tool_call_id: String, card: aiden_hooks::HooksToolApprovalCard, signal: CancelSignal| {
+        let service = service.clone();
+        let owner = owner.clone();
+        let stream_id = stream_id.clone();
+        let hooks = hooks.clone();
+        Box::pin(async move {
+            let Some(inner) = service.upgrade() else {
+                return Ok(aiden_hooks::HooksToolApprovalOutcome::Unavailable);
+            };
+            let service = GenerationService(inner);
+            hooks.notify("Aiden needs your permission to save a hook", "permission_prompt");
+            let details = serde_json::to_value(&card.details).map_err(|err| err.to_string())?;
+            let approval_id = service.0.deps.ids.uuid();
+            let (tx, rx) = oneshot::channel();
+            lock(&service.0.approvals).insert(
+                approval_id.clone(),
+                PendingApproval {
+                    stream_id: stream_id.clone(),
+                    owner: owner.clone(),
+                    offered: vec![ToolApprovalScope::Once],
+                    reply: tx,
+                },
+            );
+            service.emit(
+                &owner,
+                &stream_id,
+                GenerationEventBody::Approval(ApprovalPrompt {
+                    approval_id: approval_id.clone(),
+                    tool_call_id,
+                    tool_name: aiden_hooks::HOOKS_TOOL_NAME.to_owned(),
+                    summary: JsString::from(card.summary.as_str()),
+                    details: Some(Value::from(details)),
+                    preview: None,
+                    reading: None,
+                    scopes: None,
+                    auto_would_judge: false,
+                }),
+            );
+            let decision = tokio::select! {
+                decision = rx => decision.ok(),
+                () = signal.cancelled() => None,
+            };
+            lock(&service.0.approvals).remove(&approval_id);
+            let (outcome, result) = match decision {
+                Some(ApprovalDecision::Allow { .. }) => {
+                    (ApprovalOutcome::Allowed, aiden_hooks::HooksToolApprovalOutcome::Allowed)
+                }
+                Some(ApprovalDecision::Deny) => {
+                    (ApprovalOutcome::Denied, aiden_hooks::HooksToolApprovalOutcome::Denied)
+                }
+                Some(ApprovalDecision::Detached) => {
+                    (ApprovalOutcome::Detached, aiden_hooks::HooksToolApprovalOutcome::Unavailable)
+                }
+                None => (ApprovalOutcome::Cancelled, aiden_hooks::HooksToolApprovalOutcome::Cancelled),
+            };
+            service.emit(&owner, &stream_id, GenerationEventBody::ApprovalWithdrawn { approval_id, outcome });
+            Ok(result)
+        })
+    })
 }
 
 struct ServiceActiveGenerations(Weak<Inner>);
@@ -558,6 +830,7 @@ struct Inner {
     show_local_model_reasoning: Mutex<Option<ReasoningVisibilityProbe>>,
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
+    chat_hooks: Mutex<Option<ChatHooksFactory>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Settled turns whose host has not yet committed or rolled back their visible-turn lease.
     pending_pi_turns: Mutex<HashMap<String, PendingPiTurn>>,
@@ -598,6 +871,7 @@ impl GenerationService {
             show_local_model_reasoning: Mutex::new(None),
             on_person_wrote: Mutex::new(None),
             admission: Mutex::new(None),
+            chat_hooks: Mutex::new(None),
             live: Mutex::new(HashMap::new()),
             pending_pi_turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
@@ -615,6 +889,14 @@ impl GenerationService {
     /// Replaces the per-response [`UsageRecorder`] at runtime.
     pub fn set_usage_recorder(&self, recorder: Arc<dyn UsageRecorder>) {
         *lock(&self.0.usage_recorder) = recorder;
+    }
+
+    /// Attaches the host's chat hooks ([`ChatHooksFactory`]): every turn the factory answers for
+    /// runs the person's Aiden hooks (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+    /// `PostToolUse`, `Stop`, `Notification`) and may offer the agent's `hooks` tool.
+    pub fn with_chat_hooks(self, factory: ChatHooksFactory) -> Self {
+        *lock(&self.0.chat_hooks) = Some(factory);
+        self
     }
 
     /// Attaches a [`MemoryFactsPort`] for wave-2 memory-backed prompt assembly.
@@ -876,6 +1158,48 @@ impl GenerationService {
         // contributes nothing, and codemode/direct exposure was decided when they were built.
         let mcp_turn = deps.tools.mcp_turn(&params.chat_id, &turn_tools);
         tools.extend(mcp_turn.tools.iter().cloned());
+        // `runsWorkspaceChatHooks(...) ? createWorkspaceChatHooks(...)`: hook messages reach the
+        // person as notices, never the model.
+        let turn_chat_hooks = lock(&self.0.chat_hooks).clone().and_then(|factory| {
+            let sink = deps.sink.clone();
+            let hook_owner = owner.clone();
+            let hook_stream = stream_id.clone();
+            factory(&ChatHooksRequest {
+                chat_id: &params.chat_id,
+                owner: &owner,
+                provider_id: &params.provider_id,
+                extra: &params.extra,
+                on_messages: Arc::new(move |messages: Vec<String>| {
+                    sink.emit(hook_messages_event(&hook_owner, &hook_stream, messages));
+                }),
+            })
+        });
+        let chat_hooks = turn_chat_hooks.as_ref().map(|turn| turn.hooks.clone());
+        // `preCompactCompactionOptions(chatHooks, "auto")`: every compaction inside this turn asks
+        // the chat's PreCompact hooks for summary instructions.
+        let coordinator = match chat_hooks.clone() {
+            Some(hooks) => coordinator.with_summary_instructions(pre_compact_instructions(hooks, "auto")),
+            None => coordinator,
+        };
+        // The agent's `hooks` tool where chat hooks run on an attended turn. A proposal waits for
+        // the owner's card, raised from inside the tool so Full access and remembered approvals
+        // never answer it.
+        if let Some(turn) = &turn_chat_hooks
+            && let Some(hook_service) = turn.tool_service.clone()
+            && !tools.iter().any(|tool| tool.name() == aiden_hooks::HOOKS_TOOL_NAME)
+        {
+            tools.push(Arc::new(aiden_hooks::HooksTool::new(aiden_hooks::HooksToolDeps {
+                chat_id: params.chat_id.clone(),
+                workspace_root: turn.hooks.target().workspace_root.clone(),
+                service: Arc::new(move || Some(hook_service.clone())),
+                request_approval: hooks_tool_approval(
+                    Arc::downgrade(&self.0),
+                    owner.clone(),
+                    stream_id.clone(),
+                    turn.hooks.clone(),
+                ),
+            })));
+        }
         let now = deps.clock.now_ms() as f64;
         let memory_facts = lock(&self.0.memory_facts).clone();
         // The chat's branch, permission, memory and canvas are frozen at its head and journaled
@@ -901,10 +1225,22 @@ impl GenerationService {
             }
             None => session.clone(),
         };
-        let turn_extensions = deps.prompts.turn_extensions_for(
+        let mut turn_extensions = deps.prompts.turn_extensions_for(
             &params.chat_id,
             &TurnExtensionContext { tools: &tools, thinking_level: &thinking_level },
         );
+        // The person's hooks: PostToolUse feedback on tool results, a `stopTurn` ending the run,
+        // and mid-flight input's UserPromptSubmit context on that input's message only. A turn
+        // with a prompt journals its own hook context right after it (`turnFollowingMessages`).
+        let input_contexts = aiden_hooks::RunInputContexts::new();
+        if let Some(hooks) = &chat_hooks {
+            let lookup = input_contexts.clone();
+            turn_extensions.push(hooks.extension(
+                Arc::new(move || Some(now)),
+                Arc::new(|| None),
+                Some(Arc::new(move |timestamp: f64, text: &str| lookup.lookup(timestamp as i64, text))),
+            ));
+        }
         let mut all_turn_tools: Vec<Arc<dyn aiden_agent_core::AgentTool>> = tools.clone();
         for ext in &turn_extensions {
             for tool in ext.tools() {
@@ -955,10 +1291,10 @@ impl GenerationService {
         if let Some((head, current)) = &request_state {
             let head = head.clone();
             let current = current.clone();
-            // `goalTurnHooks().reminder(chatId)` is `None`: keep-going goals (goal-loop.ts) are a
-            // later-milestone row, so no chat has a goal whose reminder rides after a summary.
+            let reminder_chat_id = params.chat_id.clone();
             context_options.prepare_messages = Some(Arc::new(move |messages: &[AgentMessage]| {
-                crate::prompt::chat_state_request_messages(&head, &current, None, messages)
+                let reminder = aiden_goals::goal_turn_hooks().reminder(&reminder_chat_id);
+                crate::prompt::chat_state_request_messages(&head, &current, reminder.as_deref(), messages)
             }));
         }
         if model.context_window > 0.0
@@ -1037,6 +1373,7 @@ impl GenerationService {
                 &usage_recorder,
                 &mcp_turn.metadata,
             ),
+            chat_hooks: chat_hooks.clone(),
         });
         let effect_store = lock(&self.0.effect_store).clone();
         let owed_turns = lock(&self.0.owed_turns).clone();
@@ -1118,6 +1455,8 @@ impl GenerationService {
             owed_turns: owed_turns.clone(),
             pi_turn: pi_turn.clone(),
             model: pi_model.clone(),
+            chat_hooks: chat_hooks.clone(),
+            input_contexts: input_contexts.clone(),
         });
         lock(&self.0.live).insert(stream_id.clone(), live_entry);
         if let Some(owed) = &owed_turns {
@@ -1135,6 +1474,36 @@ impl GenerationService {
                 },
             );
         }
+        // `runPromptIntakeHooks({ prompt: currentUser, ... })`: the saved prompt's id, its words, a
+        // `hookBlocked` mark from an earlier refusal, and whether it is a notice (a goal round).
+        let chat_store_for_intake = lock(&self.0.chat_store).clone();
+        let saved_prompt: Option<Object> = params.visible_message_id.as_deref().and_then(|message_id| {
+            let chat = chat_store_for_intake.as_ref()?.get(&params.chat_id).ok().flatten()?;
+            chat.get("messages")?.as_array()?.iter().find_map(|message| {
+                let message = message.as_object()?;
+                (message.get("id").and_then(Value::as_str) == Some(message_id)).then(|| message.clone())
+            })
+        });
+        let intake_prompt = aiden_hooks::PromptIntakeMessage {
+            id: params.visible_message_id.clone(),
+            content: String::from(params.content.clone()),
+            hook_blocked: saved_prompt
+                .as_ref()
+                .and_then(|message| message.get("hookBlocked"))
+                .and_then(|mark| serde_json::from_str(&aiden_json::to_string(mark)).ok()),
+            is_notice: saved_prompt.as_ref().is_some_and(|message| message.get("notice").is_some()),
+        };
+        let intake_store: Arc<dyn aiden_hooks::PromptHookBlockStore> = match chat_store_for_intake {
+            Some(store) => Arc::new(ChatStorePromptHookBlocks(store)),
+            None => Arc::new(NoPromptHookBlocks),
+        };
+        let intake_target = chat_hooks.as_ref().map_or_else(
+            || aiden_hooks::WorkspaceChatHookTarget { chat_id: params.chat_id.clone(), workspace_root: None },
+            |hooks| hooks.target().clone(),
+        );
+        let intake_hooks = chat_hooks.clone();
+        let screened_prompt = screened_prompt_of(&params.extra);
+        let has_prior_messages = !prior_visible.is_empty();
         let input = if params.attachments.is_empty() {
             AgentMessage::user_text(String::from(params.content), now)
         } else {
@@ -1163,6 +1532,7 @@ impl GenerationService {
         let service = self.clone();
         let receipt_stream = stream_id.clone();
         let chat_for_lease = params.chat_id.clone();
+        let stop_hooks = chat_hooks.clone();
         tokio::spawn(async move {
             // A settled turn whose host never committed (an event the window did not apply, a
             // host bug) must not leave an open envelope under this turn: TS quarantines, Rust
@@ -1171,6 +1541,47 @@ impl GenerationService {
                 let store = lock(&service.0.chat_store).clone();
                 crate::generation::pi_turn::rollback_quietly(stale, store).await;
             }
+            // SessionStart, then UserPromptSubmit, before the model sees the turn. Their context is
+            // journaled right after the prompt as a hidden host message, so later requests repeat
+            // it, and is never saved as the person's words. A SessionStart `continue: false` or a
+            // refused prompt ends the turn here with no model call.
+            let mut intake_prompt = intake_prompt;
+            let is_notice = intake_prompt.is_notice;
+            let intake = aiden_hooks::run_prompt_intake_hooks(
+                &intake_target,
+                intake_hooks.as_ref(),
+                has_prior_messages,
+                Some(&mut intake_prompt),
+                screened_prompt.as_ref(),
+                intake_store.as_ref(),
+                None,
+                format!("UserPromptSubmit:{chat_for_lease}:{stream_id}"),
+                None,
+                &|_message: &str, _error: &str| {},
+            )
+            .await;
+            let hook_turn_context = match intake {
+                Ok(context) => context,
+                Err(refusal) => {
+                    service.settle_refused(&stream_id, &owner, &projector, refusal);
+                    return;
+                }
+            };
+            // A keep-going goal the person just set: its kickoff note follows their objective,
+            // once. A notice (a round's continuation) never carries it.
+            let goal_kickoff_note =
+                if is_notice { None } else { aiden_goals::goal_turn_hooks().kickoff(&chat_for_lease) };
+            let mut turn_following = Vec::new();
+            if let Some(context) = &hook_turn_context {
+                turn_following.push(aiden_hooks::hook_context_message(context, now));
+            }
+            turn_following.extend(following);
+            if let Some(note) =
+                crate::prompt::turn_note_message(&[goal_kickoff_note.as_deref().unwrap_or_default()], now)
+            {
+                turn_following.push(note);
+            }
+            let following = turn_following;
             // `syncChatMessagesToPiSession(promptJournal, priorVisibleMessages, model, …)`: heal
             // the journal from the saved chat before the turn's first durable write.
             let sync_failed = !prior_visible.is_empty()
@@ -1209,10 +1620,19 @@ impl GenerationService {
             if let Some(messages) = framed {
                 harness.agent().set_messages(messages);
             }
-            let options = RunOptions {
-                callbacks: projector.clone(),
-                max_cut_off_continuations: MAX_CUT_OFF_CONTINUATIONS,
-                max_stop_continuations: 0,
+            // A Stop hook may keep the person's turn going, at most MAX_STOP_HOOK_CONTINUATIONS
+            // times. The harness never asks after an abort, an error or the person's Stop.
+            let options = match &stop_hooks {
+                Some(hooks) => RunOptions {
+                    callbacks: Arc::new(StopHookCallbacks { inner: projector.clone(), hooks: hooks.clone() }),
+                    max_cut_off_continuations: MAX_CUT_OFF_CONTINUATIONS,
+                    max_stop_continuations: aiden_hooks::MAX_STOP_HOOK_CONTINUATIONS,
+                },
+                None => RunOptions {
+                    callbacks: projector.clone(),
+                    max_cut_off_continuations: MAX_CUT_OFF_CONTINUATIONS,
+                    max_stop_continuations: 0,
+                },
             };
             // This stream owns a fresh harness, so a busy or unconfigured refusal is an invariant
             // fault rather than a second run.
@@ -1258,6 +1678,15 @@ impl GenerationService {
         let projector = projector.clone();
         let stream_id = stream_id.to_owned();
         Arc::new(move |event: &CompactionEvent| {
+            // A completed compaction makes the chat's next turn a SessionStart `compact` (only for
+            // a chat whose hooks already started a session).
+            if let CompactionEvent::End { compacted: true, aborted: false, .. } = event
+                && let Some(chat_id) = service
+                    .upgrade()
+                    .and_then(|inner| lock(&inner.live).get(&stream_id).map(|live| live.chat_id.clone()))
+            {
+                aiden_hooks::mark_workspace_chat_compacted(&chat_id);
+            }
             let Some(projector) = lock(&projector).as_ref().and_then(Weak::upgrade) else { return };
             let stopped_by_user = || {
                 service.upgrade().is_some_and(|inner| {
@@ -1367,12 +1796,45 @@ impl GenerationService {
         };
         self.0.deps.sink.emit(GenerationEvent { owner: owner.clone(), stream_id: stream_id.to_owned(), body });
         if let Some(owed) = lock(&self.0.owed_turns).clone() {
+            // `hookInputContexts.forMessage(messageId)`: a saved input keeps the hook context it
+            // was screened with into the owed turn.
+            let contexts = live.as_ref().map(|entry| entry.input_contexts.clone());
             let committed = undelivered
                 .map(|u| {
-                    u.committed.into_iter().map(|id| OwedChatInput { message_id: id, hook_context: None }).collect()
+                    u.committed
+                        .into_iter()
+                        .map(|id| {
+                            let hook_context = contexts.as_ref().and_then(|c| c.for_message(&id));
+                            OwedChatInput { message_id: id, hook_context }
+                        })
+                        .collect()
                 })
                 .unwrap_or_default();
             owed.settle(stream_id, RunSettlement { committed, recorded_stop: cancelled || recorded_origin.is_some() });
+        }
+    }
+
+    /// A turn the person's `SessionStart` or `UserPromptSubmit` hooks refused before any model
+    /// call: the run ends with the hook's message as its error and nothing to save.
+    fn settle_refused(&self, stream_id: &str, owner: &GenerationOwner, projector: &Projector, message: String) {
+        if let Some(entry) = lock(&self.0.live).remove(stream_id) {
+            entry.harness.abort();
+        }
+        let (timeline, snapshot, _) = projector.finish_timeline("failed", None);
+        let end = GenerationEnd {
+            content: Some(JsString::from("")),
+            timeline,
+            timeline_snapshot: Some(snapshot),
+            public_tool_call_ids: Some(projector.public_tool_call_ids()),
+            ..GenerationEnd::default()
+        };
+        self.0.deps.sink.emit(GenerationEvent {
+            owner: owner.clone(),
+            stream_id: stream_id.to_owned(),
+            body: GenerationEventBody::Error { message, end },
+        });
+        if let Some(owed) = lock(&self.0.owed_turns).clone() {
+            owed.settle(stream_id, RunSettlement { committed: Vec::new(), recorded_stop: false });
         }
     }
 
@@ -1504,6 +1966,8 @@ struct ServiceHooks {
     tool_recovery_requested: Arc<AtomicBool>,
     /// The run's Auto judge, taint and request (`runApprovalJudge`, `runTaint`, `approvalRequestText`).
     run_approval: Arc<crate::run_approval::RunApproval>,
+    /// The person's hooks: `PreToolUse` before each call, `Notification` when a card waits.
+    chat_hooks: Option<aiden_hooks::WorkspaceChatHooks>,
 }
 
 impl ServiceHooks {
@@ -1515,12 +1979,13 @@ impl ServiceHooks {
         approvals: Arc<dyn ApprovalPolicy>,
         call: &BeforeToolCallContext<'_>,
         signal: &CancelSignal,
+        hook: Option<aiden_approvals::workspace_tool_approval::WorkspaceHook>,
     ) -> ApprovalNeed {
         let abort = aiden_approvals::coordinator::AbortSignal::new();
         if signal.is_cancelled() {
             abort.abort();
         }
-        let port = self.run_approval.for_call(abort.clone());
+        let port = self.run_approval.for_call(abort.clone()).with_hook(hook);
         let chat_id = self.chat_id.clone();
         let tool_name = call.tool_call.name.clone();
         let tool_call_id = call.tool_call.id.clone();
@@ -1617,12 +2082,90 @@ impl AgentHooks for ServiceHooks {
             );
             return Ok(Some(BeforeToolCallResult::block(reason)));
         }
+        // `runPreToolUseHooks()`: the person's PreToolUse hooks block, ask or allow before the
+        // approval gate. Computer Use and Form Fill check the chat's access first (v0.4).
+        let mut hook_ask: Option<String> = None;
+        let mut hook_verdict: Option<aiden_approvals::workspace_tool_approval::WorkspaceHook> = None;
+        // A hook's `updatedInput` replaces the call's arguments (`workspace-chat-hooks.ts`
+        // `Object.assign` in place): the gate below reads them and the tool runs them.
+        let mut rewritten: Option<aiden_json::Object> = None;
+        if let Some(hooks) = &self.chat_hooks {
+            let original = serde_json::to_value(call.args).unwrap_or(serde_json::Value::Null);
+            let mut args = original.clone();
+            let result = hooks
+                .pre_tool_use(&call.tool_call.id, &call.tool_call.name, &mut args, &call.context.tools, None)
+                .await;
+            if let aiden_hooks::PreToolUseHookResult::Block { reason } = result {
+                service.emit(
+                    &self.owner,
+                    &self.stream_id,
+                    GenerationEventBody::Tool { phase: ToolPhase::Blocked, tool_name: call.tool_call.name.clone() },
+                );
+                return Ok(Some(BeforeToolCallResult::block(reason)));
+            }
+            if args != original {
+                match serde_json::from_value::<aiden_json::Object>(args) {
+                    Ok(object) => rewritten = Some(object),
+                    Err(_) => {
+                        service.emit(
+                            &self.owner,
+                            &self.stream_id,
+                            GenerationEventBody::Tool {
+                                phase: ToolPhase::Blocked,
+                                tool_name: call.tool_call.name.clone(),
+                            },
+                        );
+                        return Ok(Some(BeforeToolCallResult::block(
+                            "Blocked by a hook: it changed this tool's input into something that is not an object.",
+                        )));
+                    }
+                }
+            }
+            match result {
+                aiden_hooks::PreToolUseHookResult::Ask { reason } => {
+                    hook_ask = Some(reason);
+                    hook_verdict = Some(aiden_approvals::workspace_tool_approval::WorkspaceHook::Ask);
+                }
+                aiden_hooks::PreToolUseHookResult::Allow => {
+                    hook_verdict = Some(aiden_approvals::workspace_tool_approval::WorkspaceHook::Allow);
+                }
+                _ => {}
+            }
+        }
+        let call = match rewritten.as_ref() {
+            Some(args) => BeforeToolCallContext { args, ..call },
+            None => call,
+        };
+        let allowed = || rewritten.clone().map(BeforeToolCallResult::rewrite);
         self.run_approval.observe_context(&call.context.messages);
-        let need = self.review_in_run(deps.approvals.clone(), &call, signal).await;
+        let need = self.review_in_run(deps.approvals.clone(), &call, signal, hook_verdict).await;
+        // A hook asked: this one action needs its own card, never a remembered approval.
+        let need = match (need, &hook_ask) {
+            (ApprovalNeed::Allow, Some(reason)) => ApprovalNeed::Ask(Box::new(ApprovalAsk {
+                summary: format!("{}\n\n{reason}", call.tool_call.name),
+                details: None,
+                scopes: None,
+                rule_target: None,
+            })),
+            (ApprovalNeed::Ask(mut ask), Some(reason)) => {
+                ask.summary = format!("{}\n\n{reason}", ask.summary);
+                ask.scopes = None;
+                ask.rule_target = None;
+                ApprovalNeed::Ask(ask)
+            }
+            (need, _) => need,
+        };
         let ask = match need {
             ApprovalNeed::Allow => {
+                // NOTE S-final2: `llm-client.ts` — the question card itself is the wait; hooks hear
+                // about it.
+                if call.tool_call.name == aiden_composer_core::ask_user_question::ASK_USER_QUESTION_TOOL_NAME
+                    && let Some(hooks) = &self.chat_hooks
+                {
+                    hooks.notify("Aiden is asking you a question", "elicitation_dialog");
+                }
                 self.run_approval.observe_running(&call.tool_call.name, call.args);
-                return Ok(None);
+                return Ok(allowed());
             }
             ApprovalNeed::Refuse(reason) => {
                 service.emit(
@@ -1638,7 +2181,11 @@ impl AgentHooks for ServiceHooks {
             && rules.match_rule(&self.chat_id, target).ok().flatten().is_some()
         {
             self.run_approval.observe_running(&call.tool_call.name, call.args);
-            return Ok(None);
+            return Ok(allowed());
+        }
+        // `notifyApprovalWaiting()`: Notification hooks hear that a card waits.
+        if let Some(hooks) = &self.chat_hooks {
+            hooks.notify(&format!("Aiden needs your permission to use {}", call.tool_call.name), "permission_prompt");
         }
         let approval_id = deps.ids.uuid();
         let (tx, rx) = oneshot::channel();
@@ -1702,7 +2249,7 @@ impl AgentHooks for ServiceHooks {
         service.emit(&self.owner, &self.stream_id, GenerationEventBody::ApprovalWithdrawn { approval_id, outcome });
         if outcome == ApprovalOutcome::Allowed {
             self.run_approval.observe_running(&call.tool_call.name, call.args);
-            return Ok(None);
+            return Ok(allowed());
         }
         service.emit(
             &self.owner,
@@ -2138,6 +2685,33 @@ fn mcp_context_tool(mut tool: ContextTool, metadata: &[aiden_mcp::identity::McpA
     });
     tool.mcp_identity = mcp.identity.as_ref().map(|identity| (identity.server_id.clone(), identity.tool_name.clone()));
     tool
+}
+
+/// `preCompactCompactionOptions(hooks, trigger).summaryInstructions`: a chat's PreCompact hooks
+/// as compaction summary instructions. The dispatch never fails the compaction.
+pub fn pre_compact_instructions(
+    hooks: aiden_hooks::WorkspaceChatHooks,
+    trigger: &'static str,
+) -> aiden_compaction::coordinator::SummaryInstructionsHook {
+    Arc::new(move |reason, signal| {
+        let hooks = hooks.clone();
+        Box::pin(async move {
+            let token = tokio_util::sync::CancellationToken::new();
+            let child = token.clone();
+            let watch = tokio::spawn(async move {
+                signal.cancelled().await;
+                child.cancel();
+            });
+            let reason = match reason {
+                aiden_compaction::coordinator::CompactionReason::Threshold => "threshold",
+                aiden_compaction::coordinator::CompactionReason::Overflow => "overflow",
+                aiden_compaction::coordinator::CompactionReason::Manual => "manual",
+            };
+            let text = aiden_hooks::pre_compact_summary_instructions(&hooks, trigger, reason, Some(token)).await;
+            watch.abort();
+            Ok(text)
+        })
+    })
 }
 
 #[cfg(test)]

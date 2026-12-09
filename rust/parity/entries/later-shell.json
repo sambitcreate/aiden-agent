@@ -520,8 +520,16 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/pill_error_notice.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6fff9ff35dd5a6cd7ff20deab48da54ef07b15b997186a7932a2035f2204e3fe"
+    },
+    "reason": "R-voice2: all 3 cases 1:1 against aiden_feature_voice::pill::dictation_pill (error reason, Saved to History line, icon Retry/Dismiss buttons). Reached: apps/aiden-desktop/src/dictation.rs apply_effects sets pill.saved_to_history and the pill window renders dictation_pill."
   },
   {
     "ts": "renderer/quick-chat-preload-channels.test.ts",
@@ -596,32 +604,10 @@
     "kind": "e2e",
     "milestone": "v0.2",
     "status": "ported",
-    "excludedCases": [
-      {
-        "title": "a draft in New worktree mode creates its worktree on send and runs there",
-        "milestone": "v0.3",
-        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
-      },
-      {
-        "title": "a failed worktree send waits for Retry, Cancel or Run in this checkout, even after leaving",
-        "milestone": "v0.3",
-        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
-      },
-      {
-        "title": "Retry chosen after leaving a failed worktree send creates the worktree and starts the reply",
-        "milestone": "v0.3",
-        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
-      },
-      {
-        "title": "⌥↵ in New chat in… opens the draft with New worktree selected",
-        "milestone": "v0.3",
-        "reason": "Managed worktrees (draft New worktree mode: Start from, branch name row, send progress, failed-send Retry/Cancel/Run in this checkout, New chat in… ⌥↵) are v0.3 capabilities (plan section 10: \"managed worktrees\")."
-      }
-    ],
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/chat_top_bar.rs"
     ],
-    "reason": "12/16 cases; the 4 managed-worktree draft cases are excluded (v0.3). view.rs draws aiden_shell::top_bar::chat_top_bar (title menu, workspace chip menu, Quick View/terminal/tools/More/Environment toggles, density + 560px chip hiding) wired through hosts/shell.rs ChatTopBarHost and environment_ui.rs (tools surface, Files editor guard on history traversal).",
+    "reason": "16/16 cases: the 12 top-bar cases plus the four managed-worktree draft cases (New worktree send and run there, the failed send waiting for Retry/Cancel/Run in this checkout even after leaving, Retry creating the worktree and starting the reply, and ⌥↵ in New chat in… opening the draft with New worktree selected).",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "8852f4bd38f30a43f989288f3c102bcbd4adac600c6c2f04797e3e4e0e176e25"

@@ -86,7 +86,7 @@ capture() {
     echo "run.sh: installing capture dependencies (npm ci)"
     (cd "$work" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
   fi
-  local args=(--milestone v0.2)
+  local args=(--milestone "${AIDEN_CAPTURE_MILESTONE:-v0.3}")
   if [[ -n "${AIDEN_CAPTURE_SHARD:-}" ]]; then
     args+=(--shard "$AIDEN_CAPTURE_SHARD")
   fi

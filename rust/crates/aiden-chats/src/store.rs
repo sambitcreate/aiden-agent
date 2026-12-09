@@ -2773,6 +2773,180 @@ impl ChatStore {
         })
     }
 
+    /// `updateUiVisualState(chatId, messageId, visualId, state)`: updates a native visual's
+    /// local state in place and persists it. Returns `false` if chat/message/visual is missing
+    /// or not an assistant message or state is invalid.
+    pub fn update_ui_visual_state(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        visual_id: &str,
+        state: &Value,
+    ) -> Result<bool> {
+        if aiden_genui_core::aiden_ui::parse_aiden_ui_state(state).is_none() {
+            return Ok(false);
+        }
+        self.shared(&[chat_id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, chat_id, Policy::Owner)? else {
+                return Ok(false);
+            };
+            let Some(Value::Array(messages)) = chat.get_mut("messages") else {
+                return Ok(false);
+            };
+            let mut updated = false;
+            for message in messages.iter_mut() {
+                let Some(msg_obj) = message.as_object_mut() else { continue };
+                if msg_obj.get("id").and_then(Value::as_str) != Some(message_id)
+                    || msg_obj.get("role").and_then(Value::as_str) != Some("assistant")
+                {
+                    continue;
+                }
+                if let Some(Value::Array(visuals)) = msg_obj.get_mut("uiVisuals") {
+                    for visual in visuals.iter_mut() {
+                        if let Some(vis_obj) = visual.as_object_mut()
+                            && vis_obj.get("id").and_then(Value::as_str) == Some(visual_id)
+                        {
+                            vis_obj.insert("state", state.clone());
+                            updated = true;
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+            if !updated {
+                return Ok(false);
+            }
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(true)
+        })
+    }
+
+    /// `setPromptHookBlock(chatId, messageId, reason)`: marks a user message as refused by a
+    /// `UserPromptSubmit` hook (`reason` set, already bounded by the caller) or clears that mark
+    /// (`None`). Returns whether it changed.
+    // NOTE R-hooksgoals: additive, for the turn path's prompt-intake hooks.
+    pub fn set_prompt_hook_block(&self, chat_id: &str, message_id: &str, reason: Option<&str>) -> Result<bool> {
+        self.shared(&[chat_id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, chat_id, Policy::Owner)? else {
+                return Ok(false);
+            };
+            let Some(Value::Array(messages)) = chat.get_mut("messages") else {
+                return Ok(false);
+            };
+            let Some(message) = messages.iter_mut().filter_map(Value::as_object_mut).find(|m| {
+                m.get("id").and_then(Value::as_str) == Some(message_id)
+                    && m.get("role").and_then(Value::as_str) == Some("user")
+            }) else {
+                return Ok(false);
+            };
+            match reason {
+                None => {
+                    if message.remove("hookBlocked").is_none() {
+                        return Ok(false);
+                    }
+                }
+                Some(reason) => {
+                    let mut mark = Object::new();
+                    mark.insert("reason", Value::from(reason));
+                    message.insert("hookBlocked", Value::Object(mark));
+                }
+            }
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(true)
+        })
+    }
+
+    /// `addVisualSnapshots(chatId, messageId, entries)`: attaches reserved visual snapshot images
+    /// to an assistant message, replacing any earlier snapshot for the same `visualId`.
+    pub fn add_visual_snapshots(&self, chat_id: &str, message_id: &str, entries: &[(&str, Value)]) -> Result<bool> {
+        if entries.is_empty() {
+            return Ok(false);
+        }
+        self.shared(&[chat_id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, chat_id, Policy::Owner)? else {
+                return Ok(false);
+            };
+            let Some(Value::Array(messages)) = chat.get_mut("messages") else {
+                return Ok(false);
+            };
+            let mut changed = false;
+            for message in messages.iter_mut() {
+                let Some(msg_obj) = message.as_object_mut() else { continue };
+                if msg_obj.get("id").and_then(Value::as_str) != Some(message_id)
+                    || msg_obj.get("role").and_then(Value::as_str) != Some("assistant")
+                {
+                    continue;
+                }
+                // Collect known visual ids on this assistant message (uiVisuals[].id + htmlArtifacts[].mediaId).
+                let mut known_visuals = std::collections::HashSet::new();
+                if let Some(Value::Array(visuals)) = msg_obj.get("uiVisuals") {
+                    for v in visuals {
+                        if let Some(id) = v.get("id").and_then(Value::as_str) {
+                            known_visuals.insert(id.to_owned());
+                        }
+                    }
+                }
+                if let Some(Value::Array(artifacts)) = msg_obj.get("htmlArtifacts") {
+                    for a in artifacts {
+                        if let Some(id) = a.get("mediaId").and_then(Value::as_str) {
+                            known_visuals.insert(id.to_owned());
+                        }
+                    }
+                }
+                let mut attachments: Vec<Value> =
+                    msg_obj.get("attachments").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut refs: Vec<aiden_genui_core::visual_snapshots::VisualSnapshotRefV1> = msg_obj
+                    .get("visualSnapshots")
+                    .and_then(aiden_genui_core::visual_snapshots::parse_visual_snapshots)
+                    .unwrap_or_default();
+
+                for (visual_id, attachment) in entries {
+                    if !known_visuals.contains(*visual_id) {
+                        continue;
+                    }
+                    let Some(att_id) = attachment.get("id").and_then(Value::as_str) else { continue };
+                    if !aiden_genui_core::visual_snapshots::is_visual_snapshot_attachment_id(att_id) {
+                        continue;
+                    }
+                    // Validate attachment via safe_stored_attachments on a single-element array.
+                    let Some(mut parsed_att) =
+                        crate::message_fields::safe_stored_attachments(Some(&Value::Array(vec![attachment.clone()])))
+                    else {
+                        continue;
+                    };
+                    let Some(valid_att) = parsed_att.pop() else { continue };
+
+                    // Remove any previous snapshot for this visualId.
+                    if let Some(prev_idx) = refs.iter().position(|r| r.visual_id == *visual_id) {
+                        let prev = refs.remove(prev_idx);
+                        attachments
+                            .retain(|a| a.get("id").and_then(Value::as_str) != Some(prev.attachment_id.as_str()));
+                    }
+                    if attachments.len() >= crate::chat_artifacts::MAX_ATTACHMENTS_PER_MESSAGE {
+                        continue;
+                    }
+                    attachments.push(valid_att);
+                    refs.push(aiden_genui_core::visual_snapshots::VisualSnapshotRefV1 {
+                        visual_id: (*visual_id).to_owned(),
+                        attachment_id: att_id.to_owned(),
+                    });
+                    changed = true;
+                }
+                if changed {
+                    msg_obj.insert("attachments", Value::Array(attachments));
+                    msg_obj.insert("visualSnapshots", Value::Array(refs.into_iter().map(|r| r.to_value()).collect()));
+                }
+                break;
+            }
+            if !changed {
+                return Ok(false);
+            }
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(true)
+        })
+    }
+
     /// Promotes an ephemeral Quick Chat to a regular sidebar chat (`chats:promoteEphemeral`).
     pub fn promote_ephemeral(&self, id: &str) -> Result<Option<Object>> {
         self.shared(&[id], true, |inner| {

@@ -1038,3 +1038,114 @@ async fn a_recovery_boundary_carries_what_the_caller_knows_a_cut_off_call_alread
         &[vec!["call-effect-start".to_owned()]]
     );
 }
+
+/// ts: restart retries lifecycle receipt publication after effect recovery already committed
+#[test]
+fn restart_retries_lifecycle_receipt_publication_after_effect_recovery_already_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = make_store_at(dir.path(), 1_000);
+    first.initialize().unwrap();
+    let input = operation("interrupted-receipt", "chat-1");
+    first.start_operation(&input).unwrap();
+
+    let restarted = make_store_at(dir.path(), 2_000);
+    restarted.verification().set_interceptor(Some(Arc::new(|_, _, _| Err("transient receipt failure".into()))));
+    restarted.initialize().unwrap();
+    restarted.settle_verification_receipts();
+    let scope = aiden_agent_runtime::verification::verification_run_scope(&input.run_id, &input.session_id);
+    assert!(restarted.verification().list(&input.chat_id, &scope).unwrap().is_empty());
+
+    let third = make_store_at(dir.path(), 3_000);
+    third.initialize().unwrap();
+    third.settle_verification_receipts();
+    let receipts = third.verification().list(&input.chat_id, &scope).unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].kind, aiden_agent_runtime::verification::VerificationKind::ResponseEnded);
+    assert_eq!(receipts[0].result, aiden_agent_runtime::verification::VerificationResult::Inconclusive);
+}
+
+/// ts: reconciliation fences receipt catch-up items that have not been published yet
+#[test]
+fn reconciliation_fences_receipt_catch_up_items_that_have_not_been_published_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = make_store_at(dir.path(), 1_000);
+    first.initialize().unwrap();
+    first.verification().set_interceptor(Some(Arc::new(|_, _, _| Err("receipt publication failed".into()))));
+    let kept = operation("kept-op", "kept-chat");
+    let deleted = operation("deleted-op", "deleted-chat");
+    for input in [&kept, &deleted] {
+        first.start_operation(input).unwrap();
+        first.finish_operation(&input.operation_id, OperationState::Completed).unwrap();
+    }
+
+    let restarted = make_store_at(dir.path(), 2_000);
+    let gate = Arc::new(Gate::new());
+    let gate_hook = Arc::clone(&gate);
+    let first_call = Arc::new(AtomicBool::new(true));
+    restarted.verification().set_interceptor(Some(Arc::new(move |_, _, _| {
+        if first_call.swap(false, Ordering::SeqCst) {
+            gate_hook.enter();
+        }
+        Ok(())
+    })));
+    restarted.initialize().unwrap();
+    gate.wait_entered();
+    restarted.reconcile_chats(&BTreeSet::from(["kept-chat".to_owned()])).unwrap();
+    gate.release();
+    restarted.settle_verification_receipts();
+
+    let kept_scope = aiden_agent_runtime::verification::verification_run_scope(&kept.run_id, &kept.session_id);
+    let deleted_scope = aiden_agent_runtime::verification::verification_run_scope(&deleted.run_id, &deleted.session_id);
+    assert_eq!(restarted.verification().list(&kept.chat_id, &kept_scope).unwrap().len(), 1);
+    assert_eq!(restarted.verification().list(&deleted.chat_id, &deleted_scope).unwrap().len(), 0);
+}
+
+/// ts: unreadable verification receipts never block startup or fail a finished run
+#[test]
+fn unreadable_verification_receipts_never_block_startup_or_fail_a_finished_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = make_store_at(dir.path(), 1_000);
+    first.initialize().unwrap();
+    let interrupted = operation("before-corruption", "chat-1");
+    first.start_operation(&interrupted).unwrap();
+    let receipts_file = dir.path().join("pi-verification-receipts.json");
+    std::fs::write(&receipts_file, "{not json").unwrap();
+
+    let restarted = make_store_at(dir.path(), 2_000);
+    restarted.initialize().unwrap();
+    restarted.settle_verification_receipts();
+    assert_eq!(restarted.operations_by_chat(&interrupted.chat_id).unwrap()[0].state, OperationState::Interrupted);
+
+    let next = operation("after-corruption", "chat-1");
+    restarted.start_operation(&next).unwrap();
+    assert_eq!(
+        restarted.finish_operation(&next.operation_id, OperationState::Completed).unwrap().state,
+        OperationState::Completed
+    );
+    assert_eq!(std::fs::read_to_string(&receipts_file).unwrap(), "{not json");
+}
+
+/// ts: legacy printable runtime identities remain usable with private receipt identities
+#[test]
+fn legacy_printable_runtime_identities_remain_usable_with_private_receipt_identities() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store_at(dir.path(), 1_000);
+    store.initialize().unwrap();
+    let mut input = operation("operation.valid", "chat-1");
+    input.run_id = "run.valid".to_owned();
+    input.session_id = "session.valid".to_owned();
+    store.start_operation(&input).unwrap();
+    assert_eq!(
+        store.finish_operation(&input.operation_id, OperationState::Completed).unwrap().state,
+        OperationState::Completed
+    );
+
+    let reopened = make_store_at(dir.path(), 2_000);
+    reopened.initialize().unwrap();
+    let scope = aiden_agent_runtime::verification::verification_run_scope(&input.run_id, &input.session_id);
+    let receipts = reopened.verification().list(&input.chat_id, &scope).unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].result, aiden_agent_runtime::verification::VerificationResult::Passed);
+    let serialized = serde_json::to_string(&receipts).unwrap();
+    assert!(!serialized.contains("run.valid"), "private receipt must not leak raw runtime id: {serialized}");
+}

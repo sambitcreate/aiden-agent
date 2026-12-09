@@ -64,6 +64,7 @@ fn register(initial: AnalyticsState, before_publish: Hook) -> Registered {
         store: Box::new(Store { stored: Arc::clone(&stored), before_publish }),
         env: EnvSnapshot::from_pairs(Vec::<(String, String)>::new()),
         create_transport: None,
+        app_roots: Vec::new(),
         super_properties: SuperProperties {
             app_version: "1.40.0".into(),
             platform: "darwin".into(),
@@ -80,6 +81,8 @@ fn register(initial: AnalyticsState, before_publish: Hook) -> Registered {
         scheduler: Box::new(NoTimer),
         log: None,
         on_sending_changed: None,
+        read_state_sync: None,
+        uptime_seconds: None,
     });
     Registered { service, stored, _root: root }
 }

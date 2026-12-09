@@ -19,6 +19,9 @@ use aiden_chat_orchestration::prompt::AgentsInstructionRefresher;
 use aiden_chat_orchestration::service::TurnToolRefusalFn;
 use aiden_chats::chat_artifacts::ChatImageArtifact;
 use aiden_chats::display_image_store::DisplayImageArtifactStore;
+use aiden_chats::generative_ui_store::{
+    ChatHtmlArtifact, GenerativeUiArtifactStore, GenerativeUiArtifactStoreOptions, StageHtmlInput,
+};
 use aiden_chats::store::ChatStore;
 use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuestionResponse};
 use aiden_composer_core::todo::{TodoSnapshotView, TodoTaskView, TodoUnavailableReason, TodoViewStatus};
@@ -48,11 +51,17 @@ use aiden_extensions::display_image::{
     DisplayImageExtensionOptions, DisplayImageExtensionScope, ImageArtifactSource, ImageDimensions,
     create_display_image_extension, displayed_assistant_image_usage, should_enable_display_image_extension,
 };
+use aiden_extensions::generative_ui::{
+    GenerativeUiExtensionOptions, GenerativeUiExtensionScope, GenerativeUiInlineVisuals,
+    create_generative_ui_extension_runtime, should_enable_generative_ui_extension,
+};
 use aiden_extensions::rpiv_todo::{
     TodoAvailability, TodoExtensionScope, TodoSnapshotViewV1, TodoState, TodoStatus,
     TodoUnavailableReason as ExtTodoUnavailableReason, create_todo_extension_runtime, should_enable_todo_extension,
     todo_snapshot_for_renderer,
 };
+use aiden_genui_core::aiden_ui::ChatUiVisualV1;
+use aiden_genui_core::visual_routing::DesignCanvasState;
 use aiden_json::{Object, Value};
 use aiden_limits::usage_accounting::{
     AccountingProvider, assistant_usage_record, is_local_model_provider, unreported_usage_record,
@@ -334,6 +343,10 @@ pub struct DesktopExtensionsDeps {
     pub interrupted_waits: Arc<crate::app::InterruptedWaits>,
     /// `hostRunRegistry`: a published question waits there for the Inbox until it settles.
     pub host_runs: Arc<aiden_chat_orchestration::host_runs::HostRunRegistry>,
+    /// `createHostRunRecorders`: feeds both the attention registry above and the Remote journal.
+    pub run_records: aiden_remote_server::run_records::RunRecorders,
+    /// `chatProgressEvents`: a running turn publishes its durable todo here for progress reads.
+    pub progress_events: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
 }
 
 /// An image a reply presented while its turn was live, and the tool that presented it.
@@ -348,6 +361,31 @@ pub struct PendingImage {
     pub tool_call_id: String,
 }
 
+/// A native (`render_ui`) visual presented during an active turn.
+#[derive(Debug, Clone)]
+pub struct PendingUiVisual {
+    pub visual: ChatUiVisualV1,
+    pub tool_call_id: String,
+}
+
+/// The visuals a running turn has presented so far ([`DesktopExtensions::live_visuals`]).
+#[derive(Debug, Clone, Default)]
+pub struct LiveVisuals {
+    pub ui: Vec<ChatUiVisualV1>,
+    pub html: Vec<aiden_feature_transcript::host::HtmlVisualItem>,
+    pub placements: std::collections::BTreeMap<String, String>,
+    pub wide: std::collections::BTreeSet<String>,
+}
+
+/// An HTML (`render_artifact`) visual presented during an active turn.
+#[derive(Debug, Clone)]
+pub struct PendingHtmlVisual {
+    pub artifact: ChatHtmlArtifact,
+    pub html: String,
+    pub tool_call_id: String,
+    pub layout: String,
+}
+
 /// Desktop per-turn extensions host (mirroring `aiden-server`'s `ServerExtensions`).
 pub struct DesktopExtensions {
     ui: UiSender,
@@ -355,6 +393,7 @@ pub struct DesktopExtensions {
     chats: Arc<ChatStore>,
     workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
     display_image_artifacts: Arc<DisplayImageArtifactStore>,
+    generative_ui_artifacts: Arc<GenerativeUiArtifactStore>,
     user_data: PathBuf,
     config_dir: PathBuf,
     clock: Arc<dyn Clock>,
@@ -367,10 +406,18 @@ pub struct DesktopExtensions {
     active_turns: Mutex<HashMap<String, ActiveTurnMeta>>,
     /// `chat_id` → durable in-session `TodoState` for the chat.
     todo_states: Mutex<HashMap<String, TodoState>>,
+    /// `chatProgressEvents`: a running turn's durable todo publications reach progress reads.
+    progress_events: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
     /// `chat_id` → images presented during the active turn (drained when persisting the reply).
     pending_images: Arc<Mutex<HashMap<String, Vec<PendingImage>>>>,
+    /// `chat_id` → native (`render_ui`) visuals presented during the active turn.
+    pending_ui_visuals: Arc<Mutex<HashMap<String, Vec<PendingUiVisual>>>>,
+    /// `chat_id` → HTML (`render_artifact`) visuals presented during the active turn.
+    pending_html_visuals: Arc<Mutex<HashMap<String, Vec<PendingHtmlVisual>>>>,
     /// The chats' journals (`rpiv-todo` replays its state from them); `None` in unit tests.
     sessions: Option<Arc<Sessions>>,
+    /// Offscreen visual snapshots for phones (`visualSnapshots`, turns/visual_snapshots.rs).
+    visual_snapshots: aiden_genui_core::snapshot_core::VisualSnapshotQueue,
     /// A paired phone's turns (`aiden serve`'s `RemoteTurnExtensions`): while a phone's turn runs
     /// on a chat, its `ask_user_question` prompts go to the phone and the tool policy is the
     /// remote audience's.
@@ -425,8 +472,8 @@ impl DesktopExtensions {
         let waits_for_prompts = Arc::clone(&deps.interrupted_waits);
         let waits_for_settles = Arc::clone(&deps.interrupted_waits);
         let clock_for_prompts = Arc::clone(&deps.clock);
-        let runs_for_prompts = Arc::clone(&deps.host_runs);
-        let runs_for_settles = Arc::clone(&deps.host_runs);
+        let records_for_prompts = deps.run_records.clone();
+        let records_for_settles = deps.run_records.clone();
 
         Arc::new_cyclic(|this: &Weak<Self>| {
             let publisher = this.clone();
@@ -463,7 +510,7 @@ impl DesktopExtensions {
                     if let Some(expires_at) = &prompt.expires_at {
                         payload.insert("expiresAt", expires_at.as_str().into());
                     }
-                    runs_for_prompts.publish(&prompt.stream_id, "chat:questionnaire", &Value::Object(payload));
+                    records_for_prompts.publish(&prompt.stream_id, "chat:questionnaire", &Value::Object(payload));
                     Ok(())
                 }),
                 Some(Arc::new(move |prompt_id: &str, response: &AskUserQuestionResponse, by| {
@@ -479,19 +526,26 @@ impl DesktopExtensions {
                     } else {
                         "answered"
                     };
-                    runs_for_settles.resolve_attention(
-                        prompt_id,
-                        Some(aiden_chat_orchestration::host_runs::HostRunPromptResolution::Question { outcome }),
-                    );
+                    records_for_settles.question_resolved(prompt_id, outcome);
                 })),
                 None,
             );
+            let genui_root = deps.user_data.clone();
+            let generative_ui_artifacts = Arc::new(GenerativeUiArtifactStore::new(GenerativeUiArtifactStoreOptions {
+                root: Arc::new(move || genui_root.clone()),
+                clock: Arc::clone(&deps.clock),
+            }));
+            if let Err(error) = generative_ui_artifacts.initialize() {
+                eprintln!("aiden: generative UI artifact storage initialization failed: {error}");
+            }
+            let visual_snapshots = crate::turns::visual_snapshots::queue(Arc::clone(&deps.chats));
             Self {
                 ui: deps.ui,
                 stores: deps.stores,
                 chats: deps.chats,
                 workspaces: deps.workspaces,
                 display_image_artifacts: deps.display_image_artifacts,
+                generative_ui_artifacts,
                 user_data: deps.user_data,
                 config_dir: deps.config_dir,
                 clock: deps.clock,
@@ -501,8 +555,12 @@ impl DesktopExtensions {
                 stream_chats: Mutex::default(),
                 active_turns: Mutex::default(),
                 todo_states: Mutex::default(),
+                progress_events: Arc::clone(&deps.progress_events),
                 pending_images: Arc::default(),
+                pending_ui_visuals: Arc::default(),
+                pending_html_visuals: Arc::default(),
                 sessions: deps.sessions,
+                visual_snapshots,
                 remote: std::sync::OnceLock::new(),
             }
         })
@@ -537,9 +595,33 @@ impl DesktopExtensions {
         lock(&self.pending_images).remove(chat_id);
     }
 
+    /// `answerQuestionnaireAsHost`: a paired controller (`runs:control`) answers a window run's
+    /// questionnaire with host authority: no owner check, still one-shot.
+    pub fn respond_question_as_host(
+        &self,
+        prompt_id: &str,
+        response: &Value,
+    ) -> aiden_extensions::ask_user_question::AskUserQuestionRespondOutcome {
+        self.coordinator.respond_as_host(prompt_id, response)
+    }
+
     /// Settles a pending questionnaire from the desktop composer (`ComposerHost::answer_question`).
     pub fn respond_question(&self, prompt_id: &str, response: &AskUserQuestionResponse) -> bool {
         self.coordinator.respond(prompt_id, &response_value(response), DESKTOP_OWNER_DOCUMENT_ID)
+    }
+
+    /// `remote:getPendingQuestion`: a paired phone's turn's unsettled question on `chat_id`, which
+    /// the window shows as well (`chat-pane.tsx` `source: "remote"`).
+    pub fn remote_pending_question(&self, chat_id: &str) -> Option<AskUserQuestionPrompt> {
+        self.remote.get().and_then(|remote| remote.pending_question_for_chat(chat_id))
+    }
+
+    /// `remote:respondQuestionFromHost`: the window answers a phone turn's question with host
+    /// authority; `false` when the phone (or an expiry) settled it first.
+    pub fn respond_remote_question_from_host(&self, chat_id: &str, response: &AskUserQuestionResponse) -> bool {
+        self.remote.get().is_some_and(|remote| {
+            remote.respond_question_from_host(chat_id, &response.prompt_id, &response_value(response))
+        })
     }
 
     /// Cancels a pending questionnaire (e.g. when navigating away to Settings so a keep-going
@@ -568,10 +650,94 @@ impl DesktopExtensions {
         lock(&self.pending_images).remove(chat_id).unwrap_or_default()
     }
 
+    /// Drains any native (`render_ui`) visuals presented during the latest turn for `chat_id`.
+    pub fn take_pending_ui_visuals(&self, chat_id: &str) -> Vec<PendingUiVisual> {
+        lock(&self.pending_ui_visuals).remove(chat_id).unwrap_or_default()
+    }
+
+    /// Drains any HTML (`render_artifact`) visuals presented during the latest turn for `chat_id`.
+    pub fn take_pending_html_visuals(&self, chat_id: &str) -> Vec<PendingHtmlVisual> {
+        lock(&self.pending_html_visuals).remove(chat_id).unwrap_or_default()
+    }
+
+    /// The visuals presented so far in `chat_id`'s running turn, for the live transcript
+    /// (`streamingUiVisuals`, `streamingVisuals` with their placements and wide layouts).
+    pub fn live_visuals(&self, chat_id: &str) -> LiveVisuals {
+        let mut live = LiveVisuals::default();
+        if let Some(items) = lock(&self.pending_ui_visuals).get(chat_id) {
+            live.ui = items.iter().map(|item| item.visual.clone()).collect();
+        }
+        if let Some(items) = lock(&self.pending_html_visuals).get(chat_id) {
+            for item in items {
+                live.html.push(aiden_feature_transcript::host::HtmlVisualItem {
+                    id: item.artifact.id.clone(),
+                    title: item.artifact.title.clone(),
+                    media_id: item.artifact.media_id.clone(),
+                    size: item.artifact.size as usize,
+                });
+                live.placements.insert(item.artifact.media_id.clone(), item.tool_call_id.clone());
+                if item.layout == "wide" {
+                    live.wide.insert(item.artifact.media_id.clone());
+                }
+            }
+        }
+        live
+    }
+
+    /// Shared HTML generative-UI artifact store (for staging/commit/read).
+    pub fn generative_ui_artifacts(&self) -> &Arc<GenerativeUiArtifactStore> {
+        &self.generative_ui_artifacts
+    }
+
+    /// Queues offscreen snapshots of a saved reply's visuals (`visualSnapshots.enqueue`), in
+    /// presentation order: native visuals, then HTML visuals. `message_images` are the reply's own
+    /// attachments; each native visual gets the ones it can show (`visualSnapshotImages`).
+    pub fn enqueue_visual_snapshots(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        ui_visuals: &[PendingUiVisual],
+        html_visuals: &[PendingHtmlVisual],
+        message_images: &[aiden_genui_core::snapshot_core::SnapshotAttachment],
+    ) {
+        use aiden_genui_core::snapshot_core::{SnapshotVisual, VisualSnapshotJob, visual_snapshot_images};
+        let mut visuals: Vec<SnapshotVisual> = ui_visuals
+            .iter()
+            .map(|item| SnapshotVisual::Ui {
+                visual_id: item.visual.id.clone(),
+                title: item.visual.title.clone(),
+                layout: item.visual.layout.clone(),
+                visual: item.visual.clone(),
+                attachments: visual_snapshot_images(&item.visual, Some(message_images)),
+            })
+            .collect();
+        visuals.extend(html_visuals.iter().map(|item| SnapshotVisual::Html {
+            visual_id: item.artifact.media_id.clone(),
+            title: item.artifact.title.clone(),
+            layout: (item.layout == "wide").then(|| "wide".to_owned()),
+        }));
+        self.visual_snapshots.enqueue(VisualSnapshotJob {
+            chat_id: chat_id.to_owned(),
+            message_id: message_id.to_owned(),
+            visuals,
+        });
+    }
+
+    /// Waits until every queued visual snapshot is drawn and stored (tests).
+    pub fn visual_snapshots_idle(&self) {
+        self.visual_snapshots.idle();
+    }
+
     /// Clears per-chat extension state when a chat is deleted.
     pub fn clear_chat(&self, chat_id: &str) {
+        self.visual_snapshots.cancel_chat(chat_id);
         lock(&self.todo_states).remove(chat_id);
         lock(&self.pending_images).remove(chat_id);
+        lock(&self.pending_ui_visuals).remove(chat_id);
+        lock(&self.pending_html_visuals).remove(chat_id);
+        if let Err(error) = self.generative_ui_artifacts.delete_chat(chat_id) {
+            eprintln!("aiden: could not delete the chat's generative UI artifacts: {error}");
+        }
         lock(&self.active_turns).remove(chat_id);
         lock(&self.stream_chats).retain(|_, c| c != chat_id);
     }
@@ -688,6 +854,80 @@ impl DesktopExtensions {
             out.push(ext);
         }
 
+        // 2b. generative UI (`render_artifact`, `render_ui`, `visualize_guide`)
+        let inline_visuals_mode = self
+            .stores
+            .settings
+            .load()
+            .ok()
+            .and_then(|doc| doc.get("settings")?.get("appearance")?.get("inlineVisuals")?.as_str().map(str::to_owned))
+            .map(|s| match s.as_str() {
+                "on_request" => GenerativeUiInlineVisuals::OnRequest,
+                "off" => GenerativeUiInlineVisuals::Off,
+                _ => GenerativeUiInlineVisuals::Automatic,
+            });
+        let genui_scope = GenerativeUiExtensionScope {
+            usage_source: Some("chat".to_owned()),
+            interaction_surface: Some(if remote.is_some() { "remote" } else { "desktop" }.to_owned()),
+            assistant_mode: false,
+            workspace_root: folder.clone(),
+            permission: permission.clone(),
+            excluded: false,
+            inline_visuals: inline_visuals_mode,
+        };
+        if should_enable_generative_ui_extension(&genui_scope) {
+            let pending_ui = Arc::clone(&self.pending_ui_visuals);
+            let pending_html = Arc::clone(&self.pending_html_visuals);
+            let genui_store = Arc::clone(&self.generative_ui_artifacts);
+            let chat_for_ui = chat_id.to_owned();
+            let chat_for_html = chat_id.to_owned();
+            let gen_id = stream_id.clone();
+            let on_request = inline_visuals_mode == Some(GenerativeUiInlineVisuals::OnRequest);
+            let runtime = create_generative_ui_extension_runtime(GenerativeUiExtensionOptions {
+                workspace_root: folder.clone(),
+                artifact_namespace: format!("{chat_id}:{stream_id}"),
+                existing_chat_html_bytes: 0,
+                existing_chat_html_count: 0,
+                existing_chat_ui_count: 0,
+                on_request,
+                prefer_artifact_this_turn: !on_request,
+                remote_audience: remote.is_some(),
+                workspace_artifacts: false,
+                design_canvas: DesignCanvasState::Off,
+                images: folder.is_some(),
+                on_artifact: Arc::new(move |artifact, html, tool_call_id, layout| {
+                    genui_store
+                        .stage(StageHtmlInput {
+                            chat_id: &chat_for_html,
+                            generation_id: &gen_id,
+                            model: None,
+                            artifact: artifact.clone(),
+                            html: &html,
+                        })
+                        .map_err(|error| error.to_string())?;
+                    lock(&pending_html).entry(chat_for_html.clone()).or_default().push(PendingHtmlVisual {
+                        artifact,
+                        html,
+                        tool_call_id,
+                        layout: match layout {
+                            aiden_genui_core::placements::HtmlArtifactLayout::Wide => "wide",
+                            aiden_genui_core::placements::HtmlArtifactLayout::Column => "column",
+                        }
+                        .to_owned(),
+                    });
+                    Ok(true)
+                }),
+                on_ui_visual: Some(Arc::new(move |visual, tool_call_id| {
+                    lock(&pending_ui)
+                        .entry(chat_for_ui.clone())
+                        .or_default()
+                        .push(PendingUiVisual { visual, tool_call_id });
+                    Ok(true)
+                })),
+            });
+            out.push(runtime.extension);
+        }
+
         // 3. rpiv-todo
         let todo_scope = TodoExtensionScope {
             usage_source: Some("chat".to_owned()),
@@ -698,9 +938,16 @@ impl DesktopExtensions {
             && let Some(initial) = self.durable_todo_state(chat_id)
         {
             let todo_chat = chat_id.to_owned();
+            let todo_stream = stream_id.clone();
+            let todo_progress = Arc::clone(&self.progress_events);
             let ui = self.ui.clone();
             let on_durable = Arc::new(move |state: TodoState| {
                 let view = to_composer_todo_snapshot(&todo_snapshot_for_renderer(&todo_chat, &state));
+                // The durable callback is the only publisher of a running session's task state;
+                // an idle paired-device read replays it through `ChatProgressEvents`.
+                if let Ok(snapshot) = aiden_json::to_value(&todo_snapshot_for_renderer(&todo_chat, &state)) {
+                    todo_progress.durable_todo(&todo_chat, &todo_stream, snapshot);
+                }
                 ui.send(UiEvent::Turns(Event::TodoUpdated {
                     chat_id: todo_chat.clone(),
                     state: Box::new(state),
@@ -789,16 +1036,19 @@ impl DesktopExtensions {
         out
     }
 
+    /// `loadDurableTodoSnapshot(chatId, session).snapshot`: the durable todo view an idle progress
+    /// read replays, without publishing a turn-start `chat:todo` to the window.
+    pub fn progress_todo_snapshot(&self, chat_id: &str) -> Option<aiden_json::Value> {
+        let state = self.durable_todo_state_quiet(chat_id)?;
+        aiden_json::to_value(&todo_snapshot_for_renderer(chat_id, &state)).ok()
+    }
+
     /// `loadDurableTodoSnapshot`: the chat's todo state replayed from its journal branch (the
     /// newest non-error `todo` result) and published to the composer like TS's turn-start
     /// `chat:todo`. `None` when the journal holds an invalid snapshot (TS then offers no todo
     /// tool).
     fn durable_todo_state(&self, chat_id: &str) -> Option<TodoState> {
-        let state = match self.sessions.as_ref().map(|sessions| sessions.branch_values(chat_id)) {
-            Some(Ok(branch)) => replay_todo_state_entries(&branch).ok()?,
-            // No journal is open (a journalless host): this session's own state.
-            _ => lock(&self.todo_states).get(chat_id).cloned().unwrap_or_default(),
-        };
+        let state = self.durable_todo_state_quiet(chat_id)?;
         let view = to_composer_todo_snapshot(&todo_snapshot_for_renderer(chat_id, &state));
         self.ui.send(UiEvent::Turns(Event::TodoUpdated {
             chat_id: chat_id.to_owned(),
@@ -806,6 +1056,14 @@ impl DesktopExtensions {
             snapshot: Box::new(view),
         }));
         Some(state)
+    }
+
+    fn durable_todo_state_quiet(&self, chat_id: &str) -> Option<TodoState> {
+        match self.sessions.as_ref().map(|sessions| sessions.branch_values(chat_id)) {
+            Some(Ok(branch)) => replay_todo_state_entries(&branch).ok(),
+            // No journal is open (a journalless host): this session's own state.
+            _ => Some(lock(&self.todo_states).get(chat_id).cloned().unwrap_or_default()),
+        }
     }
 
     /// `createDisplayImageExtensionRuntime` with the response's own limits (`onArtifact`): one

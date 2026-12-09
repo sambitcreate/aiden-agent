@@ -31,7 +31,7 @@ pub fn analytics_state(stores: &PortableConfigStores) -> AnalyticsState {
 }
 
 /// `updateAnalyticsState`: replace the root `analytics` object and leave every other key alone.
-fn update_analytics_state(
+pub(crate) fn update_analytics_state(
     stores: &PortableConfigStores,
     mutate: impl FnOnce(AnalyticsState) -> AnalyticsState,
 ) -> Result<AnalyticsState, String> {
@@ -122,19 +122,39 @@ pub struct ConsentHandle {
     pub clock: Arc<dyn Clock>,
     /// The running app version (`superProperties.app_version`, recorded when turning off).
     pub version: String,
+    /// The desktop analytics service; when present, consent changes run through it so the
+    /// transport starts and stops with the switch (`analytics-main.ts`).
+    pub analytics: Option<Arc<aiden_analytics::AnalyticsService>>,
 }
 
 impl ConsentHandle {
     /// `analytics:status`.
     pub fn status(&self) -> UsageDataView {
-        usage_data_status(&self.stores, &self.env)
+        match &self.analytics {
+            Some(service) => {
+                let status = service.status();
+                UsageDataView {
+                    enabled: status.enabled,
+                    env_disabled: status.env_disabled,
+                    has_key: status.has_key,
+                    notice_pending: status.notice_pending,
+                }
+            }
+            None => usage_data_status(&self.stores, &self.env),
+        }
     }
     /// `analytics:setEnabled`.
     pub fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        if let Some(service) = &self.analytics {
+            return service.set_enabled(enabled, None).map(|_| ()).map_err(|error| error.to_string());
+        }
         set_usage_data_enabled(&self.stores, &self.version, enabled, self.clock.now_ms())
     }
     /// `analytics:markNoticeShown("ok")`.
     pub fn mark_notice_shown(&self) -> Result<(), String> {
+        if let Some(service) = &self.analytics {
+            return service.mark_notice_shown(None, None).map(|_| ()).map_err(|error| error.to_string());
+        }
         mark_usage_notice_shown(&self.stores, self.clock.now_ms())
     }
 }

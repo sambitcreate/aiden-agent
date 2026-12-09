@@ -345,6 +345,10 @@ pub fn parse_chat_summary_projection(value: &Value, label: &str) -> Result<Value
     let Some(row) = value.as_object() else {
         return fail(format!("{label} must be an object."));
     };
+    // Revision 21: a row shows the sidebar's lineage glyph and never the summary.
+    if let Some(lineage) = row.get("forkedFrom") {
+        crate::fork::parse_fork_lineage_projection(lineage, label, false)?;
+    }
     let safe_id = |text: Option<&str>| {
         text.is_some_and(|id| {
             (1..=128).contains(&id.len())

@@ -55,7 +55,7 @@
               "title": { "type": "string", "minLength": 1 },
               "reason": { "type": "string", "minLength": 1 },
               "milestone": { "$ref": "#/$defs/milestone" },
-              "naCategory": { "enum": ["electron-source-grep"] },
+              "naCategory": { "enum": ["electron-source-grep", "js-runtime-only", "build-tooling", "removed-feature"] },
               "coveredBy": { "$ref": "#/$defs/entry/properties/coveredBy" }
             }
           }

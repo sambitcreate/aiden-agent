@@ -279,7 +279,134 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         p,
         t,
     );
-    let body = col().child(custom).child(catalog);
+    let mut body = col().child(custom);
+    if let Some(title_provider_id) = host.chat_title_provider_id() {
+        let supported = host.apple_foundation_models_supported();
+        let selected_label = match title_provider_id {
+            "apple-foundation-models" if supported => "On-device only",
+            "apple-foundation-models" => "On-device only (unavailable)",
+            "chat-model" => "Selected chat model",
+            _ => "Automatic",
+        };
+        let trigger = aiden_ui::components::field::select_trigger(
+            "providers-chat-title-select",
+            "Chat title provider",
+            selected_label,
+            ui.title_select_open,
+            (aiden_ui::components::field::SelectSize::Small, false),
+            |s: &mut H| {
+                let ui = s.providers_ui_mut();
+                ui.title_select_open = !ui.title_select_open;
+            },
+            p,
+            t,
+        );
+        let mut control = col().gap(4.0).child(trigger);
+        if ui.title_select_open {
+            let mut options = col()
+                .key("providers-chat-title-options")
+                .role("listbox")
+                .label("Chat title provider")
+                .padding(4.0)
+                .radius(RADII.popover)
+                .fill(p.popover);
+            let choices: Vec<(&'static str, &'static str, bool)> = if supported {
+                vec![
+                    ("automatic", "Automatic", false),
+                    ("apple-foundation-models", "On-device only", false),
+                    ("chat-model", "Selected chat model", false),
+                ]
+            } else {
+                let mut list = Vec::new();
+                if title_provider_id == "apple-foundation-models" {
+                    list.push(("apple-foundation-models", "On-device only (unavailable)", true));
+                }
+                list.push(("automatic", "Automatic", false));
+                list.push(("chat-model", "Selected chat model", false));
+                list
+            };
+            for (val, label, disabled) in choices {
+                let active = title_provider_id == val;
+                let mut opt = row()
+                    .key(format!("providers-chat-title-opt-{val}"))
+                    .role("option")
+                    .label(label)
+                    .focus_selected(active)
+                    .disabled(disabled)
+                    .focusable(!disabled)
+                    .px(10.0)
+                    .py(6.0)
+                    .radius(RADII.control)
+                    .child(text(label).font(t.small).color(if disabled { p.text3 } else { p.text }));
+                if !disabled {
+                    let hover = aiden_ui::components::button::look(p, Variant::Transparent, false).hover;
+                    opt = opt.hover_fill(hover).on_press(move |s: &mut H| {
+                        s.set_chat_title_provider_id(val);
+                        s.providers_ui_mut().title_select_open = false;
+                    });
+                }
+                options = options.child(opt);
+            }
+            control = control.child(options);
+        }
+        let title_row = if supported {
+            let title_hint = info_hint_trigger(
+                "providers-title-hint",
+                "chat title generation",
+                ui.title_hint.is_open(),
+                p,
+            )
+            .on_press(|s: &mut H| s.providers_ui_mut().title_hint.click())
+            .on_hover_change(|s: &mut H, on, _| {
+                let now = s.now_ms() as f64;
+                if on {
+                    s.providers_ui_mut().title_hint.pointer_enter(false, now)
+                } else {
+                    s.providers_ui_mut().title_hint.pointer_leave(now)
+                }
+            })
+            .on_focus_change(|s: &mut H, on, _| {
+                if on {
+                    s.providers_ui_mut().title_hint.focus_trigger()
+                } else {
+                    s.providers_ui_mut().title_hint.focus_elsewhere()
+                }
+            })
+            .on_key(|s: &mut H, ev, _| s.providers_ui_mut().title_hint.key(&ev.key));
+            settings_split_field(
+                "providers-chat-title",
+                "Chat title generation",
+                Some(title_hint),
+                None,
+                control,
+                p,
+                t,
+            )
+        } else {
+            let desc_text = if title_provider_id == "apple-foundation-models" {
+                format!(
+                    "On-device titles are unavailable on this {}. Choose Automatic or Selected chat model to allow your selected model to generate titles.",
+                    local_computer_noun(host.platform())
+                )
+            } else {
+                "Automatic uses your selected chat model. Choose Selected chat model to make that preference explicit."
+                    .to_owned()
+            };
+            let desc = text(desc_text).font(t.small).color(p.text2).wrap();
+            settings_split_field(
+                "providers-chat-title",
+                "Chat title provider",
+                None,
+                Some(desc),
+                control,
+                p,
+                t,
+            )
+        }
+        .child(el().pin(None, Some(SETTINGS.row_inset), Some(0.0), Some(SETTINGS.row_inset)).h(1.0).fill(p.separator));
+        body = body.child(title_row);
+    }
+    body = body.child(catalog);
     settings_disclosure(
         ADVANCED_KEY,
         "Advanced",
@@ -483,6 +610,16 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
             t,
         ));
     }
+    if ui.title_hint.is_open() {
+        page = page.child(info_hint_content(
+            "providers-title-hint-content",
+            "providers-title-hint",
+            "Automatic uses the on-device model when it can, then your chat model. On-device only never sends your message to a network provider.",
+            &look.m,
+            p,
+            t,
+        ));
+    }
     // Escape closes an open explanation and leaves focus on its button.
     page.on_key(|s: &mut H, ev, _| {
         if ev.key != rune::Key::Escape {
@@ -491,6 +628,11 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         let ui = s.providers_ui_mut();
         let mut handled = ui.hint.key(&ev.key);
         handled |= ui.catalog_hint.key(&ev.key);
+        handled |= ui.title_hint.key(&ev.key);
+        if ui.title_select_open {
+            ui.title_select_open = false;
+            handled = true;
+        }
         handled
     })
 }

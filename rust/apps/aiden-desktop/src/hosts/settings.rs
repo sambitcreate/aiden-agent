@@ -7,7 +7,7 @@ use aiden_feature_settings::{
 use aiden_json::Value;
 use aiden_settings_core::{AppSettings, SettingsCapabilities, SettingsPageId, section::SettingsLocation};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
-use aiden_updater::AppUpdateCheckOutcome;
+use aiden_updater::{AppUpdateCheckOutcome, AppUpdateSnapshot, UpdateCapabilities};
 use rune::Tx;
 
 use crate::app::App;
@@ -21,6 +21,13 @@ thread_local! {
         registry.register(SettingsPageId::AgentSlider, super::models::agent_slider_page);
         registry.register(SettingsPageId::Limits, limits_page);
         registry.register(SettingsPageId::Memory, memory_page);
+        registry.register(SettingsPageId::VoiceSpeech, super::voice::voice_speech_page);
+        // NOTE R-github: G-sched's page is the real Settings → Scheduled tasks (its "While you're
+        // away" switch saves `chatCheckBacks` through `github_pr::chat_check_backs_switched`).
+        registry.register(SettingsPageId::ScheduledTasks, super::scheduled::scheduled_tasks_settings_page);
+        // NOTE G-sched: register Storage and Connections → Apps using Aiden pages.
+        registry.register(SettingsPageId::Storage, super::scheduled::storage_settings_page);
+        registry.register(SettingsPageId::Connections, super::scheduled::connections_other_apps_page);
         Box::leak(Box::new(registry))
     };
 }
@@ -186,8 +193,20 @@ impl SettingsHost for App {
             environment: "production".to_owned(),
         })
     }
+    fn update_snapshot(&self) -> AppUpdateSnapshot {
+        self.services.updater.snapshot()
+    }
+    fn update_capabilities(&self) -> UpdateCapabilities {
+        self.services.updater.capabilities()
+    }
+    /// `app-updater.ts` `checkNow(true)`: a source build answers `unavailable` and shows the
+    /// "Updates unavailable in this build" copy; it never reaches a feed.
     fn check_for_updates(&mut self) -> Result<AppUpdateCheckOutcome, String> {
-        Err("Updates aren't available in this build.".to_owned())
+        let (outcome, _effects) = self.services.updater.check_now(true);
+        Ok(outcome)
+    }
+    fn restart_to_update(&mut self) -> Result<aiden_updater::AppUpdateRestartResult, String> {
+        Ok(self.services.updater.restart_to_update())
     }
     fn open_external(&mut self, url: &str) -> Result<(), String> {
         crate::links::open_external(self, url)
@@ -268,6 +287,9 @@ impl SettingsHost for App {
     fn settings_navigated(&mut self, location: SettingsLocation) {
         if location.section == aiden_settings_core::SettingsSection::About {
             self.refresh_diagnostics();
+        }
+        if location.section == aiden_settings_core::SettingsSection::Voice {
+            self.voice_ui = super::voice::hydrate_voice_ui(self);
         }
     }
     fn settings_viewport_height(&self) -> f32 {
@@ -383,6 +405,102 @@ impl SettingsHost for App {
             .map(|b| &b.runtime)
             .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
         self.services.remote.move_to_available_port(rt)
+    }
+    fn remote_set_accept_pairing_requests(
+        &mut self,
+        accept: bool,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        self.services.remote.set_accept_pairing_requests(accept)?;
+        let rt = self.services.background.as_ref().map(|b| &b.runtime);
+        Ok(self.services.remote.snapshot(rt))
+    }
+    fn remote_connect_tailscale(
+        &mut self,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.connect_tailscale(rt)
+    }
+    fn remote_disconnect_tailscale(
+        &mut self,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.disconnect_tailscale(rt)
+    }
+    fn remote_review_tailscale_takeover(
+        &mut self,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteTakeoverReview, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.review_tailscale_takeover(rt)
+    }
+    fn remote_take_over_tailscale(
+        &mut self,
+        token: &str,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.take_over_tailscale(rt, token)
+    }
+    fn remote_reconcile_tailscale(
+        &mut self,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.reconcile_tailscale(rt)
+    }
+    fn remote_pairing_requests(&self) -> Vec<aiden_feature_settings::remote_access::RemotePairingRequestPrompt> {
+        self.services.remote.pairing_request_prompts()
+    }
+    fn remote_remove_approved_root(
+        &mut self,
+        root_id: &str,
+    ) -> Result<aiden_feature_settings::remote_access::RemoteSettingsSnapshot, String> {
+        let rt = self
+            .services
+            .background
+            .as_ref()
+            .map(|b| &b.runtime)
+            .ok_or_else(|| "Remote Access is unavailable.".to_owned())?;
+        self.services.remote.remove_approved_root(rt, root_id)
+    }
+    /// `remote:addApprovedRoot`: choose the folder in the native picker, then approve it.
+    fn remote_add_approved_root_dialog(&mut self, tx: &mut Tx) -> bool {
+        tx.open_folder(
+            rune::FileDialogOptions { title: "Approve a folder".to_owned(), ..rune::FileDialogOptions::default() },
+            |s: &mut App, result, _tx: &mut Tx| {
+                let Ok(Some(folder)) = result else { return };
+                s.approve_remote_root(&folder);
+            },
+        );
+        true
+    }
+    fn remote_respond_pairing_request(&mut self, request_id: &str, allow: bool) -> Result<(), String> {
+        if let Some(rt) = self.services.background.as_ref().map(|b| &b.runtime) {
+            let _ = self.services.remote.respond_pairing_request(rt, request_id, allow)?;
+        }
+        Ok(())
     }
     fn configured_skills(&self) -> Vec<aiden_feature_settings::ConfiguredSkillView> {
         self.services
@@ -561,7 +679,27 @@ impl SettingsHost for App {
         Ok(true)
     }
     fn mcp_dependents(&self, server_id: &str) -> aiden_mcp::dependents::McpServerDependents {
-        super::mcp_controls::mcp_controls(self).dependents(server_id).unwrap_or_default()
+        // NOTE S-final2: `mcp:dependents` — the scheduled tasks whose approved MCP scope names the
+        // server (`scheduledTasksUsingMcpServer`), from the task list the scheduler keeps current;
+        // Bots (v0.4) come from the controls, which have none yet.
+        let scopes: Vec<aiden_mcp::dependents::ScheduledTaskScope> = self
+            .scheduled
+            .view_state
+            .tasks
+            .iter()
+            .map(|task| aiden_mcp::dependents::ScheduledTaskScope {
+                id: task.id.clone(),
+                name: task.name.clone(),
+                mcp_server_ids: task.mcp_server_ids.clone(),
+                mcp_server_bindings: task
+                    .mcp_server_bindings
+                    .as_ref()
+                    .map(|bindings| bindings.iter().map(|binding| binding.id.clone()).collect()),
+            })
+            .collect();
+        let mut dependents = super::mcp_controls::mcp_controls(self).dependents(server_id).unwrap_or_default();
+        dependents.schedules = aiden_mcp::dependents::scheduled_tasks_using_mcp_server(server_id, &scopes);
+        dependents
     }
     fn mcp_mac_app_status(&self, preset_id: &str) -> aiden_feature_settings::mcp::McpMacAppStatusView {
         super::mcp_controls::mcp_controls(self).mac_app_status(preset_id).map_or_else(
@@ -876,6 +1014,184 @@ impl SettingsHost for App {
     fn approval_rules_set_aside(&mut self) {
         super::approval_rules::set_aside(self);
     }
+
+    // NOTE G-hooksgoals: Settings → Hooks backed by `aiden_hooks::HookHandlers`.
+    // NOTE R-hooksgoals: read through crate::chat_hooks::cached_overview (no file scan per render).
+    fn hooks_overview(&self) -> Option<aiden_hooks::HooksOverview> {
+        crate::chat_hooks::cached_overview(&self.paths.user_data, || {
+            let handlers = self.hook_handlers();
+            let value = run_hooks_async(handlers.handle("hooks:list", &[])).ok()?;
+            serde_json::from_value(value).ok()
+        })
+    }
+
+    fn hooks_run_log(&self, hook_id: &str) -> Option<Vec<aiden_hooks::types::HookRunRecord>> {
+        let handlers = self.hook_handlers();
+        let value = run_hooks_async(handlers.handle("hooks:runLog", &[serde_json::json!(hook_id)])).ok()?;
+        serde_json::from_value(value).ok()
+    }
+
+    fn hooks_set_paused(&mut self, paused: bool) -> Result<(), String> {
+        crate::chat_hooks::invalidate_overview();
+        let handlers = self.hook_handlers();
+        run_hooks_async(handlers.handle("hooks:setPaused", &[serde_json::json!(paused)])).map(|_| ())
+    }
+
+    fn hooks_set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        crate::chat_hooks::invalidate_overview();
+        let handlers = self.hook_handlers();
+        run_hooks_async(handlers.handle("hooks:setEnabled", &[serde_json::json!(id), serde_json::json!(enabled)]))
+            .map(|_| ())
+    }
+
+    fn hooks_approve_digest(&mut self, id: &str, digest: &str) -> Result<(), String> {
+        crate::chat_hooks::invalidate_overview();
+        let handlers = self.hook_handlers();
+        let value = run_hooks_async(
+            handlers.handle("hooks:approveDigest", &[serde_json::json!(id), serde_json::json!(digest)]),
+        )?;
+        hook_handler_ok(&value)
+    }
+
+    fn hooks_approve_proposal(&mut self, id: &str) -> Result<(), String> {
+        crate::chat_hooks::invalidate_overview();
+        let handlers = self.hook_handlers();
+        let value = run_hooks_async(handlers.handle("hooks:approveProposal", &[serde_json::json!(id)]))?;
+        hook_handler_ok(&value)
+    }
+
+    fn hooks_reject_proposal(&mut self, id: &str) -> Result<(), String> {
+        crate::chat_hooks::invalidate_overview();
+        let handlers = self.hook_handlers();
+        let _ = run_hooks_async(handlers.handle("hooks:rejectProposal", &[serde_json::json!(id)]))?;
+        Ok(())
+    }
+
+    fn hooks_save(&mut self, input: aiden_feature_settings::hooks::SaveHookInput) -> Result<(), String> {
+        crate::chat_hooks::invalidate_overview();
+        let scope = match input.scope {
+            aiden_hooks::HookScope::Global => serde_json::json!({ "kind": "global" }),
+            aiden_hooks::HookScope::Workspace { workspace_root } => {
+                serde_json::json!({ "kind": "workspace", "workspaceRoot": workspace_root })
+            }
+            aiden_hooks::HookScope::Chat { chat_id } => serde_json::json!({ "kind": "chat", "chatId": chat_id }),
+            aiden_hooks::HookScope::Bot { bot_id } => serde_json::json!({ "kind": "bot", "botId": bot_id }),
+        };
+        let mut req = serde_json::Map::new();
+        req.insert("scope".to_owned(), scope);
+        req.insert("event".to_owned(), serde_json::Value::String(input.event.as_str().to_owned()));
+        req.insert("command".to_owned(), serde_json::Value::String(input.command));
+        if let Some(id) = input.id {
+            req.insert("id".to_owned(), serde_json::Value::String(id));
+        }
+        if let Some(matcher) = input.matcher {
+            req.insert("matcher".to_owned(), serde_json::Value::String(matcher));
+        }
+        if let Some(name) = input.name {
+            req.insert("name".to_owned(), serde_json::Value::String(name));
+        }
+        if let Some(t) = input.timeout {
+            req.insert("timeout".to_owned(), serde_json::json!(t));
+        }
+        if let Some(a) = input.r#async {
+            req.insert("async".to_owned(), serde_json::Value::Bool(a));
+        }
+        if let Some(fc) = input.fail_closed {
+            req.insert("failClosed".to_owned(), serde_json::Value::Bool(fc));
+        }
+        if let Some(env_allow) = input.env_allow {
+            req.insert("envAllow".to_owned(), serde_json::json!(env_allow));
+        }
+        let handlers = self.hook_handlers();
+        let value = run_hooks_async(handlers.handle("hooks:save", &[serde_json::Value::Object(req)]))?;
+        hook_handler_ok(&value)
+    }
+
+    fn hooks_test(&mut self, id: &str, digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
+        let handlers = self.hook_handlers();
+        match run_hooks_async(handlers.test_saved(id, digest))? {
+            Ok(res) => Ok(res),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    fn hooks_delete(&mut self, id: &str) -> Result<(), String> {
+        crate::chat_hooks::invalidate_overview();
+        let handlers = self.hook_handlers();
+        let value = run_hooks_async(handlers.handle("hooks:delete", &[serde_json::json!(id)]))?;
+        hook_handler_ok(&value)
+    }
+}
+
+impl App {
+    fn hook_handlers(&self) -> aiden_hooks::HookHandlers {
+        let service = self.hooks.clone();
+        let workspaces: Vec<aiden_hooks::HooksWorkspaceLabel> = self
+            .workspaces
+            .iter()
+            .filter_map(|w| {
+                let root = w.folder_path.as_ref()?;
+                if w.no_workspace || w.managed_worktree {
+                    return None;
+                }
+                Some(aiden_hooks::HooksWorkspaceLabel { workspace_root: root.clone(), name: w.name.clone() })
+            })
+            .collect();
+        let mut env = std::collections::BTreeMap::new();
+        if let Some(v) = self.env.env_snapshot.get("AIDEN_HOOKS") {
+            env.insert("AIDEN_HOOKS".to_owned(), v.to_owned());
+        }
+        aiden_hooks::HookHandlers::new(aiden_hooks::HookHandlerDeps {
+            service: std::sync::Arc::new(move || Some(service.clone())),
+            workspaces: std::sync::Arc::new(move || workspaces.clone()),
+            broadcast: std::sync::Arc::new(|_| crate::chat_hooks::invalidate_overview()),
+            env,
+            hooks_supported: std::sync::Arc::new(hooks_supported),
+            require_sender: std::sync::Arc::new(|| Ok(())),
+        })
+    }
+}
+
+fn hook_handler_ok(value: &serde_json::Value) -> Result<(), String> {
+    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(value.get("reason").and_then(serde_json::Value::as_str).unwrap_or("Invalid hooks request.").to_owned())
+    }
+}
+
+fn run_hooks_async<F: std::future::Future>(fut: F) -> F::Output {
+    // NOTE R-misc3: `block_in_place` panics on a current-thread runtime; only a multi-thread
+    // worker may block in place, anything else runs the future on its own runtime.
+    if let Ok(handle) = tokio::runtime::Handle::try_current()
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        tokio::task::block_in_place(|| handle.block_on(fut))
+    } else {
+        #[allow(clippy::expect_used, reason = "a current-thread runtime only fails when the OS has no I/O driver left")]
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio current_thread runtime");
+        runtime.block_on(fut)
+    }
+}
+
+impl App {
+    /// `remote:addApprovedRoot` after the picker answered: approve the folder in the Remote
+    /// inventory (canonical path, filesystem identity, overlap and home rules), then refresh the
+    /// Settings page. A refusal is the message the person sees.
+    pub(crate) fn approve_remote_root(&mut self, folder: &std::path::Path) -> bool {
+        let Some(runtime) = self.services.background.as_ref().map(|b| &b.runtime) else {
+            self.toast_error_now("Remote Access is unavailable.", None);
+            return false;
+        };
+        match self.services.remote.add_approved_root(runtime, folder, &self.paths.home) {
+            Ok(_) => true,
+            Err(error) => {
+                self.toast_error_now(&error, None);
+                false
+            }
+        }
+    }
 }
 
 /// Mirrors a Settings sidebar preference into the chat split so both routes agree without a
@@ -969,6 +1285,11 @@ fn memory_page(
     aiden_feature_settings::memory::page(s, look)
 }
 
+/// Hooks run commands in their own process group, so they need macOS or Linux.
+fn hooks_supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
 /// The v0.1 sections plus Agent Slider, Context & Limits, Skills, Connectors, Web Search, Memory, and Remote Access (v0.2), still hiding unported pages (D10).
 pub fn settings_capabilities() -> SettingsCapabilities {
     SettingsCapabilities {
@@ -978,6 +1299,7 @@ pub fn settings_capabilities() -> SettingsCapabilities {
             aiden_settings_core::SettingsSection::Limits,
             aiden_settings_core::SettingsSection::Skills,
             aiden_settings_core::SettingsSection::Mcp,
+            aiden_settings_core::SettingsSection::Hooks,
             aiden_settings_core::SettingsSection::Websearch,
             aiden_settings_core::SettingsSection::RemoteAccess,
             aiden_settings_core::SettingsSection::Approvals,
@@ -986,7 +1308,16 @@ pub fn settings_capabilities() -> SettingsCapabilities {
             aiden_settings_core::SettingsSection::Shortcut,
             aiden_settings_core::SettingsSection::About,
             aiden_settings_core::SettingsSection::Memory,
+            aiden_settings_core::SettingsSection::Voice,
+            aiden_settings_core::SettingsSection::ScheduledTasks,
+            aiden_settings_core::SettingsSection::Storage,
+            aiden_settings_core::SettingsSection::OtherApps,
         ]),
+        // NOTE R-sched-B: `hostPlatformCapabilities().mcpServer` (macOS and Linux only).
+        mcp_server: crate::hosts::apps_mcp::mcp_server_supported(),
+        // NOTE R-hooksgoals: `hostPlatformCapabilities().hooks` (macOS and Linux); the page was
+        // ported but its nav stayed hidden.
+        hooks: hooks_supported(),
         ..SettingsCapabilities::v0_1()
     }
 }

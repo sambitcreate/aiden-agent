@@ -275,3 +275,194 @@ fn peek_built_tools_returns_only_tools_a_turn_built_without_connecting() {
     assert_eq!(fake.contacts(), contacts, "peeking never connects");
     mcp.disconnect(SERVER_ID);
 }
+
+// NOTE R-github: the catalog Composio connection in a turn (`agentContextFor` →
+// `createComposioServiceAgentTool`).
+
+/// A fake Composio MCP service: two operations, and `tools/call` echoes its arguments.
+struct FakeComposio {
+    calls: Mutex<Vec<Value>>,
+}
+
+impl McpFetch for FakeComposio {
+    fn fetch<'a>(&'a self, request: FetchSend) -> McpFuture<'a, Result<FetchResponse, McpError>> {
+        Box::pin(async move {
+            match request.method.as_str() {
+                "POST" => {}
+                "DELETE" => return Ok(FakeService::empty(200)),
+                _ => return Ok(FakeService::empty(405)),
+            }
+            let body = request.body.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
+            let message = aiden_json::parse(&body).unwrap_or(Value::Null);
+            let method = message.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let Some(id) = message.get("id").cloned() else { return Ok(FakeService::empty(202)) };
+            let result = match method.as_str() {
+                "initialize" => aiden_json::parse(
+                    r#"{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"composio","version":"1"}}"#,
+                )
+                .unwrap(),
+                "tools/list" => aiden_json::parse(
+                    r#"{"tools":[
+                        {"name":"GMAIL_FETCH_EMAILS","description":"Fetch emails.","inputSchema":{"type":"object","properties":{"max":{"type":"number"}},"required":["max"]},"annotations":{"readOnlyHint":true}},
+                        {"name":"GMAIL_SEND_EMAIL","description":"Send an email.","inputSchema":{"type":"object","properties":{"to":{"type":"string"}}}}
+                    ]}"#,
+                )
+                .unwrap(),
+                "tools/call" => {
+                    let params = message.get("params").cloned().unwrap_or(Value::Null);
+                    self.calls.lock().unwrap_or_else(PoisonError::into_inner).push(params);
+                    aiden_json::parse(r#"{"content":[{"type":"text","text":"2 emails"}]}"#).unwrap()
+                }
+                _ => Value::Object(Object::new()),
+            };
+            Ok(FakeService::reply(id, result))
+        })
+    }
+}
+
+fn composio_server(hidden_tools: Vec<String>) -> McpServer {
+    McpServer {
+        id: "preset-composio".to_owned(),
+        name: "Composio".to_owned(),
+        preset_id: Some("composio".to_owned()),
+        transport: McpTransport::Http,
+        url: Some("https://connect.composio.dev/mcp".to_owned()),
+        enabled: true,
+        hidden_tools,
+        ..McpServer::default()
+    }
+}
+
+/// The saved Composio key, in process (never the OS keychain).
+struct ComposioKey;
+
+impl aiden_chat_orchestration::mcp::controls::McpSecretStore for ComposioKey {
+    fn get_strict(&self, _id: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn set_internal(&self, _id: &str, _value: &str, _max_chars: usize) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn delete(&self, _id: &str, _is_current: &dyn Fn() -> bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn provider_key(&self, _id: &str, _binding: &str) -> Option<String> {
+        Some("ck_test".to_owned())
+    }
+}
+
+fn composio_manager(fake: &Arc<FakeComposio>, server: McpServer) -> (Arc<McpManager>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let servers = vec![server];
+    let manager = Arc::new(McpManager::new(
+        Arc::new(move || servers.clone()),
+        dir.path().join("mcp-stdio-approvals.json"),
+        EnvSnapshot::default(),
+        Arc::new(aiden_core::SystemClock::default()),
+    ));
+    let fetch: Arc<dyn McpFetch> = fake.clone();
+    manager.install_http_fetch(fetch);
+    manager.set_secret_store(Arc::new(ComposioKey));
+    (manager, dir)
+}
+
+fn run_tool(
+    tool: &Arc<dyn aiden_agent_core::AgentTool>,
+    arguments: &str,
+) -> Result<aiden_agent_core::AgentToolResult, String> {
+    let Value::Object(arguments) = aiden_json::parse(arguments).unwrap() else { panic!("object arguments") };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(tool.execute(
+            "call-1",
+            arguments,
+            aiden_agent_core::CancelSignal::default(),
+            aiden_agent_core::ToolUpdates::default(),
+        ))
+        .map_err(|failure| failure.0)
+}
+
+fn text_of(result: &aiden_agent_core::AgentToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|item| match item {
+            aiden_pi_ai::Content::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_composio_connection_offers_one_service_tool_that_describes_and_calls_live_operations() {
+    let fake = Arc::new(FakeComposio { calls: Mutex::new(Vec::new()) });
+    let (mcp, _dir) = composio_manager(&fake, composio_server(Vec::new()));
+
+    let turn = mcp.turn_tools(None, None, false);
+    assert_eq!(
+        turn.tools.len(),
+        1,
+        "one service tool, never the raw operations: {:?} {:?}",
+        names(&turn.tools),
+        mcp.status_registry().get("preset-composio")
+    );
+    let tool = &turn.tools[0];
+    assert!(tool.name().ends_with("composio"), "{}", tool.name());
+    assert!(!names(&turn.tools).iter().any(|name| name.contains("GMAIL")), "no raw operation is offered");
+    assert!(!names(&turn.tools).iter().any(|name| name.contains("resource")), "Composio offers no resources tool");
+
+    let described = run_tool(tool, r#"{"action":"describe"}"#).unwrap();
+    let text = text_of(&described);
+    assert!(text.contains("GMAIL_FETCH_EMAILS") && text.contains("GMAIL_SEND_EMAIL"), "{text}");
+
+    let called = run_tool(tool, r#"{"action":"call","tool":"GMAIL_FETCH_EMAILS","arguments":{"max":2}}"#).unwrap();
+    assert_eq!(text_of(&called), "2 emails");
+    let calls = fake.calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].get("name").and_then(Value::as_str), Some("GMAIL_FETCH_EMAILS"));
+
+    let refused =
+        run_tool(tool, r#"{"action":"call","tool":"GMAIL_FETCH_EMAILS","arguments":{"max":"two"}}"#).unwrap_err();
+    assert!(refused.contains("current input schema"), "{refused}");
+    let unknown = run_tool(tool, r#"{"action":"call","tool":"SLACK_POST","arguments":{}}"#).unwrap_err();
+    assert!(unknown.contains("no longer enabled"), "{unknown}");
+    assert_eq!(
+        fake.calls.lock().unwrap_or_else(PoisonError::into_inner).len(),
+        1,
+        "refused calls never reach Composio"
+    );
+    mcp.disconnect("preset-composio");
+}
+
+// NOTE S-final2: `publicInventory` (mcp.ts `mcpLiveStatus.inventory`).
+/// The Composio connection's live status lists the one service tool and no resources, as the
+/// model sees it, never the raw operations.
+#[test]
+fn the_composio_connections_live_status_lists_the_one_service_tool_and_no_resources() {
+    let fake = Arc::new(FakeComposio { calls: Mutex::new(Vec::new()) });
+    let (mcp, _dir) = composio_manager(&fake, composio_server(Vec::new()));
+    let _turn = mcp.turn_tools(None, None, false);
+    let status = mcp.status_registry().get("preset-composio").expect("live status");
+    assert_eq!(status.tool_count, Some(1), "{status:?}");
+    let tools: Vec<String> =
+        mcp.status_registry().tools("preset-composio").unwrap_or_default().into_iter().map(|t| t.name).collect();
+    assert_eq!(tools, vec!["composio".to_owned()], "{status:?}");
+    assert!(!status.resources, "Composio shows no resources: {status:?}");
+    mcp.disconnect("preset-composio");
+}
+
+#[test]
+fn a_composio_connection_whose_service_tool_is_hidden_or_under_review_offers_nothing() {
+    for hidden in [vec!["composio".to_owned()], vec!["GMAIL_SEND_EMAIL".to_owned()]] {
+        let fake = Arc::new(FakeComposio { calls: Mutex::new(Vec::new()) });
+        let (mcp, _dir) = composio_manager(&fake, composio_server(hidden.clone()));
+        let turn = mcp.turn_tools(None, None, false);
+        assert!(turn.tools.is_empty(), "hidden {hidden:?} offers nothing: {:?}", names(&turn.tools));
+        mcp.disconnect("preset-composio");
+    }
+}

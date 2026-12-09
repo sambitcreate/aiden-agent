@@ -3138,7 +3138,43 @@ impl RuntimeHarness {
         } else {
             (EffectState::Completed, "completed")
         };
-        binding.store.finish_effect(&owner, state, &terminal_digest(label)).map(drop).map_err(|e| e.to_string())
+        let result =
+            binding.store.finish_effect(&owner, state, &terminal_digest(label)).map(drop).map_err(|e| e.to_string());
+        if call.tool_call.name == "run_command" {
+            let session_id = self.0.durability.as_ref().map(|d| d.session.session_id()).unwrap_or_default();
+            let scope = crate::verification::verification_run_scope(&owner.run_id, &session_id);
+            let evidence_text: String = call
+                .result
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    aiden_pi_ai::Content::Text(t) => Some(t.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let snapshot = crate::verification::verification_snapshot(evidence_text.as_bytes());
+            drop(binding.store.verification().record(
+                &binding.chat_id,
+                &scope,
+                crate::verification::HostVerificationInput {
+                    check_id: crate::verification::verification_identity("check", &owner.effect_id),
+                    run_id: crate::verification::verification_identity("run", &owner.run_id),
+                    turn_id: crate::verification::verification_identity("turn", &owner.operation_id),
+                    artifact_id: crate::verification::verification_identity("artifact", &owner.effect_id),
+                    kind: crate::verification::VerificationKind::ToolExecution,
+                    snapshot,
+                    result: if call.is_error {
+                        crate::verification::VerificationResult::Failed
+                    } else {
+                        crate::verification::VerificationResult::Passed
+                    },
+                    evidence: Some(evidence_text),
+                    cancelled: false,
+                },
+            ));
+        }
+        result
     }
 }
 
@@ -3298,9 +3334,13 @@ impl AgentHooks for HarnessHooks {
         signal: &CancelSignal,
     ) -> Result<Option<BeforeToolCallResult>, AgentError> {
         let harness = self.harness()?;
+        // pi hands every hook the same `args` object, so a rewrite (a PreToolUse hook's
+        // `updatedInput`) is what the later hooks, the effect journal and the tool see.
+        let mut rewritten: Option<aiden_json::Object> = None;
         match harness.0.host.before_tool_call(call, signal).await {
             Ok(Some(result)) if result.block => return Ok(Some(result)),
-            Ok(_) => {}
+            Ok(Some(result)) => rewritten = result.args,
+            Ok(None) => {}
             Err(error) => {
                 harness.report_fault(HarnessFault {
                     source: FaultSource::HostToolCall,
@@ -3314,13 +3354,23 @@ impl AgentHooks for HarnessHooks {
                     block: true,
                     reason: Some(HOST_PREPARE_FAILED.to_owned()),
                     terminate: true,
+                    args: None,
                 }));
             }
         }
         for extension in &harness.0.extensions {
+            let call = match rewritten.as_ref() {
+                Some(args) => BeforeToolCallContext { args, ..call },
+                None => call,
+            };
             match extension.before_tool_call(call).await {
                 Ok(Some(result)) if result.block => return Ok(Some(result)),
-                Ok(_) => {}
+                Ok(Some(result)) => {
+                    if let Some(args) = result.args {
+                        rewritten = Some(args);
+                    }
+                }
+                Ok(None) => {}
                 Err(error) => {
                     harness.report_fault(HarnessFault {
                         source: FaultSource::ExtensionToolCall,
@@ -3333,10 +3383,15 @@ impl AgentHooks for HarnessHooks {
                         block: true,
                         reason: Some(HOST_PREPARE_FAILED.to_owned()),
                         terminate: true,
+                        args: None,
                     }));
                 }
             }
         }
+        let call = match rewritten.as_ref() {
+            Some(args) => BeforeToolCallContext { args, ..call },
+            None => call,
+        };
         if let Err(err) = harness.prepare_effect(&call, signal).await {
             // A Stop that won the journal race is a cancellation, not a session fault.
             if !harness.cancelled() {
@@ -3348,9 +3403,10 @@ impl AgentHooks for HarnessHooks {
                 block: true,
                 reason: Some(EFFECT_PREPARE_FAILED.to_owned()),
                 terminate: true,
+                args: None,
             }));
         }
-        Ok(None)
+        Ok(rewritten.map(BeforeToolCallResult::rewrite))
     }
 
     async fn after_tool_call(

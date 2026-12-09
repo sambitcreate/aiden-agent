@@ -156,3 +156,37 @@ pub fn resolve_draft_worktree_defaults(
     let has_remote = repository.has_remote.unwrap_or(!remotes.is_empty());
     Some(WorktreeDefaults { base_ref, from_origin: has_remote && memory.from_origin.unwrap_or(true) })
 }
+
+/// The cached `GitInfo` fields [`seed_draft_worktree_from_git_info`] reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DraftWorktreeGitInfoSeed<'a> {
+    /// The folder is a repository.
+    pub is_repo: bool,
+    /// Its current branch.
+    pub branch: Option<&'a str>,
+    /// A detached HEAD.
+    pub detached: bool,
+    /// No commits yet.
+    pub unborn: bool,
+    /// The repository's default branch.
+    pub default_branch: Option<&'a str>,
+    /// A remote exists.
+    pub has_remote: bool,
+}
+
+/// TS `seedDraftWorktreeFromGitInfo`: a New worktree draft's base from cached Git info, so the
+/// composer can send before the branch list arrives. `git:branches` still verifies or repairs the
+/// base later ([`resolve_draft_worktree_defaults`]).
+#[must_use]
+pub fn seed_draft_worktree_from_git_info(
+    memory: &ChatDraftGitMemory,
+    git: Option<&DraftWorktreeGitInfoSeed<'_>>,
+) -> Option<WorktreeDefaults> {
+    let git = git.filter(|git| git.is_repo && !git.unborn)?;
+    let base_ref = memory
+        .base_ref
+        .clone()
+        .or_else(|| git.default_branch.map(str::to_owned))
+        .or_else(|| (!git.detached).then(|| git.branch.map(str::to_owned)).flatten())?;
+    Some(WorktreeDefaults { base_ref, from_origin: git.has_remote && memory.from_origin.unwrap_or(true) })
+}

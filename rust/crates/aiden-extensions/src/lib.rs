@@ -19,5 +19,6 @@ pub mod ask_user_question;
 pub mod btw_shared;
 pub mod chat_turn_tool_policy;
 pub mod display_image;
+pub mod generative_ui;
 pub mod rpiv_btw;
 pub mod rpiv_todo;

@@ -8,6 +8,7 @@
 #[path = "../../../../crates/aiden-remote-server/tests/parity/client.rs"]
 mod client;
 mod core_flow;
+mod hooks_on_phone;
 mod lease;
 mod mcp_turn;
 mod prompt;

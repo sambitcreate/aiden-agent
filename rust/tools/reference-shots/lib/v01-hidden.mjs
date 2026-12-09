@@ -37,19 +37,60 @@ export const V02_SETTINGS_PAGES = [
   "About",
 ];
 
+/**
+ * Settings pages v0.3 shows (`hosts/settings.rs` `settings_capabilities`: v0.2 + Hooks, Scheduled
+ * tasks, Voice, Storage, and Connections' "Apps using Aiden" tab). React's "Voice & Speech" keeps
+ * only its Voice tab in v0.3 (Text to Speech and Aiden Live are v0.5, plan §10), so the page takes
+ * that tab's title, as `availableSettingsPages` does for a merged page left with one tab.
+ */
+export const V03_SETTINGS_PAGES = [
+  "Providers",
+  "Agent Slider",
+  "Context & Limits",
+  "Skills",
+  "Connectors",
+  "Hooks",
+  "Web Search",
+  "Memory",
+  "Approvals",
+  "Scheduled tasks",
+  "Voice & Speech",
+  "Connections",
+  "Appearance",
+  "Keyboard shortcuts",
+  "Storage",
+  "About",
+];
+
+/** Settings tabs that ship after v0.3 (plan §10: peers v0.4; Telegram, TTS, Aiden Live v0.5). */
+export const V03_LATER_SETTINGS_TABS = ["Control other devices", "Telegram", "Text to Speech", "Aiden Live"];
+
 /** Slash commands v0.1/v0.2 run (`V0_1_ACTIVE_COMMANDS` in aiden-slash `catalog.rs`). */
 export const V01_SLASH_COMMANDS = ["new", "model", "settings", "hotkeys", "name", "copy", "delete", "compact"];
 export const V02_SLASH_COMMANDS = V01_SLASH_COMMANDS;
+/** v0.3 still runs the v0.1 set (`V0_1_ACTIVE_COMMANDS` is unchanged in aiden-slash `catalog.rs`). */
+export const V03_SLASH_COMMANDS = V01_SLASH_COMMANDS;
 
-/** Returns the options object passed to `installV01Hidden` for a milestone (`v0.1` or `v0.2`). */
-export function hiddenOptionsForMilestone(milestone = "v0.2") {
+/** The milestone the references are captured for when `--milestone` is not given. */
+export const DEFAULT_MILESTONE = "v0.3";
+
+/** Returns the options object passed to `installV01Hidden` for a milestone (`v0.1`, `v0.2` or `v0.3`). */
+export function hiddenOptionsForMilestone(milestone = DEFAULT_MILESTONE) {
   if (milestone === "v0.1") {
     return { milestone, settingsPages: V01_SETTINGS_PAGES, slashCommands: V01_SLASH_COMMANDS };
   }
   if (milestone === "v0.2") {
     return { milestone, settingsPages: V02_SETTINGS_PAGES, slashCommands: V02_SLASH_COMMANDS };
   }
-  throw new Error(`unknown --milestone ${JSON.stringify(milestone)} (expected "v0.1" or "v0.2")`);
+  if (milestone === "v0.3") {
+    return {
+      milestone,
+      settingsPages: V03_SETTINGS_PAGES,
+      slashCommands: V03_SLASH_COMMANDS,
+      laterSettingsTabs: V03_LATER_SETTINGS_TABS,
+    };
+  }
+  throw new Error(`unknown --milestone ${JSON.stringify(milestone)} (expected "v0.1", "v0.2" or "v0.3")`);
 }
 
 /**
@@ -57,8 +98,10 @@ export function hiddenOptionsForMilestone(milestone = "v0.2") {
  * DOM change (portaled menus and dialogs included) and exposes `window.__aidenHideV01()`.
  * Runs in the page, so it only uses its own argument.
  */
-export function installV01Hidden({ milestone = "v0.2", settingsPages, slashCommands }) {
+export function installV01Hidden({ milestone, settingsPages, slashCommands, laterSettingsTabs = [] }) {
   const isV01 = milestone === "v0.1";
+  // v0.1 and v0.2 do not ship the v0.3 surfaces (Scheduled, voice input, Inline visuals, ...).
+  const beforeV03 = milestone === "v0.1" || milestone === "v0.2";
   const allowedPages = new Set(settingsPages);
   const V01_SLASH_COMMANDS = new Set(slashCommands);
   const text = (el) => (el.textContent ?? "").replace(/\s+/gu, " ").trim();
@@ -89,10 +132,11 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
       document.head.append(style);
     }
     const sidebarButtons = all("[data-sidebar] button");
-    // Sidebar: Scheduled (8.2; SidebarCaps.scheduled), the Profile button (8.2, D10;
-    // SidebarCaps.profile) and the Device connections popover (8.2 "Remote UI in the desktop app").
+    // Sidebar: Scheduled before v0.3 (plan §10 v0.3 "scheduled tasks"; SidebarCaps.scheduled),
+    // the Profile button (8.2, D10; SidebarCaps.profile) and the Device connections popover
+    // (8.2 "Remote UI in the desktop app").
     for (const button of sidebarButtons) {
-      if (text(button) === "Scheduled" && button.closest("nav[aria-label='Primary']")) mark(button);
+      if (beforeV03 && text(button) === "Scheduled" && button.closest("nav[aria-label='Primary']")) mark(button);
       if (text(button) === "Profile" && !button.closest("nav")) mark(button);
       if (label(button).startsWith("Device connections")) mark(button);
     }
@@ -146,9 +190,12 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
         mark(wrapper?.tagName === "SPAN" ? wrapper : button);
       }
     }
-    // Composer voice input is v0.3+ (dictation/voice). Transcript fork actions shipped in v0.2.
-    for (const button of all("button[aria-label='Start voice input']")) {
-      mark(button);
+    // Composer voice input ships in v0.3 (plan §10 "voice and dictation"; aiden-feature-composer
+    // `voice_button`). Transcript fork actions shipped in v0.2.
+    if (beforeV03) {
+      for (const button of all("button[aria-label='Start voice input']")) {
+        mark(button);
+      }
     }
     if (isV01) {
       for (const button of all("button[aria-label='Edit in fork'], button[aria-label='Fork from here']")) {
@@ -156,17 +203,20 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
       }
     }
 
-    // Settings nav: only the v0.1/v0.2 pages, and a group with none of them left goes too.
+    // Settings nav: only the milestone's pages, and a group with none of them left goes too.
+    // A merged page left with one tab takes that tab's title (`availableSettingsPages`):
+    // v0.2 ships only the RemoteAccess tab of Connections (PeerHosts, OtherApps, Telegram are
+    // v0.3-v0.5); v0.3 ships only the Voice tab of Voice & Speech (TTS, Aiden Live are v0.5).
+    const renames = milestone === "v0.2" ? { Connections: "Control this device" } : milestone === "v0.3" ? { "Voice & Speech": "Voice" } : {};
+    const renamed = new Set(Object.values(renames));
     for (const nav of all("nav[aria-label='Settings']")) {
       for (const button of all("button", nav)) {
         const labelEl = button.lastElementChild ?? button;
         const title = text(labelEl);
-        if (!allowedPages.has(title) && (isV01 || title !== "Control this device")) {
+        if (!allowedPages.has(title) && !renamed.has(title)) {
           mark(button);
-        } else if (!isV01 && title === "Connections") {
-          // v0.2 ships only the RemoteAccess tab of Connections (PeerHosts, OtherApps, Telegram
-          // are v0.4/v0.5), so `availableSettingsPages` collapses the page title to its single tab.
-          labelEl.textContent = "Control this device";
+        } else if (renames[title]) {
+          labelEl.textContent = renames[title];
         }
       }
       for (const group of [...nav.children]) {
@@ -177,8 +227,22 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
     // Approvals: the v0.1 page is the What changed note and "When Aiden asks" (aiden-settings
     // `approvals.rs`); Controls in chat, Advanced and the workspace rules are v0.2, and a page
     // left with one tab shows no tab strip (`availableSettingsPages` merge).
-    for (const tablist of all("[role=tablist]")) {
-      if (all("[role=tab]", tablist).some((tab) => text(tab) === "Controls in chat")) mark(tablist);
+    // The desktop ships Controls in chat (`SettingsSection::AppControls`) from v0.2 on; v0.3
+    // captures keep the tab strip (v0.1/v0.2 references predate that and keep hiding it).
+    if (beforeV03) {
+      for (const tablist of all("[role=tablist]")) {
+        if (all("[role=tab]", tablist).some((tab) => text(tab) === "Controls in chat")) mark(tablist);
+      }
+    }
+    // v0.3: Settings page tabs of later milestones go; a strip left with one tab goes too.
+    if (laterSettingsTabs.length > 0) {
+      for (const tablist of all("[role=tablist]")) {
+        const tabs = all("[role=tab]", tablist);
+        for (const tab of tabs) if (laterSettingsTabs.includes(text(tab))) mark(tab);
+        if (tabs.some((tab) => tab.hasAttribute("data-v01-hidden")) && tabs.filter((tab) => !tab.hasAttribute("data-v01-hidden")).length <= 1) {
+          mark(tablist);
+        }
+      }
     }
     if (isPage("Approvals")) {
       // v0.2 adds the approval rules page (plan §10 v0.2 row; aiden-settings `approval_rules.rs`:
@@ -225,7 +289,9 @@ export function installV01Hidden({ milestone = "v0.2", settingsPages, slashComma
       for (const title of [...(isV01 ? ["Quick Chat"] : []), "Window", "Links"]) {
         for (const group of groupTitled(title)) if (group) mark(group);
       }
-      for (const name of ["Inline visuals", "Open chat links in"]) for (const row of fieldLabelled(name)) mark(row);
+      // Inline visuals ships in v0.3 (plan §10 "generative UI"; aiden-settings `appearance.rs`
+      // `INLINE_VISUALS`); the Links group is not drawn yet.
+      for (const name of [...(beforeV03 ? ["Inline visuals"] : []), "Open chat links in"]) for (const row of fieldLabelled(name)) mark(row);
       if (isV01) for (const radio of all("[role=radio][aria-label='Inbox (Beta)']")) mark(radio);
       // A group whose every row went is gone as well.
       for (const group of all("section.settings-group")) {

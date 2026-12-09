@@ -1,0 +1,313 @@
+//! port-of: main/services/generative-ui-artifact-store.test.ts
+
+use std::fs;
+use std::sync::Arc;
+
+use aiden_chats::generative_ui_store::{
+    ChatHtmlArtifact, GENERATIVE_UI_ARTIFACT_FILE, GenerativeUiArtifactStore, GenerativeUiArtifactStoreOptions,
+    RecoveredHtmlMessage, RecoveryChat, RecoveryMessage, StageHtmlInput, StageOutcome, StoreAvailability,
+};
+use aiden_core::Clock;
+
+const HTML: &str = "<p>hello</p>";
+
+struct FixedClock(i64);
+impl Clock for FixedClock {
+    fn now_ms(&self) -> i64 {
+        self.0
+    }
+    fn monotonic(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.0.max(0) as u64)
+    }
+}
+
+fn artifact(id: &str, title: &str) -> ChatHtmlArtifact {
+    ChatHtmlArtifact {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        mime_type: "text/html".to_owned(),
+        size: HTML.len() as u64,
+        media_id: id.to_owned(),
+    }
+}
+
+fn make_store(dir: &std::path::Path, fixed_now: Option<i64>) -> GenerativeUiArtifactStore {
+    let mut opts = GenerativeUiArtifactStoreOptions::at(dir);
+    if let Some(ms) = fixed_now {
+        opts.clock = Arc::new(FixedClock(ms));
+    }
+    GenerativeUiArtifactStore::new(opts)
+}
+
+/// ts: staging, commit, recovery, and pending gates
+#[test]
+fn staging_commit_recovery_and_pending_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path(), Some(42));
+    store.initialize().unwrap();
+    let item = artifact("media-1", "Chart");
+    assert_eq!(
+        store
+            .stage(StageHtmlInput {
+                chat_id: "chat-1",
+                generation_id: "gen-1",
+                model: Some("test-model"),
+                artifact: item,
+                html: HTML,
+            })
+            .unwrap(),
+        StageOutcome::Inserted
+    );
+    assert!(store.has_pending("chat-1").unwrap());
+    let mut recovered: Vec<RecoveredHtmlMessage> = Vec::new();
+    store
+        .recover(&[RecoveryChat { id: "chat-1".to_owned(), messages: Vec::new() }], |msg| {
+            recovered.push(msg);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].html_artifacts[0].media_id, "media-1");
+    assert!(!store.has_pending("chat-1").unwrap());
+    assert_eq!(store.html_for("chat-1", "media-1").unwrap().as_deref(), Some(HTML));
+}
+
+/// ts: chat HTML quotas refuse extra staged artifacts
+#[test]
+fn chat_html_quotas_refuse_extra_staged_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path(), None);
+    store.initialize().unwrap();
+    for index in 0..40 {
+        let id = format!("media-{index}");
+        store
+            .stage(StageHtmlInput {
+                chat_id: "chat-1",
+                generation_id: &format!("gen-{index}"),
+                model: None,
+                artifact: artifact(&id, &format!("Title {index}")),
+                html: HTML,
+            })
+            .unwrap();
+    }
+    let err = store
+        .stage(StageHtmlInput {
+            chat_id: "chat-1",
+            generation_id: "overflow",
+            model: None,
+            artifact: artifact("overflow", "Overflow"),
+            html: HTML,
+        })
+        .unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("artifact limit"), "{err}");
+}
+
+/// ts: recovery isolates a failing chat without blocking others
+#[test]
+fn recovery_isolates_a_failing_chat_without_blocking_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path(), Some(42));
+    store.initialize().unwrap();
+    store
+        .stage(StageHtmlInput {
+            chat_id: "chat-fail",
+            generation_id: "gen-1",
+            model: None,
+            artifact: artifact("fail-1", "Chart"),
+            html: HTML,
+        })
+        .unwrap();
+    store
+        .stage(StageHtmlInput {
+            chat_id: "chat-ok",
+            generation_id: "gen-1",
+            model: None,
+            artifact: artifact("ok-1", "Chart"),
+            html: HTML,
+        })
+        .unwrap();
+    let mut recovered = Vec::new();
+    let err = store
+        .recover(
+            &[
+                RecoveryChat { id: "chat-fail".to_owned(), messages: Vec::new() },
+                RecoveryChat { id: "chat-ok".to_owned(), messages: Vec::new() },
+            ],
+            |msg| {
+                if msg.chat_id == "chat-fail" {
+                    return Err("append failed".to_owned());
+                }
+                recovered.push(msg.chat_id);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("append failed"), "{err}");
+    assert_eq!(recovered, vec!["chat-ok"]);
+    assert!(!store.has_pending("chat-ok").unwrap());
+    assert!(store.has_pending("chat-fail").unwrap());
+}
+
+/// ts: reconcilePersisted commits staged rows already on the chat
+#[test]
+fn reconcile_persisted_commits_staged_rows_already_on_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path(), Some(42));
+    store.initialize().unwrap();
+    let item = artifact("media-1", "Chart");
+    store
+        .stage(StageHtmlInput {
+            chat_id: "chat-1",
+            generation_id: "gen-1",
+            model: None,
+            artifact: item.clone(),
+            html: HTML,
+        })
+        .unwrap();
+    store
+        .reconcile_persisted(&RecoveryChat {
+            id: "chat-1".to_owned(),
+            messages: vec![RecoveryMessage { role: "assistant".to_owned(), html_artifacts: vec![item] }],
+        })
+        .unwrap();
+    assert!(!store.has_pending("chat-1").unwrap());
+}
+
+/// ts: prepared chat copies recover to committed artifacts after chat installation
+#[test]
+fn prepared_chat_copies_recover_to_committed_artifacts_after_chat_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path(), Some(42));
+    store.initialize().unwrap();
+    let item = artifact("media-1", "Chart");
+    store
+        .stage(StageHtmlInput {
+            chat_id: "source-chat",
+            generation_id: "generation-1",
+            model: None,
+            artifact: item.clone(),
+            html: HTML,
+        })
+        .unwrap();
+    store.commit("source-chat", &[&item.media_id]).unwrap();
+
+    let copies = store.prepare_selected_copy("source-chat", "target-chat", &[&item.media_id]).unwrap();
+    let copy = copies[0].clone();
+    assert!(store.has_pending("target-chat").unwrap());
+
+    let restarted = make_store(dir.path(), None);
+    restarted.initialize().unwrap();
+    restarted
+        .recover(
+            &[RecoveryChat {
+                id: "target-chat".to_owned(),
+                messages: vec![RecoveryMessage { role: "assistant".to_owned(), html_artifacts: vec![copy.clone()] }],
+            }],
+            |_| panic!("A prepared copy already referenced by chat must not append a message."),
+        )
+        .unwrap();
+
+    assert!(!restarted.has_pending("target-chat").unwrap());
+    assert_eq!(restarted.html_for("target-chat", &copy.media_id).unwrap().as_deref(), Some(HTML));
+}
+
+/// ts: prepared chat copies are discarded when chat installation never happened
+#[test]
+fn prepared_chat_copies_are_discarded_when_chat_installation_never_happened() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path(), Some(42));
+    store.initialize().unwrap();
+    let item = artifact("media-1", "Chart");
+    store
+        .stage(StageHtmlInput {
+            chat_id: "source-chat",
+            generation_id: "generation-1",
+            model: None,
+            artifact: item.clone(),
+            html: HTML,
+        })
+        .unwrap();
+    store.commit("source-chat", &[&item.media_id]).unwrap();
+    let copies = store.prepare_selected_copy("source-chat", "target-chat", &[&item.media_id]).unwrap();
+    let copy = copies[0].clone();
+
+    let restarted = make_store(dir.path(), None);
+    restarted.initialize().unwrap();
+    restarted.recover(&[], |_| panic!("An orphaned copy must not be recovered.")).unwrap();
+
+    assert!(!restarted.has_pending("target-chat").unwrap());
+    assert_eq!(restarted.html_for("target-chat", &copy.media_id).unwrap(), None);
+    assert_eq!(restarted.html_for("source-chat", &item.media_id).unwrap().as_deref(), Some(HTML));
+}
+
+/// ts: preparing a copy fails atomically when any source artifact is missing
+#[test]
+fn preparing_a_copy_fails_atomically_when_any_source_artifact_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = make_store(dir.path(), None);
+    store.initialize().unwrap();
+    let item = artifact("media-1", "Chart");
+    store
+        .stage(StageHtmlInput {
+            chat_id: "source-chat",
+            generation_id: "generation-1",
+            model: None,
+            artifact: item.clone(),
+            html: HTML,
+        })
+        .unwrap();
+    store.commit("source-chat", &[&item.media_id]).unwrap();
+
+    let err = store.prepare_selected_copy("source-chat", "target-chat", &[&item.media_id, "missing"]).unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("could not be copied"), "{err}");
+    assert!(!store.has_pending("target-chat").unwrap());
+}
+
+/// ts: unreadable durable HTML storage remains in place and blocks mutations
+#[test]
+fn unreadable_durable_html_storage_remains_in_place_and_blocks_mutations() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(GENERATIVE_UI_ARTIFACT_FILE);
+    fs::write(&file, "{").unwrap();
+    let store = make_store(dir.path(), None);
+
+    store.initialize().unwrap();
+    assert_eq!(
+        store.availability().unwrap(),
+        StoreAvailability::Unavailable { reason: "Generative UI artifact staging is unreadable.".to_owned() }
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+    assert!(store.has_pending("chat-1").unwrap());
+    let err = store
+        .stage(StageHtmlInput {
+            chat_id: "chat-1",
+            generation_id: "generation-1",
+            model: None,
+            artifact: artifact("media-1", "Chart"),
+            html: HTML,
+        })
+        .unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("unreadable"), "{err}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+}
+
+/// ts: unsupported durable HTML storage is never replaced with an empty database
+#[test]
+fn unsupported_durable_html_storage_is_never_replaced_with_an_empty_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(GENERATIVE_UI_ARTIFACT_FILE);
+    let unsupported = r#"{"version":99,"revision":0,"records":[]}"#;
+    fs::write(&file, unsupported).unwrap();
+    let store = make_store(dir.path(), None);
+
+    store.initialize().unwrap();
+    assert_eq!(
+        store.availability().unwrap(),
+        StoreAvailability::Unavailable {
+            reason: "Generative UI artifact staging has an unsupported shape.".to_owned()
+        }
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), unsupported);
+    let err = store.html_for("chat-1", "media-1").unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("unsupported shape"), "{err}");
+}

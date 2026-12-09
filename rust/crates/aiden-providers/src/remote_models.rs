@@ -4,8 +4,10 @@
 //!
 //! The projection is data only; the remote server owns the protocol envelope. `list` keeps the
 //! TS 900 KiB catalog budget (providers and models past it are left out, and an oversized
-//! projection is refused). Not ported yet: provider artwork and the Agent Slider projection
-//! (revision 70), which the TS budget also reserves room for.
+//! projection is refused). Provider artwork crosses as bounded normalized PNG data. The Agent
+//! Slider projection (revision 70) is built by the remote server over this catalog
+//! (`aiden-remote-server::catalog`), which reserves its bound through
+//! [`RemoteModelSettings::agent_slider_reserve_bytes`] and attaches it as `agentSlider`.
 
 #![allow(clippy::type_complexity, reason = "injected Pi closure signatures keep the TS dependency shape")]
 
@@ -49,6 +51,13 @@ pub struct RemoteModelSettings {
     pub last_model: Option<String>,
     /// `geminiUsageScope`.
     pub gemini_usage_scope: Option<String>,
+    /// `lastThinkingLevel`.
+    pub last_thinking_level: Option<String>,
+    /// Whether the host has a readable Agent Slider (`readableAgentSlider(settings)`): a new
+    /// chat then starts on the computer's last level, fitted.
+    pub agent_slider: bool,
+    /// `agentSliderBytesBound(slider)`: room the provider budget leaves for the slider.
+    pub agent_slider_reserve_bytes: usize,
 }
 
 /// `AidenRemoteModelProjection`.
@@ -79,6 +88,8 @@ pub struct RemoteProviderProjection {
     pub label: String,
     /// `models`.
     pub models: Vec<RemoteModelProjection>,
+    /// `artwork`: `{ mimeType: "image/png", dataBase64 }`, normalized and within the budget.
+    pub artwork: Option<Value>,
 }
 
 /// `AidenRemoteModelsProjection`.
@@ -120,6 +131,9 @@ impl RemoteProviderProjection {
         out.insert("id", Value::from(self.id.as_str()));
         out.insert("label", Value::from(self.label.as_str()));
         out.insert("models", Value::Array(self.models.iter().map(RemoteModelProjection::to_value).collect()));
+        if let Some(artwork) = &self.artwork {
+            out.insert("artwork", artwork.clone());
+        }
         Value::Object(out)
     }
 }
@@ -160,8 +174,15 @@ fn bounded(value: &str, maximum: usize) -> String {
     value.chars().take(maximum).collect()
 }
 
-fn is_acp_harness_provider(provider_id: &str) -> bool {
+/// `isAcpHarnessProvider`.
+pub fn is_acp_harness_provider(provider_id: &str) -> bool {
     ACP_HARNESS_PROVIDER_IDS.contains(&provider_id)
+}
+
+/// `acpHarnessUnavailableReason(providerId)` for a harness provider.
+pub fn acp_harness_unavailable_reason(provider_id: &str) -> String {
+    let label = if provider_id == "antigravity" { "Google Antigravity" } else { "This provider" };
+    format!("{label} runs only in chats you have open on this computer. Choose another model here.")
 }
 
 /// `isModelHidden`.
@@ -188,6 +209,27 @@ fn saved_level(settings: &RemoteModelSettings, provider_id: &str, model_id: &str
         _ => settings.provider_thinking_by_model.as_ref().and_then(|m| m.get(provider_id)),
     }?;
     map.get(model_id).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// `fittedThinkingLevel(providerId, levels, requested)`: the level `requested` runs with on a
+/// model offering `levels`, as the model defaults are fitted. `None` when it offers no levels.
+pub fn fitted_thinking_level(provider_id: &str, levels: &[String], requested: Option<&str>) -> Option<String> {
+    let family = |is: fn(&str) -> bool| levels.iter().filter(|l| is(l)).cloned().collect::<Vec<_>>();
+    let subset = match provider_id {
+        "google" => family(|l| GOOGLE.is_level_str(l)),
+        "openai-codex" => family(|l| CODEX.is_level_str(l)),
+        "anthropic" => family(|l| ANTHROPIC.is_level_str(l)),
+        _ => levels.to_vec(),
+    };
+    if levels.is_empty() {
+        return None;
+    }
+    mapped_level(provider_id, &subset, requested).or_else(|| match provider_id {
+        "google" => Some("off".to_owned()),
+        "openai-codex" => Some("medium".to_owned()),
+        "anthropic" => Some("high".to_owned()),
+        _ => None,
+    })
 }
 
 /// `normalize<Family>ThinkingLevel` over an explicit subset (the level list has already been
@@ -296,7 +338,9 @@ impl RemoteModelService {
     pub fn list(&self) -> Result<RemoteModelsProjection, String> {
         let configured = (self.list_providers)()?;
         let settings = (self.get_settings)()?;
-        let mut serialized_bytes = r#"{"providers":[],"defaults":{}}"#.len() + REMOTE_MODEL_CATALOG_RESERVE_BYTES;
+        let mut serialized_bytes = r#"{"providers":[],"defaults":{}}"#.len()
+            + REMOTE_MODEL_CATALOG_RESERVE_BYTES
+            + settings.agent_slider_reserve_bytes;
         let mut providers = Vec::new();
         for provider in &configured {
             if (!provider.has_key && provider.needs_key)
@@ -311,12 +355,22 @@ impl RemoteModelService {
                 id: provider.id.clone(),
                 label: bounded(&provider.label, 256),
                 models: Vec::new(),
+                artwork: None,
             };
             let base_bytes = json_bytes(&projected.to_value()) + 1;
             if serialized_bytes + base_bytes > MAX_REMOTE_MODEL_CATALOG_BYTES {
                 break;
             }
             serialized_bytes += base_bytes;
+            let mut artwork_bytes = 0;
+            if let Some(artwork) = provider.artwork.as_ref().and_then(crate::artwork::normalize_provider_artwork) {
+                let bytes = json_bytes(&artwork) + 12;
+                if serialized_bytes + bytes <= MAX_REMOTE_MODEL_CATALOG_BYTES {
+                    projected.artwork = Some(artwork);
+                    serialized_bytes += bytes;
+                    artwork_bytes = bytes;
+                }
+            }
             for id in &provider.models {
                 if id.is_empty()
                     || js_len(id) > MAX_REMOTE_MODEL_ID_LENGTH
@@ -333,7 +387,7 @@ impl RemoteModelService {
                 serialized_bytes += model_bytes;
             }
             if projected.models.is_empty() {
-                serialized_bytes -= base_bytes;
+                serialized_bytes -= base_bytes + artwork_bytes;
             } else {
                 providers.push(projected);
             }
@@ -368,6 +422,25 @@ impl RemoteModelService {
         if let Some(model) = selected_model {
             defaults.insert("modelId", Value::from(model.id.as_str()));
         }
+        // With a slider, a new chat starts on the computer's last stop, level included, but only
+        // when the default is exactly that last model.
+        if settings.agent_slider
+            && let (Some(provider), Some(model), Some(level)) =
+                (selected, selected_model, settings.last_thinking_level.as_deref())
+            && Some(provider.id.as_str()) == settings.last_provider_id.as_deref()
+            && Some(model.id.as_str()) == settings.last_model.as_deref()
+        {
+            let levels: Vec<String> = model
+                .thinking_levels
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|level| is_generation_thinking_level(level))
+                .collect();
+            if let Some(fitted) = fitted_thinking_level(&provider.id, &levels, Some(level)) {
+                defaults.insert("thinkingLevel", Value::from(fitted.as_str()));
+            }
+        }
         let projection = RemoteModelsProjection { providers, defaults };
         if json_bytes(&projection.to_value()) > MAX_REMOTE_MODEL_CATALOG_BYTES {
             return Err(REMOTE_MODEL_CATALOG_TOO_LARGE.to_owned());
@@ -377,35 +450,37 @@ impl RemoteModelService {
 
     /// `resolve`: the provider and model a remote turn may name.
     pub fn resolve(&self, provider_id: Option<&str>, model_id: Option<&str>) -> Result<ResolvedRemoteModel, String> {
+        self.resolve_with(provider_id, model_id, false)
+    }
+
+    /// `resolve(providerId, modelId, { allowExistingPinnedGemini })`: a chat already pinned to a
+    /// Google model keeps running while Gemini is configured for transcription only.
+    pub fn resolve_with(
+        &self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+        allow_existing_pinned_gemini: bool,
+    ) -> Result<ResolvedRemoteModel, String> {
         if let Some(provider_id) = provider_id
             && is_acp_harness_provider(provider_id)
         {
-            return Err("This provider runs only in chats you have open on this computer. Choose another model here."
-                .to_owned());
+            return Err(acp_harness_unavailable_reason(provider_id));
         }
         let projection = self.list()?;
         let settings = (self.get_settings)()?;
-        let provider =
-            provider_id.and_then(|id| projection.providers.iter().find(|candidate| candidate.id == id)).or_else(|| {
-                projection
-                    .defaults
-                    .get("providerId")
-                    .and_then(Value::as_str)
-                    .and_then(|id| projection.providers.iter().find(|candidate| candidate.id == id))
-            });
+        // A named provider or model is looked up as named, never replaced by the default.
+        let wanted_provider = provider_id.or_else(|| projection.defaults.get("providerId").and_then(Value::as_str));
+        let provider = wanted_provider.and_then(|id| projection.providers.iter().find(|candidate| candidate.id == id));
         let model = provider.and_then(|provider| {
-            model_id.and_then(|id| provider.models.iter().find(|candidate| candidate.id == id)).or_else(|| {
-                projection
-                    .defaults
-                    .get("modelId")
-                    .and_then(Value::as_str)
-                    .and_then(|id| provider.models.iter().find(|candidate| candidate.id == id))
-            })
+            model_id
+                .or_else(|| projection.defaults.get("modelId").and_then(Value::as_str))
+                .and_then(|id| provider.models.iter().find(|candidate| candidate.id == id))
         });
         let (Some(provider), Some(model)) = (provider, model) else {
             return Err("Choose a configured Aiden provider and model before starting this turn.".to_owned());
         };
         if settings.gemini_usage_scope.as_deref() == Some("transcription_only")
+            && !allow_existing_pinned_gemini
             && matches!(provider.id.as_str(), "gemini" | "google")
         {
             return Err("Google chat models are off while Gemini is configured for transcription only.".to_owned());

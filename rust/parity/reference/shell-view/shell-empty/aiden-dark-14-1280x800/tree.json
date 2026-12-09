@@ -65,6 +65,19 @@
                         "disabled"
                       ],
                       "children": []
+                    },
+                    {
+                      "role": "button",
+                      "name": "Scheduled",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Scheduled",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
                     }
                   ]
                 },

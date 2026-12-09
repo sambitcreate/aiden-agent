@@ -30,8 +30,9 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
-    "milestone": "v0.3",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "pending",
+    "reason": "Aiden Live thread store; plan §10 v0.5 Bots and media: \"speech, Read Aloud, Live voice\"."
   },
   {
     "ts": "main/services/chat-deletion-gate.test.ts",
@@ -88,7 +89,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.3",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/chat_pull_request_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "a690732e9e16b9513f8b8bed72d39bfc0704fc8d1309696b82e664ce1e16afef"
+    },
+    "reason": "Ported 1:1 in aiden_github::store on aiden_fs::DataStore; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/diagnostic-journal.test.ts",
@@ -191,7 +200,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "unit",
     "milestone": "v0.3",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-memory/tests/parity/folder_memory_moves.rs"
+    ],
+    "reason": "All 9 cases ported and passing in aiden-memory::folder_moves (FolderMemoryMoves, FileFolderMemoryMovesDeps, parse_folder_memory_moves); desktop Services opens memory-folder-moves.json and calls settle() on startup.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "ba8f573d3f3d911a4afa4549032a0647e8e1df6ae89e7df73a209fe5fd2d8a16"
+    }
   },
   {
     "ts": "main/services/generative-ui-artifact-store.test.ts",
@@ -199,7 +216,15 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.3",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/generative_ui_artifact_store.rs"
+    ],
+    "reason": "9/9 cases ported in aiden-chats::generative_ui_store; wired in aiden-desktop DesktopExtensions.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "413085dd4cd735dbb7e21cad591a86997ea003a790309a70fae5cdf1c746a291"
+    }
   },
   {
     "ts": "main/services/memory-context.test.ts",
@@ -287,15 +312,43 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "contract",
     "milestone": "v0.3",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-compaction/tests/parity/pi_session_migration.rs"
+    ],
+    "reason": "All 6 cases ported and passing in aiden-compaction::session_migration (migrate_pi_session_journal + rollback_pi_session_migration); desktop/server PiCompactionSessionStore calls migrate_pi_session_journal on legacy v3 journals.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "7aa99af488fc6889cc60b32c3c31e1ca4667f1f7af9109c7067532578cc058a1"
+    }
   },
   {
     "ts": "main/services/schedule-store.test.ts",
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "235681f15c2f5ba00b2902bd7de0b59d14fcc6ec65fbc47cbd7db0a941b3317a"
+    },
+    "excludedCases": [
+      {
+        "title": "Bot routine skip reasons survive a reload, including a person's pause",
+        "milestone": "v0.5",
+        "reason": "Plan §10 v0.5: Bot computers & routines are v0.5; Bot routine skip reasons defer with Bot routines."
+      },
+      {
+        "title": "a Bot fire claim advances the schedule and keeps its original message through an edit",
+        "milestone": "v0.5",
+        "reason": "Plan §10 v0.5: Bot computers & routines are v0.5; Bot fire claims defer with Bot routines."
+      }
+    ],
+    "reason": "DS-sched: all 29 v0.3 cases ported (2 Bot-routine cases remain v0.5). The custom-alias case is real: ScheduleStore takes a resolveProviderId hook (set_provider_id_resolver), list() migrates a stored provider id and persists it as a new revision, saveWithRollback resolves the input id. Reached by the desktop: schedule_runtime::install_provider_alias_resolver wires config.json providerIdAliases + migrateLegacyPiProviderId at launch."
   },
   {
     "ts": "main/services/sqlite-reclamation.test.ts",
@@ -337,7 +390,14 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.3",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-storage-usage/tests/parity/storage_usage_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "09e77312b7b4cce1f43f84f4f5a3c7f586741f4e6b235041d184f3859c6fb5a2"
+    }
   },
   {
     "ts": "main/services/storage-usage.test.ts",
@@ -345,7 +405,14 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.3",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-storage-usage/tests/parity/storage_usage.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "19a5f67172acc1048be9d795b9a2ede3d8096fefdcfd8ab7b0676cb8530c2797"
+    }
   },
   {
     "ts": "main/services/terminal-history.test.ts",
@@ -436,7 +503,8 @@
     "area": "storage",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "v0.3",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "pending",
+    "reason": "child_chats tool and started-chats UI; plan §10 v0.4 peers and delegation: \"subagents, child chats\"."
   }
 ]

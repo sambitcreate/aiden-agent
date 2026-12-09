@@ -72,6 +72,8 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         CommandHandler::new(CommandId::NavigateBack, |s: &mut App, _| s.traverse_history(-1)),
         CommandHandler::new(CommandId::NavigateForward, |s: &mut App, _| s.traverse_history(1)),
         CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| s.navigate(Route::Settings { section: None })),
+        // NOTE R-sched-A2: Go → Scheduled (`scheduled.open`) opens the Scheduled view.
+        CommandHandler::new(CommandId::ScheduledOpen, |s: &mut App, _| crate::hosts::scheduled::open_scheduled_view(s)),
         CommandHandler::new(CommandId::ChatStop, |s: &mut App, _| s.stop()).enabled_when(App::open_chat_busy),
         CommandHandler::new(CommandId::ChatRename, |s: &mut App, tx| {
             if let Some(id) = s.open_chat_id().map(str::to_owned) {

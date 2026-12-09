@@ -1,0 +1,357 @@
+//! Host traits and shared view models for `aiden-feature-scheduled`.
+
+use aiden_schedule::types::{ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskSettings};
+use aiden_ui::{Motion, Pal, Type};
+
+/// Shared look tokens passed from the desktop host (same `Pal` + `Type` as `aiden-feature-settings`).
+#[derive(Clone)]
+pub struct ScheduledLook {
+    pub p: Pal,
+    pub t: Type,
+    /// Menus and dialogs animate with the app's motion tokens.
+    pub m: Motion,
+    /// The window size dialogs centre in.
+    pub viewport: (f32, f32),
+}
+
+impl ScheduledLook {
+    pub fn new(p: Pal, t: Type) -> Self {
+        Self { p, t, m: Motion::new(false), viewport: (1280.0, 860.0) }
+    }
+
+    /// The same look with the app's motion tokens.
+    #[must_use]
+    pub fn with_motion(mut self, m: Motion) -> Self {
+        self.m = m;
+        self
+    }
+
+    /// The same look laid out in a window of `viewport`.
+    #[must_use]
+    pub fn with_viewport(mut self, viewport: (f32, f32)) -> Self {
+        self.viewport = viewport;
+        self
+    }
+}
+
+/// Live Keep-awake status snapshot shown in Settings → Scheduled tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeepAwakeStatusView {
+    pub supported: bool,
+    pub enabled: bool,
+    pub holding: bool,
+    pub paused_while_idle: bool,
+    /// Legacy count of chats holding the computer awake (added to `counts["chat"]`).
+    pub active_chats: usize,
+    /// Legacy count of background jobs holding the computer awake (added to `counts["job"]`).
+    pub active_tasks: usize,
+    /// TS `KeepAwakeStatus.counts`: how many distinct things of each reason kind hold it now
+    /// (`chat`, `job`, `check`, `goal`, `usage-limit`, `check-back`, `wake-up`).
+    pub counts: std::collections::BTreeMap<String, usize>,
+}
+
+impl Default for KeepAwakeStatusView {
+    fn default() -> Self {
+        Self {
+            supported: true,
+            enabled: true,
+            holding: false,
+            paused_while_idle: false,
+            active_chats: 0,
+            active_tasks: 0,
+            counts: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl KeepAwakeStatusView {
+    /// The Settings row's view of one controller status (TS `KeepAwakeStatus`).
+    pub fn from_status(status: &aiden_keep_awake::KeepAwakeStatus) -> Self {
+        Self {
+            supported: status.supported,
+            enabled: status.enabled,
+            holding: status.holding,
+            paused_while_idle: status.paused_while_idle,
+            active_chats: 0,
+            active_tasks: 0,
+            counts: status.counts.clone(),
+        }
+    }
+}
+
+/// Interactive UI state for Settings → Scheduled tasks.
+#[derive(Clone)]
+pub struct ScheduledSettingsPageState {
+    pub settings: ScheduledTaskSettings,
+    pub tasks: Vec<ScheduledTask>,
+    pub enabled_mcp_count: usize,
+    /// `mcpServers.isError`: the connector inventory failed to load.
+    pub mcp_unavailable: bool,
+    pub keep_awake: KeepAwakeStatusView,
+    /// Last committed default timezone (kept for hosts that read it).
+    pub timezone_draft: String,
+    /// The Default timezone input; committed on blur or Enter.
+    pub timezone_edit: rune::TextEdit,
+    pub timezone_focused: bool,
+    pub loading: bool,
+    pub saving: bool,
+    pub error: Option<String>,
+    /// The task the Current tasks delete confirmation is asking about.
+    pub removing_task_id: Option<String>,
+    pub remove_dialog: aiden_ui::components::overlay::DialogState,
+    /// `tasks.isError`: the Current tasks list failed to load.
+    pub tasks_error: bool,
+    /// The open select (`Default task mode` / `Default permission`).
+    pub open_select: Option<&'static str>,
+    pub menu_highlight: Option<usize>,
+}
+
+impl std::fmt::Debug for ScheduledSettingsPageState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScheduledSettingsPageState")
+            .field("settings", &self.settings)
+            .field("tasks", &self.tasks.len())
+            .field("timezone_edit", &self.timezone_edit.text)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ScheduledSettingsPageState {
+    fn default() -> Self {
+        let settings = ScheduledTaskSettings::default();
+        let timezone_draft = settings.default_timezone.clone();
+        let timezone_edit = rune::TextEdit::new(timezone_draft.clone());
+        Self {
+            settings,
+            tasks: Vec::new(),
+            enabled_mcp_count: 0,
+            mcp_unavailable: false,
+            keep_awake: KeepAwakeStatusView::default(),
+            timezone_draft,
+            timezone_edit,
+            timezone_focused: false,
+            loading: false,
+            saving: false,
+            error: None,
+            removing_task_id: None,
+            remove_dialog: aiden_ui::components::overlay::DialogState::default(),
+            tasks_error: false,
+            open_select: None,
+            menu_highlight: None,
+        }
+    }
+}
+
+/// Host trait for Settings → Scheduled tasks.
+pub trait ScheduledSettingsHost: 'static {
+    fn scheduled_settings_state(&self) -> &ScheduledSettingsPageState;
+    /// The same state, for text input and the delete confirmation.
+    fn scheduled_settings_state_mut(&mut self) -> &mut ScheduledSettingsPageState;
+    fn scheduled_settings_set_enabled(&mut self, enabled: bool);
+    fn scheduled_settings_set_mode(&mut self, mode: ScheduledTaskMode);
+    fn scheduled_settings_set_permission(&mut self, permission: ScheduledTaskPermission);
+    fn scheduled_settings_set_default_mcp(&mut self, enabled: bool);
+    fn scheduled_settings_set_default_notify(&mut self, enabled: bool);
+    fn scheduled_settings_set_timezone(&mut self, tz: String);
+    fn scheduled_settings_set_check_backs(&mut self, enabled: bool);
+    fn scheduled_settings_set_keep_awake(&mut self, enabled: bool);
+    /// "Manage <task>": opens the Scheduled view (`navigate({ to: "/scheduled" })`).
+    fn scheduled_settings_open_tasks_view(&mut self);
+    fn scheduled_settings_retry(&mut self);
+    /// The Current tasks delete confirmation's Delete (`scheduleApi.remove`).
+    fn scheduled_settings_delete_task(&mut self, task_id: String) {
+        let st = self.scheduled_settings_state_mut();
+        st.tasks.retain(|task| task.id != task_id);
+    }
+}
+
+/// Interactive UI state for the main Scheduled tasks view & editor.
+#[derive(Clone, Default)]
+pub struct ScheduledViewState {
+    pub tasks: Vec<ScheduledTask>,
+    /// `tasks.isLoading`.
+    pub loading: bool,
+    /// `tasks.isError`: the authoritative task list failed to load.
+    pub tasks_error: Option<String>,
+    /// The scheduler settings (`useScheduledTaskSettings`); `None` while loading.
+    pub settings: Option<ScheduledTaskSettings>,
+    /// `settings.isError`.
+    pub settings_error: Option<String>,
+    pub filter_tab: ScheduledFilterTab,
+    /// The list search field.
+    pub search: rune::TextEdit,
+    pub search_focused: bool,
+    pub selected_task_id: Option<String>,
+    /// The task whose pause/resume/run is in flight (`busyTaskId`).
+    pub busy_task_id: Option<String>,
+    /// `enablingAll`: Turn on is saving.
+    pub enabling_all: bool,
+    /// The task the delete confirmation is asking about.
+    pub removing_task_id: Option<String>,
+    pub remove_dialog: aiden_ui::components::overlay::DialogState,
+    /// The header's "More ways to create a scheduled task" menu.
+    pub create_menu_open: bool,
+    /// The row whose Actions menu is open.
+    pub row_menu_task_id: Option<String>,
+    pub menu_highlight: Option<usize>,
+    pub workspaces: Vec<crate::task_view::EditorWorkspace>,
+    /// The workspace a new task starts in (`useActiveWorkspace().activeId`).
+    pub active_workspace_id: Option<String>,
+    pub mcp_servers: Vec<crate::task_view::EditorMcpServer>,
+    /// `mcpServers.isLoading`.
+    pub mcp_loading: bool,
+    /// `mcpServers.isError`.
+    pub mcp_unavailable: bool,
+    pub providers: Vec<crate::task_view::EditorProvider>,
+    /// `settings.hiddenModelsByProvider` (array or rule shapes, as stored).
+    pub hidden_models: Option<aiden_json::Value>,
+    /// Device-local model names by provider then model id (`models:info`).
+    pub model_names: std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// `settings.lastProviderId`: the app default provider.
+    pub last_provider_id: Option<String>,
+    /// `readModelSelection()`: the chat model picker's live selection.
+    pub live_selection: Option<crate::task_view::ProviderModelSelection>,
+    /// The open editor (`editing`), if any.
+    pub editor: Option<crate::editor::ScheduledEditorState>,
+    pub busy: bool,
+}
+
+impl std::fmt::Debug for ScheduledViewState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScheduledViewState")
+            .field("tasks", &self.tasks.len())
+            .field("filter_tab", &self.filter_tab)
+            .field("search", &self.search.text)
+            .field("selected_task_id", &self.selected_task_id)
+            .field("editor_open", &self.editor.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScheduledFilterTab {
+    #[default]
+    All,
+    Active,
+    Paused,
+}
+
+impl ScheduledFilterTab {
+    /// The `Segmented` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Active => "active",
+            Self::Paused => "paused",
+        }
+    }
+}
+
+/// Host trait for the main Scheduled tasks view & editor. The view and editor logic live in
+/// this crate; the host supplies state and the side effects (storage, scripts, navigation).
+pub trait ScheduledViewHost: 'static {
+    fn scheduled_view_state(&self) -> &ScheduledViewState;
+    /// The same state, for text input and editor choices.
+    fn scheduled_view_state_mut(&mut self) -> &mut ScheduledViewState;
+
+    fn scheduled_set_tab(&mut self, tab: ScheduledFilterTab) {
+        self.scheduled_view_state_mut().filter_tab = tab;
+    }
+    fn scheduled_set_search(&mut self, query: String) {
+        self.scheduled_view_state_mut().search = rune::TextEdit::new(query);
+    }
+    fn scheduled_select_task(&mut self, task_id: Option<String>) {
+        self.scheduled_view_state_mut().selected_task_id = task_id;
+    }
+    /// "Set up with controls": a new task prefilled from the scheduler defaults.
+    fn scheduled_open_new(&mut self) {
+        crate::editor::open_new(self.scheduled_view_state_mut());
+    }
+    /// Edit: the stored task as editor input (legacy tasks inherit every enabled connector).
+    fn scheduled_open_edit(&mut self, task_id: String) {
+        crate::editor::open_edit(self.scheduled_view_state_mut(), &task_id);
+    }
+    /// "Create with Aiden" / "Ask Aiden" / a suggestion: the assistant composer, optionally
+    /// prefilled (`requestAssistantAutomationComposer`).
+    fn scheduled_create_with_aiden(&mut self, suggestion: Option<String>);
+    fn scheduled_pause_task(&mut self, task_id: String);
+    fn scheduled_resume_task(&mut self, task_id: String);
+    fn scheduled_run_now(&mut self, task_id: String);
+    fn scheduled_delete_task(&mut self, task_id: String);
+    /// Open chat: the task's origin chat, else its dedicated chat.
+    fn scheduled_open_chat(&mut self, _task_id: String) {}
+    /// "Turn on" in the paused callout (`scheduleApi.settings({ enabled: true })`).
+    fn scheduled_enable_all(&mut self) {
+        if let Some(settings) = self.scheduled_view_state_mut().settings.as_mut() {
+            settings.enabled = true;
+        }
+    }
+    /// Retry after the task list or settings failed to load.
+    fn scheduled_retry(&mut self) {}
+
+    fn scheduled_editor_set_name(&mut self, name: String) {
+        if let Some(ed) = self.scheduled_view_state_mut().editor.as_mut() {
+            ed.name = rune::TextEdit::new(name);
+        }
+    }
+    fn scheduled_editor_set_prompt(&mut self, prompt: String) {
+        if let Some(ed) = self.scheduled_view_state_mut().editor.as_mut() {
+            ed.prompt = rune::TextEdit::new(prompt);
+        }
+    }
+    fn scheduled_editor_set_cron(&mut self, cron: String) {
+        if let Some(ed) = self.scheduled_view_state_mut().editor.as_mut() {
+            ed.custom_cron = rune::TextEdit::new(cron);
+        }
+    }
+    /// One editor choice (mode, permission, connector, select value…).
+    fn scheduled_editor_action(&mut self, action: crate::editor::EditorAction) {
+        crate::editor::apply(self.scheduled_view_state_mut(), action);
+    }
+    /// The dialog's first confirm: prepares a script for review, then shows the review.
+    fn scheduled_editor_review(&mut self) {
+        crate::editor::review(self);
+    }
+    fn scheduled_editor_back_to_edit(&mut self) {
+        if let Some(ed) = self.scheduled_view_state_mut().editor.as_mut() {
+            ed.reviewing = false;
+        }
+    }
+    /// The review's Create/Save task: persist [`crate::editor::ScheduledEditorState::save_input`];
+    /// on failure set `save_error` and keep the editor open.
+    fn scheduled_editor_save(&mut self);
+    fn scheduled_editor_close(&mut self) {
+        let st = self.scheduled_view_state_mut();
+        if st.editor.as_ref().is_some_and(|ed| !ed.saving) {
+            st.editor = None;
+        }
+    }
+    /// The upcoming runs the editor previews (`schedule:preview`, three runs).
+    fn scheduled_preview(&self, cron: &str, timezone: &str) -> Result<Vec<i64>, String> {
+        aiden_schedule::cron::next_scheduled_runs(cron, timezone, 3, self.scheduled_now_ms())
+    }
+    /// Scripts in the workspace and global `.aiden/scripts` folders (`schedule:scripts`).
+    fn scheduled_scripts(&self, _workspace_id: Option<&str>) -> Vec<String> {
+        Vec::new()
+    }
+    /// Binds a script for review (`schedule:prepareScript`): the main-owned selection and its
+    /// location label.
+    fn scheduled_prepare_script(
+        &mut self,
+        _script: &str,
+        _workspace_id: Option<&str>,
+    ) -> Result<crate::editor::PreparedScript, String> {
+        Err("Could not prepare this script for review.".to_owned())
+    }
+    /// Find sources for a connected-app trigger (`schedule:findTriggerConnectorSources`).
+    fn scheduled_find_connector_sources(&mut self) -> Result<crate::editor::ConnectorSourceList, String> {
+        Err("Aiden couldn't list sources.".to_owned())
+    }
+    /// "Use its own chat" for a task made in a chat (`scheduleApi.useOwnChat`).
+    fn scheduled_use_own_chat(&mut self) -> Result<(), String> {
+        Err("Couldn’t change where this task posts.".to_owned())
+    }
+    /// The app clock's milliseconds (`aiden_core::Clock`), for relative next-run labels and previews.
+    fn scheduled_now_ms(&self) -> i64;
+}

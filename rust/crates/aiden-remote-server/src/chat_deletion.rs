@@ -51,6 +51,16 @@ impl ChatBackend for GatedChats {
         ChatBackend::create(&*self.store, workspace_id, provider_id, model)
     }
 
+    fn create_with(
+        &self,
+        workspace_id: &str,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+        options: &crate::chats::ChatCreateOptions,
+    ) -> HostResult<Object> {
+        ChatBackend::create_with(&*self.store, workspace_id, provider_id, model, options)
+    }
+
     fn append(&self, chat_id: &str, message: &Value, provider_id: &str, model: &str) -> HostResult<Object> {
         if self.gate.is_deleting(chat_id) {
             return Err(deleting());

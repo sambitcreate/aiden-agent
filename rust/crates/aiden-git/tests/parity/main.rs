@@ -6,4 +6,8 @@
 mod generation_git_context;
 mod git;
 mod git_executable;
+mod git_managed_worktrees;
+mod git_mutation_safety;
+mod git_mutations;
+mod git_read_cache;
 mod support;

@@ -9,10 +9,15 @@ description = "Update snapshot types, copy and the `unavailable` outcome (zero u
 [dependencies]
 aiden-core.workspace = true
 aiden-json.workspace = true
+base64.workspace = true
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+sha2.workspace = true
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true
 

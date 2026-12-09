@@ -66,6 +66,11 @@ fn provider_ready(s: &App) -> bool {
 /// action `mt-4`), titled with the new-chat headline. With no ready provider it says how to
 /// connect one and offers the filled "Connect a provider" button.
 fn draft_empty_state(s: &App) -> El {
+    // NOTE R-worktrees: a New worktree draft's first send shows the message and its progress or
+    // failure in place of the empty state (`DraftWorktreeSendView`).
+    if let Some(send) = crate::worktree_send::send_view(s) {
+        return send;
+    }
     let (p, t, m) = kit(s);
     let snap = aiden_feature_composer::ComposerHost::snapshot(s);
     let workspace = snap.active_workspace_id.as_deref().and_then(|id| snap.workspaces.iter().find(|w| w.id == id));
@@ -76,6 +81,11 @@ fn draft_empty_state(s: &App) -> El {
         &t,
     );
     let mut state = col().key("draft-empty-state").items_center().justify_center().px(24.0).py(40.0).child(headline);
+    if provider_ready(s)
+        && let Some(hint) = crate::worktree_send::draft_hint(s)
+    {
+        state = state.child(hint);
+    }
     if !provider_ready(s) {
         state = state
             .child(
@@ -149,6 +159,9 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
             &p,
             &t,
         )));
+    }
+    if let Some(status) = crate::worktree_send::first_send_status(s) {
+        column = column.child(status);
     }
     column = column.child(aiden_feature_composer::composer(s, &m, &p, &t));
     let avail_w = (pane_width - qv_inset).max(0.0);
@@ -420,6 +433,7 @@ fn toasts(s: &App) -> Option<El> {
     Some(
         el().key(TOASTS_KEY)
             .pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .paint_order(PORTAL_PAINT_ORDER)
             .child(aiden_ui::components::toast_view::toaster(&s.toasts, s.viewport().0, on_action, &m, &p, &t)),
     )
 }
@@ -713,6 +727,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         // Retired and studio routes redirect home on navigation (`App::navigate`); anything
         // else unknown is the full-window not-found page.
+        // NOTE R-sched-A2: `/scheduled` is the Scheduled tasks view, inside the chat shell.
+        Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH => chat_shell(
+            s,
+            cx,
+            aiden_feature_scheduled::task_view::render_scheduled_tasks_view(s, &{
+                let l = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);
+                crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t)
+            }),
+        ),
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
     let cw = s.environment_container_width();
@@ -745,6 +768,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             s.terminal.window_active = focused;
             // `InboxView` `blur`/`focus`: an inactive window never holds the Inbox in place.
             s.shell.inbox_state.window_active = focused;
+            // NOTE DS-git: `onWindowActivated` restarts the Git safety-net reads and refetches
+            // what went stale while the window was away (`subscribeGitQuerySync`).
+            if focused {
+                let now = s.now();
+                s.git_queries.window_activated(now);
+            }
         })
         .child(page);
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
@@ -795,6 +824,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(d) = ephemeral_attach_dialog(s) {
         root = root.child(layer(d));
     }
+    // NOTE R-git-wt: the sidebar's Delete worktree… confirmation (`chat-sidebar.tsx`).
+    if let Some(d) = crate::worktree_delete::dialog(s) {
+        root = root.child(layer(d));
+    }
+    // NOTE R-git: Environment → Review's Commit and Push dialogs (`git-commit-dialog.tsx`,
+    // `git-push-dialog.tsx`, portaled above the docked tools panel).
+    for d in crate::git_review_ui::dialogs(s) {
+        root = root.child(layer(d));
+    }
     if let Some(d) = crate::chat_copy_export::fork_picker_dialog(s) {
         root = root.child(layer(d));
     }
@@ -804,6 +842,27 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Settings → Memory's permanent-delete confirmation (`memory-facts-section.tsx`).
     let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion);
     if let Some(d) = aiden_feature_settings::memory::delete_dialog(s, &settings_look) {
+        root = root.child(layer(d));
+    }
+    // NOTE R-sched-A2: the Scheduled view's editor and delete confirmation, and Settings →
+    // Scheduled tasks' delete confirmation.
+    {
+        let sched_look = crate::hosts::scheduled::scheduled_view_look(s, settings_look.p, settings_look.t);
+        if matches!(s.route(), Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH) {
+            for d in aiden_feature_scheduled::task_view::scheduled_view_overlays(s, &sched_look) {
+                root = root.child(layer(d));
+            }
+        }
+        for d in aiden_feature_scheduled::settings_page::overlays(s, &sched_look) {
+            root = root.child(layer(d));
+        }
+        // NOTE R-sched-B: Settings → Connections → Apps using Aiden's add, token and revoke dialogs.
+        for d in aiden_feature_scheduled::mcp_apps_page::overlays(s, &sched_look) {
+            root = root.child(layer(d));
+        }
+    }
+    // App-wide connection-request approval sheet (`PairingRequestSheet`).
+    if let Some(d) = aiden_feature_settings::remote_access::pairing_request_overlay(s, &settings_look) {
         root = root.child(layer(d));
     }
     if let Some(t) = toasts(s) {
@@ -824,7 +883,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     root
 }
 
+/// NOTE R-git: Radix portals dialogs (z-50) and the toaster (z-70) to `<body>`, above every in-app
+/// surface; the floating Environment panel and its popovers paint at 55–70 here, so a root layer
+/// takes an order above them (and below the window controls' 80).
+pub const PORTAL_PAINT_ORDER: i16 = 75;
+
 /// A full-window layer above the page.
 fn layer(child: El) -> El {
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(child)
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).paint_order(PORTAL_PAINT_ORDER).child(child)
 }

@@ -26,7 +26,8 @@ const APP_INFO = {
     appUpdateNeedsPassword: false,
     computerUse: false,
     botComputers: false,
-    hooks: false,
+    // `hostPlatformCapabilities().hooks` is true on darwin; v0.1/v0.2 captures hide the Hooks page.
+    hooks: true,
     mcpServer: false,
     childChats: false,
     dockIcon: true,

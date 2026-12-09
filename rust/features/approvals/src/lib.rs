@@ -13,7 +13,9 @@
 
 mod card;
 pub mod fake;
+pub mod hook_proposal;
 mod reply;
+pub mod schedule;
 
 use aiden_approvals::card_model::{ApprovalCardSource, CardPreview, CommandReading};
 use aiden_composer_core::keys::ShortcutTarget;

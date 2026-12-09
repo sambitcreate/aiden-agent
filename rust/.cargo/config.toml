@@ -1,3 +1,10 @@
 # `cargo xtask <command>` runs the workspace's own tool (parity ledger, arch-check, test runner, ci).
 [alias]
 xtask = "run --quiet --locked -p aiden-xtask --"
+
+# Test threads get the 8 MiB stack the app's UI (main) thread has on macOS and Linux. libtest's
+# 2 MiB default no longer fits debug builds of the desktop e2e harness: `App` is ~75 KB and
+# debug frames keep several copies while launching and mounting (~2.1 MB measured, 2026-12-09).
+# An explicit RUST_MIN_STACK in the environment still wins.
+[env]
+RUST_MIN_STACK = { value = "8388608", force = false }

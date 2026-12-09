@@ -85,7 +85,7 @@ cargo xtask arch-check            # tiers, foundation order, one Rune rev, forbi
 cargo tree -i aws-lc-rs           # must find nothing: ring is the only rustls provider
 cargo xtask aiden-rules [--staged]  # AGENTS.md/DESIGN.md source rules (port of check-aiden-rules)
 cargo xtask catalog [check|update]  # validate resources/model-capabilities.json offline; `update` is manual only
-cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.2 milestone gate last (no bypass)
+cargo xtask ci                    # fmt, clippy, arch-check, aiden-rules, catalog check, parity check, ci + e2e tests, verify, goldens (macOS), then the v0.3 milestone gate last (no bypass)
 ```
 
 ## Tests
@@ -139,7 +139,7 @@ Every TS test file of the baseline has an entry in `parity/entries/<shard>.json`
 `parity/tests.json`, schema: `parity/tests.schema.json`).
 
 ```sh
-cargo xtask parity check [--strict] [--milestone v0.2] [--json]   # ledger vs TS tree vs Rust markers
+cargo xtask parity check [--strict] [--milestone v0.3] [--json]   # ledger vs TS tree vs Rust markers
 cargo xtask parity report [--json|--markdown]                     # counts by milestone, status, shard
 cargo xtask parity verify --junit target/nextest/ci/junit.xml     # every ported title passed
 cargo xtask parity sync                                           # add new TS files, drop deleted ones

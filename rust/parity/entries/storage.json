@@ -144,34 +144,7 @@
       "commit": "bdb4b26c6",
       "sha256": "dc6e129d70a0c63d8bfec5ea60ce0af1776d7098f81ddfa796162a9448909d86"
     },
-    "reason": "aiden_settings_service::ConfigStore is the createConfigStore port (full ensureSeeded: Pi provider migration, alias/cache/preference/key re-homing, deferred secret migration, default workspace, Web Search and approval seeds; settings lease, app controls, web fetch/search seams, compaction snapshot). aiden-desktop Services::new builds it over the real provider key store and seeds at launch; aiden-server Host::open seeds with NoSecrets; desktop in-chat app controls apply through ConfigStore::update_app_control. Remaining exclusions are v0.3 voice and dictation.",
-    "excludedCases": [
-      {
-        "title": "Gemini voice setup atomically selects voice and gates every Google chat model",
-        "reason": "Voice and dictation settings (setGeminiVoiceSetup/setGeminiUsageScope, dictation and voice-language parsers) belong to plan §10 v0.3 capabilities: \"voice and dictation\"; runtime_settings_from passes these fields through until then.",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Gemini usage scope gates Google models without changing local or OpenAI voice",
-        "reason": "Voice and dictation settings (setGeminiVoiceSetup/setGeminiUsageScope, dictation and voice-language parsers) belong to plan §10 v0.3 capabilities: \"voice and dictation\"; runtime_settings_from passes these fields through until then.",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "hand-edited dictation preferences reach consumers only in supported shapes",
-        "reason": "Voice and dictation settings (setGeminiVoiceSetup/setGeminiUsageScope, dictation and voice-language parsers) belong to plan §10 v0.3 capabilities: \"voice and dictation\"; runtime_settings_from passes these fields through until then.",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "saved voice language and decode preferences survive a restart",
-        "reason": "Voice and dictation settings (setGeminiVoiceSetup/setGeminiUsageScope, dictation and voice-language parsers) belong to plan §10 v0.3 capabilities: \"voice and dictation\"; runtime_settings_from passes these fields through until then.",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "clearing the voice provider returns to Automatic after a restart",
-        "reason": "Voice and dictation settings (setGeminiVoiceSetup/setGeminiUsageScope, dictation and voice-language parsers) belong to plan §10 v0.3 capabilities: \"voice and dictation\"; runtime_settings_from passes these fields through until then.",
-        "milestone": "v0.3"
-      }
-    ]
+    "reason": "aiden_settings_service::ConfigStore is the createConfigStore port (full ensureSeeded: Pi provider migration, alias/cache/preference/key re-homing, deferred secret migration, default workspace, Web Search and approval seeds; settings lease, app controls, web fetch/search seams, compaction snapshot). aiden-desktop Services::new builds it over the real provider key store and seeds at launch; aiden-server Host::open seeds with NoSecrets; desktop in-chat app controls apply through ConfigStore::update_app_control. Remaining exclusions are v0.3 voice and dictation."
   },
   {
     "ts": "main/services/data-store.resilience.test.ts",

@@ -7,7 +7,9 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol.rs"
+      "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol.rs",
+      "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v03.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_protocol_host_signals.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -20,36 +22,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "task progress projections reject multiple active tasks and dependency cycles",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "agent interrupt fixture stops one current-turn agent and rejects rosters that do not",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 19 fixtures carry host health, host feed, run stream and run control shapes that fail closed",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "pairing request fixtures only carry a sealed envelope for an approved request and fail closed",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "phone run fixtures carry the phone approval projection and arrive in revision 24",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "agent roster historical turn selectors are bounded, newest-first, and current-turn-free",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
         "title": "OpenAPI freezes every planned route under authenticated Aiden v1 semantics",
         "reason": "the OpenAPI-wide route freeze spans Bot, simulator and voice routes; tests/conformance.rs checks every operation against the generated route table",
         "milestone": "v0.5"
@@ -58,26 +30,6 @@
         "title": "Bot OpenAPI freezes bounded DTOs, conjunctive grants, and privacy-safe routes",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "schedule card schemas accept the shared fixture and turn away every structurally malformed card",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "pairing request OpenAPI schemas accept the shared fixture and keep phones and stray envelopes out",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "provider creation schemas accept the shared keyless fixture and reject unsafe credential shapes",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "fork lineage parses on chats and rows, and a prefill only follows a fork before a prompt",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
       },
       {
         "title": "mobile simulator fixtures pin the phone viewer's listing, input and MJPEG shapes from revision 26",
@@ -145,19 +97,9 @@
         "milestone": "v0.5"
       },
       {
-        "title": "new worktree fixtures need their own revision, and a moved chat has no messages yet",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
         "title": "spending fixtures need their own revision, parse strictly, and refuse with a code older phones know",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "background job fixtures need their own revision, and the parser and schema refuse what a phone cannot show",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
       },
       {
         "title": "Bot hand-off OpenAPI schemas accept the shared fixture and refuse what the parsers refuse",
@@ -178,21 +120,6 @@
         "title": "Bot issue OpenAPI schemas accept the shared fixture and refuse what the parsers refuse",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "context pressure crosses the wire as counts only, and schema and parser refuse the same shapes",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "the host's full context projection is reduced to the documented counts",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 52 fixtures carry Inbox signals, and a stray or malformed signal fails closed",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
       },
       {
         "title": "Bot messaging fixtures use revision 54, strict switch shapes and bounded capability vocabulary",
@@ -245,19 +172,9 @@
         "milestone": "v0.5"
       },
       {
-        "title": "revision 63 lets a stopped job say it stopped after the chat went quiet, and earlier fixtures may not",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
-      },
-      {
         "title": "revision 60 marks only user messages Aiden Live sent by voice, and clients drop values they do not know",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "revision 64 tells a capable phone why a chat's folder is gone and lets it continue the whole chat elsewhere",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
       },
       {
         "title": "revision 66 host feed Bot rows carry a one-line preview and refuse anything else",
@@ -285,57 +202,67 @@
         "milestone": "v0.5"
       },
       {
+        "title": "agent interrupt fixture stops one current-turn agent and rejects rosters that do not",
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
+      },
+      {
+        "title": "agent roster historical turn selectors are bounded, newest-first, and current-turn-free",
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
+      },
+      {
         "title": "revision 73 agents:worktrees decodes shared fixture, validates OpenAPI, and rejects unsafe fields",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:background-v1 decodes shared fixture, validates OpenAPI, and rejects invalid execution",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:control-v1 decodes shared fixture, validates OpenAPI, and enforces strict request guards",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:questions-v1 decodes shared fixture, validates OpenAPI, and enforces strict request & pendingQuestion guards",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:acceptance-v1 decodes shared fixture, validates OpenAPI, and enforces closed-enum acceptanceStatus and verifying milestone",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:custom-v1 decodes shared fixture, validates OpenAPI, and enforces safe agentName slug",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and enforces strict numeric usage & forbidden wire keys",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, and enforces closed watchdogStatus & forbidden wire keys",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI, and enforces closed workflow & forbidden wire keys",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       },
       {
         "title": "revision 73 agents:workflow-resume-v1 decodes shared fixture, enforces forbidden wire keys, and validates OpenAPI",
-        "reason": "progress, agents, host feed, run control, pairing requests, fork, schedule cards, context pressure, Inbox, worktrees, background jobs and continue-in-new-chat port with the progress milestone",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       }
     ],
-    "reason": "contract fixture sections and the OpenAPI validators run through aiden_remote_proto::{contract,fixture,agent_slider,dto::parse_chat_projection}; the server serializes the same DTOs and the host projects timelines through aiden-generation-core"
+    "reason": "Every v0.3-or-earlier case ported: contract fixture core, context pressure, task progress, schedule cards, pairing requests, provider creation, fork lineage/prefill, Continue in a new chat, new worktree, background jobs and revision-63 stopped jobs, revision-19 host health/feed/run/control, phone run events, revision-52 Inbox signals. The 12 agents-roster cases (agent interrupt, historical turn selectors, and the ten agents:* revision-73 sections) are the v0.4 subagent and agents-roster wire and are excluded to v0.4 with plan section 10 'Peers ..., subagents, child chats'."
   },
   {
     "ts": "main/services/aiden-remote-sealed-envelope.test.ts",

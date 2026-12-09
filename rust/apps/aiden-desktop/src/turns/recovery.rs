@@ -81,6 +81,9 @@ pub struct PendingPostAppendStart {
     pub history: Vec<aiden_json::Value>,
     pub intent: u64,
     pub lease: Option<ChatTurnLease>,
+    /// Where the message came from for analytics (`chat_message_sent`); `None` for a notice
+    /// Aiden wrote itself, which is never counted as a person's message.
+    pub analytics_origin: Option<&'static str>,
 }
 
 impl std::fmt::Debug for PendingPostAppendStart {

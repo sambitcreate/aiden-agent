@@ -1,0 +1,31 @@
+[package]
+name = "aiden-github"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "GitHub API client, credentials, PR reader, request gate, replay, chat PR store/service/chip, and follow-through check-backs/PR follows."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+ureq.workspace = true
+url.workspace = true
+regex.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

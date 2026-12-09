@@ -227,6 +227,11 @@ fn a_checkout_mid_chat_leaves_the_system_prompt_and_arrives_as_a_state_update() 
     // A checkout between turns: system keeps the head's bytes, and the model is told after the
     // next prompt.
     git(&folder, &["checkout", "-b", "feature/frozen"]);
+    // NOTE R-git: the prompt reads the branch through the app's `gitInfo` display cache, which
+    // stays fresh for one second (`DEFAULT_CACHE_TTL_MS` in git.ts; a checkout outside Aiden
+    // changes no routing file in its identity signature). The fake clock only moves 16 ms per
+    // frame, so let the second the user would take pass before the next prompt.
+    app.advance_clock(1_000);
     app.send(SECOND);
     app.wait_until("the second reply", |a| turn_requests(a, SECOND).len() == 1 && a.state().turns.live.is_empty());
     let second = turn_requests(&app, SECOND);

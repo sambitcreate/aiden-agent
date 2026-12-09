@@ -46,31 +46,6 @@
     },
     "excludedCases": [
       {
-        "title": "downloaded updates appear immediately above Profile in the sidebar footer",
-        "milestone": "later",
-        "reason": "the updater surfaces (update banner, About, Profile footer) are not in the v0.1 shell (D10); they port with the updater"
-      },
-      {
-        "title": "update banner reports progress, failure recovery, and a guarded restart action",
-        "milestone": "later",
-        "reason": "the updater surfaces (update banner, About, Profile footer) are not in the v0.1 shell (D10); they port with the updater"
-      },
-      {
-        "title": "a stale initial update-state response cannot overwrite a newer notification",
-        "milestone": "later",
-        "reason": "the updater surfaces (update banner, About, Profile footer) are not in the v0.1 shell (D10); they port with the updater"
-      },
-      {
-        "title": "About exposes the observable updater lifecycle and retry in the initiating surface",
-        "milestone": "later",
-        "reason": "the updater surfaces (update banner, About, Profile footer) are not in the v0.1 shell (D10); they port with the updater"
-      },
-      {
-        "title": "update-ready banner uses the Aiden mark and shared compact-surface motion",
-        "milestone": "later",
-        "reason": "the updater surfaces (update banner, About, Profile footer) are not in the v0.1 shell (D10); they port with the updater"
-      },
-      {
         "title": "workspace actions and destructive confirmations disambiguate duplicate names",
         "milestone": "later",
         "reason": "workspace removal and its confirmation port with workspace management after v0.1"
@@ -109,6 +84,12 @@
         "milestone": "n/a",
         "naCategory": "electron-source-grep",
         "reason": "greps the toast source; toasts belong to aiden-ui"
+      },
+      {
+        "title": "a stale initial update-state response cannot overwrite a newer notification",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "greps use-app-update-snapshot.ts for its IPC notification-revision guard; the Rune host reads the updater snapshot synchronously each frame, so there is no initial async request to race"
       }
     ],
     "reason": "All v0.1 cases pass against the real views, and desktop sidebar width/collapse persistence is wired across both routes (SettingsUi::with_sidebar, SettingsHost::persist_sidebar, and App::adopt_chat_sidebar via the shared aiden-agent.sidebar-* keys)."
@@ -128,18 +109,6 @@
       "commit": "bdb4b26c6",
       "sha256": "076b959b8805d02c46d29327d08d5c9d12bcf872e8a91b13ca4a3d896e7600c5"
     },
-    "excludedCases": [
-      {
-        "title": "a running Git operation refuses tool clicks at once but dims them only past the delay",
-        "milestone": "v0.3",
-        "reason": "Git mutations ship in v0.3 (plan section 10); the busy and delayed dim treatment belongs to those workspace tool buttons"
-      },
-      {
-        "title": "a Git operation shorter than the dim delay never dims; a longer one does until it ends",
-        "milestone": "v0.3",
-        "reason": "Git mutations ship in v0.3 (plan section 10); the busy and delayed dim treatment belongs to those workspace tool buttons"
-      }
-    ],
     "reason": "The v0.1 case runs on the real chat_top_bar and in the full desktop app: apps/aiden-desktop/src/hosts/shell.rs and core::external_editors implement ChatTopBarHost::{top_bar_editors, open_preferred_editor, open_editor_menu} and view.rs renders the Choose editor popup menu. Covered by tests/e2e/chat_shell_interactions.rs::joined_editor_actions_keep_square_hover_seams_and_visible_keyboard_focus. 'with workspace access off, Terminal and Files are left out of the header and the ⋯ menu' runs on the real chat_top_bar."
   },
   {

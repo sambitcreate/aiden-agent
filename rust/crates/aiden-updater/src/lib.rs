@@ -9,6 +9,23 @@
 
 #![forbid(unsafe_code)]
 
+pub mod controller;
+pub mod feed;
+#[cfg(unix)]
+pub mod linux;
+// NOTE(S-final3): DEB/RPM pkexec update engine (app-updater-linux-package.ts).
+#[cfg(unix)]
+pub mod linux_package;
+pub mod service;
+
+pub use crate::controller::{
+    AppUpdateCheckResult, AppUpdateController, AppUpdateDriver, AppUpdateDriverError, AppUpdateDriverResult, Pending,
+    SnapshotListener, Unsubscribe,
+};
+pub use crate::service::{
+    AppUpdateService, AppUpdateServiceDeps, CancellationToken, DOWNLOAD_STALL_TIMEOUT_MS, LoopbackPortRelease,
+    ProgressListener, UpdaterBackend, UpdaterDialog, run_protected_update_shutdown,
+};
 use aiden_core::Platform;
 use aiden_json::{Object, Value};
 use serde::{Deserialize, Serialize};
@@ -87,6 +104,17 @@ impl Default for AppUpdateSnapshot {
 }
 
 impl AppUpdateSnapshot {
+    /// The status name (`idle`, `checking`, `downloading`, `ready`, `error`).
+    pub const fn status_name(&self) -> &'static str {
+        match self {
+            Self::Idle { .. } => "idle",
+            Self::Checking { .. } => "checking",
+            Self::Downloading { .. } => "downloading",
+            Self::Ready { .. } => "ready",
+            Self::Error { .. } => "error",
+        }
+    }
+
     /// The snapshot as the renderer's JSON value (key order as TS builds it).
     pub fn to_value(&self) -> Value {
         let mut o = Object::new();
@@ -417,45 +445,181 @@ pub enum UpdaterEffect {
     ShowUnavailable(UnavailableNotice),
 }
 
-/// The v0.1 updater: a source/unpackaged build that never checks, downloads or restarts.
+/// A downloaded Linux DEB/RPM package staged for `pkexec` installation on restart.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedLinuxPackage {
+    /// Package format (DEB or RPM).
+    pub kind: linux_package::LinuxPackageKind,
+    /// Absolute path to the downloaded package file.
+    pub installer: std::path::PathBuf,
+    /// Base64 SHA-512 digest from the verified release feed.
+    pub sha512: String,
+    /// Target version announced by the release feed.
+    pub version: String,
+}
+
+/// Desktop updater service facade.
 ///
-/// Mirrors the `!supportsAppUpdates()` branch of `AppUpdaterService.checkNow`. There is no timer
-/// and no network client in this crate, so a v0.1 build makes zero update requests.
+/// In unpackaged/source builds (`is_packaged == false`), [`should_enable_app_updates`] is always
+/// `false`: zero update requests are made and every check returns `unavailable`. A packaged Linux
+/// DEB/RPM build would have [`Self::for_desktop`] probe [`linux_package::inspect_linux_package`]
+/// and [`Self::restart_to_update`] install a staged package through
+/// [`linux_package::install_linux_package_update`] (pkexec).
+///
+/// NOTE R-misc3: no packaged Rust build exists before v1.0 (plan §10: "Signed packaging and
+/// updates for macOS and Linux"), so the desktop builds this with `is_packaged: false`, nothing
+/// stages a package, and neither this pkexec branch nor [`AppUpdateService`] (the
+/// `app-updater.ts` engine, driven by an [`UpdaterBackend`]) is reached from the app yet; both
+/// are exercised by this crate's tests.
 #[derive(Debug, Clone)]
 pub struct UpdaterService {
-    platform: Platform,
+    environment: AppUpdaterEnvironment,
     disposed: bool,
+    #[cfg(unix)]
+    linux_runtime: Option<linux_package::LinuxPackageUpdateRuntime>,
+    #[cfg(unix)]
+    staged_linux_package: Option<StagedLinuxPackage>,
 }
 
 impl UpdaterService {
-    /// The updater for a build on `platform`.
+    /// The updater for a source/unpackaged build on `platform` (zero update traffic).
     pub const fn new(platform: Platform) -> Self {
-        Self { platform, disposed: false }
+        Self {
+            environment: AppUpdaterEnvironment {
+                is_packaged: false,
+                platform,
+                runtime_profile: RuntimeProfile::Development,
+                update_config_exists: false,
+                linux_appimage_eligible: false,
+                linux_package_eligible: false,
+            },
+            disposed: false,
+            #[cfg(unix)]
+            linux_runtime: None,
+            #[cfg(unix)]
+            staged_linux_package: None,
+        }
     }
 
-    /// The capabilities this updater reports (`appUpdates: false`).
-    pub const fn capabilities(&self) -> UpdateCapabilities {
-        UpdateCapabilities::v0_1(self.platform)
+    /// Construct the desktop updater from the running app's environment, probing Linux DEB/RPM
+    /// eligibility via [`linux_package::inspect_linux_package`] when packaged on Linux.
+    #[cfg(unix)]
+    pub fn for_desktop(
+        mut environment: AppUpdaterEnvironment,
+        linux_runtime: Option<linux_package::LinuxPackageUpdateRuntime>,
+    ) -> Self {
+        if environment.platform == Platform::Linux
+            && environment.is_packaged
+            && environment.runtime_profile == RuntimeProfile::Production
+            && environment.update_config_exists
+            && !environment.linux_appimage_eligible
+            && let Some(ref runtime) = linux_runtime
+        {
+            environment.linux_package_eligible = linux_package::inspect_linux_package(runtime).is_some();
+        }
+        Self { environment, disposed: false, linux_runtime, staged_linux_package: None }
     }
 
-    /// The current snapshot: always idle.
+    /// Stage a verified Linux DEB/RPM download for installation on restart.
+    #[cfg(unix)]
+    pub fn stage_linux_package(&mut self, staged: StagedLinuxPackage) {
+        self.staged_linux_package = Some(staged);
+    }
+
+    /// The resolved updater environment.
+    pub fn environment(&self) -> &AppUpdaterEnvironment {
+        &self.environment
+    }
+
+    /// The capabilities this updater reports (`appUpdates`, `appUpdateNeedsPassword`).
+    pub fn capabilities(&self) -> UpdateCapabilities {
+        let app_updates = should_enable_app_updates(&self.environment);
+        UpdateCapabilities {
+            platform: self.environment.platform,
+            app_updates,
+            app_update_needs_password: app_updates && self.environment.linux_package_eligible,
+        }
+    }
+
+    /// The current snapshot (`Ready` when a Linux package is staged, otherwise `Idle`).
     pub fn snapshot(&self) -> AppUpdateSnapshot {
+        #[cfg(unix)]
+        if let Some(staged) = &self.staged_linux_package {
+            return AppUpdateSnapshot::Ready { version: staged.version.clone() };
+        }
         IDLE_APP_UPDATE_SNAPSHOT
     }
 
-    /// `checkNow(manual)`: always `unavailable`; a manual check also shows the dialog.
+    /// `checkNow(manual)`: in an unpackaged build always `unavailable`; a manual check also shows
+    /// the dialog.
     pub fn check_now(&self, manual: bool) -> (AppUpdateCheckOutcome, Vec<UpdaterEffect>) {
-        let effects = if manual && !self.disposed {
-            vec![UpdaterEffect::ShowUnavailable(unavailable_notice(self.platform))]
-        } else {
-            Vec::new()
-        };
-        (AppUpdateCheckOutcome::Unavailable, effects)
+        if !should_enable_app_updates(&self.environment) {
+            let effects = if manual && !self.disposed {
+                vec![UpdaterEffect::ShowUnavailable(unavailable_notice(self.environment.platform))]
+            } else {
+                Vec::new()
+            };
+            return (AppUpdateCheckOutcome::Unavailable, effects);
+        }
+        #[cfg(unix)]
+        if self.staged_linux_package.is_some() {
+            return (AppUpdateCheckOutcome::Ready, Vec::new());
+        }
+        (AppUpdateCheckOutcome::UpToDate, Vec::new())
     }
 
-    /// `restartToUpdate`: refused, nothing was downloaded.
-    pub fn restart_to_update(&self) -> AppUpdateRestartResult {
-        AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Unavailable)
+    /// `restartToUpdate`: installs a staged Linux DEB/RPM package via `pkexec` when present;
+    /// otherwise refused as `Unavailable` (source build) or `NotReady`.
+    pub fn restart_to_update(&mut self) -> AppUpdateRestartResult {
+        #[cfg(unix)]
+        if self.environment.linux_package_eligible {
+            let Some(staged) = self.staged_linux_package.clone() else {
+                return AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::NotReady);
+            };
+            let Some(runtime) = self.linux_runtime.clone() else {
+                return AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Unavailable);
+            };
+            return self.install_staged_linux_package_with(&staged, &runtime, &mut linux_package::run_command);
+        }
+        if !should_enable_app_updates(&self.environment) {
+            return AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Unavailable);
+        }
+        AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::NotReady)
+    }
+
+    /// Run [`linux_package::install_linux_package_update`] with an injected command runner (used
+    /// by tests and by [`Self::restart_to_update`] with [`linux_package::run_command`]).
+    #[cfg(unix)]
+    pub fn install_staged_linux_package_with(
+        &mut self,
+        staged: &StagedLinuxPackage,
+        runtime: &linux_package::LinuxPackageUpdateRuntime,
+        run: &mut dyn FnMut(&std::path::Path, &[String]) -> linux_package::CommandResult,
+    ) -> AppUpdateRestartResult {
+        let outcome = linux_package::install_linux_package_update(linux_package::LinuxPackageInstallOptions {
+            kind: staged.kind,
+            runtime,
+            installer: &staged.installer,
+            sha512: &staged.sha512,
+            version: &staged.version,
+            uid: runtime.uid,
+            run,
+            tools: runtime.tools.as_ref(),
+            log: None,
+        });
+        match outcome {
+            linux_package::LinuxPackageInstallOutcome::Installed => {
+                self.staged_linux_package = None;
+                AppUpdateRestartResult::Accepted
+            }
+            linux_package::LinuxPackageInstallOutcome::Cancelled => {
+                AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::InstallCancelled)
+            }
+            linux_package::LinuxPackageInstallOutcome::Failed => {
+                AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::InstallFailed)
+            }
+        }
     }
 
     /// Stop answering manual checks with a dialog (app quit).
@@ -523,5 +687,155 @@ mod tests {
         );
         assert_eq!(update_banner_key(&failed).as_deref(), Some("error:download-failed:unknown"));
         assert_eq!(update_banner_key(&idle), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_updater_wires_linux_package_restart_mapping() {
+        let env = AppUpdaterEnvironment {
+            is_packaged: false,
+            platform: Platform::Linux,
+            runtime_profile: RuntimeProfile::Development,
+            update_config_exists: false,
+            linux_appimage_eligible: false,
+            linux_package_eligible: false,
+        };
+        let mut svc = UpdaterService::for_desktop(env, Some(linux_package::LinuxPackageUpdateRuntime::default()));
+        assert!(!svc.capabilities().app_updates, "source builds never enable updates");
+        assert_eq!(svc.restart_to_update(), AppUpdateRestartResult::Refused(AppUpdateRestartRefusal::Unavailable));
+    }
+}
+
+/// `currentRuntimeProfile`: production for an installed build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeProfile {
+    /// A production build.
+    Production,
+    /// A development build.
+    Development,
+}
+
+/// `AppUpdaterEnvironment`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppUpdaterEnvironment {
+    /// `app.isPackaged`.
+    pub is_packaged: bool,
+    /// The host platform.
+    pub platform: Platform,
+    /// The resolved runtime profile.
+    pub runtime_profile: RuntimeProfile,
+    /// `app-update.yml` exists in the bundle.
+    pub update_config_exists: bool,
+    /// A mounted type-2 AppImage.
+    pub linux_appimage_eligible: bool,
+    /// A system-owned DEB/RPM install with the installer tools.
+    pub linux_package_eligible: bool,
+}
+
+/// `shouldEnableAppUpdates`.
+pub fn should_enable_app_updates(environment: &AppUpdaterEnvironment) -> bool {
+    let platform_ok = environment.platform == Platform::MacOs
+        || (environment.platform == Platform::Linux
+            && (environment.linux_appimage_eligible || environment.linux_package_eligible));
+    platform_ok
+        && environment.is_packaged
+        && environment.runtime_profile == RuntimeProfile::Production
+        && environment.update_config_exists
+}
+
+/// The mutable knobs electron-updater exposes (`ConfigurableAppUpdater`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigurableAppUpdater {
+    /// `autoDownload`.
+    pub auto_download: bool,
+    /// `autoInstallOnAppQuit`.
+    pub auto_install_on_app_quit: bool,
+    /// `allowDowngrade`.
+    pub allow_downgrade: bool,
+    /// `allowPrerelease`.
+    pub allow_prerelease: bool,
+    /// `disableDifferentialDownload`.
+    pub disable_differential_download: bool,
+    /// `fullChangelog`.
+    pub full_changelog: bool,
+}
+
+/// `configureAppUpdater`: own full ZIP/AppImage downloads so failures and retries are observable.
+pub fn configure_app_updater(updater: &mut ConfigurableAppUpdater) {
+    updater.auto_download = false;
+    updater.auto_install_on_app_quit = true;
+    updater.allow_downgrade = false;
+    updater.allow_prerelease = false;
+    updater.disable_differential_download = true;
+    updater.full_changelog = false;
+}
+
+const APP_UPDATE_RETRY_DELAYS_MS: [u64; 3] = [30_000, 5 * 60_000, 30 * 60_000];
+
+/// `appUpdateRetryDelay`: a bounded backoff; `None` after the last retry.
+pub fn app_update_retry_delay(attempt: i64) -> Option<u64> {
+    if attempt < 0 {
+        return None;
+    }
+    usize::try_from(attempt).ok().and_then(|index| APP_UPDATE_RETRY_DELAYS_MS.get(index).copied())
+}
+
+/// `AppUpdateInstallHandoff`: `quitAndInstall` returns void even when the install fails.
+#[derive(Debug, Clone, Default)]
+pub struct AppUpdateInstallHandoff {
+    installed: bool,
+}
+
+impl AppUpdateInstallHandoff {
+    /// Record what an install callback reported.
+    pub fn record_install(&mut self, install: impl FnOnce() -> bool) -> bool {
+        self.installed = false;
+        self.installed = install();
+        self.installed
+    }
+
+    /// Run the upstream handoff and report whether it actually installed.
+    pub fn run(&mut self, quit_and_install: impl FnOnce()) -> bool {
+        self.installed = false;
+        quit_and_install();
+        self.installed
+    }
+}
+
+#[cfg(test)]
+mod core_tests {
+    use super::*;
+
+    #[test]
+    fn retries_use_a_bounded_backoff() {
+        assert_eq!(app_update_retry_delay(0), Some(30_000));
+        assert_eq!(app_update_retry_delay(1), Some(5 * 60_000));
+        assert_eq!(app_update_retry_delay(2), Some(30 * 60_000));
+        assert_eq!(app_update_retry_delay(3), None);
+        assert_eq!(app_update_retry_delay(-1), None);
+    }
+
+    #[test]
+    fn configuration_owns_full_downloads() {
+        let mut updater = ConfigurableAppUpdater {
+            auto_download: true,
+            auto_install_on_app_quit: false,
+            allow_downgrade: true,
+            allow_prerelease: true,
+            disable_differential_download: false,
+            full_changelog: true,
+        };
+        configure_app_updater(&mut updater);
+        assert_eq!(
+            updater,
+            ConfigurableAppUpdater {
+                auto_download: false,
+                auto_install_on_app_quit: true,
+                allow_downgrade: false,
+                allow_prerelease: false,
+                disable_differential_download: true,
+                full_changelog: false,
+            }
+        );
     }
 }

@@ -273,3 +273,36 @@ fn mounted_composer_fills_in_an_argument_command_when_picked_and_runs_it_from_se
     assert_eq!(h.state().sent_visualize, [true], "the remote host's text carries no options either");
     assert_eq!(h.state().sent[2].1, h.state().sent[1].1, "sent the same way as an ordinary message, not as /btw");
 }
+
+/// ts: mounted Composer sets a /until goal only for a chat with folder access, and clears the command once it is set
+#[test]
+fn mounted_composer_sets_an_until_goal_only_for_a_chat_with_folder_access_and_clears_the_command_once_it_is_set() {
+    let mut host = FakeComposerHost::new();
+    host.snap.chat_id = "until-chat".into();
+    host.snap.has_messages = true;
+    host.supports_argument_slash_commands = true;
+    host.has_folder_access = false;
+    let mut h = mount(host);
+
+    h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
+    h.type_text("/until npm test");
+    h.settle();
+    h.press("Enter");
+    h.settle();
+    assert!(h.state().until_goals.is_empty(), "no check is set without folder access");
+    assert!(h.state().sent.is_empty(), "and the command is not sent as chat text");
+    assert!(
+        super::all_texts(&h).iter().any(|t| t.contains("Turn on folder access for this chat first.")),
+        "the composer says why"
+    );
+
+    h.update(|s, _| s.has_folder_access = true);
+    h.settle();
+    h.focus(aiden_feature_composer::COMPOSER_INPUT_KEY);
+    h.press("Enter");
+    h.settle();
+    assert_eq!(h.state().until_goals, vec![("until-chat".to_owned(), "npm test".to_owned())]);
+    assert!(h.state().sent.is_empty());
+    assert_eq!(h.state().draft(), "", "the command leaves the composer once the goal is set");
+    assert!(h.state().toasts.is_empty(), "the goal bar shows the check, so no toast repeats it");
+}

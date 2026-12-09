@@ -356,6 +356,60 @@ fn put_back_worktree_record(set_aside: Option<&(PathBuf, PathBuf)>) {
     }
 }
 
+impl GitService {
+    /// `managedWorktreeUnpushedCommits`: commits on `branch` that no remote holds. A failed
+    /// count is an error, never zero, because zero lets a worktree be removed.
+    pub fn managed_worktree_unpushed_commits(
+        &self,
+        cwd: &Path,
+        branch: &str,
+        cancel: Option<&crate::CancelToken>,
+    ) -> Result<u64, GitError> {
+        if self.repository_paths(cwd, cancel)?.is_none() {
+            return Err(GitError::new(GitErrorCode::NotRepo, "This workspace is not a Git repository."));
+        }
+        let branch_ref = format!("refs/heads/{branch}");
+        let upstream = self.run(
+            cwd,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{branch_ref}@{{upstream}}")],
+            &RunOptions { allow_exit_codes: &[128], cancel, ..RunOptions::default() },
+        );
+        if let Ok(upstream) = upstream
+            && upstream.exit_code == 0
+        {
+            let tracking = upstream.stdout.trim().to_owned();
+            if !tracking.is_empty() {
+                let counts = self.run(
+                    cwd,
+                    &["rev-list", "--count", &format!("{tracking}..{branch_ref}")],
+                    &RunOptions { cancel, ..RunOptions::default() },
+                )?;
+                return Ok(counts.stdout.trim().parse().unwrap_or(0));
+            }
+        }
+        let remotes = self.run(
+            cwd,
+            &["for-each-ref", "--format=%(refname)", "refs/remotes"],
+            &RunOptions { cancel, ..RunOptions::default() },
+        )?;
+        let remote_refs: Vec<String> = remotes
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.ends_with("/HEAD"))
+            .map(str::to_owned)
+            .collect();
+        let mut args = vec!["rev-list".to_owned(), "--count".to_owned(), branch_ref.clone()];
+        if !remote_refs.is_empty() {
+            args.push("--not".to_owned());
+            args.extend(remote_refs);
+        }
+        let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
+        let count = self.run(cwd, &borrowed, &RunOptions { cancel, ..RunOptions::default() })?;
+        Ok(count.stdout.trim().parse().unwrap_or(0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

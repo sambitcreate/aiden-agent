@@ -1281,7 +1281,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .size(Size::Small)
                 .icon(&aiden_icons::lucide::PLUS)
                 .disabled(busy.is_some())
-                .on_press(|s: &mut H, _tx: &mut Tx| {
+                .on_press(|s: &mut H, tx: &mut Tx| {
+                    if s.remote_add_approved_root_dialog(tx) {
+                        return;
+                    }
                     if let Err(err) = s.remote_add_approved_root() {
                         s.toast_error(&err, None);
                     }

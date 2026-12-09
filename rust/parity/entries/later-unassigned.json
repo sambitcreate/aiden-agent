@@ -116,8 +116,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/scheduled_tasks_parse.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "4da77dd14742f42371bc8c16b8553e94c1b89a325d095c05784c649f43171fb6"
+    },
+    "reason": "DS-sched: every case ported 1:1 in aiden-schedule tests/parity/scheduled_tasks_parse.rs. Reached by the desktop: Scheduled view Save runs through main/handlers/scheduled-tasks.ts's schedule:save boundary — apps/aiden-desktop/src/scheduled_handlers.rs::schedule_save parses the editor payload with parse_scheduled_task_input, then saves through ScheduledTaskApplicationService (hosts/scheduled.rs::scheduled_editor_save)."
   },
   {
     "ts": "main/services/agents-instructions.test.ts",
@@ -331,8 +339,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/chat_pull_request_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "aca8860af9e4d03a2005e53b27b09c3ff0367e70de25d0b4c2485fd18acad5c0"
+    },
+    "reason": "Ported 1:1 in aiden_github::chat_pr_service; wired into aiden-desktop sidebar, top-bar PR chip, and delete_chat."
   },
   {
     "ts": "main/services/chat-session-copy.test.ts",
@@ -359,11 +375,6 @@
         "title": "copies remap placement mediaIds together with their artifacts",
         "milestone": "v0.4",
         "reason": "HTML artifact generation and its media store are v0.4 (plan section 10: artifacts under \"v0.4 peers and delegation\")."
-      },
-      {
-        "title": "native visuals persist across restart, drop malformed entries, and survive a copy",
-        "milestone": "v0.3",
-        "reason": "Generative UI visuals are v0.3 (plan section 10: \"generative UI\" under v0.3 capabilities)."
       }
     ]
   },
@@ -413,8 +424,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-composio/tests/parity/composio_service_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "9e4bbc6cecb9997569f2217c6d9f1c6e71bf3de0bb9717b135280f940f64f28c"
+    },
+    "reason": "Ported 1:1 in aiden_composio (service_tool + operation_text); wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/custom-schemes-core.test.ts",
@@ -579,16 +598,32 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/pull_request_create_reconciliation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "9554cef1dd2ea6f9cb5624ae7e029cc3e9877f7b20a6a62cc4d3729f87566b3f"
+    },
+    "reason": "Ported 1:1 in aiden_github::reconciliation; used by ChatPullRequestService in aiden-desktop."
   },
   {
     "ts": "main/services/pull-request-current-resolver.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/pull_request_current_resolver.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "af57edcca4ac4e6f21cbaf390936a1f7b5bfc7087a48cc8e96e001069983a49f"
+    },
+    "reason": "Ported 1:1 in aiden_github::current_resolver; used by ChatPullRequestService wired into aiden-desktop."
   },
   {
     "ts": "main/services/quit-barrier.test.ts",
@@ -675,75 +710,401 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_chat_delivery.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b6e7ae74e0cf95782b5b18cddf948126c43f26f106eb1047cd2ccf210e0bbf7d"
+    }
   },
   {
     "ts": "main/services/schedule-guard.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_guard.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "030810d128e5322e7c0ee826ed2889b65a9e5029034a504f95825b21c60a2c1c"
+    }
   },
   {
     "ts": "main/services/schedule-notification.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_notification.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "01e59a75d860482dcbe0a8dccb4bd046a33ade9f921fd2f3829ecca2ba022af6"
+    },
+    "excludedCases": [
+      {
+        "title": "clicking a Bot routine's notification opens that Bot's chat",
+        "milestone": "v0.5",
+        "reason": "Plan §10 v0.5: Bot computers & routines are v0.5; Bot-specific notification routing defers with Bot routines."
+      },
+      {
+        "title": "a peer-owned routine final preserves run completion without an initial notification or delivery-log read",
+        "milestone": "v0.5",
+        "reason": "Plan §10 v0.5: Bot/peer-owned routine finals defer with Bot computers & routines."
+      }
+    ],
+    "reason": "DS-sched: 8/10 v0.3 cases ported; the 4 real-execution cases now run the real ScheduledTaskExecution (aiden-schedule/src/execution.rs, TS createScheduleExecution): per-task controller, run record, scheduled_task_ran count, notification with its contained delivery warning, schedule:updated broadcast. Reached by the desktop: schedule_runtime::DesktopScheduleExecution delegates every run to it (DesktopRunDelivery over TaskRunChatDelivery, DesktopExecutionSink over ScheduleStore + aiden_analytics + the Notify/Finished UI events)."
   },
   {
     "ts": "main/services/schedule-script.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.3",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_script.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "920d792d6cd4205237272756149698614f76f8554d9c5f0cb93976f722c6ce18"
+    }
   },
   {
     "ts": "main/services/schedule-service-core.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_service_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "c87ee4408880da5ea8f8b9309ec9c9360ae0942a459f2bdb89eb908c3683e3c6"
+    },
+    "excludedCases": [
+      {
+        "title": "a Bot routine still catches up a fire days late at startup",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": Bot routines catch-up defers with Bot routines."
+      }
+    ],
+    "reason": "R-sched2 (wave F): all 52 v0.3 cases ported 1:1 (the Bot-routine catch-up case stays v0.5). ScheduleServiceCore was rebuilt on the TS shape: one ScheduledJob per enabled task (ownsJob = isCurrent && started && globallyEnabled && jobs[id] is this job), dispatch reserving the running slot before the task read, the Cron catch (catch_job_error -> recordUnexpectedFailure with the TS messages), the full start() lifecycle (per-task gated read, read-failure quarantine \"Needs attention: …\" refused at publication by isCurrent, catch-up claiming exactly the missed nextRunAt, cancelled-predecessor settle) and ScheduleStore async gates (ScheduleStoreGate after_get/before_list/before_update_runtime/before_tasks_commit/after_tasks_commit/before_runs_commit; a write whose gate held while another write landed re-applies its mutation). The execution records its own runs (TS), so the core no longer double-records. The desktop timer (schedule_runtime.rs drive_timers) fires the core jobs and pumps the catch-up queue; watch events go through core.run_event."
   },
   {
     "ts": "main/services/schedule-tool.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "f70f3a631d92a21a26331a30fc40faf62b83d52db9406d3a1a0c583373e2ae43"
+    },
+    "excludedCases": [
+      {
+        "title": "Aiden can't create a task that runs when a connected app has news; the person sets it up with Find sources",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "Assistant approval resolution binds a trusted project name to the exact proposal",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "Assistant approval resolution binds exact enabled MCP names",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "Assistant automation proposals cannot combine project and MCP capabilities",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "a trigger Aiden proposes survives approval unchanged, shows its label on the card and keeps the link from the agent",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": the case proposes a webhook (link) trigger."
+      },
+      {
+        "title": "a watch Aiden proposes can't point at this computer or a private network, and its card shows the whole host",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "an Aiden Assistant automation may watch an address or run from a link, never run a script",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant aborts after approval but before persistence",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant allows confirmed project access but rejects unbound Full access",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant binds default timezone before approval and reuses it at save",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant bounds every string copied into the confirmation",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant cancellation during persistence leaves no saved task",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant repairs an exact enabled MCP id placed in the project field",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant scheduling exposes separate list, create, and edit tools",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "attended Assistant turns exact MCP access into a confirmed global Full task",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "edit approval merges unchanged fields into the final confirmation",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "edit_automation rejects stale, ambiguous, and non-Assistant edits",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "edit_automation updates one exact task without creating a duplicate",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      },
+      {
+        "title": "generic automation tools never list or change a Bot's routines",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": Bot routines (also uses the Assistant list tool)."
+      },
+      {
+        "title": "schedule_task cannot choose a server switched off for the model",
+        "milestone": "later",
+        "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
+      }
+    ]
   },
   {
     "ts": "main/services/scheduled-chat-creation.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/scheduled_chat_creation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "aa52a2022852dbd5c493fd73a91f3de78bbfc53a7985fc1c13fa8d28f008d6a9"
+    },
+    "reason": "DS-sched: both cases ported, including the before/after commit mapping failure. Reached by the desktop: schedule_runtime::DeliveryDeps::ensure_own_chat wraps chatStore.create in create_scheduled_chat_claim, and ensure_chat maps ChatStoreError::ReconciliationRequired to ScheduledChatCreateError::ReconciliationRequired."
   },
   {
     "ts": "main/services/scheduled-task-application-service.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/scheduled_task_application_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "7750df075db1f3a3498fdbd86dcc8df3b16d694bd1d4bbbf057cf65db293b7e0"
+    },
+    "reason": "DS-sched: all 9 cases ported. Reached by app code twice: the Remote /scheduled-tasks port (remote_schedules.rs::desktop_schedules_port) and the desktop window's schedule:* handlers (apps/aiden-desktop/src/scheduled_handlers.rs over SchedulerHandle.app, created at launch)."
   },
   {
     "ts": "main/services/scheduled-task-triggers.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/scheduled_task_triggers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "e020f69eb60c67813c6e342eb328cb33072c955a1dc77457434469068f3acd6d"
+    },
+    "excludedCases": [
+      {
+        "title": "a busy run's calls are held again in the same write that settles its receipt, so a restart can't deliver them twice",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a drop after the last retry whose write lands and then fails still shows its card once",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a drop card or log line that fails to show is tried again and shown once",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a drop's log line is written once even when new calls push it out of the recent calls before the retry",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a drop's log line whose write lands and then fails is written once when the notice is tried again",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a hold-again write reported failed still runs the call once, without a restart",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a hold-again write that lands and then reports failure leaves exactly one copy of the call",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a hold-again write that never landed still runs the call when another call was held meanwhile",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a link call nested too deeply to read is refused as invalid instead of failing the request",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a link call whose run was skipped for a busy chat runs with the calls that came after it",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a link withholds credentials, passes only the chosen fields, drops repeats and keeps 50 log entries",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a long link batch reaches the run with its heading and every call, inside one bound",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a properly signed sender keeps getting through while bad signatures flood the link, and the flood stops being logged",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a run that fails before it is recorded keeps its call and runs it again later under the same event",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a run that keeps failing before it is recorded backs off and is dropped with a card after 6 retries",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a skipped link batch stays bounded to 20 calls and says how many were dropped",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a skipped run doesn't count toward the day's runs, and held calls dropped at 48 leave a card and a log line",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "a task's link stops at once when it is rotated, and a stopped or paused task's link is unknown",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "an event for a task that was paused or lost its trigger is dropped, not tried again",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "an unknown link token is refused without reading the tasks or writing the file, and a flood of them never blocks a real link",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "bad calls don't use a link's 60 a minute and share one log entry",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "calls held again after every busy run are dropped with a card after 6 retries",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "calls to a known link over its 60 a minute, or to a link whose task is off, never write the file",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "changing a link task to a schedule or removing it releases its secret, and a new signature header asks for a new link",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "link calls inside the gap run once together, 20 at most, saying how many were dropped",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "link webhook 415, 413, 400, and 401 refusals release only their own slot, while disabled 404 retains and 429 stays pre-slot",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      },
+      {
+        "title": "with every remembered log key still pending, a new keyed line is refused rather than forgetting one",
+        "milestone": "v0.5",
+        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
+      }
+    ],
+    "reason": "DS-trig (wave F): all 11 v0.3 cases ported 1:1 over real production code. New aiden-schedule `trigger_book` = scheduled-task-triggers-store.ts (scheduled-task-triggers.json in the profile: fingerprint/revision with reconcileTaskTriggerBook, seen ids, lastRunAt + the day count, one held event, running receipts replayed at start via findRun, drop notices, applied log keys, watch state incl. connector baseline; file published atomically and allowlisted in aiden-profile) and `connector_trigger` = scheduled-task-connector-trigger.ts (Find sources with 15-minute expiry and single use, takeChoice/forgetChoice, connectorTriggerForSave, saveConnectorTask, taskConnectorAuthority drift/revocation pause, compareImcpWatch). `triggers_runtime` now runs every check and admission over that book (5-minute gap, 48/day, held merge, busy-chat requeue, failure backoff, 3-failure pause) and the desktop drive_watches arms watches and connected-app tasks from the persisted nextCheckAt with the schedule_runtime DesktopBookTasks/DesktopConnectorPorts (iMCP Mail through an already-open connection only; Find sources wired in hosts/scheduled.rs; connector saves in scheduled_handlers.rs). Tests: crates/aiden-schedule/tests/parity/scheduled_task_triggers.rs (21 tests, one /// ts: per case) + desktop e2e apps/aiden-desktop/tests/e2e/scheduled_trigger_book.rs (gap+held change survive relaunch). The 27 link/webhook cases remain excluded to v0.5 with the plan quote."
   },
   {
     "ts": "main/services/screenshot-trimming.test.ts",
@@ -1057,16 +1418,30 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/scheduled_task_connector_fields.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "a00df776ed94dd887eaebc49a6d9a44b3367af2345cd47531e54c6022d6b9c92"
+    }
   },
   {
     "ts": "renderer/components/scheduled-task-editor.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/scheduled_task_editor.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "053f5467ea8cfc7cabd794dd5750b9af1daca968bd13f545dd8ed2171ff63e4a"
+    }
   },
   {
     "ts": "renderer/components/started-chats-chip.test.tsx",
@@ -1113,8 +1488,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/chat_pull_request_chip.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d68c2fd869c753e55315aea9b001fb37e05864baad1471fa62cd65d97c0b800b"
+    },
+    "reason": "Ported 1:1 in aiden_github::chip; wired into aiden-desktop top-bar PR chip in github_pr.rs."
   },
   {
     "ts": "renderer/lib/chat-terminal-sync.test.ts",
@@ -1295,10 +1678,90 @@
   {
     "ts": "renderer/lib/link-opener.test.tsx",
     "area": "unassigned",
-    "spec": "docs/plans/rust-rune-port-plan.md",
+    "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/link_opener.rs"
+    ],
+    "reason": "R-genui2: every v0.3 case is ported and passing. The Open this link? dialog (LinkOpenDialog) for a visual's forcePrompt links is ported in aiden-feature-transcript (link_open.rs), and every native visual link (Open actions and https links in visual Markdown) goes through it. Chat links go straight to the system browser, as TS routes them when there is no browser surface. The 14 excluded cases need the Aiden browser panel, its saved link preference, right-click menus or workspace file links (v0.4).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "e7c803741f863b6178a35f7b0c782b86518bdc8d39d0e4a6b0db21762c81044f"
+    },
+    "excludedCases": [
+      {
+        "title": "first click asks; remembered Aiden choice is saved and opens in the panel",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "a failed in-app open falls back to the system browser",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "loopback opens in Aiden even when the preference is external; auth links go out",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "app routes and modified clicks are left alone",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "a link-preference event updates how the next click routes, without relaunch",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "right-click offers both destinations and copy",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "a link with a registered surface still goes external with no prompt while a blocker (onboarding) is active",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "deactivating the browser surface sends later links out with no prompt",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "unmounting the only registered surface sends later links out with no prompt",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "with two registered surfaces, one unmounting leaves the panel available",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "useLinkOpener outside the provider sends http(s) and mailto out, and leaves other hrefs alone",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "right-click: the Aiden item is disabled with no surface, and absent for mailto",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "chat links to local files: HTML previews in Aiden, other files and folders open in Files",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "right-click on a chat file link offers the Aiden browser, the system browser, Files and Copy path",
+        "milestone": "v0.4",
+        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/live-app-control.test.ts",
@@ -1409,8 +1872,15 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/scheduled_task_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "3423e0bd9baf106bc7d3147c35545c376bc1486bc6280c7524ad109fa051131c"
+    }
   },
   {
     "ts": "renderer/lib/switch-to-auto.test.tsx",
@@ -1529,8 +1999,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/chat_pull_requests.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b2145abfcac0b26f3d620588cc38b37136d4491844a9392e59e20608890d27e3"
+    },
+    "reason": "Ported 1:1 in aiden_github::chat_pull_requests; wired into aiden-desktop via github_pr.rs."
   },
   {
     "ts": "renderer/shared/chat-visibility.test.ts",

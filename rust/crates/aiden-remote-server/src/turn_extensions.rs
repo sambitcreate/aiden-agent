@@ -10,13 +10,13 @@
 //! (`questionPromptsUnavailable`), so the chat's tool list never changes with who started it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use aiden_agent_runtime::RuntimeExtension;
 use aiden_composer_core::ask_user_question::{AskUserQuestionPrompt, AskUserQuestionResponse};
 use aiden_extensions::ask_user_question::{
-    AskQuestionHandler, AskUserQuestionCoordinator, AskUserQuestionExtensionScope, QuestionRequestDescriptor,
-    create_ask_user_question_extension, resolve_ask_user_question_timeout_ms,
+    AskQuestionHandler, AskUserQuestionCoordinator, AskUserQuestionExtensionScope, AskUserQuestionRespondOutcome,
+    QuestionRequestDescriptor, create_ask_user_question_extension, resolve_ask_user_question_timeout_ms,
     should_enable_ask_user_question_extension,
 };
 use aiden_extensions::chat_turn_tool_policy::{
@@ -45,7 +45,16 @@ pub struct RemoteTurnExtensions {
     owners: Mutex<HashMap<String, StreamOwner>>,
     /// Chat id → its current turn's audience.
     audiences: Mutex<HashMap<String, TurnAudience>>,
+    /// Prompt id → (chat id, prompt) for every published, unsettled phone question
+    /// (`pendingQuestionForChat`).
+    pending: Mutex<HashMap<String, (String, AskUserQuestionPrompt)>>,
+    /// `remote:approval-changed`: told `(chat id, prompt id)` when a phone question is published
+    /// or settles, so the host's window can show it and drop it.
+    question_listener: OnceLock<QuestionListener>,
 }
+
+/// Told `(chat id, prompt id)` when a phone question is published or settles.
+pub type QuestionListener = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -80,18 +89,63 @@ impl RemoteTurnExtensions {
     pub fn new() -> Arc<Self> {
         Arc::new_cyclic(|this: &Weak<Self>| {
             let publisher = this.clone();
+            let settler = this.clone();
             let coordinator = AskUserQuestionCoordinator::new(
                 Arc::new(move |prompt: &AskUserQuestionPrompt| {
                     let this = publisher.upgrade().ok_or_else(|| "The host stopped.".to_owned())?;
                     let owner = lock(&this.owners).get(&prompt.stream_id).cloned();
                     let owner = owner.ok_or_else(|| "The questionnaire's stream is gone.".to_owned())?;
-                    owner.send("chat:questionnaire", &prompt_value(prompt)).map_err(|error| error.to_string())
+                    owner.send("chat:questionnaire", &prompt_value(prompt)).map_err(|error| error.to_string())?;
+                    let chat_id = lock(&this.audiences)
+                        .iter()
+                        .find(|(_, audience)| audience.stream_id == prompt.stream_id)
+                        .map(|(chat_id, _)| chat_id.clone());
+                    if let Some(chat_id) = chat_id {
+                        lock(&this.pending).insert(prompt.prompt_id.clone(), (chat_id.clone(), prompt.clone()));
+                        this.notify(&chat_id, &prompt.prompt_id);
+                    }
+                    Ok(())
                 }),
-                None,
+                Some(Arc::new(move |prompt_id: &str, _response: &AskUserQuestionResponse, _by| {
+                    let Some(this) = settler.upgrade() else { return };
+                    let settled = lock(&this.pending).remove(prompt_id);
+                    if let Some((chat_id, _)) = settled {
+                        this.notify(&chat_id, prompt_id);
+                    }
+                })),
                 None,
             );
-            Self { coordinator, owners: Mutex::default(), audiences: Mutex::default() }
+            Self {
+                coordinator,
+                owners: Mutex::default(),
+                audiences: Mutex::default(),
+                pending: Mutex::default(),
+                question_listener: OnceLock::new(),
+            }
         })
+    }
+
+    fn notify(&self, chat_id: &str, prompt_id: &str) {
+        if let Some(listener) = self.question_listener.get() {
+            listener(chat_id, prompt_id);
+        }
+    }
+
+    /// Installs the host window's `remote:approval-changed` listener (set once).
+    pub fn set_question_listener(&self, listener: QuestionListener) {
+        self.question_listener.set(listener).ok();
+    }
+
+    /// `pendingQuestionForChat`: the chat's published, unsettled phone question, if any.
+    pub fn pending_question_for_chat(&self, chat_id: &str) -> Option<AskUserQuestionPrompt> {
+        lock(&self.pending).values().find(|(chat, _)| chat == chat_id).map(|(_, prompt)| prompt.clone())
+    }
+
+    /// `respondQuestionFromHost`: the host's own window answers a phone turn's question with host
+    /// authority. Refused when the prompt is not pending or belongs to another chat.
+    pub fn respond_question_from_host(&self, chat_id: &str, prompt_id: &str, response: &Value) -> bool {
+        let owned = lock(&self.pending).get(prompt_id).is_some_and(|(chat, _)| chat == chat_id);
+        owned && self.coordinator.respond_as_host(prompt_id, response) == AskUserQuestionRespondOutcome::Answered
     }
 
     /// Records the turn a phone (or a lead chat) just started on `chat_id`.
@@ -140,6 +194,12 @@ impl RemoteTurnExtensions {
         owner_document_id: &str,
     ) -> bool {
         self.coordinator.respond(prompt_id, &response_value(response), owner_document_id)
+    }
+
+    /// The same settlement over an already-wire-shaped response: a host-run control
+    /// (`/runs/{id}/questions/{promptId}/respond`) hands the coordinator the client's answers.
+    pub fn respond_question_value(&self, prompt_id: &str, response: &Value, owner_document_id: &str) -> bool {
+        self.coordinator.respond(prompt_id, response, owner_document_id)
     }
 
     /// The chat's per-turn runtime extensions.

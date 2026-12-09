@@ -63,6 +63,14 @@ pub struct LiveTurnMirror {
     pub stream_id: Option<String>,
 }
 
+/// Mirrored pending approval for a chat from the main `App`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingApprovalMirror {
+    pub pending: aiden_feature_approvals::PendingApproval,
+    pub pending_count: usize,
+    pub reply_error: Option<String>,
+}
+
 /// Snapshot of main-App state read by [`QuickChatWindow`].
 #[derive(Clone, Default)]
 pub struct QuickChatSnapshot {
@@ -77,6 +85,7 @@ pub struct QuickChatSnapshot {
     pub now: i64,
     pub live_turns: BTreeMap<String, LiveTurnMirror>,
     pub turn_errors: BTreeMap<String, String>,
+    pub pending_approvals: BTreeMap<String, PendingApprovalMirror>,
     pub generation: u64,
 }
 
@@ -105,6 +114,9 @@ pub enum QuickChatMainCommand {
     CancelTurn {
         chat_id: String,
     },
+    DecideApproval {
+        reply: aiden_feature_approvals::ApprovalReply,
+    },
     ExpandToMain {
         request: QuickChatExpandRequest,
     },
@@ -116,9 +128,6 @@ pub enum QuickChatMainCommand {
     /// `quickChat:openSettings(section)`: show Settings on that section in the main window.
     OpenSettings {
         section: String,
-    },
-    ToastError {
-        message: String,
     },
 }
 
@@ -299,6 +308,7 @@ impl QuickChatBridge {
             now,
             live_turns,
             turn_errors,
+            pending_approvals,
             ..
         } = next;
         let wake_handle = {
@@ -311,6 +321,7 @@ impl QuickChatBridge {
                 || g.snapshot.workspaces != workspaces
                 || g.snapshot.live_turns != live_turns
                 || g.snapshot.turn_errors != turn_errors
+                || g.snapshot.pending_approvals != pending_approvals
                 || match (&g.snapshot.look, &look) {
                     (Some((p, t, m)), Some((np, nt, nm))) => {
                         p.window_base != np.window_base
@@ -330,6 +341,7 @@ impl QuickChatBridge {
                 g.snapshot.look = look;
                 g.snapshot.live_turns = live_turns;
                 g.snapshot.turn_errors = turn_errors;
+                g.snapshot.pending_approvals = pending_approvals;
                 g.snapshot.generation = g.snapshot.generation.wrapping_add(1);
                 g.qc_app_handle.clone()
             } else {
@@ -430,6 +442,8 @@ pub struct QuickChatWindow {
     pub bounds: Option<RectBounds>,
     /// The model popover's data, refreshed from the bridge snapshot (boxed, as `models_ui` is).
     pub models: Box<QuickChatModels>,
+    /// The window's own Sonner stack (`<Toaster position="bottom-center" offset={16} />`).
+    pub toasts: aiden_ui::toast::ToastStack,
     last_generation: u64,
     turn_seen_live: bool,
     pending_turn_start: bool,
@@ -444,10 +458,30 @@ impl QuickChatWindow {
             models: Box::new(bridge.snapshot().models),
             bridge,
             bounds: None,
+            toasts: aiden_ui::toast::ToastStack::new(),
             last_generation: 0,
             turn_seen_live: false,
             pending_turn_start: false,
         }
+    }
+
+    /// Shows a toast in this window's toaster.
+    pub fn push_toast(&mut self, kind: aiden_ui::toast::ToastKind, title: &str) {
+        let spec =
+            aiden_ui::toast::ToastSpec { kind, title: title.to_owned(), ..aiden_ui::toast::ToastSpec::default() };
+        let now = self.bridge.now() as f64;
+        self.toasts.push(spec, crate::app::toast_height(false), now);
+    }
+
+    /// The toasts that have not started leaving.
+    #[must_use]
+    pub fn live_toasts(&self) -> Vec<String> {
+        self.toasts
+            .placements()
+            .into_iter()
+            .filter(|p| !p.removed)
+            .filter_map(|p| self.toasts.spec(p.id).map(|s| s.title.clone()))
+            .collect()
     }
 
     fn mirror_window_meta(&self) {
@@ -571,8 +605,48 @@ impl QuickChatWindow {
         let Some(chat_id) = self.state.chat.as_ref().map(|c| c.id.clone()) else {
             self.turn_seen_live = false;
             self.pending_turn_start = false;
+            if self.state.approvals.pending.is_some() {
+                *self.state.approvals = crate::quick_chat::state::quick_chat_approvals();
+                dirty = true;
+            }
             return dirty;
         };
+
+        match snap.pending_approvals.get(&chat_id) {
+            Some(mirror) => {
+                let needs_present = self.state.approvals.pending.as_ref() != Some(&mirror.pending)
+                    || self.state.approvals.pending_count != mirror.pending_count;
+                if needs_present {
+                    self.state.approvals.present(mirror.pending.clone(), mirror.pending_count);
+                    dirty = true;
+                }
+                if let Some(err) = &mirror.reply_error
+                    && self.state.approvals.reply.is_deciding()
+                {
+                    // React `FloatingChatApp.handleApprovalDecision` shows a toast on error and
+                    // clears `approvalDeciding` (never an inline error on the approval card).
+                    let message =
+                        if err.trim().is_empty() { "Could not submit approval decision." } else { err.as_str() };
+                    self.push_toast(aiden_ui::toast::ToastKind::Error, message);
+                    // Reset `ReplyMachine` back to `Idle` (passing `""` clears deciding for any id
+                    // without storing an inline error on Quick Chat's card).
+                    self.state.approvals.reply.present("");
+                    dirty = true;
+                }
+            }
+            None => {
+                if let Some(id) = self.state.approvals.pending.as_ref().map(|p| p.approval_id.clone()) {
+                    if self.state.approvals.reply.is_deciding() {
+                        self.state.approvals.settle(&id, Ok(()));
+                    } else {
+                        self.state.approvals.withdraw(&id);
+                    }
+                    // React's FloatingChatApp removes the answered approval rather than showing ApprovalStatusLine.
+                    self.state.approvals.answered = None;
+                    dirty = true;
+                }
+            }
+        }
 
         if let Some(live) = snap.live_turns.get(&chat_id) {
             self.turn_seen_live = true;
@@ -617,6 +691,7 @@ impl QuickChatWindow {
         self.state.active_stream_id = None;
         self.state.buffered_stream_text.clear();
         self.state.stream_frame_dirty = false;
+        *self.state.approvals = crate::quick_chat::state::quick_chat_approvals();
 
         let stored = self.bridge.runtime().and_then(|rt| rt.chats.get(chat_id).ok().flatten());
         if let Some(obj) = &stored {
@@ -672,7 +747,32 @@ pub fn view(qc: &QuickChatWindow, _cx: &mut rune::Cx<QuickChatWindow>) -> El {
     if !qc.state.visible {
         return el().key("quick-chat-hidden").w_full().h_full();
     }
-    crate::quick_chat::view::floating_chat_view(qc)
+    let stage = crate::quick_chat::view::floating_chat_view(qc);
+    if qc.toasts.ids().is_empty() {
+        return stage;
+    }
+    let (p, t, m) = QuickChatHost::qc_look(qc);
+    let on_action: aiden_ui::components::ToastActionHandler<QuickChatWindow> =
+        std::rc::Rc::new(|qc: &mut QuickChatWindow, id, _action: &str, _: &mut Tx| {
+            let now = qc.bridge.now() as f64;
+            qc.toasts.dismiss(id, now);
+        });
+    // `quick-chat/main.tsx`: `position="bottom-center" offset={16}`, and on a window at most
+    // 600 wide `mobileOffset={{ bottom: 16, left: 68, right: 68 }}`.
+    let placement = aiden_ui::components::toast_view::ToasterPlacement {
+        bottom: true,
+        offset: 16.0,
+        mobile_offset: Some((16.0, 68.0, 68.0)),
+    };
+    let viewport = QuickChatHost::qc_viewport(qc);
+    stage.child(
+        el().key("quick-chat-toasts")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .paint_order(crate::view::PORTAL_PAINT_ORDER)
+            .child(aiden_ui::components::toast_view::toaster_at(
+                &qc.toasts, viewport, placement, on_action, &m, &p, &t,
+            )),
+    )
 }
 
 /// `AppSpec::poll` for [`QuickChatWindow`]: drains commands from main `App` and mirrors live turns.
@@ -700,6 +800,13 @@ pub fn poll(qc: &mut QuickChatWindow, _dt: f64, tx: &mut Tx) -> bool {
     }
     if qc.sync_from_bridge() {
         dirty = true;
+    }
+    let before = qc.toasts.clone();
+    qc.toasts.tick(qc.bridge.now() as f64);
+    dirty |= qc.toasts != before;
+    if !qc.toasts.ids().is_empty() {
+        // As the main window: Sonner's timers are coarse, a quarter second keeps exits on time.
+        tx.wake_after(std::time::Duration::from_millis(250));
     }
     dirty
 }
@@ -739,6 +846,10 @@ pub fn on_key(qc: &mut QuickChatWindow, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         if qc.state.attach_dialog_open {
             qc.state.attach_dialog_open = false;
+            return true;
+        }
+        if qc.state.approvals.ui.menu_open {
+            qc.state.approvals.ui.menu_open = false;
             return true;
         }
         if qc.state.status_menu_open {
@@ -1072,6 +1183,10 @@ impl QuickChatHost for QuickChatWindow {
         }
     }
 
+    fn qc_decide_approval(&mut self, reply: &aiden_feature_approvals::ApprovalReply) {
+        self.bridge.send_to_main(QuickChatMainCommand::DecideApproval { reply: reply.clone() }, false);
+    }
+
     fn qc_pick_attachments(&mut self) -> Vec<QuickChatAttachment> {
         Vec::new()
     }
@@ -1103,7 +1218,11 @@ impl QuickChatHost for QuickChatWindow {
     }
 
     fn qc_toast_error(&mut self, message: &str) {
-        self.bridge.send_to_main(QuickChatMainCommand::ToastError { message: message.to_owned() }, false);
+        self.push_toast(aiden_ui::toast::ToastKind::Error, message);
+    }
+
+    fn qc_toast(&mut self, message: &str) {
+        self.push_toast(aiden_ui::toast::ToastKind::Normal, message);
     }
 
     fn qc_platform(&self) -> aiden_core::Platform {
@@ -1144,9 +1263,7 @@ impl QuickChatHost for QuickChatWindow {
                             },
                             data: att.data,
                         }),
-                        Err(error) => {
-                            qc.bridge.send_to_main(QuickChatMainCommand::ToastError { message: error }, false);
-                        }
+                        Err(error) => qc.push_toast(aiden_ui::toast::ToastKind::Error, &error),
                     }
                 }
             },
@@ -1186,6 +1303,28 @@ pub fn sync_main_bridge(s: &mut App) {
             QuickChatMainCommand::CancelTurn { chat_id } => {
                 s.cancel_chat_turn(&chat_id);
             }
+            QuickChatMainCommand::DecideApproval { reply } => {
+                // Transition the matching chat's ReplyMachine to Deciding so `Event::Approved`
+                // settles and clears `pending` cleanly (and drops duplicate clicks).
+                let holds = |state: &aiden_feature_approvals::ApprovalsState| {
+                    state.pending.as_ref().is_some_and(|p| p.approval_id == reply.approval_id)
+                };
+                let target = if holds(&s.approvals) {
+                    Some(&mut s.approvals)
+                } else {
+                    s.approvals_by_chat.values_mut().find(|state| holds(state))
+                };
+                let accepted = match target {
+                    Some(state) => {
+                        state.ui.menu_open = false;
+                        state.reply.decide(&reply.approval_id, reply.decision, reply.scope).is_some()
+                    }
+                    None => true,
+                };
+                if accepted {
+                    aiden_feature_approvals::ApprovalsHost::send_decision(s, &reply);
+                }
+            }
             QuickChatMainCommand::ExpandToMain { request } => match request {
                 QuickChatExpandRequest::Draft { workspace_id, text, .. } => {
                     s.navigate(Route::Home);
@@ -1223,9 +1362,6 @@ pub fn sync_main_bridge(s: &mut App) {
                 s.navigate(Route::Settings { section: Some(section) });
                 s.sync();
             }
-            QuickChatMainCommand::ToastError { message } => {
-                s.toast_error_now(&message, None);
-            }
         }
     }
 
@@ -1239,6 +1375,24 @@ pub fn sync_main_bridge(s: &mut App) {
         .collect();
     let turn_errors: BTreeMap<String, String> =
         s.turns.turn_errors.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut pending_approvals: BTreeMap<String, PendingApprovalMirror> = BTreeMap::new();
+    let mirror_from = |state: &aiden_feature_approvals::ApprovalsState| {
+        state.pending.as_ref().map(|pending| PendingApprovalMirror {
+            reply_error: state.reply.error_for(&pending.approval_id).map(str::to_owned),
+            pending: pending.clone(),
+            pending_count: state.pending_count.max(1),
+        })
+    };
+    if !s.approvals_owner.is_empty()
+        && let Some(mirror) = mirror_from(&s.approvals)
+    {
+        pending_approvals.insert(s.approvals_owner.clone(), mirror);
+    }
+    for (chat_id, state) in &s.approvals_by_chat {
+        if let Some(mirror) = mirror_from(state) {
+            pending_approvals.insert(chat_id.clone(), mirror);
+        }
+    }
     let models = {
         use aiden_feature_models::ModelsHost;
         QuickChatModels {
@@ -1263,6 +1417,7 @@ pub fn sync_main_bridge(s: &mut App) {
         now: s.now(),
         live_turns,
         turn_errors,
+        pending_approvals,
         generation: 0,
     });
 }

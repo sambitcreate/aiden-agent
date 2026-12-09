@@ -223,3 +223,27 @@ fn a_remote_delete_drops_the_chat_s_read_marker_and_triage_through_the_shared_de
     assert_eq!(markers.read_through.iter().find(|(id, _)| id == &kept).map(|(_, at)| *at), Some(5_000.0));
     assert!(triage.get(&kept).unwrap().and_then(|entry| entry.pinned_at).is_some());
 }
+
+/// The host feed reads every listed chat (TS `hostFeedChats` freezes the whole metadata index),
+/// not just the first summary page: a host with more chats than `CHAT_SUMMARY_MAX_LIMIT` still
+/// announces its oldest ones.
+#[test]
+fn host_feed_chats_reads_past_one_summary_page() {
+    let fixture = fixture(FixtureOptions::default());
+    let extra = aiden_remote_proto::CHAT_SUMMARY_MAX_LIMIT as usize + 5;
+    for index in 0..extra {
+        fixture
+            .store
+            .create(aiden_chats::store::NewChat {
+                title: Some(format!("Chat {index}")),
+                workspace_id: Some("workspace-1".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let listed = fixture.store.list_summary_metadata().unwrap().len();
+    assert!(listed > aiden_remote_proto::CHAT_SUMMARY_MAX_LIMIT as usize);
+    let (summaries, bots) = fixture.service.host_feed_chats().unwrap();
+    assert_eq!(summaries.len(), listed);
+    assert!(bots.is_empty());
+}

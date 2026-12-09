@@ -9,7 +9,9 @@ use aiden_remote_host::HostError;
 use aiden_remote_host::streams::journal::{
     empty_snapshot, merge_journal, parse_snapshot, remove_revoked_device_streams,
 };
-use aiden_remote_host::streams::{EventCursor, Pull, StreamOptions, StreamOwner, StreamService, StreamState};
+use aiden_remote_host::streams::{
+    ApprovalProjection, EventCursor, Pull, StreamOptions, StreamOwner, StreamService, StreamState,
+};
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
 use aiden_remote_proto::{Capability, ErrorCode};
 
@@ -2377,4 +2379,518 @@ mod questions {
             ErrorCode::QuestionExpired
         );
     }
+}
+
+/// The shell approval the TS test sends: every declared field of `SubagentShellApprovalDetails`.
+fn subagent_shell_details() -> Value {
+    json!({
+        "kind": "subagent-shell",
+        "childLabel": "Run checks",
+        "command": "npm test",
+        "initialCwd": "/Users/example/project",
+        "shell": "/bin/zsh -f -c",
+        "argumentDigestPrefix": "aaaaaaaaaaaa",
+        "rootDigestPrefix": "bbbbbbbbbbbb",
+        "effectDigestPrefix": "cccccccccccc",
+        "timeoutMs": 120_000,
+        "stdoutLimitBytes": 524_288,
+        "stderrLimitBytes": 524_288,
+        "workspaceLabel": "Project",
+        "isManagedWorktree": false,
+        "worktreeLabel": Value::Null,
+        "environmentProfile": "minimal-private-0700-v1",
+        "osSandboxed": false,
+        "rollbackAvailable": false,
+        "outputSentToModel": true,
+        "arbitraryNetworkAvailable": true,
+        "detachedProcessesMaySurvive": true,
+    })
+}
+
+/// The run grant the TS test sends: every declared field of `SubagentRunGrantApprovalDetails`.
+fn subagent_run_grant_details() -> Value {
+    json!({
+        "kind": "subagent-run-grant",
+        "lane": "shell",
+        "runId": "run-implementer",
+        "childLabel": "Implement checks",
+        "workspaceLabel": "Project",
+        "worktreeLabel": Value::Null,
+        "isManagedWorktree": false,
+        "workspaceRevisionPrefix": "aaaaaaaaaaaa",
+        "fullHostAccess": true,
+        "noRollback": true,
+    })
+}
+
+/// The scheduled-task approval details the TS tests send.
+fn scheduled_task_details() -> Value {
+    json!({
+        "kind": "scheduled-task",
+        "action": "create",
+        "taskId": Value::Null,
+        "expectedUpdatedAt": Value::Null,
+        "enabled": true,
+        "name": "Inbox monitor",
+        "prompt": "Summarize inbox changes.",
+        "script": Value::Null,
+        "cron": "0 9 * * *",
+        "timezone": "UTC",
+        "nextRunAt": 2_000_000_000_000_f64,
+        "notify": true,
+        "mode": "llm",
+        "permission": "full",
+        "workspaceId": Value::Null,
+        "workspaceName": Value::Null,
+        "mcpServerIds": ["gmail"],
+        "mcpServerNames": ["Gmail"],
+        "providerId": "local-provider",
+        "providerName": "Local Provider",
+        "model": "local-model",
+        "modelName": "Local Model",
+        "legacyGlobalMcp": false,
+        "schedulerEnabled": true,
+    })
+}
+
+fn host_details(service: &StreamService, chat: &str) -> Option<Value> {
+    service.pending_approval_for_chat(chat).and_then(|approval| approval.details)
+}
+
+fn without_key(value: &Value, key: &str) -> bool {
+    value.get(key).is_none()
+}
+
+/// ts: privileged approval details remain host-only and mobile can deny but cannot allow
+#[tokio::test]
+async fn privileged_approval_details_remain_host_only_and_mobile_can_deny_but_cannot_allow() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let details = subagent_shell_details();
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-1",
+            "summary": "Run a full-host command for Run checks",
+            "details": details.clone(),
+        }),
+    );
+
+    assert_eq!(host_details(&app.service, "chat-1"), Some(details));
+    let mobile = app.service.pending_approval("device-1", "stream-1").unwrap().unwrap();
+    assert_eq!(mobile.details, None);
+    assert!(!mobile.can_allow);
+    assert!(without_key(&mobile.to_value(), "details"));
+
+    assert_eq!(
+        code(
+            app.service
+                .respond_approval(
+                    "device-1",
+                    "approval-1",
+                    ApprovalDecision::Allow,
+                    "approval-host-only-allow-key",
+                    None,
+                )
+                .await
+        ),
+        ErrorCode::CapabilityDenied
+    );
+    assert_eq!(app.service.pending_approval("device-1", "stream-1").unwrap().unwrap().approval_id, "approval-1");
+    assert!(app.approvals.lock().unwrap().is_empty());
+
+    let denied = app
+        .service
+        .respond_approval("device-1", "approval-1", ApprovalDecision::Deny, "approval-host-only-deny-key", None)
+        .await
+        .unwrap();
+    assert_eq!(field(&denied, "decision"), &Value::from("deny"));
+    assert!(app.service.pending_approval("device-1", "stream-1").unwrap().is_none());
+    assert!(app.approvals.lock().unwrap()[0].contains(":deny:"));
+}
+
+/// ts: implementer run grants remain Mac-only approvals
+#[tokio::test]
+async fn implementer_run_grants_remain_mac_only_approvals() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let details = subagent_run_grant_details();
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-run",
+            "summary": "Allow shell for this subagent run",
+            "details": details.clone(),
+        }),
+    );
+    assert_eq!(host_details(&app.service, "chat-1"), Some(details));
+    assert!(!app.service.pending_approval("device-1", "stream-1").unwrap().unwrap().can_allow);
+    assert_eq!(
+        code(
+            app.service
+                .respond_approval(
+                    "device-1",
+                    "approval-run",
+                    ApprovalDecision::Allow,
+                    "approval-run-grant-allow-key",
+                    None
+                )
+                .await
+        ),
+        ErrorCode::CapabilityDenied
+    );
+    assert!(app.approvals.lock().unwrap().is_empty());
+}
+
+/// ts: agent hook proposals remain Mac-only approvals
+#[tokio::test]
+async fn agent_hook_proposals_remain_mac_only_approvals() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-hook",
+            "summary": "Aiden wants to add a hook. Review and approve it on the computer running this chat.",
+            "details": {
+                "kind": "hook-proposal",
+                "action": "create",
+                "name": "Block force pushes",
+                "scopeLabel": "This workspace (repo)",
+                "warnings": [],
+                "previous": Value::Null,
+                "digestPrefix": "0123456789ab",
+                "event": "PreToolUse",
+                "matcher": "run_command",
+                "command": "jq -r '.tool_input.command' | grep -q 'push -f' && exit 2 || exit 0",
+                "timeoutSeconds": 30,
+                "async": false,
+                "failClosed": false,
+                "envAllow": [],
+            },
+        }),
+    );
+    // A hook proposal is never journaled as structured details: the phone may only deny it.
+    assert_eq!(host_details(&app.service, "chat-1"), None);
+    let pending = app.service.pending_approval("device-1", "stream-1").unwrap().unwrap();
+    assert!(!pending.can_allow);
+    assert!(pending.summary.contains("on the computer running this chat"));
+    assert_eq!(
+        code(
+            app.service
+                .respond_approval("device-1", "approval-hook", ApprovalDecision::Allow, "approval-hook-allow-key", None)
+                .await
+        ),
+        ErrorCode::CapabilityDenied
+    );
+    assert!(app.approvals.lock().unwrap().is_empty());
+    let denied = app
+        .service
+        .respond_approval("device-1", "approval-hook", ApprovalDecision::Deny, "approval-hook-deny-key", None)
+        .await
+        .unwrap();
+    assert_eq!(field(&denied, "decision"), &Value::from("deny"));
+}
+
+/// ts: bounded standard schedule approvals remain mobile-allowable without exposing details
+#[tokio::test]
+async fn bounded_standard_schedule_approvals_remain_mobile_allowable_without_exposing_details() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-schedule",
+            "summary": "Create scheduled task \"Inbox monitor\" · Every day at 9:00 AM · Full access · MCP Gmail (gmail) · Local Provider / Local Model",
+            "details": scheduled_task_details(),
+        }),
+    );
+
+    let mobile = app.service.pending_approval("device-1", "stream-1").unwrap().unwrap();
+    assert_eq!(mobile.details, None);
+    assert!(mobile.can_allow);
+    assert!(mobile.summary.contains("Full access · MCP Gmail (gmail)"));
+    let allowed = app
+        .service
+        .respond_approval("device-1", "approval-schedule", ApprovalDecision::Allow, "approval-schedule-allow-key", None)
+        .await
+        .unwrap();
+    assert_eq!(field(&allowed, "decision"), &Value::from("allow"));
+    assert!(app.approvals.lock().unwrap()[0].contains(":allow:"));
+}
+
+/// ts: a schedule card reaches only a device that asks for one and never changes whether it may allow
+#[tokio::test]
+async fn a_schedule_card_reaches_only_a_device_that_asks_for_one_and_never_changes_whether_it_may_allow() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-schedule",
+            "summary": "Create scheduled task \"Inbox monitor\" · Every day at 9:00 AM · Full access · MCP Gmail (gmail)",
+            "scopes": ["once", "chat"],
+            "details": scheduled_task_details(),
+        }),
+    );
+
+    let plain = app.service.pending_approval("device-1", "stream-1").unwrap().unwrap();
+    let carded = app
+        .service
+        .pending_approval_with("device-1", "stream-1", ApprovalProjection::schedule_cards())
+        .unwrap()
+        .unwrap();
+    assert!(plain.schedule.is_none());
+    let schedule = carded.schedule.clone().expect("the card");
+    let mut rest = carded.clone();
+    rest.schedule = None;
+    assert_eq!(rest, plain, "the card is the only difference");
+    assert_eq!(carded.details, None);
+    assert!(carded.can_allow);
+    assert_eq!(schedule.name, "Inbox monitor");
+    assert_eq!(schedule.permission, "full");
+    assert_eq!(schedule.connectors, vec!["Gmail".to_owned()]);
+    assert_eq!(schedule.next_run_at.as_deref(), Some("2033-05-18T03:33:20.000Z"));
+    assert_eq!(schedule.prompt.as_deref(), Some("Summarize inbox changes."));
+
+    // Any other approval stays exactly as before, card or no card.
+    let other = app.service.create("device-1", "stream-2", "chat-2", "turn-2").unwrap();
+    send(
+        &other,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-run",
+            "summary": "Allow shell for this subagent run",
+            "details": subagent_run_grant_details(),
+        }),
+    );
+    let host_only = app
+        .service
+        .pending_approval_with("device-1", "stream-2", ApprovalProjection::schedule_cards())
+        .unwrap()
+        .unwrap();
+    assert_eq!(host_only.approval_id, "approval-run");
+    assert!(host_only.schedule.is_none());
+    assert!(!host_only.can_allow);
+}
+
+/// ts: approval detail fields outside the declared shape never reach the host, a device or the journal
+#[tokio::test]
+async fn approval_detail_fields_outside_the_declared_shape_never_reach_the_host_a_device_or_the_journal() {
+    let app = persistence_fixture(0);
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let secret = "classifier-secret-7f3a";
+    let schedule = scheduled_task_details();
+    let with_state = {
+        let mut details = schedule.clone();
+        details.as_object_mut().unwrap().insert("state", json!({ "classifier": secret }));
+        details
+    };
+    send(
+        &owner,
+        "chat:approval",
+        json!({ "approvalId": "approval-known", "summary": "Create scheduled task", "details": with_state }),
+    );
+    assert_eq!(host_details(&app.service, "chat-1"), Some(schedule));
+    assert!(app.service.respond_approval_from_host("chat-1", "approval-known", ApprovalDecision::Deny, None));
+
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-unknown",
+            "summary": "Classify this action",
+            "details": { "kind": "permission-classifier", "state": { "classifier": secret } },
+        }),
+    );
+    assert_eq!(host_details(&app.service, "chat-1"), None);
+    app.service.settle_persistence().await.unwrap();
+
+    let host_view = app.service.pending_approval_for_chat("chat-1").map_or(Value::Null, |a| a.to_host_value());
+    let phone = app.service.pending_approval("device-1", "stream-1").unwrap().map_or(Value::Null, |a| a.to_value());
+    let mut views = vec![
+        aiden_json::to_string(&host_view),
+        aiden_json::to_string(&phone),
+        aiden_json::to_string(&app.service.snapshot()),
+    ];
+    let writes = app.writes.lock().unwrap().clone();
+    assert!(!writes.is_empty());
+    views.extend(writes.iter().map(aiden_json::to_string));
+    for view in views {
+        assert!(!view.contains(secret), "the secret reached {view}");
+    }
+}
+
+/// ts: input a lead chat sends to a chat it started reaches the host as the lead's, and a phone's as the person's
+#[tokio::test]
+async fn input_a_lead_chat_sends_to_a_chat_it_started_reaches_the_host_as_the_leads_and_a_phones_as_the_persons() {
+    let (service, calls) = input_fixture(Some(Arc::new(|input: aiden_remote_host::streams::StreamInput| {
+        Box::pin(async move {
+            let queue = if input.mode == aiden_remote_proto::dto::RunInputMode::Steer {
+                aiden_remote_proto::dto::StreamInputQueue::Steer
+            } else {
+                aiden_remote_proto::dto::StreamInputQueue::FollowUp
+            };
+            Ok(admission(true, Some(queue), None, true, Some("m")))
+        })
+    })));
+    let calls: Submissions = calls;
+    service.create("chat:lead-1", "stream-lead", "chat-2", "turn-2").unwrap();
+    service.create("device-1", "stream-phone", "chat-3", "turn-3").unwrap();
+    service
+        .submit_input(
+            "chat:lead-1",
+            "stream-lead",
+            &json!({ "mode": "steer", "text": "From the lead" }),
+            "input-key-lead-00001",
+        )
+        .await
+        .unwrap();
+    service
+        .submit_input(
+            "device-1",
+            "stream-phone",
+            &json!({ "mode": "steer", "text": "From the phone" }),
+            "input-key-phone-0001",
+        )
+        .await
+        .unwrap();
+    let calls = calls.lock().unwrap();
+    assert!(calls[0].from_lead_chat);
+    assert!(!calls[1].from_lead_chat);
+}
+
+/// ts: a lead chat's started chat keeps approvals and questions open 30 minutes; a phone keeps 5
+#[tokio::test]
+async fn a_lead_chats_started_chat_keeps_approvals_and_questions_open_30_minutes_a_phone_keeps_5() {
+    // 2026-11-22T10:00:00.000Z
+    let now = 1_795_341_600_000;
+    let denied: Log = Arc::default();
+    let mut options = plain(now);
+    options.approve = Arc::new({
+        let denied = denied.clone();
+        move |approval_id, decided, _, _| {
+            denied.lock().unwrap().push(format!("{approval_id}:{}", decision(decided)));
+            true
+        }
+    });
+    options.respond_question = Some(Arc::new(|_, _, _| true));
+    let service = StreamService::new(options).unwrap();
+    let child = service.create("chat:lead-1", "stream-child", "child-1", "turn-1").unwrap();
+    send(
+        &child,
+        "chat:approval",
+        json!({ "approvalId": "approval-child", "summary": "Run tests", "toolCallId": "call-1", "toolName": "run_command" }),
+    );
+    assert_eq!(
+        service.pending_approval("chat:lead-1", "stream-child").unwrap().unwrap().expires_at,
+        "2026-11-22T10:30:00.000Z"
+    );
+    let phone = service.create("device-1", "stream-phone", "chat-2", "turn-2").unwrap();
+    send(
+        &phone,
+        "chat:approval",
+        json!({ "approvalId": "approval-phone", "summary": "Run tests", "toolCallId": "call-2", "toolName": "run_command" }),
+    );
+    assert_eq!(
+        service.pending_approval("device-1", "stream-phone").unwrap().unwrap().expires_at,
+        "2026-11-22T10:05:00.000Z"
+    );
+
+    let child_question = service.create("chat:lead-1", "stream-child-2", "child-2", "turn-3").unwrap();
+    send(
+        &child_question,
+        "chat:questionnaire",
+        json!({
+            "version": 1,
+            "promptId": "q-child",
+            "streamId": "stream-child-2",
+            "toolCallId": "tool-call-1",
+            "questions": [{
+                "question": "Which chamfer?",
+                "header": "Chamfer",
+                "multiSelect": false,
+                "options": [
+                    { "label": "0.5 mm", "description": "Standard." },
+                    { "label": "1.0 mm", "description": "Heavy." },
+                ],
+            }],
+        }),
+    );
+    assert_eq!(
+        service.pending_question("chat:lead-1", "stream-child-2").unwrap().unwrap().expires_at,
+        "2026-11-22T10:30:00.000Z"
+    );
+    assert!(denied.lock().unwrap().is_empty());
+    for owner in [&child, &phone, &child_question] {
+        done(owner, "a-1");
+    }
+}
+
+/// ts: revision 69: a phone's stream approval carries the command's plain words only when it holds the opt-in
+#[tokio::test]
+async fn revision_69_a_phones_stream_approval_carries_the_commands_plain_words_only_when_it_holds_the_opt_in() {
+    let service = plain(1_000);
+    let service = StreamService::new(service).unwrap();
+    let owner = service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let reading = json!({
+        "explanation": "Deletes the old build folder",
+        "tags": [{ "label": "Deletes files", "tone": "risk" }],
+    });
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-1",
+            "summary": "Run command: rm -rf build",
+            "toolCallId": "tool-call-1",
+            "toolName": "run_command",
+            "reading": reading.clone(),
+        }),
+    );
+    // The host keeps the reading for its own card.
+    assert_eq!(service.pending_approval_for_chat("chat-1").unwrap().reading, Some(reading.clone()));
+
+    let words = service
+        .pending_approval_with("device-1", "stream-1", ApprovalProjection::cards_with_plain_words())
+        .unwrap()
+        .unwrap();
+    let card = words.card.as_ref().expect("the typed card");
+    assert_eq!(card.explanation.as_deref(), Some("Deletes the old build folder"));
+    assert_eq!(
+        card.tags.as_ref().unwrap().iter().map(|t| (t.label.as_str(), t.tone)).collect::<Vec<_>>(),
+        vec![("Deletes files", "risk")]
+    );
+    let cards = service.pending_approval_with("device-1", "stream-1", ApprovalProjection::cards()).unwrap().unwrap();
+    assert_eq!(cards.card.as_ref().unwrap().explanation, None);
+    assert_eq!(cards.card.as_ref().unwrap().tags, None);
+    let plain = service
+        .pending_approval_with("device-1", "stream-1", ApprovalProjection { plain_words: true, ..Default::default() })
+        .unwrap()
+        .unwrap();
+    assert!(plain.card.is_none(), "plain words never come without the typed card");
+    for approval in [&words, &cards, &plain] {
+        assert_eq!(approval.reading, None);
+        assert!(without_key(&approval.to_value(), "reading"));
+    }
+
+    // A malformed reading from the renderer side is dropped, not repaired.
+    let other = service.create("device-1", "stream-2", "chat-2", "turn-2").unwrap();
+    send(
+        &other,
+        "chat:approval",
+        json!({
+            "approvalId": "approval-2",
+            "summary": "Run command: ls",
+            "toolCallId": "tool-call-2",
+            "toolName": "run_command",
+            "reading": { "explanation": "Two\nlines", "tags": [] },
+        }),
+    );
+    assert_eq!(service.pending_approval_for_chat("chat-2").unwrap().reading, None);
 }

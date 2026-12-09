@@ -59,8 +59,9 @@ pub const COMPOSER_INPUT_KEY: &str = "composer-input";
 pub const COMPOSER_KEY: &str = "composer";
 const SLASH_KEY: &str = "slash-palette";
 
-/// The commands v0.1 runs (the rest of the catalog is hidden, D10), plus the v0.2 ones a desktop
-/// host runs (`visualize`, `btw`, `clone`, `copy`, `export`, `fork`).
+/// The commands v0.1 runs (the rest of the catalog is hidden, D10), plus the v0.2/v0.3 ones a
+/// desktop host runs (`visualize`, `btw`, `clone`, `copy`, `export`, `fork`, `worktree`, `goal`,
+/// `until`, `follow`).
 fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
     if !h.slash_commands_enabled() {
         return Vec::new();
@@ -70,7 +71,20 @@ fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
         .iter()
         .filter(|c| {
             c.active_in_v0_1()
-                || (arg_cmds && matches!(c.name, "visualize" | "btw" | "clone" | "copy" | "export" | "fork"))
+                || (arg_cmds
+                    && matches!(
+                        c.name,
+                        "visualize"
+                            | "btw"
+                            | "clone"
+                            | "copy"
+                            | "export"
+                            | "fork"
+                            | "worktree"
+                            | "goal"
+                            | "until"
+                            | "follow"
+                    ))
         })
         .copied()
         .collect()
@@ -175,9 +189,11 @@ fn pick_command<H: ComposerHost>(h: &mut H, session: &SlashSession, command: &Sl
     let draft = h.composer().edit.text.clone();
     if slash_command_waits_for_argument(command) && session.argument.trim().is_empty() {
         let (completed, caret) = complete_slash_command_token(&draft, session.token_start, command);
-        let edit = &mut h.composer_mut().edit;
-        edit.text = completed;
-        edit.set_caret(caret);
+        let state = h.composer_mut();
+        state.edit.text = completed;
+        state.edit.set_caret(caret);
+        state.slash.dismissed = Some(format!("/{}", command.name));
+        state.slash.selected = None;
     } else if command.name == "visualize" && h.supports_argument_slash_commands() {
         submit(h, tx);
         return;
@@ -419,6 +435,11 @@ pub fn submit<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
 }
 
 fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy: bool) {
+    // `dictationPreviewing`: the live words on screen are not the draft yet, so nothing sends
+    // until the final text replaces them. Without live words, typed text sends as in React.
+    if h.voice_input().is_some_and(|v| v.previewing) {
+        return;
+    }
     if h.composer().history.open {
         let _ = commit_history(h, tx);
         return;
@@ -450,11 +471,143 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
     let mut final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
     if h.slash_commands_enabled() && h.supports_argument_slash_commands() {
         let trimmed = final_text.trim();
-        if trimmed == "/visualize" {
-            h.toast("Add what to visualize after /visualize, then send.", None);
+        if let Some(raw_arg) =
+            trimmed.strip_prefix("/until").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).or_else(
+                || trimmed.strip_prefix("/done-when").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)),
+            )
+        {
+            // `slashCommandAvailability` first: it says why (no chat, no folder, access off).
+            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "until") {
+                let avail = h.slash_command_availability(cmd);
+                if !avail.available {
+                    if let Some(reason) = avail.reason {
+                        h.composer_mut().send_error = Some(reason.clone());
+                        h.toast(&reason, None);
+                    }
+                    return;
+                }
+                let checked = aiden_slash::actions::validate_slash_command_argument(cmd, raw_arg);
+                if !checked.valid {
+                    let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
+                    h.toast(&reason, None);
+                    return;
+                }
+            }
+            if !h.has_folder_access() {
+                h.composer_mut().send_error = Some("Turn on folder access for this chat first.".to_owned());
+                return;
+            }
+            let command = raw_arg.trim();
+            if command.is_empty() {
+                h.composer_mut().send_error = Some("Name the check to run, for example /until npm test.".to_owned());
+                h.toast("Add the check after /until, for example /until npm test.", None);
+                return;
+            }
+            let chat_id = h.snapshot().chat_id.clone();
+            match h.set_until_goal(&chat_id, command) {
+                Ok(()) => {
+                    let state = h.composer_mut();
+                    state.edit.clear();
+                    state.slash = crate::SlashUi::default();
+                    state.send_error = None;
+                }
+                // `followThrough`: `toast.error(error.message)` and the command stays in the draft.
+                Err(err) => {
+                    h.toast_error(&err, None);
+                    h.composer_mut().send_error = Some(err);
+                }
+            }
             return;
         }
-        if let Some(rest) = trimmed.strip_prefix("/visualize ") {
+        if trimmed == "/follow" || trimmed == "/watch" {
+            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "follow") {
+                let avail = h.slash_command_availability(cmd);
+                if !avail.available {
+                    if let Some(reason) = avail.reason {
+                        h.toast(&reason, None);
+                    }
+                    return;
+                }
+            }
+            let state = h.composer_mut();
+            state.edit.clear();
+            state.slash = crate::SlashUi::default();
+            state.send_error = None;
+            h.run_slash_command("follow", "");
+            return;
+        }
+        if let Some(raw_arg) =
+            trimmed.strip_prefix("/goal").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).or_else(|| {
+                trimmed.strip_prefix("/keep-going").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+            })
+        {
+            let mut arg = raw_arg.trim().to_owned();
+            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "goal") {
+                let avail = h.slash_command_availability(cmd);
+                if !avail.available {
+                    if let Some(reason) = avail.reason {
+                        h.toast(&reason, None);
+                    }
+                    return;
+                }
+                let checked = aiden_slash::actions::validate_slash_command_argument(cmd, raw_arg);
+                if !checked.valid {
+                    let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
+                    h.toast(&reason, None);
+                    return;
+                }
+                arg = checked.value.unwrap_or_default();
+            }
+            if arg.is_empty()
+                || arg.eq_ignore_ascii_case("pause")
+                || arg.eq_ignore_ascii_case("resume")
+                || arg.eq_ignore_ascii_case("clear")
+            {
+                let state = h.composer_mut();
+                state.edit.clear();
+                state.slash = crate::SlashUi::default();
+                state.send_error = None;
+                h.run_slash_command("goal", &arg);
+                return;
+            }
+            if snap.is_generating || !snap.queued.is_empty() {
+                h.toast("Finish the current answer first, then set the goal.", None);
+                return;
+            }
+            // Normalize `/keep-going <objective>` to `/goal <objective>` so the send path's
+            // `parse_goal_command` queues the goal for send.
+            final_text = format!("/goal {arg}");
+        } else if trimmed == "/worktree" || trimmed.starts_with("/worktree ") {
+            let raw_arg = trimmed.strip_prefix("/worktree").unwrap_or("");
+            let mut arg = raw_arg.trim().to_owned();
+            if let Some(cmd) = SLASH_COMMANDS.iter().find(|c| c.name == "worktree") {
+                let avail = h.slash_command_availability(cmd);
+                if !avail.available {
+                    if let Some(reason) = avail.reason {
+                        h.toast(&reason, None);
+                    }
+                    return;
+                }
+                // `validateSlashCommandArgument`: an invalid branch name stays in the draft.
+                let checked = aiden_slash::actions::validate_slash_command_argument(cmd, raw_arg);
+                if !checked.valid {
+                    let reason = checked.reason.unwrap_or_else(|| "That command argument is invalid.".to_owned());
+                    h.toast(&reason, None);
+                    return;
+                }
+                arg = checked.value.unwrap_or_default();
+            }
+            let state = h.composer_mut();
+            state.edit.clear();
+            state.slash = crate::SlashUi::default();
+            state.send_error = None;
+            h.run_slash_command("worktree", &arg);
+            tx.blur();
+            return;
+        } else if trimmed == "/visualize" {
+            h.toast("Add what to visualize after /visualize, then send.", None);
+            return;
+        } else if let Some(rest) = trimmed.strip_prefix("/visualize ") {
             let prompt = rest.trim();
             if prompt.is_empty() {
                 h.toast("Add what to visualize after /visualize, then send.", None);
@@ -1916,6 +2069,25 @@ fn busy_send_button<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t:
     out
 }
 
+/// The composer mic (`composer.tsx` `aria-label={voice.recording ? "Stop recording" : "Start voice
+/// input"}`): transparent, destructive while recording, a spinner while transcribing.
+fn voice_button<H: ComposerHost + 'static>(voice: crate::ComposerVoiceInput, sending: bool, p: &Pal, t: &Type) -> El {
+    let label = if voice.recording { "Stop recording" } else { "Start voice input" };
+    let mut button = Button::<H>::new("composer-voice", label)
+        .variant(if voice.recording { Variant::Destructive } else { Variant::Transparent })
+        .size(Size::Small)
+        .icon(if voice.transcribing { &lucide::LOADER_CIRCLE } else { &lucide::MIC })
+        .icon_only()
+        // The desktop queues follow-ups (`onQueue`), so a running reply does not disable the mic.
+        .disabled(voice.transcribing || sending || (voice.mic_busy && !voice.recording))
+        .on_press(|h: &mut H, tx| h.toggle_voice_input(tx))
+        .build(p, t);
+    if voice.mic_busy && !voice.recording {
+        button = button.help("Aiden Live is using the microphone");
+    }
+    button
+}
+
 fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let snap = host.snapshot();
     let state = host.composer();
@@ -1937,13 +2109,15 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
                 .shortcut_hint("Escape"),
         );
     } else {
+        // `canSend` excludes `dictationPreviewing` only.
+        let voice_busy = host.voice_input().is_some_and(|v| v.previewing);
         out = out.child(
             Button::<H>::new("composer-send", "Send message")
                 .variant(Variant::Accent)
                 .size(Size::Small)
                 .icon(&lucide::ARROW_UP)
                 .icon_only()
-                .disabled(!has_draft || !snap.ready || state.sending)
+                .disabled(!has_draft || !snap.ready || state.sending || voice_busy)
                 .on_press(|h: &mut H, tx| submit(h, tx))
                 .build(p, t),
         );
@@ -2004,8 +2178,10 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         has_messages: snap.has_messages,
         chat_id: &snap.chat_id,
     });
+    let voice_previewing = host.voice_input().is_some_and(|v| v.previewing);
     let editor = text_input(&state.edit, t.regular)
         .key(COMPOSER_INPUT_KEY)
+        .read_only(voice_previewing)
         // React's textarea has no `aria-label`: its accessible name is the placeholder.
         .label(placeholder)
         .description("Drag files here or paste an image to attach it. Use Attach files or images to choose files with the keyboard.")
@@ -2195,6 +2371,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         if let Some(el_) = host.slot(slot, p, t) {
             trailing = trailing.child(el_);
         }
+    }
+    if let Some(voice) = host.voice_input() {
+        trailing = trailing.child(voice_button::<H>(voice, state.sending, p, t));
     }
     trailing = trailing.child(send_controls(host, m, p, t));
     let mut footer =

@@ -9,7 +9,7 @@ use aiden_keymap::{CommandCapability, CommandId};
 use aiden_settings_core::section::SettingsLocation;
 use aiden_settings_core::{AppSettings, SettingsCapabilities, SettingsSection, parse_settings_patch};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
-use aiden_updater::{AppUpdateCheckOutcome, AppUpdateSnapshot, UpdateCapabilities};
+use aiden_updater::{AppUpdateCheckOutcome, AppUpdateRestartResult, AppUpdateSnapshot, UpdateCapabilities};
 
 use crate::Look;
 use crate::host::{
@@ -65,6 +65,9 @@ pub struct FakeSettingsHost {
     pub update_caps: Option<UpdateCapabilities>,
     pub check_result: Result<AppUpdateCheckOutcome, String>,
     pub checks: usize,
+    /// NOTE(S-final3): what `restart_to_update` answers (`None`: the trait default) and how often it ran.
+    pub restart_result: Option<AppUpdateRestartResult>,
+    pub restarts: usize,
     pub opened: Vec<String>,
     pub reopened: usize,
     pub fail_reopen: Option<String>,
@@ -121,6 +124,20 @@ pub struct FakeSettingsHost {
     pub compaction_budget_saves: Vec<(String, Option<Object>)>,
     /// Whether Appearance → Sidebar offers Inbox (Beta) (the v0.2 desktop's `sidebar.caps.inbox`).
     pub sidebar_inbox: bool,
+    /// Settings → Hooks overview (`None` while loading).
+    pub hooks_overview: Option<aiden_hooks::HooksOverview>,
+    /// Settings → Hooks run logs per hook id (`None` value means still loading).
+    pub hooks_run_logs: std::collections::BTreeMap<String, Option<Vec<aiden_hooks::HookRunRecord>>>,
+    /// Optional error returned by `hooks_set_paused`.
+    pub hooks_pause_error: Option<String>,
+    /// Optional error returned by `hooks_save`.
+    pub hooks_save_error: Option<String>,
+    /// Optional result returned by `hooks_test`.
+    pub hooks_test_result: Option<aiden_hooks::HookTestResult>,
+    /// Recorded hooks calls (`"paused true"`, `"enabled id false"`, `"approve id digest"`, etc.).
+    pub hooks_calls: Vec<String>,
+    /// Recorded `SaveHookInput` payloads.
+    pub hooks_saved: Vec<crate::hooks::SaveHookInput>,
 }
 
 impl FakeSettingsHost {
@@ -161,6 +178,8 @@ impl FakeSettingsHost {
             update_caps: None,
             check_result: Ok(AppUpdateCheckOutcome::UpToDate),
             checks: 0,
+            restart_result: None,
+            restarts: 0,
             opened: Vec::new(),
             reopened: 0,
             fail_reopen: None,
@@ -194,6 +213,13 @@ impl FakeSettingsHost {
             held_limits_saves: Vec::new(),
             compaction_budget_saves: Vec::new(),
             sidebar_inbox: false,
+            hooks_overview: None,
+            hooks_run_logs: std::collections::BTreeMap::new(),
+            hooks_pause_error: None,
+            hooks_save_error: None,
+            hooks_test_result: None,
+            hooks_calls: Vec::new(),
+            hooks_saved: Vec::new(),
         };
         host.set_stored(Object::new());
         host
@@ -498,6 +524,13 @@ impl SettingsHost for FakeSettingsHost {
         self.check_result.clone()
     }
 
+    fn restart_to_update(&mut self) -> Result<AppUpdateRestartResult, String> {
+        self.restarts += 1;
+        Ok(self
+            .restart_result
+            .unwrap_or(AppUpdateRestartResult::Refused(aiden_updater::AppUpdateRestartRefusal::Unavailable)))
+    }
+
     fn open_external(&mut self, url: &str) -> Result<(), String> {
         self.opened.push(url.to_owned());
         Ok(())
@@ -643,6 +676,97 @@ impl SettingsHost for FakeSettingsHost {
             stored.insert("compactionModelOverrides", Value::Object(overrides));
         }
         self.set_stored(stored);
+        Ok(())
+    }
+
+    fn hooks_overview(&self) -> Option<aiden_hooks::HooksOverview> {
+        self.hooks_overview.clone()
+    }
+
+    fn hooks_run_log(&self, hook_id: &str) -> Option<Vec<aiden_hooks::HookRunRecord>> {
+        match self.hooks_run_logs.get(hook_id) {
+            Some(entry) => entry.clone(),
+            None => Some(Vec::new()),
+        }
+    }
+
+    fn hooks_set_paused(&mut self, paused: bool) -> Result<(), String> {
+        self.hooks_calls.push(format!("paused {paused}"));
+        if let Some(err) = &self.hooks_pause_error {
+            return Err(err.clone());
+        }
+        if let Some(ov) = &mut self.hooks_overview {
+            ov.paused = paused;
+        }
+        Ok(())
+    }
+
+    fn hooks_set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        self.hooks_calls.push(format!("enabled {id} {enabled}"));
+        if let Some(ov) = &mut self.hooks_overview
+            && let Some(h) = ov.hooks.iter_mut().find(|h| h.id == id)
+        {
+            h.status = if enabled { aiden_hooks::HookStatus::Active } else { aiden_hooks::HookStatus::Disabled };
+        }
+        Ok(())
+    }
+
+    fn hooks_approve_digest(&mut self, id: &str, digest: &str) -> Result<(), String> {
+        self.hooks_calls.push(format!("approve {id} {digest}"));
+        if let Some(ov) = &mut self.hooks_overview
+            && let Some(h) = ov.hooks.iter_mut().find(|h| h.id == id)
+        {
+            h.status = aiden_hooks::HookStatus::Active;
+        }
+        Ok(())
+    }
+
+    fn hooks_approve_proposal(&mut self, id: &str) -> Result<(), String> {
+        self.hooks_calls.push(format!("approve-proposal {id}"));
+        if let Some(ov) = &mut self.hooks_overview {
+            ov.proposals.retain(|p| p.id != id);
+        }
+        Ok(())
+    }
+
+    fn hooks_reject_proposal(&mut self, id: &str) -> Result<(), String> {
+        self.hooks_calls.push(format!("reject-proposal {id}"));
+        if let Some(ov) = &mut self.hooks_overview {
+            ov.proposals.retain(|p| p.id != id);
+        }
+        Ok(())
+    }
+
+    fn hooks_save(&mut self, input: crate::hooks::SaveHookInput) -> Result<(), String> {
+        self.hooks_calls.push(format!("save {}", input.event.as_str()));
+        if let Some(err) = &self.hooks_save_error {
+            return Err(err.clone());
+        }
+        self.hooks_saved.push(input);
+        Ok(())
+    }
+
+    fn hooks_test(&mut self, id: &str, digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
+        self.hooks_calls.push(format!("test {id} {digest}"));
+        Ok(self.hooks_test_result.clone().unwrap_or(aiden_hooks::HookTestResult {
+            hook_id: Some(id.to_owned()),
+            matched: true,
+            payload: aiden_hooks::types::HookPayload::new(aiden_hooks::HookEvent::PreToolUse, "settings-test", "/"),
+            exit_code: Some(0),
+            timed_out: false,
+            duration_ms: 12,
+            stdout: "ok\n".to_owned(),
+            stderr: String::new(),
+            result: aiden_hooks::HookHandlerResult::default(),
+            outcome: aiden_hooks::types::HookOutcome::default(),
+        }))
+    }
+
+    fn hooks_delete(&mut self, id: &str) -> Result<(), String> {
+        self.hooks_calls.push(format!("delete {id}"));
+        if let Some(ov) = &mut self.hooks_overview {
+            ov.hooks.retain(|h| h.id != id);
+        }
         Ok(())
     }
 }

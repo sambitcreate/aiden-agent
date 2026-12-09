@@ -80,7 +80,7 @@ pub struct BeforeToolCallContext<'a> {
 }
 
 /// `BeforeToolCallResult`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BeforeToolCallResult {
     /// Block the call.
     pub block: bool,
@@ -88,12 +88,21 @@ pub struct BeforeToolCallResult {
     pub reason: Option<String>,
     /// Ask the batch to terminate.
     pub terminate: bool,
+    /// Arguments that replace the validated ones when the call is not blocked. pi's hook
+    /// receives `args` by reference and may rewrite it in place (Aiden's PreToolUse
+    /// `updatedInput`); this is that rewrite.
+    pub args: Option<Object>,
 }
 
 impl BeforeToolCallResult {
     /// A block with `reason`.
     pub fn block(reason: impl Into<String>) -> Self {
-        Self { block: true, reason: Some(reason.into()), terminate: false }
+        Self { block: true, reason: Some(reason.into()), terminate: false, args: None }
+    }
+
+    /// Run the call with `args` in place of the validated arguments.
+    pub fn rewrite(args: Object) -> Self {
+        Self { args: Some(args), ..Self::default() }
     }
 }
 
@@ -940,15 +949,17 @@ async fn prepare_tool_call(
             signal,
         )
         .await;
+    let mut args = args;
     match before {
         Err(error) => return immediate(error.0),
         Ok(result) => {
             if signal.is_cancelled() {
                 return immediate("Operation aborted".to_owned());
             }
-            if let Some(result) = result
+            if let Some(result) = result.as_ref()
                 && result.block
             {
+                let result = result.clone();
                 let mut error = AgentToolResult::error(
                     result.reason.filter(|r| !r.is_empty()).unwrap_or_else(|| "Tool execution was blocked".to_owned()),
                 );
@@ -956,6 +967,9 @@ async fn prepare_tool_call(
                     error.terminate = Some(true);
                 }
                 return Preparation::Immediate { result: error, is_error: true };
+            }
+            if let Some(rewritten) = result.and_then(|r| r.args) {
+                args = rewritten;
             }
         }
     }

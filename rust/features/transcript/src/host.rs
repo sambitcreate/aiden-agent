@@ -1,8 +1,10 @@
 //! The transcript's host traits (master plan 6.1): what it reads, what it asks for, and its
 //! clock. The app's state implements them; tests use [`crate::fakes`].
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use aiden_genui_core::aiden_ui::ChatUiVisualV1;
 use aiden_markdown::{MarkdownTheme, SvgDrawing};
 use aiden_protocol::{Attachment, ChatMessage, GenerationTimeline};
 use aiden_shared::provider_failure::ProviderFailureAction;
@@ -64,6 +66,22 @@ pub struct ChromeInsets {
     pub scrollbar_gutter: f32,
 }
 
+/// A live or saved HTML visual item shown inline in the transcript (`ChatHtmlArtifactV1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HtmlVisualItem {
+    pub id: String,
+    pub title: String,
+    pub media_id: String,
+    pub size: usize,
+}
+
+/// A live streaming HTML visual draft (`streamingVisualDrafts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HtmlVisualDraft {
+    pub src: String,
+    pub title: Option<String>,
+}
+
 /// Everything the transcript shows, as the chat store has it.
 #[derive(Clone, Debug, Default)]
 pub struct TranscriptSnapshot {
@@ -106,6 +124,20 @@ pub struct TranscriptSnapshot {
     /// The latest exchange keeps its work details open until the next prompt
     /// (`workDetailsCollapseTiming: "next-input"`).
     pub retain_latest_work_details: bool,
+    /// Live presented native (`render_ui`) visuals during the current run.
+    pub streaming_ui_visuals: Vec<ChatUiVisualV1>,
+    /// Live streaming native (`render_ui`) drafts keyed by `tool_call_id`.
+    pub streaming_ui_drafts: BTreeMap<String, ChatUiVisualV1>,
+    /// Live presented HTML (`render_artifact`) visuals during the current run.
+    pub streaming_html_artifacts: Vec<HtmlVisualItem>,
+    /// Live HTML visual placements (`media_id` -> `tool_call_id`).
+    pub streaming_html_placements: BTreeMap<String, String>,
+    /// Live HTML visual `media_id`s marked `layout: "wide"`.
+    pub streaming_wide_visuals: BTreeSet<String>,
+    /// Live streaming HTML visual drafts keyed by `tool_call_id`.
+    pub streaming_html_drafts: BTreeMap<String, HtmlVisualDraft>,
+    /// True while a reply is streaming and a visual's follow-up button should offer "Add to draft".
+    pub visual_follow_up_busy: bool,
 }
 
 /// What the transcript reads.
@@ -127,6 +159,23 @@ pub trait TranscriptActions {
     fn switch_model(&mut self, tx: &mut Tx);
     /// Retry now, from a usage-limit wait.
     fn retry_usage_limit(&mut self, _tx: &mut Tx) {}
+    /// Send or queue a follow-up prompt confirmed from an inline visual.
+    fn send_visual_prompt(&mut self, _text: &str, _tx: &mut Tx) {}
+    /// Persist updated interactive state for a settled native (`render_ui`) visual.
+    fn save_ui_visual_state(
+        &mut self,
+        _message_id: &str,
+        _visual_id: &str,
+        _state: &BTreeMap<String, serde_json::Value>,
+        _tx: &mut Tx,
+    ) {
+    }
+    /// Copy a visual's plain-text fallback to the clipboard.
+    fn copy_visual_text(&mut self, text: &str, tx: &mut Tx) {
+        self.transcript_effect(TranscriptEffect::CopyText(text.to_owned()), tx);
+    }
+    /// Export an HTML visual (`Export <title>`).
+    fn export_html_visual(&mut self, _media_id: &str, _title: &str, _tx: &mut Tx) {}
 }
 
 /// The transcript's clock (ms); tests drive a fake one.

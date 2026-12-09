@@ -16,6 +16,7 @@ aiden-kernel.workspace = true
 aiden-core.workspace = true
 aiden-composer-core.workspace = true
 aiden-extensions.workspace = true
+aiden-goals.workspace = true
 aiden-slash.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true

@@ -1,0 +1,2355 @@
+//! Global dictation and composer voice input in the desktop app (`main/services/dictation.ts`,
+//! `main/services/transcription.ts`, `renderer/pill/pill-app.tsx` capture half,
+//! `renderer/lib/use-voice-recorder.ts`).
+//!
+//! The `dictation.toggle` global shortcut calls [`toggle`]. It drives the
+//! [`DictationCoordinator`] (`aiden-voice`), whose broadcasts start and stop a real
+//! [`rune::Recorder`] (AVAudioRecorder on macOS; Rune's fake microphone in headless runs), send the
+//! WAV to the resolved cloud provider on a worker thread, run the optional cleanup through the
+//! user's chat model, apply the dictionary, paste into the focused app (Accessibility +
+//! Secure Input checks, clipboard fallback) and write History. The pill is a 280×56 non-activating
+//! panel 15 pt above the bottom edge (`main/windows/pill-window.ts`).
+//!
+//! The composer mic records with the same recorder and transcription lane and inserts at the
+//! composer caret (`dictationInsertion`) instead of pasting.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use aiden_voice::local_speech::catalog::SpeechModelFamily;
+use aiden_voice::local_speech::downloads::{SpeechModelManager, SpeechModelManagerOptions};
+use aiden_voice::local_speech::live::LivePreviewBuffer;
+use aiden_voice::local_speech::model_state::LocalSpeechStateEvent;
+use aiden_voice::local_speech::preload::{LocalVoicePreloadDeps, LocalVoicePreloader, local_voice_preload_relevant};
+use aiden_voice::wav_audio::WavStreamTail;
+use aiden_voice_native::{LocalTranscribeRequest, NativeEngineStatus, NativeSpeechHost, SpeechWorkerCommand};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use aiden_core::Clock;
+use aiden_feature_voice::pill::{DictationPillStage, DictationPillState};
+use aiden_json::{Object, Value};
+use aiden_voice::budget::{VoiceProviderInputs, VoiceProviderResolution, resolve_voice_provider};
+use aiden_voice::cleanup::{
+    DICTATION_CLEANUP_SYSTEM_PROMPT, build_dictation_cleanup_user_prompt, sanitize_dictation_cleanup_output,
+};
+use aiden_voice::coordinator::{
+    CoordinatorTimerKind, DictationCoordinator, DictationCoordinatorDeps, DictationStage, DictationStatePayload,
+    HistoryWriteResult, TimerId,
+};
+use aiden_voice::dictionary::{apply_dictation_dictionary, parse_dictation_dictionary};
+use aiden_voice::history::{DictationHistoryAudioPolicy, DictationHistoryPolicy, resolve_dictation_history_policy};
+use aiden_voice::history_store::{
+    DictationHistoryRecord, DictationHistoryStore, DictationHistoryStoreDeps, ParsedDictationCapture, PruneLimits,
+    parse_dictation_capture,
+};
+use aiden_voice::history_store::{DictationHistoryRetryDeps, RetryVoice, retry_dictation_history};
+use aiden_voice::paste::{PasteDeliveryResult, PasteDeps, PasteTransactionError, paste_transcript};
+use aiden_voice::preferences::{DictationActivationMode, resolve_dictation_activation_mode};
+use aiden_voice::transcription::{
+    CloudTranscriptionInput, GEMINI_INTERACTIONS_ENDPOINT, OPENAI_DEFAULT_BASE_URL, transcribe_gemini,
+    transcribe_openai,
+};
+use aiden_voice::vocabulary::parse_dictation_vocabulary;
+use aiden_voice::voice_check::{PressVoiceCheck, PressVoiceCheckDeps, VoiceResolutionCheck};
+
+use crate::app::App;
+
+/// Pill width (`PILL_WIDTH`, `main/windows/pill-window.ts:14`).
+pub const PILL_WIDTH: f32 = aiden_feature_voice::pill::PILL_WIDTH;
+/// Pill height (`PILL_HEIGHT`).
+pub const PILL_HEIGHT: f32 = aiden_feature_voice::pill::PILL_HEIGHT;
+/// Gap between the pill and the bottom of the work area (`BOTTOM_MARGIN`).
+pub const PILL_BOTTOM_MARGIN: f32 = 15.0;
+/// The pill window's key.
+pub const PILL_WINDOW_KEY: &str = "dictation-pill";
+/// Recorder sample rate: the 16 kHz mono PCM WAV History and the providers accept.
+const SAMPLE_RATE: u32 = 16_000;
+/// Poll cadence while a recording, a transcription or a coordinator timer is pending.
+const ACTIVE_POLL: Duration = Duration::from_millis(50);
+/// `DICTATION_CLEANUP_TIMEOUT_MS`.
+const CLEANUP_TIMEOUT: Duration = Duration::from_millis(aiden_voice::cleanup::DICTATION_CLEANUP_TIMEOUT_MS);
+
+/// What a finished capture is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CaptureTarget {
+    /// The global shortcut: deliver through the coordinator (paste into the focused app).
+    Global { operation_id: String },
+    /// The composer mic: insert at the caret.
+    Composer { session_id: String },
+}
+
+/// A finished transcription job.
+struct JobDone {
+    target: CaptureTarget,
+    result: Result<Transcribed, String>,
+    duration_seconds: f64,
+    /// The recorded audio, kept for History (per `dictationHistoryAudio`) and Retry.
+    bytes: Option<Vec<u8>>,
+    policy: Option<DictationHistoryAudioPolicy>,
+    voice: Option<VoiceProviderResolution>,
+    model_id: Option<String>,
+}
+
+/// The audio of the last failed global dictation, re-sent by the pill's Retry.
+struct FailedCapture {
+    operation_id: String,
+    bytes: Vec<u8>,
+    duration_seconds: f64,
+    policy: Option<DictationHistoryAudioPolicy>,
+    voice: Option<VoiceProviderResolution>,
+}
+
+struct Transcribed {
+    text: String,
+    /// The cleanup model's answer when `dictationCleanup` is on and it ran.
+    cleaned: Option<String>,
+}
+
+/// Where the audio goes and with which credentials, resolved on the main thread at stop time.
+#[derive(Clone)]
+enum Route {
+    OpenAi {
+        base_url: String,
+        key: Option<String>,
+    },
+    Gemini {
+        endpoint: String,
+        key: Option<String>,
+    },
+    /// On-device: the speech worker decodes the audio with `request`'s model.
+    Local {
+        host: Arc<NativeSpeechHost>,
+        /// `None` when the model is not installed (the worker reports it missing). Boxed: it is
+        /// much larger than the cloud routes.
+        request: Option<Box<LocalTranscribeRequest>>,
+    },
+}
+
+/// The on-device engines (`main/services/local-speech.ts`): the speech worker supervisor and the
+/// folders it reads. The worker is this app's own executable started with
+/// [`aiden_voice_native::WORKER_FLAG`], so the engines' native libraries never load in the UI
+/// process, and retiring the worker returns their memory.
+pub struct LocalVoice {
+    /// The worker supervisor.
+    pub host: Arc<NativeSpeechHost>,
+    /// `userData/voice-models` (`local-speech-models.ts` `root`).
+    pub models_root: PathBuf,
+    /// The bundled Silero VAD model.
+    pub vad_model_path: PathBuf,
+    /// Engine statuses a background probe found, for the Settings page.
+    probed: Arc<Mutex<Vec<(SpeechModelFamily, NativeEngineStatus)>>>,
+    probing: Arc<Mutex<Vec<SpeechModelFamily>>>,
+    /// NOTE S-final3: the ported idle unload policy (`LocalSpeechIdleUnloader`): every use of
+    /// the on-device model holds a lease; the last lease ending arms the unload timer
+    /// (`localVoiceIdleUnloadMinutes`), a new lease cancels it, and firing retires the worker.
+    pub idle: Arc<Mutex<IdleUnload>>,
+    /// The catalog the manager offers: `speechModelsForHost(process.platform, process.arch)`
+    /// (tests swap in loopback entries).
+    pub catalog: Vec<aiden_voice::local_speech::downloads::DownloadModelSpec>,
+    /// Downloads running now: their manager (for Cancel) and latest `localModels:progress`.
+    downloads: Arc<Mutex<std::collections::BTreeMap<String, ActiveDownload>>>,
+    /// NOTE S-final3: deletes running off the UI thread, and the ones that finished
+    /// (`deleteLocalSpeechModel` is async in TS; the card shows a spinner meanwhile).
+    deletes: Arc<Mutex<DeleteJobs>>,
+    /// Latest [`LocalSpeechStateEvent`] emitted by [`NativeSpeechHost`]'s `LocalSpeechModelState`.
+    model_state: Arc<Mutex<Option<LocalSpeechStateEvent>>>,
+    /// Coalescing flags for [`LocalVoicePreloader`] background passes.
+    preload_running: Arc<AtomicBool>,
+    preload_again: Arc<AtomicBool>,
+}
+
+/// The idle unloader and the timer the UI clock runs for it.
+#[derive(Default)]
+pub struct IdleUnload {
+    unloader: aiden_voice::local_speech::idle_unload::LocalSpeechIdleUnloader,
+    /// A revision waiting to be armed with the current setting (the last lease ended, or the
+    /// setting changed), read on the UI thread.
+    pending_arm: Option<u64>,
+    /// When the armed timer fires, in clock ms.
+    deadline: Option<u64>,
+}
+
+/// A held model lease; ends (once) through [`IdleUnload::end`].
+pub struct ModelLease {
+    idle: Arc<Mutex<IdleUnload>>,
+    lease: aiden_voice::local_speech::idle_unload::IdleLease,
+}
+
+impl ModelLease {
+    /// `withModelLease`'s start: cancels a pending unload.
+    pub fn begin(idle: &Arc<Mutex<IdleUnload>>) -> Self {
+        let mut state = idle.lock().unwrap_or_else(PoisonError::into_inner);
+        state.deadline = None;
+        let lease = state.unloader.begin();
+        Self { idle: Arc::clone(idle), lease }
+    }
+}
+
+impl Drop for ModelLease {
+    /// `withModelLease`'s end: the last lease asks the UI to arm the timer.
+    fn drop(&mut self) {
+        let mut state = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(revision) = state.unloader.end(&mut self.lease) {
+            state.pending_arm = Some(revision);
+            state.deadline = None;
+        }
+    }
+}
+
+/// Model deletes in flight and the results waiting for the UI.
+#[derive(Default)]
+struct DeleteJobs {
+    running: std::collections::BTreeSet<String>,
+    finished: Vec<(String, Result<(), String>)>,
+}
+
+/// One running model download.
+struct ActiveDownload {
+    manager: Arc<SpeechModelManager>,
+    progress: Option<aiden_voice::local_speech::downloads::DownloadProgress>,
+}
+
+impl LocalVoice {
+    /// The engines for this app: the worker is `exe` with the worker flag and the transcribe.cpp
+    /// library this build finds (`TRANSCRIBE_LIBRARY`, the packaged copy, or the checkout's).
+    fn for_app(user_data: &Path) -> Self {
+        let exe = std::env::current_exe().unwrap_or_default();
+        #[allow(clippy::disallowed_methods, reason = "the TS worker honours TRANSCRIBE_LIBRARY the same way")]
+        let override_library = std::env::var_os("TRANSCRIBE_LIBRARY").map(PathBuf::from);
+        let library = aiden_voice_native::library::find_transcribe_library(override_library.as_deref(), &exe);
+        let mut args = vec![std::ffi::OsString::from(aiden_voice_native::WORKER_FLAG)];
+        args.extend(library.map(PathBuf::into_os_string));
+        let vad_model_path = aiden_voice_native::library::vad_model_path(&exe);
+        Self::with_command(user_data, SpeechWorkerCommand { program: exe, args }, vad_model_path)
+    }
+
+    /// The engines with an explicit worker command (tests start the real app binary).
+    pub fn with_command(user_data: &Path, command: SpeechWorkerCommand, vad_model_path: PathBuf) -> Self {
+        let host = Arc::new(NativeSpeechHost::new(command));
+        let model_state: Arc<Mutex<Option<LocalSpeechStateEvent>>> = Arc::default();
+        let sink = Arc::clone(&model_state);
+        host.on_model_state(move |event| {
+            *sink.lock().unwrap_or_else(PoisonError::into_inner) = Some(event.clone());
+        });
+        Self {
+            host,
+            models_root: voice_models_root(user_data),
+            vad_model_path,
+            probed: Arc::default(),
+            probing: Arc::default(),
+            idle: Arc::default(),
+            catalog: {
+                let (platform, arch) = aiden_voice_native::library::host_platform();
+                let host = aiden_voice::local_speech::catalog::SpeechModelHost { platform, arch };
+                aiden_voice::local_speech::catalog::speech_models_for_host(host)
+                    .into_iter()
+                    .map(aiden_voice::local_speech::downloads::DownloadModelSpec::from)
+                    .collect()
+            },
+            downloads: Arc::default(),
+            deletes: Arc::default(),
+            model_state,
+            preload_running: Arc::new(AtomicBool::new(false)),
+            preload_again: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Latest [`LocalSpeechStateEvent`] published by `LocalSpeechModelState`.
+    #[must_use]
+    pub fn last_model_state(&self) -> Option<LocalSpeechStateEvent> {
+        self.model_state.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// `engineStatus` for `family`, probing a worker now (the press path waits like TS does).
+    pub fn engine_status(&self, family: SpeechModelFamily) -> NativeEngineStatus {
+        if let Some(known) = self.known_status(family) {
+            return known;
+        }
+        let status = self.host.engine_status(family);
+        self.probed.lock().unwrap_or_else(PoisonError::into_inner).push((family, status.clone()));
+        status
+    }
+
+    /// The status a probe already found, without starting one.
+    pub fn known_status(&self, family: SpeechModelFamily) -> Option<NativeEngineStatus> {
+        self.probed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(f, _)| *f == family)
+            .map(|(_, s)| s.clone())
+    }
+
+    /// Probes `family` off the UI thread (the Settings page shows "Checking…" meanwhile);
+    /// `done` runs on the worker thread when the answer is in.
+    pub fn probe_in_background(&self, family: SpeechModelFamily, done: impl FnOnce() + Send + 'static) {
+        {
+            let mut probing = self.probing.lock().unwrap_or_else(PoisonError::into_inner);
+            if probing.contains(&family) || self.known_status(family).is_some() {
+                return;
+            }
+            probing.push(family);
+        }
+        let host = Arc::clone(&self.host);
+        let probed = Arc::clone(&self.probed);
+        let probing = Arc::clone(&self.probing);
+        std::thread::spawn(move || {
+            let status = host.engine_status(family);
+            probed.lock().unwrap_or_else(PoisonError::into_inner).push((family, status));
+            probing.lock().unwrap_or_else(PoisonError::into_inner).retain(|f| *f != family);
+            done();
+        });
+    }
+
+    /// The model manager over [`Self::models_root`] and this host's catalog.
+    pub fn models(&self) -> SpeechModelManager {
+        let mut options = SpeechModelManagerOptions::new(self.models_root.clone());
+        options.catalog = Some(self.catalog.clone());
+        SpeechModelManager::new(options)
+    }
+
+    /// `localVoice:downloadModel`: downloads on a worker thread, publishing progress for the
+    /// model manager; `done` gets the result. Only a user's Download press starts one.
+    pub fn start_download(&self, model_id: &str, done: impl FnOnce(Result<(), String>) + Send + 'static) -> bool {
+        let mut downloads = self.downloads.lock().unwrap_or_else(PoisonError::into_inner);
+        if downloads.contains_key(model_id) {
+            return false;
+        }
+        let mut options = SpeechModelManagerOptions::new(self.models_root.clone());
+        options.catalog = Some(self.catalog.clone());
+        let shared = Arc::clone(&self.downloads);
+        options.progress = Some(Arc::new(move |progress: aiden_voice::local_speech::downloads::DownloadProgress| {
+            if let Some(entry) = shared.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&progress.model_id) {
+                entry.progress = Some(progress);
+            }
+        }));
+        let manager = Arc::new(SpeechModelManager::new(options));
+        downloads.insert(model_id.to_owned(), ActiveDownload { manager: Arc::clone(&manager), progress: None });
+        drop(downloads);
+        let shared = Arc::clone(&self.downloads);
+        let id = model_id.to_owned();
+        std::thread::spawn(move || {
+            let result = manager.download_model(&id);
+            shared.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+            done(result);
+        });
+        true
+    }
+
+    /// `localVoice:cancelDownload`: stops a running download (its partial file stays for resume).
+    pub fn cancel_download(&self, model_id: &str) -> bool {
+        let manager =
+            self.downloads.lock().unwrap_or_else(PoisonError::into_inner).get(model_id).map(|d| Arc::clone(&d.manager));
+        manager.is_some_and(|m| m.cancel_download(model_id))
+    }
+
+    /// The latest progress of every running download, as the model manager shows it
+    /// (`emit`'s percentage: download 0–90, verify 90, extract 90–100).
+    pub fn download_progress(
+        &self,
+    ) -> std::collections::BTreeMap<String, aiden_feature_voice::local_voice::ModelDownloadProgressView> {
+        use aiden_feature_voice::local_voice::{ModelDownloadPhase, ModelDownloadProgressView};
+        use aiden_voice::local_speech::downloads::DownloadPhase;
+        self.downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(id, d)| {
+                let view = d.progress.as_ref().map_or_else(ModelDownloadProgressView::default, |p| {
+                    let ratio = p.downloaded as f64 / p.total.max(1) as f64;
+                    let (phase, percentage) = match p.phase {
+                        DownloadPhase::Download => (ModelDownloadPhase::Download, (ratio * 90.0).round().min(90.0)),
+                        DownloadPhase::Verify => (ModelDownloadPhase::Verify, 90.0),
+                        DownloadPhase::Extract => (ModelDownloadPhase::Extract, 90.0 + (ratio * 10.0).round()),
+                    };
+                    ModelDownloadProgressView { percentage: percentage.clamp(0.0, 100.0) as u8, phase }
+                });
+                (id.clone(), view)
+            })
+            .collect()
+    }
+
+    /// Whether any download is running.
+    pub fn downloading(&self) -> bool {
+        !self.downloads.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+
+    /// `releaseRecognizer(modelId)`: retire the worker when it holds `model_id` (a delete or a
+    /// switch away), off the UI thread.
+    /// `deleteLocalSpeechModel` off the UI thread: the worker holding the model is released (and
+    /// has exited) before its files go. The result waits for [`Self::take_finished_deletes`].
+    pub fn start_delete(&self, model_id: &str) -> bool {
+        let mut jobs = self.deletes.lock().unwrap_or_else(PoisonError::into_inner);
+        if !jobs.running.insert(model_id.to_owned()) {
+            return false;
+        }
+        drop(jobs);
+        let (host, manager, jobs, id) =
+            (Arc::clone(&self.host), self.models(), Arc::clone(&self.deletes), model_id.to_owned());
+        let idle = Arc::clone(&self.idle);
+        std::thread::spawn(move || {
+            if host.held_model_id().as_deref() == Some(id.as_str()) {
+                host.release();
+                idle.lock().unwrap_or_else(PoisonError::into_inner).unloader.forget();
+            }
+            let result = manager.delete_model(&id).map_err(|e| e.to_string());
+            let mut jobs = jobs.lock().unwrap_or_else(PoisonError::into_inner);
+            jobs.running.remove(&id);
+            jobs.finished.push((id, result));
+        });
+        true
+    }
+
+    /// Model ids deleting now.
+    pub fn deleting(&self) -> Vec<String> {
+        self.deletes.lock().unwrap_or_else(PoisonError::into_inner).running.iter().cloned().collect()
+    }
+
+    /// Deletes that finished since the last call, with their results.
+    pub fn take_finished_deletes(&self) -> Vec<(String, Result<(), String>)> {
+        std::mem::take(&mut self.deletes.lock().unwrap_or_else(PoisonError::into_inner).finished)
+    }
+
+    pub fn release_if_held(&self, model_id: &str) {
+        if self.host.held_model_id().as_deref() == Some(model_id) {
+            let host = Arc::clone(&self.host);
+            std::thread::spawn(move || host.release());
+        }
+    }
+
+    /// `reconfigureIdleUnload`: the idle setting changed; re-arm from now when nothing is in
+    /// flight and a model is loaded.
+    pub fn reconfigure_idle(&self) {
+        let mut state = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(revision) = state.unloader.begin_reconfigure() {
+            state.pending_arm = Some(revision);
+            state.deadline = None;
+        }
+    }
+
+    /// Arms a pending revision with `idle_ms` (`None` never unloads) and fires the timer when it
+    /// is due, retiring the worker. Returns how long until the timer is due.
+    pub fn poll_idle_unload(&self, now_ms: u64, idle_ms: impl FnOnce() -> Option<u64>) -> Option<Duration> {
+        let mut state = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(revision) = state.pending_arm.take() {
+            state.unloader.finish_arm(revision, idle_ms());
+            state.deadline = state.unloader.armed_delay_ms().map(|ms| now_ms.saturating_add(ms));
+        }
+        let at = state.deadline?;
+        if now_ms < at {
+            return Some(Duration::from_millis(at - now_ms));
+        }
+        state.deadline = None;
+        if state.unloader.fire_timer() && self.host.held_model_id().is_some() {
+            let host = Arc::clone(&self.host);
+            std::thread::spawn(move || host.release());
+        }
+        None
+    }
+
+    /// Whether the idle timer is armed (tests and diagnostics).
+    pub fn idle_unload_armed(&self) -> bool {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner).deadline.is_some()
+    }
+}
+
+/// `userData/voice-models`, where the TS app keeps on-device models.
+pub fn voice_models_root(user_data: &Path) -> PathBuf {
+    user_data.join("voice-models")
+}
+
+/// The installed model `model_id` and the request a transcription with the saved settings makes
+/// (`transcribeAudio`'s `LocalSpeechTranscribeInput`).
+fn local_request(local: &LocalVoice, settings: &Object, model_id: &str) -> Option<LocalTranscribeRequest> {
+    let spec = *aiden_voice::local_speech::catalog::speech_model(model_id)?;
+    let installed = local.models().list_models().into_iter().any(|m| m.id == model_id && m.installed);
+    if !installed {
+        return None;
+    }
+    let (language, _) = aiden_voice::local_speech::catalog::effective_language(
+        &spec,
+        settings.get("voiceLanguage").and_then(Value::as_str),
+    );
+    Some(LocalTranscribeRequest {
+        spec,
+        model_directory: local.models_root.join(model_id).to_string_lossy().into_owned(),
+        language,
+        translate: settings.get("voiceTranslateToEnglish").and_then(Value::as_bool) == Some(true),
+        // `voiceTrimSilenceEnabled`: on unless saved off.
+        trim_silence: settings.get("voiceTrimSilence").and_then(Value::as_bool) != Some(false),
+        vad_model_path: local.vad_model_path.to_string_lossy().into_owned(),
+        vocabulary: aiden_voice::vocabulary::dictation_vocabulary_from_settings(
+            settings.get("dictationVocabulary"),
+            settings.get("dictationDictionary"),
+        ),
+    })
+}
+
+/// The OS boundary dictation drives: paste delivery into the focused app (`deliverTranscript`)
+/// and the hold-to-talk key watcher (`watchMacKeyUntilUp`). Production runs `osascript`; tests
+/// install a system that stands in for the OS boundary only.
+pub trait DictationPaster: Send {
+    /// Deliver `text` (paste, or copy with a reason).
+    fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult;
+    /// `deliverTranscript` with the saved settings (Linux reads `dictationLinuxPasteMethod`).
+    fn deliver_with_settings(
+        &mut self,
+        text: &str,
+        clipboard: &mut Vec<String>,
+        _settings: &Object,
+    ) -> PasteDeliveryResult {
+        self.deliver(text, clipboard)
+    }
+    /// Spawns the key-release watcher `watch_mac_key_until_up` asked for.
+    ///
+    /// # Errors
+    /// The spawn failure.
+    fn spawn_key_watch(
+        &mut self,
+        program: &str,
+        args: &[String],
+        sink: aiden_voice::key_state::KeyWatchSink,
+    ) -> Result<Box<dyn aiden_voice::key_state::KeyWatchChild>, String> {
+        spawn_watch_process(program, args, sink)
+    }
+    /// `accessibility.isTrusted` (`isTrustedAccessibilityClient(false)`): never prompts.
+    ///
+    /// # Errors
+    /// The probe failed.
+    fn accessibility_trusted(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// `accessibility.request`: shows macOS's prompt when Aiden isn't trusted yet.
+    ///
+    /// # Errors
+    /// The request failed.
+    fn request_accessibility(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+/// An `osascript` key watcher: a thread waits for its exit and reports it to the sink.
+struct WatchProcess {
+    child: Arc<Mutex<std::process::Child>>,
+    done: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl aiden_voice::key_state::KeyWatchChild for WatchProcess {
+    fn kill(&mut self) {
+        // Already exited is fine: the watcher only needs it gone.
+        self.child.lock().unwrap_or_else(PoisonError::into_inner).kill().ok();
+    }
+    fn is_done(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+fn spawn_watch_process(
+    program: &str,
+    args: &[String],
+    sink: aiden_voice::key_state::KeyWatchSink,
+) -> Result<Box<dyn aiden_voice::key_state::KeyWatchChild>, String> {
+    let child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let child = Arc::new(Mutex::new(child));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (waiting, finished) = (Arc::clone(&child), Arc::clone(&done));
+    // An OS-process watcher, not app timing: it polls `try_wait` so `kill` can take the lock.
+    #[allow(clippy::disallowed_methods, reason = "polls an OS child process off the main thread")]
+    std::thread::spawn(move || {
+        loop {
+            let status = waiting.lock().unwrap_or_else(PoisonError::into_inner).try_wait();
+            match status {
+                Ok(Some(status)) => {
+                    finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                    sink.emit_exit(status.code());
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => {
+                    finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                    sink.emit_error();
+                    return;
+                }
+            }
+        }
+    });
+    Ok(Box::new(WatchProcess { child, done }))
+}
+
+/// A hold-to-talk watcher's answer, applied on the main thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldEvent {
+    Released,
+    Failed,
+}
+
+/// The platform paster: macOS Accessibility paste with the Secure Input probe, Linux keystroke
+/// paste (`linuxPaster()`), else copy.
+#[derive(Default)]
+pub struct SystemPaster {
+    /// `linuxPaster()`: made on the first Linux delivery, then kept for its tool caches.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only Linux pastes with keystroke tools"))]
+    linux: Option<crate::dictation_linux::SharedLinuxPaster>,
+}
+
+#[cfg(target_os = "macos")]
+struct MacPasteDeps<'a> {
+    clipboard: &'a mut Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl PasteDeps for MacPasteDeps<'_> {
+    fn write_clipboard(&mut self, text: &str) {
+        self.clipboard.push(text.to_owned());
+    }
+    fn is_accessibility_trusted(&self) -> bool {
+        // `systemPreferences.isTrustedAccessibilityClient(false)`: never prompts. The probe runs
+        // as Aiden's child, so TCC answers for Aiden.
+        aiden_voice::paste::run_jxa(
+            "ObjC.import('ApplicationServices'); ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.AXIsProcessTrusted() ? 'yes' : 'no';",
+        )
+        .is_ok_and(|out| out.trim() == "yes")
+    }
+    fn is_secure_input_active(&mut self) -> Result<bool, String> {
+        aiden_voice::paste::detect_mac_secure_input(aiden_voice::paste::run_jxa)
+    }
+    fn paste_with_preserved_clipboard(&mut self, text: &str) -> Result<bool, PasteTransactionError> {
+        aiden_voice::paste::run_atomic_mac_paste(text, |script, args| {
+            let out =
+                std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).args(args).output().map_err(
+                    |e| aiden_voice::paste::OsascriptError { message: e.to_string(), stderr: String::new() },
+                )?;
+            if out.status.success() {
+                Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+            } else {
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                Err(aiden_voice::paste::OsascriptError { message: stderr.trim().to_owned(), stderr })
+            }
+        })
+    }
+}
+
+/// `ACCESSIBILITY_SETTINGS_URL` (`main/platform.ts`).
+pub const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+impl DictationPaster for SystemPaster {
+    #[cfg(target_os = "macos")]
+    fn accessibility_trusted(&self) -> Result<bool, String> {
+        aiden_voice::paste::run_jxa(
+            "ObjC.import('ApplicationServices'); ObjC.bindFunction('AXIsProcessTrusted', ['bool', []]); $.AXIsProcessTrusted() ? 'yes' : 'no';",
+        )
+        .map(|out| out.trim() == "yes")
+    }
+    #[cfg(target_os = "macos")]
+    fn request_accessibility(&mut self) -> Result<bool, String> {
+        if self.accessibility_trusted()? {
+            return Ok(true);
+        }
+        // `isTrustedAccessibilityClient(true)`: macOS shows its prompt and answers at once; the
+        // row re-checks when the user comes back (`Check again`).
+        aiden_voice::paste::run_jxa(
+            "ObjC.import('ApplicationServices'); ObjC.import('Foundation'); ObjC.bindFunction('AXIsProcessTrustedWithOptions', ['bool', ['id']]); $.AXIsProcessTrustedWithOptions($.NSDictionary.dictionaryWithObjectForKey($.kCFBooleanTrue, 'AXTrustedCheckOptionPrompt')) ? 'yes' : 'no';",
+        )
+        .map(|out| out.trim() == "yes")
+    }
+    #[cfg(target_os = "macos")]
+    fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult {
+        paste_transcript(text, &mut MacPasteDeps { clipboard })
+    }
+    #[cfg(target_os = "linux")]
+    fn deliver_with_settings(
+        &mut self,
+        text: &str,
+        _clipboard: &mut Vec<String>,
+        settings: &Object,
+    ) -> PasteDeliveryResult {
+        let method =
+            aiden_voice::preferences::resolve_dictation_linux_paste_method(settings.get("dictationLinuxPasteMethod"));
+        self.linux
+            .get_or_insert_with(|| {
+                crate::dictation_linux::SharedLinuxPaster::new(Arc::new(aiden_core::SystemClock::new()))
+            })
+            .deliver(text, method)
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult {
+        // Linux pastes through `deliver_with_settings`; every other platform copies, as
+        // `deliverTranscript` does without accessibility paste.
+        clipboard.push(text.to_owned());
+        PasteDeliveryResult {
+            outcome: aiden_voice::paste::PasteOutcome::Copied,
+            reason: Some(aiden_voice::paste::DictationCopiedReason::PasteUnavailable),
+            message: Some("Copied — automatic paste is not available on this system.".to_owned()),
+        }
+    }
+}
+
+/// The coordinator's ports over the app (`new DictationCoordinator({...})` in `dictation.ts`).
+pub struct DesktopDictationDeps {
+    clock: Arc<dyn Clock>,
+    /// Broadcasts not yet applied to the recorder and the pill.
+    outbox: Vec<DictationStatePayload>,
+    /// Whether the pill should be on screen.
+    pill_visible: bool,
+    timers: Vec<(TimerId, u64)>,
+    next_timer: u64,
+    /// The settings read at the start of this call into the coordinator.
+    settings: Object,
+    /// The per-press resolution shared by `resolve_voice` and `warm_up`
+    /// (`createPressVoiceCheck`); `toggle` prepares it from the live settings.
+    voice: PressVoiceCheck<PreparedVoice>,
+    history_dir: PathBuf,
+    paster: Box<dyn DictationPaster>,
+    /// `dictationPlatformBehavior()`.
+    platform: aiden_voice::platform::DictationPlatformBehavior,
+    /// The bound `dictation.toggle` accelerator, read at press.
+    binding: Option<String>,
+    hold_watch: Option<aiden_voice::key_state::KeyWatchHandle>,
+    hold_tx: Sender<HoldEvent>,
+    /// Text to put on the clipboard (`tx.copy`) on the next poll.
+    clipboard: Vec<String>,
+    /// The cleanup answer computed beside the transcript: (raw, cleaned).
+    cleaned: Option<(String, String)>,
+    /// Errors the coordinator logged (`logger.error("dictation", …)`).
+    pub logs: Vec<String>,
+}
+
+impl DesktopDictationDeps {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock.now_ms()).unwrap_or_default()
+    }
+}
+
+/// Gemini voice waiting on Google's key (`geminiAuthOpen` + `BuiltinProviderEditor.onSaved`).
+#[derive(Clone, Debug)]
+pub struct GeminiKeySetup {
+    /// The access chosen in the disclosure.
+    pub scope: String,
+    /// Whether Google's setup dialog has been opened.
+    pub opened: bool,
+}
+
+/// Opens Google's key setup for a pending Gemini voice setup, then saves the voice setup once
+/// the dialog closes with a key (a cancelled setup saves nothing).
+fn poll_gemini_key_setup(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let Some(pending) = s.dictation.gemini_key_setup.clone() else { return false };
+    let google_id = aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
+    if !pending.opened {
+        let Some(google) = s.providers.list.iter().find(|p| p.id == google_id).cloned() else {
+            s.dictation.gemini_key_setup = None;
+            s.voice_ui.voice_input.gemini_error =
+                Some("Google provider details are not available yet. Try again in a moment.".to_owned());
+            s.voice_ui.voice_input.gemini_disclosure_open = true;
+            return true;
+        };
+        aiden_feature_providers::dialogs::open_builtin_setup(s, &google, Some("api_key"), tx);
+        if let Some(d) = s.providers_ui.builtin.as_mut() {
+            d.allow_no_chat_model = true;
+        }
+        s.dictation.gemini_key_setup = Some(GeminiKeySetup { opened: true, ..pending });
+        return true;
+    }
+    if s.providers_ui.builtin.is_some() {
+        return false;
+    }
+    s.dictation.gemini_key_setup = None;
+    if s.providers.list.iter().any(|p| p.id == google_id && p.has_key) {
+        crate::hosts::voice::confirm_gemini_voice_setup(s, &pending.scope);
+    }
+    true
+}
+
+/// The resolution `toggle` computed from the live settings for the press it is about to make.
+pub struct PreparedVoice(
+    Option<VoiceProviderResolution>,
+    Option<(Arc<NativeSpeechHost>, LocalTranscribeRequest, Arc<Mutex<IdleUnload>>)>,
+);
+
+impl PressVoiceCheckDeps for PreparedVoice {
+    fn resolve(&mut self) -> Result<VoiceProviderResolution, String> {
+        self.0.take().ok_or_else(|| "The voice provider was not resolved for this press.".to_owned())
+    }
+    /// `warmLocalVoice`: load the press's on-device model in the worker while the user speaks,
+    /// so the decode after release does not pay the load (best effort; the transcription
+    /// reports the actionable error).
+    fn warm_local(&mut self, model_id: &str) {
+        if let Some((host, request, idle)) = self.1.take().filter(|(_, r, _)| r.spec.id == model_id) {
+            // NOTE S-final3: warming holds a model lease (`withModelLease`), so the idle timer waits.
+            let lease = ModelLease::begin(&idle);
+            std::thread::spawn(move || {
+                host.warm(&request.spec, &request.model_directory, request.language.as_deref()).ok();
+                drop(lease);
+            });
+        }
+    }
+}
+
+/// History store over the profile's `dictation-history` folder with the live policy.
+pub fn history_store(user_data: &Path, clock: Arc<dyn Clock>, policy: DictationHistoryPolicy) -> DictationHistoryStore {
+    DictationHistoryStore::new(DictationHistoryStoreDeps {
+        directory: user_data.join("dictation-history"),
+        now: Arc::new(move || u64::try_from(clock.now_ms()).unwrap_or_default()),
+        policy: Arc::new(move || policy),
+        on_change: None,
+        limits: PruneLimits::default(),
+    })
+}
+
+impl DictationCoordinatorDeps for DesktopDictationDeps {
+    fn show_pill(&mut self) -> Result<bool, String> {
+        self.pill_visible = true;
+        // The pill draws from the main app's state, so it is ready as soon as it shows.
+        Ok(false)
+    }
+    fn hide_pill(&mut self) {
+        self.pill_visible = false;
+    }
+    fn destroy_pill(&mut self) {
+        self.pill_visible = false;
+    }
+    fn broadcast(&mut self, payload: DictationStatePayload) {
+        self.outbox.push(payload);
+    }
+    fn paste(&mut self, text: &str) -> Result<PasteDeliveryResult, String> {
+        Ok(self.paster.deliver_with_settings(text, &mut self.clipboard, &self.settings))
+    }
+    fn set_timer(&mut self, _kind: CoordinatorTimerKind, delay_ms: u64) -> TimerId {
+        self.next_timer += 1;
+        let id = TimerId(self.next_timer);
+        let due = self.now_ms().saturating_add(delay_ms);
+        self.timers.push((id, due));
+        id
+    }
+    fn clear_timer(&mut self, id: TimerId) {
+        self.timers.retain(|(t, _)| *t != id);
+    }
+    fn log_error(&mut self, message: &str, error: &str) {
+        self.logs.push(format!("{message} {error}"));
+    }
+    fn now(&self) -> u64 {
+        self.now_ms()
+    }
+    fn get_activation_mode(&mut self) -> DictationActivationMode {
+        // macOS watches the physical key; elsewhere no release source exists (Linux's portal
+        // hold shortcut is not wired), so the shortcut toggles.
+        resolve_dictation_activation_mode(&self.settings, self.platform.hold_to_talk)
+    }
+    fn get_hold_key_code(&mut self) -> Option<u8> {
+        if !self.platform.hold_to_talk {
+            return None;
+        }
+        aiden_voice::keycode::accelerator_primary_mac_key_code(self.binding.as_deref())
+    }
+    fn start_hold_watch(&mut self, key_code: u8) -> Result<bool, String> {
+        if !self.platform.hold_to_talk {
+            return Ok(false);
+        }
+        if let Some(previous) = self.hold_watch.take() {
+            previous.stop();
+        }
+        let (release, failed) = (self.hold_tx.clone(), self.hold_tx.clone());
+        let paster = &mut self.paster;
+        let handle = aiden_voice::key_state::watch_mac_key_until_up(
+            u16::from(key_code),
+            move || {
+                release.send(HoldEvent::Released).ok();
+            },
+            Some(move || {
+                failed.send(HoldEvent::Failed).ok();
+            }),
+            |program, args, sink| paster.spawn_key_watch(program, args, sink),
+        );
+        let active = handle.is_some();
+        self.hold_watch = handle;
+        Ok(active)
+    }
+    fn stop_hold_watch(&mut self) {
+        if let Some(handle) = self.hold_watch.take() {
+            handle.stop();
+        }
+    }
+    fn resolve_voice(&mut self) -> Result<VoiceResolutionCheck, String> {
+        self.voice.resolve_voice()
+    }
+    fn warm_up(&mut self) {
+        self.voice.warm_up();
+    }
+    fn apply_dictionary(&mut self, text: &str) -> Result<String, String> {
+        let entries = parse_dictation_dictionary(self.settings.get("dictationDictionary").unwrap_or(&Value::Null));
+        Ok(apply_dictation_dictionary(text, &entries))
+    }
+    fn should_cleanup(&mut self) -> bool {
+        self.settings.get("dictationCleanup").and_then(Value::as_bool) == Some(true)
+    }
+    fn cleanup_transcript(&mut self, text: &str) -> Result<String, String> {
+        match self.cleaned.take() {
+            Some((raw, cleaned)) if raw.trim() == text.trim() => Ok(cleaned),
+            _ => Ok(text.to_owned()),
+        }
+    }
+    fn get_history_policy(&mut self) -> Option<DictationHistoryPolicy> {
+        Some(resolve_dictation_history_policy(&self.settings))
+    }
+    fn record_history(&mut self, record: DictationHistoryRecord) -> Result<HistoryWriteResult, String> {
+        let policy = resolve_dictation_history_policy(&self.settings);
+        let store = DictationHistoryStore::new(DictationHistoryStoreDeps {
+            directory: self.history_dir.clone(),
+            now: {
+                let clock = Arc::clone(&self.clock);
+                Arc::new(move || u64::try_from(clock.now_ms()).unwrap_or_default())
+            },
+            policy: Arc::new(move || policy),
+            on_change: None,
+            limits: PruneLimits::default(),
+        });
+        store.record(record).map(HistoryWriteResult::Committed)
+    }
+}
+
+/// Shared state between the main app and the pill window.
+#[derive(Default)]
+pub struct PillBridge {
+    inner: Mutex<PillShared>,
+}
+
+#[derive(Default)]
+struct PillShared {
+    state: DictationPillState,
+    visible: bool,
+    commands: Vec<PillCommand>,
+    pill_app: Option<rune::AppHandle<PillWindow>>,
+    pill_window: Option<rune::WindowHandle>,
+    main: Option<rune::AppHandle<App>>,
+}
+
+/// A pill button press, handled by the main app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillCommand {
+    /// Stop recording.
+    Stop,
+    /// Retry the failed dictation.
+    Retry,
+    /// Dismiss / cancel.
+    Dismiss,
+}
+
+impl PillBridge {
+    fn lock(&self) -> std::sync::MutexGuard<'_, PillShared> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Attaches the Rune handles once `rune_app` has created the pill window.
+    pub fn attach(
+        &self,
+        main: rune::AppHandle<App>,
+        pill_app: rune::AppHandle<PillWindow>,
+        pill_window: rune::WindowHandle,
+    ) {
+        let mut g = self.lock();
+        g.main = Some(main);
+        g.pill_app = Some(pill_app);
+        g.pill_window = Some(pill_window);
+    }
+
+    /// Publishes the pill's state and shows or hides its window.
+    fn publish(&self, state: &DictationPillState, visible: bool) {
+        let (app, window, was_visible) = {
+            let mut g = self.lock();
+            let changed = g.state != *state || g.visible != visible;
+            let was_visible = g.visible;
+            g.state = state.clone();
+            g.visible = visible;
+            if !changed {
+                return;
+            }
+            (g.pill_app.clone(), g.pill_window.clone(), was_visible)
+        };
+        if let Some(window) = window
+            && visible != was_visible
+        {
+            if visible {
+                window.place(
+                    rune::DisplayTarget::Primary,
+                    rune::OverlayPlacement::Edge {
+                        edge: rune::ScreenEdge::Bottom,
+                        margin: PILL_BOTTOM_MARGIN,
+                        align: rune::Align::Center,
+                        inset: 0.0,
+                    },
+                );
+                window.set_always_on_top(true);
+                window.show();
+            } else {
+                window.hide();
+            }
+        }
+        if let Some(app) = app {
+            app.wake();
+        }
+    }
+
+    fn send(&self, command: PillCommand) {
+        let main = {
+            let mut g = self.lock();
+            g.commands.push(command);
+            g.main.clone()
+        };
+        if let Some(main) = main {
+            main.wake();
+        }
+    }
+
+    fn drain(&self) -> Vec<PillCommand> {
+        std::mem::take(&mut self.lock().commands)
+    }
+}
+
+/// The pill window's state: a mirror of the main app's [`DictationPillState`].
+pub struct PillWindow {
+    bridge: Arc<PillBridge>,
+    /// NOTE S-final3: Retry's hover and keyboard focus, which reveal its "Retry" label.
+    retry_hover: bool,
+    retry_focus: bool,
+}
+
+fn pill_placeholder() -> PillWindow {
+    unreachable!("PillWindow is always constructed through its init")
+}
+
+/// The Rune spec for the pill: a hidden, non-activating, borderless 280×56 panel.
+pub fn pill_window_spec(bridge: Arc<PillBridge>) -> rune::WindowSpec<PillWindow> {
+    let spec = rune::AppSpec {
+        min_size: Some((0.0, 0.0)),
+        ..rune::AppSpec::new("Dictation", (PILL_WIDTH, PILL_HEIGHT), pill_placeholder, pill_view)
+    };
+    let app = rune::App::new(spec).init(move || PillWindow { bridge, retry_hover: false, retry_focus: false });
+    rune::WindowSpec::from_app(PILL_WINDOW_KEY, app)
+        .configured_options(rune::WindowOptions::launcher_panel().macos(|native| native.shadow(false)))
+}
+
+fn pill_view(w: &PillWindow, _cx: &mut rune::Cx<PillWindow>) -> rune::El {
+    let mut state = w.bridge.lock().state.clone();
+    state.retry_revealed = w.retry_hover || w.retry_focus;
+    let look = aiden_feature_settings::Look::fallback(false);
+    aiden_feature_voice::pill::dictation_pill_view_with_reveal(
+        &state,
+        |w: &mut PillWindow| w.bridge.send(PillCommand::Stop),
+        |w: &mut PillWindow| w.bridge.send(PillCommand::Retry),
+        |w: &mut PillWindow| w.bridge.send(PillCommand::Dismiss),
+        |w: &mut PillWindow, reveal| match reveal {
+            aiden_feature_voice::pill::RetryReveal::Hover(on) => w.retry_hover = on,
+            aiden_feature_voice::pill::RetryReveal::Focus(on) => w.retry_focus = on,
+        },
+        &look.p,
+        &look.t,
+    )
+}
+
+/// Live dictation words for on-device models that can keep up (`specFor(modelId).livePreview`):
+/// `renderer/lib/local-live-preview.ts` + `main/services/local-speech-live-core.ts`.
+///
+/// React taps the PCM recorder's 100 ms chunks; Rune's recorder exposes no sample tap, so the
+/// runner follows the recording file the OS recorder is writing (`AVAudioRecorder` writes 16 kHz
+/// mono PCM16 as it records). [`WavStreamTail`] reads the real header (CoreAudio pads it to
+/// 4 KiB), keeps partial frames for the next poll and converts any other format, so only audio
+/// reaches [`LivePreviewBuffer`]. One open handle and one bounded read per poll.
+///
+/// Like React's preview it is a courtesy: if the file can't be followed or a decode fails it
+/// stops, and the final transcription is unaffected. Stopping never cancels a decode in flight
+/// (`LivePreviewManager.stop` only marks the preview stopped): cancelling would retire the worker
+/// and make the final decode reload the model.
+struct LivePreviewRunner {
+    session_id: String,
+    capture_path: PathBuf,
+    /// The recording, once the recorder has created it.
+    file: Option<std::fs::File>,
+    /// Bytes of `capture_path` already handed to `tail`.
+    read_offset: u64,
+    tail: WavStreamTail,
+    buffer: LivePreviewBuffer,
+    host: Arc<NativeSpeechHost>,
+    request: LocalTranscribeRequest,
+    idle: Arc<Mutex<IdleUnload>>,
+    decode_in_flight: bool,
+    decode_tx: Sender<(usize, u64, u64, Result<String, String>)>,
+    decode_rx: Receiver<(usize, u64, u64, Result<String, String>)>,
+}
+
+impl LivePreviewRunner {
+    fn new(
+        session_id: String,
+        capture_path: PathBuf,
+        host: Arc<NativeSpeechHost>,
+        request: LocalTranscribeRequest,
+        idle: Arc<Mutex<IdleUnload>>,
+    ) -> Self {
+        let (decode_tx, decode_rx) = channel();
+        Self {
+            session_id,
+            capture_path,
+            file: None,
+            read_offset: 0,
+            tail: WavStreamTail::new(),
+            buffer: LivePreviewBuffer::new(),
+            host,
+            request,
+            idle,
+            decode_in_flight: false,
+            decode_tx,
+            decode_rx,
+        }
+    }
+
+    /// Reads what the recorder wrote since the last poll (at most ten seconds of 16 kHz PCM16)
+    /// into the preview buffer.
+    fn tail_capture_file(&mut self) {
+        use std::io::{Read, Seek, SeekFrom};
+        if !self.buffer.active() {
+            return;
+        }
+        if self.file.is_none() {
+            // The recorder creates the file when it starts; until then there is nothing to read.
+            self.file = std::fs::File::open(&self.capture_path).ok();
+        }
+        let Some(file) = self.file.as_mut() else { return };
+        let cap = aiden_voice::local_speech::live::MAX_LIVE_PREVIEW_PUSH_SAMPLES * 2;
+        let mut buf = Vec::with_capacity(cap);
+        let read = file
+            .seek(SeekFrom::Start(self.read_offset))
+            .and_then(|_| file.by_ref().take(cap as u64).read_to_end(&mut buf));
+        if read.is_err() || buf.is_empty() {
+            return;
+        }
+        self.read_offset += buf.len() as u64;
+        match self.tail.push(&buf) {
+            Ok(pcm) => {
+                self.buffer.push_pcm(&pcm);
+            }
+            // Not a recording the preview can follow: the final transcription still runs.
+            Err(_) => self.buffer.stop(),
+        }
+    }
+
+    /// `LivePreviewManager.stop`: publish nothing more; a decode in flight finishes in the lane.
+    fn stop(&mut self) {
+        self.buffer.stop();
+    }
+}
+
+/// The app's dictation runtime.
+pub struct DictationRuntime {
+    /// The serialized global dictation state machine.
+    pub coordinator: DictationCoordinator<DesktopDictationDeps>,
+    /// Gates concurrent start/cancel operations (`DictationOperationGate`).
+    pub gate: aiden_voice::operation_gate::DictationOperationGate,
+    recorder: Option<rune::Recorder>,
+    capture: Option<CaptureTarget>,
+    capture_voice: Option<VoiceProviderResolution>,
+    capture_audio_policy: Option<DictationHistoryAudioPolicy>,
+    live_preview: Option<LivePreviewRunner>,
+    jobs_tx: Sender<JobDone>,
+    jobs_rx: Receiver<JobDone>,
+    hold_rx: Receiver<HoldEvent>,
+    silence: Option<aiden_voice::vad::SilenceStopDetector>,
+    pending_jobs: usize,
+    last_press_at: u64,
+    composer_sequence: u64,
+    capture_dir: PathBuf,
+    last_failed: Option<FailedCapture>,
+    /// The pill window bridge (`None` until `rune_app` attaches it; headless runs keep state only).
+    pub pill: Arc<PillBridge>,
+    /// A Google key setup the Voice page asked for (`StartGoogleApiKeySetup`).
+    pub gemini_key_setup: Option<GeminiKeySetup>,
+    /// The History recording playing now (`afplay`), with its entry id.
+    pub playback: Option<(String, std::process::Child)>,
+    /// The on-device engines.
+    pub local: LocalVoice,
+    /// Linux XDG GlobalShortcuts portal supervisor (`LinuxDictationPortal`).
+    pub linux_portal: Arc<crate::dictation_linux::LinuxPortalHost>,
+    /// Hold-to-talk settings transaction (`DictationHoldSettingsTransaction`).
+    pub hold_settings_tx:
+        aiden_voice::hold_settings::DictationHoldSettingsTransaction<crate::dictation_linux::DesktopHoldPortal>,
+    /// History Retries running on background threads (`dictation:historyRetry`): entry id and
+    /// the delivered text or the error message.
+    history_retry_tx: Sender<(String, Result<String, String>)>,
+    history_retry_rx: Receiver<(String, Result<String, String>)>,
+    pending_history_retries: usize,
+    /// `playDictationCue` (the system player; tests record the cues instead).
+    pub cue_player: Box<dyn FnMut(aiden_voice::sounds::DictationCue) + Send>,
+}
+
+impl std::fmt::Debug for DictationRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DictationRuntime")
+            .field("stage", &self.coordinator.current_stage())
+            .field("capture", &self.capture)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DictationRuntime {
+    /// A runtime writing captures under `user_data/dictation-captures` and History under
+    /// `user_data/dictation-history`.
+    pub fn new(user_data: &Path, home: &Path, clock: Arc<dyn Clock>, platform: aiden_core::Platform) -> Self {
+        let (jobs_tx, jobs_rx) = channel();
+        let (hold_tx, hold_rx) = channel();
+        let (history_retry_tx, history_retry_rx) = channel();
+        let mut coordinator = DictationCoordinator::new(DesktopDictationDeps {
+            clock,
+            outbox: Vec::new(),
+            pill_visible: false,
+            timers: Vec::new(),
+            next_timer: 0,
+            settings: Object::new(),
+            voice: PressVoiceCheck::new(PreparedVoice(None, None)),
+            history_dir: user_data.join("dictation-history"),
+            paster: Box::new(SystemPaster::default()),
+            platform: aiden_voice::platform::dictation_platform_behavior(platform),
+            binding: None,
+            hold_watch: None,
+            hold_tx,
+            clipboard: Vec::new(),
+            cleaned: None,
+            logs: Vec::new(),
+        });
+        // The pill draws from main-process state: it is ready before the first press.
+        coordinator.ready();
+        // `resolveDictationPortalHelper`: the packaged GlobalShortcuts helper beside the app.
+        let portal_helper = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("aiden-global-shortcuts-portal")))
+            .filter(|helper| helper.is_file());
+        let linux_portal = Arc::new(crate::dictation_linux::LinuxPortalHost::new(home.to_str(), portal_helper));
+        let hold_settings_tx = aiden_voice::hold_settings::DictationHoldSettingsTransaction::new(
+            crate::dictation_linux::DesktopHoldPortal::new(Arc::clone(&linux_portal)),
+        );
+        Self {
+            coordinator,
+            gate: aiden_voice::operation_gate::DictationOperationGate::new(),
+            recorder: None,
+            capture: None,
+            capture_voice: None,
+            capture_audio_policy: None,
+            live_preview: None,
+            jobs_tx,
+            jobs_rx,
+            hold_rx,
+            silence: None,
+            pending_jobs: 0,
+            last_press_at: 0,
+            composer_sequence: 0,
+            last_failed: None,
+            capture_dir: user_data.join("dictation-captures"),
+            pill: Arc::new(PillBridge::default()),
+            gemini_key_setup: None,
+            playback: None,
+            local: LocalVoice::for_app(user_data),
+            linux_portal,
+            hold_settings_tx,
+            history_retry_tx,
+            history_retry_rx,
+            pending_history_retries: 0,
+            cue_player: {
+                let dir = user_data.join("dictation-captures");
+                Box::new(move |cue| crate::dictation_sounds::play_cue(&dir, cue))
+            },
+        }
+    }
+
+    /// Whether a composer live-preview session is currently active.
+    #[must_use]
+    pub fn live_preview_active(&self) -> bool {
+        self.live_preview.as_ref().is_some_and(|live| live.buffer.active())
+    }
+
+    /// Replaces the on-device engines (tests start the real app binary as the worker).
+    pub fn set_local_voice(&mut self, local: LocalVoice) {
+        self.local = local;
+    }
+
+    /// Replaces the paste delivery (tests stand in for `osascript` here).
+    pub fn set_paster(&mut self, paster: Box<dyn DictationPaster>) {
+        self.coordinator.deps_mut().paster = paster;
+    }
+
+    /// The paste delivery (the Accessibility check).
+    pub fn paster(&self) -> &dyn DictationPaster {
+        self.coordinator.deps().paster.as_ref()
+    }
+
+    /// The paste delivery (Accessibility request and settings).
+    pub fn paster_mut(&mut self) -> &mut dyn DictationPaster {
+        self.coordinator.deps_mut().paster.as_mut()
+    }
+
+    /// Puts `text` on the clipboard on the next poll (`navigator.clipboard.writeText`).
+    pub fn queue_copy(&mut self, text: String) {
+        self.coordinator.deps_mut().clipboard.push(text);
+    }
+
+    /// `stopPlayback`.
+    pub fn stop_playback(&mut self) {
+        if let Some((_, mut child)) = self.playback.take() {
+            // A recording that already finished has nothing to stop.
+            child.kill().ok();
+            child.wait().ok();
+        }
+    }
+
+    /// Whether the composer mic is recording.
+    pub fn composer_recording(&self) -> bool {
+        matches!(self.capture, Some(CaptureTarget::Composer { .. })) && self.recorder.is_some()
+    }
+
+    /// Whether the global pill is on screen.
+    pub fn pill_visible(&self) -> bool {
+        self.coordinator.deps().pill_visible
+    }
+
+    /// The coordinator's logged errors.
+    pub fn logs(&self) -> &[String] {
+        &self.coordinator.deps().logs
+    }
+
+    fn busy(&self) -> bool {
+        self.recorder.is_some()
+            || self.pending_jobs > 0
+            || self.pending_history_retries > 0
+            || !self.coordinator.deps().timers.is_empty()
+            || self.coordinator.current_stage() != DictationStage::Idle
+    }
+}
+
+fn settings_object(s: &App) -> Object {
+    s.services.settings.get_raw().unwrap_or_default()
+}
+
+fn has_key(s: &App, provider_id: &str) -> bool {
+    s.services
+        .provider_services
+        .providers
+        .get(provider_id)
+        .and_then(|p| s.services.provider_services.stored_key(&p))
+        .is_some_and(|k| !k.trim().is_empty())
+}
+
+/// `resolveVoiceProviderNow`: local-first resolution over the saved settings, the installed
+/// models, the engine, and key presence.
+pub fn resolve_voice_now(s: &App, settings: &Object) -> VoiceProviderResolution {
+    let installed: Vec<String> =
+        s.dictation.local.models().list_models().into_iter().filter(|m| m.installed).map(|m| m.id).collect();
+    let local_model_id =
+        settings.get("localVoiceModel").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned);
+    // `engineStatus(modelId)`: only asked when a model could run, so a profile without models
+    // never starts the worker.
+    let engine_ready = aiden_voice::budget::effective_local_model_id(local_model_id.as_deref(), &installed)
+        .and_then(aiden_voice::local_speech::catalog::speech_model)
+        .is_some_and(|spec| s.dictation.local.engine_status(spec.family).ready);
+    let scope = settings.get("geminiUsageScope").and_then(Value::as_str);
+    resolve_voice_provider(&VoiceProviderInputs {
+        explicit: settings.get("voiceProvider").and_then(Value::as_str).map(str::to_owned),
+        local_model_id,
+        installed_local_models: installed,
+        engine_ready,
+        has_openai_key: has_key(s, "openai"),
+        has_gemini_voice: has_key(s, aiden_shared::google_provider::GOOGLE_PROVIDER_ID)
+            && matches!(scope, Some("transcription_only" | "models_and_transcription")),
+    })
+}
+
+fn route_for(s: &App, voice: &VoiceProviderResolution) -> Route {
+    let provider_key = |id: &str| {
+        s.services
+            .provider_services
+            .providers
+            .get(id)
+            .and_then(|p| s.services.provider_services.stored_key(&p))
+            .map(|k| k.to_string())
+    };
+    match voice {
+        VoiceProviderResolution::ReadyCloud { provider: "gemini", .. } => Route::Gemini {
+            endpoint: GEMINI_INTERACTIONS_ENDPOINT.to_owned(),
+            key: provider_key(aiden_shared::google_provider::GOOGLE_PROVIDER_ID),
+        },
+        VoiceProviderResolution::ReadyCloud { .. } => {
+            let base_url = s
+                .services
+                .provider_services
+                .providers
+                .get("openai")
+                .map(|p| p.base_url)
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| OPENAI_DEFAULT_BASE_URL.to_owned());
+            Route::OpenAi { base_url, key: provider_key("openai") }
+        }
+        VoiceProviderResolution::ReadyLocal { model_id, .. } => Route::Local {
+            host: Arc::clone(&s.dictation.local.host),
+            request: local_request(&s.dictation.local, &settings_object(s), model_id).map(Box::new),
+        },
+        VoiceProviderResolution::NeedsSetup { .. } => {
+            Route::Local { host: Arc::clone(&s.dictation.local.host), request: None }
+        }
+    }
+}
+
+/// The cleanup model (`cleanupDictationTranscript`): the last chat model, unless it is an
+/// agent harness, which cannot serve a one-shot request outside a chat.
+fn cleanup_runtime(s: &App, settings: &Object) -> Option<aiden_chat_orchestration::title::TitleModelRuntime> {
+    if settings.get("dictationCleanup").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let provider_id = settings.get("lastProviderId").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+    if aiden_providers::remote_models::ACP_HARNESS_PROVIDER_IDS.contains(&provider_id) {
+        return None;
+    }
+    let model_id = settings.get("lastModel").and_then(Value::as_str).filter(|m| !m.is_empty())?;
+    s.services.pi_runtime.as_ref()?.title_runtime(provider_id, model_id).ok()
+}
+
+fn run_cleanup(
+    runtime: &aiden_chat_orchestration::title::TitleModelRuntime,
+    original: &str,
+    now_ms: f64,
+) -> Option<String> {
+    use aiden_pi_ai::{
+        AssistantMessageEvent, CacheRetention, Content, Context, Message, MessageContent, SimpleStreamOptions,
+        StopReason, UserMessage,
+    };
+    let context = Context {
+        system_prompt: Some(DICTATION_CLEANUP_SYSTEM_PROMPT.to_owned()),
+        messages: vec![Message::User(UserMessage {
+            content: MessageContent::Text(build_dictation_cleanup_user_prompt(original)),
+            timestamp: now_ms,
+        })],
+        tools: None,
+    };
+    let options = SimpleStreamOptions {
+        api_key: runtime.api_key.clone(),
+        temperature: Some(0.1),
+        sampling_params: None,
+        max_tokens: Some(1024.0),
+        cache_retention: Some(CacheRetention::None),
+        session_id: None,
+        headers: runtime.headers.clone(),
+        metadata: None,
+        tool_choice: None,
+        reasoning: None,
+        thinking_budgets: None,
+        user_agent: None,
+    };
+    let mut stream = runtime.streams.stream_simple(&runtime.model, &context, &options).ok()?;
+    let abort = stream.abort_handle();
+    // Count the waits down instead of reading a wall clock: each wait spends at most its step.
+    let mut left = CLEANUP_TIMEOUT;
+    let message = loop {
+        if left.is_zero() {
+            abort.abort();
+            return None;
+        }
+        let step = left.min(Duration::from_millis(200));
+        left = left.saturating_sub(step);
+        match stream.next_event_timeout(step) {
+            Ok(Some(AssistantMessageEvent::Done { message, .. })) => break message,
+            Ok(Some(AssistantMessageEvent::Error { .. }) | None) => return None,
+            Ok(Some(_)) | Err(_) => {}
+        }
+    };
+    if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
+        return None;
+    }
+    let text: Vec<&str> = message
+        .content
+        .iter()
+        .filter_map(|c| if let Content::Text(t) = c { Some(t.text.as_str()) } else { None })
+        .collect();
+    Some(sanitize_dictation_cleanup_output(Some(text.join("\n").trim()), original))
+}
+
+/// The global `dictation.toggle` shortcut (`toggleDictation`): debounced against key chatter.
+pub fn toggle(s: &mut App) {
+    let now = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+    if !aiden_voice::hotkey::should_accept_dictation_press(
+        s.dictation.last_press_at,
+        now,
+        aiden_voice::hotkey::DICTATION_PRESS_DEBOUNCE_MS,
+    ) {
+        return;
+    }
+    s.dictation.last_press_at = now;
+    let settings = settings_object(s);
+    if s.dictation.coordinator.current_stage() == DictationStage::Idle {
+        let voice = resolve_voice_now(s, &settings);
+        // `localVoicePreload` (default on) lets the press warm the model it resolved to.
+        let preload = settings.get("localVoicePreload").and_then(Value::as_bool) != Some(false);
+        let warm = match &voice {
+            VoiceProviderResolution::ReadyLocal { model_id, .. } if preload => {
+                local_request(&s.dictation.local, &settings, model_id)
+                    .map(|r| (Arc::clone(&s.dictation.local.host), r, Arc::clone(&s.dictation.local.idle)))
+            }
+            _ => None,
+        };
+        let prepared = s.dictation.coordinator.deps_mut().voice.deps_mut();
+        prepared.0 = Some(voice);
+        prepared.1 = warm;
+    }
+    s.dictation.coordinator.deps_mut().settings = settings;
+    s.dictation.coordinator.deps_mut().binding =
+        s.bindings().get(aiden_keymap::commands::CommandId::DictationToggle).map(str::to_owned);
+    s.dictation.coordinator.press();
+    apply_effects(s);
+}
+
+/// Cancels the global dictation (pill Dismiss, `cancelDictation`).
+pub fn cancel(s: &mut App) {
+    s.dictation.gate.cancel();
+    if let Some(mut live) = s.dictation.live_preview.take() {
+        live.stop();
+    }
+    s.dictation.coordinator.cancel();
+    apply_effects(s);
+}
+
+/// Runs `LocalVoicePreloader` on a background thread when `localVoicePreload` is on and a local
+/// model is installed; concurrent requests coalesce into at most one trailing pass.
+pub fn schedule_preload(s: &App) {
+    if s.dictation.local.preload_running.swap(true, Ordering::SeqCst) {
+        s.dictation.local.preload_again.store(true, Ordering::SeqCst);
+        return;
+    }
+    let settings = settings_object(s);
+    let enabled = settings.get("localVoicePreload").and_then(Value::as_bool) == Some(true);
+    let mgr = s.dictation.local.models();
+    let has_local_model = mgr.list_models().iter().any(|m| m.installed);
+    if !enabled || !has_local_model {
+        s.dictation.local.preload_running.store(false, Ordering::SeqCst);
+        return;
+    }
+    let resolution = resolve_voice_now(s, &settings);
+    let request = match &resolution {
+        VoiceProviderResolution::ReadyLocal { model_id, .. } => local_request(&s.dictation.local, &settings, model_id),
+        _ => None,
+    };
+    let host = Arc::clone(&s.dictation.local.host);
+    let idle = Arc::clone(&s.dictation.local.idle);
+    let running = Arc::clone(&s.dictation.local.preload_running);
+    let again = Arc::clone(&s.dictation.local.preload_again);
+    let wake = s.services.wake.clone();
+    std::thread::spawn(move || {
+        struct DesktopPreloadDeps {
+            enabled: bool,
+            has_local_model: bool,
+            resolution: VoiceProviderResolution,
+            host: Arc<NativeSpeechHost>,
+            request: Option<LocalTranscribeRequest>,
+            idle: Arc<Mutex<IdleUnload>>,
+        }
+        impl LocalVoicePreloadDeps for DesktopPreloadDeps {
+            fn enabled(&self) -> bool {
+                self.enabled
+            }
+            fn has_local_model(&self) -> bool {
+                self.has_local_model
+            }
+            fn resolve(&mut self) -> Result<VoiceProviderResolution, String> {
+                Ok(self.resolution.clone())
+            }
+            fn warm(&mut self, model_id: &str) -> Result<(), String> {
+                let Some(req) = self.request.as_ref().filter(|r| r.spec.id == model_id) else {
+                    return Ok(());
+                };
+                let _lease = ModelLease::begin(&self.idle);
+                self.host.warm(&req.spec, &req.model_directory, req.language.as_deref())
+            }
+            fn log(&mut self, _message: &str, _error: &str) {}
+        }
+        LocalVoicePreloader::new(DesktopPreloadDeps { enabled, has_local_model, resolution, host, request, idle })
+            .request();
+        running.store(false, Ordering::SeqCst);
+        // A request that came in meanwhile gets one more pass over the settings as they are now
+        // ("the last setting change always wins"): `poll` starts it on the UI thread.
+        if again.load(Ordering::SeqCst) {
+            wake.wake();
+        }
+    });
+}
+
+/// Triggers [`schedule_preload`] only when `patch` can change which on-device model is chosen
+/// (`localVoicePreloadRelevant`).
+pub fn maybe_preload_after_settings_patch(s: &App, patch: &Value) {
+    if let Some(obj) = patch.as_object()
+        && local_voice_preload_relevant(obj)
+    {
+        schedule_preload(s);
+    }
+}
+
+/// Starts or stops composer voice input (the composer mic, `useVoiceRecorder`).
+pub fn toggle_composer(s: &mut App) {
+    if s.dictation.composer_recording() {
+        stop_capture(s);
+        return;
+    }
+    if s.dictation.recorder.is_some() || s.dictation.coordinator.current_stage() != DictationStage::Idle {
+        return;
+    }
+    let settings = settings_object(s);
+    let voice = resolve_voice_now(s, &settings);
+    if let VoiceProviderResolution::NeedsSetup { reason } = voice {
+        s.toast_error_now(aiden_voice::budget::voice_setup_message(reason), None);
+        return;
+    }
+    s.dictation.composer_sequence += 1;
+    let session_id = format!("composer-{}", s.dictation.composer_sequence);
+    crate::hosts::voice::begin_composer_dictation(s, Some(session_id.clone()));
+    start_capture(s, CaptureTarget::Composer { session_id }, voice, None);
+}
+
+fn start_capture(
+    s: &mut App,
+    target: CaptureTarget,
+    voice: VoiceProviderResolution,
+    audio_policy: Option<DictationHistoryAudioPolicy>,
+) {
+    let Some(token) = s.dictation.gate.begin_start() else {
+        return;
+    };
+    let name = match &target {
+        CaptureTarget::Global { operation_id } => format!("dictation-{operation_id}.wav"),
+        CaptureTarget::Composer { session_id } => format!("{session_id}.wav"),
+    };
+    let capture_path = s.dictation.capture_dir.join(name);
+    // A missing folder surfaces when the recorder writes there.
+    std::fs::create_dir_all(&s.dictation.capture_dir).ok();
+    let recorder = rune::Recorder::to_file(&capture_path).sample_rate(SAMPLE_RATE).channels(1);
+    recorder.start();
+    if !s.dictation.gate.is_current(token) {
+        recorder.cancel();
+        return;
+    }
+    s.dictation.gate.finish_start(token);
+    // Start the recorder -> worker live-preview stream for composer on-device dictation.
+    if let (CaptureTarget::Composer { session_id }, VoiceProviderResolution::ReadyLocal { model_id, .. }) =
+        (&target, &voice)
+    {
+        let settings = settings_object(s);
+        // `supportsLivePreview`: only models fast enough to re-decode as the user speaks.
+        if let Some(request) =
+            local_request(&s.dictation.local, &settings, model_id).filter(|request| request.spec.live_preview)
+        {
+            s.dictation.live_preview = Some(LivePreviewRunner::new(
+                session_id.clone(),
+                capture_path,
+                Arc::clone(&s.dictation.local.host),
+                request,
+                Arc::clone(&s.dictation.local.idle),
+            ));
+        }
+    }
+    // `dictationSilenceStop`: the pill's VAD ends a global dictation after speech then silence.
+    let silence_stop = matches!(target, CaptureTarget::Global { .. })
+        && s.services.settings.get_raw().ok().and_then(|raw| raw.get("dictationSilenceStop").and_then(Value::as_bool))
+            == Some(true);
+    s.dictation.silence = silence_stop.then(aiden_voice::vad::SilenceStopDetector::default);
+    s.dictation.recorder = Some(recorder);
+    s.dictation.capture = Some(target);
+    s.dictation.capture_voice = Some(voice);
+    s.dictation.capture_audio_policy = audio_policy;
+}
+
+/// Stops the recorder and hands the audio to a transcription worker.
+fn stop_capture(s: &mut App) {
+    let (Some(recorder), Some(target)) = (s.dictation.recorder.take(), s.dictation.capture.take()) else { return };
+    s.dictation.silence = None;
+    if let Some(mut live) = s.dictation.live_preview.take() {
+        live.stop();
+    }
+    let voice = s.dictation.capture_voice.take();
+    let policy = s.dictation.capture_audio_policy.take();
+    if let CaptureTarget::Composer { .. } = &target {
+        // Keep the last live words visible and read-only until the final decode returns.
+        let preview = s.composer_dictation.stop_recording();
+        if !s.composer_dictation.live_preview.is_empty() {
+            s.composer.edit = rune::TextEdit::new(preview);
+        }
+    }
+    let recorded = recorder.stop().and_then(|rec| {
+        let bytes = std::fs::read(&rec.path).map_err(|e| e.to_string());
+        std::fs::remove_file(&rec.path).ok();
+        bytes.map(|b| (rec.duration, b))
+    });
+    match recorded {
+        Ok((duration, bytes)) => spawn_transcription(s, target, voice, policy, duration, bytes),
+        Err(error) => {
+            s.dictation.pending_jobs += 1;
+            // The receiver lives on the app; it is only gone during shutdown.
+            s.dictation
+                .jobs_tx
+                .send(JobDone {
+                    target,
+                    result: Err(format!("Couldn't record: {error}")),
+                    duration_seconds: 0.0,
+                    bytes: None,
+                    policy,
+                    voice,
+                    model_id: None,
+                })
+                .ok();
+        }
+    }
+}
+
+/// Transcribes `bytes` (16 kHz mono WAV) on a worker thread through the resolved provider,
+/// then runs the cleanup model when it applies.
+fn spawn_transcription(
+    s: &mut App,
+    target: CaptureTarget,
+    voice: Option<VoiceProviderResolution>,
+    policy: Option<DictationHistoryAudioPolicy>,
+    duration_seconds: f64,
+    bytes: Vec<u8>,
+) {
+    let settings = settings_object(s);
+    let route = voice
+        .as_ref()
+        .map_or_else(|| Route::Local { host: Arc::clone(&s.dictation.local.host), request: None }, |v| route_for(s, v));
+    let cleanup = match target {
+        CaptureTarget::Global { .. } => cleanup_runtime(s, &settings),
+        CaptureTarget::Composer { .. } => None,
+    };
+    let model = settings.get("voiceModel").and_then(Value::as_str).map(str::to_owned);
+    let language = settings.get("voiceLanguage").and_then(Value::as_str).map(str::to_owned);
+    let vocabulary = parse_dictation_vocabulary(settings.get("dictationVocabulary").unwrap_or(&Value::Null));
+    let tx = s.dictation.jobs_tx.clone();
+    let clock = Arc::clone(&s.env.clock);
+    let now_ms = clock.now_ms() as f64;
+    let started_ms = u64::try_from(clock.now_ms()).unwrap_or_default();
+    s.dictation.pending_jobs += 1;
+    // NOTE S-final3: an on-device decode holds a model lease until it finishes.
+    let lease =
+        matches!(route, Route::Local { request: Some(_), .. }).then(|| ModelLease::begin(&s.dictation.local.idle));
+    std::thread::spawn(move || {
+        let model_id = match &route {
+            Route::OpenAi { .. } => {
+                Some(aiden_voice::transcription::resolve_cloud_voice_model("openai", model.as_deref()))
+            }
+            Route::Gemini { .. } => Some(aiden_voice::transcription::GEMINI_TRANSCRIPTION_MODEL.to_owned()),
+            Route::Local { request, .. } => request.as_ref().map(|r| r.spec.id.to_owned()),
+        };
+        let budget_ms = aiden_voice::operation_gate::transcription_budget_ms(
+            if matches!(route, Route::Local { .. }) { "local" } else { "cloud" },
+            Some(duration_seconds),
+        );
+        let deadline = aiden_voice::operation_gate::DictationDeadline::new(budget_ms, started_ms);
+        let input = CloudTranscriptionInput {
+            bytes: &bytes,
+            mime_type: "audio/wav",
+            model: model.as_deref(),
+            language: language.as_deref(),
+            vocabulary: &vocabulary,
+            budget_ms: Some(budget_ms),
+        };
+        let text = match &route {
+            Route::OpenAi { base_url, key: Some(key) } => transcribe_openai(base_url, key, &input),
+            Route::OpenAi { key: None, .. } => {
+                Err("Set up OpenAI in Settings → Providers to use voice input.".to_owned())
+            }
+            Route::Gemini { endpoint, key: Some(key) } => transcribe_gemini(endpoint, key, &input),
+            Route::Gemini { key: None, .. } => {
+                Err("Set up Google Gemini in Settings → Providers to use voice input.".to_owned())
+            }
+            Route::Local { host, request: Some(request) } => transcribe_local(host, request, &bytes),
+            Route::Local { request: None, .. } => {
+                Err("The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.".to_owned())
+            }
+        };
+        let result = text
+            .and_then(|text| {
+                let after_ms = u64::try_from(clock.now_ms()).unwrap_or_default();
+                deadline.check_or_timeout(after_ms, None::<fn()>)?;
+                let cleaned = cleanup
+                    .as_ref()
+                    .filter(|_| !text.trim().is_empty())
+                    .and_then(|rt| run_cleanup(rt, text.trim(), now_ms));
+                Ok(Transcribed { text, cleaned })
+            })
+            // The pill's and the composer recorder's `voiceErrorMessage`: actionable, safe copy.
+            .map_err(|raw| aiden_voice::operation_gate::voice_error_message(&raw));
+        drop(lease);
+        // The app may have shut down; then nobody waits for this transcript.
+        tx.send(JobDone { target, result, duration_seconds, bytes: Some(bytes), policy, voice, model_id }).ok();
+    });
+}
+
+/// `transcribeLocalPcm16`: the recording as 16 kHz PCM16 through the speech worker.
+fn transcribe_local(host: &NativeSpeechHost, request: &LocalTranscribeRequest, wav: &[u8]) -> Result<String, String> {
+    let pcm = aiden_voice::wav_audio::decode_wav_to_pcm16_16k(wav)?;
+    host.transcribe(request, pcm).map(|t| t.text).map_err(|e| e.to_string())
+}
+
+fn pill_stage(payload: &DictationStatePayload) -> Option<DictationPillStage> {
+    Some(match payload.state.as_str() {
+        "recording" => DictationPillStage::Listening { preview: payload.message.clone().unwrap_or_default() },
+        "stopping" | "finalizing" | "fallback" | "fallback-consent" => DictationPillStage::Transcribing,
+        "delivering" => DictationPillStage::Cleaning,
+        "pasted" => DictationPillStage::Done { label: "Pasted".to_owned() },
+        "copied" => DictationPillStage::Done {
+            label: payload.message.clone().unwrap_or_else(|| "Copied to clipboard".to_owned()),
+        },
+        "error" => DictationPillStage::Error {
+            message: payload.message.clone().unwrap_or_else(|| "Dictation failed.".to_owned()),
+            retryable: payload.retryable,
+        },
+        "cancelled" => DictationPillStage::Idle,
+        _ => return None,
+    })
+}
+
+/// Applies the coordinator's broadcasts: recorder start/stop, pill state, pill visibility.
+fn apply_effects(s: &mut App) {
+    loop {
+        let outbox = std::mem::take(&mut s.dictation.coordinator.deps_mut().outbox);
+        if outbox.is_empty() {
+            break;
+        }
+        // `soundsEnabledRef`: `settings.dictationSounds === true`.
+        let sounds = settings_object(s).get("dictationSounds").and_then(Value::as_bool) == Some(true);
+        for payload in outbox {
+            if sounds && let Some(cue) = crate::dictation_sounds::cue_for_state(&payload.state) {
+                (s.dictation.cue_player)(cue);
+            }
+            match payload.state.as_str() {
+                "recording" => {
+                    if let (Some(op), Some(voice)) = (payload.operation_id.clone(), payload.voice.clone())
+                        && s.dictation.recorder.is_none()
+                    {
+                        start_capture(s, CaptureTarget::Global { operation_id: op }, voice, payload.history_capture);
+                        // The pill plays Start once the microphone opened.
+                        if sounds && s.dictation.recorder.is_some() {
+                            (s.dictation.cue_player)(aiden_voice::sounds::DictationCue::Start);
+                        }
+                    }
+                }
+                "stopping" => {
+                    if matches!(&s.dictation.capture, Some(CaptureTarget::Global { operation_id }) if Some(operation_id) == payload.operation_id.as_ref())
+                    {
+                        stop_capture(s);
+                    }
+                }
+                "cancelled" => {
+                    if matches!(s.dictation.capture, Some(CaptureTarget::Global { .. }))
+                        && let Some(recorder) = s.dictation.recorder.take()
+                    {
+                        recorder.cancel();
+                        s.dictation.capture = None;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(stage) = pill_stage(&payload) {
+                s.dictation_pill.saved_to_history = payload.saved_to_history;
+                s.dictation_pill.stage = stage;
+            }
+        }
+    }
+    let visible = s.dictation.coordinator.deps().pill_visible;
+    if !visible {
+        s.dictation_pill.stage = DictationPillStage::Idle;
+    }
+    s.dictation.pill.publish(&s.dictation_pill, visible);
+}
+
+/// `AppSpec::poll` hook: pill commands, recorder level, finished transcriptions, coordinator timers.
+pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
+    let mut changed = poll_gemini_key_setup(s, tx);
+    for command in s.dictation.pill.drain() {
+        changed = true;
+        match command {
+            PillCommand::Stop => s.dictation.coordinator.stop_recording(),
+            PillCommand::Retry => retry(s),
+            PillCommand::Dismiss => s.dictation.coordinator.cancel(),
+        }
+    }
+    while let Ok(event) = s.dictation.hold_rx.try_recv() {
+        changed = true;
+        match event {
+            HoldEvent::Released => s.dictation.coordinator.release(None),
+            HoldEvent::Failed => s.dictation.coordinator.on_hold_watch_failed(),
+        }
+    }
+    for portal_event in s.dictation.linux_portal.drain_events() {
+        changed = true;
+        match portal_event {
+            aiden_voice::portal::PortalEvent::Activated => toggle(s),
+            aiden_voice::portal::PortalEvent::Deactivated => s.dictation.coordinator.release(None),
+            aiden_voice::portal::PortalEvent::Lost => s.dictation.coordinator.on_hold_watch_failed(),
+        }
+    }
+    // The coalesced trailing preload pass (`createLocalVoicePreloader`'s `again`).
+    if !s.dictation.local.preload_running.load(Ordering::SeqCst)
+        && s.dictation.local.preload_again.swap(false, Ordering::SeqCst)
+    {
+        schedule_preload(s);
+    }
+    if s.dictation.live_preview.is_some() {
+        let now_ms = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+        let mut updates: Vec<(String, aiden_voice::local_speech::live::LiveTranscriptSnapshot)> = Vec::new();
+        let mut drop_live = false;
+        if let Some(live) = s.dictation.live_preview.as_mut() {
+            live.tail_capture_file();
+            while let Ok((window_end, started_at_ms, elapsed_ms, res)) = live.decode_rx.try_recv() {
+                live.decode_in_flight = false;
+                match res {
+                    Ok(text) => {
+                        if let Some(snapshot) = live.buffer.apply_decode(window_end, &text, started_at_ms, elapsed_ms) {
+                            updates.push((live.session_id.clone(), snapshot));
+                        }
+                    }
+                    // `LivePreviewManager`: a preview that can't keep up simply stops.
+                    Err(_) => {
+                        live.buffer.stop();
+                        drop_live = true;
+                    }
+                }
+            }
+            if !drop_live
+                && !live.decode_in_flight
+                && let Some((window_end, pcm)) = live.buffer.next_decode_window(now_ms)
+            {
+                live.decode_in_flight = true;
+                let host = Arc::clone(&live.host);
+                let request = live.request.clone();
+                let idle = Arc::clone(&live.idle);
+                let decode_tx = live.decode_tx.clone();
+                let clock = Arc::clone(&s.env.clock);
+                let started = now_ms;
+                std::thread::spawn(move || {
+                    let _lease = ModelLease::begin(&idle);
+                    let res = host.transcribe(&request, pcm).map(|t| t.text).map_err(|e| e.to_string());
+                    let ended = u64::try_from(clock.now_ms()).unwrap_or(started);
+                    // A stopped preview dropped its receiver; nobody waits for these words.
+                    decode_tx.send((window_end, started, ended.saturating_sub(started), res)).ok();
+                });
+            }
+        }
+        if drop_live {
+            s.dictation.live_preview = None;
+        }
+        for (session_id, snapshot) in updates {
+            if crate::hosts::voice::apply_composer_stream_text(s, &session_id, &snapshot.committed, &snapshot.tentative)
+            {
+                changed = true;
+            }
+        }
+    }
+    let mut silence_fired = false;
+    if let (Some(recorder), Some(detector)) = (&s.dictation.recorder, s.dictation.silence.as_mut()) {
+        // `analyserRms` reads normalized amplitude; the recorder reports its smoothed RMS in dBFS.
+        let rms = 10f64.powf(f64::from(recorder.level().rms_db()) / 20.0);
+        let now = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+        detector.sample(rms, now, || silence_fired = true);
+    }
+    if silence_fired {
+        s.dictation.silence = None;
+        s.dictation.coordinator.stop_recording();
+        changed = true;
+    }
+    if let Some(recorder) = &s.dictation.recorder {
+        let level = (recorder.level().meter() * 100.0).clamp(0.0, 100.0) as u8;
+        if level != s.dictation_pill.level_percent {
+            s.dictation_pill.level_percent = level;
+            changed = true;
+        }
+        if let rune::RecorderState::Failed(message) = recorder.state() {
+            let message = format!("Couldn't record: {message}");
+            match s.dictation.capture.take() {
+                Some(CaptureTarget::Global { operation_id }) => {
+                    s.dictation.recorder = None;
+                    s.dictation.coordinator.error(&message, &operation_id, None);
+                }
+                Some(CaptureTarget::Composer { .. }) => {
+                    s.dictation.recorder = None;
+                    s.dictation.live_preview = None;
+                    s.composer_dictation = Default::default();
+                    s.toast_error_now(&message, None);
+                }
+                None => s.dictation.recorder = None,
+            }
+            changed = true;
+        }
+    }
+    while let Ok(done) = s.dictation.jobs_rx.try_recv() {
+        s.dictation.pending_jobs = s.dictation.pending_jobs.saturating_sub(1);
+        changed = true;
+        finish_job(s, done);
+    }
+    while let Ok((id, result)) = s.dictation.history_retry_rx.try_recv() {
+        s.dictation.pending_history_retries = s.dictation.pending_history_retries.saturating_sub(1);
+        finish_history_retry(s, &id, result);
+        changed = true;
+    }
+    // `localModels:progress`: the model manager's bars follow the running downloads.
+    if s.dictation.local.downloading() {
+        let progress = s.dictation.local.download_progress();
+        if progress != s.voice_ui.local_voice.progress {
+            s.voice_ui.local_voice.progress = progress;
+            changed = true;
+        }
+        tx.wake_after(ACTIVE_POLL);
+    }
+    // A model delete running off the UI thread settles here (`crate::hosts::voice`).
+    if !s.voice_ui.local_voice.deleting.is_empty() {
+        changed |= crate::hosts::voice::settle_model_deletes(s);
+        if !s.voice_ui.local_voice.deleting.is_empty() {
+            tx.wake_after(ACTIVE_POLL);
+        }
+    }
+    let now_ms = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+    // The last lease's end arms the idle unload from `localVoiceIdleUnloadMinutes`.
+    let idle_ms =
+        || aiden_voice::preferences::local_voice_idle_unload_ms(settings_object(s).get("localVoiceIdleUnloadMinutes"));
+    if let Some(wait) = s.dictation.local.poll_idle_unload(now_ms, idle_ms) {
+        tx.wake_after(wait);
+    }
+    // The Settings page's engine probe ("Checking…") settles when the worker answers.
+    if s.voice_ui.local_voice.engine_checking {
+        let refreshed = crate::hosts::voice::hydrate_voice_ui(s);
+        if refreshed.local_voice.engine_checking {
+            tx.wake_after(ACTIVE_POLL);
+        } else {
+            s.voice_ui.local_voice.engine_checking = false;
+            s.voice_ui.local_voice.engine_error = refreshed.local_voice.engine_error;
+            s.voice_ui.voice_input.resolution = refreshed.voice_input.resolution;
+            changed = true;
+        }
+    }
+    let now = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+    let due: Vec<TimerId> =
+        s.dictation.coordinator.deps().timers.iter().filter(|(_, at)| *at <= now).map(|(id, _)| *id).collect();
+    for id in due {
+        s.dictation.coordinator.deps_mut().timers.retain(|(t, _)| *t != id);
+        s.dictation.coordinator.fire_timer(id);
+        changed = true;
+    }
+    if changed {
+        apply_effects(s);
+    }
+    for text in std::mem::take(&mut s.dictation.coordinator.deps_mut().clipboard) {
+        tx.copy(text);
+    }
+    // `element.onended`: a finished History recording stops showing Stop playback.
+    if let Some((id, child)) = s.dictation.playback.as_mut() {
+        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+            if s.voice_ui.history.playing_id.as_deref() == Some(id.as_str()) {
+                s.voice_ui.history.playing_id = None;
+            }
+            s.dictation.playback = None;
+            changed = true;
+        } else {
+            tx.wake_after(ACTIVE_POLL);
+        }
+    }
+    if s.dictation.busy() {
+        tx.wake_after(ACTIVE_POLL);
+    }
+    changed
+}
+
+/// The pill's Retry (`retryDictation`): the coordinator opens a new operation and the kept audio
+/// is transcribed again.
+pub fn retry(s: &mut App) {
+    let Some(failed) = s.dictation.last_failed.take() else { return };
+    s.dictation.coordinator.deps_mut().settings = settings_object(s);
+    match s.dictation.coordinator.retry(&failed.operation_id) {
+        Some(operation_id) => {
+            apply_effects(s);
+            spawn_transcription(
+                s,
+                CaptureTarget::Global { operation_id },
+                failed.voice,
+                failed.policy,
+                failed.duration_seconds,
+                failed.bytes,
+            );
+        }
+        None => apply_effects(s),
+    }
+}
+
+fn finish_job(s: &mut App, done: JobDone) {
+    match done.target {
+        CaptureTarget::Global { operation_id } => {
+            s.dictation.coordinator.deps_mut().settings = settings_object(s);
+            let failed = done.result.is_err();
+            // `dictationHistoryCapture`: audio goes to History for every dictation (`all`) or
+            // only for failures (`failed`, the default).
+            let keep = match done.policy {
+                Some(DictationHistoryAudioPolicy::All) => true,
+                Some(DictationHistoryAudioPolicy::Failed) => failed,
+                _ => false,
+            };
+            let audio = done.bytes.as_deref().filter(|_| keep);
+            let capture: Option<ParsedDictationCapture> =
+                parse_dictation_capture(Some(done.duration_seconds), done.model_id.as_deref(), audio);
+            match done.result {
+                Ok(t) => {
+                    s.dictation.coordinator.deps_mut().cleaned = t.cleaned.map(|c| (t.text.trim().to_owned(), c));
+                    s.dictation.coordinator.result(&t.text, &operation_id, capture);
+                }
+                Err(message) => {
+                    if let Some(bytes) = done.bytes {
+                        s.dictation.last_failed = Some(FailedCapture {
+                            operation_id: operation_id.clone(),
+                            bytes,
+                            duration_seconds: done.duration_seconds,
+                            policy: done.policy,
+                            voice: done.voice,
+                        });
+                    }
+                    s.dictation.coordinator.error(&message, &operation_id, capture);
+                }
+            }
+        }
+        CaptureTarget::Composer { .. } => {
+            let committed = s.composer_dictation.committed_live.clone();
+            match done.result {
+                Ok(t) => {
+                    let recovered =
+                        aiden_voice::operation_gate::recover_committed_live_transcript(Some(&t.text), Some(&committed));
+                    if !recovered.is_empty() {
+                        crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
+                    } else {
+                        let restored = s.composer_dictation.cancel();
+                        s.composer.edit = rune::TextEdit::new(restored);
+                        s.toast_error_now("No speech detected.", None);
+                    }
+                }
+                Err(message) => {
+                    let recovered =
+                        aiden_voice::operation_gate::recover_committed_live_transcript(None, Some(&committed));
+                    if !recovered.is_empty() {
+                        crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
+                    } else {
+                        let restored = s.composer_dictation.cancel();
+                        s.composer.edit = rune::TextEdit::new(restored);
+                        s.toast_error_now(&message, None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One History Retry (`retryDictationHistoryEntry`'s deps), run off the UI thread: the voice and
+/// credentials were resolved on the main thread when Retry was pressed.
+struct HistoryRetryDeps {
+    store: DictationHistoryStore,
+    voice: RetryVoice,
+    route: Route,
+    model: Option<String>,
+    language: Option<String>,
+    vocabulary: Vec<String>,
+    dictionary: Vec<aiden_voice::dictionary::DictationDictionaryEntry>,
+    clipboard: Option<String>,
+}
+
+impl DictationHistoryRetryDeps for HistoryRetryDeps {
+    fn get_entry(&self, id: &str) -> Result<Option<aiden_voice::history_store::DictationHistoryEntry>, String> {
+        self.store.get(id)
+    }
+
+    fn read_audio(&self, id: &str) -> Result<Option<aiden_voice::history_store::DictationAudio>, String> {
+        self.store.read_audio(id)
+    }
+
+    fn complete_retry(
+        &mut self,
+        id: &str,
+        text: &str,
+        raw_text: Option<&str>,
+        provider: aiden_voice::history::DictationHistoryProvider,
+        model_id: Option<&str>,
+    ) -> Result<(), String> {
+        self.store.complete_retry(id, text, raw_text, provider, model_id)
+    }
+
+    fn fail_retry(&mut self, id: &str, error: &str) -> Result<(), String> {
+        self.store.fail_retry(id, error)
+    }
+
+    fn resolve_voice(&mut self) -> Result<RetryVoice, String> {
+        Ok(self.voice.clone())
+    }
+
+    fn transcribe_local(&mut self, pcm: &[i16], _model_id: &str) -> Result<String, String> {
+        match &self.route {
+            Route::Local { host, request: Some(request) } => {
+                host.transcribe(request, pcm.to_vec()).map(|t| t.text).map_err(|e| e.to_string())
+            }
+            _ => Err(LOCAL_MODEL_MISSING.to_owned()),
+        }
+    }
+
+    fn transcribe_cloud(
+        &mut self,
+        audio_base64: &str,
+        mime_type: &str,
+        _provider: aiden_voice::history::DictationHistoryProvider,
+    ) -> Result<String, String> {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(audio_base64).map_err(|e| e.to_string())?;
+        let input = CloudTranscriptionInput {
+            bytes: &bytes,
+            mime_type,
+            model: self.model.as_deref(),
+            language: self.language.as_deref(),
+            vocabulary: &self.vocabulary,
+            budget_ms: None,
+        };
+        match &self.route {
+            Route::OpenAi { base_url, key: Some(key) } => transcribe_openai(base_url, key, &input),
+            Route::Gemini { endpoint, key: Some(key) } => transcribe_gemini(endpoint, key, &input),
+            Route::OpenAi { key: None, .. } => Err(OPENAI_KEY_MISSING.to_owned()),
+            Route::Gemini { key: None, .. } => Err(GEMINI_KEY_MISSING.to_owned()),
+            Route::Local { .. } => Err(LOCAL_MODEL_MISSING.to_owned()),
+        }
+    }
+
+    fn apply_dictionary(&self, text: &str) -> String {
+        apply_dictation_dictionary(text, &self.dictionary)
+    }
+
+    fn write_clipboard(&mut self, text: &str) {
+        self.clipboard = Some(text.to_owned());
+    }
+
+    fn cloud_model_id(&self, provider: aiden_voice::history::DictationHistoryProvider) -> Option<String> {
+        Some(match provider {
+            aiden_voice::history::DictationHistoryProvider::Gemini => {
+                aiden_voice::transcription::GEMINI_TRANSCRIPTION_MODEL.to_owned()
+            }
+            _ => aiden_voice::transcription::resolve_cloud_voice_model("openai", self.model.as_deref()),
+        })
+    }
+}
+
+const OPENAI_KEY_MISSING: &str = "Set up OpenAI in Settings → Providers to use voice input.";
+const GEMINI_KEY_MISSING: &str = "Set up Google Gemini in Settings → Providers to use voice input.";
+const LOCAL_MODEL_MISSING: &str =
+    "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.";
+
+/// History's Retry (`dictation:historyRetry`): transcribes the saved recording again with the
+/// current voice settings, applies the dictionary, copies the text and updates the entry. The
+/// row stays busy until the background job answers.
+pub fn retry_history_entry(s: &mut App, id: String) {
+    if !s.voice_ui.history.busy_ids.insert(id.clone()) {
+        return;
+    }
+    let settings = settings_object(s);
+    let resolution = resolve_voice_now(s, &settings);
+    let voice = match &resolution {
+        VoiceProviderResolution::ReadyLocal { model_id, .. } => RetryVoice::Local { model_id: model_id.clone() },
+        VoiceProviderResolution::ReadyCloud { provider: "gemini", .. } => RetryVoice::Gemini,
+        VoiceProviderResolution::ReadyCloud { .. } => RetryVoice::Openai,
+        VoiceProviderResolution::NeedsSetup { reason } => {
+            RetryVoice::NeedsSetup(aiden_voice::budget::voice_setup_message(*reason).to_owned())
+        }
+    };
+    let mut deps = HistoryRetryDeps {
+        store: history_store(&s.paths.user_data, s.env.clock.clone(), resolve_dictation_history_policy(&settings)),
+        voice,
+        route: route_for(s, &resolution),
+        model: settings.get("voiceModel").and_then(Value::as_str).map(str::to_owned),
+        language: settings.get("voiceLanguage").and_then(Value::as_str).map(str::to_owned),
+        vocabulary: parse_dictation_vocabulary(settings.get("dictationVocabulary").unwrap_or(&Value::Null)),
+        dictionary: parse_dictation_dictionary(settings.get("dictationDictionary").unwrap_or(&Value::Null)),
+        clipboard: None,
+    };
+    let tx = s.dictation.history_retry_tx.clone();
+    s.dictation.pending_history_retries += 1;
+    std::thread::spawn(move || {
+        let result = retry_dictation_history(&mut deps, &id, None);
+        // The text reaches the clipboard on the UI thread (`clipboard.writeText`).
+        let result = result.map(|text| deps.clipboard.unwrap_or(text));
+        tx.send((id, result)).ok();
+    });
+}
+
+fn finish_history_retry(s: &mut App, id: &str, result: Result<String, String>) {
+    use aiden_feature_voice::history::{HISTORY_RETRY_DONE, HISTORY_RETRY_FAILED};
+    s.voice_ui.history.busy_ids.remove(id);
+    match result {
+        Ok(text) => {
+            s.dictation.queue_copy(text);
+            s.toast_now(crate::app::ToastKind::Success, HISTORY_RETRY_DONE, None);
+        }
+        Err(message) => {
+            let message = message.trim();
+            s.toast_error_now(if message.is_empty() { HISTORY_RETRY_FAILED } else { message }, None);
+        }
+    }
+    let settings = settings_object(s);
+    let store = history_store(&s.paths.user_data, s.env.clock.clone(), resolve_dictation_history_policy(&settings));
+    s.voice_ui.history.items = Some(store.list().unwrap_or_default());
+}
+
+/// NOTE S-final3. Rust-only (TS `local-speech-idle-unload.test.ts` drives the policy; these drive
+/// the desktop's use of it): model leases from warm-ups and decodes gate the idle unload.
+#[cfg(test)]
+mod idle_unload_tests {
+    use super::*;
+
+    fn voice() -> (tempfile::TempDir, LocalVoice) {
+        let temp = tempfile::tempdir().unwrap();
+        let command = SpeechWorkerCommand { program: PathBuf::from("/nonexistent/aiden-worker"), args: Vec::new() };
+        let voice = LocalVoice::with_command(temp.path(), command, temp.path().join("silero.onnx"));
+        (temp, voice)
+    }
+
+    #[test]
+    fn the_last_model_lease_arms_the_idle_unload_and_a_new_lease_cancels_it() {
+        let (_temp, voice) = voice();
+        let minute = Some(60_000);
+        // A warm-up and a decode overlap: the decode ending first arms nothing.
+        let warm = ModelLease::begin(&voice.idle);
+        let decode = ModelLease::begin(&voice.idle);
+        drop(decode);
+        assert_eq!(voice.poll_idle_unload(1_000, || minute), None);
+        assert!(!voice.idle_unload_armed(), "a lease still in flight keeps the model");
+        // The last lease ends: the period is read and the timer runs from now.
+        drop(warm);
+        assert_eq!(voice.poll_idle_unload(2_000, || minute), Some(Duration::from_millis(60_000)));
+        assert_eq!(voice.poll_idle_unload(32_000, || unreachable!()), Some(Duration::from_millis(30_000)));
+        // A new use cancels the pending unload.
+        let again = ModelLease::begin(&voice.idle);
+        assert_eq!(voice.poll_idle_unload(70_000, || minute), None);
+        assert!(!voice.idle_unload_armed());
+        drop(again);
+        assert_eq!(voice.poll_idle_unload(70_000, || minute), Some(Duration::from_millis(60_000)));
+        // It fires once, then nothing is armed until the model is used again.
+        assert_eq!(voice.poll_idle_unload(130_000, || minute), None);
+        assert!(!voice.idle_unload_armed());
+        voice.reconfigure_idle();
+        assert_eq!(voice.poll_idle_unload(131_000, || minute), None, "an unloaded model has nothing to re-arm");
+    }
+
+    #[test]
+    fn a_changed_idle_period_re_arms_from_now_and_never_keeps_the_model() {
+        let (_temp, voice) = voice();
+        drop(ModelLease::begin(&voice.idle));
+        assert_eq!(voice.poll_idle_unload(0, || Some(600_000)), Some(Duration::from_millis(600_000)));
+        voice.reconfigure_idle();
+        assert_eq!(voice.poll_idle_unload(10_000, || Some(60_000)), Some(Duration::from_millis(60_000)));
+        voice.reconfigure_idle();
+        assert_eq!(voice.poll_idle_unload(20_000, || None), None, "Never keeps the model loaded");
+        assert!(!voice.idle_unload_armed());
+    }
+}

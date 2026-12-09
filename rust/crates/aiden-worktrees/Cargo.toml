@@ -1,0 +1,31 @@
+[package]
+name = "aiden-worktrees"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Managed worktrees: admission, capacity, creation, snapshots, removal journal, deletion recovery, first-message worktrees and the confinement-safe file helper."
+
+[dependencies]
+aiden-approvals.workspace = true
+aiden-config.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-git = { path = "../aiden-git" }
+aiden-json.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-hooks.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

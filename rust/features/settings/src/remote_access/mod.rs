@@ -25,8 +25,8 @@ pub use polling::{
 };
 pub use request_sheet::{
     NextPairingRequest, PAIRING_ALLOW_ARM_MS, RemotePairingRequestPrompt, accept_connection_requests_field,
-    format_countdown, format_pairing_match_code, next_pairing_request, pairing_request_seconds_left,
-    pairing_request_sheet_body, parse_iso_timestamp_ms,
+    format_countdown, format_pairing_match_code, next_pairing_request, pairing_request_overlay,
+    pairing_request_seconds_left, pairing_request_sheet_body, parse_iso_timestamp_ms,
 };
 pub use view::{close_open_pairing, page, sync_remote_snapshot, tick_live_poll};
 
@@ -201,6 +201,16 @@ pub struct RemoteAccessUi {
     pub poller: RemoteSettingsPoller,
     /// Whether the open Settings → Remote Access page holds a live poll observer.
     pub live_poll_mounted: bool,
+    /// The app-wide connection-request approval sheet (`PairingRequestSheet`).
+    pub pairing_request_dialog: DialogState,
+    /// Requests the person already answered this session.
+    pub pairing_request_answered: Vec<String>,
+    /// The answer still being applied.
+    pub pairing_request_pending: Option<String>,
+    /// When each shown request first appeared (Allow arms after one second).
+    pub pairing_request_seen: Vec<(String, i64)>,
+    /// Requests whose Allow is live.
+    pub pairing_request_armed: Vec<String>,
 }
 
 impl Default for RemoteAccessUi {
@@ -238,6 +248,11 @@ impl Default for RemoteAccessUi {
             add_device_menu_open: false,
             poller: RemoteSettingsPoller::new(),
             live_poll_mounted: false,
+            pairing_request_dialog: DialogState::default(),
+            pairing_request_answered: Vec::new(),
+            pairing_request_pending: None,
+            pairing_request_seen: Vec::new(),
+            pairing_request_armed: Vec::new(),
         }
     }
 }

@@ -14,6 +14,7 @@ mod composer_edit_last;
 mod composer_restore_unsent;
 mod composer_slash_palette;
 mod context_meter;
+mod goal_bar;
 mod slash_command_performance;
 mod spending_limit_notice;
 mod todo_panel;

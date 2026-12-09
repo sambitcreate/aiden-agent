@@ -44,6 +44,10 @@ impl ComposerHost for App {
     fn send(&mut self, draft: SubmittedDraft, mode: SendMode) -> Result<(), String> {
         match mode {
             SendMode::Send => {
+                // NOTE R-worktrees: a New worktree draft's first send creates its worktree first.
+                if crate::worktree_send::begin(self, &draft)? {
+                    return Ok(());
+                }
                 let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
                 let chat_id = self.composer_chat_id();
                 if let Err(err) = self.send_message_with_skill(&draft.text, draft.attachments, draft.skill) {
@@ -206,23 +210,12 @@ impl ComposerHost for App {
                     .on_press(|_, _| {})
                     .build(p, t),
             );
-        } else if self.environment_ui.git_probe.is_repo
-            && let Some(branch) = &self.environment_ui.git_probe.branch
-        {
-            items.push(
-                // `GitBranchPicker`'s composer trigger: transparent small, `gap-1.5 px-2`,
-                // `GitBranch` icon in `text-tertiary`, disabled while the chat generates.
-                aiden_ui::components::button::Button::<App>::new("composer-branch-summary", branch.clone())
-                    .variant(aiden_ui::components::button::Variant::Transparent)
-                    .size(aiden_ui::components::button::Size::Small)
-                    .icon(&aiden_icons::lucide::GIT_BRANCH)
-                    .tint(p.text3)
-                    .gap(6.0)
-                    .padding(8.0)
-                    .disabled(self.composer_snap.is_generating)
-                    .on_press(|_, _| {})
-                    .build(p, t),
-            );
+        } else if let Some(branch_chip) = crate::workspace_folder::started_chat_branch_chip(self, p, t) {
+            items.push(branch_chip);
+            // NOTE R-github: `ChatPullRequestsChip` follows the branch chip (`composer.tsx`).
+            if let Some(chip) = crate::github_pr::composer_chip(self, p, t) {
+                items.push(chip);
+            }
         }
         if items.is_empty() {
             return None;
@@ -234,7 +227,33 @@ impl ComposerHost for App {
         Some(r)
     }
     fn answer_question(&mut self, response: AskUserQuestionResponse) {
-        self.services.extensions.respond_question(&response.prompt_id, &response);
+        let open_chat = self.open_chat_id().map(str::to_owned);
+        if let Some(chat_id) = open_chat.as_deref()
+            && !self.turns.pending_questions.contains_key(chat_id)
+            && let Some(wait_id) = self.turns.recovered_question_waits.get(chat_id).cloned()
+            && wait_id == response.prompt_id
+        {
+            if response.cancelled {
+                crate::turns::interrupted::dismiss_recovered_question(self, chat_id, &wait_id);
+            } else if let Some(prompt) = self.composer_snap.question.clone() {
+                crate::turns::interrupted::submit_recovered_question_answer(
+                    self, chat_id, &wait_id, &prompt, &response,
+                );
+            }
+            return;
+        }
+        if !self.services.extensions.respond_question(&response.prompt_id, &response) {
+            // A phone turn's question shown in the window (`respondQuestionFromHost`).
+            let chat_id = self
+                .turns
+                .pending_questions
+                .iter()
+                .find(|(_, prompt)| prompt.prompt_id == response.prompt_id)
+                .map(|(chat_id, _)| chat_id.clone());
+            if let Some(chat_id) = chat_id {
+                self.services.extensions.respond_remote_question_from_host(&chat_id, &response);
+            }
+        }
         self.turns.pending_questions.retain(|_, p| p.prompt_id != response.prompt_id);
         self.composer.question.submitting = false;
         self.sync();
@@ -250,6 +269,35 @@ impl ComposerHost for App {
                 }
             }
             "btw" => crate::turns::btw::start_btw_from_slash(self, argument),
+            // `/worktree [branch]` (`createWorktreeFromSlash`): a draft opens New worktree; a
+            // started chat opens the branch menu ready to name an isolated worktree.
+            "worktree" => {
+                let branch = argument.trim();
+                if self.open_chat_id().is_some() {
+                    if self.environment_ui.git_probe.unborn {
+                        // `openManagedWorktree` needs a commit to branch from.
+                    } else if branch.is_empty() {
+                        // No name: the composer picker opens on its worktree form, empty.
+                        self.environment_ui.branch_picker_open = true;
+                        self.environment_ui.create_worktree_open = true;
+                        self.environment_ui.create_branch_open = false;
+                        self.environment_ui.branch_picker_programmatic = true;
+                        self.environment_ui.branch_picker_from_composer = true;
+                        self.environment_ui.new_branch_name = rune::TextEdit::new("");
+                    } else if self.create_worktree_from_branch(branch) {
+                        // A named branch is created at once (`createWorktreeFromSlash`).
+                        self.toast_now(aiden_ui::toast::ToastKind::Success, "Isolated worktree created", None);
+                    }
+                } else {
+                    crate::worktree_send::select_new_worktree(self);
+                    if !branch.is_empty() {
+                        crate::worktree_send::update_worktree(self, None, None, Some(Some(branch)));
+                    }
+                    self.workspace_folder.branch_menu_open = true;
+                    self.workspace_folder.branch_menu_programmatic = true;
+                }
+                self.sync();
+            }
             // `copyLatestResponse` (`/copy`, action `copy-latest`): needs this frame's clipboard.
             "copy" => {
                 if let Some(id) = self.open_chat_id().map(str::to_owned) {
@@ -275,6 +323,78 @@ impl ComposerHost for App {
             "fork" => {
                 if let Some(id) = self.open_chat_id().map(str::to_owned) {
                     self.chat_copy_export.pending = Some(crate::chat_copy_export::PendingChatAction::ForkPicker(id));
+                }
+            }
+            // `/goal [objective|pause|resume|clear]` (`composer.tsx` `goal:`): bare `/goal` shows
+            // the current goal; `pause`/`resume`/`clear` act on it; an objective queues the goal
+            // for send through `turns/mod.rs` (`queue_goal_for_send`).
+            "goal" => {
+                let arg = argument.trim();
+                let raw = if arg.is_empty() { "/goal".to_owned() } else { format!("/goal {arg}") };
+                let Some(cmd) = aiden_goals::parse_goal_command(&raw) else { return };
+                let chat_id = self.composer_chat_id();
+                match cmd {
+                    aiden_goals::GoalCommand::Set { .. } => {
+                        if self.open_chat_busy() || queue::queued_count(self, &chat_id) > 0 {
+                            self.toast_now(
+                                aiden_ui::toast::ToastKind::Info,
+                                "Finish the current answer first, then set the goal.",
+                                None,
+                            );
+                            return;
+                        }
+                        let prepared = match crate::workspaces::prepare_no_workspace_send(self) {
+                            Ok(p) => p,
+                            Err(err) => {
+                                self.toast_error_now(&err, None);
+                                return;
+                            }
+                        };
+                        let attachments = std::mem::take(&mut self.composer.attachments);
+                        let skill = self.composer.skill_selection.selected.take();
+                        let chat_id = self.composer_chat_id();
+                        if let Err(err) = self.send_message_with_skill(&raw, attachments, skill) {
+                            crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
+                            self.toast_error_now(&err, None);
+                        }
+                    }
+                    other => {
+                        // `goal_command` already surfaces `GoalCommand::Invalid` as an info toast.
+                        drop(self.goal_command(&chat_id, other));
+                    }
+                }
+            }
+            // `/until <check>` (`composer.tsx` `followThrough: "until"`).
+            "until" => {
+                let check = argument.trim();
+                if check.is_empty() {
+                    self.toast_now(
+                        aiden_ui::toast::ToastKind::Info,
+                        "Add the check after /until, for example /until npm test.",
+                        None,
+                    );
+                    return;
+                }
+                let chat_id = self.composer_chat_id();
+                if let Err(err) = self.set_goal_check(&chat_id, check) {
+                    self.toast_error_now(&err, None);
+                }
+            }
+            // `/follow` (`composer.tsx` `followThrough: "follow"`): follow this chat's current PR.
+            "follow" => {
+                let Some(chat_id) = self.open_chat_id().map(str::to_owned) else { return };
+                match crate::github_pr::follow_current_pull_request(self, &chat_id) {
+                    Ok(()) => {
+                        self.toast_now(
+                            aiden_ui::toast::ToastKind::Success,
+                            "Following this pull request. The chat hears about failed checks, conflicts and reviews.",
+                            None,
+                        );
+                        self.sync();
+                    }
+                    Err(err) => {
+                        self.toast_error_now(&err, None);
+                    }
                 }
             }
             _ => {}
@@ -308,6 +428,33 @@ impl ComposerHost for App {
             has_authenticated_provider: self.providers.list.iter().any(|p| p.needs_key && p.has_key),
             has_workspace: crate::workspaces::effective_composer_workspace_id(self).is_some(),
             idle: !self.open_chat_busy(),
+            // `/worktree`: a draft in a repository can make one; the composer's own branch state
+            // says why not when it cannot (`slashCommandAvailability`'s worktree context).
+            // React: `workspace?.folderPath && gitBranch && onCreateGitWorktree && !gitUnborn`, on
+            // a started chat as on a draft (a started chat reads the chat workspace's Git probe).
+            has_managed_worktree_flow: if self.open_chat_id().is_some() {
+                let probe = &self.environment_ui.git_probe;
+                self.top_bar_workspace_entry()
+                    .is_some_and(|w| w.folder_path.as_deref().is_some_and(|p| !p.is_empty()) && !w.no_workspace)
+                    && probe.is_repo
+                    && probe.branch.is_some()
+                    && !probe.unborn
+            } else {
+                crate::workspaces::effective_composer_workspace_id(self).is_some()
+            },
+            has_attachments_or_selected_skill: !self.composer.attachments.is_empty()
+                || self.composer.skill_selection.selected.is_some(),
+            worktree_blocked_reason: crate::worktree_send::worktree_blocked_reason(self),
+            // React `composer.tsx:1378-1385`: `/until` and `/follow` require a workspace folder
+            // with folder access on this computer; `/goal` works on any local chat (drafts too).
+            follow_through_blocked_reason: match self.active_workspace() {
+                Some(ws) if !ws.no_workspace && ws.folder_path.as_deref().is_some_and(|p| !p.is_empty()) => {
+                    (ws.permission.as_deref() == Some("none"))
+                        .then(|| "Turn on folder access for this chat first.".to_owned())
+                }
+                _ => Some("This chat has no folder.".to_owned()),
+            },
+            goal_blocked_reason: None,
             ..aiden_slash::actions::SlashCommandActionContext::default()
         };
         aiden_slash::actions::slash_command_availability(command, &context)
@@ -330,6 +477,20 @@ impl ComposerHost for App {
     fn open_settings_section(&mut self, section: &str) {
         let target = (!section.is_empty()).then(|| section.to_owned());
         App::navigate(self, Route::Settings { section: target });
+    }
+    // NOTE R-voice: the composer mic records through the dictation runtime and inserts at the caret.
+    fn voice_input(&self) -> Option<aiden_feature_composer::ComposerVoiceInput> {
+        use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
+        Some(aiden_feature_composer::ComposerVoiceInput {
+            recording: self.composer_dictation.phase == ComposerDictationPhase::Recording,
+            transcribing: self.composer_dictation.phase == ComposerDictationPhase::Transcribing,
+            mic_busy: false,
+            previewing: self.composer_dictation.is_textbox_readonly()
+                && !self.composer_dictation.live_preview.is_empty(),
+        })
+    }
+    fn toggle_voice_input(&mut self, _tx: &mut rune::Tx) {
+        crate::dictation::toggle_composer(self);
     }
     fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
         match slot {
@@ -405,7 +566,22 @@ impl ComposerHost for App {
         }
     }
     fn context_bar_extra(&self, p: &Pal, t: &Type) -> Option<El> {
-        crate::workspace_folder::composer_branch_control(self, p, t)
+        // NOTE R-github: a started chat's Pull requests chip sits after the branch control.
+        let branch = crate::workspace_folder::composer_branch_control(self, p, t);
+        let chip = if self.open_chat_id().is_some()
+            && self.top_bar_workspace_entry().is_some_and(|ws| self.workspace_permission_for(&ws.id) != "none")
+        {
+            crate::github_pr::composer_chip(self, p, t)
+        } else {
+            None
+        };
+        match (branch, chip) {
+            // NOTE S-final3: shrinks like the strip inside it, so the chips truncate.
+            (Some(branch), Some(chip)) => {
+                Some(rune::row().items_center().gap(2.0).min_w(0.0).shrink().child(branch).child(chip))
+            }
+            (branch, chip) => branch.or(chip),
+        }
     }
 
     // -------------------------------------------------------------------------------------
@@ -560,11 +736,15 @@ impl ComposerHost for App {
             || self.composer.picker.open
             || self.composer.approvals_menu_open
             || self.composer.busy_menu_open
+            || self.workspace_folder.branch_menu_open
     }
 
     fn composer_history_blocked(&self) -> bool {
         // `slashPaletteBlocked={Boolean(pending)}`: a waiting approval card owns the keys.
+        // NOTE R-voice2: `historyBlocked` also holds while composer dictation records or waits for
+        // its final decode (`voice.recording || voice.transcribing`), so ↑ never abandons a capture.
         self.approvals.pending.is_some()
+            || self.composer_dictation.phase != aiden_feature_voice::composer_dictation::ComposerDictationPhase::Idle
     }
 
     fn workspace_files(&self) -> Vec<MentionCandidate> {
@@ -606,6 +786,16 @@ impl ComposerHost for App {
             self.toast("This message has reached the attachment data limit.", None);
         }
         self.sync();
+    }
+
+    // NOTE G-hooksgoals: `/until` goal check wiring on ComposerHost.
+    fn has_folder_access(&self) -> bool {
+        self.active_workspace()
+            .is_some_and(|w| !w.no_workspace && w.folder_path.is_some() && w.permission.as_deref() != Some("none"))
+    }
+
+    fn set_until_goal(&mut self, chat_id: &str, command: &str) -> Result<(), String> {
+        self.set_goal_check(chat_id, command).map(|_| ())
     }
 }
 

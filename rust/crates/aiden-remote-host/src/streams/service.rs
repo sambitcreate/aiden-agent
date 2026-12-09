@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use aiden_approvals::card_model::{ApprovalCard, approval_card_allows, build_approval_card};
 use aiden_composer_core::ask_user_question::{
     ASK_USER_QUESTION_VERSION, AskUserQuestion, AskUserQuestionPrompt, AskUserQuestionResponse,
     parse_ask_user_question_response, parse_ask_user_questions,
@@ -11,6 +12,7 @@ use aiden_generation_core::contracts::GenerationEvent;
 use aiden_json::{Object, Value};
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope, RunInputMode, StreamInputQueue, StreamInputRejection};
 use aiden_remote_proto::{Capability, ErrorCode};
+use aiden_schedule::remote_approval::{AidenRemoteApprovalSchedule, approval_schedule_card};
 use indexmap::IndexMap;
 use tokio::sync::watch;
 
@@ -239,6 +241,10 @@ struct Approval {
     tool_name: String,
     can_allow: bool,
     scopes: Option<Vec<ApprovalScope>>,
+    /// Host-only structured facts (`projectApprovalDetails`), never on the mobile wire.
+    details: Option<Value>,
+    /// Host-only plain words for the host's own card (revision 69).
+    reading: Option<Value>,
     expires_at: i64,
 }
 
@@ -315,7 +321,7 @@ impl StreamStatus {
     }
 }
 
-/// `AidenRemotePendingApproval` (phone projection: no host-only details).
+/// `AidenRemotePendingApproval`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingApproval {
     /// Approval id.
@@ -332,10 +338,191 @@ pub struct PendingApproval {
     pub tool_name: String,
     /// ISO expiry.
     pub expires_at: String,
-    /// Whether the phone may allow.
+    /// Whether this device may allow.
     pub can_allow: bool,
     /// Rememberable scopes (only when allowable).
     pub scopes: Option<Vec<ApprovalScope>>,
+    /// Display-only scheduled-task card for a `schedule:cards` holder (revision 39).
+    pub schedule: Option<AidenRemoteApprovalSchedule>,
+    /// The typed card for an `approval:cards` holder (revision 61).
+    pub card: Option<ApprovalCard>,
+    /// Host-only structured facts; the phone projection never carries them.
+    pub details: Option<Value>,
+    /// Host-only plain words (`reading`); the phone reads them inside its card.
+    pub reading: Option<Value>,
+}
+
+/// `pendingApproval(deviceId, streamId, options)`: what a device asks to see.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApprovalProjection {
+    /// The device holds `schedule:cards` and `schedule:read`.
+    pub schedule_card: bool,
+    /// The device holds `approval:cards`.
+    pub card: bool,
+    /// The device holds `approval:plain-words` as well.
+    pub plain_words: bool,
+}
+
+impl ApprovalProjection {
+    /// `{ scheduleCard: true }`.
+    #[must_use]
+    pub fn schedule_cards() -> Self {
+        Self { schedule_card: true, ..Self::default() }
+    }
+
+    /// `{ card: true }`.
+    #[must_use]
+    pub fn cards() -> Self {
+        Self { card: true, ..Self::default() }
+    }
+
+    /// `{ card: true, plainWords: true }`.
+    #[must_use]
+    pub fn cards_with_plain_words() -> Self {
+        Self { card: true, plain_words: true, ..Self::default() }
+    }
+}
+
+/// `approvalIsHostOnly`: every structured kind but a scheduled task is Mac-only.
+fn approval_is_host_only(details: Option<&Value>) -> bool {
+    details
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("kind"))
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind != "scheduled-task")
+}
+
+/// `streamApprovalCard`: the typed card for a phone's own stream approval (revision 61).
+fn stream_approval_card(approval: &PendingApproval, plain_words: bool) -> ApprovalCard {
+    approval_card_of(
+        &approval.tool_name,
+        &approval.summary,
+        approval.can_allow,
+        approval.scopes.as_deref(),
+        approval.details.as_ref(),
+        approval.reading.as_ref(),
+        plain_words,
+    )
+}
+
+/// The same card, from the stored record the stream holds.
+fn stored_approval_card(approval: &Approval, plain_words: bool) -> ApprovalCard {
+    approval_card_of(
+        &approval.tool_name,
+        &approval.summary,
+        approval.can_allow,
+        approval.scopes.as_deref(),
+        approval.details.as_ref(),
+        approval.reading.as_ref(),
+        plain_words,
+    )
+}
+
+fn approval_card_of(
+    tool_name: &str,
+    summary: &str,
+    can_allow: bool,
+    scopes: Option<&[ApprovalScope]>,
+    details: Option<&Value>,
+    reading: Option<&Value>,
+    plain_words: bool,
+) -> ApprovalCard {
+    let mut input = aiden_approvals::card_model::ApprovalCardInput::new(tool_name, summary, can_allow);
+    input.scopes = scopes.map(|scopes| scopes.iter().map(|s| scope_str(*s).to_owned()).collect()).unwrap_or_default();
+    if let Some(details) = details {
+        input.details = Some(details.clone());
+    }
+    if plain_words && let Some(reading) = reading {
+        input.reading = Some(reading.clone());
+        input.plain_words = true;
+    }
+    build_approval_card(&input)
+}
+
+impl PendingApproval {
+    /// `projectPhoneStreamApproval`: host-only details dropped, and for a card holder the typed
+    /// card decides `canAllow` and the scopes offered.
+    #[must_use]
+    pub fn project(&self, options: ApprovalProjection) -> Self {
+        let mut projected = self.clone();
+        projected.details = None;
+        projected.reading = None;
+        let card = options.card.then(|| stream_approval_card(self, options.plain_words));
+        let can_allow = match &card {
+            Some(card) => approval_card_allows(card, None),
+            None => !approval_is_host_only(self.details.as_ref()) && self.can_allow,
+        };
+        let offered = match (&card, &self.scopes) {
+            (Some(card), Some(scopes)) => Some(
+                scopes
+                    .iter()
+                    .copied()
+                    .filter(|scope| approval_card_allows(card, Some(scope_str(*scope))))
+                    .collect::<Vec<_>>(),
+            ),
+            (None, scopes) => scopes.clone(),
+            (Some(_), None) => None,
+        };
+        projected.can_allow = can_allow;
+        projected.scopes = Some(offered.unwrap_or_default()).filter(|scopes| can_allow && !scopes.is_empty());
+        projected.schedule = options
+            .schedule_card
+            .then(|| self.details.as_ref().and_then(|d| approval_schedule_card(&serde_value(d))))
+            .flatten();
+        projected.card = card;
+        projected
+    }
+
+    /// The wire object (`streamApproval.approval` order). Never carries `details` or `reading`.
+    pub fn to_value(&self) -> Value {
+        let can_allow = match &self.card {
+            Some(card) => approval_card_allows(card, None),
+            None => !approval_is_host_only(self.details.as_ref()) && self.can_allow,
+        };
+        let mut o = Object::new();
+        o.insert("approvalId", self.approval_id.as_str().into());
+        o.insert("streamId", self.stream_id.as_str().into());
+        o.insert("chatId", self.chat_id.as_str().into());
+        o.insert("summary", self.summary.as_str().into());
+        o.insert("toolCallId", self.tool_call_id.as_str().into());
+        o.insert("toolName", self.tool_name.as_str().into());
+        o.insert("expiresAt", self.expires_at.as_str().into());
+        o.insert("canAllow", can_allow.into());
+        if let Some(scopes) = self.scopes.as_ref().filter(|_| can_allow).filter(|s| !s.is_empty()) {
+            o.insert("scopes", Value::Array(scopes.iter().map(|s| Value::from(scope_str(*s))).collect()));
+        }
+        if let Some(schedule) = &self.schedule
+            && let Ok(value) = serde_json::to_value(schedule)
+        {
+            o.insert("schedule", aiden_json::Value::from(value));
+        }
+        if let Some(card) = &self.card {
+            o.insert("card", crate::host_runs::card_value(card));
+        }
+        Value::Object(o)
+    }
+
+    /// The host's own view: the facts a phone never sees, for the desktop card and journal.
+    #[must_use]
+    pub fn to_host_value(&self) -> Value {
+        let mut o = match self.to_value() {
+            Value::Object(o) => o,
+            other => return other,
+        };
+        if let Some(details) = &self.details {
+            o.insert("details", details.clone());
+        }
+        if let Some(reading) = &self.reading {
+            o.insert("reading", reading.clone());
+        }
+        o.insert("canAllow", self.can_allow.into());
+        Value::Object(o)
+    }
+}
+
+/// The serde view of a `aiden_json` value, for the crates that take `serde_json::Value`.
+fn serde_value(value: &Value) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
 }
 
 fn scope_str(scope: ApprovalScope) -> &'static str {
@@ -350,25 +537,6 @@ fn decision_str(decision: ApprovalDecision) -> &'static str {
     match decision {
         ApprovalDecision::Allow => "allow",
         ApprovalDecision::Deny => "deny",
-    }
-}
-
-impl PendingApproval {
-    /// The wire object (`streamApproval.approval` order).
-    pub fn to_value(&self) -> Value {
-        let mut o = Object::new();
-        o.insert("approvalId", self.approval_id.as_str().into());
-        o.insert("streamId", self.stream_id.as_str().into());
-        o.insert("chatId", self.chat_id.as_str().into());
-        o.insert("summary", self.summary.as_str().into());
-        o.insert("toolCallId", self.tool_call_id.as_str().into());
-        o.insert("toolName", self.tool_name.as_str().into());
-        o.insert("expiresAt", self.expires_at.as_str().into());
-        o.insert("canAllow", self.can_allow.into());
-        if let Some(scopes) = self.scopes.as_ref().filter(|s| !s.is_empty()) {
-            o.insert("scopes", Value::Array(scopes.iter().map(|s| Value::from(scope_str(*s))).collect()));
-        }
-        Value::Object(o)
     }
 }
 
@@ -817,8 +985,19 @@ impl StreamService {
 
     /// `pendingApproval(deviceId, streamId)` projected for phones.
     pub fn pending_approval(&self, device_id: &str, stream_id: &str) -> HostResult<Option<PendingApproval>> {
+        self.pending_approval_with(device_id, stream_id, ApprovalProjection::default())
+    }
+
+    /// `pendingApproval(deviceId, streamId, options)`: the phone projection with the cards the
+    /// device asked for (`schedule:cards`, `approval:cards`, `approval:plain-words`).
+    pub fn pending_approval_with(
+        &self,
+        device_id: &str,
+        stream_id: &str,
+        options: ApprovalProjection,
+    ) -> HostResult<Option<PendingApproval>> {
         self.require(device_id, stream_id)?;
-        Ok(pending_for_stream(&lock(&self.shared), stream_id))
+        Ok(pending_for_stream(&lock(&self.shared), stream_id).map(|approval| approval.project(options)))
     }
 
     /// `GET /streams/{id}/approval`: `{ approval }`.
@@ -1080,7 +1259,7 @@ impl StreamService {
                 mode: parsed.mode,
                 text: parsed.text.clone(),
                 owner_document_id: document_id,
-                from_lead_chat: device_id.starts_with("chat:"),
+                from_lead_chat: (shared.options.is_chat_audience)(device_id),
             })
             .await
             .map_err(ActionError::Failed)?;
@@ -1147,6 +1326,20 @@ impl StreamService {
         key: &str,
         scope: Option<ApprovalScope>,
     ) -> HostResult<Value> {
+        self.respond_approval_with(device_id, approval_id, decision, key, scope, ApprovalProjection::default()).await
+    }
+
+    /// `respondApproval(…, options)`: a device holding `approval:cards` may allow exactly what its
+    /// card offers (revision 61); every other device keeps the summary rule.
+    pub async fn respond_approval_with(
+        &self,
+        device_id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        key: &str,
+        scope: Option<ApprovalScope>,
+        options: ApprovalProjection,
+    ) -> HostResult<Value> {
         if !is_idempotency_key(key) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "Idempotency-Key is invalid.", 400));
         }
@@ -1166,7 +1359,30 @@ impl StreamService {
                 Some(a) if a.device_id == device_id && a.expires_at > now => a,
                 _ => return Err(ActionError::Failed(approval_expired())),
             };
-            if decision == ApprovalDecision::Allow && !approval.can_allow {
+            let host_view = {
+                let state = lock(&shared);
+                pending_for_stream(&state, &approval.stream_id)
+            };
+            let card = options.card.then(|| {
+                host_view
+                    .as_ref()
+                    .map(|pending| stream_approval_card(pending, options.plain_words))
+                    .unwrap_or_else(|| stored_approval_card(&approval, options.plain_words))
+            });
+            if decision == ApprovalDecision::Allow
+                && let Some(card) = &card
+                && !approval_card_allows(card, scope.map(scope_str))
+            {
+                return Err(ActionError::Failed(HostError::service(
+                    ErrorCode::CapabilityDenied,
+                    "This approval can only be allowed from the Aiden desktop app.",
+                    403,
+                )));
+            }
+            if decision == ApprovalDecision::Allow
+                && card.is_none()
+                && (approval_is_host_only(approval.details.as_ref()) || !approval.can_allow)
+            {
                 return Err(ActionError::Failed(HostError::service(
                     ErrorCode::CapabilityDenied,
                     "Allow this in Aiden Agent on your computer.",
@@ -1402,6 +1618,10 @@ fn pending_for_stream(state: &State, stream_id: &str) -> Option<PendingApproval>
         expires_at: iso(approval.expires_at),
         can_allow: approval.can_allow,
         scopes: if approval.can_allow { approval.scopes.clone() } else { None },
+        schedule: None,
+        card: None,
+        details: approval.details.clone(),
+        reading: approval.reading.clone(),
     })
 }
 
@@ -1831,10 +2051,15 @@ impl Shared {
             let tool_name = Some(bounded_text(payload.get("toolName"), 120))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Tool".into());
-            // Structured host details (approval cards) arrive in v0.3; until then a claim of
-            // structured details keeps the approval desktop-only.
+            // The single allowlist: only recognized kinds and declared fields survive.
+            let details = crate::approval_details::project_approval_details(payload.get("details"));
             let claims_details =
                 payload.get("details").and_then(Value::as_object).is_some_and(|d| d.contains_key("kind"));
+            // Only the plain words cross from the host's prompt, never its preview.
+            let reading = payload.get("reading").and_then(|value| {
+                aiden_approvals::card_model::parse_command_reading(Some(value))
+                    .map(|reading| crate::host_runs::reading_value(&reading))
+            });
             let now = (this.options.now)();
             let (device_id, chat_id) = {
                 let state = lock(this);
@@ -1849,7 +2074,9 @@ impl Shared {
             let expires_at = now + lifetime;
             let can_allow = match &this.options.approval_can_allow {
                 Some(policy) => policy(&tool_name, claims_details),
-                None => tool_name != "classify" && tool_name != "generate_image" && !claims_details,
+                None => {
+                    tool_name != "classify" && tool_name != "generate_image" && (!claims_details || details.is_some())
+                }
             };
             let approval = Approval {
                 stream_id: stream_id.into(),
@@ -1861,6 +2088,8 @@ impl Shared {
                 tool_name: tool_name.clone(),
                 can_allow,
                 scopes: offered_scopes(payload.get("scopes")),
+                details,
+                reading,
                 expires_at,
             };
             lock(this).approvals.insert(approval_id.clone(), approval);

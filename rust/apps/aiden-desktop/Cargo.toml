@@ -14,16 +14,24 @@ path = "src/lib.rs"
 name = "aiden-desktop"
 path = "src/main.rs"
 
+[features]
+# A distribution build carries the PostHog project key and its network transport.
+distribution = ["aiden-analytics/distribution"]
+
 [dependencies]
 rune = { workspace = true, features = ["native-file-dialog", "hunspell", "tooling"] }
 rune-kit.workspace = true
 rune-core.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
+aiden-keep-awake.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
 aiden-fs.workspace = true
 aiden-git = { path = "../../crates/aiden-git" }
+aiden-github.workspace = true
+aiden-composio.workspace = true
+aiden-worktrees = { path = "../../crates/aiden-worktrees" }
 aiden-profile.workspace = true
 aiden-config.workspace = true
 aiden-chats.workspace = true
@@ -44,11 +52,14 @@ aiden-transcript-core.workspace = true
 aiden-composer-core.workspace = true
 aiden-slash.workspace = true
 aiden-approvals.workspace = true
+aiden-goals.workspace = true
+aiden-hooks.workspace = true
 aiden-tools.workspace = true
 aiden-web.workspace = true
 url.workspace = true
 aiden-updater.workspace = true
 aiden-generation-core.workspace = true
+aiden-genui-core.workspace = true
 aiden-agent-core.workspace = true
 aiden-agent-runtime.workspace = true
 aiden-extensions.workspace = true
@@ -75,6 +86,13 @@ aiden-feature-models.workspace = true
 aiden-feature-providers.workspace = true
 aiden-terminal.workspace = true
 aiden-feature-terminal.workspace = true
+aiden-voice.workspace = true
+aiden-voice-native.workspace = true
+aiden-feature-voice.workspace = true
+aiden-storage-usage.workspace = true
+aiden-schedule.workspace = true
+aiden-mcp-server.workspace = true
+aiden-feature-scheduled.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true

@@ -108,6 +108,13 @@ impl ApprovalPort for StreamService {
 pub trait ModelsPort: Send + Sync {
     /// `{ models: [...] }` in the contract's `models` shape.
     fn list(&self) -> HostResult<Value>;
+
+    /// The refusals `models.resolve(providerId, modelId, { allowExistingPinnedGemini })` makes
+    /// beyond catalog membership: an agent-harness provider, and a new Google chat selection
+    /// while Gemini is configured for transcription only. Default: none.
+    fn refuse_selection(&self, _provider_id: &str, _allow_existing_pinned_gemini: bool) -> HostResult<()> {
+        Ok(())
+    }
 }
 
 /// Read-only workspaces.
@@ -249,4 +256,545 @@ pub mod fakes {
             Arc::new(move |id, decision, owner, scope| turns.approve(id, decision, owner, scope)),
         )
     }
+}
+
+/// Workspace creation, rename and deletion (`POST`/`PATCH`/`DELETE /workspaces`).
+pub trait WorkspaceManagementPort: Send + Sync {
+    /// `workspaces.create(deviceId, key, body, signal)`.
+    fn create<'a>(
+        &'a self,
+        device_id: &'a str,
+        key: &'a str,
+        body: &'a Value,
+        aborted: &'a (dyn Fn() -> bool + Send + Sync),
+    ) -> BoxFut<'a, HostResult<Value>>;
+    /// `workspaces.update(id, revision, body)`.
+    fn update(&self, workspace_id: &str, revision: &str, body: &Value) -> HostResult<Value>;
+    /// `workspaces.remove(id, revision)`.
+    fn remove(&self, workspace_id: &str, revision: &str) -> HostResult<()>;
+    /// `workspaces.supportsClone`: a clone port is wired (the router advertises
+    /// `workspace-clone-v1` to desktops). Defaults to no clone.
+    fn supports_clone(&self) -> bool {
+        false
+    }
+}
+
+/// The folder browser (`/workspace-browser/*`), addressed by opaque locations.
+pub trait WorkspaceBrowserPort: Send + Sync {
+    /// `listRoots(deviceId)`.
+    fn list_roots(&self, device_id: &str) -> HostResult<Value>;
+    /// `listChildren(deviceId, location, cursor)`.
+    fn list_children(&self, device_id: &str, location: &str, cursor: Option<&str>) -> HostResult<Value>;
+    /// `createSelection(deviceId, location)`.
+    fn create_selection(&self, device_id: &str, location: &str) -> HostResult<Value>;
+}
+
+/// Workspace files (`/workspaces/{id}/files`): opaque ids, versioned writes.
+pub trait FilesPort: Send + Sync {
+    /// `files.list(deviceId, workspaceId)`.
+    fn list(&self, device_id: &str, workspace_id: &str) -> HostResult<Value>;
+    /// `files.children(deviceId, workspaceId, directory, cursor)`; `None` when the host lacks it.
+    fn children(
+        &self,
+        _device_id: &str,
+        _workspace_id: &str,
+        _directory: Option<&str>,
+        _cursor: Option<&str>,
+    ) -> HostResult<Value> {
+        Err(unavailable())
+    }
+    /// `files.read(deviceId, workspaceId, fileId)`.
+    fn read(&self, device_id: &str, workspace_id: &str, file_id: &str) -> HostResult<Value>;
+    /// `files.write(deviceId, workspaceId, fileId, body)`.
+    fn write(&self, device_id: &str, workspace_id: &str, file_id: &str, body: &Value) -> HostResult<Value>;
+}
+
+/// Workspace Git (`/workspaces/{id}/git/:action` and the confirmed managed worktree).
+pub trait GitPort: Send + Sync {
+    /// `git.review(deviceId, workspaceId)`.
+    fn review(&self, device_id: &str, workspace_id: &str) -> HostResult<Value>;
+    /// `git.worktrees(deviceId, workspaceId)`.
+    fn worktrees(&self, device_id: &str, workspace_id: &str) -> HostResult<Value>;
+    /// `git.createWorktree(deviceId, workspaceId, key, body)`.
+    fn create_worktree<'a>(
+        &'a self,
+        device_id: &'a str,
+        workspace_id: &'a str,
+        key: &'a str,
+        body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>>;
+    /// `git.deleteManagedWorktree(deviceId, workspaceId, revision, key, body)`.
+    fn delete_managed_worktree<'a>(
+        &'a self,
+        device_id: &'a str,
+        workspace_id: &'a str,
+        revision: &'a str,
+        key: &'a str,
+        body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>>;
+    /// `git.diff(deviceId, workspaceId, body)` (`None` when the host does not serve it).
+    fn diff(&self, _device_id: &str, _workspace_id: &str, _body: &Value) -> HostResult<Value> {
+        Err(unavailable())
+    }
+    /// `git.branches(deviceId, workspaceId)`.
+    fn branches(&self, _device_id: &str, _workspace_id: &str) -> HostResult<Value> {
+        Err(unavailable())
+    }
+    /// `git.checkout(deviceId, workspaceId, key, body)`.
+    fn checkout<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _workspace_id: &'a str,
+        _key: &'a str,
+        _body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `git.createBranch(deviceId, workspaceId, key, body)`.
+    fn create_branch<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _workspace_id: &'a str,
+        _key: &'a str,
+        _body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `git.commit(deviceId, workspaceId, key, body)`.
+    fn commit<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _workspace_id: &'a str,
+        _key: &'a str,
+        _body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `git.pushCapability(deviceId, workspaceId)`.
+    fn push_capability(&self, _device_id: &str, _workspace_id: &str) -> HostResult<Value> {
+        Err(unavailable())
+    }
+    /// `git.push(deviceId, workspaceId, key, body)`.
+    fn push<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _workspace_id: &'a str,
+        _key: &'a str,
+        _body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `git.compare(deviceId, workspaceId, body)`.
+    fn compare(&self, _device_id: &str, _workspace_id: &str, _body: &Value) -> HostResult<Value> {
+        Err(unavailable())
+    }
+    /// `git.comparisonDiff(deviceId, workspaceId, body)`.
+    fn comparison_diff(&self, _device_id: &str, _workspace_id: &str, _body: &Value) -> HostResult<Value> {
+        Err(unavailable())
+    }
+}
+
+/// Scheduled tasks over Remote (`/scheduled-tasks*`).
+pub trait SchedulesPort: Send + Sync {
+    /// `schedules.list(deviceId)`.
+    fn list(&self, device_id: &str) -> HostResult<Value>;
+    /// `schedules.scripts(deviceId, workspaceId)`.
+    fn scripts(&self, device_id: &str, workspace_id: Option<&str>) -> HostResult<Value>;
+    /// `schedules.mcpServers()`.
+    fn mcp_servers(&self) -> HostResult<Value>;
+    /// `schedules.create(deviceId, key, body)`.
+    fn create<'a>(&'a self, device_id: &'a str, key: &'a str, body: &'a Value) -> BoxFut<'a, HostResult<Value>>;
+    /// `schedules.pause`/`resume`/`run`/`update`/`remove` (`POST /scheduled-tasks/:id/:action`).
+    fn action<'a>(
+        &'a self,
+        device_id: &'a str,
+        task_id: &'a str,
+        action: &'a str,
+        revision: &'a str,
+        key: &'a str,
+        body: Option<&'a Value>,
+    ) -> BoxFut<'a, HostResult<ActionOutcome>>;
+    /// `schedules.runs(taskId)`.
+    fn runs(&self, task_id: &str) -> HostResult<Value>;
+    /// `schedules.notifications(since)`: the feed after a strict `since` cursor.
+    fn notifications(&self, _since: &str) -> HostResult<Value> {
+        Err(unavailable())
+    }
+    // NOTE R-remote/F5: the rest of TS `AidenRemoteScheduleService` (revision 71 routes), all
+    // defaulted; the `*_async` reads default to the sync ones so an async host can serve them.
+    /// `schedules.list(deviceId)`, awaited.
+    fn list_async<'a>(&'a self, device_id: &'a str) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async move { self.list(device_id) })
+    }
+    /// `schedules.scripts(deviceId, workspaceId)`, awaited.
+    fn scripts_async<'a>(&'a self, device_id: &'a str, workspace_id: Option<&'a str>) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async move { self.scripts(device_id, workspace_id) })
+    }
+    /// `schedules.mcpServers()`, awaited.
+    fn mcp_servers_async(&self) -> BoxFut<'_, HostResult<Value>> {
+        Box::pin(async move { self.mcp_servers() })
+    }
+    /// `schedules.runs(taskId)`, awaited.
+    fn runs_async<'a>(&'a self, task_id: &'a str) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async move { self.runs(task_id) })
+    }
+    /// `schedules.notifications(since)`, awaited.
+    fn notifications_async<'a>(&'a self, since: &'a str) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async move { self.notifications(since) })
+    }
+    /// `schedules.preview(body)` (`POST /scheduled-tasks/preview`).
+    fn preview(&self, _body: &Value) -> HostResult<Value> {
+        Err(unavailable())
+    }
+    /// `schedules.get(deviceId, taskId)`.
+    fn get<'a>(&'a self, _device_id: &'a str, _task_id: &'a str) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `schedules.update(deviceId, taskId, revision, body)`.
+    fn update<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _task_id: &'a str,
+        _revision: &'a str,
+        _body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `schedules.remove(taskId, revision)`.
+    fn remove<'a>(&'a self, _task_id: &'a str, _revision: &'a str) -> BoxFut<'a, HostResult<()>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `schedules.settings()`.
+    fn settings(&self) -> BoxFut<'_, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `schedules.updateSettings(revision, body)`.
+    fn update_settings<'a>(&'a self, _revision: &'a str, _body: &'a Value) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `schedules.supportsKeepAwake === true` (`/server/keep-awake` is `not_found` otherwise).
+    fn supports_keep_awake(&self) -> bool {
+        false
+    }
+    /// `schedules.keepAwake()`.
+    fn keep_awake(&self) -> BoxFut<'_, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `schedules.updateKeepAwake(revision, body)`.
+    fn update_keep_awake<'a>(&'a self, _revision: &'a str, _body: &'a Value) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+}
+
+/// A schedule action's outcome: an immediate body or an empty 204.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionOutcome {
+    /// A JSON body.
+    Body(Value),
+    /// `204 No Content`.
+    Empty,
+}
+
+/// The Mac's approval mode and rules (`/approvals/*`), revision 61.
+pub trait ApprovalSettingsPort: Send + Sync {
+    /// `GET /approvals/mode`.
+    fn mode(&self) -> HostResult<Value>;
+    /// `PUT /approvals/mode`.
+    fn set_mode(&self, body: &Value) -> HostResult<Value>;
+    /// `GET /approvals/rules`.
+    fn rules(&self) -> HostResult<Value>;
+    /// `POST /approvals/rules`.
+    fn add_rule(&self, body: &Value) -> HostResult<Value>;
+    /// `GET /approvals/rules/picker`.
+    fn picker(&self) -> HostResult<Value>;
+    /// `POST /approvals/rules/change`.
+    fn change<'a>(&'a self, device_id: &'a str, key: &'a str, body: &'a Value) -> BoxFut<'a, HostResult<Value>>;
+    /// `POST /approvals/rules/remove`.
+    fn remove<'a>(&'a self, device_id: &'a str, key: &'a str, body: &'a Value)
+    -> BoxFut<'a, HostResult<ActionOutcome>>;
+}
+
+/// Provider creation from a phone (`POST /providers`), revision 61.
+pub trait ProvidersPort: Send + Sync {
+    /// `providers.create(deviceId, key, body, admitted)`.
+    fn create<'a>(
+        &'a self,
+        device_id: &'a str,
+        key: &'a str,
+        body: &'a Value,
+        admitted: &'a (dyn Fn() -> bool + Send + Sync),
+    ) -> BoxFut<'a, HostResult<Value>>;
+}
+
+/// The desktop host feed (`GET /host/events`).
+pub trait HostFeedPort: Send + Sync {
+    /// `hostFeed.open(device, cursor, response)`: the frames to write, then end.
+    fn open(&self, device_id: &str, bot_handoffs: bool, cursor: Option<&str>) -> HostResult<Vec<(u64, Value)>>;
+}
+
+/// Chat progress projections (`/chats/{id}/tasks`, `/agents`, the progress stream and agent
+/// controls), contract revision 71+.
+pub trait ChatProgressPort: Send + Sync {
+    /// `taskSnapshot(deviceId, chatId)`; `None` when the host cannot project tasks.
+    fn task_snapshot<'a>(&'a self, _device_id: &'a str, _chat_id: &'a str) -> BoxFut<'a, HostResult<Option<Value>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// `agentRoster(deviceId, chatId, turnId)`; `None` when the host cannot project agents.
+    fn agent_roster(&self, _device_id: &str, _chat_id: &str, _turn_id: Option<&str>) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+    /// `openEvents(deviceId, chatId, after, granted, response)`: the frames to write.
+    fn events(
+        &self,
+        _device_id: &str,
+        _chat_id: &str,
+        _after: u64,
+        _grants: &[aiden_remote_proto::Capability],
+    ) -> HostResult<Vec<(u64, Value)>> {
+        Err(unavailable())
+    }
+    /// A live progress stream (the SSE `openEvents` cursor). `None` falls back to [`Self::events`].
+    fn open_stream<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _chat_id: &'a str,
+        _grants: &'a [aiden_remote_proto::Capability],
+        _after: u64,
+        _epoch: Option<&'a str>,
+    ) -> BoxFut<'a, HostResult<Option<Box<dyn crate::chat_progress::ProgressCursor>>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// `interruptAgent(deviceId, chatId, agentId)`; `None` when not wired.
+    fn interrupt_agent(&self, _device_id: &str, _chat_id: &str, _agent_id: &str) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+    /// `steerAgent(deviceId, chatId, agentId, instruction)`.
+    fn steer_agent(
+        &self,
+        _device_id: &str,
+        _chat_id: &str,
+        _agent_id: &str,
+        _instruction: &str,
+    ) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+    /// `retryAgent(deviceId, chatId, agentId)`.
+    fn retry_agent(&self, _device_id: &str, _chat_id: &str, _agent_id: &str) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+    /// `detachAgent(deviceId, chatId, agentId)`.
+    fn detach_agent(&self, _device_id: &str, _chat_id: &str, _agent_id: &str) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+    /// `discardAgentWorktree(deviceId, chatId, agentId, confirmed)`.
+    fn discard_agent_worktree(
+        &self,
+        _device_id: &str,
+        _chat_id: &str,
+        _agent_id: &str,
+        _confirmed: bool,
+    ) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+    /// `answerAgentQuestion(deviceId, chatId, agentId, questionId, reply)`.
+    fn answer_agent_question(
+        &self,
+        _device_id: &str,
+        _chat_id: &str,
+        _agent_id: &str,
+        _question_id: &str,
+        _reply: &Value,
+    ) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+    /// `resumeWorkflow(deviceId, chatId, workflowId)`.
+    fn resume_workflow(&self, _device_id: &str, _chat_id: &str, _workflow_id: &str) -> HostResult<Option<Value>> {
+        Ok(None)
+    }
+}
+
+/// Host run streams and controls (`/runs/*`, `/chats/{id}/runs/current/events`), contract
+/// revision 19 (desktop controllers) and 24 (phones). A host that wires it serves run observation
+/// and control for every live run on the computer, whichever window or device started it.
+pub trait HostRunsPort: Send + Sync {
+    /// The journal's epoch (`registry.epoch`, `aiden-run-epoch`).
+    fn epoch(&self) -> String;
+    /// `chatIdForRun`.
+    fn chat_id_for_run(&self, _run_id: &str) -> HostResult<String> {
+        Err(unavailable())
+    }
+    /// `currentRunId(chatId)`.
+    fn current_run_id(&self, _chat_id: &str) -> HostResult<String> {
+        Err(unavailable())
+    }
+    /// `openRunEvents(device, runId, after, checkpoint)`.
+    fn open_events(
+        &self,
+        _device: &crate::host_runs::RunDevice,
+        _run_id: &str,
+        _after: u64,
+        _checkpoint: bool,
+    ) -> HostResult<crate::host_runs::HostRunCursor> {
+        Err(unavailable())
+    }
+    /// `cancel(deviceId, runId, key, access)`.
+    fn cancel<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _run_id: &'a str,
+        _key: &'a str,
+        _access: crate::host_runs::RunChatAccess,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `respondApproval(deviceId, runId, approvalId, body, key, access, { phoneScoped })`.
+    #[allow(clippy::too_many_arguments, reason = "mirrors the TS method signature")]
+    fn respond_approval<'a>(
+        &'a self,
+        _device: &'a crate::host_runs::RunDevice,
+        _run_id: &'a str,
+        _approval_id: &'a str,
+        _body: &'a Value,
+        _key: &'a str,
+        _access: crate::host_runs::RunChatAccess,
+        _phone_scoped: bool,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `respondQuestion(deviceId, runId, promptId, body, key, access)`.
+    fn respond_question<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _run_id: &'a str,
+        _prompt_id: &'a str,
+        _body: &'a Value,
+        _key: &'a str,
+        _access: crate::host_runs::RunChatAccess,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `submitInput(deviceId, runId, body, key, access)`.
+    fn submit_input<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _run_id: &'a str,
+        _body: &'a Value,
+        _key: &'a str,
+        _access: crate::host_runs::RunChatAccess,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+    /// `revokeDevice`: close the device's run streams; never cancels a run.
+    fn revoke_device(&self, _device_id: &str) {}
+}
+
+impl HostRunsPort for crate::host_runs::HostRunService {
+    fn epoch(&self) -> String {
+        crate::host_runs::HostRunService::registry(self).epoch().to_owned()
+    }
+
+    fn chat_id_for_run(&self, run_id: &str) -> HostResult<String> {
+        crate::host_runs::HostRunService::chat_id_for_run(self, run_id)
+    }
+
+    fn current_run_id(&self, chat_id: &str) -> HostResult<String> {
+        crate::host_runs::HostRunService::current_run_id(self, chat_id)
+    }
+
+    fn open_events(
+        &self,
+        device: &crate::host_runs::RunDevice,
+        run_id: &str,
+        after: u64,
+        checkpoint: bool,
+    ) -> HostResult<crate::host_runs::HostRunCursor> {
+        #[allow(clippy::cast_precision_loss, reason = "event sequence numbers are small integers")]
+        let after = after as f64;
+        crate::host_runs::HostRunService::open_run_events(self, device, run_id, after, None, checkpoint)
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        device_id: &'a str,
+        run_id: &'a str,
+        key: &'a str,
+        access: crate::host_runs::RunChatAccess,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(crate::host_runs::HostRunService::cancel(self, device_id, run_id, key, access))
+    }
+
+    fn respond_approval<'a>(
+        &'a self,
+        device: &'a crate::host_runs::RunDevice,
+        run_id: &'a str,
+        approval_id: &'a str,
+        body: &'a Value,
+        key: &'a str,
+        access: crate::host_runs::RunChatAccess,
+        phone_scoped: bool,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(crate::host_runs::HostRunService::respond_approval(
+            self,
+            device,
+            run_id,
+            approval_id,
+            body,
+            key,
+            access,
+            phone_scoped,
+        ))
+    }
+
+    fn respond_question<'a>(
+        &'a self,
+        device_id: &'a str,
+        run_id: &'a str,
+        prompt_id: &'a str,
+        body: &'a Value,
+        key: &'a str,
+        access: crate::host_runs::RunChatAccess,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(crate::host_runs::HostRunService::respond_question(
+            self, device_id, run_id, prompt_id, body, key, access,
+        ))
+    }
+
+    fn submit_input<'a>(
+        &'a self,
+        device_id: &'a str,
+        run_id: &'a str,
+        body: &'a Value,
+        key: &'a str,
+        access: crate::host_runs::RunChatAccess,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(crate::host_runs::HostRunService::submit_input(self, device_id, run_id, body, key, access))
+    }
+
+    fn revoke_device(&self, device_id: &str) {
+        crate::host_runs::HostRunService::revoke_device(self, device_id);
+    }
+}
+
+/// Background jobs a chat's turns started (`/chats/{chatId}/jobs`), revision 49.
+pub trait BackgroundJobsPort: Send + Sync {
+    /// `backgroundJobs.list(chatId)`: the projected, ordered `{ jobs }` body.
+    fn list(&self, chat_id: &str) -> HostResult<Value>;
+    /// `backgroundJobs.stop(chatId, jobId)`: the refreshed `{ jobs }` body.
+    fn stop<'a>(&'a self, chat_id: &'a str, job_id: &'a str) -> BoxFut<'a, HostResult<Value>>;
+}
+
+/// Chat UI panels (`/chats/{chatId}/controls/{panelId}`), revision 32.
+pub trait AppControlsPort: Send + Sync {
+    /// `appControls.enabled()`: the person allows paired-device controls right now.
+    fn enabled(&self) -> BoxFut<'_, bool>;
+    /// `appControls.get(authority, chatId, panelId)`.
+    fn get(&self, device_id: &str, chat_id: &str, panel_id: &str) -> HostResult<Value>;
+    /// `appControls.apply(authority, chatId, panelId, body)`.
+    fn apply<'a>(
+        &'a self,
+        device_id: &'a str,
+        chat_id: &'a str,
+        panel_id: &'a str,
+        body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>>;
 }

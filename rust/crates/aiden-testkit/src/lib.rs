@@ -21,7 +21,7 @@ mod recorder;
 mod repo;
 mod temp;
 
-pub use aiden_core::{FakeClock, SequentialIds};
+pub use aiden_core::{Clock, FakeClock, SequentialIds, SystemClock};
 pub use recorder::Recorder;
 pub use repo::{repo_file, repo_path, repo_root};
 pub use temp::TempRoot;

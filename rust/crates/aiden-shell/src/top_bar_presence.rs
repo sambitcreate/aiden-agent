@@ -30,6 +30,55 @@ pub const OPEN_IN_EDITOR_BUTTON_KEY: &str = "open-in-editor-open";
 pub const CHOOSE_EDITOR_KEY: &str = "open-in-editor-choose";
 /// The generated title's per-character spans' key prefix.
 pub const TITLE_REVEAL_KEY: &str = "chat-title-reveal";
+/// How long a Git operation runs before header workspace tool buttons visually dim
+/// (`GIT_BUSY_DIM_DELAY_MS` in `renderer/components/environment-panel.tsx`).
+pub const GIT_BUSY_DIM_DELAY_MS: u64 = 300;
+
+/// Pure state machine equivalent of `useDelayedFlag(busy, delayMs)`: stays false while `busy` is
+/// shorter than `delay_ms`, turns true once `busy` has held for at least `delay_ms`, and clears
+/// immediately when `busy` becomes false.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DelayedFlag {
+    delay_ms: u64,
+    busy_since_ms: Option<u64>,
+    active: bool,
+}
+
+impl DelayedFlag {
+    #[must_use]
+    pub const fn new(delay_ms: u64) -> Self {
+        Self { delay_ms, busy_since_ms: None, active: false }
+    }
+
+    /// Update the busy input at `now_ms` and return whether the delayed flag is now active.
+    pub fn set_busy(&mut self, busy: bool, now_ms: u64) -> bool {
+        if !busy {
+            self.busy_since_ms = None;
+            self.active = false;
+            return false;
+        }
+        let started = *self.busy_since_ms.get_or_insert(now_ms);
+        if now_ms.saturating_sub(started) >= self.delay_ms {
+            self.active = true;
+        }
+        self.active
+    }
+
+    /// Advance time to `now_ms` without changing `busy` and return whether the flag is active.
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        if let Some(started) = self.busy_since_ms
+            && now_ms.saturating_sub(started) >= self.delay_ms
+        {
+            self.active = true;
+        }
+        self.active
+    }
+
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+}
 
 /// `ExternalEditor` as the header's picker reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]

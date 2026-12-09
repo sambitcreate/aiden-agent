@@ -87,8 +87,12 @@ fn workspaces() -> Vec<WorkspaceEntry> {
         .collect()
 }
 
+/// The desktop composer: its workspaces and the v0.3 mic (`hosts/composer.rs` `voice_input`
+/// always answers, so "Start voice input" shows idle, as the `--milestone v0.3` references do).
 fn base() -> FakeComposerHost {
-    FakeComposerHost::new().with_workspaces(workspaces(), Some("api"))
+    let mut host = FakeComposerHost::new().with_workspaces(workspaces(), Some("api"));
+    host.voice = Some(aiden_feature_composer::ComposerVoiceInput::default());
+    host
 }
 
 /// A chatting composer with the shell's model and thinking slot stand-ins.

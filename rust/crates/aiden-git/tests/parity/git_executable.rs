@@ -373,3 +373,167 @@ fn memoized_resolver_on_linux_skips_a_workspace_relative_path_entry() {
     assert_eq!(resolver.resolve("git", "/w", &env(Some(".:/usr/bin")), None), Ok("/usr/bin/git".into()));
     assert!(!f.inspected().contains(&"/w/git".to_owned()));
 }
+
+fn proof_repository() -> aiden_testkit::git::Repo {
+    let repo = aiden_testkit::git::Repo::init();
+    repo.write("README.md", "hello\n");
+    repo.commit_all("init");
+    repo
+}
+
+fn proof_worktree(repo: &aiden_testkit::git::Repo, service: &aiden_git::GitService) -> aiden_git::GitCreatedWorktree {
+    let root = repo.root().dir("worktrees");
+    std::fs::create_dir_all(&root).unwrap();
+    service.create_managed_worktree(repo.path(), &root, "proof/test-branch", None).unwrap()
+}
+
+fn usable(
+    service: &aiden_git::GitService,
+    repo: &aiden_testkit::git::Repo,
+    created: &aiden_git::GitCreatedWorktree,
+) -> bool {
+    service
+        .managed_worktree_usable(
+            repo.path(),
+            &created.path,
+            &created.branch,
+            Some(&created.worktree_git_dir),
+            Some(&created.ownership_token),
+            Some(created.worktree_device),
+            Some(created.worktree_inode),
+            None,
+        )
+        .unwrap()
+}
+
+/// ts: VerifiedRepoIdentityProof refuses to cache pure-FS admission when repo config uses [include]
+#[test]
+fn verified_repo_identity_proof_refuses_repo_config_include() {
+    let repo = proof_repository();
+    let service = crate::support::fixture_service(repo.root(), None, None);
+    let created = proof_worktree(&repo, &service);
+    assert!(usable(&service, &repo, &created));
+    assert!(usable(&service, &repo, &created));
+
+    let extra = repo.root().path().join("extra.gitconfig");
+    std::fs::write(&extra, "# included\n").unwrap();
+    let config = repo.path().join(".git/config");
+    let before = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{before}\n[include]\n\tpath = {}\n", extra.display())).unwrap();
+    assert!(usable(&service, &repo, &created));
+
+    std::fs::write(&extra, "[core\n").unwrap();
+    let error = service
+        .managed_worktree_usable(
+            repo.path(),
+            &created.path,
+            &created.branch,
+            Some(&created.worktree_git_dir),
+            Some(&created.ownership_token),
+            Some(created.worktree_device),
+            Some(created.worktree_inode),
+            None,
+        )
+        .unwrap_err();
+    let lowered = error.message.to_lowercase();
+    assert!(
+        lowered.contains("git repository") || lowered.contains("bad config") || lowered.contains("config"),
+        "{}",
+        error.message
+    );
+}
+
+/// ts: VerifiedRepoIdentityProof refuses to cache pure-FS admission for a shebang wrapper git binary
+#[test]
+fn verified_repo_identity_proof_refuses_shebang_wrapper_binary() {
+    let repo = proof_repository();
+    let wrapper_dir = repo.root().dir("wrapper");
+    std::fs::create_dir_all(&wrapper_dir).unwrap();
+    let count_file = wrapper_dir.join("calls.log");
+    let real_git = aiden_git::resolve_git_executable(
+        "git",
+        "/",
+        &aiden_core::EnvSnapshot::from_pairs([("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")]),
+        None,
+        &aiden_git::executable::SystemDeps::new(std::sync::Arc::new(aiden_core::SystemClock::new())),
+    )
+    .unwrap();
+    let wrapper = crate::support::write_script(
+        &wrapper_dir.join("git-wrapper"),
+        &format!("#!/bin/sh\necho call >> \"{}\"\nexec \"{}\" \"$@\"\n", count_file.display(), real_git),
+    );
+    let service = crate::support::fixture_service(repo.root(), Some(&wrapper), None);
+    let created = proof_worktree(&repo, &service);
+    assert!(usable(&service, &repo, &created));
+    let calls_after_first = std::fs::read_to_string(&count_file).unwrap().lines().count();
+    assert!(usable(&service, &repo, &created));
+    let calls_after_second = std::fs::read_to_string(&count_file).unwrap().lines().count();
+    assert!(
+        calls_after_second > calls_after_first,
+        "a wrapper binary must never satisfy the 0-spawn pure-FS admission proof"
+    );
+}
+
+/// ts: VerifiedRepoIdentityProof fails closed out of pure-FS fast path when GIT_EXEC_PATH is set
+#[test]
+fn verified_repo_identity_proof_fails_closed_when_git_exec_path_is_set() {
+    let repo = proof_repository();
+    let root = repo.root();
+    let fake_exec = root.dir("fake-exec");
+    std::fs::create_dir_all(&fake_exec).unwrap();
+    let trace_file = root.path().join("git-trace.log");
+    let base_env = vec![
+        ("GIT_CONFIG_GLOBAL".to_owned(), "/dev/null".to_owned()),
+        ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
+        ("GIT_TRACE".to_owned(), trace_file.display().to_string()),
+    ];
+    let service = crate::support::fixture_service(
+        root,
+        None,
+        Some(crate::support::Overrides { extra_env: base_env.clone(), ..crate::support::Overrides::default() }),
+    );
+    let created = proof_worktree(&repo, &service);
+    let read_trace = || std::fs::read_to_string(&trace_file).unwrap_or_default();
+    let check = |service: &aiden_git::GitService| {
+        service
+            .managed_worktree_usable(
+                repo.path(),
+                &created.path,
+                &created.branch,
+                Some(&created.worktree_git_dir),
+                Some(&created.ownership_token),
+                Some(created.worktree_device),
+                Some(created.worktree_inode),
+                None,
+            )
+            .unwrap()
+    };
+
+    assert!(check(&service));
+    let trace_after_first = read_trace();
+    assert!(!trace_after_first.is_empty(), "the initial check must invoke Git to mint the proof");
+    assert!(check(&service));
+    let trace_after_fast_path = read_trace();
+    assert_eq!(trace_after_fast_path, trace_after_first, "an unchanged check must use the 0-spawn pure-FS fast path");
+
+    let mut with_exec_path = base_env.clone();
+    with_exec_path.push(("GIT_EXEC_PATH".to_owned(), fake_exec.display().to_string()));
+    let fenced = crate::support::fixture_service(
+        root,
+        None,
+        Some(crate::support::Overrides { extra_env: with_exec_path, ..crate::support::Overrides::default() }),
+    );
+    assert!(check(&fenced));
+    let trace_after_exec_path = read_trace();
+    assert!(trace_after_exec_path.len() > trace_after_fast_path.len());
+    assert!(
+        trace_after_exec_path[trace_after_fast_path.len()..].contains("rev-parse"),
+        "Git discovery must run when GIT_EXEC_PATH invalidates the cached proof"
+    );
+    assert!(check(&fenced));
+    let trace_after_repeat = read_trace();
+    assert!(
+        trace_after_repeat.len() > trace_after_exec_path.len(),
+        "the pure-FS proof must not be re-cached while GIT_EXEC_PATH is set"
+    );
+}

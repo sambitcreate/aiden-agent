@@ -107,6 +107,121 @@ impl TranscriptActions for App {
         let owner = aiden_generation_core::contracts::UsageOwner::Chat(chat_id);
         self.services.limits.retry_now_for(&owner);
     }
+    /// `handleVisualPrompt`: while a reply runs the follow-up lands in the composer draft
+    /// (`stageComposerText`); otherwise it sends like typed input, and a failed send stages it.
+    fn send_visual_prompt(&mut self, text: &str, _tx: &mut Tx) {
+        let stage = |app: &mut App| {
+            crate::turns::queue::deliver_draft(
+                app,
+                aiden_composer_core::draft_store::DraftDelivery::Staged {
+                    text: text.to_owned(),
+                    options: aiden_composer_core::draft_store::StageOptions::default(),
+                },
+            );
+        };
+        if self.transcript.visual_follow_up_busy {
+            stage(self);
+            return;
+        }
+        if let Err(error) = self.send_message(text) {
+            stage(self);
+            self.toast_error_now(&error, None);
+        }
+    }
+    /// `chats:exportHtmlArtifact` (`exportStoredHtmlArtifact`): the save dialog (`Export artifact`,
+    /// `<title>.html`, HTML filter), then the standalone document with the vendored host libraries,
+    /// written owner-only. A cancelled dialog does nothing.
+    fn export_html_visual(&mut self, media_id: &str, _title: &str, tx: &mut Tx) {
+        let chat_id = self.transcript.chat_id.clone();
+        let store = std::sync::Arc::clone(self.services.extensions.generative_ui_artifacts());
+        let artifact = match store.artifact_for(&chat_id, media_id) {
+            Ok(Some(artifact)) => artifact,
+            Ok(None) => {
+                self.toast_error_now(
+                    "Could not export this visualization. That artifact is no longer available.",
+                    None,
+                );
+                return;
+            }
+            Err(error) => {
+                self.toast_error_now(&format!("Could not export this visualization. {error}"), None);
+                return;
+            }
+        };
+        let safe: String = {
+            let mut out = String::new();
+            let mut dash = false;
+            for c in artifact.title.chars() {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' {
+                    out.push(c);
+                    dash = false;
+                } else if !dash {
+                    out.push('-');
+                    dash = true;
+                }
+            }
+            if out.is_empty() { "artifact".to_owned() } else { out }
+        };
+        let options = rune::FileDialogOptions {
+            title: "Export artifact".to_owned(),
+            directory: None,
+            file_name: Some(format!("{safe}.html")),
+            filters: vec![("HTML".to_owned(), vec!["html".to_owned()])],
+        };
+        let media_id = media_id.to_owned();
+        tx.save_file(options, move |s: &mut App, result, _tx: &mut Tx| {
+            let path = match result {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(error) => {
+                    s.toast_error_now(&format!("Could not export this visualization. {error}"), None);
+                    return;
+                }
+            };
+            let written = (|| -> Result<(), String> {
+                let html = store
+                    .html_for(&chat_id, &media_id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "That artifact is no longer available.".to_owned())?;
+                let libraries = aiden_genui_core::host_libraries::load_generative_ui_host_libraries_in(
+                    &aiden_genui_core::host_libraries::generative_ui_library_directory(),
+                )?;
+                let document =
+                    aiden_genui_core::html::generative_ui_export_document(&html, &artifact.title, &libraries, None)?;
+                use std::io::Write as _;
+                use std::os::unix::fs::OpenOptionsExt as _;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .map_err(|e| e.to_string())?;
+                file.write_all(document.as_bytes()).map_err(|e| e.to_string())
+            })();
+            if let Err(error) = written {
+                s.toast_error_now(&format!("Could not export this visualization. {error}"), None);
+            }
+        });
+    }
+    fn save_ui_visual_state(
+        &mut self,
+        message_id: &str,
+        visual_id: &str,
+        state: &std::collections::BTreeMap<String, serde_json::Value>,
+        _tx: &mut Tx,
+    ) {
+        let chat_id = self.transcript.chat_id.clone();
+        if chat_id.is_empty() {
+            return;
+        }
+        if let Ok(json_str) = serde_json::to_string(state)
+            && let Ok(val) = aiden_json::parse(&json_str)
+            && let Err(error) = self.services.chats.update_ui_visual_state(&chat_id, message_id, visual_id, &val)
+        {
+            eprintln!("aiden: could not save a visual's state: {error}");
+        }
+    }
 }
 
 impl TranscriptClock for App {

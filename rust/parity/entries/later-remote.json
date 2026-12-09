@@ -4,8 +4,10 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "electron-only",
+    "reason": "Electron IPC layer only. Four cases grep main/handlers/aiden-remote.ts for ipcMain/rendererDocumentOwner/owner.isDestroyed statement order, one tests lazy ipcMain handler groups, and four test the renderer-to-main argument parsers (aiden-remote-parse.ts) that guard the untrusted IPC boundary. remote.md 4.2: the IPC layer disappears and its validation moves to the typed feature host trait; the Rust desktop is one process with typed enums/ids (RemoteConnectionMode, RemotePairingTransport, ApprovalDecision). Every handler maps to an existing Rust path: settings snapshot/enable/mode/name/port repair/Tailscale connect, disconnect, reconcile, review and take over/setup, begin and close pairing/revoke/approved roots/pairing requests list, respond and accept -> aiden_feature_settings::host::SettingsHost remote_* implemented in apps/aiden-desktop/src/hosts/settings.rs over remote_access.rs; window answers to phone-run approvals/questions -> turns RemoteQuestionChanged/approval flows. No behaviour remains to port."
   },
   {
     "ts": "main/handlers/peer-host-live.test.ts",
@@ -44,32 +46,62 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-server/tests/parity/aiden_mcp_server.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6e192b8a26274e58e18b02511e1c0e100dc4cccf93afc18bbb2637da8c4be598"
+    }
   },
   {
     "ts": "main/services/aiden-remote-approval-plain-words.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_approval_plain_words.rs"
+    ],
+    "portedAgainst": {
+      "commit": "64e1dc249",
+      "sha256": "60e88886f55e2d5eaa5a0c131cb7f23af7b6ab07f86a04fc90062ffe00430884"
+    },
+    "reason": "3/3 cases ported and green, including the byte-for-byte rev-69 fixture: aiden-approvals::card_model::build_approval_card (plain words + tags) and aiden-remote-host::streams::PendingApproval::project reproduce protocol/aiden-remote/v1/fixtures/approval-plain-words-revision-69.json exactly, and that projection is what aiden-remote-server serves on GET /streams/{id}/approval. The strict decoders are aiden-remote-proto::approval_card::parse_approval_card and aiden-remote-host::approval_card::parse_phone_stream_approval; as in TS, they are the contract layer (fixture/run-approval validation), the runtime serving path being the serializers the first case pins."
   },
   {
     "ts": "main/services/aiden-remote-approval-schedule.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/aiden_remote_approval_schedule.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "14a5370b5046c508789de7feb1e21064ae616f080460157fd6cc79d2312b0d9c"
+    }
   },
   {
     "ts": "main/services/aiden-remote-approved-roots.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_approved_roots.rs"
+    ],
+    "portedAgainst": {
+      "commit": "11dfbd556",
+      "sha256": "b04f5315412239f4103b6569766500d00de6c93305e826766b4fb71ce7e2fa72"
+    },
+    "reason": "7/7 cases ported. aiden-remote-host::approved_roots::ApprovedRootService (add_local_folder/remove_local_root over ApprovedRootStore, canonicalisation, live filesystem identity, overlap rules, home confirmation, Bot-only inventory and approveRootForPhones) is reached by Settings -> Remote Access -> Workspace access (hosts/settings.rs remote_add_approved_root_dialog opens the native folder picker and App::approve_remote_root calls the service; remote_remove_approved_root removes) and by DesktopRemoteHost::add_approved_root/remove_approved_root; verifyApprovedRootIdentity is the browser/files guard."
   },
   {
     "ts": "main/services/aiden-remote-bot-allowed.test.ts",
@@ -156,51 +188,256 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress_authorize.rs"
+    ],
+    "reason": "Every progress read revalidates the device grant, chat surface and retained Bot ownership inside the revocation fence; the desktop Remote host and aiden serve construct it as their ChatProgressPort authorizer.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "2907f6789d8dd1a5e9f50db56b51bc9a6d1f272a7dc2824e8f61955cf07d54d2"
+    }
   },
   {
     "ts": "main/services/aiden-remote-chat-progress.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress.rs"
+    ],
+    "reason": "The task-progress projection, its revisions, per-device/total stream caps, resumable epoch cursors, app-controls invalidations and revocation are ported and tested (12/12); the desktop and aiden-server serve them through ChatProgressPort/open_stream, and turns publish begin/durable-todo/settle into ChatProgressEvents. The 30 roster/agents cases are excluded at v0.4 (subagent-run model).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "1de5a041b98ae29f866000cf79cd9baf979cd2e3f498175f6c37d44870198ada"
+    },
+    "excludedCases": [
+      {
+        "title": "remote-issued public turn identities round-trip through roster selection",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "roster dedupes milestone kinds and projects closed producer notices",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "generations without an issued public turn get a stable minted identity",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "inactive background coordinator runs do not appear in foreground mobile rosters",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "public agents retain display facts but omit private identities, instructions and results",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "public agent text keeps surrogate pairs at the protocol bounds",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "new parent turns reset the roster instead of showing the prior agents",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "a valid roster recovers with a newer revision after a corrupt read",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "public identities are scoped to the Mac and prior turns are discoverable after reopening",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "restart preserves terminal failures and marks abandoned active runs interrupted",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "a cursor from another host epoch hydrates despite colliding sequence numbers",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "a reconnect cursor resumes without resending snapshots the device already received",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "disconnect removes the observer without ending Mac-owned work",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "a blocked subscriber stays open and receives only the newest snapshot once the socket drains",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "interrupt resolves the public agent to its private run and returns the stopped roster",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "interrupt rejects unknown agents and runs whose control binding is gone",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "abandoned agents are reported without a stop and legacy runs are not controllable",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "interrupt is unavailable when the host does not wire subagent control",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "Bot progress remains live with an unrelated controls grant",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "trusted store projections skip redundant snapshot re-parsing once while enforcing chat ownership and untrusted validation",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 71: worktree summary is projected only for agents:worktrees holders and never thrashes legacy revisions",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 72: background agents stay live after parent turn ends, project execution only for agents:background-v1, and support remote interrupt",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 73: steerAgent, retryAgent, detachAgent, and discardAgentWorktree enforce public agentId, preconditions, and pre-side-effect re-authorization",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 74: pendingQuestion projects only for includeQuestions with opaque questionId, isolated versionKey, and single-winner answer",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 75: agents:acceptance-v1 gates verifying milestone, activity, acceptanceStatus, and isolates rev <= 74 versionKey cache",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 76: agents:custom-v1 gates sanitized agentName and isolates rev <= 75 versionKey cache",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 77: agents:usage-v1 gates modelLabel, effort, and usage and isolates rev <= 76 versionKey cache",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 78: agents:watchdog-v1 gates closed watchdogStatus and isolates rev <= 77 versionKey cache",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 79: agents:workflows-v1 gates closed workflow summary and 4 workflow milestones while isolating rev <= 78 cache",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      },
+      {
+        "title": "revision 80: agents:workflow-resume-v1 gates stage_reused & canResumeWorkflow with isolated cache and enforces pre-mutation TOCTOU re-auth on resumeWorkflow",
+        "milestone": "v0.4",
+        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
+      }
+    ]
   },
   {
     "ts": "main/services/aiden-remote-files.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.3",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-remote-host/src/files.rs",
+      "rust/crates/aiden-remote-host/src/workspace_files.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_files.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_files_http.rs"
+    ],
+    "reason": "15/15 cases pass (14 host + the Files HTTP route case); aiden-server serves /workspaces/{id}/files* over AidenRemoteFileService and the desktop host wires it through RouterExtensions.files.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "0ad5593b39072ee4da4a91c609ae0e5afcd9cf99686385b204f469263e0c6913"
+    }
   },
   {
     "ts": "main/services/aiden-remote-git.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/src/git.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_git.rs"
+    ],
+    "reason": "3/3 cases pass over real aiden-git; aiden-server serves /workspaces/{id}/git/* through RemoteGitService.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "f10defc58ef408df8f65d979646ab85d7ea7cfe475b2a354a2ecc9a8481145fa"
+    }
   },
   {
     "ts": "main/services/aiden-remote-host-feed.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/src/host_feed.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_host_feed.rs"
+    ],
+    "reason": "21/21 cases pass; aiden-server serves GET /host/events live through HostFeedService (RouterExtensions.host_feed_live).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "1afa8272fa9ce0b18b5d339caa24c433bb4dc7b1d38aa0ba17c1ea23a967443a"
+    }
   },
   {
     "ts": "main/services/aiden-remote-host-runs.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_host_runs.rs"
+    ],
+    "reason": "The journal registry, projections, approval cards and host-authority controls are ported (28/28); RouterExtensions.host_runs dispatches /runs/{id}/{events,cancel,approvals,questions,inputs} and /chats/{id}/runs/current/events to HostRunService with a live SSE cursor, and the desktop and aiden-server construct the service and publish every run notification through RunRecorders.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "f0bf64bd7d379277fe8c91676352bdf856b83555483fdaf3b275900713e9f416"
+    }
   },
   {
     "ts": "main/services/aiden-remote-live-voice.test.ts",
@@ -215,32 +452,64 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_memory_settings.rs"
+    ],
+    "reason": "GET/PATCH /memory/settings is served by the TS desktop host and aiden serve and called by the Android client (AidenRemoteClient.kt), so it is part of v0.3 desktop Remote host parity. 4/4 cases ported against aiden_remote_host::memory_settings::MemorySettingsService; the router serves it from RouterExtensions.memory_settings, wired on the desktop (DesktopRemoteRuntime::memory_settings, window reloads via AppControlChanged) and in aiden-server (remote_extensions.rs) over settings.json through catalog::ConfigMemorySettings.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "65ea200debc462f90c02dd67fcf6343edb361729744612537aa76ce6b4d10aad"
+    }
   },
   {
     "ts": "main/services/aiden-remote-new-worktree.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/aiden_remote_new_worktree.rs"
+    ],
+    "reason": "8/8 cases ported in aiden-worktrees (remote_new_worktree). The desktop host reaches it: remote_api.rs desktop_new_worktrees wires ChatService::with_new_worktrees through the window first-message coordinator and ledger (worktree_send.rs ensure_remote_first_message_worktree / first_message_worktree_record) and a non-force discard; e2e remote_desktop_host_feed::a_phone_moves_its_empty_chat_into_a_new_worktree_of_the_desktop_workspace drives POST /chats/{id}/worktree over the real desktop Remote. aiden serve does not wire it (TS packages/cli has no newWorktrees either).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "3127adee622272f1a1e9f17c3fdbeab8f239d5cc993d7fd9a55cf55b7a097bb5"
+    }
   },
   {
     "ts": "main/services/aiden-remote-opaque-handles.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_opaque_handles.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c198e6539",
+      "sha256": "3ff9e5c7b3003e1afe94561d151abf85e3956d2e3254aa8876fcdf9d05db3215"
+    },
+    "reason": "10/10 cases ported over aiden-remote-host::handles (HandleStore issue/resolve/consume_selection/pin/batch/supersede/retire, inspect_filesystem_identity, mapAidenOpaqueHandleError through HostError), which the desktop Remote workspace browser/files and aiden-server serve. Deviations: a JS Promise has no Rust form, so the async-callback half of the selection-transaction case is a type error rather than a runtime rejection, and the unreadable-path error is handle_invalid rather than the raw OS error (both documented in the test)."
   },
   {
     "ts": "main/services/aiden-remote-pairing-request-host.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_pairing_request_host.rs"
+    ],
+    "reason": "All 5 cases pass. The desktop now builds a PairingRequestNotifier on the request service (on_changed), and the notifier posts real system notifications through rust/apps/aiden-desktop/src/notifications.rs (osascript on macOS, notify-send on Linux); the accept toggle and approval sheet were already wired.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "2f76f369d4167731bc74c720c8c3ca995689150b3765a32d192c853637d11875"
+    }
   },
   {
     "ts": "main/services/aiden-remote-pairing-requests-router.test.ts",
@@ -255,8 +524,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_pairing_requests.rs"
+    ],
+    "reason": "All 22 service cases pass; /pairing/requests* is dispatched by the router (D-remote-b) and the desktop host now passes its PairingRequestService through RemoteAccessService::set_router_extensions, so the real app reaches the service.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6a186c1d1eb203ba30003573ed7d1cdab73c63110d43edd3367c959e683e579a"
+    }
   },
   {
     "ts": "main/services/aiden-remote-platform-contract.test.ts",
@@ -279,8 +556,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/aiden_remote_schedules.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "0283ce6ec260d90760162b79f51bfa58ba02050334d24f4e6932a81c157ba2b2"
+    },
+    "reason": "Every case ported and green against AidenRemoteScheduleService (aiden_remote_schedules). The desktop serves it: remote_schedules.rs adapts the real scheduler (ScheduledTaskApplicationService over the desktop store) and aiden-remote-server ScheduleServicePort wires /scheduled-tasks*, preview, settings and /server/keep-awake (router keep-awake case ported; desktop e2e remote_schedules pairs a phone and creates, lists, gets, pauses and deletes a task). aiden-server does not wire schedules: plan section 10 puts aiden serve parity in v0.6."
   },
   {
     "ts": "main/services/aiden-remote-simulators.test.ts",
@@ -303,48 +588,99 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_tailscale_route.rs"
+    ],
+    "reason": "The controller (tailscale/controller.rs) and RemoteAccessService use this model for every Serve inspection, connect and disconnect; the desktop host wires the controller into Settings.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "03f8c2c3786f1f83e1dee23ecc23a8899594750ce9f6d28d9ed7de6416872ef0"
+    }
   },
   {
     "ts": "main/services/aiden-remote-tailscale.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_tailscale.rs"
+    ],
+    "reason": "All 41 cases ported against the real TailscaleController; the desktop settings host (remote_access.rs) drives status/inspect/connect/disconnect/takeover/reconcile and the system runner.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "a769cdc173a5b67e7b5b45d62de0e05f323ab18dd419dc51cb6919331212b1fb"
+    }
   },
   {
     "ts": "main/services/aiden-remote-workspace-browser.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/src/browser.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_workspace_browser.rs"
+    ],
+    "reason": "6/6 pass; aiden-server serves /workspace-browser/* through RemoteWorkspaceBrowserService.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "f4b440a61833bd72d83df3424531a20c96385107bebcdeb5cc9a6a71c0776bfc"
+    }
   },
   {
     "ts": "main/services/aiden-remote-workspace-git-cache.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/src/remote_git_cache.rs",
+      "rust/crates/aiden-worktrees/tests/parity/aiden_remote_workspace_git_cache.rs"
+    ],
+    "reason": "11/11 pass; aiden-server serves the cached Git summary in /workspaces through RemoteWorkspaceGitCache.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "226e439c4ba2ea668dd62923ce9592aa9abe3704eae8bbc91ba9762193fa2456"
+    }
   },
   {
     "ts": "main/services/aiden-remote-workspace-http.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_workspace_http.rs"
+    ],
+    "reason": "2/2 cases ported against the real router and workspace service; the clone cancellation runs over a real TLS socket: aiden-remote-server::server::serve_connection runs each handler on its own task and a socket close sets Request.aborted (TS request close), which GitProjectClone (aiden-server and, since R-remote, the desktop host) observes to kill git clone.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "c7db454c9a3f3f25f11e71b54f3d1ea90cd3e27b93c9476336ef800d5af93590"
+    }
   },
   {
     "ts": "main/services/aiden-remote-workspaces.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/src/workspaces.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_workspaces.rs"
+    ],
+    "reason": "14/14 pass; aiden-server serves /workspaces CRUD through RemoteWorkspaceService (RouterExtensions.workspaces + workspace_read), not just the desktop host.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d7a467e75bc5cfb5b32f3dee6f64470199ee9542bf3e0297496d11461b2bb950"
+    }
   },
   {
     "ts": "main/services/devices/peer-devices.test.ts",
@@ -881,8 +1217,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/remote_connection_status.rs"
+    ],
+    "portedAgainst": {
+      "commit": "4868e6072",
+      "sha256": "6cd5e99a8fdd968ed258ab7239c3065d617805a74cef9f1675a64f30c36cf460"
+    },
+    "reason": "2/2 cases ported against aiden-feature-settings::remote_access::{group_remote_devices, remote_connection_summary}, which the Settings -> Connections -> Remote Access summary and device list render."
   },
   {
     "ts": "renderer/lib/remote-pairing-lifecycle.test.ts",
@@ -993,8 +1337,10 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "reason": "spike with no runtime behaviour: scripts/aiden-remote-lan-transport-spike.mjs is a standalone executable spike (runLanTransportSpike) imported only by its own test; nothing under main/ or packages/ imports it, so no app code reaches it.",
+    "naCategory": "build-tooling"
   },
   {
     "ts": "scripts/docs-contract.test.mjs",

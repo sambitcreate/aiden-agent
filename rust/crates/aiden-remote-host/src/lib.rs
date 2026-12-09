@@ -4,18 +4,36 @@
 
 #![forbid(unsafe_code)]
 
+pub mod approval_card;
+pub mod approval_details;
+pub mod approved_roots;
 pub mod attachments;
+pub mod browser;
+pub mod chat_progress;
+pub mod chat_progress_authorize;
 pub mod chats;
+pub mod client_capabilities;
 pub mod error;
+pub mod files;
+pub mod git;
+pub mod handles;
+pub mod host_feed;
+pub mod host_runs;
 pub mod lan_hostname;
 pub mod lan_ports;
+pub mod memory_settings;
 pub mod operations;
 pub mod pairing;
+pub mod pairing_requests;
 pub mod ports;
+pub mod progress_events;
 pub mod recaps;
 pub mod revocation;
 pub mod state;
 pub mod streams;
 pub mod util;
+pub mod workspace_application;
+pub mod workspace_files;
+pub mod workspaces;
 
 pub use error::{HostError, HostResult, ServiceError};

@@ -22,7 +22,7 @@
     "kind": "contract",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "Every v0.1 case is ported against the real router, chat and stream services; v0.2 cases now cover stream-input admission (feature advertisement, chat:write gate, unwired 404) and oversized JSON projections (413 payload_too_large with exact content-length). Still excluded v0.2: question prompt negotiation/projection/response (2 cases, no question surface in aiden-remote-server) and fault-injected chat classification errors (1 case; missing-chat classification is normalized, but there is no Rust throw seam for the error variant). Later: host feed/background jobs and simulator control v0.3/v0.5.",
+    "reason": "Every v0.1-v0.3 case ported and green against the real router (aiden_remote_router): capabilities/features budget and negotiation, workspaces/browser, files, Git, schedules+notifications, approvals and schedule/approval cards (offered while stream approvals or host runs are wired, as TS scheduleCardsWired/approvalCardsWired), providers, host feed phone rule and post-open revocation fence (live feed answers the fence error, never a 200), phone run subset (runs:observe/runs:control advertised and negotiable where host runs are wired), /runs/* per-chat grants and automation schedule:write, chat progress/agents/controls, background jobs, new worktree, continue-in-new-chat, context pressure, triage, skills. Remaining exclusions: desktop-to-desktop host routes (v0.4 peers), revision-71 saved pages (v0.4 artifacts), Bot/simulator routes (v0.5).",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router.rs"
     ],
@@ -137,11 +137,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "a fully wired host tells every device type at most the server feature budget, and desktops keep every token they gate on",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "a paired desktop's host feed carries paused Bot rows only when it holds bot:handoffs on a host that serves them",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
@@ -150,11 +145,6 @@
         "title": "a paused Bot reads paused only to a device holding bot:handoffs, on every route that returns a Bot and on its session",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
-      },
-      {
-        "title": "a phone allowing an automation approval on a foreign run needs schedule:write, as on its own approvals",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
       },
       {
         "title": "a phone answers a real hand-off and pauses its Bot over HTTP, while a legacy phone keeps the codes it knows",
@@ -172,11 +162,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "a phone negotiates the phone run subset only where the host advertises phone-run-control-v1",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "a phone's consent is its own: Share with Aiden On The Go off keeps phones out while Macs stay in",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
@@ -187,19 +172,9 @@
         "milestone": "v0.5"
       },
       {
-        "title": "a phone's run grants reach a foreign run only through its own per-chat grants",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "a refused link call gives back only its own place, so valid calls never pass 60 in any rolling minute",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
-      },
-      {
-        "title": "a revocation that wins while the host feed is opening refuses the subscription",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
       },
       {
         "title": "a send the paused Bot refused is not recorded: once resumed, the same key sends, and a real failure still replays",
@@ -217,11 +192,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "agent interrupt requires chat write, the negotiated agents grant, and a wired stop path",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "attachments:raw is offered with uploads, and a holder uploads a picture as raw bytes to chats and Bots",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
@@ -230,26 +200,6 @@
         "title": "authenticated Bot routes enforce the frozen CRUD, access, chat, and delete contract",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
-      },
-      {
-        "title": "authenticated Git review and confirmed managed-worktree routes preserve mutation preconditions",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "authenticated file index, read, and versioned write routes preserve opaque identifiers",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "authenticated scheduled-task routes enforce capability and mutation preconditions",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "authenticated workspace CRUD and browser routes preserve the frozen HTTP contract",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
       },
       {
         "title": "bot chats still require bot authority on progress reads and events",
@@ -292,50 +242,10 @@
         "milestone": "v0.5"
       },
       {
-        "title": "chat progress reads and its dedicated stream require negotiated grants",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "chat skills route gates on negotiated skills:invoke and advertises its feature",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "chat-created schedule approvals require both approval and schedule-write grants",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "chat:continue-in-new-chat is offered only while the host can continue a chat elsewhere, and its body reaches the fork route",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "chat:jobs is offered while the host runs background jobs, and a holder lists a chat's jobs and stops one",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "chat:new-worktree is offered while the host makes worktrees, and a holder with Git write moves an empty chat into one",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "context pressure is a desktop chat read gated by its feature, chat:read and the Bot-chat rule",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "every matcher path pattern in the router source is declared as a route template",
         "reason": "greps the Electron router source for matcher patterns; the Rust router dispatches the generated route table, checked by contract.rs every_openapi_operation_dispatches_under_its_generated_label",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
-      },
-      {
-        "title": "foreground invalidation stream admits control readers without task or agent authority",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
       },
       {
         "title": "hosts without speech do not advertise gzip speech requests",
@@ -378,16 +288,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "phones hear chat-triage-v1 and may set Done under chat:write, but not without it",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "phones never see, negotiate or use the host feed, even holding the grant",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "phones read a chat's and a Bot's spending and allow more once per tap",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
@@ -396,26 +296,6 @@
         "title": "plan routes advertise only when wired, negotiate separately and require every grant plus a key",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
-      },
-      {
-        "title": "post-pairing capability upgrade accepts only the progress vocabulary",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "progress stream forwards only the granted progress projections",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "progress support is advertised and upgraded only when the Mac can serve it",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "provider creation is feature-gated, authorized, foreground-only, and exposes only its receipt",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
       },
       {
         "title": "revision 25 Bot feature tokens are announced exactly when their routes are wired",
@@ -431,11 +311,6 @@
         "title": "revision 27 Bot routes enforce their grants, keys and queries",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
-      },
-      {
-        "title": "revision 61 approval settings are offered where wired and need approval:respond with the opt-in",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
       },
       {
         "title": "revision 61 settings-change and suggestion routes need their opt-ins and reach the Bot's own services",
@@ -458,27 +333,7 @@
         "milestone": "v0.5"
       },
       {
-        "title": "revision 70 offers chat:agent-slider only where the host saves a phone's slider selection",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "revision 71: Bot recency reaches only bot:last-active holders, and only where the host wires it",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 71: a workspace's saved pages list by name and open as sandboxed snapshots, never by path",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 71: agents:worktrees is offered only with agents:read and gates worktree metadata on roster and progress streams",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 71: keep-awake reads with schedule:read and changes only with schedule:write, If-Match and foreground confirmation",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
       },
@@ -493,59 +348,9 @@
         "milestone": "v0.5"
       },
       {
-        "title": "revision 72: agents:background-v1 is offered only with agents:read and gates background metadata on roster and progress streams",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 73: agents:control-v1 gates steer, retry, detach, and confirmed discard-worktree routes",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 74: agents:questions-v1 advertises, negotiates, and gates question answer route",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 75: agents:acceptance-v1 advertises on /server and negotiates via /device/capabilities",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 76: agents:custom-v1 advertises on /server and negotiates via /device/capabilities",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 77: agents:usage-v1 advertises on /server and negotiates via /device/capabilities",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 78: agents:watchdog-v1 advertises on /server and negotiates via /device/capabilities",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 79: agents:workflows-v1 advertises on /server and negotiates via /device/capabilities",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 80: agents:workflow-resume-v1 advertises on /server and gates POST /chats/{chatId}/workflows/{workflowId}/resume",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "route trust is disclosed only after desktop authentication",
         "reason": "v0.4 peers: desktop-to-desktop host routes and route trust (remote.md section 7, v0.4)",
         "milestone": "v0.4"
-      },
-      {
-        "title": "schedule:cards is offered and negotiable while approvals are wired, and the card never decides whether a phone may allow",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
       },
       {
         "title": "simulator routes require a desktop holding simulator control",
@@ -588,11 +393,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "the scheduled-notifications feed enforces schedule:read and a strict since cursor",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "the simulator vocabulary is advertised only to paired desktops",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
@@ -603,24 +403,14 @@
         "milestone": "v0.5"
       },
       {
-        "title": "workspace file pages keep authentication and reject path-shaped or ambiguous queries",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "workspace routes reject query aliases, duplicate query keys, and missing mutation preconditions",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a host without the services offers no grant and answers not_found",
-        "milestone": "v0.3",
-        "reason": "Host feed is v0.3: plan section 10 puts \"full desktop Remote host parity (... progress, host feed)\" in v0.3; aiden-remote-server wires no host/events route or host:events grant yet."
-      },
-      {
         "title": "a negotiated grant the host stopped serving drops out of /server and returns once served again",
         "milestone": "v0.5",
         "reason": "Needs background-job routes (v0.3 host parity) and simulator control negotiation, which plan section 10 puts in v0.5 (\"simulators\"); neither grant is served by aiden-remote-server yet."
+      },
+      {
+        "title": "revision 71: a workspace's saved pages list by name and open as sandboxed snapshots, never by path",
+        "milestone": "v0.4",
+        "reason": "Saved pages are the workspace artifact store (main/services/workspace-artifacts/*, every row later/pending) behind AidenRemoteWorkspaceArtifactService; plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\""
       }
     ]
   },
@@ -631,7 +421,7 @@
     "kind": "integration",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "Every v0.2 case is ported and passes: aiden_remote_server::access::RemoteAccessService (enable/disable, LAN + loopback companion pair with rollback, Bonjour start/failure recovery, guided setup, pairing windows, port registration, endpoint remediation). The desktop app drives it: apps/aiden-desktop/src/remote_access.rs DesktopRemoteHost starts it at launch only when aiden-remote-v1.json has enabled:true and Settings -> Control this device calls set_enabled/setup_pairing/begin_pairing/close_pairing/set_display_name/set_connection_mode/revoke_device/move_to_available_port (e2e remote_access_lifecycle); aiden-server Host::remote_access builds it too. Tailscale uses NoTailscale until v0.3.",
+    "reason": "Every v0.1-v0.3 case ported and green against the real RemoteAccessService (rust/crates/aiden-remote-server/src/access.rs + server.rs), which the desktop host runs: Tailscale connect/disconnect/takeover/reconcile, endpoint repair and port allocation, guided setup, connection requests with the pinned Serve identity, keep-alive teardown, and approved-pairing withdrawal closing the live host feed (peers get host grants only while hostFeed && hostRuns && chats are wired, as TS). Remaining exclusions are v0.4 peers and v0.5 Bots.",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_service.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_access_service.rs",
@@ -648,219 +438,9 @@
         "milestone": "v0.5"
       },
       {
-        "title": "Funnel and unavailable owned routes are not presented or paired as connected",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "LAN-only and Tailscale-only profiles racing for one pair cannot split its ownership",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale ${errorCode} supersedes an earlier operator denial",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale connect ownership persists only after connect and explicit disable clears only it",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale connect removes only a persisted origin-only route before canonical migration",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale connect repoints an exactly owned pre-migration development route",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale connection requests seal the Serve identity and reuse a recent pin probe",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale disconnect clears an exactly owned pre-migration development route",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale operator denial latch clears after a successful connect",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale operator denial resolves as a settings latch instead of rejecting connect",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale pairing TLS probe failures stay classified and create no pairing session",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "Tailscale takeover review stays main-owned and persists only after confirmed takeover",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a canonical Serve target owned elsewhere is excluded from fresh allocation",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a durable unknown Tailscale outcome blocks pairing until explicit reconciliation",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a failed fresh Tailscale pairing restores the original connection mode",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a paired profile fails closed with typed remediation instead of moving its endpoint",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a paired profile moves only after explicit endpoint repair",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a pending disconnect blocks every direct Tailscale operation and pairing until reconciliation",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a persisted Tailscale handler without TCP 443 HTTPS is neither connected nor pairable",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a persisted off setting is honoured from the first request after startup",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a route-cleanup failure preserves existing local access and reports that outcome",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a route-cleanup failure still disables fresh local access and restores its mode",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "all exact Aiden Serve targets are reserved even with ambiguous authorities and either pair half",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "an approved LAN connection request seals a pinned credential that authenticates /server",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "an enabled mode transition never releases its pair to a competing fresh profile",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "an exact live legacy Serve owner restarts and reaches canonical migration",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "explicit endpoint repair fails closed when Tailscale routes cannot be inventoried",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "explicit endpoint repair refuses to orphan an owned Tailscale route",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "failed pairing removes only the new route when existing access stays enabled",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "guided Tailscale TLS failure stays classified while rolling back the new route",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "guided Tailscale setup enables the owned route and returns a sealed code",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "guided Tailscale setup preserves operator denial and rolls back fresh access",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "guided setup checks Tailscale prerequisites without changing access",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "guided setup preserves an uncertain external route for explicit reconciliation",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "identity reads and healthy LAN wake do not await optional Tailscale ${stalledStage}",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "inactive transports retain their lease while rejecting connections at the socket boundary",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "mode transitions terminate keep-alive sockets accepted by the newly inactive transport",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "service status consumes one atomic Tailscale route inspection",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "single-transport profiles lease the inactive half and retain the pair when enabling both",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "turning Remote access off revokes an approval nobody collected",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "turning connection requests off persists, cancels open requests and refuses new ones",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "unknown LAN requesters need a current host-opened window and old requests cannot survive renewal",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "withdrawing an approved pairing closes its host feed while another peer continues",
-        "reason": "v0.3 full desktop host parity: Tailscale, pairing requests, workspace management, files, Git, schedules, progress and agent opt-ins (remote.md section 7, v0.3)",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "The case reads /server.peerRoutes through PeerHostRegistry/PeerHostManager and the peer transport; plan section 10 puts peers in v0.4 (\"peers, subagents, child chats, codemod, browser, artifacts, Computer Use\"), so the alternate-route cache and its wake probe land with the peer client."
       }
     ]
   }

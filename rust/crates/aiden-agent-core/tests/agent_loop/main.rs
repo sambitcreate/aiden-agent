@@ -208,6 +208,7 @@ impl AgentHooks for Blocking {
             block: true,
             reason: None,
             terminate: true,
+            args: None,
         }))
     }
     async fn after_tool_call(

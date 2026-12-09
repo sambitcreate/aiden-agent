@@ -405,6 +405,10 @@ impl QuickChatHost for App {
         }
     }
 
+    fn qc_decide_approval(&mut self, reply: &aiden_feature_approvals::ApprovalReply) {
+        aiden_feature_approvals::ApprovalsHost::send_decision(self, reply);
+    }
+
     fn qc_pick_attachments(&mut self) -> Vec<QuickChatAttachment> {
         Vec::new()
     }

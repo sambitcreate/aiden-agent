@@ -81,11 +81,21 @@ fn a_stream_that_drops_mid_answer_keeps_what_it_wrote_and_finishes_the_answer() 
     // The kept text stays on screen through the retry wait.
     // `/Trying again in \ds \(2 of 6\)/u`, then the kept text exactly (`{ exact: true }`).
     app.wait_until("the retry wait", |a| trying_again(a, 2));
-    app.wait_until("the kept text", |a| a.has_text("The Moon pulls the oceans") && trying_again(a, 2));
+    // Still inside the retry wait, in either label form: the countdown reads the fake clock each
+    // pump advances, while the harness waits out the delay in real time, so under load the label
+    // can reach "Trying again (2 of 6)…" before the kept text first paints.
+    app.wait_until("the kept text", |a| a.has_text("The Moon pulls the oceans") && retry_waiting(a, 2));
     app.wait_for_reply("The Moon pulls the oceans toward it, twice a day.");
     assert!(app.button("Try again").is_none(), "a failure card showed");
     assert_eq!(agent_completions(&app, prompt).len(), 2);
     assert!(!app.has_text_containing(CONTINUE_REQUEST));
+}
+
+/// The retry wait for attempt `n`: `Trying again in Ns (n of 6)` or, once the countdown reads
+/// zero, `Trying again (n of 6)…` (`modelCallRetryLabel`).
+fn retry_waiting(app: &AppHarness, n: u32) -> bool {
+    trying_again(app, n)
+        || app.all("text").iter().filter_map(|node| node.name()).any(|name| name == format!("Trying again ({n} of 6)…"))
 }
 
 /// `/Trying again in \ds \((n) of 6\)/u`.

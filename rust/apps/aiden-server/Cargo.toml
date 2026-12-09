@@ -37,13 +37,17 @@ aiden-agent-runtime.workspace = true
 aiden-extensions.workspace = true
 aiden-composer-core.workspace = true
 aiden-approvals.workspace = true
+aiden-hooks.workspace = true
 aiden-tools.workspace = true
 aiden-provider-prefs.workspace = true
 aiden-shared.workspace = true
 aiden-settings-service.workspace = true
+# The headless server reports the same registry events the desktop does (`server-analytics.ts`).
+aiden-analytics = { path = "../../crates/aiden-analytics" }
 aiden-compaction.workspace = true
 aiden-memory.workspace = true
 aiden-git = { path = "../../crates/aiden-git" }
+aiden-worktrees = { path = "../../crates/aiden-worktrees" }
 futures-util.workspace = true
 sha2.workspace = true
 base64.workspace = true

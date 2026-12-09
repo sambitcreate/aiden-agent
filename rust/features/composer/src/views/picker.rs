@@ -439,7 +439,10 @@ pub fn workspace_picker<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal
         .grow(1.0)
         .min_w(0.0)
         .max_w(256.0);
-    let mut out = row().w_full().items_center();
+    // NOTE S-final3: React renders the picker as a fragment, so its trigger (`min-w-0
+    // max-w-[16rem] flex-1 shrink`) is a direct flex item of the bar; the wrapper sizes the same
+    // way instead of filling the bar, leaving room for the branch chip beside it.
+    let mut out = row().grow(1.0).shrink().min_w(0.0).max_w(256.0).items_center();
     if let Some(reason) = &blocked {
         trigger = trigger.described_by(BLOCKED_KEY).help(reason.clone()).description(reason.clone());
         out = out.child(sr_only(text(reason.clone()).key(BLOCKED_KEY).role("status").live_region(LiveRegion::Polite)));

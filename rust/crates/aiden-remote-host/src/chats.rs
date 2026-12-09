@@ -540,23 +540,116 @@ fn visual_title(value: &str) -> String {
     if trimmed.is_empty() { "Visual".to_owned() } else { trimmed.to_owned() }
 }
 
-fn project_visuals(message: &Object) -> Vec<Value> {
+fn is_visual_id(value: &str) -> bool {
+    (1..=256).contains(&value.len())
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `projectMessageVisuals`: each inline visual with the snapshot attachment showing it (revision
+/// 28), the call that drew it and its layout, in reply order. The tree, data and saved state stay
+/// on the host.
+fn project_visuals(message: &Object, attachments: &[Value]) -> Vec<Value> {
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return Vec::new();
     }
-    let mut seen = HashSet::new();
-    html_artifacts(message)
+    let attachment_ids: HashSet<&str> =
+        attachments.iter().filter_map(|attachment| attachment.get("id").and_then(Value::as_str)).collect();
+    let mut snapshots: HashMap<String, String> = HashMap::new();
+    if let Some(refs) = aiden_genui_core::visual_snapshots::parse_visual_snapshots(
+        message.get("visualSnapshots").unwrap_or(&Value::Null),
+    ) {
+        for reference in refs {
+            let projected = projected_attachment_id(&reference.attachment_id);
+            if attachment_ids.contains(projected.as_str()) {
+                snapshots.insert(reference.visual_id, projected);
+            }
+        }
+    }
+    let placements: HashMap<String, aiden_genui_core::placements::HtmlArtifactPlacementV1> =
+        aiden_genui_core::placements::parse_html_artifact_placements(
+            message.get("htmlArtifactPlacements").unwrap_or(&Value::Null),
+        )
+        .unwrap_or_default()
         .into_iter()
-        .filter(|(id, _)| {
-            (1..=256).contains(&id.len())
-                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-                && seen.insert(id.clone())
+        .map(|placement| (placement.media_id.clone(), placement))
+        .collect();
+    let mut visuals: Vec<Value> = Vec::new();
+    let mut seen = HashSet::new();
+    for (id, title) in html_artifacts(message) {
+        if !is_visual_id(&id) || !seen.insert(id.clone()) {
+            continue;
+        }
+        let mut out = Object::new();
+        out.insert("id", id.as_str().into());
+        out.insert("kind", "html".into());
+        out.insert("title", visual_title(&title).as_str().into());
+        let placement = placements.get(&id);
+        if let Some(placement) = placement.filter(|placement| is_visual_tool_call_id(&placement.tool_call_id)) {
+            out.insert("toolCallId", placement.tool_call_id.as_str().into());
+        }
+        if let Some(snapshot) = snapshots.get(&id) {
+            out.insert("snapshotAttachmentId", snapshot.as_str().into());
+        }
+        if placement.is_some_and(|placement| placement.layout.as_deref() == Some("wide")) {
+            out.insert("layout", "wide".into());
+        }
+        visuals.push(Value::Object(out));
+    }
+    if let Some(list) =
+        aiden_genui_core::aiden_ui::parse_chat_ui_visuals(message.get("uiVisuals").unwrap_or(&Value::Null))
+    {
+        for visual in list {
+            if !is_visual_id(&visual.id) || !seen.insert(visual.id.clone()) {
+                continue;
+            }
+            let mut out = Object::new();
+            out.insert("id", visual.id.as_str().into());
+            out.insert("kind", "ui".into());
+            out.insert("title", visual_title(&visual.title).as_str().into());
+            if let Some(call) = visual.tool_call_id.as_deref().filter(|call| is_visual_tool_call_id(call)) {
+                out.insert("toolCallId", call.into());
+            }
+            let fallback = bounded_scalar_prefix(visual.fallback_text.trim(), 4_000);
+            let fallback = fallback.trim();
+            if !fallback.is_empty() {
+                out.insert("fallbackText", fallback.into());
+            }
+            if let Some(snapshot) = snapshots.get(&visual.id) {
+                out.insert("snapshotAttachmentId", snapshot.as_str().into());
+            }
+            if visual.layout.as_deref() == Some("wide") {
+                out.insert("layout", "wide".into());
+            }
+            visuals.push(Value::Object(out));
+        }
+    }
+    // Reply order: the order their tool calls ran in, when the timeline knows it.
+    let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
+    let order: HashMap<String, usize> = stored_timeline(message, content)
+        .and_then(|timeline| timeline.get("steps").and_then(Value::as_array).cloned())
+        .map(|steps| {
+            steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| step.get("kind").and_then(Value::as_str) == Some("tool"))
+                .filter_map(|(index, step)| Some((step.get("toolCallId")?.as_str()?.to_owned(), index)))
+                .collect()
         })
-        .take(40)
-        .map(|(id, title)| {
-            aiden_json::json!({ "id": id.as_str(), "kind": "html", "title": visual_title(&title).as_str() })
+        .unwrap_or_default();
+    let mut keyed: Vec<(usize, usize, Value)> = visuals
+        .into_iter()
+        .enumerate()
+        .map(|(index, visual)| {
+            let at = visual
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .and_then(|call| order.get(call).copied())
+                .unwrap_or(usize::MAX);
+            (at, index, visual)
         })
-        .collect()
+        .collect();
+    keyed.sort_by_key(|(at, index, _)| (*at, *index));
+    keyed.into_iter().take(40).map(|(_, _, visual)| visual).collect()
 }
 
 fn stored_timeline(message: &Object, content: &str) -> Option<Value> {
@@ -612,7 +705,7 @@ fn message_reasoning(chat: &Object, message: &Object) -> Option<String> {
 pub fn project_message(chat: &Object, message: &Object) -> Object {
     let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
     let attachments = project_attachments(message);
-    let visuals = project_visuals(message);
+    let visuals = project_visuals(message, &attachments);
     let all_panels = parse_app_panels(message.get("appPanels"));
     let phone_panels: Vec<Object> = all_panels
         .iter()
@@ -732,7 +825,8 @@ pub fn chat_revision(chat: &Object) -> String {
             m.insert("content", content.as_str().into());
             m.insert("reasoning", null_or(message_reasoning(chat, message).map(Value::from)));
             m.insert("createdAt", message.get("createdAt").cloned().unwrap_or(Value::Null));
-            m.insert("attachments", Value::Array(project_attachments(message)));
+            let attachments = project_attachments(message);
+            m.insert("attachments", Value::Array(attachments.clone()));
             m.insert(
                 "htmlArtifacts",
                 Value::Array(
@@ -742,7 +836,7 @@ pub fn chat_revision(chat: &Object) -> String {
                         .collect(),
                 ),
             );
-            m.insert("visuals", Value::Array(project_visuals(message)));
+            m.insert("visuals", Value::Array(project_visuals(message, &attachments)));
             m.insert("outcome", null_or(project_outcome(message, &content)));
             m.insert("timeline", null_or(stored_timeline(message, &content)));
             Value::Object(m)

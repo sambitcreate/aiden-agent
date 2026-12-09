@@ -224,6 +224,19 @@ pub fn hold_remote_port_range() -> std::sync::MutexGuard<'static, ()> {
     RANGE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Serializes the tests whose app turns on Apps using Aiden (the loopback MCP server). Like TS
+/// (`aidenMcpPortCandidates`), the server binds the first free port of a fixed range
+/// (`AIDEN_MCP_DEVELOPMENT_PORT` + 7, the same for every profile) and a restart rebinds only the
+/// saved port, so two apps in this test process share that range: a port one app frees is the
+/// next app's first candidate, which breaks the first app's "closed while off" checks and its
+/// restart on the saved port. Hold the guard for as long as the app's server can run, and past
+/// any check that its port is closed; declare it before the app so it drops last.
+#[must_use = "the range is only held while the guard lives"]
+pub fn hold_mcp_port_range() -> std::sync::MutexGuard<'static, ()> {
+    static RANGE: Mutex<()> = Mutex::new(());
+    RANGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// `seedPortableConfig`.
 pub fn seed_portable_config(config_dir: &Path, base_url: &str, seed: ConfigSeed) {
     let providers = match seed {
@@ -361,6 +374,12 @@ impl AppHarness {
             // A Linux test's Secure Storage selects the GNOME (Secret Service) backend, which
             // the harness backs with its in-memory keyring.
             ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
+            // Tests never hold the host awake (no `caffeinate`/`systemd-inhibit`) and never read
+            // its idle time or power source. Holds are recorded nowhere (the profile's write
+            // allowlist stays exact); a test that checks holds sets `AIDEN_E2E_KEEP_AWAKE_LOG=1`.
+            ("AIDEN_E2E_KEEP_AWAKE_LOG".to_owned(), if cfg!(windows) { "NUL" } else { "/dev/null" }.to_owned()),
+            ("AIDEN_E2E_KEEP_AWAKE_IDLE_SECONDS".to_owned(), "0".to_owned()),
+            ("AIDEN_E2E_KEEP_AWAKE_ON_BATTERY".to_owned(), "0".to_owned()),
         ];
         if !options.chat_titles {
             env_pairs.push((aiden_desktop::turns::titles::DISABLE_CHAT_TITLES_ENV.to_owned(), "1".to_owned()));

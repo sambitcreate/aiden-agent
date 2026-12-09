@@ -116,6 +116,10 @@ impl NavCapabilities {
     /// v0.2: adds Inbox view in the Organize menu.
     pub const V0_2: Self =
         Self { scheduled: false, bots: false, create_images: false, inbox: true, profile: false, new_chat_in: true };
+    /// v0.3: adds the Scheduled destination (plan §10 v0.3 "scheduled tasks"; the desktop's
+    /// sidebar caps).
+    pub const V0_3: Self =
+        Self { scheduled: true, bots: false, create_images: false, inbox: true, profile: false, new_chat_in: true };
     /// Everything, for component tests that port the full React surface.
     pub const FULL: Self =
         Self { scheduled: true, bots: true, create_images: true, inbox: true, profile: true, new_chat_in: true };
@@ -284,6 +288,10 @@ pub struct TopBarTools {
     pub active_tab: Option<TopBarToolTab>,
     pub terminal_open: bool,
     pub git_busy: bool,
+    /// True once a running Git operation has lasted at least [`crate::top_bar_presence::GIT_BUSY_DIM_DELAY_MS`].
+    /// While `git_busy` is true and `git_dimmed` is false, workspace tool clicks are refused
+    /// immediately without visually dimming the buttons.
+    pub git_dimmed: bool,
 }
 
 /// Which menu is open (one at a time, as Radix's modal menus behave).
@@ -573,6 +581,11 @@ pub trait SidebarHost: ShellUiAccess {
     fn workspace_path_format(&self) -> Option<aiden_theme::WorkspacePathFormat> {
         None
     }
+    /// NOTE(S-final3): the update banner (`UpdateReadyBanner`) the footer shows above Profile, or
+    /// `None` while there is nothing to say. The host draws it (it owns the updater).
+    fn update_banner(&self) -> Option<rune::El> {
+        None
+    }
     /// Opens the Linux Aiden-drawn main menu popup (`Main menu` button in the leading cluster).
     fn open_main_menu(&mut self, _tx: &mut Tx) {}
     /// Apply an Inbox triage action (Pin/Unpin/Done/Undone/Snooze/Unsnooze) to a chat.
@@ -586,6 +599,13 @@ pub trait SidebarHost: ShellUiAccess {
     }
     /// Mark a chat read / acknowledge a failed run from an Inbox row.
     fn mark_chat_read(&mut self, _id: &str, _tx: &mut Tx) {}
+    /// Whether the workspace is an Aiden-managed worktree: its ••• menu offers "Delete
+    /// worktree…" instead of Remove (TS `workspace.managedWorktree`).
+    fn workspace_is_managed_worktree(&self, _workspace_id: &str) -> bool {
+        false
+    }
+    /// "Delete worktree…" chosen in a managed worktree's ••• menu (opens the confirmation).
+    fn delete_worktree_requested(&mut self, _workspace_id: &str, _tx: &mut Tx) {}
 }
 
 /// The open chat's header data and actions.
@@ -642,6 +662,12 @@ pub trait ChatTopBarHost: ShellUiAccess {
     /// Terminal, Changes/Browser/Files, More workspace tools, Environment).
     fn top_bar_tools(&self) -> Option<TopBarTools> {
         None
+    }
+    /// Width of the docked Environment panel laid out beside the chat column (0 when it is not
+    /// docked). The header sits in that narrower column, so its container queries (`[data-toolbar]`
+    /// `chat-toolbar`) measure the column, not the window.
+    fn docked_right_panel_width(&self) -> f32 {
+        0.0
     }
     fn toggle_quick_view(&mut self, _tx: &mut Tx) {}
     fn toggle_terminal(&mut self, _tx: &mut Tx) {}

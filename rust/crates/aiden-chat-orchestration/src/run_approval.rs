@@ -52,6 +52,13 @@ pub trait RunApprovalPort: Send + Sync {
     fn connector(&self, _tool_name: &str) -> Option<ConnectorFacts> {
         None
     }
+    /// The call's `PreToolUse` hooks' verdict (`workspaceGateInput.hook`): `Ask` gives this one
+    /// action its own card, `Allow` stands in for a remembered approval. `None` (the default)
+    /// when no hook answered.
+    // NOTE R-hooksgoals: additive, defaulted.
+    fn hook_verdict(&self) -> Option<aiden_approvals::workspace_tool_approval::WorkspaceHook> {
+        None
+    }
 }
 
 /// A run nobody can judge and nothing taints: the v0.1 behaviour (`review` without a run).
@@ -271,7 +278,7 @@ impl RunApproval {
 
     /// The port for one call, aborted through `abort` (the run's signal).
     pub fn for_call(self: &Arc<Self>, abort: AbortSignal) -> CallRunApproval {
-        CallRunApproval { run: self.clone(), abort }
+        CallRunApproval { run: self.clone(), abort, hook: None }
     }
 }
 
@@ -279,9 +286,23 @@ impl RunApproval {
 pub struct CallRunApproval {
     run: Arc<RunApproval>,
     abort: AbortSignal,
+    hook: Option<aiden_approvals::workspace_tool_approval::WorkspaceHook>,
+}
+
+impl CallRunApproval {
+    /// The call's `PreToolUse` hooks' verdict ([`RunApprovalPort::hook_verdict`]).
+    #[must_use]
+    pub fn with_hook(mut self, hook: Option<aiden_approvals::workspace_tool_approval::WorkspaceHook>) -> Self {
+        self.hook = hook;
+        self
+    }
 }
 
 impl RunApprovalPort for CallRunApproval {
+    fn hook_verdict(&self) -> Option<aiden_approvals::workspace_tool_approval::WorkspaceHook> {
+        self.hook
+    }
+
     fn judge_available(&self) -> bool {
         self.run.judge_available
     }

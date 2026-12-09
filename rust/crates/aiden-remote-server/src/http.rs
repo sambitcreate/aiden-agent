@@ -58,6 +58,8 @@ pub enum ReplyBody {
     Gzip(Vec<u8>),
     /// An event stream.
     Sse(SseBody),
+    /// The host feed's event stream.
+    HostFeed(crate::sse::HostFeedBody),
 }
 
 impl std::fmt::Debug for ReplyBody {
@@ -67,6 +69,7 @@ impl std::fmt::Debug for ReplyBody {
             Self::Full(bytes) => write!(f, "Full({} bytes)", bytes.len()),
             Self::Gzip(bytes) => write!(f, "Gzip({} bytes)", bytes.len()),
             Self::Sse(_) => f.write_str("Sse"),
+            Self::HostFeed(_) => f.write_str("HostFeed"),
         }
     }
 }
@@ -93,7 +96,7 @@ impl Reply {
         match &self.body {
             ReplyBody::Full(bytes) => bytes.clone(),
             ReplyBody::Gzip(bytes) => gunzip(bytes).unwrap_or_default(),
-            ReplyBody::Empty | ReplyBody::Sse(_) => Vec::new(),
+            ReplyBody::Empty | ReplyBody::Sse(_) | ReplyBody::HostFeed(_) => Vec::new(),
         }
     }
 

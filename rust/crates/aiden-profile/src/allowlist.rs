@@ -7,7 +7,10 @@
 //! ledger, the empty-chat migration marker, the image-sweep marker, chat triage, the shared
 //! memory database, the desktop interrupted-reply waits, the desktop terminal history, the MCP credential-cleanup journal, the
 //! encrypted MCP OAuth sessions, and the desktop's diagnostic health counters, reference salt and
-//! crash-dump pruning).
+//! crash-dump pruning; v0.3 adds the desktop's scheduled tasks, scheduled run history, Apps
+//! using Aiden chat provenance, follow-through state, pull request links, schedule watch state,
+//! hooks, dictation history and captures, voice models, managed worktrees and inline-visual
+//! artifacts).
 
 use std::path::{Component, Path};
 
@@ -107,6 +110,54 @@ pub enum ProfileFile {
     /// `Crashpad/**/<name>.dmp` (local crash dumps: chmod 0600, age/count pruning and Settings →
     /// About deletion only, never created or rewritten; `main/services/diagnostic-support.ts`).
     CrashDump,
+    /// `analytics-pending-crash.json` (+ its `analytics-pending-crash.json.<pid>.tmp` publish
+    /// temporary) and `analytics-run.marker`: the sanitized pending crash record and the
+    /// clean-exit run marker (v0.3, `main/services/analytics/analytics-crash.ts`). Desktop only.
+    AnalyticsCrashState,
+    /// `schedules.json` (scheduled tasks; `main/services/schedule-store.ts` `DataStore`, v0.3,
+    /// plan 4.7). NOTE R-sched-C: only the desktop app edits and runs schedules.
+    ScheduledTasks,
+    /// `schedule-runs.json` (scheduled run history; `main/services/schedule-store.ts`, v0.3,
+    /// plan 4.7). Desktop only.
+    ScheduledRuns,
+    /// `aiden-mcp-chat-provenance.json` (which app using Aiden started a chat;
+    /// `main/services/aiden-remote-service-main.ts` `MCP_PROVENANCE_FILE`, v0.3, plan 4.7).
+    /// Desktop only: it hosts Settings → Connections → Apps using Aiden.
+    McpChatProvenance,
+    /// `follow-through/**` (`state.json` and its publish temporary: pull request follows,
+    /// check-backs and goals; `main/services/follow-through/follow-through-main.ts`, v0.3).
+    /// Desktop only.
+    FollowThroughState,
+    /// `chat-pull-requests/**` (pull requests linked to chats;
+    /// `main/services/chat-pull-request-service-main.ts`, v0.3 GitHub). Desktop only.
+    ChatPullRequests,
+    /// `scheduled-task-check-state/**` (watch triggers' last-seen state;
+    /// `main/services/scheduled-task-triggers-main.ts` `checkStateDir`, v0.3). Desktop only.
+    ScheduledTaskCheckState,
+    /// `scheduled-task-triggers.json` (trigger bookkeeping: fingerprints/revisions, seen event
+    /// ids, the last run and today's count, a held event, running receipts, a watch's check
+    /// state; `main/services/scheduled-task-triggers-store.ts` `SCHEDULED_TASK_TRIGGERS_FILE`,
+    /// v0.3). Desktop only.
+    ScheduledTaskTriggers,
+    /// `hooks/**` (the hooks root: approvals and the per-hook trust records;
+    /// `main/index.ts` hooks root, v0.3). Desktop only.
+    Hooks,
+    /// `dictation-history/**` (saved dictations and their recordings;
+    /// `main/services/dictation-history.ts`, v0.3 voice). Desktop only.
+    DictationHistory,
+    /// `dictation-captures/**`: the recording being transcribed and the cue sounds. Rust-only
+    /// (Electron records in the renderer); Electron never reads it. Desktop only, v0.3.
+    DictationCaptures,
+    /// `voice-models/**` (on-device speech models, downloaded only on an explicit user action;
+    /// `main/services/local-speech-models.ts` `root`, v0.3). Desktop only.
+    VoiceModels,
+    /// `worktrees/**`, `worktree-snapshots/**` and `first-message-worktrees.json` (managed
+    /// worktrees, deleted-worktree snapshots and the first-message worktree ledger;
+    /// `main/services/storage-profile-inventory.ts` layout, v0.3). Desktop only.
+    ManagedWorktrees,
+    /// `generative-ui-artifacts.json` (staged inline-visual artifacts;
+    /// `main/services/generative-ui-artifact-store.ts`, v0.3). Desktop only.
+    GenerativeUiArtifacts,
     /// A workspace file changed by an approved tool call.
     WorkspaceFile,
 }
@@ -224,7 +275,24 @@ impl WriteAllowlist {
             | F::WebSearchExistingAuthBindings
             | F::DiagnosticHealth
             | F::DiagnosticRefSalt
-            | F::CrashDump => {
+            | F::CrashDump
+            | F::AnalyticsCrashState
+            // NOTE R-sched-C: v0.3 desktop-only scheduled tasks and Apps using Aiden (plan 4.7).
+            | F::ScheduledTasks
+            | F::ScheduledRuns
+            | F::McpChatProvenance
+            // v0.3 desktop-only stores (plan 4.7): check-backs and goals, pull requests,
+            // schedule watches, hooks, dictation, voice models, managed worktrees, inline visuals.
+            | F::FollowThroughState
+            | F::ChatPullRequests
+            | F::ScheduledTaskCheckState
+            | F::ScheduledTaskTriggers
+            | F::Hooks
+            | F::DictationHistory
+            | F::DictationCaptures
+            | F::VoiceModels
+            | F::ManagedWorktrees
+            | F::GenerativeUiArtifacts => {
                 if desktop {
                     Allowed
                 } else {
@@ -336,6 +404,8 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["logs", "diagnostic-ref-salt"] => F::DiagnosticRefSalt,
         ["logs", name] if is_diagnostic_log_name(name) => F::DiagnosticLog,
         ["Crashpad", .., name] if name.ends_with(".dmp") && !name.starts_with('.') => F::CrashDump,
+        ["analytics-pending-crash.json" | "analytics-run.marker"] => F::AnalyticsCrashState,
+        [name] if is_pending_crash_temporary(name) => F::AnalyticsCrashState,
         ["tool-output-spills.json"] => F::ToolOutputSpills,
         ["background-jobs", "running.json"] => F::BackgroundJobs,
         ["empty-workspace-chats-migration-v1.json"] => F::EmptyChatMigration,
@@ -345,10 +415,31 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["pending-mcp-credential-cleanup.json"] => F::PendingMcpCredentialCleanup,
         ["mcp-oauth.json"] => F::McpOAuthSessions,
         ["web-search-existing-auth-bindings.json"] => F::WebSearchExistingAuthBindings,
+        // NOTE R-sched-C: v0.3 rows (plan 4.7).
+        ["schedules.json"] => F::ScheduledTasks,
+        ["schedule-runs.json"] => F::ScheduledRuns,
+        ["aiden-mcp-chat-provenance.json"] => F::McpChatProvenance,
+        ["follow-through", _, ..] => F::FollowThroughState,
+        ["chat-pull-requests", _, ..] => F::ChatPullRequests,
+        ["scheduled-task-check-state", _, ..] => F::ScheduledTaskCheckState,
+        ["scheduled-task-triggers.json"] => F::ScheduledTaskTriggers,
+        ["hooks", _, ..] => F::Hooks,
+        ["dictation-history", _, ..] => F::DictationHistory,
+        ["dictation-captures", _, ..] => F::DictationCaptures,
+        ["voice-models", _, ..] => F::VoiceModels,
+        ["worktrees" | "worktree-snapshots", _, ..] | ["first-message-worktrees.json"] => F::ManagedWorktrees,
+        ["generative-ui-artifacts.json"] => F::GenerativeUiArtifacts,
         [name] if is_prompt_section_key_name(name) => F::PromptSectionKey,
         _ => return Classified::UnknownProfileFile,
     };
     Classified::Known(file)
+}
+
+/// `analytics-pending-crash.json.<pid>.tmp` (the pending crash record's atomic-publish temporary).
+fn is_pending_crash_temporary(name: &str) -> bool {
+    name.strip_prefix("analytics-pending-crash.json.")
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// `<name>.log` or a rotation `<name>.log.<n>` (the diagnostics journal rotates in place).
@@ -437,6 +528,22 @@ mod tests {
         (F::DiagnosticHealth, Allowed, Denied),
         (F::DiagnosticRefSalt, Allowed, Denied),
         (F::CrashDump, Allowed, Denied),
+        (F::AnalyticsCrashState, Allowed, Denied),
+        // Plan 4.7 v0.3 rows: `schedules.json`, `schedule-runs.json`, `aiden-mcp-chat-provenance.json`.
+        (F::ScheduledTasks, Allowed, Denied),
+        (F::ScheduledRuns, Allowed, Denied),
+        (F::McpChatProvenance, Allowed, Denied),
+        // Plan 4.7 v0.3 desktop-only stores.
+        (F::FollowThroughState, Allowed, Denied),
+        (F::ChatPullRequests, Allowed, Denied),
+        (F::ScheduledTaskCheckState, Allowed, Denied),
+        (F::ScheduledTaskTriggers, Allowed, Denied),
+        (F::Hooks, Allowed, Denied),
+        (F::DictationHistory, Allowed, Denied),
+        (F::DictationCaptures, Allowed, Denied),
+        (F::VoiceModels, Allowed, Denied),
+        (F::ManagedWorktrees, Allowed, Denied),
+        (F::GenerativeUiArtifacts, Allowed, Denied),
         (F::WorkspaceFile, PerApproval, PerApproval),
     ];
 
@@ -467,7 +574,12 @@ mod tests {
             (ud.join("config.json"), Classified::Known(F::LocalConfig)),
             (cfg.join("config.json"), Classified::Known(F::PortableConfig)),
             (cfg.join("README.md"), Classified::UnknownProfileFile),
-            (ud.join("schedules.json"), Classified::UnknownProfileFile),
+            // Plan 4.7 v0.3: the desktop writes the TS schedule store's and MCP provenance files.
+            (ud.join("schedules.json"), Classified::Known(F::ScheduledTasks)),
+            (ud.join("schedule-runs.json"), Classified::Known(F::ScheduledRuns)),
+            (ud.join("aiden-mcp-chat-provenance.json"), Classified::Known(F::McpChatProvenance)),
+            (ud.join("schedules.json.bak"), Classified::UnknownProfileFile),
+            (cfg.join("schedules.json"), Classified::UnknownProfileFile),
             (ud.join("SingletonLock"), Classified::UnknownProfileFile),
             (ud.join("rust-runs/r1/log.jsonl"), Classified::Known(F::RustRuns)),
             (ud.join("logs/aiden.log"), Classified::Known(F::DiagnosticLog)),
@@ -508,13 +620,41 @@ mod tests {
             (ud.join("Crashpad/old.dmp"), Classified::Known(F::CrashDump)),
             (ud.join("Crashpad/completed/a.dmp"), Classified::Known(F::CrashDump)),
             (ud.join("Crashpad/settings.dat"), Classified::UnknownProfileFile),
+            (ud.join("analytics-run.marker"), Classified::Known(F::AnalyticsCrashState)),
+            (ud.join("analytics-pending-crash.json"), Classified::Known(F::AnalyticsCrashState)),
+            (ud.join("analytics-pending-crash.json.4242.tmp"), Classified::Known(F::AnalyticsCrashState)),
+            (ud.join("analytics-pending-crash.json.x.tmp"), Classified::UnknownProfileFile),
+            (ud.join("logs/analytics-run.marker"), Classified::UnknownProfileFile),
+            // Plan 4.7 v0.3 desktop-only stores: a file inside each folder, never the bare name.
+            (ud.join("follow-through/state.json"), Classified::Known(F::FollowThroughState)),
+            (ud.join("follow-through"), Classified::UnknownProfileFile),
+            (ud.join("chat-pull-requests/c1.json"), Classified::Known(F::ChatPullRequests)),
+            (ud.join("scheduled-task-check-state/t1.json"), Classified::Known(F::ScheduledTaskCheckState)),
+            (ud.join("scheduled-task-triggers.json"), Classified::Known(F::ScheduledTaskTriggers)),
+            (ud.join("scheduled-task-triggers.json.bak"), Classified::UnknownProfileFile),
+            (cfg.join("scheduled-task-triggers.json"), Classified::UnknownProfileFile),
+            (ud.join("hooks/approvals.json"), Classified::Known(F::Hooks)),
+            (ud.join("hooks"), Classified::UnknownProfileFile),
+            (ud.join("dictation-history/d1/audio.wav"), Classified::Known(F::DictationHistory)),
+            (ud.join("dictation-captures/capture.wav"), Classified::Known(F::DictationCaptures)),
+            (ud.join("voice-models/whisper/model.gguf"), Classified::Known(F::VoiceModels)),
+            (ud.join("worktrees/aiden/fix/README.md"), Classified::Known(F::ManagedWorktrees)),
+            (ud.join("worktree-snapshots/s1/manifest.json"), Classified::Known(F::ManagedWorktrees)),
+            (ud.join("first-message-worktrees.json"), Classified::Known(F::ManagedWorktrees)),
+            (ud.join("first-message-worktrees.json.bak"), Classified::UnknownProfileFile),
+            (ud.join("generative-ui-artifacts.json"), Classified::Known(F::GenerativeUiArtifacts)),
+            (cfg.join("hooks/approvals.json"), Classified::UnknownProfileFile),
             (Path::new("/work/src/main.rs").to_path_buf(), Classified::Outside),
         ];
         for (path, expected) in cases {
             assert_eq!(classify(&path, ud, cfg), expected, "{}", path.display());
         }
         assert_eq!(WriteAllowlist::server().check(&ud.join("settings.json"), ud, cfg), Denied);
-        assert_eq!(WriteAllowlist::desktop().check(&ud.join("schedules.json"), ud, cfg), Denied);
+        assert_eq!(WriteAllowlist::desktop().check(&ud.join("schedules.json"), ud, cfg), Allowed);
+        assert_eq!(WriteAllowlist::server().check(&ud.join("schedules.json"), ud, cfg), Denied);
+        assert_eq!(WriteAllowlist::desktop().check(&ud.join("follow-through/state.json"), ud, cfg), Allowed);
+        assert_eq!(WriteAllowlist::server().check(&ud.join("worktrees/a/b.txt"), ud, cfg), Denied);
+        assert_eq!(WriteAllowlist::desktop().check(&ud.join("SingletonLock"), ud, cfg), Denied);
         assert_eq!(WriteAllowlist::desktop().check(Path::new("/work/a"), ud, cfg), PerApproval);
     }
 }

@@ -60,6 +60,17 @@ pub trait ChatBackend: Send + Sync {
     fn get(&self, chat_id: &str) -> HostResult<Option<Object>>;
     /// A new empty chat.
     fn create(&self, workspace_id: &str, provider_id: Option<&str>, model: Option<&str>) -> HostResult<Object>;
+    /// A new empty chat with the options a phone create carries (`reportAnalytics` false for an
+    /// outside MCP app, `startedBy` for a lead chat). A backend without them keeps [`Self::create`].
+    fn create_with(
+        &self,
+        workspace_id: &str,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+        _options: &ChatCreateOptions,
+    ) -> HostResult<Object> {
+        self.create(workspace_id, provider_id, model)
+    }
     /// Appends a message and records the chat's selection.
     fn append(&self, chat_id: &str, message: &Value, provider_id: &str, model: &str) -> HostResult<Object>;
     /// Renames the chat only while `revision` still matches (`PATCH /chats/{id}`).
@@ -98,6 +109,31 @@ fn unavailable_mutation() -> HostError {
     HostError::service(ErrorCode::NotFound, "This Aiden chat cannot be changed.", 404)
 }
 
+/// `options.reportAnalytics` / `options.startedBy` on a create: an outside MCP app's chat is not
+/// counted, and a lead chat's started chat records its lead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatCreateOptions {
+    /// `reportAnalytics !== false`.
+    pub report_analytics: bool,
+    /// `startedBy` (`ChatStartedByV1`).
+    pub started_by: Option<Value>,
+}
+
+impl Default for ChatCreateOptions {
+    fn default() -> Self {
+        Self { report_analytics: true, started_by: None }
+    }
+}
+
+/// `chatAudienceLead(audienceId)`: the lead chat of an internal `chat:<lead>` audience.
+fn chat_audience_lead(audience_id: &str) -> Option<&str> {
+    let lead = audience_id.strip_prefix("chat:")?;
+    let valid = !lead.is_empty()
+        && lead.len() <= 128
+        && lead.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    valid.then_some(lead)
+}
+
 fn store_error(error: impl std::fmt::Display) -> HostError {
     HostError::msg(error.to_string())
 }
@@ -126,6 +162,26 @@ impl ChatBackend for aiden_chats::store::ChatStore {
                 workspace_id: Some(workspace_id.to_owned()),
                 provider_id: provider_id.map(str::to_owned),
                 model: model.map(str::to_owned),
+                ..Default::default()
+            },
+        )
+        .map_err(store_error)
+    }
+
+    fn create_with(
+        &self,
+        workspace_id: &str,
+        provider_id: Option<&str>,
+        model: Option<&str>,
+        options: &ChatCreateOptions,
+    ) -> HostResult<Object> {
+        aiden_chats::store::ChatStore::create(
+            self,
+            aiden_chats::store::NewChat {
+                workspace_id: Some(workspace_id.to_owned()),
+                provider_id: provider_id.map(str::to_owned),
+                model: model.map(str::to_owned),
+                started_by: options.started_by.clone(),
                 ..Default::default()
             },
         )
@@ -258,6 +314,9 @@ pub struct TurnStart {
     /// The device cannot show question prompts (`questionPromptsUnavailable`): the chat keeps
     /// `ask_user_question` declared and the turn refuses its call (`chatTurnToolRefusal`).
     pub question_prompts_unavailable: bool,
+    /// The Mac's Appearance inline-visuals preference the turn starts with (`inlineVisuals`), or
+    /// `None` when the setting could not be read (the turn gets the default).
+    pub inline_visuals: Option<String>,
 }
 
 /// Why a runner refused a turn.
@@ -344,6 +403,20 @@ pub struct ChatService {
     skills: Option<ChatSkills>,
     /// `deviceSupportsQuestionPrompts`: whether a device negotiated `questions:respond`.
     question_prompts: Option<SkillGrantLookup>,
+    /// `deviceSupportsContinueInNewChat`: whether a device negotiated `chat:continue-in-new-chat`.
+    continue_in_new_chat: Option<SkillGrantLookup>,
+    /// `inlineVisuals`: the Mac's Appearance setting a phone turn runs with (revision 28). An
+    /// unreadable setting costs the phone nothing; the turn starts with the default.
+    inline_visuals: Option<InlineVisualsLookup>,
+    /// `chat_message_sent`'s origin/workspace lookups and its sink.
+    analytics: ChatAnalytics,
+    /// `options.contextPressure`: the host's own composer meter (`chat-context-pressure-v1`).
+    context_pressure: Option<ContextPressureSource>,
+    /// `options.newWorktrees` (`chat:new-worktree`, revision 53).
+    new_worktrees: Option<NewWorktrees>,
+    /// `options.workspaceFolderRefusal`: a turn in a chat whose folder is gone is refused before
+    /// it is stored (revision 64).
+    workspace_folder_refusal: Option<WorkspaceFolderRefusalPort>,
     /// `assigningNoWorkspace`: one phone create or move at a time while No workspace folders are
     /// in play, so two requests aimed at the same empty hidden folder cannot both see it free.
     no_workspace_assignments: Arc<Mutex<()>>,
@@ -356,6 +429,206 @@ pub struct AgentSlider {
     pub device_supports: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// Whether the host keeps a readable slider (absent: never, so no level is saved).
     pub host_has: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+/// `contextPressure(chatId, selection)`: the host's own meter, or `None` when it cannot project.
+pub type ContextPressureProject =
+    Arc<dyn Fn(&str, Option<(String, String)>) -> BoxFut<'static, Option<Object>> + Send + Sync>;
+
+/// `inlineVisuals()`: the host's Appearance inline-visuals preference (`off`, `automatic` or
+/// `on_request`), or `None` when the setting cannot be read.
+pub type InlineVisualsLookup = Arc<dyn Fn() -> BoxFut<'static, Option<String>> + Send + Sync>;
+
+/// A per-device or per-workspace lookups the analytics decision needs.
+pub type AsyncFlagLookup = Arc<dyn Fn(&str) -> BoxFut<'static, bool> + Send + Sync>;
+
+/// Where a person's message came from, as `chat_message_sent` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageOrigin {
+    /// A Bot chat's message.
+    Bot,
+    /// A paired Mac or Linux desktop.
+    Peer,
+    /// A phone or tablet.
+    Phone,
+}
+
+impl MessageOrigin {
+    /// The registry event's value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bot => "bot",
+            Self::Peer => "peer",
+            Self::Phone => "phone",
+        }
+    }
+}
+
+/// One `chat_message_sent` event's facts: the service decides them, the host reports them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentMessageFacts {
+    /// The provider the turn ran on.
+    pub provider_id: String,
+    /// The model the turn ran on.
+    pub model: String,
+    /// The turn's thinking level.
+    pub thinking_level: Option<String>,
+    /// Where the message came from.
+    pub origin: MessageOrigin,
+    /// Whether the chat is in a real workspace folder.
+    pub in_workspace: bool,
+}
+
+/// `reportChatMessageSent`: the host's analytics registry event.
+pub type MessageSentSink = Arc<dyn Fn(SentMessageFacts) + Send + Sync>;
+
+/// The product-analytics lookups a phone's message is counted through.
+#[derive(Clone, Default)]
+pub struct ChatAnalytics {
+    /// `deviceReportsAnalytics(deviceId)`: absent counts as reporting.
+    pub device_reports: Option<AsyncFlagLookup>,
+    /// `deviceIsPeer(deviceId)`: a paired desktop instead of a phone.
+    pub device_is_peer: Option<AsyncFlagLookup>,
+    /// `isFolderWorkspace(workspaceId)`: a real workspace folder (Bot chats never are one).
+    pub is_folder_workspace: Option<AsyncFlagLookup>,
+    /// Where the event goes.
+    pub sink: Option<MessageSentSink>,
+    /// `reportSkillUsed`: the `skill_used` event a skill turn reports once its message is saved.
+    pub skill: Option<Arc<dyn aiden_skills::invocation::SkillAnalytics>>,
+}
+
+/// `options.contextPressure`: the next-request context pressure the host's own composer meter
+/// shows, priced for `selection` when the device picks a model it has not sent with yet.
+#[derive(Clone)]
+pub struct ContextPressureSource {
+    /// `contextPressure(chatId, selection)`; `None` when the host cannot project the chat now.
+    pub project: ContextPressureProject,
+}
+
+/// `create(deviceId, sourceWorkspaceId, text, chatId)`.
+pub type NewWorktreeCreate =
+    Arc<dyn Fn(&str, &str, &str, &str) -> BoxFut<'static, HostResult<NewWorktree>> + Send + Sync>;
+/// `discard(workspaceId)`.
+pub type NewWorktreeDiscard = Arc<dyn Fn(&str) -> BoxFut<'static, HostResult<()>> + Send + Sync>;
+/// `worktreeBranch(chatId, workspaceId)`.
+pub type NewWorktreeBranch = Arc<dyn Fn(&str, &str) -> BoxFut<'static, Option<String>> + Send + Sync>;
+/// `workspaceFolderMissing(workspaceId)`.
+pub type WorkspaceFolderMissing = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// `{ workspaceId, branch }`: the managed worktree a chat's first message runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorktree {
+    /// The worktree's workspace.
+    pub workspace_id: String,
+    /// Its branch, for example `aiden/fix-the-login-bug`.
+    pub branch: String,
+}
+
+/// `WorkspaceFolderRemoteRefusal`: the path-free sentence a turn refused for a missing folder
+/// answers with, and which folder was gone (revision 64).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceFolderRefusal {
+    /// The path-free sentence.
+    pub message: String,
+    /// `folder_missing` or `worktree_missing`.
+    pub reason: String,
+}
+
+/// `WORKSPACE_FOLDER_MISSING_REMOTE_REFUSAL`: the path-free sentence a phone hears when a chat's
+/// workspace folder is gone.
+pub const WORKSPACE_FOLDER_MISSING_REMOTE_REFUSAL: &str = "This chat's workspace folder is missing on your computer. It may have been moved, renamed or deleted, or its drive isn't connected. Put it back, then send again.";
+
+/// `MANAGED_WORKTREE_MISSING_REMOTE_REFUSAL`.
+pub const MANAGED_WORKTREE_MISSING_REMOTE_REFUSAL: &str = "This chat's worktree folder is missing on your computer. Put it back, or restore it from the chat on your computer, then send again.";
+
+/// `SERVER_WORKSPACE_FOLDER_MISSING_REMOTE_REFUSAL`.
+pub const SERVER_WORKSPACE_FOLDER_MISSING_REMOTE_REFUSAL: &str = "This chat's workspace folder is missing on the server. It may have been moved, renamed or deleted, or its drive isn't connected. Put it back, then send again.";
+
+/// `checkedWorkspaceFolder`: the folder whose absence counts — an Aiden-managed worktree's
+/// checkout root, else the workspace folder.
+pub fn checked_workspace_folder(record: &Value) -> Option<&str> {
+    record
+        .get("managedWorktree")
+        .and_then(Value::as_object)
+        .and_then(|managed| managed.get("worktreePath"))
+        .and_then(Value::as_str)
+        .or_else(|| record.get("folderPath").and_then(Value::as_str))
+        .filter(|folder| !folder.is_empty())
+}
+
+/// `workspaceFolderCheckApplies`: a No Access workspace never touches its folder, and a No
+/// workspace chat's hidden folder is made again when the chat next runs.
+pub fn workspace_folder_check_applies(record: &Value) -> bool {
+    let folder = record.get("folderPath").and_then(Value::as_str).is_some_and(|folder| !folder.is_empty());
+    let no_workspace = record.get("noWorkspace").and_then(Value::as_bool) == Some(true);
+    let permission_none = record.get("permission").and_then(Value::as_str) == Some("none");
+    folder && !no_workspace && !permission_none
+}
+
+/// `workspaceFolderMissing`: this workspace's folder (or its managed worktree's checkout root)
+/// is checked and gone. A permission or I/O error is not proof it is gone.
+pub fn workspace_folder_missing(record: &Value) -> bool {
+    if !workspace_folder_check_applies(record) {
+        return false;
+    }
+    let Some(folder) = checked_workspace_folder(record) else {
+        return false;
+    };
+    match std::fs::metadata(folder) {
+        Ok(metadata) => !metadata.is_dir(),
+        Err(error) => matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+    }
+}
+
+/// Which host a paired device is talking to: the desktop app on a Mac, or `aiden serve`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceFolderRefusalHost {
+    /// The desktop app on a Mac.
+    Mac,
+    /// `aiden serve`, which may run on Linux and has no chat window to restore a worktree from.
+    Server,
+}
+
+/// `workspaceFolderRemoteRefusal`: the path-free sentence and reason a paired device hears for a
+/// missing folder, or `None` when the folder is present (or the check does not apply).
+pub fn workspace_folder_remote_refusal(
+    record: &Value,
+    host: WorkspaceFolderRefusalHost,
+) -> Option<WorkspaceFolderRefusal> {
+    if !workspace_folder_missing(record) {
+        return None;
+    }
+    let worktree = record.get("managedWorktree").and_then(Value::as_object).is_some();
+    let message = match (host, worktree) {
+        (WorkspaceFolderRefusalHost::Server, true) => SERVER_MANAGED_WORKTREE_MISSING_REMOTE_REFUSAL,
+        (WorkspaceFolderRefusalHost::Server, false) => SERVER_WORKSPACE_FOLDER_MISSING_REMOTE_REFUSAL,
+        (WorkspaceFolderRefusalHost::Mac, true) => MANAGED_WORKTREE_MISSING_REMOTE_REFUSAL,
+        (WorkspaceFolderRefusalHost::Mac, false) => WORKSPACE_FOLDER_MISSING_REMOTE_REFUSAL,
+    };
+    Some(WorkspaceFolderRefusal {
+        message: message.to_owned(),
+        reason: if worktree { "worktree_missing" } else { "folder_missing" }.to_owned(),
+    })
+}
+
+/// `SERVER_MANAGED_WORKTREE_MISSING_REMOTE_REFUSAL`.
+pub const SERVER_MANAGED_WORKTREE_MISSING_REMOTE_REFUSAL: &str =
+    "This chat's worktree folder is missing on the server. Put it back, then send again.";
+
+/// `options.workspaceFolderRefusal(workspaceId)`: `Some` when the folder is gone.
+pub type WorkspaceFolderRefusalPort =
+    Arc<dyn Fn(&str) -> BoxFut<'static, Option<WorkspaceFolderRefusal>> + Send + Sync>;
+
+/// `options.newWorktrees` (`chat:new-worktree`, revision 53): the host makes a managed worktree
+/// from a chat's workspace, keyed by the chat, so a retry never makes a second one.
+#[derive(Clone)]
+pub struct NewWorktrees {
+    /// `create(deviceId, sourceWorkspaceId, text, chatId)`.
+    pub create: NewWorktreeCreate,
+    /// `discard(workspaceId)`: a worktree the chat never moved into is taken away again.
+    pub discard: Option<NewWorktreeDiscard>,
+    /// `worktreeBranch(chatId, workspaceId)`: the worktree this chat already made for it, if any.
+    pub worktree_branch: NewWorktreeBranch,
 }
 
 /// `fittedThinkingLevel(providerId, levels, requested)`: the level `requested` runs with on a
@@ -642,6 +915,27 @@ fn not_found_chat() -> HostError {
     HostError::service(ErrorCode::NotFound, "This Aiden chat no longer exists.", 404)
 }
 
+/// `parseAidenRemoteChatNewWorktreeRequest`: exactly `{ text }`, non-blank and bounded.
+fn parse_new_worktree(input: &Value) -> HostResult<String> {
+    aiden_remote_proto::fork::parse_new_worktree_request(input)
+        .map_err(|_| HostError::service(ErrorCode::InvalidRequest, "The new worktree request is invalid.", 400))
+}
+
+/// The `operation_stale` a chat with messages answers with.
+fn chat_has_messages() -> HostError {
+    HostError::service(ErrorCode::OperationStale, "This chat already has messages, so it stays in its workspace.", 409)
+}
+
+/// `{ chat, branch }`: the chat, now in the worktree's workspace, and that worktree's branch.
+fn new_worktree_result(service: &ChatService, chat: &Object, branch: String) -> HostResult<Value> {
+    let id = chat.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let projected = project_chat_with(chat, service.title_pending(&id))?;
+    let mut out = Object::new();
+    out.insert("chat", projected);
+    out.insert("branch", branch.as_str().into());
+    Ok(Value::Object(out))
+}
+
 fn safe_id(value: &str, label: &str) -> HostResult<String> {
     if is_safe_id(value) {
         Ok(value.to_owned())
@@ -741,6 +1035,12 @@ impl ChatService {
             agent_slider: None,
             skills: None,
             question_prompts: None,
+            continue_in_new_chat: None,
+            inline_visuals: None,
+            analytics: ChatAnalytics::default(),
+            context_pressure: None,
+            new_worktrees: None,
+            workspace_folder_refusal: None,
             no_workspace_assignments: Arc::default(),
         })
     }
@@ -854,6 +1154,32 @@ impl ChatService {
             return Err(not_found_chat());
         }
         Ok(Classification { bot_id: meta.get("botId").and_then(Value::as_str).map(str::to_owned) })
+    }
+
+    /// `isListedChat(chatId)`: true when `listSummaries` would show this chat (an ordinary chat
+    /// with a safe id, workspace and timestamps; never a Bot, assistant or feature-owned chat).
+    /// Transcript-free: one read of the metadata index. (NOTE R-sched-B: additive, for the MCP tools.)
+    pub fn is_listed_chat(&self, chat_id: &str) -> HostResult<bool> {
+        let id = safe_id(chat_id, "chat")?;
+        let metadata = self.deps.store.list_all()?;
+        Ok(metadata
+            .iter()
+            .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .is_some_and(|entry| safe_summary_metadata(entry).is_some()))
+    }
+
+    /// `hasRecordedRequest(deviceId, target, key)`: true when this device already made this create
+    /// (`chat_id: None`) or turn (`chat_id: Some`) request under `key`, so repeating it replays the
+    /// recorded answer. (NOTE R-sched-B: additive, for the MCP tools.)
+    pub fn has_recorded_request(&self, device_id: &str, chat_id: Option<&str>, key: &str) -> bool {
+        let scope = match chat_id {
+            None => OperationScope::new(device_id, "POST /chats", "chat-registry", key),
+            Some(chat_id) => {
+                let Ok(resource) = safe_id(chat_id, "chat") else { return false };
+                OperationScope::new(device_id, "POST /chats/{id}/turns", &resource, key)
+            }
+        };
+        self.idempotency.holds(&scope)
     }
 
     /// `list(workspaceId?)`.
@@ -1168,6 +1494,21 @@ impl ChatService {
     }
 
     /// `listSummaries(limit, cursor?)`.
+    /// Every listed chat's summary and the safe ids of Bot chats, for the host feed (TS
+    /// `hostFeedChats`): one metadata read, frozen like a summary page but never paged, so a
+    /// host with more chats than one summary page still announces all of them.
+    pub fn host_feed_chats(&self) -> HostResult<(Vec<Value>, HashSet<String>)> {
+        let metadata = self.deps.store.list_summary_metadata()?;
+        let bot_chat_ids = metadata
+            .iter()
+            .filter(|meta| aiden_chats::contracts::chat_surface(meta) == "bot")
+            .filter_map(|meta| meta.get("id").and_then(Value::as_str))
+            .filter(|id| aiden_remote_host::chats::is_safe_id(id))
+            .map(str::to_owned)
+            .collect();
+        Ok((self.freeze(safe_summary_rows(&metadata)), bot_chat_ids))
+    }
+
     pub fn list_summaries(&self, limit: u32, cursor: Option<&str>) -> HostResult<Value> {
         if !(1..=aiden_remote_proto::CHAT_SUMMARY_MAX_LIMIT).contains(&limit) {
             return Err(HostError::service(
@@ -1277,7 +1618,39 @@ impl ChatService {
         self.resolve_selection(provider_id, model_id).map(|s| (s.provider_id, s.model_id, s.thinking_levels))
     }
 
+    /// `contextPressure`'s pricing: a pick the host has configured, or TS's own refusal.
+    fn resolve_configured(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        pinned_gemini: bool,
+    ) -> HostResult<(String, String)> {
+        self.resolve_selection_with(Some(provider_id), Some(model_id), pinned_gemini)
+            .map(|s| (s.provider_id, s.model_id))
+            .map_err(|_| {
+                HostError::service(
+                    ErrorCode::InvalidRequest,
+                    "That provider and model are not available on this computer.",
+                    400,
+                )
+            })
+    }
+
     fn resolve_selection(&self, provider_id: Option<&str>, model_id: Option<&str>) -> HostResult<Selection> {
+        self.resolve_selection_with(provider_id, model_id, false)
+    }
+
+    /// `models.resolve(providerId, modelId, { allowExistingPinnedGemini })`: the port's refusals
+    /// (agent harness, transcription-only Gemini) come first, as in TS.
+    fn resolve_selection_with(
+        &self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+        allow_existing_pinned_gemini: bool,
+    ) -> HostResult<Selection> {
+        if let Some(provider_id) = provider_id {
+            self.deps.models.refuse_selection(provider_id, allow_existing_pinned_gemini)?;
+        }
         let unavailable = || {
             HostError::service(
                 ErrorCode::InvalidRequest,
@@ -1328,6 +1701,22 @@ impl ChatService {
             } else {
                 None
             };
+            // `reportAnalytics`: an outside MCP app's chat is never counted, a lead chat's
+            // started chat records its lead instead, and a phone's is counted.
+            let report_analytics = !device_id.starts_with("chat:")
+                && match &self.analytics.device_reports {
+                    Some(lookup) => lookup(device_id).await,
+                    None => true,
+                };
+            let started_by = chat_audience_lead(device_id).map(|lead| {
+                aiden_json::json!({
+                    "version": 1,
+                    "kind": "chat",
+                    "chatId": lead,
+                    "at": self.now() as f64,
+                })
+            });
+            let create_options = ChatCreateOptions { report_analytics, started_by };
             let created = self
                 .assigning_no_workspace(|| {
                     // Only a phone that knows the Chats group (revision 51) asks for a folder of
@@ -1336,10 +1725,11 @@ impl ChatService {
                         (Some(no_workspace), true) => (no_workspace.target)(&parsed.workspace_id)?,
                         _ => parsed.workspace_id.clone(),
                     };
-                    let created = self.deps.store.create(
+                    let created = self.deps.store.create_with(
                         &workspace_id,
                         selection.as_ref().map(|s| s.0.as_str()),
                         selection.as_ref().map(|s| s.1.as_str()),
+                        &create_options,
                     );
                     if created.is_err()
                         && workspace_id != parsed.workspace_id
@@ -1379,8 +1769,17 @@ impl ChatService {
             let chat = self.chat(chat_id).map_err(failed)?;
             let requested_provider = parsed.provider_id.clone().or_else(|| str_of(&chat, "providerId"));
             let requested_model = parsed.model_id.clone().or_else(|| str_of(&chat, "model"));
-            let Selection { provider_id, model_id, thinking_levels: levels, supports_images } =
-                self.resolve_selection(requested_provider.as_deref(), requested_model.as_deref()).map_err(failed)?;
+            // A chat already pinned to a Google model keeps running under transcription-only Gemini.
+            let preserves_pinned_gemini = str_of(&chat, "providerId").as_deref() == Some("google")
+                && requested_provider == str_of(&chat, "providerId")
+                && requested_model == str_of(&chat, "model");
+            let Selection { provider_id, model_id, thinking_levels: levels, supports_images } = self
+                .resolve_selection_with(
+                    requested_provider.as_deref(),
+                    requested_model.as_deref(),
+                    preserves_pinned_gemini,
+                )
+                .map_err(failed)?;
             // Revision 70: a slider device echoes the chat's saved level, which the desktop may
             // have saved unfitted. It runs at the level the model offers, as on the desktop;
             // other devices keep the strict check.
@@ -1433,6 +1832,32 @@ impl ChatService {
             if claim.is_none() || self.deps.turns.is_busy(chat_id) {
                 self.deps.streams.mark_start_error(device_id, &stream_id).ok();
                 return Err(ActionError::Failed(busy()));
+            }
+            // Revision 64: a chat whose workspace folder is gone is refused before anything is
+            // stored, so the same send runs once the folder is back.
+            if chat.get("botId").and_then(Value::as_str).is_none()
+                && let Some(workspace_id) =
+                    chat.get("workspaceId").and_then(Value::as_str).filter(|id| !id.is_empty())
+                && let Some(port) = self.workspace_folder_refusal.clone()
+                && let Some(refusal) = port(workspace_id).await
+            {
+                // Older phones refuse unknown detail keys, so only a device that negotiated
+                // Continue in a new chat hears why and whether it can.
+                let mut error = ServiceError::new(ErrorCode::WorkspaceUnavailable, refusal.message, 409);
+                let device_supports_continue = match &self.continue_in_new_chat {
+                    Some(lookup) => lookup(device_id).await,
+                    None => false,
+                };
+                if device_supports_continue {
+                    let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+                    let can_continue = self.supports_continue_in_new_chat()
+                        && aiden_chats::fork::continue_in_new_chat_fork_point(&messages).is_some();
+                    error = error.detail("reason", refusal.reason.as_str()).detail(
+                        "canContinueInNewChat",
+                        Value::Bool(can_continue),
+                    );
+                }
+                return Err(ActionError::NotExecuted(HostError::Service(error)));
             }
             // Held, not spent, until the append runs: a refusal before it gives the uploads back
             // so the phone's resend under a fresh key can still use them.
@@ -1526,11 +1951,24 @@ impl ChatService {
             if let Some(taken) = &taken {
                 taken.commit();
             }
+            // `reportSkillUsed`: a saved skill turn counts its skill once, after the message is durable.
+            if let (Some(prepared), Some(sink)) = (&prepared_skill, &self.analytics.skill) {
+                sink.report_skill_used(&aiden_skills::invocation::skill_used_event(&prepared.provenance));
+            }
             // The person wrote in it, so a snoozed chat is back. Never blocks or fails the send;
             // Pin and Done are left alone.
             if let Some(triage) = self.summary.as_ref().and_then(|sources| sources.triage.as_ref()) {
                 triage.wake(chat_id).ok();
             }
+            // Revision 28: the Mac's Appearance setting, read once per turn; an unreadable setting
+            // never costs the phone its turn.
+            let inline_visuals = match &self.inline_visuals {
+                Some(lookup) => lookup().await,
+                None => None,
+            };
+            // `chat_message_sent`'s facts are decided from the turn that ran, before the fields
+            // move into the start.
+            let analytics_facts = (provider_id.clone(), model_id.clone(), turn_thinking_level.clone());
             let start = TurnStart {
                 device_id: device_id.to_owned(),
                 chat_id: chat_id.to_owned(),
@@ -1545,18 +1983,50 @@ impl ChatService {
                 attachments,
                 skill: prepared_skill,
                 question_prompts_unavailable,
+                inline_visuals,
             };
             // TS marks the stream running from `onTurnAccepted`, the runner's first act: the
             // status must land before the runner can publish an approval (which would otherwise
             // be overwritten back to running when `start` returns).
             self.deps.streams.mark_running(device_id, &stream_id).ok();
-            match self.deps.turns.start(start).await {
-                Ok(()) => {}
+            let started = match self.deps.turns.start(start).await {
+                Ok(()) => true,
                 Err(TurnRefusal::Busy | TurnRefusal::Failed(_)) => {
                     // TS: once the message is saved, a generation that could not begin (or a
                     // provider setup failure) still answers with the one accepted message; its
                     // stream ends in an error, and the same key replays this answer.
                     self.deps.streams.mark_start_error(device_id, &stream_id).ok();
+                    false
+                }
+            };
+            // `chat_message_sent`: one person's message reached a running turn. A lead chat's
+            // started chat and an outside MCP app are never product analytics, and a turn that
+            // never started counts nothing.
+            if started && !device_id.starts_with("chat:") {
+                let reports =
+                    match &self.analytics.device_reports { Some(lookup) => lookup(device_id).await, None => true };
+                if reports && let Some(sink) = &self.analytics.sink {
+                    let bot = chat.contains_key("botId");
+                    let origin = if bot {
+                        MessageOrigin::Bot
+                    } else if matches!(&self.analytics.device_is_peer, Some(lookup) if lookup(device_id).await) {
+                        MessageOrigin::Peer
+                    } else {
+                        MessageOrigin::Phone
+                    };
+                    let workspace_id = chat.get("workspaceId").and_then(Value::as_str).unwrap_or_default();
+                    let in_workspace = !bot
+                        && match &self.analytics.is_folder_workspace {
+                            Some(lookup) => lookup(workspace_id).await,
+                            None => false,
+                        };
+                    sink(SentMessageFacts {
+                        provider_id: analytics_facts.0,
+                        model: analytics_facts.1,
+                        thinking_level: analytics_facts.2,
+                        origin,
+                        in_workspace,
+                    });
                 }
             }
             drop(claim);
@@ -1837,7 +2307,8 @@ fn fork_remote_error(code: ForkErrorCode, message: String) -> HostError {
     }
 }
 
-/// `ChatForkRequest` with a cut (`forkAt`) and an optional summary.
+/// `ChatForkRequest` with a cut (`forkAt`), an optional summary, or Continue in a new chat
+/// (`continueIn`, revision 64).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkRequest {
     /// The source chat.
@@ -1848,6 +2319,21 @@ pub struct ForkRequest {
     pub position: String,
     /// `summary: { instructions? }`: start the fork with a pending summary.
     pub summary: Option<Option<String>>,
+    /// `continueIn: { workspaceId }`: the whole conversation, into another workspace.
+    pub continue_in: Option<String>,
+}
+
+impl ForkRequest {
+    /// A plain cut fork.
+    pub fn at(chat_id: impl Into<String>, message_id: impl Into<String>, position: impl Into<String>) -> Self {
+        Self {
+            chat_id: chat_id.into(),
+            message_id: message_id.into(),
+            position: position.into(),
+            summary: None,
+            continue_in: None,
+        }
+    }
 }
 
 /// `ChatForkWorkspaceAdmission`: the source workspace held while it is copied.
@@ -1872,6 +2358,10 @@ pub trait ForkCaller {
 pub trait ChatForks: Send + Sync {
     /// `supportsSummaries`.
     fn supports_summaries(&self) -> bool;
+    /// `supportsContinue`: the host can continue a chat whose folder is gone.
+    fn supports_continue(&self) -> bool {
+        false
+    }
     /// `fork(request, caller)`.
     fn fork(&self, request: &ForkRequest, caller: &dyn ForkCaller) -> Result<Object, ForkFailure>;
 }
@@ -1913,12 +2403,20 @@ struct ParsedFork {
     message_id: String,
     position: String,
     summary: Option<Option<String>>,
+    /// `continueIn: { workspaceId }` (revision 64): the whole conversation, into another workspace.
+    continue_in: Option<String>,
 }
 
 impl ParsedFork {
     fn canonical(&self, revision: &str) -> Value {
         let mut out = Object::new();
         out.insert("revision", revision.into());
+        if let Some(workspace_id) = &self.continue_in {
+            let mut continue_in = Object::new();
+            continue_in.insert("workspaceId", workspace_id.as_str().into());
+            out.insert("continueIn", Value::Object(continue_in));
+            return Value::Object(out);
+        }
         out.insert("messageId", self.message_id.as_str().into());
         out.insert("position", self.position.as_str().into());
         if let Some(summary) = &self.summary {
@@ -1932,9 +2430,8 @@ impl ParsedFork {
     }
 }
 
-/// `parseFork(input)`. `continueIn` (revision 64) parses but is refused by the caller, since this
-/// host cannot continue a chat elsewhere.
-fn parse_fork(input: &Value) -> HostResult<Result<ParsedFork, ()>> {
+/// `parseFork(input)`.
+fn parse_fork(input: &Value) -> HostResult<ParsedFork> {
     let invalid = || HostError::service(ErrorCode::InvalidRequest, "The chat fork request is invalid.", 400);
     let record = input.as_object().ok_or_else(invalid)?;
     if record.contains_key("continueIn") {
@@ -1943,7 +2440,20 @@ fn parse_fork(input: &Value) -> HostResult<Result<ParsedFork, ()>> {
             && continue_in.is_some_and(|target| {
                 target.len() == 1 && bounded_string(target.get("workspaceId"), 128).is_some_and(|id| is_safe_id(&id))
             });
-        return if valid { Ok(Err(())) } else { Err(invalid()) };
+        if !valid {
+            return Err(invalid());
+        }
+        let workspace_id = continue_in
+            .and_then(|target| target.get("workspaceId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        return Ok(ParsedFork {
+            message_id: String::new(),
+            position: String::new(),
+            summary: None,
+            continue_in: Some(workspace_id),
+        });
     }
     if !has_exact_keys(record, &["messageId", "position"], &["summary"]) {
         return Err(invalid());
@@ -1974,7 +2484,7 @@ fn parse_fork(input: &Value) -> HostResult<Result<ParsedFork, ()>> {
         }
         Some(_) => return Err(invalid()),
     };
-    Ok(Ok(ParsedFork { message_id, position, summary }))
+    Ok(ParsedFork { message_id, position, summary, continue_in: None })
 }
 
 /// `largestStagedAttachment`: the largest projection staging can return for a stored attachment.
@@ -2219,13 +2729,27 @@ impl ChatService {
         if self.classify(chat_id)?.bot_id.is_some() {
             return Err(not_found_chat());
         }
-        let Ok(parsed) = parse_fork(input)? else {
-            return Err(HostError::service(
-                ErrorCode::NotFound,
-                "Continuing in a new chat is unavailable on this host.",
-                404,
-            ));
-        };
+        let parsed = parse_fork(input)?;
+        if parsed.continue_in.is_some() {
+            if !forks.service.supports_continue() {
+                return Err(HostError::service(
+                    ErrorCode::NotFound,
+                    "Continuing in a new chat is unavailable on this host.",
+                    404,
+                ));
+            }
+            let allowed = match &self.continue_in_new_chat {
+                Some(lookup) => lookup(device_id).await,
+                None => false,
+            };
+            if !allowed {
+                return Err(HostError::service(
+                    ErrorCode::CapabilityDenied,
+                    "This device does not have access to that Aiden capability.",
+                    403,
+                ));
+            }
+        }
         if parsed.summary.is_some() && !self.supports_fork_summaries() {
             return Err(HostError::service(
                 ErrorCode::NotFound,
@@ -2244,6 +2768,7 @@ impl ChatService {
                 message_id: parsed.message_id.clone(),
                 position: parsed.position.clone(),
                 summary: parsed.summary.clone(),
+                continue_in: parsed.continue_in.clone(),
             };
             let forked = forks.service.fork(&request, &caller).map_err(|failure| {
                 ActionError::Failed(match failure {
@@ -2336,6 +2861,9 @@ pub struct StoreForks {
     /// `chat-fork-service-main.ts`; `aiden serve` seeds from visible history instead).
     journal: Option<Arc<dyn aiden_chats::fork::ChatForkJournal + Send + Sync>>,
     start_summary: Option<StartForkSummary>,
+    /// `workspaceFolderMissing`: `Some` when this host can continue a chat whose folder is gone
+    /// (revision 64).
+    continue_folder_missing: Option<WorkspaceFolderMissing>,
     active: std::sync::atomic::AtomicBool,
 }
 
@@ -2353,8 +2881,17 @@ impl StoreForks {
             workspace_exists,
             journal: None,
             start_summary: None,
+            continue_folder_missing: None,
             active: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// `workspaceFolderMissing`: wires Continue in a new chat (revision 64), which this host then
+    /// offers for a chat whose own folder is gone.
+    #[must_use]
+    pub fn with_continue(mut self, workspace_folder_missing: Arc<dyn Fn(&str) -> bool + Send + Sync>) -> Self {
+        self.continue_folder_missing = Some(workspace_folder_missing);
+        self
     }
 
     /// `journal`: the fork keeps the source's Pi journal (tool results, compaction checkpoints and
@@ -2377,12 +2914,13 @@ impl StoreForks {
         let service = aiden_chats::fork::ChatForkService::new(self);
         let fork_request = aiden_chats::fork::ChatForkRequest {
             chat_id: &request.chat_id,
-            fork_at: Some((&request.message_id, &request.position)),
+            fork_at: (request.continue_in.is_none())
+                .then_some((request.message_id.as_str(), request.position.as_str())),
             summary: request
                 .summary
                 .as_ref()
                 .map(|instructions| aiden_chats::fork::ForkSummaryRequest { instructions: instructions.as_deref() }),
-            continue_in: None,
+            continue_in: request.continue_in.as_deref(),
         };
         let result = service.fork(&fork_request, &caller);
         // A caller check's own error passes through unchanged.
@@ -2423,6 +2961,14 @@ impl aiden_chats::fork::ChatForkDeps for StoreForks {
 
     fn supports_summaries(&self) -> bool {
         self.start_summary.is_some()
+    }
+
+    fn supports_continue(&self) -> bool {
+        self.continue_folder_missing.is_some()
+    }
+
+    fn workspace_folder_missing(&self, workspace_id: &str) -> Option<bool> {
+        self.continue_folder_missing.as_ref().map(|missing| missing(workspace_id))
     }
 
     fn start_summary(&self, chat_id: &str) {
@@ -2485,6 +3031,10 @@ impl aiden_chats::fork::ChatForkCaller for StoreForkCaller<'_> {
 impl ChatForks for StoreForks {
     fn supports_summaries(&self) -> bool {
         self.start_summary.is_some()
+    }
+
+    fn supports_continue(&self) -> bool {
+        self.continue_folder_missing.is_some()
     }
 
     fn fork(&self, request: &ForkRequest, caller: &dyn ForkCaller) -> Result<Object, ForkFailure> {
@@ -2604,6 +3154,191 @@ impl ChatService {
     pub fn with_skills(mut self, skills: ChatSkills) -> Self {
         self.skills = Some(skills);
         self
+    }
+
+    /// Wires `options.contextPressure` (`chat-context-pressure-v1`).
+    #[must_use]
+    pub fn with_context_pressure(mut self, source: ContextPressureSource) -> Self {
+        self.context_pressure = Some(source);
+        self
+    }
+
+    /// Wires `deviceSupportsContinueInNewChat` (revision 64).
+    #[must_use]
+    pub fn with_continue_in_new_chat(mut self, device_supports: SkillGrantLookup) -> Self {
+        self.continue_in_new_chat = Some(device_supports);
+        self
+    }
+
+    /// Wires `inlineVisuals`: the Mac's Appearance setting a phone's turn draws with.
+    #[must_use]
+    pub fn with_inline_visuals(mut self, inline_visuals: InlineVisualsLookup) -> Self {
+        self.inline_visuals = Some(inline_visuals);
+        self
+    }
+
+    /// Wires `chat_message_sent`: an outside MCP app's messages are never counted, a paired
+    /// Mac's are `peer`, a Bot chat's are `bot`, and only a real workspace folder is `in_workspace`.
+    #[must_use]
+    pub fn with_analytics(mut self, analytics: ChatAnalytics) -> Self {
+        self.analytics = analytics;
+        self
+    }
+
+    /// `supportsContinueInNewChat`: the fork service can continue a chat whose folder is gone.
+    pub fn supports_continue_in_new_chat(&self) -> bool {
+        self.forks.as_ref().is_some_and(|forks| forks.service.supports_continue())
+    }
+
+    /// Wires `options.newWorktrees` (`chat:new-worktree`).
+    #[must_use]
+    pub fn with_new_worktrees(mut self, new_worktrees: NewWorktrees) -> Self {
+        self.new_worktrees = Some(new_worktrees);
+        self
+    }
+
+    /// Wires `options.workspaceFolderRefusal`: a turn in a chat whose folder is gone is refused
+    /// before it is stored (revision 64).
+    #[must_use]
+    pub fn with_workspace_folder_refusal(mut self, port: WorkspaceFolderRefusalPort) -> Self {
+        self.workspace_folder_refusal = Some(port);
+        self
+    }
+
+    /// `supportsNewWorktrees`: this host makes worktrees for phones' first messages.
+    pub fn supports_new_worktrees(&self) -> bool {
+        self.new_worktrees.is_some()
+    }
+
+    /// `moveToNewWorktree(deviceId, chatId, revision, key, input)`: put an empty chat in a new
+    /// managed worktree made from its workspace, named from the message about to be sent. The
+    /// worktree is keyed by the chat, so a retry never makes a second one; an empty chat already
+    /// in the worktree made for it answers with that worktree whatever revision or key the retry
+    /// carries. A chat that already has messages stays where it is.
+    pub async fn move_to_new_worktree(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        revision: &str,
+        key: &str,
+        input: &Value,
+    ) -> HostResult<Value> {
+        let Some(new_worktrees) = self.new_worktrees.clone() else {
+            return Err(crate::http::endpoint_unavailable());
+        };
+        if self.classify(chat_id)?.bot_id.is_some() {
+            return Err(not_found_chat());
+        }
+        let text = parse_new_worktree(input)?;
+        let resource = safe_id(chat_id, "chat")?;
+        let mut canonical = Object::new();
+        canonical.insert("text", text.as_str().into());
+        let scope = OperationScope::new(device_id, "POST /chats/{id}/worktree", &resource, key);
+        self.execute(scope, Value::Object(canonical), async {
+            let chat = self.chat(&resource).map_err(ActionError::Failed)?;
+            let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+            let workspace =
+                chat.get("workspaceId").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned);
+            if messages.is_empty()
+                && let Some(workspace_id) = &workspace
+                && let Some(branch) = (new_worktrees.worktree_branch)(&resource, workspace_id).await
+            {
+                return new_worktree_result(self, &chat, branch).map_err(ActionError::Failed);
+            }
+            // Messages first: appending one changes the revision, and a chat that has them must
+            // answer operation_stale, not a revision conflict.
+            if !messages.is_empty() {
+                return Err(ActionError::Failed(chat_has_messages()));
+            }
+            if !revision_matches(revision, &chat) {
+                return Err(ActionError::Failed(stale_revision()));
+            }
+            let Some(source_workspace_id) = workspace else {
+                return Err(ActionError::Failed(HostError::service(
+                    ErrorCode::WorkspaceUnavailable,
+                    "This chat has no workspace to make a worktree from.",
+                    409,
+                )));
+            };
+            let created = match (new_worktrees.create)(device_id, &source_workspace_id, &text, &resource).await {
+                Ok(created) => created,
+                // A caller's own ServiceError (the request or workspace is unavailable) passes through.
+                Err(HostError::Service(error)) => return Err(ActionError::Failed(HostError::Service(error))),
+                Err(HostError::Message(_)) => {
+                    return Err(ActionError::Failed(HostError::service(
+                        ErrorCode::GitCapabilityDenied,
+                        "Aiden couldn't make the worktree on your computer. Try again, or send without New worktree.",
+                        409,
+                    )));
+                }
+            };
+            match self.deps.store.move_empty(&resource, &created.workspace_id, revision) {
+                Ok(moved) => new_worktree_result(self, &moved, created.branch).map_err(ActionError::Failed),
+                Err(error) => {
+                    let current = self.deps.store.get(&resource).ok().flatten();
+                    // The chat stayed out of the worktree made for it: take it away again.
+                    let in_worktree = current.as_ref().and_then(|chat| chat.get("workspaceId")).and_then(Value::as_str)
+                        == Some(created.workspace_id.as_str());
+                    if !in_worktree && let Some(discard) = &new_worktrees.discard {
+                        (discard)(&created.workspace_id).await.ok();
+                    }
+                    if let Some(current) = current {
+                        if current
+                            .get("messages")
+                            .and_then(Value::as_array)
+                            .is_some_and(|messages| !messages.is_empty())
+                        {
+                            return Err(ActionError::Failed(chat_has_messages()));
+                        }
+                        if !revision_matches(revision, &current) {
+                            return Err(ActionError::Failed(stale_revision()));
+                        }
+                    }
+                    Err(ActionError::Failed(match error.as_service_error().code {
+                        ErrorCode::RevisionConflict => stale_revision(),
+                        _ => ServiceError::new(
+                            ErrorCode::OperationInProgress,
+                            "The chat is busy. Try again in a moment.",
+                            409,
+                        )
+                        .retryable()
+                        .into(),
+                    }))
+                }
+            }
+        })
+        .await
+    }
+
+    /// Whether this host projects context pressure (`chat-context-pressure-v1`).
+    pub fn supports_context_pressure(&self) -> bool {
+        self.context_pressure.is_some()
+    }
+
+    /// `contextPressure(chatId, selection)`: the host's own projection reduced to the wire
+    /// allowlist. A projection the allowlist cannot describe is dropped, as the desktop meter
+    /// drops it. Bot chats are not projected (`not_found`), like forks.
+    pub async fn context_pressure(&self, chat_id: &str, selection: Option<(&str, &str)>) -> HostResult<Value> {
+        let Some(source) = self.context_pressure.clone() else {
+            return Err(crate::http::endpoint_unavailable());
+        };
+        let chat = self.chat(chat_id)?;
+        if chat.get("botId").and_then(Value::as_str).is_some() {
+            return Err(not_found_chat());
+        }
+        let priced = match selection {
+            Some((provider_id, model_id)) => {
+                let pinned_gemini = str_of(&chat, "providerId").as_deref() == Some("google")
+                    && str_of(&chat, "providerId").as_deref() == Some(provider_id)
+                    && str_of(&chat, "model").as_deref() == Some(model_id);
+                Some(self.resolve_configured(provider_id, model_id, pinned_gemini)?)
+            }
+            None => None,
+        };
+        let projected = (source.project)(chat_id, priced)
+            .await
+            .and_then(|pressure| aiden_remote_proto::dto::project_context_pressure(&pressure).ok());
+        Ok(aiden_remote_proto::dto::ChatContextPressure { chat_id: chat_id.to_owned(), pressure: projected }.to_value())
     }
 
     /// Wires `deviceSupportsQuestionPrompts`. Without it every non-chat-audience turn refuses

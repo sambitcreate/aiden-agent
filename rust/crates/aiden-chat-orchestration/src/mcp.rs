@@ -728,6 +728,26 @@ impl McpManager {
         self.clients.peek_connected(server_id).is_some()
     }
 
+    /// Calls one tool on a server whose connection is already open (`peek_connected`), never
+    /// connecting, spawning or signing in. The scheduled connected-app check reads Mail through
+    /// exactly this: an open connection the person made in Settings → Connectors.
+    pub fn call_existing_tool(&self, server_id: &str, tool: &str, arguments: Option<Value>) -> Result<Value, String> {
+        let client = self
+            .clients
+            .peek_connected(server_id)
+            .ok_or_else(|| format!("The connector \"{server_id}\" isn't open."))?;
+        self.run_on_runtime(|| async move {
+            let result = aiden_mcp::inventory::call_mcp_tool(
+                client.as_ref(),
+                aiden_mcp::inventory::McpToolCallParams { name: tool.to_owned(), arguments },
+                aiden_mcp::rpc::CallOptions { timeout_ms: Some(15_000), ..Default::default() },
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            Ok(result.to_value())
+        })
+    }
+
     /// The server's live-connection generation (`connectionGeneration`); a disconnect advances it.
     pub fn connection_generation(&self, server_id: &str) -> u64 {
         self.clients.generation(server_id)
@@ -885,7 +905,21 @@ impl McpManager {
                 Some(McpToolSummary { name, title: tool_title(tool).map(str::to_owned) })
             })
             .collect();
-        self.status_registry.inventory(&server.id, summaries.len(), has_resources(client), Some(&summaries));
+        // NOTE S-final2: `publicInventory`: a Composio connection's live status shows the one
+        // service tool (and no resources), never its raw operations.
+        let composio = aiden_composio::service_tool::is_composio_service_server(server);
+        let summaries = if composio && !summaries.is_empty() {
+            let descriptor = aiden_composio::service_tool::composio_service_tool_descriptor();
+            vec![McpToolSummary { name: descriptor.name, title: descriptor.annotations.and_then(|a| a.title) }]
+        } else {
+            summaries
+        };
+        self.status_registry.inventory(
+            &server.id,
+            summaries.len(),
+            !composio && has_resources(client),
+            Some(&summaries),
+        );
         Ok(guarded)
     }
 
@@ -901,6 +935,11 @@ impl McpManager {
         let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
         let guarded = self.load_guarded_inventory(server, &client).await?;
         lease.assert_current().map_err(McpError::io)?;
+        // NOTE R-github: the catalog Composio connection offers one `composio` service tool over
+        // its live inventory (`createComposioServiceAgentTool`), never its raw operations, and no
+        // resources tool.
+        let composio = aiden_composio::service_tool::is_composio_service_server(server);
+        let guarded = if composio { composio_service_inventory(server, guarded) } else { guarded };
         let raw_names: Vec<String> = guarded
             .tools
             .iter()
@@ -915,7 +954,7 @@ impl McpManager {
         // Tool names depend on the configured servers only through this prefix.
         let tool_prefix = mcp_server_tool_prefix(&self_naming, naming);
         // The resource tool keeps a per-turn resource listing, so it is always new.
-        let resource_tool = has_resources(&client).then(|| {
+        let resource_tool = (!composio && has_resources(&client)).then(|| {
             Arc::new(create_mcp_resource_tool(server, Arc::new(LiveResourceClient(Arc::clone(&client))), lease.clone()))
         });
 
@@ -942,7 +981,7 @@ impl McpManager {
         let built = match reused {
             Some(built) => built,
             None => {
-                let built = Arc::new(self.build_server_tools(
+                let mut built = self.build_server_tools(
                     server,
                     &client,
                     &guarded,
@@ -952,7 +991,26 @@ impl McpManager {
                     tool_prefix,
                     resource_tool.as_ref().map(|tool| tool.name().to_owned()),
                     &lease,
-                ));
+                );
+                if composio {
+                    built.tools = built
+                        .tools
+                        .iter()
+                        .map(|tool| {
+                            Arc::new(ComposioMcpAgentTool {
+                                name: tool.name().to_owned(),
+                                label: tool.label().to_owned(),
+                                description: tool.description().to_owned(),
+                                parameters: tool.parameters().clone(),
+                                server: server.clone(),
+                                client: Arc::clone(&client),
+                                inventory_cache: Arc::clone(&self.inventory_cache),
+                                lease: lease.clone(),
+                            }) as Arc<dyn AgentTool>
+                        })
+                        .collect();
+                }
+                let built = Arc::new(built);
                 if memoize {
                     let lease = lease.clone();
                     self.built.set(
@@ -1402,6 +1460,173 @@ struct LiveMcpAgentTool {
     guard: McpToolCallGuard,
     inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
     lease: aiden_mcp::config_lease::McpConfigurationLease,
+}
+
+/// `projectComposioServiceInventory` over the guarded listing: the one service descriptor while
+/// any operation is offered, nothing otherwise. The guard stays the live listing's.
+fn composio_service_inventory(server: &McpServer, guarded: GuardedMcpInventory) -> GuardedMcpInventory {
+    let remote = composio_remote_tools(&guarded.tools);
+    let shown = aiden_composio::service_tool::project_composio_service_inventory(server, &remote);
+    let tools = shown
+        .iter()
+        .filter_map(|tool| serde_json::to_string(tool).ok())
+        .filter_map(|raw| aiden_json::parse(&raw).ok())
+        .collect();
+    GuardedMcpInventory { tools, guard: guarded.guard }
+}
+
+/// `mcpRemoteToolDescriptor` for each listed tool.
+fn composio_remote_tools(tools: &[Value]) -> Vec<aiden_composio::service_tool::ComposioRemoteTool> {
+    tools.iter().filter_map(|tool| serde_json::from_str(&aiden_json::to_string(tool)).ok()).collect()
+}
+
+/// The live Composio operations one `inspect` saw, called through that listing's guard.
+struct ComposioLivePort {
+    tools: Vec<aiden_composio::service_tool::ComposioRemoteTool>,
+    guard: McpToolCallGuard,
+    client: Arc<McpClient>,
+    lease: aiden_mcp::config_lease::McpConfigurationLease,
+    abort: AbortSignal,
+    runtime: tokio::runtime::Handle,
+}
+
+impl aiden_composio::service_tool::ComposioServiceCallPort for ComposioLivePort {
+    fn tools(&self) -> Vec<aiden_composio::service_tool::ComposioRemoteTool> {
+        self.tools.clone()
+    }
+
+    fn call(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<aiden_composio::service_tool::ComposioToolResult, String> {
+        self.lease.assert_current()?;
+        let arguments: Value = aiden_json::parse(&args.to_string()).map_err(|error| error.to_string())?;
+        let result = self
+            .runtime
+            .block_on(aiden_mcp::inventory::guarded_mcp_tool_call(
+                &self.guard,
+                self.client.as_ref(),
+                McpToolCallParams { name: name.to_owned(), arguments: Some(arguments) },
+                McpGuardedCallOptions {
+                    call: CallOptions {
+                        timeout_ms: Some(MCP_TOOL_CALL_TIMEOUT_MS),
+                        signal: Some(self.abort.clone()),
+                        ..CallOptions::default()
+                    },
+                    output_schema: McpOutputSchemaMode::Advisory,
+                    on_output_schema_diagnostic: None,
+                },
+            ))
+            .map_err(|error| error.message().to_owned())?;
+        let value: serde_json::Value =
+            serde_json::from_str(&aiden_json::to_string(&result.to_value())).map_err(|error| error.to_string())?;
+        Ok(aiden_composio::service_tool::ComposioToolResult {
+            content: value.get("content").and_then(serde_json::Value::as_array).cloned().unwrap_or_default(),
+            structured_content: value.get("structuredContent").cloned(),
+        })
+    }
+}
+
+/// `createComposioServiceAgentTool` as an agent tool: `describe` the enabled operations, then
+/// `call` one with arguments matching its current schema, re-listed fresh for each use.
+struct ComposioMcpAgentTool {
+    name: String,
+    label: String,
+    description: String,
+    parameters: Value,
+    server: McpServer,
+    client: Arc<McpClient>,
+    inventory_cache: Arc<McpToolInventoryCache<GuardedMcpInventory>>,
+    lease: aiden_mcp::config_lease::McpConfigurationLease,
+}
+
+#[async_trait]
+impl AgentTool for ComposioMcpAgentTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn parameters(&self) -> &Value {
+        &self.parameters
+    }
+
+    async fn execute(
+        &self,
+        _tool_call_id: &str,
+        arguments: Object,
+        signal: CancelSignal,
+        _updates: ToolUpdates,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let abort = AbortSignal::new();
+        let cancel_task = {
+            let cancelled = Arc::clone(&cancelled);
+            let abort = abort.clone();
+            tokio::spawn(async move {
+                signal.cancelled().await;
+                cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                abort.abort(McpError::cancelled("The tool call was aborted."));
+            })
+        };
+        let runtime = tokio::runtime::Handle::current();
+        let inspect: aiden_composio::service_tool::ComposioInspectFn = {
+            let client = Arc::clone(&self.client);
+            let cache = Arc::clone(&self.inventory_cache);
+            let lease = self.lease.clone();
+            let abort = abort.clone();
+            let runtime = runtime.clone();
+            Arc::new(move || {
+                lease.assert_current()?;
+                let inv_client: Arc<dyn McpInventoryClient> = client.clone();
+                let current = runtime
+                    .block_on(cache.load(&inv_client, inventory_reader(&client), Some(abort.clone()), true))
+                    .map_err(|error| error.message().to_owned())?;
+                lease.assert_current()?;
+                Ok(Arc::new(ComposioLivePort {
+                    tools: composio_remote_tools(&current.tools),
+                    guard: current.guard,
+                    client: Arc::clone(&client),
+                    lease: lease.clone(),
+                    abort: abort.clone(),
+                    runtime: runtime.clone(),
+                }) as Arc<dyn aiden_composio::service_tool::ComposioServiceCallPort>)
+            })
+        };
+        let tool = aiden_composio::service_tool::ComposioServiceAgentTool::new(self.server.clone(), inspect)
+            .map_err(ToolFailure)?;
+        let input: serde_json::Value = serde_json::from_str(&aiden_json::to_string(&Value::Object(arguments)))
+            .map_err(|error| ToolFailure(error.to_string()))?;
+        let flag = Arc::clone(&cancelled);
+        let outcome = tokio::task::spawn_blocking(move || tool.execute(&input, Some(&flag))).await;
+        cancel_task.abort();
+        let result = outcome.map_err(|error| ToolFailure(error.to_string()))?.map_err(ToolFailure)?;
+        let content = result
+            .content
+            .iter()
+            .filter_map(|item| match item.get("type").and_then(serde_json::Value::as_str) {
+                Some("text") => item
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|text| Content::Text(TextContent { text: text.to_owned(), text_signature: None })),
+                Some("image") => Some(Content::Image(ImageContent {
+                    data: item.get("data").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+                    mime_type: item.get("mimeType").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned(),
+                })),
+                _ => None,
+            })
+            .collect();
+        let structured_content = result.structured_content.and_then(|value| aiden_json::parse(&value.to_string()).ok());
+        Ok(AgentToolResult { content, structured_content, ..AgentToolResult::default() })
+    }
 }
 
 fn cancel_on(signal: CancelSignal) -> (AbortSignal, tokio::task::JoinHandle<()>) {

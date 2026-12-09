@@ -482,3 +482,114 @@ fn find_separator(s: &str) -> Option<usize> {
     }
     None
 }
+
+/// One chunk yielded by a [`BoundedBodySource`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundedBodyChunk {
+    /// A valid byte chunk.
+    Bytes(Vec<u8>),
+    /// A malformed chunk (non-bytes in JS).
+    Invalid,
+    /// Clean end of stream.
+    Eof,
+}
+
+/// Streaming response body source with explicit lock and non-blocking cancel semantics
+/// (`readBoundedWebSearchResponse` / `readBoundedWebSearchJsonResponse`).
+pub trait BoundedBodySource: Send + Sync {
+    /// Declared `Content-Length` header value, if any.
+    fn declared_content_length(&self) -> Option<u64> {
+        None
+    }
+    /// Acquire the reader lock (mirrors `ReadableStream.getReader()`).
+    fn lock(&self) {}
+    /// Release the reader lock (mirrors `reader.releaseLock()`).
+    fn unlock(&self) {}
+    /// Pull the next chunk, or block until `abort` triggers.
+    fn next_chunk(&self, abort: &std::sync::atomic::AtomicBool) -> BoundedBodyChunk;
+    /// Cancel/discard the underlying stream. Called on a detached cleanup thread so slow or
+    /// rejecting cleanups never stall callers.
+    fn cancel(&self) -> Result<(), String>;
+}
+
+/// Outcome error of [`read_bounded_web_search_response`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundedBodyError {
+    /// Bounded invalid-response error (never leaks cleanup/provider details).
+    InvalidResponse(super::core::WebSearchError),
+    /// Caller aborted the read.
+    Aborted,
+}
+
+fn trigger_detached_cancel<S: BoundedBodySource + 'static>(source: std::sync::Arc<S>) {
+    drop(std::thread::Builder::new().name("aiden-web-body-cancel".into()).spawn(move || {
+        drop(source.cancel());
+    }));
+}
+
+/// Read a response body up to `max_bytes` without waiting for discarded body cleanup
+/// (`readBoundedWebSearchResponse`).
+pub fn read_bounded_web_search_response<S: BoundedBodySource + 'static>(
+    source: std::sync::Arc<S>,
+    abort: &std::sync::atomic::AtomicBool,
+    max_bytes: usize,
+    provider_id: &str,
+) -> Result<Vec<u8>, BoundedBodyError> {
+    if abort.load(std::sync::atomic::Ordering::Acquire) {
+        trigger_detached_cancel(source);
+        return Err(BoundedBodyError::Aborted);
+    }
+    if let Some(declared) = source.declared_content_length()
+        && declared > max_bytes as u64
+    {
+        trigger_detached_cancel(source);
+        return Err(BoundedBodyError::InvalidResponse(super::core::web_search_error(
+            "invalid-response",
+            Some(provider_id),
+        )));
+    }
+    source.lock();
+    let mut out = Vec::new();
+    loop {
+        if abort.load(std::sync::atomic::Ordering::Acquire) {
+            source.unlock();
+            trigger_detached_cancel(source);
+            break Err(BoundedBodyError::Aborted);
+        }
+        match source.next_chunk(abort) {
+            BoundedBodyChunk::Eof => {
+                source.unlock();
+                break Ok(out);
+            }
+            BoundedBodyChunk::Invalid => {
+                source.unlock();
+                trigger_detached_cancel(source);
+                break Err(BoundedBodyError::InvalidResponse(super::core::web_search_error(
+                    "invalid-response",
+                    Some(provider_id),
+                )));
+            }
+            BoundedBodyChunk::Bytes(chunk) => {
+                if out.len().saturating_add(chunk.len()) > max_bytes {
+                    source.unlock();
+                    trigger_detached_cancel(source);
+                    break Err(BoundedBodyError::InvalidResponse(super::core::web_search_error(
+                        "invalid-response",
+                        Some(provider_id),
+                    )));
+                }
+                out.extend_from_slice(&chunk);
+            }
+        }
+    }
+}
+
+/// JSON-adapter bounded body reader (`readBoundedWebSearchJsonResponse`).
+pub fn read_bounded_web_search_json_response<S: BoundedBodySource + 'static>(
+    source: std::sync::Arc<S>,
+    abort: &std::sync::atomic::AtomicBool,
+    max_bytes: usize,
+    provider_id: &str,
+) -> Result<Vec<u8>, BoundedBodyError> {
+    read_bounded_web_search_response(source, abort, max_bytes, provider_id)
+}

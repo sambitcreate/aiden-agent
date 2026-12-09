@@ -646,6 +646,14 @@ impl BackgroundJobs {
         jobs
     }
 
+    /// `listAll`: every chat's live jobs (TS `backgroundJobs.listAll()`), newest first.
+    pub fn list_all(&self) -> Vec<BackgroundJobView> {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut jobs: Vec<BackgroundJobView> = live.iter().map(|job| job.view.clone()).collect();
+        jobs.sort_by_key(|job| std::cmp::Reverse(job.started_at));
+        jobs
+    }
+
     /// `stop`: end the job and everything it started, politely first and forced after
     /// [`JOB_STOP_GRACE`]. A job that already ended comes back as it ended.
     pub fn stop(&self, chat_id: &str, job_id: &str, reason: JobEndReason) -> Result<BackgroundJobView, String> {

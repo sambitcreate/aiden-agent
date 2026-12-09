@@ -430,6 +430,8 @@ pub fn settings_page<H: SettingsHost + 'static>(
             | SettingsPageId::Skills
             | SettingsPageId::Mcp
             | SettingsPageId::Websearch
+            // NOTE R-hooksgoals: Hooks draws `HooksHeading` (title, description, Add hook).
+            | SettingsPageId::Hooks
     );
     if !copy::draws_own_heading(page.id)
         || (!built_in_own_heading && host.page_registry().and_then(|r| r.get(page.id)).is_none())
@@ -458,10 +460,18 @@ pub fn section_body<H: SettingsHost + 'static>(
             .page_registry()
             .and_then(|r| r.get(SettingsPageId::Limits))
             .map_or_else(|| crate::limits::page(host, look), |view| view(host, section, look)),
-        SettingsPageId::Connections => crate::remote_access::page(host, look),
+        // NOTE G-sched: SettingsSection::OtherApps ("Apps using Aiden") dispatches via page_registry.
+        SettingsPageId::Connections => match section {
+            SettingsSection::OtherApps => host
+                .page_registry()
+                .and_then(|r| r.get(SettingsPageId::Connections))
+                .map_or_else(el, |view| view(host, section, look)),
+            _ => crate::remote_access::page(host, look),
+        },
         SettingsPageId::Shortcut => crate::shortcuts::page(host, look),
         SettingsPageId::Skills => crate::skills::page(host, look),
         SettingsPageId::Mcp => crate::mcp::page(host, look),
+        SettingsPageId::Hooks => crate::hooks::page(host, look),
         SettingsPageId::Websearch => crate::web_search::page(host, look),
         SettingsPageId::About => crate::about::page(host, look),
         other => host.page_registry().and_then(|r| r.get(other)).map_or_else(el, |view| view(host, section, look)),

@@ -1,0 +1,32 @@
+[package]
+name = "aiden-feature-scheduled"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rune Scheduled tasks view, task editor, connector fields, model/MCP access pickers, and schedule presentation."
+
+[dependencies]
+aiden-icons.workspace = true
+aiden-json.workspace = true
+aiden-keep-awake.workspace = true
+aiden-kernel.workspace = true
+aiden-mcp-server.workspace = true
+aiden-provider-prefs.workspace = true
+aiden-schedule.workspace = true
+aiden-settings-core.workspace = true
+aiden-shared.workspace = true
+aiden-storage-usage.workspace = true
+aiden-theme.workspace = true
+aiden-ui.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+aiden-feature-approvals.workspace = true
+aiden-rune-test.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

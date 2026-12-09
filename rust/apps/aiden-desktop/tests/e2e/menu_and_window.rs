@@ -63,11 +63,13 @@ fn e2e_the_menu_model_is_the_v0_1_surface_with_the_effective_key_equivalents() {
     assert!(MenuNode::find(view, "Toggle Sidebar").is_some());
     assert!(MenuNode::find(view, "Reload").is_some());
 
-    // Go/Chat: sidebar and chat commands stay; hidden surfaces (bots, scheduled, profile,
-    // compact) are removed while v0.2 chat fork/copy/export/find are present.
+    // Go/Chat: sidebar and chat commands stay; hidden surfaces (bots, profile, compact) are
+    // removed while v0.2 chat fork/copy/export/find are present.
     let go = submenu(&model, "Go");
     assert!(MenuNode::find(go, "Back").is_some());
-    assert!(MenuNode::find(go, "Scheduled").is_none());
+    // NOTE R-sched-A2: v0.3 ships the Scheduled view, so Go keeps TS's
+    // `shownItem("Scheduled", "scheduled.open")` (main/services/application-menu-core.ts:167).
+    assert!(MenuNode::find(go, "Scheduled").is_some());
     assert!(MenuNode::find(go, "Profile").is_none());
     let chat = submenu(&model, "Chat");
     assert!(MenuNode::find(chat, "Find in Chat").is_some());

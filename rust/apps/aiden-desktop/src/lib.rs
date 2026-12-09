@@ -3,23 +3,36 @@
 //! Tier 4 app (docs/plans/rust-rune-port-plan.md, section 2.2; shell.md section 5). The library
 //! holds everything; `main.rs` only parses the desktop's own flags and runs [`rune_app`].
 
+pub mod analytics_wiring;
 pub mod app;
 pub mod app_controls;
 pub mod chat_application;
 pub mod chat_copy_export;
+pub mod chat_hooks;
 pub mod command_palette;
 pub mod commands;
 pub mod core;
 pub mod credential_snapshot;
 pub mod diagnostics;
+pub mod dictation;
+// NOTE R-voice2: Linux dictation paste's OS boundary (`dictation-paste-linux.ts`).
+pub mod dictation_linux;
+// NOTE R-voice2: dictation cues (`renderer/lib/dictation-sounds.ts`).
+pub mod dictation_sounds;
 pub mod dock_badge;
 pub mod environment_ui;
+pub mod git_queries;
+pub mod git_review_ui;
+pub mod github_pr;
+pub mod goal_turn_hooks;
 pub mod hosts;
 pub mod image_actions;
+pub mod keep_awake;
 pub mod launch;
 pub mod limits_settings;
 pub mod links;
 pub mod menu;
+pub mod notifications;
 pub mod providers;
 pub use providers::onboarding;
 pub mod quick_chat;
@@ -27,7 +40,12 @@ pub mod quick_view;
 pub mod read_marks;
 pub mod remote_access;
 pub mod remote_api;
+pub mod remote_providers;
+pub mod remote_schedules;
+pub mod remote_workspaces;
 pub mod scenes;
+pub mod schedule_runtime;
+pub mod scheduled_handlers;
 pub mod shell_wiring;
 pub mod startup_artifacts;
 pub mod terminal;
@@ -40,6 +58,9 @@ pub mod window_state;
 pub mod workspace_folder;
 pub mod workspace_intake;
 pub mod workspaces;
+pub mod worktree_send;
+// NOTE R-git-wt: managed worktree Delete / Restore and launch deletion reconciliation.
+pub mod worktree_delete;
 pub mod write_guard;
 
 pub use app::{App, AppPaths, LaunchEnv, UiEvent, poll};
@@ -62,7 +83,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if command_palette::handle_key(s, ev, tx) {
         return true;
     }
-    if ev.key == rune::Key::Escape && (environment_ui::handle_escape(s, tx) || workspace_folder::handle_escape(s)) {
+    if ev.key == rune::Key::Escape && (environment_ui::handle_escape(s, tx) || workspace_folder::handle_escape(s, tx)) {
         return true;
     }
     menu::on_key(s, ev, tx) || commands::dispatch_key(s, ev, tx) || shell_wiring::handle_type_focus(s, ev, tx)
@@ -140,10 +161,14 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     let options = core::window_options::main_window_options(aiden_core::Platform::current(), false, None, false);
     let quick_chat_bridge = std::sync::Arc::new(quick_chat::QuickChatBridge::new());
     let bridge_for_init = std::sync::Arc::clone(&quick_chat_bridge);
+    // NOTE R-voice: the dictation pill's secondary window shares this bridge with the app.
+    let pill_bridge = std::sync::Arc::new(dictation::PillBridge::default());
+    let pill_for_init = std::sync::Arc::clone(&pill_bridge);
     let mut app = rune::App::new(spec_sized(initial_window_size(state)))
         .init(move || {
             let mut app = init();
             app.attach_quick_chat_bridge(bridge_for_init);
+            app.dictation.pill = pill_for_init;
             app
         })
         .tab_visits_controls(true)
@@ -169,6 +194,9 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     let main_handle = app.handle();
     let (qc_app_handle, qc_window_handle) =
         app.window(quick_chat::window::window_spec(std::sync::Arc::clone(&quick_chat_bridge)));
-    quick_chat_bridge.attach_handles(main_handle, qc_app_handle, qc_window_handle);
+    quick_chat_bridge.attach_handles(main_handle.clone(), qc_app_handle, qc_window_handle);
+    let (pill_app_handle, pill_window_handle) =
+        app.window(dictation::pill_window_spec(std::sync::Arc::clone(&pill_bridge)));
+    pill_bridge.attach(main_handle, pill_app_handle, pill_window_handle);
     app
 }

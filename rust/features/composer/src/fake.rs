@@ -162,8 +162,14 @@ pub struct FakeComposerHost {
     pub slash_commands_enabled: bool,
     /// Whether argument slash commands (`/visualize`, `/btw`) are enabled.
     pub supports_argument_slash_commands: bool,
+    /// Whether this chat has folder access enabled (for `/until`).
+    pub has_folder_access: bool,
+    /// Recorded `(chat_id, command)` `/until` goals.
+    pub until_goals: Vec<(String, String)>,
     /// Visualize flag for each send (parallel to `sent`).
     pub sent_visualize: Vec<bool>,
+    /// The mic (`None` hides it, like a host without voice input; the desktop always shows it).
+    pub voice: Option<crate::ComposerVoiceInput>,
 }
 
 impl std::fmt::Debug for FakeComposerHost {
@@ -244,7 +250,10 @@ impl Default for FakeComposerHost {
             forks: Vec::new(),
             slash_commands_enabled: true,
             supports_argument_slash_commands: false,
+            has_folder_access: true,
+            until_goals: Vec::new(),
             sent_visualize: Vec::new(),
+            voice: None,
         }
     }
 }
@@ -295,6 +304,9 @@ impl AppFeedback for FakeComposerHost {
 impl AppOverlays for FakeComposerHost {}
 
 impl ComposerHost for FakeComposerHost {
+    fn voice_input(&self) -> Option<crate::ComposerVoiceInput> {
+        self.voice
+    }
     fn composer(&self) -> &ComposerState {
         &self.state
     }
@@ -582,6 +594,13 @@ impl ComposerHost for FakeComposerHost {
     }
     fn supports_argument_slash_commands(&self) -> bool {
         self.supports_argument_slash_commands
+    }
+    fn has_folder_access(&self) -> bool {
+        self.has_folder_access
+    }
+    fn set_until_goal(&mut self, chat_id: &str, command: &str) -> Result<(), String> {
+        self.until_goals.push((chat_id.to_owned(), command.to_owned()));
+        Ok(())
     }
     fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
         self.sent.push((draft, mode));

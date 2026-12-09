@@ -67,6 +67,19 @@
                       "name": "New chat in…",
                       "states": [],
                       "children": []
+                    },
+                    {
+                      "role": "button",
+                      "name": "Scheduled",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Scheduled",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
                     }
                   ]
                 },

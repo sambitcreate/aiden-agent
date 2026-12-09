@@ -1,16 +1,21 @@
 //! port-of: main/services/analytics/analytics-core.test.ts
 //!
-//! The exception cases (`captureException`, `$exception_list`, crash replay, fingerprint caps)
-//! port with the crash sanitiser at v0.3; see the ledger's excludedCases.
+//! Exception capture goes through `aiden_analytics::sanitize` (the Rust crash sanitiser) and then
+//! the same outgoing guard the transports run.
 
 use std::sync::{Arc, Mutex};
 
-use aiden_analytics::core::{AnalyticsLimits, CoreOptions, CoreTransport, TransportError};
+use aiden_analytics::core::{
+    AnalyticsLimits, CoreOptions, CoreTransport, ExceptionContext, ExceptionLevel, ExceptionOrigin,
+    ExceptionProcessType, ExceptionSource, TransportError,
+};
 use aiden_analytics::event::{MessageOrigin, Thinking};
+use aiden_analytics::sanitize::{ErrorInput, SanitizedError, SanitizedException, WITHHELD_MESSAGE};
 use aiden_analytics::{AnalyticsCore, AnalyticsMessage, Event, SuperProperties, validate_outgoing_event};
 use aiden_json::{Object, Value, json};
 use aiden_testkit::assert_json_eq;
 
+const APP_ROOT: &str = "/Applications/Aiden.app/Contents/Resources/app.asar";
 const INSTALL_ID: &str = "0b6f4a6e-3c1d-4f8e-9a2b-7c5d1e0f9a8b";
 
 fn sup() -> SuperProperties {
@@ -53,6 +58,7 @@ fn harness(distinct_id: Option<&'static str>, super_properties: SuperProperties)
         transport: Box::new(sent.clone()),
         distinct_id: Box::new(move || distinct_id.map(str::to_owned)),
         super_properties,
+        app_roots: vec![APP_ROOT.to_owned()],
         limits: Some(AnalyticsLimits { max_exceptions_per_session: 5, max_per_fingerprint: 2 }),
         on_internal_error: None,
     });
@@ -156,6 +162,7 @@ fn a_failing_transport_never_throws_into_the_caller() {
         transport: Box::new(Failing),
         distinct_id: Box::new(|| Some(INSTALL_ID.to_owned())),
         super_properties: sup(),
+        app_roots: vec![APP_ROOT.to_owned()],
         limits: None,
         on_internal_error: Some(Box::new(move |error| sink.lock().unwrap().push(error.0.clone()))),
     });
@@ -297,5 +304,215 @@ fn subagent_background_launch_and_management_events_enforce_closed_enums() {
     assert!(!all[2].properties.contains_key("runId"));
     for message in &all {
         assert!(validate_outgoing_event(&message.event, Some(&message.properties)).is_some());
+    }
+}
+
+fn failing(message: &str, function: &str) -> ErrorInput {
+    ErrorInput::error(
+        "Error",
+        message,
+        format!(
+            "Error: {message}\n    at {function} ({APP_ROOT}/dist/main/store.js:12:3)\n    at run ({APP_ROOT}/dist/main/index.js:1:1)"
+        ),
+    )
+}
+
+fn context(source: ExceptionSource, level: ExceptionLevel) -> ExceptionContext {
+    ExceptionContext::new(source, level)
+}
+
+fn entry_value(message: &AnalyticsMessage) -> Object {
+    let list = message.properties.get("$exception_list").unwrap().as_array().unwrap();
+    list[0].as_object().unwrap().clone()
+}
+
+/// ts: an exception is sent in PostHog's format with the outermost frame first
+#[test]
+fn an_exception_is_sent_in_posthog_s_format_with_the_outermost_frame_first() {
+    let (core, sent) = default_harness();
+    let mut ctx = context(ExceptionSource::Main, ExceptionLevel::Fatal);
+    ctx.process_type = Some(ExceptionProcessType::Browser);
+    ctx.origin = Some(ExceptionOrigin::UncaughtException);
+    ctx.uptime_seconds = Some(120.0);
+    assert!(core.capture_exception(&failing("Maximum call stack size exceeded", "save"), &ctx));
+
+    let all = sent.all();
+    assert_eq!(all.len(), 1);
+    let message = &all[0];
+    assert_eq!(message.event, "$exception");
+    assert_eq!(message.properties.get("$process_person_profile"), Some(&Value::Bool(false)));
+    assert_eq!(message.properties.get("uptime_bucket"), Some(&Value::from("1-10m")));
+    assert_eq!(message.properties.get("$exception_level"), Some(&Value::from("fatal")));
+    let entry = entry_value(message);
+    assert_eq!(entry.get("value"), Some(&Value::from("Maximum call stack size exceeded")));
+    assert_eq!(entry.get("mechanism").unwrap().as_object().unwrap().get("handled"), Some(&Value::Bool(false)));
+    let stacktrace = entry.get("stacktrace").unwrap().as_object().unwrap();
+    assert_eq!(stacktrace.get("type"), Some(&Value::from("raw")));
+    let frames = stacktrace.get("frames").unwrap().as_array().unwrap();
+    let functions: Vec<&str> = frames.iter().map(|frame| frame.get("function").unwrap().as_str().unwrap()).collect();
+    assert_eq!(functions, ["run", "save"]);
+    assert_eq!(frames[0].get("platform"), Some(&Value::from("node:javascript")));
+}
+
+/// ts: a replayed crash is reported against the version that crashed
+#[test]
+fn a_replayed_crash_is_reported_against_the_version_that_crashed() {
+    let (core, sent) = default_harness();
+    let mut crashed = context(ExceptionSource::Main, ExceptionLevel::Fatal);
+    crashed.origin = Some(ExceptionOrigin::PendingCrash);
+    crashed.app_version = Some("1.39.2".into());
+    let mut invalid = context(ExceptionSource::Main, ExceptionLevel::Fatal);
+    invalid.app_version = Some("not a version".into());
+    assert!(core.capture_exception(&failing("x", "save"), &crashed));
+    assert!(core.capture_exception(&failing("x", "save"), &invalid));
+    let all = sent.all();
+    let versions: Vec<&str> =
+        all.iter().map(|message| message.properties.get("app_version").unwrap().as_str().unwrap()).collect();
+    assert_eq!(versions, ["1.39.2", "1.40.0"]);
+}
+
+/// ts: repeats of one error are capped per session, but fatal errors are not
+#[test]
+fn repeats_of_one_error_are_capped_per_session_but_fatal_errors_are_not() {
+    let (core, sent) = default_harness();
+    for i in 0..4 {
+        core.capture_exception(
+            &failing(&format!("same {i}"), "save"),
+            &context(ExceptionSource::Renderer, ExceptionLevel::Error),
+        );
+    }
+    assert_eq!(sent.all().len(), 2);
+    assert!(core.capture_exception(&failing("same", "save"), &context(ExceptionSource::Main, ExceptionLevel::Fatal)));
+    assert_eq!(sent.all().len(), 3);
+}
+
+/// ts: the session cap covers exceptions and app_crashed together, and resets
+#[test]
+fn the_session_cap_covers_exceptions_and_app_crashed_together_and_resets() {
+    let (core, sent) = default_harness();
+    for i in 0..4 {
+        core.capture_exception(
+            &failing("x", &format!("fn{i}")),
+            &context(ExceptionSource::Main, ExceptionLevel::Error),
+        );
+    }
+    assert!(untyped(&core, "app_crashed", json!({ "kind": "gpu" })));
+    assert!(!untyped(&core, "app_crashed", json!({ "kind": "gpu" })));
+    assert!(!core.capture_exception(&failing("x", "late"), &context(ExceptionSource::Main, ExceptionLevel::Fatal)));
+    assert_eq!(sent.all().len(), 5);
+
+    core.reset_session();
+    assert!(untyped(&core, "app_crashed", json!({ "kind": "renderer" })));
+}
+
+/// ts: the outgoing guard admits a real exception unchanged and drops undeclared dollar fields
+#[test]
+fn the_outgoing_guard_admits_a_real_exception_unchanged_and_drops_undeclared_dollar_fields() {
+    let (core, sent) = default_harness();
+    assert!(
+        core.capture_exception(
+            &failing("disk full", "save"),
+            &context(ExceptionSource::Renderer, ExceptionLevel::Error)
+        )
+    );
+    let message = sent.all()[0].clone();
+    let mut properties = message.properties.clone();
+    properties.insert("$email", "jane.doe@example.com".into());
+    properties.insert("$ip", "192.0.2.1".into());
+    properties.insert("$exception_secret", "private".into());
+    let cleaned = validate_outgoing_event(&message.event, Some(&properties)).expect("a real exception passes");
+    assert_json_eq(&Value::Object(cleaned), &Value::Object(message.properties.clone()));
+}
+
+/// ts: the outgoing guard rejects an exception whose fields were not built by the sanitizer
+#[test]
+fn the_outgoing_guard_rejects_an_exception_whose_fields_were_not_built_by_the_sanitizer() {
+    let (core, sent) = default_harness();
+    assert!(
+        core.capture_exception(&failing("disk full", "save"), &context(ExceptionSource::Main, ExceptionLevel::Error))
+    );
+    let valid = sent.all()[0].properties.clone();
+    let entry = valid.get("$exception_list").unwrap().as_array().unwrap()[0].as_object().unwrap().clone();
+    let frame = |frame: Value| {
+        vec![Value::Object({
+            let mut o = entry.clone();
+            let mut stacktrace = Object::new();
+            stacktrace.insert("type", "raw".into());
+            stacktrace.insert("frames", Value::Array(vec![frame]));
+            o.insert("stacktrace", Value::Object(stacktrace));
+            o
+        })]
+    };
+    let mut cases: Vec<Object> = Vec::new();
+    let mut bad_frame = valid.clone();
+    bad_frame.insert(
+        "$exception_list",
+        Value::Array(frame(json!({ "platform": "node:javascript", "filename": "/Users/jane/secret.js", "function": "f", "in_app": false }))),
+    );
+    cases.push(bad_frame);
+    let mut extra_entry = valid.clone();
+    extra_entry.insert(
+        "$exception_list",
+        Value::Array(vec![
+            Value::Object({
+                let mut o = entry.clone();
+                o.insert("extra", "private content".into());
+                o
+            }),
+            Value::Object({
+                let mut o = Object::new();
+                o.insert("nope", true.into());
+                o
+            }),
+        ]),
+    );
+    cases.push(extra_entry);
+    let mut bad_level = valid.clone();
+    bad_level.insert("$exception_level", "private".into());
+    cases.push(bad_level);
+    let mut bad_fingerprint = valid.clone();
+    bad_fingerprint.insert("$exception_fingerprint", "jane.doe@example.com".into());
+    cases.push(bad_fingerprint);
+    let mut missing_list = valid.clone();
+    missing_list.remove("$exception_list");
+    cases.push(missing_list);
+
+    for properties in cases {
+        assert_eq!(validate_outgoing_event("$exception", Some(&properties)), None, "{properties:?}");
+    }
+}
+
+/// ts: the outgoing guard keeps a listed system error code on a server's report and nowhere else
+#[test]
+fn the_outgoing_guard_keeps_a_listed_system_error_code_on_a_servers_report_and_nowhere_else() {
+    fn report(source: ExceptionSource, value: &str) -> String {
+        let (core, sent) = default_harness();
+        let exception = SanitizedException {
+            errors: vec![SanitizedError { type_name: "Error".into(), value: value.into(), frames: Vec::new() }],
+            fingerprint: "0123456789abcdef0123456789abcdef".into(),
+        };
+        assert!(core.capture_sanitized_exception(&exception, &context(source, ExceptionLevel::Fatal)));
+        let message = sent.all()[0].clone();
+        let checked = validate_outgoing_event(&message.event, Some(&message.properties)).expect("passes");
+        checked
+            .get("$exception_list")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .first()
+            .unwrap()
+            .get("value")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    assert_eq!(report(ExceptionSource::Server, "EACCES"), "EACCES");
+    assert_eq!(report(ExceptionSource::Server, "ECONNRESET"), "ECONNRESET");
+    assert_eq!(report(ExceptionSource::Main, "EACCES"), WITHHELD_MESSAGE);
+    assert_eq!(report(ExceptionSource::Renderer, "ENOSPC"), WITHHELD_MESSAGE);
+    for text in ["ACME_MERGER_Q3", "EVERYONE_KNOWS_BOB", "eacces", "EACCES acme-merger-q3.md"] {
+        assert_eq!(report(ExceptionSource::Server, text), WITHHELD_MESSAGE);
     }
 }

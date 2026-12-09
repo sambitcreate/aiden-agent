@@ -185,6 +185,13 @@ pub fn check_rune_rev(lockfile: &str) -> Vec<String> {
     }
 }
 
+// NOTE R-voice2: the plan's one FFI crate (integrations.md §3.2). It loads the transcribe.cpp C
+// library with `libloading`, so its root denies unsafe code and only `transcribe_ffi.rs` allows it,
+// each block with a SAFETY comment (`undocumented_unsafe_blocks` is denied workspace-wide).
+/// Headless crates that call a native library and so use `#![deny(unsafe_code)]` instead of
+/// `forbid` (a module that wraps the C ABI opts back in).
+pub const FFI_CRATES: [&str; 1] = ["crates/aiden-voice-native"];
+
 /// Source rules: `#![forbid(unsafe_code)]` in headless crates, no process-environment writes
 /// anywhere (tests included), and `disallowed_methods` exceptions only in allowlisted files.
 pub fn check_sources(repo: &Repo, members: &[Member]) -> Vec<String> {
@@ -194,7 +201,14 @@ pub fn check_sources(repo: &Repo, members: &[Member]) -> Vec<String> {
     let allow_marker = ["allow(clippy::", "disallowed_methods"].concat();
     for m in members {
         let dir = repo.rust().join(&m.dir);
-        if tier(m) == Tier::Headless {
+        if tier(m) == Tier::Headless && FFI_CRATES.contains(&m.dir.as_str()) {
+            let path = dir.join("src/lib.rs");
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && !text.contains("#![deny(unsafe_code)]")
+            {
+                errors.push(format!("{}: FFI crate root lacks #![deny(unsafe_code)]", repo.relative(&path)));
+            }
+        } else if tier(m) == Tier::Headless {
             for root in ["src/lib.rs", "src/main.rs"] {
                 let path = dir.join(root);
                 if let Ok(text) = std::fs::read_to_string(&path)

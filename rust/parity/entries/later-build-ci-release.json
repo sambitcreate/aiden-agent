@@ -266,8 +266,17 @@
     "area": "build-ci-release",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-updater/src/feed.rs",
+      "rust/crates/aiden-updater/tests/parity/linux_update_feed.rs"
+    ],
+    "reason": "aiden-updater::feed ports the runtime feed write/verify logic (asset names, sha512, legacy AppImage fields, symlink/regular-file checks); its case passes. The release script invocation itself stays a build script.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "4af8e89d3064c7db5eaab5273cfc605f727bd1fbfd631b04ba49b6d680c513f7"
+    }
   },
   {
     "ts": "scripts/prepare-macos-dev-runtime.test.mjs",

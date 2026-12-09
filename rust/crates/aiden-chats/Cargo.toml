@@ -11,6 +11,7 @@ aiden-core.workspace = true
 aiden-fs.workspace = true
 # parseGenerationTimeline for appended assistant milestones.
 aiden-generation-core.workspace = true
+aiden-genui-core.workspace = true
 aiden-json.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true

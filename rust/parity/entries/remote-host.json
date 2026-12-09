@@ -24,7 +24,7 @@
     "kind": "integration",
     "milestone": "v0.2",
     "status": "ported",
-    "reason": "aiden-remote-host::{chats,attachments} and aiden-remote-server::chats serve create (with No workspace folders)/rename/move/delete/triage/turn admission (attachments, Agent Slider)/summaries/attachment upload+content/fork, and chat skills (GET /chats/{id}/skills, chat-skills-v1, negotiated skills:invoke turns resolved fresh through the desktop lease behind the workspace-mutation gate; aiden-server wires ChatService::with_skills over its HostSkills registry); 70 of 110 cases ported (question-prompt refusal closed by R-C-extensions via aiden-server ServerExtensions::turn_tool_refusal); every remaining exclusion is a later milestone with a plan quote. Later exclusions: inline visuals (generative UI v0.3 / artifacts v0.4), Bots/spending/visual documents/browser recordings/Bot image preflight v0.5, child chats v0.4, context pressure/worktrees/workspace CRUD/usage analytics/outside MCP apps v0.3.",
+    "reason": "Every v0.3-or-earlier case ported: context pressure, new worktree, folder refusal, Continue in a new chat, the revision-28 inline-visual projection/revision, the inlineVisuals turn option, chat_message_sent (origin/peer/in_workspace; a paired Mac is a peer, a Bot is a Bot, a chat outside a real workspace is not in one), the outside-MCP-app create (`ChatCreateOptions.reportAnalytics` reaches the chat backend through `ChatBackend::create_with`), and a skill turn`s one `skill_used` registry event through `ChatAnalytics.skill`. Exclusions are v0.4/v0.5 only (child chats, Bots, visual viewer documents, recordings, spending limits).",
     "excludedCases": [
       {
         "title": "retained Bot chat authorization is absent-by-default and fails closed",
@@ -40,16 +40,6 @@
         "title": "ordinary workspace moves always reject Bot chats and preserve managed-home binding",
         "milestone": "v0.5",
         "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "New worktree moves an empty chat into the worktree made for it, once per chat, and leaves a chat with messages alone",
-        "milestone": "v0.3",
-        "reason": "Managed worktrees are v0.3 (plan section 10 v0.3 'git mutations, managed worktrees')."
-      },
-      {
-        "title": "a worktree made for a chat that then can't move into it is removed again, and a failed removal still answers",
-        "milestone": "v0.3",
-        "reason": "Managed worktrees are v0.3 (plan section 10 v0.3 'git mutations, managed worktrees')."
       },
       {
         "title": "Bot chat classification fails closed when its authoritative Bot is unavailable",
@@ -117,11 +107,6 @@
         "reason": "Remote spending limits are v0.5 (remote.md section 7 v0.5: 'webhooks, spending')."
       },
       {
-        "title": "a phone turn in a workspace whose folder moved is refused before it is stored, and the same request runs once it is back",
-        "milestone": "v0.3",
-        "reason": "Remote workspace folder lifecycle is v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
-      },
-      {
         "title": "a pause that lands while a phone turn is being admitted refuses it before anything is written",
         "milestone": "v0.5",
         "reason": "Bots are v0.5 (plan section 10 'Bots and Bot computers', 'Remote Bots routes'): Bot pause during admission needs the Bot pause store."
@@ -130,51 +115,6 @@
         "title": "an outside MCP app's turns are never offered child_chats; a phone's are",
         "milestone": "v0.4",
         "reason": "Outside MCP apps are v0.3 ('Apps using Aiden') and child chats v0.4 (plan section 10 v0.4 'child chats')."
-      },
-      {
-        "title": "a phone that negotiated it hears why the folder is gone and continues the whole chat in another workspace, leaving the original as it is",
-        "milestone": "v0.3",
-        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
-      },
-      {
-        "title": "an older phone hears only the missing-folder sentence, and may not continue in a new chat",
-        "milestone": "v0.3",
-        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
-      },
-      {
-        "title": "a chat with no reply yet hears it cannot be continued, and a host that cannot continue refuses the route",
-        "milestone": "v0.3",
-        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
-      },
-      {
-        "title": "Continue in a new chat refuses malformed bodies, a present folder, the same or a missing workspace, and Bot chats",
-        "milestone": "v0.3",
-        "reason": "Remote Continue in a new chat is workspace CRUD, v0.3 (plan section 10 v0.3 'full desktop Remote host parity (... workspaces ...)'; remote.md v0.3 'workspace CRUD')."
-      },
-      {
-        "title": "context pressure sends the host's own projection as counts, priced with a configured model",
-        "milestone": "v0.3",
-        "reason": "The desktop-only chat-context-pressure-v1 route is v0.3 (remote.md section 7 v0.3: 'context pressure'; plan section 10 v0.3 'full desktop Remote host parity')."
-      },
-      {
-        "title": "context pressure is null when the host cannot project, and Bot chats and unwired hosts have none",
-        "milestone": "v0.3",
-        "reason": "The desktop-only chat-context-pressure-v1 route is v0.3 (remote.md section 7 v0.3: 'context pressure'; plan section 10 v0.3 'full desktop Remote host parity')."
-      },
-      {
-        "title": "a phone's message counts once for the turn it started, and a turn that never starts counts nothing",
-        "milestone": "v0.3",
-        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds')."
-      },
-      {
-        "title": "a paired Mac's message is not counted as a phone's",
-        "milestone": "v0.3",
-        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds')."
-      },
-      {
-        "title": "an outside MCP app's new chat and turns send no usage data, and a phone's still do",
-        "milestone": "v0.3",
-        "reason": "Outside MCP apps ('Apps using Aiden') and PostHog in distribution builds are v0.3 (plan section 10)."
       },
       {
         "title": "a lead chat's started chat records its lead, sends no usage data and can ask questions",
@@ -187,16 +127,6 @@
         "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
       },
       {
-        "title": "a phone's message outside a real workspace is not counted as in one",
-        "milestone": "v0.3",
-        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds')."
-      },
-      {
-        "title": "a phone's skill turn counts its skill once",
-        "milestone": "v0.3",
-        "reason": "Usage analytics are v0.3 (plan section 10 v0.3 'PostHog in distribution builds'); the skill turn itself is a v0.2 exclusion."
-      },
-      {
         "title": "a phone's message to a Bot counts as a Bot message, outside any workspace",
         "milestone": "v0.5",
         "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
@@ -205,33 +135,14 @@
         "title": "remote turns reject images for text-only models without consuming the attachment",
         "milestone": "v0.5",
         "reason": "Bots are v0.5 (plan section 10 v0.5 \"Bots and Bot computers ..., Remote Bots routes\"): the case runs a retained-authorized Bot chat whose companion image route comes from botTurnAuthorityPreflight. The regular-chat image refusal it shares is implemented in aiden-remote-server ChatService::start_turn (requires_image_input + supportsImages)."
-      },
-      {
-        "title": "chat projection lists each inline visual with its snapshot and no private markup",
-        "milestone": "v0.3",
-        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
-      },
-      {
-        "title": "chat projection drops a damaged visual but keeps its message and neighbours",
-        "milestone": "v0.3",
-        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
-      },
-      {
-        "title": "a new snapshot changes the chat revision so phones refetch",
-        "milestone": "v0.3",
-        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
-      },
-      {
-        "title": "a remote turn draws visuals by the Mac's Appearance setting and knows they arrive as images",
-        "milestone": "v0.3",
-        "reason": "Inline visuals are generative UI (render_ui visuals and their snapshots, v0.3 per plan section 10: 'v0.3 capabilities | ... generative UI ...') and HTML artifacts (v0.4: 'v0.4 peers and delegation | ... artifacts ...'); the Rust desktop hides the Inline visuals setting (plan 8.2 item 5: '\"Inline visuals\" ... are hidden (D10, D23)'), and the V2-transcript review reclassified tests/e2e/inline-visuals.spec.ts to v0.3 (.orch/reports/V2-transcript.md). Display image (the revision-44 image placements) stays v0.2 and is ported."
       }
     ],
     "rust": [
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chats.rs",
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chats_attachments.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_service.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_fork.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_fork.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_v03.rs"
     ],
     "portedAgainst": {
       "commit": "fef272760",
@@ -401,44 +312,9 @@
     },
     "excludedCases": [
       {
-        "title": "privileged approval details remain host-only and mobile can deny but cannot allow",
-        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "implementer run grants remain Mac-only approvals",
-        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "agent hook proposals remain Mac-only approvals",
-        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "bounded standard schedule approvals remain mobile-allowable without exposing details",
-        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a schedule card reaches only a device that asks for one and never changes whether it may allow",
-        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "approval detail fields outside the declared shape never reach the host, a device or the journal",
-        "reason": "structured approval details and approval/schedule cards arrive with desktop host parity; until then any claimed structured detail keeps the approval desktop-only",
-        "milestone": "v0.3"
-      },
-      {
         "title": "Bot inbox activity is batched and approval response authority stays device-owned",
         "reason": "Bot chats, Bot inbox activity and Bot stop routes arrive with Bots",
         "milestone": "v0.5"
-      },
-      {
-        "title": "input a lead chat sends to a chat it started reaches the host as the lead's, and a phone's as the person's",
-        "reason": "lead-chat (agent) attribution of run input arrives with desktop host parity",
-        "milestone": "v0.3"
       },
       {
         "title": "image prompts cannot be authorized through a truncated Remote summary",
@@ -449,18 +325,8 @@
         "title": "an older client's stream cancel stops a running Bot chat turn without the Bot stop route",
         "reason": "Bot chats, Bot inbox activity and Bot stop routes arrive with Bots",
         "milestone": "v0.5"
-      },
-      {
-        "title": "a lead chat's started chat keeps approvals and questions open 30 minutes; a phone keeps 5",
-        "reason": "lead-chat (agent) audiences arrive with desktop host parity; the 30-minute chat-audience lifetime is implemented behind is_chat_audience",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "revision 69: a phone's stream approval carries the command's plain words only when it holds the opt-in",
-        "reason": "approval plain words (approval:plain-words opt-in) arrive with desktop host parity",
-        "milestone": "v0.3"
       }
     ],
-    "reason": "25/25 v0.2 cases ported: renderer-safe timeline forwarding, legacy label-only timeline migration, the single-file journal split, capacity, run-input admission (7), the SSE drain/timeout/heartbeat/disconnect/retention/revocation/write-failure pump cases, lagging-cursor reconnect, snapshot reasons and the synthetic gap snapshot, plus the six-way aggregate-pressure settlement matrix in aiden-remote-server/tests/parity/aiden_remote_streams.rs over the channel-backed pump (a client that stops reading is the blocked writer, dropping the body is abort, and a blocked end past the 30 s drain timeout now aborts the body exactly as the TS response.destroy does)."
+    "reason": "34/34 v0.3-and-earlier cases ported: renderer-safe timeline forwarding, legacy timeline migration, the single-file journal split, capacity, run-input admission (7), the SSE drain/timeout/heartbeat/disconnect/retention/revocation/write-failure pump cases, lagging-cursor replay, snapshot reasons and the synthetic gap snapshot, the six-way aggregate-pressure settlement matrix, the host-side approval-details allowlist (`projectApprovalDetails`; subagent and scheduled-task kinds validated, hook proposals never retained), the phone projection (`projectPhoneStreamApproval`: details and reading dropped, canAllow false for a host-only kind), the revision-39 schedule card and revision-61/69 typed card with plain words, lead-chat input attribution, the 30-minute chat-audience prompt lifetime and the deny-only rules. aiden-remote-server/src/router.rs passes schedule:cards / approval:cards / approval:plain-words through `pending_approval_with` and `respond_approval_with`."
   }
 ]

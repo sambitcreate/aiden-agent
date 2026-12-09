@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
 
+mod folder_memory_moves;
 mod memory_context;
 mod memory_policy;
 mod memory_shared;

@@ -7,11 +7,16 @@ publish.workspace = true
 description = "Analytics event registry, prop specs, consent, `NoopTransport`/`LogTransport`; `PostHogTransport` only behind the `distribution` feature."
 
 [features]
-distribution = ["dep:ureq", "dep:aiden-net-trust"]
+# A distribution build carries the PostHog project key; its transport factory constructs
+# `PostHogTransport::new`. The engine and its fixed-host poster are compiled in every build so the
+# parity tests exercise the same code, but nothing constructs or sends from a default build.
+distribution = []
 
 [dependencies]
 aiden-core.workspace = true
 aiden-json.workspace = true
+aiden-net-trust.workspace = true
+aiden-pi-ai.workspace = true
 base64.workspace = true
 fancy-regex.workspace = true
 icu_normalizer.workspace = true
@@ -21,11 +26,11 @@ indexmap.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 flate2.workspace = true
-ureq = { workspace = true, optional = true }
-aiden-net-trust = { workspace = true, optional = true }
+ureq.workspace = true
 
 [dev-dependencies]
 aiden-testkit.workspace = true
+aiden-composer-core.workspace = true
 pretty_assertions.workspace = true
 
 [lints]

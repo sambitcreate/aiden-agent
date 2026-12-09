@@ -35,6 +35,7 @@ pub const QUICK_VIEW_TOGGLE_KEY: &str = aiden_shell::top_bar::QUICK_VIEW_TOGGLE_
 pub const QUICK_VIEW_PANEL_KEY: &str = crate::environment_ui::QUICK_VIEW_SURFACE_KEY;
 pub const QUICK_VIEW_STATUS_KEY: &str = "quick-view-status";
 pub const QUICK_VIEW_OPEN_FOLDER_KEY: &str = "quick-view-open-folder";
+pub const QV_ROW_OPEN_EDITOR_KEY: &str = "qv-row-open-editor";
 pub const QUICK_VIEW_COMPARE_BRANCH_KEY: &str = crate::environment_ui::QV_ROW_COMPARE_KEY;
 pub const QUICK_VIEW_CONTEXT_OPEN_KEY: &str = "qv-row-context";
 
@@ -581,6 +582,16 @@ fn handle_grip_key(s: &mut App, id: QuickViewSectionId, ev: &KeyEvent, tx: &mut 
     }
 }
 
+/// Whether the Environment card's branch row (the branch menu's trigger) is on screen.
+pub fn branch_row_shown(s: &App) -> bool {
+    let cw = s.environment_container_width();
+    s.environment_ui.quick_view_visible(cw)
+        && s.environment_ui.git_probe.is_repo
+        && active_workspace_info(s).is_some()
+        && s.quick_view.layout.is_expanded(QuickViewSectionId::Environment)
+        && s.quick_view.shown_sections(has_context_pressure(s)).contains(&QuickViewSectionId::Environment)
+}
+
 /// Quick View's live status line and its cards (`environment-panel.tsx` `QuickViewCards`),
 /// drawn inside the Quick View surface that [`crate::environment_ui`] places.
 pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
@@ -854,6 +865,60 @@ fn card_row(key: &'static str, label: String, s: &App, on: impl Fn(&mut App, &mu
         .press_on_return()
 }
 
+/// `ROW`'s grid (`grid min-h-9 grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2.5
+/// px-2.5`) for a static Environment row.
+fn overview_grid() -> El {
+    row().w_full().min_h(36.0).items_center().gap(10.0).px(10.0).radius(RADII.control)
+}
+
+/// `ROW` as a button: list hover, list selection while pressed or keyboard-focused, and 45%
+/// opacity with no pointer events while disabled.
+fn overview_row(key: &'static str, label: String, disabled: bool, p: &aiden_ui::Pal) -> El {
+    let mut r = overview_grid()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(!disabled)
+        .no_focus_ring()
+        .focus_fill(p.list_selection)
+        .press_on_return();
+    if disabled {
+        r = r.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+    } else {
+        r = r.hover_fill(p.list_hover).press_fill(p.list_selection);
+    }
+    r
+}
+
+/// The row's 18 pt icon cell (`size-4.5 text-secondary`).
+fn row_icon(glyph: &'static rune::Icon, p: &aiden_ui::Pal) -> El {
+    el().w(18.0).h(18.0).child(icon(glyph, 18.0).color(p.text2).a11y_hidden())
+}
+
+/// `parentFolderLabel`: the folder's parent with a macOS or Linux home folder shortened to `~`,
+/// middle-truncated to 32 characters.
+fn parent_folder_label(folder_path: &str) -> String {
+    let trimmed = folder_path.trim_end_matches(['/', '\\']);
+    let cut = trimmed.rfind(['/', '\\']);
+    let parent = match cut {
+        Some(0) => "/".to_owned(),
+        Some(i) => trimmed[..i].to_owned(),
+        None => trimmed.to_owned(),
+    };
+    let home = {
+        let mut out = parent.clone();
+        for root in ["/Users/", "/home/"] {
+            if let Some(rest) = parent.strip_prefix(root) {
+                let (_user, tail) = rest.split_once('/').map_or((rest, ""), |(u, t)| (u, t));
+                out = if tail.is_empty() && !rest.contains('/') { "~".to_owned() } else { format!("~/{tail}") };
+                break;
+            }
+        }
+        out
+    };
+    aiden_shell::sidebar::truncate_path_middle(&home, 32)
+}
+
 /// The open body of a card (`environment-panel.tsx` `quickViewSectionContent`).
 fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
     use crate::environment_ui::{
@@ -863,17 +928,149 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
     let body = col().w_full().px(4.0).pb(4.0).gap(2.0);
     match id {
         QuickViewSectionId::Environment => {
-            let mut body = body.child(card_row(QV_ROW_FILES_KEY, format!("Browse files in {ws_name}"), s, |s, tx| {
-                s.show_environment_tools(TopBarToolTab::Files, None, Some(QV_ROW_FILES_KEY.to_owned()), tx);
-            }));
+            // `EnvironmentRows` (`environment-overview.tsx`): Folder, Local, then the branch
+            // picker's `overview` trigger (or a static Branch row outside Git).
+            let (p, t, _) = kit(s);
+            let ws = s.top_bar_workspace_entry();
+            let folder = ws.and_then(|w| w.folder_path.clone()).filter(|f| !f.is_empty());
+            let permission = ws.map(|w| s.workspace_permission_for(&w.id)).unwrap_or_default();
+            let mut body = body.gap(0.0);
+            if let Some(folder) = &folder {
+                let disabled = permission == "none";
+                let browse_disabled = disabled || s.environment_ui.git_busy;
+                // `{name}<span className="text-tertiary"> · {parent}</span>`.
+                let full = format!("{ws_name} \u{b7} {}", parent_folder_label(folder));
+                let parent_span = rune::Span::new(ws_name.len(), full.len()).color(p.text3);
+                let label =
+                    text(full).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0).spans(vec![parent_span]);
+                let mut browse = row()
+                    .min_h(36.0)
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .shrink()
+                    .items_center()
+                    .gap(10.0)
+                    .px(10.0)
+                    .radius(RADII.control)
+                    .key(QV_ROW_FILES_KEY)
+                    .role("button")
+                    .label(format!("Browse files in {ws_name}"))
+                    .focusable(!browse_disabled)
+                    .no_focus_ring()
+                    .focus_fill(p.list_selection)
+                    .press_on_return()
+                    .help(folder.clone())
+                    .on_press_tx(|s: &mut App, tx| {
+                        if s.environment_ui.git_busy {
+                            return;
+                        }
+                        s.show_environment_tools(TopBarToolTab::Files, None, Some(QV_ROW_FILES_KEY.to_owned()), tx);
+                    })
+                    .child(row_icon(&lucide::FOLDER, &p))
+                    .child(label);
+                if browse_disabled {
+                    browse = browse.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+                } else {
+                    browse = browse.hover_fill(p.list_hover).press_fill(p.list_selection);
+                }
+                let preferred_editor = crate::core::external_editors::resolve_preferred_editor_id(
+                    &s.external_editors.editors,
+                    s.external_editors.preferred_id.as_deref(),
+                )
+                .and_then(|id| s.external_editors.editors.iter().find(|e| e.id == id).cloned());
+                let mut folder_row = row().w_full().items_center().gap(4.0).child(browse);
+                if let (Some(editor), Some(ws_id)) = (preferred_editor, ws.map(|w| w.id.clone())) {
+                    let open_label = format!("Open in {}", editor.label);
+                    let editor_id = editor.id.clone();
+                    let editor_label = editor.label.clone();
+                    let m = aiden_ui::Motion::new(s.applied.reduce_motion);
+                    let open_btn = Button::new(QV_ROW_OPEN_EDITOR_KEY, open_label.clone())
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&lucide::SQUARE_ARROW_OUT_UP_RIGHT)
+                        .icon_only()
+                        // `className="shrink-0 [&_svg]:size-3.5"`.
+                        .icon_size(14.0)
+                        .disabled(disabled)
+                        .reduced(m.reduced)
+                        .aria_label(open_label.clone())
+                        .on_press(move |s: &mut App, _| {
+                            if let Err(err) = s.open_workspace_in_editor(&editor_id, &ws_id) {
+                                s.toast_error_now(
+                                    &format!("Couldn't open this workspace in {editor_label}."),
+                                    Some(&err),
+                                );
+                            }
+                        })
+                        .build(&p, &t)
+                        .help(open_label);
+                    folder_row = folder_row.child(open_btn);
+                }
+                body = body.child(folder_row);
+            }
+            let managed = ws.is_some_and(|w| w.managed_worktree);
+            let local_detail = if managed { "Isolated worktree" } else { "Runs on this device" };
+            let access_label = if permission == "full" { "Full access" } else { "Ask first" };
+            body = body.child(
+                overview_grid()
+                    .key("qv-row-local")
+                    .help(format!("{ws_name} \u{b7} {local_detail} \u{b7} {access_label}"))
+                    .child(row_icon(&lucide::MONITOR, &p))
+                    .child(text("Local").font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
+                    .child(text(local_detail).font(t.small).color(p.text3).truncate().max_w(208.0)),
+            );
             let probe = &s.environment_ui.git_probe;
+            let branch_label = if probe.detached { Some("Detached HEAD".to_owned()) } else { probe.branch.clone() };
+            if !(probe.is_repo && branch_label.is_some()) {
+                body = body.child(
+                    overview_grid()
+                        .key("qv-row-branch-static")
+                        .child(row_icon(&lucide::GIT_BRANCH, &p))
+                        .child(text("Branch").font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
+                        .child(text("Not a Git repository").font(t.small).color(p.text3).truncate().max_w(208.0)),
+                );
+            }
             if probe.is_repo
-                && let Some(branch) = &probe.branch
+                && let Some(branch) = branch_label
             {
-                body = body.child(card_row(QV_ROW_BRANCH_KEY, format!("Branch {branch}"), s, |s, tx| {
+                // `currentSummary`: unborn + uncommitted / ahead / behind / upstream (`git-branch-picker.tsx`).
+                let summary = probe.current_summary();
+                let aria = match &summary {
+                    Some(summary) => format!("Branch {branch}, {summary}"),
+                    None => format!("Branch {branch}"),
+                };
+                let mut trailing = row().items_center().gap(6.0).min_w(0.0);
+                if let Some(summary) = &summary {
+                    trailing =
+                        trailing.child(text(summary.clone()).font(t.small).color(p.text3).truncate().max_w(208.0));
+                }
+                trailing = trailing.child(rune::icon(&lucide::CHEVRON_DOWN, 16.0).color(p.text3).a11y_hidden());
+                let trigger = overview_row(QV_ROW_BRANCH_KEY, aria, s.environment_ui.git_busy, &p)
+                    .help(match &summary {
+                        Some(summary) => format!("{branch} \u{b7} {summary}"),
+                        None => branch.clone(),
+                    })
+                    .expanded(
+                        s.environment_ui.branch_picker_open
+                            && !s.environment_ui.branch_picker_programmatic
+                            && !s.environment_ui.branch_picker_from_composer,
+                    )
+                    .has_popup(rune::HasPopup::Menu)
+                    .child(row_icon(&lucide::GIT_BRANCH, &p))
+                    .child(text(branch).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0))
+                    .child(trailing);
+                body = body.child(trigger.on_press_tx(|s: &mut App, tx| {
+                    if s.environment_ui.git_busy {
+                        return;
+                    }
                     s.refresh_workspace_git_probe();
+                    s.refresh_branch_worktrees();
                     s.environment_ui.branch_picker_open = true;
                     s.environment_ui.create_branch_open = false;
+                    s.environment_ui.create_worktree_open = false;
+                    s.environment_ui.branch_picker_programmatic = false;
+                    s.environment_ui.branch_picker_from_composer = false;
+                    s.environment_ui.create_name_focused = false;
                     s.environment_ui.branch_search = rune::TextEdit::new("");
                     tx.focus(BRANCH_SEARCH_KEY, false);
                 }));

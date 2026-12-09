@@ -7,11 +7,14 @@ publish.workspace = true
 description = "Hardened git runner, porcelain v2 parsers, `info` and generation git context (read-only)."
 
 [dependencies]
+aiden-analytics.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
 icu_collator.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

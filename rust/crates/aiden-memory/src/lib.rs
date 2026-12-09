@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod context;
+pub mod folder_moves;
 pub mod policy;
 pub mod shared;
 pub mod store;
@@ -23,6 +24,10 @@ pub use context::{
     format_memory_fact_line, memory_approval_summary, memory_metadata_for_chat, memory_provenance_for_generation,
     memory_scope_for_chat, memory_tool_approval_summary, memory_tools, parse_memory_proposal,
     persisted_chat_workspace_id, prepare_memory_approval,
+};
+pub use folder_moves::{
+    FOLDER_MEMORY_MOVES_FILE_NAME, FileFolderMemoryMovesDeps, FolderMemoryMove, FolderMemoryMoveIntent,
+    FolderMemoryMoves, FolderMemoryMovesDeps, begin_folder_memory_move, parse_folder_memory_moves,
 };
 pub use policy::{MemoryPolicyReader, memory_enabled_for_chat, memory_globally_enabled, memory_workspace_enabled};
 pub use shared::{

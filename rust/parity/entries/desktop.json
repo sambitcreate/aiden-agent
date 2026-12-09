@@ -101,44 +101,16 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/parity/chat_transition.rs"
+      "rust/apps/aiden-desktop/tests/parity/chat_transition.rs",
+      "rust/apps/aiden-desktop/tests/e2e/remote_window_question.rs",
+      "rust/apps/aiden-desktop/tests/e2e/chat_transition_v0_3.rs"
     ],
-    "reason": "all v0.1 chat-transition cases ported and passing against the real desktop App (switching, drafts, composer keying, Agent Slider stop model/effort, per-chat model picking, revisited live generation Stop/queue/steer); Remote/side-question/Resume/image/subagent/race-guard/React-cache/failure-card-compaction cases keep their v0.2/v0.3/later exclusions.",
+    "reason": "all v0.1 chat-transition cases ported and passing against the real desktop App (switching, drafts, composer keying, Agent Slider stop model/effort, per-chat model picking, revisited live generation Stop/queue/steer); v0.3 cases in chat_transition_v0_3.rs: question countdown (docked above the questionnaire, ticking each second), recovered questions (per-chat sending, dismissal persisted in interrupted waits), and the desktop handoff cases driven through the real Quick Chat Expand path (R-misc3: Rune's Quick Chat shares the in-process turn runner, so React's claimHandoff pre-subscribe buffer has no IPC gap to cover; the tests assert the same outcomes: gap text kept, approval card shown, draft moved, settles on done, no stale live handle, nothing cancelled on departure). The recovered-answer in-flight state uses a test hold (TurnState::hold_recovered_answer_chats) because the Rune append is synchronous. Remote/side-question/Resume/image/subagent/race-guard/React-cache/failure-card-compaction cases keep their v0.2/v0.3/later exclusions.",
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "31e6af13a8238e137cf245b43c0b77b8824d5d3b19f03df6afdf26213475c73e"
     },
     "excludedCases": [
-      {
-        "title": "ChatPane buffered chat:done during claimHandoff does not leave a stale handle on route departure",
-        "milestone": "v0.3",
-        "reason": "Desktop handoff from Aiden Remote; Remote is v0.3."
-      },
-      {
-        "title": "ChatPane claims a pending desktop handoff, replays gap deltas, renders approval, and settles on done",
-        "milestone": "v0.3",
-        "reason": "Desktop handoff from Aiden Remote; Remote is v0.3."
-      },
-      {
-        "title": "a chat skips Remote reads until Remote Access is loaded, then shows a pushed phone question",
-        "milestone": "v0.3",
-        "reason": "Remote Access phone questions; Remote is v0.3."
-      },
-      {
-        "title": "a dismissed recovered question stays gone when the chat opens again",
-        "milestone": "v0.3",
-        "reason": "Recovered phone questions come from Remote; v0.3."
-      },
-      {
-        "title": "a recovered answer still sending in one chat leaves another chat's question usable",
-        "milestone": "v0.3",
-        "reason": "Recovered phone questions come from Remote; v0.3."
-      },
-      {
-        "title": "question countdown stays singular across chat updates and is removed after answering",
-        "milestone": "v0.3",
-        "reason": "Question cards with countdowns arrive with Remote and Bots; v0.3."
-      },
       {
         "title": "a recently promoted draft skips its immediate mount chats:get while leaving and revisiting still re-reads",
         "milestone": "later",
@@ -362,8 +334,8 @@
     "excludedCases": [
       {
         "title": "the feature tour explains Calendar watches on supported desktop hosts",
-        "milestone": "v0.3",
-        "reason": "Calendar watches are an integration outside v0.1."
+        "milestone": "v0.5",
+        "reason": "Connected-app watches are configured in a Bot profile (\"Choose the connected source in a Bot's Profile\"); plan §10 v0.5 Bots and media: \"Bots and Bot computers\"."
       }
     ]
   },
@@ -412,7 +384,7 @@
     "kind": "e2e",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. The v0.2 case 'disabling Skills removes hidden instructions from the next provider request' runs end-to-end through the composer $ Skills picker, Settings > Skills and the desktop skill handoff/disabled-Skills projection. The other excluded cases are (Live audio, Voice & Speech text field, Context & Limits budgets and cache warming, Inline visuals, Bot messaging, Voice & Speech merged tabs, and settings search whose targets are all v0.2).",
+    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. The v0.2 case 'disabling Skills removes hidden instructions from the next provider request' runs end-to-end through the composer $ Skills picker, Settings > Skills and the desktop skill handoff/disabled-Skills projection. The other excluded cases are (Live audio, Voice & Speech text field, Context & Limits budgets and cache warming, Inline visuals, Bot messaging, Voice & Speech merged tabs, and settings search whose targets are all v0.2). S-final2: 'text fields rest on a fill and deepen it on focus without an accent edge' now runs end-to-end on the Voice & Speech \"Heard as\" field (features/voice dictionary input_shell: focus deepens the fill to control, border unchanged, no ring).",
     "rust": [
       "rust/features/settings/tests/parity/settings_unification.rs",
       "rust/apps/aiden-desktop/tests/e2e/settings_unification.rs"
@@ -422,16 +394,6 @@
         "title": "Live audio selectors keep long labels and chevrons inside their bounds",
         "milestone": "v0.5",
         "reason": "Live voice/audio is v0.5 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.5 Bots and media ... speech, Read Aloud, Live voice\")."
-      },
-      {
-        "title": "text fields rest on a fill and deepen it on focus without an accent edge",
-        "milestone": "v0.3",
-        "reason": "Drives the Voice & Speech \"Heard as\" field; voice and dictation are v0.3 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... voice and dictation\")."
-      },
-      {
-        "title": "inline visuals preference is chosen in Appearance and survives relaunch",
-        "milestone": "v0.3",
-        "reason": "Inline visuals (generative UI) are v0.3 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... generative UI\")."
       },
       {
         "title": "the Bot messaging switch persists through the real settings handler",
@@ -445,8 +407,8 @@
       },
       {
         "title": "a merged Settings page switches tabs in place and Back to app leaves in one step",
-        "milestone": "v0.3",
-        "reason": "Voice & Speech is the merged tabbed Settings page; voice and dictation are v0.3 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... voice and dictation\")."
+        "milestone": "v0.5",
+        "reason": "Switches between the Voice, Text to Speech, and Aiden Live tabs; Text to Speech and Aiden Live are v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
       }
     ],
     "portedAgainst": {

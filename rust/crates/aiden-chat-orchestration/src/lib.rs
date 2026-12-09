@@ -30,6 +30,7 @@
 pub mod admission;
 pub mod background_job_tool;
 pub mod background_jobs;
+pub mod first_message_commit;
 pub mod follow_through;
 pub mod fork_journal;
 pub mod fork_summary;

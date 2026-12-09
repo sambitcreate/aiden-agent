@@ -155,6 +155,19 @@
                     },
                     {
                       "role": "button",
+                      "name": "Hooks",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Hooks",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "button",
                       "name": "Web Search",
                       "states": [],
                       "children": [
@@ -206,6 +219,19 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Scheduled tasks",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Scheduled tasks",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
                       "role": "generic",
                       "name": "",
                       "states": [],
@@ -220,12 +246,25 @@
                     },
                     {
                       "role": "button",
-                      "name": "Control this device",
+                      "name": "Voice",
                       "states": [],
                       "children": [
                         {
                           "role": "StaticText",
-                          "name": "Control this device",
+                          "name": "Voice",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Connections",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Connections",
                           "states": [],
                           "children": []
                         }
@@ -265,6 +304,19 @@
                         {
                           "role": "StaticText",
                           "name": "Keyboard shortcuts",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Storage",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Storage",
                           "states": [],
                           "children": []
                         }
@@ -365,6 +417,41 @@
                         {
                           "role": "StaticText",
                           "name": "Choose when Aiden asks before acting, and review what it may repeat without asking.",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "role": "tablist",
+                  "name": "Approvals",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "tab",
+                      "name": "Approvals",
+                      "states": [
+                        "selected"
+                      ],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Approvals",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "tab",
+                      "name": "Controls in chat",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Controls in chat",
                           "states": [],
                           "children": []
                         }

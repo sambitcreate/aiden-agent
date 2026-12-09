@@ -115,7 +115,7 @@ fn durable_write(path: &Path, contents: &[u8]) -> Result<(), String> {
 }
 
 /// `durableCopy`.
-fn durable_copy(source: &Path, destination: &Path, exclusive: bool) -> Result<(), String> {
+fn durable_copy_io(source: &Path, destination: &Path, exclusive: bool) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true);
     if exclusive {
@@ -123,16 +123,20 @@ fn durable_copy(source: &Path, destination: &Path, exclusive: bool) -> Result<()
     } else {
         options.create(true).truncate(true);
     }
-    let mut target = options.mode(0o600).open(destination).map_err(|error| error.to_string())?;
-    let mut source = fs::File::open(source).map_err(|error| error.to_string())?;
-    io::copy(&mut source, &mut target).map_err(|error| error.to_string())?;
-    target.sync_all().map_err(|error| error.to_string())?;
+    let mut target = options.mode(0o600).open(destination)?;
+    let mut source = fs::File::open(source)?;
+    io::copy(&mut source, &mut target)?;
+    target.sync_all()?;
     drop(target);
-    set_mode(destination, 0o600).map_err(|error| error.to_string())?;
+    set_mode(destination, 0o600)?;
     if let Some(directory) = destination.parent() {
         sync_directory(directory);
     }
     Ok(())
+}
+
+fn durable_copy(source: &Path, destination: &Path, exclusive: bool) -> Result<(), String> {
+    durable_copy_io(source, destination, exclusive).map_err(|error| error.to_string())
 }
 
 /// `readValidBackup`: a private regular file that still decodes as v3 (and matches its receipt).
@@ -608,6 +612,79 @@ pub async fn migrate_pi_session_journal(
         Err(_) => {}
     }
     outcome
+}
+
+/// `rollbackPiSessionMigration`: restore the exact v3 bytes while retaining an owner-only v4
+/// rollback artifact (`<promotedPath>.v4-rollback`).
+pub async fn rollback_pi_session_migration(
+    receipt_value: &Value,
+    clock: &dyn Clock,
+    ids: &dyn IdSource,
+) -> Result<PathBuf, String> {
+    let receipt = parse_pi_session_migration_receipt(receipt_value)?;
+    let obj = receipt_object(&receipt)?;
+    let string_of = |key: &str| obj.get(key).and_then(Value::as_str).unwrap_or("");
+    if string_of("validation") != "passed" {
+        return Err("The Pi migration did not pass validation.".into());
+    }
+    let chat_id = string_of("chatId");
+    let source_sha256 = string_of("sourceSha256");
+    let backup_path = PathBuf::from(string_of("backupPath"));
+    let promoted_path = PathBuf::from(string_of("promotedPath"));
+
+    let backup = read_valid_backup(&backup_path, Some(source_sha256))?;
+    let backup_text = String::from_utf8_lossy(&backup).to_string();
+    let legacy = decode_legacy_pi_session(&backup_text)?;
+    if legacy.header.id != chat_id {
+        return Err("The Pi migration backup does not own the receipt chat.".into());
+    }
+    let details = encode_v4_journal(&backup_text, clock, ids)?;
+    let rollback_artifact = PathBuf::from(format!("{}.v4-rollback", promoted_path.display()));
+    let promoted = fs::read(&promoted_path).map_err(|error| error.to_string())?;
+    let header = first_header(&String::from_utf8_lossy(&promoted));
+    if !header.as_ref().is_some_and(is_old_or_current_v4) {
+        if sha256_hex(&promoted) != source_sha256 {
+            return Err("The Pi rollback target is neither the promoted v4 journal nor its v3 source.".into());
+        }
+        validate_staged_journal(&rollback_artifact, chat_id, &details).await?;
+        return Ok(rollback_artifact);
+    }
+    validate_staged_journal(&promoted_path, chat_id, &details).await?;
+    match durable_copy_io(&promoted_path, &rollback_artifact, true) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            validate_staged_journal(&rollback_artifact, chat_id, &details).await?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+    let staged_path = PathBuf::from(format!("{}.{}.rollback.tmp", promoted_path.display(), ids.uuid()));
+    let outcome = (|| -> Result<(), String> {
+        durable_write(&staged_path, &backup)?;
+        decode_legacy_pi_session(&backup_text)?;
+        fs::rename(&staged_path, &promoted_path).map_err(|error| error.to_string())?;
+        set_mode(&promoted_path, 0o600).map_err(|error| error.to_string())?;
+        if let Some(directory) = promoted_path.parent() {
+            sync_directory(directory);
+        }
+        let (_, receipt_path) = migration_paths(&promoted_path);
+        match fs::remove_file(&receipt_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        if let Some(directory) = promoted_path.parent() {
+            sync_directory(directory);
+        }
+        Ok(())
+    })();
+    match fs::remove_file(&staged_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) if outcome.is_ok() => return Err(error.to_string()),
+        Err(_) => {}
+    }
+    outcome?;
+    Ok(rollback_artifact)
 }
 
 /// `readRegularFile`: owner-checked read capped at `JOURNAL_HEADER_SCAN_BYTES`; `None` when the

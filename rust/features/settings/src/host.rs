@@ -156,6 +156,7 @@ pub enum OpenSelect {
     WorkDetails,
     CollapseTiming,
     BusySend,
+    InlineVisuals,
     QuickChatDefaultPersistence,
 }
 
@@ -174,6 +175,8 @@ pub struct AboutUi {
     pub diagnostics_action: Option<DiagnosticsAction>,
     /// The delete confirmation (`AlertDialog`).
     pub diagnostics_delete: DialogState,
+    /// The Crash capture InfoHint is open.
+    pub crash_hint_open: bool,
     /// The "What’s sent" sheet (`UsageDataSheet`).
     pub usage_sheet_open: bool,
 }
@@ -276,6 +279,10 @@ pub struct SettingsUi {
     pub mcp: crate::mcp::McpSettingsUi,
     /// Settings → Web Search UI state.
     pub web_search: crate::web_search::WebSearchUi,
+    /// Settings → Hooks UI state.
+    pub hooks: crate::hooks::HooksSettingsUi,
+    /// NOTE(S-final3): the sidebar update banner's local state (`UpdateReadyBanner`).
+    pub update_banner: crate::update_banner::UpdateBannerUi,
 }
 
 impl SettingsUi {
@@ -314,6 +321,8 @@ impl SettingsUi {
             skills: crate::skills::SkillsUi::default(),
             mcp: crate::mcp::McpSettingsUi::default(),
             web_search: crate::web_search::WebSearchUi::default(),
+            hooks: crate::hooks::HooksSettingsUi::default(),
+            update_banner: crate::update_banner::UpdateBannerUi::default(),
         }
     }
 }
@@ -599,6 +608,11 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn remote_add_approved_root(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
         Err("Remote Access is unavailable.".to_owned())
     }
+    /// `remote:addApprovedRoot`'s native folder picker: the desktop opens the dialog and answers
+    /// through the callback. `false` means this host has no picker.
+    fn remote_add_approved_root_dialog(&mut self, _tx: &mut rune::Tx) -> bool {
+        false
+    }
     /// `remote:removeApprovedRoot`.
     fn remote_remove_approved_root(
         &mut self,
@@ -631,6 +645,15 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     }
     /// `remote:tailscaleReconcile`.
     fn remote_reconcile_tailscale(&mut self) -> Result<crate::remote_access::RemoteSettingsSnapshot, String> {
+        Err("Remote Access is unavailable.".to_owned())
+    }
+    /// Pending connection requests for the app-wide approval sheet
+    /// (`remote:listPairingRequests`).
+    fn remote_pairing_requests(&self) -> Vec<crate::remote_access::RemotePairingRequestPrompt> {
+        Vec::new()
+    }
+    /// `remote:respondPairingRequest`.
+    fn remote_respond_pairing_request(&mut self, _request_id: &str, _allow: bool) -> Result<(), String> {
         Err("Remote Access is unavailable.".to_owned())
     }
     /// Copies text to the clipboard (setup code / computer address).
@@ -982,6 +1005,50 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
         _model_key: &str,
         _budget: Option<&aiden_json::Object>,
     ) -> Result<(), String> {
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Hooks (`hooks-settings.tsx`)
+
+    /// Current Hooks overview (`None` while loading).
+    fn hooks_overview(&self) -> Option<aiden_hooks::HooksOverview> {
+        None
+    }
+    /// Recent run log entries for one hook (`None` while loading).
+    fn hooks_run_log(&self, _hook_id: &str) -> Option<Vec<aiden_hooks::HookRunRecord>> {
+        Some(Vec::new())
+    }
+    /// `hooks:setPaused(paused)`.
+    fn hooks_set_paused(&mut self, _paused: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// `hooks:setEnabled(id, enabled)`.
+    fn hooks_set_enabled(&mut self, _id: &str, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// `hooks:approveDigest(id, digest)`.
+    fn hooks_approve_digest(&mut self, _id: &str, _digest: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// `hooks:approveProposal(id)`.
+    fn hooks_approve_proposal(&mut self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// `hooks:rejectProposal(id)`.
+    fn hooks_reject_proposal(&mut self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// `hooks:save(input)`.
+    fn hooks_save(&mut self, _input: crate::hooks::SaveHookInput) -> Result<(), String> {
+        Ok(())
+    }
+    /// `hooks:test(id, digest)`.
+    fn hooks_test(&mut self, _id: &str, _digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
+        Err("Hook testing is not available on this host.".to_owned())
+    }
+    /// `hooks:delete(id)`.
+    fn hooks_delete(&mut self, _id: &str) -> Result<(), String> {
         Ok(())
     }
 }

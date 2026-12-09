@@ -18,7 +18,10 @@ pub mod follow;
 pub mod fork_summary;
 pub mod host;
 pub mod hover_surfaces;
+pub mod link_open;
 pub mod list;
+// NOTE S-final2: `AgentNoticeCard`.
+pub mod notice_card;
 pub mod reasoning;
 pub mod recap;
 pub mod reveal;
@@ -27,6 +30,9 @@ pub mod shimmer;
 pub mod sticky;
 pub mod strings;
 pub mod ui;
+mod visual_chart;
+mod visual_markdown;
+pub mod visuals;
 
 pub use host::{
     AttachmentImage, ChromeInsets, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock,

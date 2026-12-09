@@ -111,6 +111,7 @@ pub use migration::{INVALID_RECEIPT, PI_SESSION_MIGRATION_RECEIPT_VERSION, parse
 pub use session_migration::{
     JOURNAL_HEADER_SCAN_BYTES, MIGRATION_RECEIPT_SUFFIX, PI084_BACKUP_SUFFIX, PiSessionMigrationResult,
     V3_BACKUP_SUFFIX, is_completed_empty_migration, is_disposable_pi084_backup, migrate_pi_session_journal,
+    rollback_pi_session_migration,
 };
 
 pub use pi_sessions::{PI_COMPACTION_SESSIONS_DIR, PersistentSessions, RUST_RUNS_MIGRATED_SUFFIX};

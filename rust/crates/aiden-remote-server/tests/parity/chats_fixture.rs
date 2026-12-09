@@ -68,6 +68,8 @@ pub struct FakeTurns {
     pub prepared: Mutex<Vec<aiden_skills::invocation::PreparedInvocation>>,
     /// Each started turn's `questionPromptsUnavailable` (`lastGenerationOptions()`).
     pub question_prompts_unavailable: Mutex<Vec<bool>>,
+    /// Each started turn's `inlineVisuals` (`lastParams()`).
+    pub inline_visuals: Mutex<Vec<Option<String>>>,
 }
 
 impl TurnRunner for FakeTurns {
@@ -80,6 +82,7 @@ impl TurnRunner for FakeTurns {
             self.started.lock().unwrap().push((start.stream_id.clone(), start.chat_id.clone(), start.text.clone()));
             self.levels.lock().unwrap().push(start.thinking_level.clone());
             self.question_prompts_unavailable.lock().unwrap().push(start.question_prompts_unavailable);
+            self.inline_visuals.lock().unwrap().push(start.inline_visuals.clone());
             if let Some(prepared) = start.skill.clone() {
                 self.prepared.lock().unwrap().push(prepared);
             }
@@ -152,6 +155,18 @@ pub struct FixtureOptions {
     pub skills: Option<aiden_remote_server::chats::ChatSkills>,
     /// `deviceSupportsQuestionPrompts`.
     pub question_prompts: Option<aiden_remote_server::chats::SkillGrantLookup>,
+    /// `contextPressure` (`chat-context-pressure-v1`).
+    pub context_pressure: Option<aiden_remote_server::chats::ContextPressureSource>,
+    /// `newWorktrees` (`chat:new-worktree`, revision 53).
+    pub new_worktrees: Option<aiden_remote_server::chats::NewWorktrees>,
+    /// `workspaceFolderRefusal` (revision 64).
+    pub workspace_folder_refusal: Option<aiden_remote_server::chats::WorkspaceFolderRefusalPort>,
+    /// `deviceSupportsContinueInNewChat` (revision 64).
+    pub continue_in_new_chat: Option<aiden_remote_server::chats::SkillGrantLookup>,
+    /// `inlineVisuals` (revision 28): the Mac's Appearance setting each turn runs with.
+    pub inline_visuals: Option<aiden_remote_server::chats::InlineVisualsLookup>,
+    /// `chat_message_sent`'s lookups and sink.
+    pub analytics: Option<aiden_remote_server::chats::ChatAnalytics>,
 }
 
 impl Default for FixtureOptions {
@@ -171,6 +186,12 @@ impl Default for FixtureOptions {
             bot_id: None,
             skills: None,
             question_prompts: None,
+            context_pressure: None,
+            new_worktrees: None,
+            workspace_folder_refusal: None,
+            continue_in_new_chat: None,
+            inline_visuals: None,
+            analytics: None,
         }
     }
 }
@@ -258,6 +279,30 @@ pub fn fixture(options: FixtureOptions) -> Fixture {
     };
     let service = match options.no_workspace {
         Some(no_workspace) => service.with_no_workspace(no_workspace(store.clone())),
+        None => service,
+    };
+    let service = match options.context_pressure {
+        Some(source) => service.with_context_pressure(source),
+        None => service,
+    };
+    let service = match options.new_worktrees {
+        Some(new_worktrees) => service.with_new_worktrees(new_worktrees),
+        None => service,
+    };
+    let service = match options.workspace_folder_refusal {
+        Some(port) => service.with_workspace_folder_refusal(port),
+        None => service,
+    };
+    let service = match options.continue_in_new_chat {
+        Some(lookup) => service.with_continue_in_new_chat(lookup),
+        None => service,
+    };
+    let service = match options.inline_visuals {
+        Some(lookup) => service.with_inline_visuals(lookup),
+        None => service,
+    };
+    let service = match options.analytics {
+        Some(analytics) => service.with_analytics(analytics),
         None => service,
     };
     Fixture { service, store, streams, turns, dir, chat_id }

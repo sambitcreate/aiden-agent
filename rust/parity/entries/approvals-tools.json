@@ -171,11 +171,6 @@
         "milestone": "v0.4"
       },
       {
-        "title": "the file tools refuse a registered hook store however it is spelled, and leave its neighbours writable",
-        "reason": "Registered hook and scheduled-script trust stores arrive with hooks and scheduled tasks (v0.3).",
-        "milestone": "v0.3"
-      },
-      {
         "title": "workspace search and read tools exclude credential paths from model-visible results",
         "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
         "milestone": "v0.4"
@@ -299,11 +294,6 @@
         "title": "grep reports protected, oversized, and total-byte incompleteness",
         "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
         "milestone": "v0.4"
-      },
-      {
-        "title": "the global scheduled-scripts folder is protected even under an overridden config directory",
-        "reason": "Registered hook and scheduled-script trust stores arrive with hooks and scheduled tasks (v0.3).",
-        "milestone": "v0.3"
       },
       {
         "title": "foreground glob worker preserves Windows drive and UNC roots in expanded arms",

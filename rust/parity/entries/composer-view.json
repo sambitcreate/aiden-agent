@@ -103,74 +103,9 @@
         "milestone": "v0.4"
       },
       {
-        "title": "a scheduled task reads as the task itself: its question, cadence, next run, where it runs and what it is told",
-        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "where a task runs follows its scope: connectors by name and id, the whole computer, or no project",
-        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a next run is named only while the task will run on its own, and scheduling off or paused says why",
-        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "pausing and resuming describe the task as it will be once approved",
-        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a tall schedule review scrolls as one labelled region with the notes outside it",
-        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a script task shows the exact script it will run and no model",
-        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "an automation change keeps its own question and the same review",
-        "reason": "scheduled-task and automation approvals arrive with scheduled tasks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
         "title": "while Aiden Live is on an approval, the card says whether to speak or tap",
         "reason": "Aiden Live arrives in v0.5",
         "milestone": "v0.5"
-      },
-      {
-        "title": "a proposed hook shows where and when it runs and its whole command, and is a held change: Apply once or Dismiss",
-        "reason": "hook proposals arrive with hooks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a proposed hook shows a matcher only for events that filter on it",
-        "reason": "hook proposals arrive with hooks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a hook change shows the current command beside the new one",
-        "reason": "hook proposals arrive with hooks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a background hook says so, and a change to a long-running background hook still shows its card",
-        "reason": "hook proposals arrive with hooks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a proposed repo hook names the script files its approval covers, and warns when it can't follow them all",
-        "reason": "hook proposals arrive with hooks (v0.3)",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a malformed hook proposal is blocked instead of shown",
-        "reason": "hook proposals arrive with hooks (v0.3)",
-        "milestone": "v0.3"
       }
     ],
     "portedAgainst": {
@@ -190,29 +125,9 @@
     ],
     "excludedCases": [
       {
-        "title": "mounted Composer for a remote chat offers no local attachment or workspace surface and sends plain text",
-        "reason": "remote chats (Aiden Remote hosts) are not in the v0.1 composer",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "mounted Composer reads this Mac's skills only for a local chat, and a remote chat's from its host",
-        "reason": "remote chats (Aiden Remote hosts) are not in the v0.1 composer",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a reopened remote chat's composer gets a message back only when the host refused it",
-        "reason": "remote chats (Aiden Remote hosts) are not in the v0.1 composer",
-        "milestone": "v0.3"
-      },
-      {
         "title": "with Let Live use the open chat off, the composer and Send are the user's alone",
         "reason": "Aiden Live arrives in v0.5",
         "milestone": "v0.5"
-      },
-      {
-        "title": "mounted Composer sets a /until goal only for a chat with folder access, and clears the command once it is set",
-        "reason": "goals arrive in v0.3",
-        "milestone": "v0.3"
       },
       {
         "title": "queued design comments go with the next send as a text block and their pictures, then leave the tray",
@@ -293,6 +208,21 @@
         "title": "a send carries the error entry with its log lines in Design elements.txt",
         "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
         "milestone": "v0.6"
+      },
+      {
+        "title": "mounted Composer for a remote chat offers no local attachment or workspace surface and sends plain text",
+        "milestone": "v0.4",
+        "reason": "A \"remote chat\" in this composer is a chat on another Aiden host opened through renderer/lib/hosts (HostChatAdapter over shared/peer-host and peer-operation, composerSurfacesFor(HostChatCapability)), i.e. a paired-computer peer chat, not the desktop-hosted Remote that phones drive. Plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, ...\""
+      },
+      {
+        "title": "mounted Composer reads this Mac's skills only for a local chat, and a remote chat's from its host",
+        "milestone": "v0.4",
+        "reason": "A \"remote chat\" in this composer is a chat on another Aiden host opened through renderer/lib/hosts (HostChatAdapter over shared/peer-host and peer-operation, composerSurfacesFor(HostChatCapability)), i.e. a paired-computer peer chat, not the desktop-hosted Remote that phones drive. Plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, ...\""
+      },
+      {
+        "title": "a reopened remote chat's composer gets a message back only when the host refused it",
+        "milestone": "v0.4",
+        "reason": "A \"remote chat\" in this composer is a chat on another Aiden host opened through renderer/lib/hosts (HostChatAdapter over shared/peer-host and peer-operation, composerSurfacesFor(HostChatCapability)), i.e. a paired-computer peer chat, not the desktop-hosted Remote that phones drive. Plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, ...\""
       }
     ],
     "portedAgainst": {

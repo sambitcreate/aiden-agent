@@ -144,6 +144,66 @@ impl Client {
     }
 }
 
+/// An event stream read in the background (TS `https.get` with `data` / `close` listeners).
+pub struct LiveSse {
+    /// The response status.
+    pub status: u16,
+    /// Everything read so far.
+    pub text: Arc<std::sync::Mutex<String>>,
+    /// The connection ended (closed or destroyed by the host).
+    pub closed: Arc<std::sync::atomic::AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LiveSse {
+    /// What the stream carried so far.
+    pub fn text(&self) -> String {
+        self.text.lock().unwrap().clone()
+    }
+
+    /// Whether the host ended the stream.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for LiveSse {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Client {
+    /// Opens an event stream and keeps reading it in the background.
+    pub async fn open_sse(&self, path: &str, credential: &str) -> LiveSse {
+        let mut stream = self.connect().await;
+        let auth = format!("Bearer {credential}");
+        let headers =
+            [("authorization", auth.as_str()), ("aiden-protocol-version", "1"), ("accept", "text/event-stream")];
+        write_request(&mut stream, &self.host, "GET", path, &headers, None).await;
+        let mut reader = BufReader::new(stream);
+        let (status, response_headers) = read_head(&mut reader).await;
+        let chunked = response_headers.iter().any(|(k, v)| k == "transfer-encoding" && v.contains("chunked"));
+        let text = Arc::new(std::sync::Mutex::new(String::new()));
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = {
+            let text = Arc::clone(&text);
+            let closed = Arc::clone(&closed);
+            tokio::spawn(async move {
+                loop {
+                    let piece = if chunked { read_chunk(&mut reader).await } else { read_some(&mut reader).await };
+                    match piece {
+                        Some(bytes) => text.lock().unwrap().push_str(&String::from_utf8_lossy(&bytes)),
+                        None => break,
+                    }
+                }
+                closed.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        LiveSse { status, text, closed, task }
+    }
+}
+
 async fn write_request(
     stream: &mut TlsStream<TcpStream>,
     host: &str,

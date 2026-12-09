@@ -597,6 +597,59 @@ Composer and docks:
   design comment trays; form-fill and computer-use access approvals; side questions (btw) and goal bar;
   worktree-on-send status.
 
+### 5.3 Generative UI as shipped in v0.3 (recorded 2026-12-08, review R-genui)
+
+Plan §10 puts generative UI in v0.3 and the browser in v0.4 ("browser (CEF sidecar on explicit use),
+artifacts"). The v0.3 desktop therefore ships the native renderer (M3 above) and only the parts of
+HTML artifacts (M4) that need no webview. Deviations from React, each a known gap rather than a
+silent change:
+
+- **HTML visuals.** `render_artifact` stages, persists and places the artifact. The transcript draws
+  React's loading frame for it: a figure named for the title, a 160px (`INITIAL_VISUAL_HEIGHT`) well
+  at card radius, and a caption with an icon-only `Export {title}` button. Export runs the real flow
+  (save dialog "Export artifact", `<title>.html`, standalone document with the host libraries
+  inlined, written 0600). There is no guest page, Expand popover, theme bridge, guest prompts or
+  snapshot until the v0.4 browser lands, so a reply with one native and one HTML visual stores one
+  snapshot, not two.
+- **HTML admission** (updated 2026-12-09, R-genui2). `aiden-genui-core::html` now ports the TS
+  admission (`generative-ui-html.ts`, `generative-ui-html-scan.ts`) on a real HTML5 tokenizer
+  (`html5ever` 0.40) with parse5's tree construction ported in `html_scan::tree`, so the 1:1
+  tables pass (37 `generative_ui_html` cases, ledger row ported). Drafts are checked
+  incrementally, with linear streaming cost.
+- **Script check deviation** (`aiden-genui-core::script_check`, recorded 2026-12-09). TS compiles
+  each classic `<script>` with `node:vm` (`new vm.Script`), which is V8. Rust parses with
+  `oxc_parser` 0.162 (script goal, no execution). The report keeps the TS shape (label "Script check", findings as `- …` lines with a "…and N more" tail, and a "Not checked: …" line). Parse errors are worded as V8 words them where the two agree on the token (`Unexpected identifier 'x'`, `Unexpected token 'x'`, `Unexpected string`, `Unexpected template string`, `Unexpected number`, `Unexpected end of input`); a script nested more than 1000 levels deep is reported as not checked ("too deeply nested to read"). Other errors keep oxc's own message, so a finding's text can differ from Electron's while its position and the admit/refuse outcome match. Size: the two parsers add 33 crates to the workspace lock, measured over every workspace member's dependency closure: 24 for oxc (`oxc_parser`, `oxc_allocator`, `oxc_span`, `oxc_ast`, `oxc_ast_visit`, `oxc_diagnostics`, `oxc_ecmascript`, `oxc_regular_expression`, `oxc_syntax` and their support crates, among them `compact_str`, `textwrap` and `simdutf8`) and 9 for html5ever (`html5ever`, `markup5ever`, `tendril`, `string_cache`, `web_atoms`, `phf_codegen` and their support crates). The release binary's size was not measured. Both are compiled at opt-level 3 in
+  dev builds (`[profile.dev.package]`) so the linear-time tests stay fast.
+- **Link opener.** A visual's https Open, and every https link in visual Markdown, goes through
+  `link_open::ask_to_open`: React's forced "Open this link?" dialog (`openLink(url, { forcePrompt:
+  true })`), with the URL, Copy link, Cancel, and "Open in system browser" (no "Remember my choice";
+  no Aiden browser before v0.4). Chat Markdown links still go to the host's link router unprompted,
+  as TS does with the "ask" preference unset.
+- **Native renderer** (`aiden-feature-transcript::visuals`). It follows `aiden-ui-block.tsx`: no card
+  chrome, `gap-3` body, inert drafts at opacity .8, follow-up confirm row, and caption with Copy. The
+  gaps are:
+  - Code uses the chat's highlighter (S-final3, 2026-12-09).
+  - Select and TextInput are read-only.
+  - Wide visuals stay in the column.
+  - Streaming drafts show the finished draft visual only; partial-argument previews are not wired.
+  - State saves are immediate, not debounced by 800 ms.
+- **Native charts, images and Markdown** (2026-12-09, R-genui2). `<Chart>` draws natively
+  (`visual_chart.rs`) with Chart.js's defaults for what `chart.tsx` leaves to it: bar, line, area,
+  pie, donut and scatter in the live `--chart-1…8` tokens, nice linear ticks (at most 11) formatted
+  with `formatCell`, the value grid in `--border-separator`, labels in secondary text, the legend
+  for radial charts or several series, and the screen-reader data table. Line and area points are
+  placed as Chart.js places them, and charts show hover tooltips (S-final3, 2026-12-09). Sparkline and Heatmap otherwise draw as React does. `<Image>`
+  loads only a message attachment with inline bytes or an `aiden-attachment:` link, through the
+  host's attachment image loader; any other source is its alt text. Visual `<Markdown>` and `<Math>`
+  use Aiden's chat Markdown in restricted mode: remote images are alt text, https links are buttons
+  that ask first (disabled while streaming), and other links are text. A paragraph that holds a link draws as one wrapped text with its emphasis and code spans, because Rune's Markdown links cannot take the button role. The offscreen snapshot draws `<Image>` pictures from the message's attachments (`turns/extensions.rs`, S-final3).
+- **Snapshots.** Native visuals are captured headlessly with Rune's offscreen renderer at 720px plus
+  16px padding on the light canvas. They are stored as PNG, or as JPEG at quality 88 when over 2 MB,
+  through the serial snapshot queue. HTML snapshots wait for the v0.4 browser.
+- **Slots.** The transcript places HTML visuals with `visuals::html_visual_slots`. The pure TS module
+  is ported separately as `aiden-transcript-core::html_artifact_transcript`. The feature still orders
+  several drafts in one row by call id rather than arrival order, and it does not read `layout`.
+
 ---
 
 ## 6. Risks and open questions

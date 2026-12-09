@@ -486,6 +486,28 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
     {
         full.insert("imagePlacements", Value::Array(placements));
     }
+    if assistant {
+        if let Some(artifacts) = crate::generative_ui_store::parse_chat_html_artifacts(source.get("htmlArtifacts")) {
+            full.insert("htmlArtifacts", Value::Array(artifacts));
+            if let Some(placements) = source
+                .get("htmlArtifactPlacements")
+                .and_then(aiden_genui_core::placements::parse_html_artifact_placements)
+            {
+                full.insert(
+                    "htmlArtifactPlacements",
+                    Value::Array(placements.into_iter().map(|p| p.to_value()).collect()),
+                );
+            }
+        }
+        if let Some(snapshots) =
+            source.get("visualSnapshots").and_then(aiden_genui_core::visual_snapshots::parse_visual_snapshots)
+        {
+            full.insert("visualSnapshots", Value::Array(snapshots.into_iter().map(|s| s.to_value()).collect()));
+        }
+        if let Some(visuals) = source.get("uiVisuals").and_then(aiden_genui_core::aiden_ui::parse_chat_ui_visuals) {
+            full.insert("uiVisuals", Value::Array(visuals.into_iter().map(|v| v.to_aiden_value()).collect()));
+        }
+    }
     if user {
         if let Some(skill) = source.get("skill").and_then(parse_skill_provenance_v1) {
             full.insert("skill", aiden_json::json!({ "version": 1, "name": skill.name, "source": skill.source }));
@@ -583,6 +605,22 @@ pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) 
             if key == "appPanels" {
                 if let Some(panels) = crate::app_controls::parse_app_control_panels(source.get("appPanels")) {
                     out.insert(key, Value::Array(panels));
+                }
+                continue;
+            }
+            if key == "uiVisuals" {
+                if let Some(visuals) =
+                    source.get("uiVisuals").and_then(aiden_genui_core::aiden_ui::parse_chat_ui_visuals)
+                {
+                    out.insert(key, Value::Array(visuals.into_iter().map(|v| v.to_aiden_value()).collect()));
+                }
+                continue;
+            }
+            if key == "visualSnapshots" {
+                if let Some(snapshots) =
+                    source.get("visualSnapshots").and_then(aiden_genui_core::visual_snapshots::parse_visual_snapshots)
+                {
+                    out.insert(key, Value::Array(snapshots.into_iter().map(|s| s.to_value()).collect()));
                 }
                 continue;
             }

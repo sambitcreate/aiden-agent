@@ -54,19 +54,7 @@
       "commit": "bdb4b26c6",
       "sha256": "332e30ef7def623cc8df6fc32d185c8c73486781267167722521184e0c1c45fe"
     },
-    "reason": "Chat credential cases ported; image-generation key cases wait for the v0.3 image-generation port.",
-    "excludedCases": [
-      {
-        "title": "image keys and chat keys share the file but never authorize each other",
-        "reason": "Image-generation keys belong to the image-generation port (v0.3); v0.1 has no image-key namespace.",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "image-generation writes leave Bot authority intact while chat credential changes fence it",
-        "reason": "Image-generation keys and Bot authority fencing land with image generation (v0.3).",
-        "milestone": "v0.3"
-      }
-    ]
+    "reason": "All 4 cases ported and passing in aiden-secrets (EncryptedPiCredentialStore + ImageCredentialView namespaced under aiden-internal:image-gen:); desktop ProviderServices uses EncryptedPiCredentialStore."
   },
   {
     "ts": "main/services/secret-map-core.test.ts",

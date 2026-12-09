@@ -511,6 +511,52 @@
               "children": []
             }
           ]
+        },
+        {
+          "role": "group",
+          "name": "Inline visuals",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Inline visuals",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Let Aiden draw charts, diagrams, and interactive explainers in the chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "Inline visuals",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Automatic",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            }
+          ]
         }
       ]
     },

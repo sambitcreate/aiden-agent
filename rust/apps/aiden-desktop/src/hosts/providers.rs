@@ -57,4 +57,14 @@ impl ProvidersHost for App {
     fn viewport(&self) -> (f32, f32) {
         App::viewport(self)
     }
+    fn chat_title_provider_id(&self) -> Option<&str> {
+        // NOTE R-github: `settings` is the typed `Option<AppSettings>` (fixes E0599 that blocked every build).
+        Some(self.settings.as_ref().and_then(|s| s.chat_title_provider_id.as_deref()).unwrap_or("automatic"))
+    }
+    fn set_chat_title_provider_id(&mut self, value: &str) {
+        let patch = aiden_json::json!({ "chatTitleProviderId": value });
+        if let Ok(next) = self.services.settings.set(&patch) {
+            self.settings = Some(next.settings);
+        }
+    }
 }

@@ -227,3 +227,97 @@ fn a_stored_provider_failure_projects_as_the_failed_outcome() {
     );
     assert_ne!(aiden_remote_server::chats::chat_revision(chat), aiden_remote_server::chats::chat_revision(&plain));
 }
+
+/// The OpenAPI document grants `git:read` to the diff/compare/comparison-diff POSTs and answers
+/// `202` to the branch, checkout, commit and push mutations (`aiden-remote-router.ts`
+/// `readRoute`/`writeRoute`): a read-only paired computer can review a diff, and a commit is
+/// accepted, not done.
+#[tokio::test]
+async fn git_read_posts_need_only_git_read_and_git_mutations_answer_202() {
+    let reader = App::new(Options { v3: true, ..Options::with(&["git:read"]) }).await;
+    let diff = reader
+        .send(App::authed("POST", "/workspaces/workspace-1/git/diff").json(&json!({"path": "Sources/App.swift"})))
+        .await;
+    assert_eq!(diff.status, 200);
+    let commit = reader
+        .send(
+            App::authed("POST", "/workspaces/workspace-1/git/commit")
+                .header("idempotency-key", "git-commit-key-00000001")
+                .json(&json!({"message": "Ship"})),
+        )
+        .await;
+    assert_eq!(commit.status, 403);
+    assert_eq!(crate::support::error_code(&commit), "capability_denied");
+
+    let writer = App::new(Options { v3: true, ..Options::with(&["git:read", "git:write"]) }).await;
+    let committed = writer
+        .send(
+            App::authed("POST", "/workspaces/workspace-1/git/commit")
+                .header("idempotency-key", "git-commit-key-00000001")
+                .json(&json!({"message": "Ship"})),
+        )
+        .await;
+    assert_eq!(committed.status, 202);
+    assert_eq!(*reader.calls.lock().unwrap(), vec!["git-diff:device-authorized-12345678:workspace-1".to_owned()]);
+    assert_eq!(
+        *writer.calls.lock().unwrap(),
+        vec!["git-commit:device-authorized-12345678:workspace-1:git-commit-key-00000001".to_owned()]
+    );
+}
+
+/// `MAX_FILE_REQUEST_BODY_BYTES` (6 MiB): a workspace file save larger than the 1 MiB JSON
+/// limit reaches the file service; only a body past 6 MiB is refused.
+#[tokio::test]
+async fn workspace_file_writes_accept_bodies_up_to_six_mebibytes() {
+    let app = App::new(Options { v3: true, ..Options::with(&["files:read", "files:write"]) }).await;
+    let file_id = format!("file_{}", "f".repeat(43));
+    let saved = app
+        .send(
+            App::authed("PUT", &format!("/workspaces/workspace-1/files/{file_id}")).json(
+                &json!({"content": "a".repeat(2 * 1_048_576).as_str(), "expectedVersion": "a".repeat(64).as_str()}),
+            ),
+        )
+        .await;
+    assert_eq!(saved.status, 200);
+    let oversized = app
+        .send(
+            App::authed("PUT", &format!("/workspaces/workspace-1/files/{file_id}")).json(
+                &json!({"content": "a".repeat(6 * 1_048_576).as_str(), "expectedVersion": "a".repeat(64).as_str()}),
+            ),
+        )
+        .await;
+    assert_eq!(oversized.status, 413);
+}
+
+/// `hostFeedCursor`: `?after=` resumes the host feed like `Last-Event-ID`; the two must agree,
+/// and a malformed cursor is refused before the feed opens.
+#[tokio::test]
+async fn the_host_feed_resumes_from_after_or_last_event_id_and_refuses_disagreement() {
+    let mac = App::new(Options {
+        v3: true,
+        host_feed: true,
+        accepts_progress: true,
+        device_type: aiden_remote_host::state::DeviceType::Linux,
+        capabilities: vec!["server:read", "host:events"],
+        ..Options::default()
+    })
+    .await;
+    let after = mac.get("/host/events?after=epoch_a%3A11").await;
+    assert_eq!(after.status, 200);
+    let header = mac.send(App::authed("GET", "/host/events").header("last-event-id", "epoch_a:12")).await;
+    assert_eq!(header.status, 200);
+    let disagreeing =
+        mac.send(App::authed("GET", "/host/events?after=epoch_a:11").header("last-event-id", "epoch_a:12")).await;
+    assert_eq!(disagreeing.status, 400);
+    let malformed = mac.get("/host/events?cursor=1").await;
+    assert_eq!(malformed.status, 400);
+    let spaced = mac.send(App::authed("GET", "/host/events").header("last-event-id", "epoch a")).await;
+    assert_eq!(spaced.status, 400);
+    assert_eq!(
+        *mac.calls.lock().unwrap(),
+        vec![
+            "host-feed:device-authorized-12345678:epoch_a:11".to_owned(),
+            "host-feed:device-authorized-12345678:epoch_a:12".to_owned(),
+        ]
+    );
+}

@@ -28,8 +28,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_models.rs"
+    ],
+    "reason": "The TS desktop host and aiden serve both serve GET /models (and the desktop POST /providers); iOS/Android call both, so it is part of v0.3 \"full desktop Remote host parity\". All 20 cases ported 1:1: the catalog through aiden_remote_server::catalog::RemoteModels (artwork, Agent Slider revision-70 projection, fitted last-stop default level, harness and transcription-only Gemini refusals with the pinned-chat exception, now enforced by ChatService turns/context pressure through ModelsPort::refuse_selection), provider creation through aiden_remote_server::providers::RemoteProviderService, served on the desktop via apps/aiden-desktop/src/remote_providers.rs over save_with_key.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "dcd592754dc70c0f7a6025e23b4d173f3efa5c775e0640525200d027599e0b9f"
+    }
   },
   {
     "ts": "main/services/anthropic-provider.test.ts",
@@ -100,8 +108,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_credentials.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "5ac9c6be64c7f58ea9b6fe402cb46992241c9b47547e7eca00dcdceb4d97d25e"
+    },
+    "reason": "Ported 1:1 in aiden_github::credentials; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/google-provider.test.ts",
@@ -344,39 +360,7 @@
     "rust": [
       "rust/crates/aiden-web/tests/parity/web_search_provider_registry.rs"
     ],
-    "reason": "Release map and fixed-origin policy enforced by aiden_web::search::adapters (shipped_provider_ids/provider_adapter) and the registry; app code builds the shipped table. The streaming-body cleanup timing cases are excluded: ureq reads the body to its bound before parsing.",
-    "excludedCases": [
-      {
-        "title": "${label} body ${failure} settles and unlocks while source cancellation is pending",
-        "milestone": "v0.3",
-        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
-      },
-      {
-        "title": "${label} preserves the bounded error when source cancellation rejects",
-        "milestone": "v0.3",
-        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
-      },
-      {
-        "title": "${label} accepts exact-byte-limit chunks without cancelling a completed body",
-        "milestone": "v0.3",
-        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
-      },
-      {
-        "title": "${providerId} HTTP quota errors do not wait for discarded body cleanup",
-        "milestone": "v0.3",
-        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
-      },
-      {
-        "title": "${providerId} service reports ${failure} while body cleanup is pending",
-        "milestone": "v0.3",
-        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
-      },
-      {
-        "title": "a stalled discarded body does not block the explicitly configured fallback",
-        "milestone": "v0.3",
-        "reason": "streaming-body cancellation timing has no Rust equivalent yet: the ureq transport reads the body to its bound before parsing, so there is no in-flight body to cancel; v0.3 can revisit a streaming bound"
-      }
-    ],
+    "reason": "All 9 cases ported and passing in aiden-web (shipped_provider_ids/provider_adapter, read_bounded_web_search_response/read_bounded_web_search_json_response, and non-blocking discarded body cleanup in UreqTransport).",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "ef6413d6264dec46faa70824938a3b83bb143c24c7a0a9226ea162ec9a15fe37"
@@ -411,8 +395,15 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/scheduled_task_editor_models.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "9f0f50da8a577ac8d71c4da4f8febe1b6970041d5ba0f2d43006668042279adf"
+    }
   },
   {
     "ts": "renderer/components/settings/custom-model-options.test.tsx",
@@ -443,8 +434,16 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/model_manager_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "c9bc5cce41480d05a07b177d49851965b60a7f5638d2ec2ef6eda1a04e783591"
+    },
+    "reason": "R-voice2: all 5 cases 1:1 against aiden_feature_voice::local_voice::model_manager_view (cards, meters, badges, search, progress with percentage and phase, Cancel, delete confirm). Reached: Settings > Voice > Manage models in apps/aiden-desktop/src/hosts/voice.rs, with progress fed from LocalVoice::download_progress and Cancel calling SpeechModelManager::cancel_download."
   },
   {
     "ts": "renderer/components/settings/provider-editor.test.tsx",

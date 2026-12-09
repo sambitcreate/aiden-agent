@@ -222,7 +222,12 @@ fn release_no_workspace(s: &App, workspace: &Value) {
     if id == DEFAULT_WORKSPACE_ID || !workspace_is_no_workspace(workspace) {
         return;
     }
-    if let Err(err) = s.services.stores.remove_workspace(id) {
+    // TS `releaseNoWorkspace` goes through `remove`: its scheduled tasks stop with it.
+    let stores = &s.services.stores;
+    let permission = workspace.get("permission").and_then(Value::as_str);
+    if let Err(err) = crate::schedule_runtime::remove_workspace_with_schedules(stores, id, permission, || {
+        stores.remove_workspace(id).map_err(|error| error.to_string())
+    }) {
         eprintln!("aiden: could not release no-workspace record {id}: {err}");
         return;
     }

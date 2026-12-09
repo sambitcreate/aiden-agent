@@ -52,9 +52,9 @@ fn guided_phone_setup_asks_once_enables_access_and_survives_closing_the_main_win
 
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    // v0.2 ships only the Control this device tab of Connections, so `availableSettingsPages`
-    // names the page after that tab (TS clicks "Connections" with all four tabs present).
-    app.click_button("Control this device");
+    // tests/e2e/remote-access-lifecycle.spec.ts:54-56: the Settings navigation's "Connections"
+    // entry, which opens on its default "Control this device" tab.
+    app.click_button("Connections");
     app.wait_until("Where will you use Aiden?", |a| a.role("radiogroup", "Where will you use Aiden?").is_some());
     assert!(app.button("Connect a device").is_some(), "Connect a device button");
 

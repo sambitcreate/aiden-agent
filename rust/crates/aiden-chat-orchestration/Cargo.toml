@@ -16,6 +16,7 @@ aiden-approvals.workspace = true
 aiden-mcp.workspace = true
 aiden-mcp-oauth.workspace = true
 aiden-tools.workspace = true
+aiden-worktrees = { path = "../aiden-worktrees" }
 aiden-pi-ai.workspace = true
 aiden-generation-core.workspace = true
 aiden-agent-core.workspace = true
@@ -23,6 +24,12 @@ aiden-agent-runtime.workspace = true
 aiden-compaction.workspace = true
 aiden-chats.workspace = true
 aiden-composer-core.workspace = true
+# NOTE R-github: the single `composio` service tool in MCP turns (`createComposioServiceAgentTool`).
+aiden-composio.workspace = true
+aiden-goals.workspace = true
+aiden-hooks.workspace = true
+# NOTE S-final3: `connector_added` from the save service (`mcp-server-save.ts` reportConnectorAdded).
+aiden-analytics.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true
@@ -37,6 +44,7 @@ base64.workspace = true
 [dev-dependencies]
 aiden-agent-testkit.workspace = true
 aiden-extensions.workspace = true
+aiden-genui-core.workspace = true
 aiden-memory.workspace = true
 aiden-testkit.workspace = true
 aiden-composer-core.workspace = true

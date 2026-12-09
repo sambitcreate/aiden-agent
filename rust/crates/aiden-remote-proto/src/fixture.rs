@@ -12,7 +12,9 @@ use crate::agent_slider::{AgentSlider, parse_agent_slider};
 use crate::dto::{ChatProjection, parse_chat_projection_labelled};
 use crate::error::{ProtoError, fail};
 use crate::limits::{
-    AGENT_SLIDER_CONTRACT_REVISION, ATTACHMENT_NAME_HEADER, BROWSER_RECORDINGS_CONTRACT_REVISION,
+    AGENT_SLIDER_CONTRACT_REVISION, ATTACHMENT_NAME_HEADER, BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION,
+    BACKGROUND_JOBS_CONTRACT_REVISION, BROWSER_RECORDINGS_CONTRACT_REVISION, CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION,
+    NEW_WORKTREE_CONTRACT_REVISION, PAIRING_REQUESTS_CONTRACT_REVISION, PHONE_RUN_CONTRACT_REVISION,
     RAW_UPLOADS_CONTRACT_REVISION, STOPPED_BY_USER_CONTRACT_REVISION, STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION,
 };
 use crate::sse::{StreamEvent, assert_ordered_events, parse_stream_event, safe_integer};
@@ -133,6 +135,18 @@ pub struct FixtureSections {
     pub browser_recordings: Option<BrowserRecordingsFixture>,
     /// `agentSlider`.
     pub agent_slider: Option<AgentSliderFixture>,
+    /// `chatNewWorktree` (revision 53).
+    pub chat_new_worktree: Option<crate::fork::NewWorktreeFixture>,
+    /// `continueInNewChat` (revision 64).
+    pub continue_in_new_chat: Option<crate::fork::ContinueInNewChatFixture>,
+    /// `backgroundJobs` (revision 49).
+    pub background_jobs: Option<crate::background_jobs::BackgroundJobsFixture>,
+    /// `backgroundJobsChatSettled` (revision 63).
+    pub background_jobs_chat_settled: Option<crate::background_jobs::BackgroundJobs>,
+    /// `pairingRequests` (revision 20).
+    pub pairing_requests: Option<crate::pairing_requests_fixture::PairingRequestsFixture>,
+    /// `phoneRunEvents` (revision 24): a phone's projected run stream.
+    pub phone_run_events: Option<Value>,
 }
 
 fn contract_revision(fixture: &Object) -> Result<u32, ProtoError> {
@@ -186,6 +200,83 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
             return fail(format!("Agent Slider fixtures require contract revision {AGENT_SLIDER_CONTRACT_REVISION}."));
         }
         sections.agent_slider = Some(parse_agent_slider_fixture(value)?);
+    }
+    // Revision 19: host health, the host feed, run streams, the messages window and run control
+    // share this fixture; below 19 they are simply absent.
+    if revision >= 19 {
+        let instance_id = fixture
+            .get("pairingBootstrap")
+            .and_then(|bootstrap| bootstrap.get("instanceId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if let Some(value) = section(fixture, "hostHealth") {
+            crate::host_feed_fixture::parse_host_health(value, &instance_id, revision)?;
+        }
+        if let Some(value) = section(fixture, "hostFeedEvents") {
+            crate::host_feed_fixture::parse_host_feed_events(value)?;
+        }
+        if let Some(value) = section(fixture, "runEvents") {
+            crate::run_events::parse_run_event_sequence(
+                value,
+                "Fixture run events",
+                crate::run_events::RunEventProjection::Host,
+            )?;
+        }
+        if let Some(value) = section(fixture, "messagesWindow") {
+            crate::host_feed_fixture::parse_messages_window(value, revision)?;
+        }
+        if let Some(value) = section(fixture, "runControlError") {
+            crate::contract::parse_error_envelope(Some(value), "Fixture run control error")?;
+        }
+    }
+    if let Some(value) = section(fixture, "phoneRunEvents") {
+        if revision < PHONE_RUN_CONTRACT_REVISION {
+            return fail("Phone run fixtures require contract revision 24.");
+        }
+        crate::run_events::parse_run_event_sequence(
+            value,
+            "Fixture phone run events",
+            crate::run_events::RunEventProjection::Phone,
+        )?;
+        sections.phone_run_events = Some(value.clone());
+    }
+    if let Some(value) = section(fixture, "pairingRequests") {
+        if revision < PAIRING_REQUESTS_CONTRACT_REVISION {
+            return fail("Pairing request fixtures require contract revision 20.");
+        }
+        sections.pairing_requests = Some(crate::pairing_requests_fixture::parse_pairing_requests_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "backgroundJobs") {
+        if revision < BACKGROUND_JOBS_CONTRACT_REVISION {
+            return fail(format!(
+                "Background job fixtures require contract revision {BACKGROUND_JOBS_CONTRACT_REVISION}."
+            ));
+        }
+        sections.background_jobs = Some(crate::background_jobs::parse_background_jobs_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "backgroundJobsChatSettled") {
+        if revision < BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION {
+            return fail(format!(
+                "Chat-settled background job fixtures require contract revision {BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION}."
+            ));
+        }
+        sections.background_jobs_chat_settled =
+            Some(crate::background_jobs::parse_background_jobs_chat_settled_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "chatNewWorktree") {
+        if revision < NEW_WORKTREE_CONTRACT_REVISION {
+            return fail(format!("New worktree fixtures require contract revision {NEW_WORKTREE_CONTRACT_REVISION}."));
+        }
+        sections.chat_new_worktree = Some(crate::fork::parse_new_worktree_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "continueInNewChat") {
+        if revision < CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION {
+            return fail(format!(
+                "Continue in a new chat fixtures require contract revision {CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION}."
+            ));
+        }
+        sections.continue_in_new_chat = Some(crate::fork::parse_continue_in_new_chat_fixture(value)?);
     }
     Ok(sections)
 }

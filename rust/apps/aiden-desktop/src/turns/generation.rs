@@ -1102,7 +1102,11 @@ pub struct Prompt {
 
 /// The prompt's git branch lookup over `git` (`generationGitContext`): any Git failure states
 /// no branch.
-pub fn git_branch_lookup(git: aiden_git::service::GitService) -> aiden_chat_orchestration::prompt::GitBranchLookup {
+/// `generationGitContext` over the app's one `gitInfo` service (`Services.git`), so the prompt
+/// reads the same one-second display cache Electron's module service keeps.
+pub fn git_branch_lookup(
+    git: Arc<aiden_git::service::GitService>,
+) -> aiden_chat_orchestration::prompt::GitBranchLookup {
     Arc::new(move |folder: &Path| {
         let cancel = aiden_git::cancel::CancelToken::new();
         let folder = folder.to_string_lossy();

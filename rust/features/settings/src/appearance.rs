@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use aiden_theme::generated::RADII;
 use aiden_theme::{
-    AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CollapseTiming, LinuxTitleBar, PRESETS, PresetId, Scheme,
-    ThemeSelection, WorkDetails, effective_scheme, preset_variant, resolve_theme_tokens,
+    AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CollapseTiming, InlineVisuals, LinuxTitleBar, PRESETS,
+    PresetId, Scheme, ThemeSelection, WorkDetails, effective_scheme, preset_variant, resolve_theme_tokens,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
@@ -59,6 +59,9 @@ pub mod copy {
     pub const CONTEXT_USAGE: &str = "Show context usage in composer";
     pub const CONTEXT_USAGE_DESCRIPTION: &str =
         "Show the token meter beside your message. Context details remain available in the workspace panel.";
+    pub const INLINE_VISUALS: &str = "Inline visuals";
+    pub const INLINE_VISUALS_DESCRIPTION: &str =
+        "Let Aiden draw charts, diagrams, and interactive explainers in the chat.";
     pub const CHAT_WIDTH: &str = "Chat width";
     pub const CHAT_WIDTH_DESCRIPTION: &str = "Sets how wide messages and the composer can grow in the conversation.";
     pub const SIDEBAR: &str = "Sidebar";
@@ -103,6 +106,7 @@ pub const CONTEXT_USAGE_KEY: &str = "appearance-context-usage";
 pub const WORK_DETAILS_KEY: &str = "appearance-work-details";
 pub const COLLAPSE_KEY: &str = "appearance-collapse";
 pub const BUSY_SEND_KEY: &str = "appearance-busy-send";
+pub const INLINE_VISUALS_KEY: &str = "appearance-inline-visuals";
 pub const WINDOW_GROUP_KEY: &str = "appearance-window";
 pub const SYSTEM_TITLE_BAR_KEY: &str = "appearance-system-title-bar";
 
@@ -728,9 +732,25 @@ fn chat_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, lo
                 FieldLayout::Trailing,
                 look,
             ),
+            select_field(
+                host,
+                OpenSelect::InlineVisuals,
+                (INLINE_VISUALS_KEY, copy::INLINE_VISUALS, copy::INLINE_VISUALS_DESCRIPTION),
+                inline_visuals_label(config.inline_visuals),
+                open,
+                look,
+            ),
         ],
         look,
     )
+}
+
+const fn inline_visuals_label(mode: InlineVisuals) -> &'static str {
+    match mode {
+        InlineVisuals::Automatic => "Automatic",
+        InlineVisuals::OnRequest => "On request",
+        InlineVisuals::Off => "Off",
+    }
 }
 
 /// Whether the "Use system title bar" switch is checked (`usesSystemTitleBar` in
@@ -787,6 +807,9 @@ fn select_options(which: OpenSelect) -> Vec<(&'static str, &'static str)> {
         OpenSelect::WorkDetails => WorkDetails::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
         OpenSelect::CollapseTiming => CollapseTiming::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
         OpenSelect::BusySend => BusySend::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
+        OpenSelect::InlineVisuals => {
+            InlineVisuals::ALL.iter().map(|v| (v.as_str(), inline_visuals_label(*v))).collect()
+        }
         OpenSelect::QuickChatDefaultPersistence => crate::quick_chat::persistence_options(),
     }
 }
@@ -796,6 +819,7 @@ fn select_key(which: OpenSelect) -> &'static str {
         OpenSelect::WorkDetails => WORK_DETAILS_KEY,
         OpenSelect::CollapseTiming => COLLAPSE_KEY,
         OpenSelect::BusySend => BUSY_SEND_KEY,
+        OpenSelect::InlineVisuals => INLINE_VISUALS_KEY,
         OpenSelect::QuickChatDefaultPersistence => crate::quick_chat::MODE_KEY,
     }
 }
@@ -818,6 +842,11 @@ pub fn choose<H: SettingsHost>(host: &mut H, which: OpenSelect, value: &str) {
         OpenSelect::BusySend => {
             if let Some(v) = BusySend::parse(value) {
                 update(host, |c| c.busy_send_behavior = v);
+            }
+        }
+        OpenSelect::InlineVisuals => {
+            if let Some(v) = InlineVisuals::parse(value) {
+                update(host, |c| c.inline_visuals = v);
             }
         }
         OpenSelect::QuickChatDefaultPersistence => {
@@ -850,8 +879,11 @@ fn select_field<H: SettingsHost + 'static>(
         p,
         t,
     );
-    // `SelectTrigger` is `w-full`: it fills the field's control column.
-    let mut control = row().w_full().child(trigger.w_full());
+    // `SelectTrigger` is `w-full`: it fills the field's control column; Inline visuals' trigger
+    // is `w-44 max-w-full` (176 px) at the column's end.
+    let trigger =
+        if which == OpenSelect::InlineVisuals { trigger.w(176.0).min_w(0.0).shrink() } else { trigger.w_full() };
+    let mut control = row().w_full().justify_end().child(trigger);
     if is_open {
         let entries: Vec<MenuEntry> = select_options(which)
             .into_iter()

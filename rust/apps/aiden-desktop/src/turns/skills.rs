@@ -171,6 +171,34 @@ pub fn prepare_skill_for_append(
     block_on_local(prepare_skill_invocation_for_append(&input, &resolver)).map_err(|e| e.message)
 }
 
+/// `commitSkillInvocationForAppend`'s preparation for a chat's first message
+/// (`chat-first-message-commit.ts`): the skill resolves fresh where the person selected it and is
+/// formatted for the saved message in the chat's own workspace.
+pub fn prepare_skill_for_first_message(
+    skills: &HostSkills,
+    request: &aiden_chat_orchestration::first_message_commit::FirstMessageSkillRequest<'_>,
+) -> Result<PreparedSkillInvocation, String> {
+    let attachments: Vec<Attachment> = request
+        .attachments
+        .iter()
+        .map(|value| aiden_json::from_value_ref::<Attachment>(value).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    let resolver = SelectionWorkspaceResolver {
+        inner: skills.resolver(),
+        selection_workspace_id: request.selection_workspace_id.to_owned(),
+    };
+    let input = PrepareSkillInvocationForAppendInput {
+        invocation_id: request.invocation_id,
+        role: ChatRole::User,
+        content: request.content,
+        attachments: (!attachments.is_empty()).then_some(attachments.as_slice()),
+        grabbed_elements: None,
+        workspace_id: request.workspace_id,
+        user_message_id: request.user_message_id,
+    };
+    block_on_local(prepare_skill_invocation_for_append(&input, &resolver)).map_err(|e| e.message)
+}
+
 fn block_on_local<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let waker = Waker::noop();

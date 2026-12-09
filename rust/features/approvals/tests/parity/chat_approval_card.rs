@@ -537,3 +537,539 @@ fn the_next_approval_updates_the_same_status_line_and_starts_with_fresh_choices(
     assert!(h.by_role("button", "Show the command").is_some(), "the flip starts over");
     assert!(h.all_by_role("menuitem").is_empty(), "the menu starts closed");
 }
+
+fn schedule_pending(details: aiden_json::Value) -> PendingApproval {
+    let is_automation = details.get("kind").and_then(aiden_json::Value::as_str) == Some("assistant-automation");
+    let action = details.get("action").and_then(aiden_json::Value::as_str).unwrap_or("create");
+    let tool = if !is_automation || action == "create" { "schedule_task" } else { "edit_automation" };
+    let mut p = PendingApproval::new("approval-sched", tool, "Schedule task");
+    p.details = Some(details);
+    p.scopes = vec![ToolApprovalScope::Once];
+    p
+}
+
+fn base_schedule(patch: aiden_json::Value) -> aiden_json::Value {
+    let mut base = aiden_json::json!({
+        "kind": "scheduled-task",
+        "action": "create",
+        "taskId": null,
+        "expectedUpdatedAt": null,
+        "enabled": true,
+        "name": "Morning briefing",
+        "prompt": "Summarize overnight issues.",
+        "script": null,
+        "mode": "llm",
+        "cron": "0 9 * * 1-5",
+        "timezone": "America/New_York",
+        "nextRunAt": 86_400_000.0,
+        "notify": true,
+        "permission": "read-only",
+        "workspaceId": "ws-1",
+        "workspaceName": "Acme",
+        "mcpServerIds": [],
+        "mcpServerNames": [],
+        "providerId": "openrouter",
+        "providerName": "OpenRouter",
+        "model": "qwen/qwen3-coder",
+        "modelName": "Qwen3 Coder",
+        "legacyGlobalMcp": false,
+        "schedulerEnabled": true,
+    });
+    if let (Some(dst), Some(src)) = (base.as_object_mut(), patch.as_object()) {
+        for (k, v) in src.iter() {
+            dst.insert(k.as_str(), v.clone());
+        }
+    }
+    base
+}
+
+fn mount_schedule(details: aiden_json::Value) -> Harness<FakeApprovalsHost> {
+    let mut state = ApprovalsState::default();
+    state.present(schedule_pending(details), 1);
+    let host = FakeApprovalsHost::new(state);
+    let mut h = Harness::mount(host, view, (720.0, 900.0), false);
+    h.settle();
+    h
+}
+
+/// ts: where a task runs follows its scope: connectors by name and id, the whole computer, or no project
+#[test]
+fn where_a_task_runs_follows_its_scope() {
+    let h = mount_schedule(base_schedule(aiden_json::json!({
+        "permission": "full",
+        "workspaceId": null,
+        "workspaceName": null,
+        "mcpServerIds": ["gmail-1", "linear-2"],
+        "mcpServerNames": ["Gmail", "Linear"],
+    })));
+    let items: Vec<String> =
+        h.all_by_role("listitem").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].starts_with("Gmail") && items[0].ends_with("gmail-1"), "{:?}", items);
+    assert!(items[1].starts_with("Linear") && items[1].ends_with("linear-2"), "{:?}", items);
+    assert!(subtree_texts(&h, "schedule-fact-access").concat().contains("Full access"));
+
+    let global = mount_schedule(base_schedule(aiden_json::json!({
+        "permission": "full",
+        "workspaceId": null,
+        "workspaceName": null,
+    })));
+    assert!(subtree_texts(&global, "schedule-fact-runs-in").concat().contains("Anywhere on your Mac"));
+
+    let unscoped = mount_schedule(base_schedule(aiden_json::json!({
+        "workspaceId": null,
+        "workspaceName": null,
+    })));
+    assert!(subtree_texts(&unscoped, "schedule-fact-runs-in").concat().contains("No project"));
+    assert!(subtree_texts(&unscoped, "schedule-fact-access").concat().contains("Read-only"));
+}
+
+/// ts: pausing and resuming describe the task as it will be once approved
+#[test]
+fn pausing_and_resuming_describe_the_task_as_it_will_be_once_approved() {
+    let resuming = mount_schedule(base_schedule(aiden_json::json!({
+        "action": "resume",
+        "taskId": "task-1",
+        "expectedUpdatedAt": 5,
+        "enabled": false,
+    })));
+    assert!(
+        subtree_texts(&resuming, CARD_KEY).iter().any(|t| t.starts_with("Next run ")),
+        "a resumed task runs on its own again"
+    );
+    assert!(resuming.all_by_role("note").is_empty());
+
+    let pausing = mount_schedule(base_schedule(aiden_json::json!({
+        "action": "pause",
+        "taskId": "task-1",
+        "expectedUpdatedAt": 5,
+        "enabled": true,
+    })));
+    assert!(
+        !subtree_texts(&pausing, CARD_KEY).iter().any(|t| t.starts_with("Next run ")),
+        "a paused task has no next run"
+    );
+    assert!(pausing.all_by_role("note").is_empty(), "the question already says it pauses");
+
+    let running_now = mount_schedule(base_schedule(aiden_json::json!({
+        "action": "run_now",
+        "taskId": "task-1",
+        "expectedUpdatedAt": 5,
+        "enabled": false,
+    })));
+    assert!(!subtree_texts(&running_now, CARD_KEY).iter().any(|t| t.starts_with("Next run ")));
+    let notes = running_now.all_by_role("note");
+    assert_eq!(notes.len(), 1);
+    assert!(subtree_texts(&running_now, notes[0].key()).concat().contains("This task stays paused."));
+}
+
+/// ts: a script task shows the exact script it will run and no model
+#[test]
+fn a_script_task_shows_the_exact_script_it_will_run_and_no_model() {
+    let script = "npm outdated --json > reports/outdated.json";
+    let h = mount_schedule(base_schedule(aiden_json::json!({
+        "mode": "script",
+        "prompt": null,
+        "script": script,
+    })));
+    assert!(subtree_texts(&h, "schedule-fact-runs").concat().contains("Script"));
+    assert!(h.by_key("schedule-fact-model").is_none());
+    let body = h.by_key("schedule-task-body").expect("script body");
+    assert_eq!(body.info.label.as_deref(), Some("Script"));
+    assert_eq!(subtree_texts(&h, "schedule-task-body").concat(), script);
+}
+
+/// ts: an automation change keeps its own question and the same review
+#[test]
+fn an_automation_change_keeps_its_own_question_and_the_same_review() {
+    let automation = aiden_json::json!({
+        "kind": "assistant-automation",
+        "action": "edit",
+        "taskId": "task-1",
+        "enabled": false,
+        "name": "Weekly digest",
+        "prompt": "Write the weekly digest.",
+        "cron": "0 17 * * 5",
+        "timezone": "America/New_York",
+        "nextRunAt": 86_400_000.0,
+        "notify": false,
+        "mode": "llm",
+        "permission": "read-only",
+        "workspaceId": null,
+        "workspaceName": null,
+        "mcpServerIds": [],
+        "mcpServerNames": [],
+        "providerId": "openrouter",
+        "providerName": "OpenRouter",
+        "model": "qwen/qwen3-coder",
+        "modelName": "Qwen3 Coder",
+        "schedulerEnabled": true,
+    });
+    let h = mount_schedule(automation.clone());
+    assert!(h.by_role("region", "Change this automation?").is_some());
+    assert!(subtree_texts(&h, "schedule-fact-notifications").concat().contains("Off"));
+    assert!(!subtree_texts(&h, CARD_KEY).iter().any(|t| t.starts_with("Next run ")));
+    let notes = h.all_by_role("note");
+    assert_eq!(notes.len(), 1);
+    assert!(subtree_texts(&h, notes[0].key()).concat().contains("This task stays paused."));
+
+    let mut create = automation;
+    if let Some(obj) = create.as_object_mut() {
+        // NOTE R-sched-A2: TS drops `taskId` and `enabled` from a create proposal.
+        obj.insert("action", aiden_json::Value::from("create"));
+        obj.remove("taskId");
+        obj.remove("enabled");
+    }
+    let h2 = mount_schedule(create);
+    assert!(h2.by_role("region", "Save this scheduled task?").is_some());
+}
+
+fn base_hook_proposal(patch: aiden_json::Value) -> aiden_json::Value {
+    let mut base = aiden_json::json!({
+        "kind": "hook-proposal",
+        "action": "create",
+        "name": "Block force pushes",
+        "scopeLabel": "This workspace (aiden-agent)",
+        "warnings": [],
+        "previous": null,
+        "digestPrefix": "0123456789ab",
+        "event": "PreToolUse",
+        "matcher": "run_command",
+        "command": "jq -r '.tool_input.command' | grep -q 'push -f' && exit 2 || exit 0",
+        "timeoutSeconds": 30.0,
+        "async": false,
+        "failClosed": false,
+        "envAllow": [],
+    });
+    if let (Some(b), Some(p)) = (base.as_object_mut(), patch.as_object()) {
+        for (k, v) in p {
+            b.insert(k.clone(), v.clone());
+        }
+    }
+    base
+}
+
+fn mount_hook(details: aiden_json::Value, scopes: Vec<ToolApprovalScope>) -> Harness<FakeApprovalsHost> {
+    let mut pending = PendingApproval::new(
+        "hook-approval-1",
+        "hooks",
+        "Aiden wants to add a hook. Review and approve it on the computer running this chat.",
+    );
+    pending.details = Some(details);
+    pending.scopes = scopes;
+    let mut state = ApprovalsState::default();
+    state.present(pending, 1);
+    let host = FakeApprovalsHost::new(state);
+    let mut h = Harness::mount(host, view, (720.0, 900.0), false);
+    h.settle();
+    h
+}
+
+/// ts: a proposed hook shows where and when it runs and its whole command, and is a held change: Apply once or Dismiss
+#[test]
+fn a_proposed_hook_shows_where_and_when_it_runs_and_its_whole_command_and_is_a_held_change_apply_once_or_dismiss() {
+    let mut h = mount_hook(
+        base_hook_proposal(aiden_json::json!({})),
+        vec![ToolApprovalScope::Once, ToolApprovalScope::Chat, ToolApprovalScope::Always],
+    );
+    assert!(h.by_role("region", "Add this hook?").is_some());
+    assert!(subtree_texts(&h, "hook-fact-name").concat().contains("Block force pushes"));
+    assert!(subtree_texts(&h, "hook-fact-runs-in").concat().contains("This workspace (aiden-agent)"));
+    assert!(subtree_texts(&h, "hook-fact-event").concat().contains("PreToolUse"));
+    assert!(subtree_texts(&h, "hook-fact-matches").concat().contains("run_command"));
+    assert!(subtree_texts(&h, "hook-fact-timeout").concat().contains("30 s"));
+    assert!(subtree_texts(&h, "hook-fact-fails").concat().contains("Lets the tool run"));
+    assert!(subtree_texts(&h, "hook-fact-env").concat().contains("Default only"));
+    assert!(subtree_texts(&h, "hook-fact-digest").concat().contains("0123456789ab"));
+
+    let cmd_group = h.by_role("group", "Complete command").expect("Complete command group");
+    assert_eq!(
+        subtree_texts(&h, cmd_group.key()).concat(),
+        "jq -r '.tool_input.command' | grep -q 'push -f' && exit 2 || exit 0"
+    );
+
+    let button_labels: Vec<String> = h.all_by_role("button").into_iter().filter_map(|b| b.info.label.clone()).collect();
+    assert_eq!(button_labels, vec!["Dismiss".to_owned(), "Apply".to_owned()]);
+
+    h.click("approval-allow");
+    h.update(|s, _| s.state.reply = aiden_feature_approvals::ReplyMachine::default());
+    h.settle();
+    h.click("approval-deny");
+    assert_eq!(h.state().decisions(), vec![("allow", None), ("deny", None)]);
+}
+
+/// ts: a proposed hook shows a matcher only for events that filter on it
+#[test]
+fn a_proposed_hook_shows_a_matcher_only_for_events_that_filter_on_it() {
+    let stop = mount_hook(
+        base_hook_proposal(aiden_json::json!({ "event": "Stop", "matcher": "run_command" })),
+        vec![ToolApprovalScope::Once],
+    );
+    assert!(stop.by_key("hook-fact-matches").is_none());
+
+    let start = mount_hook(
+        base_hook_proposal(aiden_json::json!({ "event": "SessionStart", "matcher": "startup" })),
+        vec![ToolApprovalScope::Once],
+    );
+    assert!(subtree_texts(&start, "hook-fact-matches").concat().contains("startup"));
+}
+
+/// ts: a hook change shows the current command beside the new one
+#[test]
+fn a_hook_change_shows_the_current_command_beside_the_new_one() {
+    let h = mount_hook(
+        base_hook_proposal(aiden_json::json!({
+            "action": "update",
+            "command": "npx prettier --write \"$FILE\"",
+            "event": "PostToolUse",
+            "matcher": "write_file",
+            "previous": {
+                "event": "PostToolUse",
+                "matcher": "write_file",
+                "command": "npx prettier --write .",
+                "timeoutSeconds": 10.0,
+                "async": false,
+                "failClosed": false,
+                "envAllow": [],
+            },
+        })),
+        vec![ToolApprovalScope::Once],
+    );
+    assert!(h.by_role("region", "Change this hook?").is_some());
+    let current = h.by_role("group", "Current command").expect("Current command");
+    assert_eq!(subtree_texts(&h, current.key()).concat(), "npx prettier --write .");
+    let new_cmd = h.by_role("group", "New command").expect("New command");
+    assert_eq!(subtree_texts(&h, new_cmd.key()).concat(), "npx prettier --write \"$FILE\"");
+    let timeout_text = subtree_texts(&h, "hook-fact-timeout").concat();
+    assert!(timeout_text.contains("Before: 10 s"));
+    assert!(timeout_text.contains("After: 30 s"));
+}
+
+/// ts: a background hook says so, and a change to a long-running background hook still shows its card
+#[test]
+fn a_background_hook_says_so_and_a_change_to_a_long_running_background_hook_still_shows_its_card() {
+    let h = mount_hook(
+        base_hook_proposal(aiden_json::json!({
+            "action": "update",
+            "event": "PostToolUse",
+            "matcher": "write_file",
+            "command": "./scripts/index.sh",
+            "async": true,
+            "previous": {
+                "event": "PostToolUse",
+                "matcher": "write_file",
+                "command": "./scripts/index.sh",
+                "timeoutSeconds": 600.0,
+                "async": true,
+                "failClosed": false,
+                "envAllow": [],
+            },
+        })),
+        vec![ToolApprovalScope::Once],
+    );
+    assert!(subtree_texts(&h, "hook-fact-runs").concat().contains("In the background"));
+    assert!(subtree_texts(&h, "hook-fact-timeout").concat().contains("Before: 600 s"));
+}
+
+/// ts: a proposed repo hook names the script files its approval covers, and warns when it can't follow them all
+#[test]
+fn a_proposed_repo_hook_names_the_script_files_its_approval_covers_and_warns_when_it_cant_follow_them_all() {
+    let h = mount_hook(
+        base_hook_proposal(aiden_json::json!({
+            "command": "./scripts/lint.sh && npm run check",
+            "scriptFiles": ["scripts/lint.sh"],
+            "scriptCoverage": "partial",
+        })),
+        vec![ToolApprovalScope::Once],
+    );
+    let files = h.by_role("list", "Script files").expect("Script files list");
+    assert!(subtree_texts(&h, files.key()).concat().contains("scripts/lint.sh"));
+    let notes = h.all_by_role("note");
+    assert_eq!(notes.len(), 1);
+    assert!(subtree_texts(&h, notes[0].key()).concat().contains("can’t check every file this command runs"));
+    assert!(h.by_role("button", "Apply").is_some());
+
+    let plain = mount_hook(base_hook_proposal(aiden_json::json!({})), vec![ToolApprovalScope::Once]);
+    assert!(plain.by_role("list", "Script files").is_none());
+    assert!(plain.all_by_role("note").is_empty());
+}
+
+/// ts: a malformed hook proposal is blocked instead of shown
+#[test]
+fn a_malformed_hook_proposal_is_blocked_instead_of_shown() {
+    for details in [
+        base_hook_proposal(aiden_json::json!({ "command": "echo ok\u{202e}" })),
+        base_hook_proposal(aiden_json::json!({ "extra": true })),
+        base_hook_proposal(aiden_json::json!({ "action": "update", "previous": null })),
+        base_hook_proposal(aiden_json::json!({ "scriptFiles": ["scripts/ok.sh", "scripts/\u{202e}evil.sh"] })),
+        base_hook_proposal(aiden_json::json!({ "scriptFiles": "scripts/lint.sh" })),
+        base_hook_proposal(aiden_json::json!({ "scriptCoverage": "full" })),
+    ] {
+        let h = mount_hook(details, vec![ToolApprovalScope::Once]);
+        assert!(subtree_texts(&h, CARD_KEY).concat().contains("Invalid privileged approval blocked"));
+        assert!(h.by_role("button", "Allow once").is_none());
+        assert!(h.by_role("button", "Apply").is_none());
+        assert!(h.by_role("group", "Complete command").is_none());
+    }
+}
+
+/// The zone the card treats as this computer's (`Intl…resolvedOptions().timeZone` in TS).
+fn local_zone() -> String {
+    aiden_schedule::system_timezone()
+}
+
+/// TS `scheduledTask(overrides)`: a scheduled-task approval as the schedule tool hands it to the card.
+fn scheduled_task(overrides: aiden_json::Value) -> aiden_json::Value {
+    let mut details = base_schedule(aiden_json::json!({
+        "taskId": null,
+        "expectedUpdatedAt": null,
+        "prompt": "Summarize overnight commits.\nFlag anything that broke the build.",
+        "timezone": local_zone(),
+        // `Date.now() + 3 * 86_400_000` on the card's clock.
+        "nextRunAt": (FakeApprovalsHost::new(ApprovalsState::default()).now + 3 * 86_400_000) as f64,
+        "workspaceId": "workspace-1",
+        "workspaceName": "Aiden Agent",
+        "legacyGlobalMcp": false,
+    }));
+    if let (Some(dst), Some(src)) = (details.as_object_mut(), overrides.as_object()) {
+        for (k, v) in src.iter() {
+            dst.insert(k.as_str(), v.clone());
+        }
+    }
+    details
+}
+
+/// TS `mountSchedule`, on the platform the React tests render with (`useAppCapabilities`'s default
+/// `"other"`, so the copy says "computer").
+fn mount_scheduled_task(details: aiden_json::Value) -> Harness<FakeApprovalsHost> {
+    let mut h = mount_schedule(details);
+    h.update(|s, _| s.platform = aiden_core::Platform::Other);
+    h.settle();
+    h
+}
+
+/// TS `facts(card)`: what the fact row keyed `key` says, without its label.
+fn schedule_fact(h: &Harness<FakeApprovalsHost>, key: &str) -> Option<String> {
+    h.by_key(key)?;
+    Some(subtree_texts(h, key).into_iter().skip(1).collect())
+}
+
+fn shows_next_run(h: &Harness<FakeApprovalsHost>) -> bool {
+    subtree_texts(h, CARD_KEY).iter().any(|t| t.starts_with("Next run "))
+}
+
+fn note_texts(h: &Harness<FakeApprovalsHost>) -> Vec<String> {
+    h.all_by_role("note").iter().map(|n| subtree_texts(h, n.key()).concat()).collect()
+}
+
+/// ts: a scheduled task reads as the task itself: its question, cadence, next run, where it runs and what it is told
+#[test]
+fn a_scheduled_task_reads_as_the_task_itself_its_question_cadence_next_run_where_it_runs_and_what_it_is_told() {
+    let mut h = mount_scheduled_task(scheduled_task(aiden_json::json!({})));
+
+    assert!(card_named(&h, "Save this scheduled task?"));
+    let texts = subtree_texts(&h, CARD_KEY);
+    assert!(texts.iter().any(|t| t == "Morning briefing"));
+    assert!(texts.iter().any(|t| t == "Weekdays at 9:00 AM"), "the cadence is plain words, never cron: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("0 9 * * 1-5")));
+    assert!(shows_next_run(&h));
+    let runs_in = schedule_fact(&h, "schedule-fact-runs-in").unwrap_or_default();
+    assert!(
+        runs_in.starts_with("Aiden Agent") && runs_in.ends_with("workspace-1"),
+        "the project and the exact id it authorizes: {runs_in}"
+    );
+    assert_eq!(schedule_fact(&h, "schedule-fact-access").as_deref(), Some("Read-only"));
+    assert_eq!(schedule_fact(&h, "schedule-fact-model").as_deref(), Some("OpenRouter · Qwen3 Coder"));
+    assert_eq!(schedule_fact(&h, "schedule-fact-notifications").as_deref(), Some("On"));
+    assert_eq!(schedule_fact(&h, "schedule-fact-timezone"), Some(local_zone()));
+    let instructions = h.by_name("Instructions").expect("Instructions");
+    assert_eq!(
+        instructions.info.text.as_deref(),
+        Some("Summarize overnight commits.\nFlag anything that broke the build.")
+    );
+    assert!(texts.iter().any(|t| t == "Scheduled work runs on this computer while Aiden is open and it's awake."));
+    assert!(h.all_by_role("note").is_empty(), "a task that will run as asked needs no warning");
+
+    h.click("approval-allow");
+    h.update(|s, _| s.state.reply = Default::default());
+    h.click("approval-deny");
+    assert_eq!(h.state().decisions(), [("allow", None), ("deny", None)]);
+}
+
+/// ts: a next run is named only while the task will run on its own, and scheduling off or paused says why
+#[test]
+fn a_next_run_is_named_only_while_the_task_will_run_on_its_own_and_scheduling_off_or_paused_says_why() {
+    let off = mount_scheduled_task(scheduled_task(aiden_json::json!({ "schedulerEnabled": false })));
+    assert!(!shows_next_run(&off));
+    assert_eq!(
+        note_texts(&off),
+        ["Scheduling is off. This task will be saved but will not run automatically until you enable scheduling."]
+    );
+    assert!(off.by_role("button", "Allow once").is_some(), "saving stays possible while scheduling is off");
+
+    let paused = mount_scheduled_task(scheduled_task(aiden_json::json!({
+        "action": "update",
+        "taskId": "task-1",
+        "expectedUpdatedAt": 5,
+        "enabled": false,
+    })));
+    assert!(card_named(&paused, "Update this scheduled task?"));
+    assert!(!shows_next_run(&paused));
+    assert_eq!(note_texts(&paused), ["This task stays paused."]);
+
+    let removing = mount_scheduled_task(scheduled_task(aiden_json::json!({
+        "action": "remove",
+        "taskId": "task-1",
+        "expectedUpdatedAt": 5,
+        "enabled": false,
+    })));
+    assert!(card_named(&removing, "Delete this scheduled task?"));
+    assert!(!shows_next_run(&removing));
+    assert!(removing.all_by_role("note").is_empty(), "a deleted task is not described as paused");
+
+    for (action, title) in [
+        ("pause", "Pause this scheduled task?"),
+        ("resume", "Resume this scheduled task?"),
+        ("run_now", "Run this scheduled task now?"),
+    ] {
+        let h = mount_scheduled_task(scheduled_task(aiden_json::json!({
+            "action": action,
+            "taskId": "task-1",
+            "expectedUpdatedAt": 5,
+        })));
+        assert!(card_named(&h, title), "{action}");
+    }
+}
+
+/// ts: a tall schedule review scrolls as one labelled region with the notes outside it
+#[test]
+fn a_tall_schedule_review_scrolls_as_one_labelled_region_with_the_notes_outside_it() {
+    let mut h = mount_scheduled_task(scheduled_task(aiden_json::json!({ "schedulerEnabled": false })));
+    let review = h.by_role("group", "Task details").expect("Task details");
+    assert!(review.info.focusable, "keyboard users can scroll it");
+    h.focus(CARD_KEY);
+    h.press("Tab");
+    assert_eq!(
+        h.focused_node().map(|n| n.key().to_owned()),
+        Some(review.key().to_owned()),
+        "keyboard users can scroll it"
+    );
+    assert!(subtree_texts(&h, review.key()).iter().any(|t| t == "Morning briefing"));
+    let instructions = h.by_name("Instructions").expect("Instructions");
+    assert!(subtree_texts(&h, review.key()).contains(instructions.info.text.as_ref().unwrap()));
+    let all = h.elements();
+    let in_review = |i: usize| {
+        let mut j = Some(i);
+        while let Some(k) = j {
+            if all[k].key.as_deref() == Some(review.key()) {
+                return true;
+            }
+            j = all[k].parent;
+        }
+        false
+    };
+    let instructions_at = all.iter().position(|e| e.label.as_deref() == Some("Instructions")).unwrap();
+    assert!(in_review(instructions_at));
+    assert!(!(0..all.len()).any(|i| all[i].role == "note" && !all[i].inert && in_review(i)));
+    assert_eq!(h.all_by_role("note").len(), 1, "the scheduling-off note stays in view");
+}

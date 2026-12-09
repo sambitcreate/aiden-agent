@@ -383,6 +383,25 @@ pub fn active_stop_index(slider: &AgentSliderSettings, selection: &AgentSliderSe
     })
 }
 
+const SLIDER_STOP_NUMBERS: [&str; 7] = ["1", "2", "3", "4", "5", "6", "7"];
+
+/// `analyticsSliderStop`: the stop a chat sits on, 1-based, and how many stops there are. Never a
+/// label, model or provider. `None` when the slider is absent or unreadable.
+pub fn analytics_slider_stop(slider: &Value, selection: &AgentSliderSelection) -> Option<aiden_json::Object> {
+    let normalized = normalize_agent_slider(slider)?;
+    let index = active_stop_index(&normalized, selection);
+    let mut props = aiden_json::Object::new();
+    props.insert(
+        "slider_stop",
+        Value::from(match index {
+            None => "custom",
+            Some(index) => SLIDER_STOP_NUMBERS.get(index).copied().unwrap_or("custom"),
+        }),
+    );
+    props.insert("slider_stop_count", Value::from(normalized.stops.len() as f64));
+    Some(props)
+}
+
 static STOP_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh "stop_" + 8 hex id (UI identity only; not a security token).

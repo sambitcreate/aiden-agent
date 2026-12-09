@@ -3601,3 +3601,171 @@ fn gemini_usage_scope_repairs_divergent_imported_google_policy_state() {
         Some(&json!({ "defaultVisibility": "shown", "exceptions": ["gemini-private"], "policyHidden": true }))
     );
 }
+
+/// ts: Gemini voice setup atomically selects voice and gates every Google chat model
+#[test]
+fn gemini_voice_setup_atomically_selects_voice_and_gates_every_google_chat_model() {
+    let h = harness(None);
+    h.store.set_model_visibility("google", "gemini-private", true).unwrap();
+    h.store.set_model_visibility("anthropic", "claude-private", true).unwrap();
+
+    let voice_only = h.store.set_gemini_voice_setup("transcription_only", "gemini-3.5-transcribe-live").unwrap();
+    assert_eq!(voice_only.get("voiceProvider"), Some(&json!("gemini")));
+    assert_eq!(voice_only.get("voiceModel"), Some(&json!("gemini-3.5-transcribe-live")));
+    assert_eq!(voice_only.get("geminiUsageScope"), Some(&json!("transcription_only")));
+    assert_eq!(
+        voice_only.get("hiddenModelsByProvider"),
+        Some(&json!({
+            "anthropic": { "defaultVisibility": "shown", "exceptions": ["claude-private"] },
+            "google": {
+                "defaultVisibility": "shown",
+                "exceptions": ["gemini-private"],
+                "policyHidden": true,
+            },
+        }))
+    );
+
+    h.store.set_model_visibility("google", "future-gemini", false).unwrap();
+    h.store.show_all_provider_models("google").unwrap();
+    assert_eq!(
+        field(&settings_of(&h), &["hiddenModelsByProvider", "google"]),
+        Some(&json!({
+            "defaultVisibility": "shown",
+            "exceptions": ["gemini-private"],
+            "policyHidden": true,
+        }))
+    );
+
+    let full = h.store.set_gemini_voice_setup("models_and_transcription", "gemini-3.5-transcribe").unwrap();
+    assert_eq!(full.get("geminiUsageScope"), Some(&json!("models_and_transcription")));
+    assert_eq!(
+        full.get("hiddenModelsByProvider"),
+        Some(&json!({
+            "anthropic": { "defaultVisibility": "shown", "exceptions": ["claude-private"] },
+            "google": { "defaultVisibility": "shown", "exceptions": ["gemini-private"] },
+        }))
+    );
+}
+
+/// ts: Gemini usage scope gates Google models without changing local or OpenAI voice
+#[test]
+fn gemini_usage_scope_gates_google_models_without_changing_local_or_openai_voice() {
+    let h = harness(None);
+
+    h.store
+        .set_settings(&json!({
+            "voiceProvider": "local",
+            "voiceModel": "local-voice-selection",
+        }))
+        .unwrap();
+    let local = h.store.set_gemini_usage_scope("transcription_only").unwrap();
+    assert_eq!(local.get("voiceProvider"), Some(&json!("local")));
+    assert_eq!(local.get("voiceModel"), Some(&json!("local-voice-selection")));
+    assert_eq!(local.get("geminiUsageScope"), Some(&json!("transcription_only")));
+    assert_eq!(
+        field(&Value::Object(local), &["hiddenModelsByProvider", "google"]),
+        Some(&json!({
+            "defaultVisibility": "shown",
+            "exceptions": [],
+            "policyHidden": true,
+        }))
+    );
+
+    h.store
+        .set_settings(&json!({
+            "voiceProvider": "openai",
+            "voiceModel": "gpt-4o-mini-transcribe",
+        }))
+        .unwrap();
+    let openai = h.store.set_gemini_usage_scope("models_and_transcription").unwrap();
+    assert_eq!(openai.get("voiceProvider"), Some(&json!("openai")));
+    assert_eq!(openai.get("voiceModel"), Some(&json!("gpt-4o-mini-transcribe")));
+    assert_eq!(openai.get("geminiUsageScope"), Some(&json!("models_and_transcription")));
+    assert_eq!(field(&Value::Object(openai), &["hiddenModelsByProvider", "google"]), None);
+}
+
+/// ts: hand-edited dictation preferences reach consumers only in supported shapes
+#[test]
+fn hand_edited_dictation_preferences_reach_consumers_only_in_supported_shapes() {
+    let h = harness(None);
+    h.store.set_settings(&json!({ "exaEnabled": true })).unwrap();
+    let mut file = read_json(&settings_file(&h));
+    let settings =
+        file.as_object_mut().and_then(|root| root.get_mut("settings")).and_then(Value::as_object_mut).unwrap();
+    for (k, v) in [
+        ("dictationActivationMode", json!("double-tap")),
+        ("dictationLinuxPasteMethod", json!("middle-click")),
+        ("dictationHistoryRetention", json!("forever")),
+        ("dictationHistoryAudio", json!(7)),
+        ("localVoiceIdleUnloadMinutes", json!(-5)),
+        ("voiceLanguage", json!("klingon!")),
+        ("voiceTranslateToEnglish", json!("yes")),
+        ("voiceTrimSilence", json!(0)),
+        ("localVoicePreload", json!("yes")),
+        (
+            "dictationDictionary",
+            json!([
+                { "from": "  aiden  ", "to": "Aiden" },
+                { "from": 42, "to": "nope" },
+                { "from": "AIDEN", "to": "duplicate" },
+                { "from": "pie", "to": "Pi" },
+            ]),
+        ),
+        ("dictationVocabulary", json!(["  Kubernetes ", 7, "kubernetes", "x".repeat(49), "Aiden"])),
+    ] {
+        settings.insert(k, v);
+    }
+    write_file(&settings_file(&h), &file);
+
+    let restarted = ConfigStore::new(h.base.stores(), Arc::new(FakeSecrets::default()));
+    let runtime = restarted.get_settings().unwrap();
+    assert_eq!(runtime.get("dictationActivationMode"), None);
+    assert_eq!(runtime.get("dictationLinuxPasteMethod"), None);
+    assert_eq!(runtime.get("dictationHistoryRetention"), None);
+    assert_eq!(runtime.get("dictationHistoryAudio"), None);
+    assert_eq!(runtime.get("localVoiceIdleUnloadMinutes"), None);
+    assert_eq!(runtime.get("voiceLanguage"), None);
+    assert_eq!(runtime.get("voiceTranslateToEnglish"), None);
+    assert_eq!(runtime.get("voiceTrimSilence"), None);
+    assert_eq!(runtime.get("localVoicePreload"), None);
+    assert_eq!(
+        runtime.get("dictationDictionary"),
+        Some(&json!([
+            { "from": "aiden", "to": "Aiden" },
+            { "from": "pie", "to": "Pi" },
+        ]))
+    );
+    assert_eq!(runtime.get("dictationVocabulary"), Some(&json!(["Kubernetes", "Aiden"])));
+}
+
+/// ts: saved voice language and decode preferences survive a restart
+#[test]
+fn saved_voice_language_and_decode_preferences_survive_a_restart() {
+    let h = harness(None);
+    h.store
+        .set_settings(&json!({
+            "voiceLanguage": "de",
+            "voiceTranslateToEnglish": true,
+            "voiceTrimSilence": false,
+            "localVoicePreload": false,
+            "dictationLinuxPasteMethod": "type",
+        }))
+        .unwrap();
+    let restarted = ConfigStore::new(h.base.stores(), Arc::new(FakeSecrets::default()));
+    let runtime = restarted.get_settings().unwrap();
+    assert_eq!(runtime.get("voiceLanguage"), Some(&json!("de")));
+    assert_eq!(runtime.get("voiceTranslateToEnglish"), Some(&json!(true)));
+    assert_eq!(runtime.get("voiceTrimSilence"), Some(&json!(false)));
+    assert_eq!(runtime.get("localVoicePreload"), Some(&json!(false)));
+    assert_eq!(runtime.get("dictationLinuxPasteMethod"), Some(&json!("type")));
+}
+
+/// ts: clearing the voice provider returns to Automatic after a restart
+#[test]
+fn clearing_the_voice_provider_returns_to_automatic_after_a_restart() {
+    let h = harness(None);
+    h.store.set_settings(&json!({ "voiceProvider": "openai" })).unwrap();
+    h.store.set_settings(&json!({ "voiceProvider": null })).unwrap();
+    let restarted = ConfigStore::new(h.base.stores(), Arc::new(FakeSecrets::default()));
+    assert_eq!(restarted.get_settings().unwrap().get("voiceProvider"), None);
+}

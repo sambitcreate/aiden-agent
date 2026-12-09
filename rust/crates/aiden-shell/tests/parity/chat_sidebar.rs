@@ -203,3 +203,25 @@ fn the_shell_draws_with_the_applied_appearance() {
     let larger = mount(larger);
     assert!(title_height(&larger) > title_height(&fallback));
 }
+
+/// ts: downloaded updates appear immediately above Profile in the sidebar footer
+#[test]
+fn downloaded_updates_appear_immediately_above_profile_in_the_sidebar_footer() {
+    use aiden_shell::sidebar::{PROFILE_KEY, SETTINGS_KEY};
+    let mut s = one_workspace(&["Alpha"]);
+    s.data.caps.profile = true;
+    s.update_banner = true;
+    let h = mount(s);
+    let banner = rect(&h, "app-update-banner");
+    let profile = rect(&h, PROFILE_KEY);
+    let settings = rect(&h, SETTINGS_KEY);
+    // The temporary update status leads the footer; Profile and Settings keep their order.
+    assert!(banner[1] + banner[3] <= profile[1], "banner {banner:?} sits above Profile {profile:?}");
+    assert!(profile[1] < settings[1]);
+
+    // Without an update the footer is Profile then Settings, with nothing above.
+    let mut s = one_workspace(&["Alpha"]);
+    s.data.caps.profile = true;
+    let h = mount(s);
+    assert!(h.elements().iter().all(|e| e.key.as_deref().is_none_or(|k| !k.ends_with("app-update-banner"))));
+}

@@ -160,6 +160,8 @@ pub struct BuiltinSetupUi {
     pub key_focused: bool,
     pub pending: Option<RequestId>,
     pub error: Option<String>,
+    /// Voice-only setup (`requireChatModel: false`): accept a saved key without a chat model.
+    pub allow_no_chat_model: bool,
     pub dialog: DialogState,
 }
 
@@ -236,6 +238,8 @@ pub struct ProvidersUi {
     pub advanced_open: bool,
     pub hint: InfoHintState,
     pub catalog_hint: InfoHintState,
+    pub title_hint: InfoHintState,
+    pub title_select_open: bool,
     pub catalog_pending: Option<RequestId>,
     pub catalog_outcome: Option<String>,
     pub key_dialog: Option<KeyDialogUi>,
@@ -295,4 +299,16 @@ pub trait ProvidersHost: AppEnv + AppFeedback {
     fn viewport(&self) -> (f32, f32) {
         (1280.0, 900.0)
     }
+    /// `capabilities.appleFoundationModels`: whether on-device Apple Foundation Models titles are
+    /// supported on this host.
+    fn apple_foundation_models_supported(&self) -> bool {
+        false
+    }
+    /// `settings.chatTitleProviderId`: `"automatic"`, `"apple-foundation-models"`, or
+    /// `"chat-model"`. `None` omits the chat-title row (used by v0.1 golden fixtures).
+    fn chat_title_provider_id(&self) -> Option<&str> {
+        None
+    }
+    /// Persist a new `settings.chatTitleProviderId`.
+    fn set_chat_title_provider_id(&mut self, _value: &str) {}
 }

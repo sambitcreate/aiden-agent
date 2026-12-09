@@ -47,6 +47,11 @@ aiden-extensions.workspace = true
 # `turn_input`: a phone's steer/follow-up admitted by the host's generation service.
 aiden-chat-orchestration.workspace = true
 
+# Tailscale endpoint probe classification (`classifyAidenRemoteTlsEndpointFailure`) for pairing.
+aiden-remote-tls.workspace = true
+# `schedules`: the Remote `/scheduled-tasks*` port over `AidenRemoteScheduleService`.
+aiden-schedule.workspace = true
+
 # In-process mDNS: the Linux Bonjour backend publishes `_aiden-agent._tcp` itself.
 [target.'cfg(target_os = "linux")'.dependencies]
 mdns-sd.workspace = true
@@ -54,7 +59,6 @@ mdns-sd.workspace = true
 [dev-dependencies]
 aiden-extensions.workspace = true
 async-trait.workspace = true
-aiden-remote-tls.workspace = true
 aiden-testkit.workspace = true
 aiden-config.workspace = true
 tempfile.workspace = true

@@ -39,6 +39,8 @@ pub struct FakeHost {
     pub retried: usize,
     /// Decoded attachment images by id (absent: still decoding).
     pub images: BTreeMap<String, Option<rune::Image>>,
+    /// Every attachment the view asked to decode, in order (what the picture loads from).
+    pub image_requests: std::cell::RefCell<Vec<Attachment>>,
     /// SVG sources the drawer cannot draw.
     pub undrawable: Vec<String>,
     /// Chrome floating over the scrollport.
@@ -63,6 +65,12 @@ pub struct FakeHost {
     pub hover_surface: Option<Rc<dyn Fn(crate::hover_surfaces::HoverSurfaceScope) -> rune::El>>,
     /// The shared math engine (unloaded until [`FakeHost::load_math`]).
     pub math: Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>,
+    /// Prompts confirmed from inline visuals (`onVisualPrompt`).
+    pub visual_prompts: Vec<String>,
+    /// Saved interactive state updates from native visuals `(message_id, visual_id, state)`.
+    pub saved_visual_states: Vec<(String, String, BTreeMap<String, serde_json::Value>)>,
+    /// Exported HTML visuals `(media_id, title)`.
+    pub exported_html_visuals: Vec<(String, String)>,
 }
 
 impl FakeHost {
@@ -119,6 +127,21 @@ impl TranscriptActions for FakeHost {
     fn retry_usage_limit(&mut self, _tx: &mut Tx) {
         self.retried += 1;
     }
+    fn send_visual_prompt(&mut self, text: &str, _tx: &mut Tx) {
+        self.visual_prompts.push(text.to_owned());
+    }
+    fn save_ui_visual_state(
+        &mut self,
+        message_id: &str,
+        visual_id: &str,
+        state: &BTreeMap<String, serde_json::Value>,
+        _tx: &mut Tx,
+    ) {
+        self.saved_visual_states.push((message_id.to_owned(), visual_id.to_owned(), state.clone()));
+    }
+    fn export_html_visual(&mut self, media_id: &str, title: &str, _tx: &mut Tx) {
+        self.exported_html_visuals.push((media_id.to_owned(), title.to_owned()));
+    }
 }
 
 impl TranscriptClock for FakeHost {
@@ -153,6 +176,7 @@ impl TranscriptHost for FakeHost {
         })
     }
     fn attachment_image(&self, attachment: &Attachment) -> AttachmentImage {
+        self.image_requests.borrow_mut().push(attachment.clone());
         match self.images.get(&attachment.id) {
             Some(Some(image)) => AttachmentImage::Ready(image.clone()),
             Some(None) => AttachmentImage::Failed,

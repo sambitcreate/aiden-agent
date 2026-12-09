@@ -52,6 +52,7 @@ pub mod retry;
 pub mod session;
 pub mod side_by_side;
 pub mod tool_loop_guard;
+pub mod verification;
 
 pub use harness::{
     Accounting, AppendEach, AppendMessages, BeforeDurableTurn, BeforeQueuedUser, CompactionTriggerEvent,

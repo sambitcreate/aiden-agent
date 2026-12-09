@@ -901,31 +901,35 @@
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "v0.3",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "pending",
+    "reason": "Background subagents; plan §10 v0.4 peers and delegation: \"subagents, child chats\"."
   },
   {
     "ts": "tests/e2e/subagent-helper-chat.spec.ts",
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "v0.3",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "pending",
+    "reason": "Subagent helper chat; plan §10 v0.4 peers and delegation: \"subagents, child chats\"."
   },
   {
     "ts": "tests/e2e/subagent-pill.spec.ts",
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "v0.3",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "pending",
+    "reason": "Subagent indicator pill; plan §10 v0.4 peers and delegation: \"subagents, child chats\"."
   },
   {
     "ts": "tests/e2e/subagent-workflows.spec.ts",
     "area": "subagents",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "v0.3",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "pending",
+    "reason": "Subagent workflows; plan §10 v0.4 peers and delegation: \"subagents, child chats\"."
   }
 ]

@@ -307,6 +307,41 @@ pub fn runtime_settings_from(settings: &Object) -> Object {
     );
     retain_known(settings, &mut runtime, "scheduledDefaultMode", &["llm", "script"]);
     retain_known(settings, &mut runtime, "scheduledDefaultPermission", &["read-only", "full"]);
+    retain_known(settings, &mut runtime, "dictationActivationMode", &["toggle", "hold", "hybrid"]);
+    retain_known(
+        settings,
+        &mut runtime,
+        "dictationLinuxPasteMethod",
+        &["auto", "ctrl-shift-v", "shift-insert", "type", "copy"],
+    );
+    retain_known(settings, &mut runtime, "dictationHistoryRetention", &["off", "1d", "7d", "30d", "90d"]);
+    retain_known(settings, &mut runtime, "dictationHistoryAudio", &["none", "failed", "all"]);
+    if let Some(dictionary) = settings.get("dictationDictionary") {
+        runtime.insert("dictationDictionary", aiden_settings_core::subparsers::parse_dictation_dictionary(dictionary));
+    }
+    if let Some(vocabulary) = settings.get("dictationVocabulary") {
+        runtime.insert("dictationVocabulary", aiden_settings_core::subparsers::parse_dictation_vocabulary(vocabulary));
+    }
+    if let Some(minutes) = settings.get("localVoiceIdleUnloadMinutes")
+        && !minutes.as_f64().is_some_and(|m| m.is_finite() && m.fract() == 0.0 && (0.0..=1440.0).contains(&m))
+    {
+        runtime.remove("localVoiceIdleUnloadMinutes");
+    }
+    if let Some(language) = settings.get("voiceLanguage") {
+        match aiden_settings_core::subparsers::normalize_language_intent(language) {
+            Some(normalized) => {
+                runtime.insert("voiceLanguage", Value::from(normalized.as_str()));
+            }
+            None => {
+                runtime.remove("voiceLanguage");
+            }
+        }
+    }
+    for key in ["voiceTranslateToEnglish", "voiceTrimSilence", "localVoicePreload"] {
+        if settings.get(key).is_some_and(|v| v.as_bool().is_none()) {
+            runtime.remove(key);
+        }
+    }
     if settings.contains_key("assistant") {
         runtime.insert("assistant", Value::Object(assistant_config_from(settings)));
     }

@@ -18,6 +18,7 @@ aiden-approvals.workspace = true
 aiden-shared.workspace = true
 aiden-composer-core.workspace = true
 aiden-json.workspace = true
+aiden-schedule.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true

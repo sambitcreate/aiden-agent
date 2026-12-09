@@ -188,3 +188,36 @@ fn the_page_explains_provider_connections_from_hints_not_dialogs() {
     assert!(!h.all_by_role("tooltip").is_empty(), "the hint opens as a tooltip");
     assert!(!dialog_open(&h));
 }
+
+/// ts: an imported on-device title preference stays explicit on an unsupported host
+#[test]
+fn an_imported_on_device_title_preference_stays_explicit_on_an_unsupported_host() {
+    let mut host = FakeProvidersHost::default();
+    host.apple_foundation_models = false;
+    host.chat_title_provider_id = Some("apple-foundation-models".to_owned());
+    host.ui.advanced_open = true;
+    let h = mount(host);
+    assert!(has_text(&h, "Choose Automatic or Selected chat model to allow your selected model to generate titles"));
+    let select = h.by_role("combobox", "Chat title provider").expect("Chat title provider combobox");
+    assert!(select.key().ends_with("providers-chat-title-select"));
+    assert!(has_text(&h, "On-device only (unavailable)"), "select should show On-device only (unavailable)");
+}
+
+/// ts: chat title generation is one row whose hint says what stays on the device
+#[test]
+fn chat_title_generation_is_one_row_whose_hint_says_what_stays_on_the_device() {
+    let mut host = FakeProvidersHost::default();
+    host.apple_foundation_models = true;
+    host.chat_title_provider_id = Some("automatic".to_owned());
+    host.ui.advanced_open = true;
+    let mut h = mount(host);
+    let row = h.by_role("group", "Chat title generation").expect("Chat title generation group");
+    assert!(row.key().ends_with("providers-chat-title"));
+    assert!(h.by_role("combobox", "Chat title provider").is_some());
+    let hint = h.by_role("button", "About chat title generation").expect("About chat title generation");
+    h.click_node(&hint);
+    h.settle();
+    let tooltips = h.all_by_role("tooltip");
+    assert!(!tooltips.is_empty(), "tooltip should open");
+    assert!(has_text(&h, "On-device only never sends your message to a network provider."));
+}

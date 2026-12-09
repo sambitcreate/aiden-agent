@@ -1,0 +1,38 @@
+[package]
+name = "aiden-goals"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Aiden Keep Going goals: goal state machine, prompts, verdict parsing, proposals, reviewer, round start/starter, loop, window rounds, turn hooks, propose_goal tool, handlers, and notification helpers."
+
+[dependencies]
+aiden-agent-core.workspace = true
+aiden-agent-runtime.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-pi-ai.workspace = true
+aiden-protocol.workspace = true
+aiden-shared.workspace = true
+async-trait.workspace = true
+getrandom.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+aiden-agent-testkit.workspace = true
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

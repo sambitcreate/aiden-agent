@@ -49,6 +49,22 @@ impl PairingDevices for StateRegistry {
     }
 }
 
+/// A shared registry already behind an `Arc` (the desktop's `Services::remote_state`) can be the
+/// pairing service's device registry without moving it out of the app.
+impl PairingDevices for Arc<StateRegistry> {
+    fn issue_device(&self, input: IssueDeviceInput) -> BoxFut<'_, HostResult<IssuedCredential>> {
+        Box::pin(StateRegistry::issue_device(self.as_ref(), input))
+    }
+
+    fn revoke_device<'a>(&'a self, device_id: &'a str) -> BoxFut<'a, HostResult<bool>> {
+        Box::pin(StateRegistry::revoke_device(self.as_ref(), device_id))
+    }
+
+    fn list_devices(&self) -> Option<BoxFut<'_, HostResult<Vec<DeviceProjection>>>> {
+        Some(Box::pin(StateRegistry::list_devices(self.as_ref())))
+    }
+}
+
 /// `AidenRemotePairingDependencies`.
 #[derive(Clone)]
 pub struct PairingDependencies {

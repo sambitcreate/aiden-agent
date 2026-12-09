@@ -34,7 +34,10 @@ pub struct ExcludedCase {
     /// When it ports (`v0.2`...`later`), or `n/a` with an `naCategory`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone: Option<String>,
-    /// `electron-source-grep` for cases that only grep Electron or TS source.
+    /// `electron-source-grep` for cases that only grep Electron or TS source; `js-runtime-only`
+    /// for cases that observe JS runtime machinery with no Rust counterpart; `build-tooling` for
+    /// cases that assert the TS npm/CI test plan; `removed-feature` for cases that guard a
+    /// TS-removed entry point the Rust API never had (see [`CASE_NA_CATEGORIES`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub na_category: Option<String>,
     /// Rust tests (`crate::path::function`) that cover what the case guarded; the checker
@@ -121,7 +124,15 @@ pub const STATUSES: [&str; 5] = ["pending", "partial", "ported", "not-applicable
 /// Allowed `naCategory` values.
 pub const NA_CATEGORIES: [&str; 5] = ["electron-only", "build-tooling", "replaced", "out-of-scope", "removed-feature"];
 /// Allowed `naCategory` of an excluded case.
-pub const CASE_NA_CATEGORIES: [&str; 1] = ["electron-source-grep"];
+/// `js-runtime-only`: the case observes JS runtime machinery with no Rust counterpart (property
+/// getters counting reads, a render throwing into a React error boundary).
+/// `build-tooling` (the entry-level category, per case): the case asserts the TS npm script / CI
+/// registry plan (build order, lanes), which stays TS.
+/// `removed-feature` (the entry-level category, per case): the case guards that an entry point
+/// TS removed (for example a native helper's argv operation) is still rejected, and the Rust API
+/// never had a selector that could name it.
+pub const CASE_NA_CATEGORIES: [&str; 4] =
+    ["electron-source-grep", "js-runtime-only", "build-tooling", "removed-feature"];
 /// Allowed `platforms` values.
 pub const PLATFORMS: [&str; 2] = ["macos", "linux"];
 

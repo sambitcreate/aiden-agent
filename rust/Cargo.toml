@@ -30,6 +30,7 @@ members = [
     "crates/aiden-kernel",
     # w1-transcript-core
     "crates/aiden-transcript-core",
+    "crates/aiden-genui-core",
     "crates/aiden-composer-core",
     "crates/aiden-slash",
     # w1-approvals-tools
@@ -40,9 +41,15 @@ members = [
     "crates/aiden-mcp-oauth",
     # w1-integrations
     "crates/aiden-git",
+    "crates/aiden-worktrees",
+    "crates/aiden-github",
+    "crates/aiden-composio",
     "crates/aiden-analytics",
     "crates/aiden-updater",
     "crates/aiden-terminal",
+    "crates/aiden-voice",
+    # NOTE R-voice2: FFI crate for the on-device speech engines (plan integrations §3.2).
+    "crates/aiden-voice-native",
     # w1-remote-foundation
     "crates/aiden-remote-proto",
     "crates/aiden-remote-crypto",
@@ -54,6 +61,9 @@ members = [
     "crates/aiden-limits",
     # w2-skills
     "crates/aiden-skills",
+    # v0.3-hooksgoals
+    "crates/aiden-hooks",
+    "crates/aiden-goals",
     # w2-agent
     "crates/aiden-agent-core",
     "crates/aiden-agent-runtime",
@@ -74,6 +84,12 @@ members = [
     "crates/aiden-settings-service",
     # w3-desktop
     "crates/aiden-e2e",
+    # v0.3-sched
+    "crates/aiden-storage-usage",
+    "crates/aiden-schedule",
+    # NOTE D-remote-d: keep-awake controller, inputs, status and host blocker (plan C1).
+    "crates/aiden-keep-awake",
+    "crates/aiden-mcp-server",
     # Tier 2: Rune feature crates (no cross-feature dependencies).
     "features/transcript",
     "features/composer",
@@ -83,6 +99,8 @@ members = [
     "features/models",
     "features/providers",
     "features/terminal",
+    "features/voice",
+    "features/scheduled",
     # Tier 4: apps.
     "apps/aiden-desktop",
     "apps/aiden-server",
@@ -131,6 +149,7 @@ aiden-keymap = { path = "crates/aiden-keymap" }
 aiden-shell-core = { path = "crates/aiden-shell-core" }
 aiden-kernel = { path = "crates/aiden-kernel" }
 aiden-transcript-core = { path = "crates/aiden-transcript-core" }
+aiden-genui-core = { path = "crates/aiden-genui-core" }
 aiden-composer-core = { path = "crates/aiden-composer-core" }
 aiden-slash = { path = "crates/aiden-slash" }
 aiden-approvals = { path = "crates/aiden-approvals" }
@@ -138,8 +157,12 @@ aiden-tools = { path = "crates/aiden-tools" }
 aiden-web = { path = "crates/aiden-web" }
 aiden-mcp = { path = "crates/aiden-mcp" }
 aiden-mcp-oauth = { path = "crates/aiden-mcp-oauth" }
+aiden-github = { path = "crates/aiden-github" }
+aiden-composio = { path = "crates/aiden-composio" }
 aiden-updater = { path = "crates/aiden-updater" }
 aiden-terminal = { path = "crates/aiden-terminal" }
+aiden-voice = { path = "crates/aiden-voice" }
+aiden-voice-native = { path = "crates/aiden-voice-native" }
 aiden-remote-proto = { path = "crates/aiden-remote-proto" }
 aiden-remote-crypto = { path = "crates/aiden-remote-crypto" }
 aiden-remote-tls = { path = "crates/aiden-remote-tls" }
@@ -147,6 +170,8 @@ aiden-generation-core = { path = "crates/aiden-generation-core" }
 aiden-providers = { path = "crates/aiden-providers" }
 aiden-limits = { path = "crates/aiden-limits" }
 aiden-skills = { path = "crates/aiden-skills" }
+aiden-hooks = { path = "crates/aiden-hooks" }
+aiden-goals = { path = "crates/aiden-goals" }
 aiden-agent-core = { path = "crates/aiden-agent-core" }
 aiden-agent-runtime = { path = "crates/aiden-agent-runtime" }
 aiden-extensions = { path = "crates/aiden-extensions" }
@@ -161,6 +186,10 @@ aiden-remote-server = { path = "crates/aiden-remote-server" }
 aiden-settings-core = { path = "crates/aiden-settings-core" }
 aiden-settings-service = { path = "crates/aiden-settings-service" }
 aiden-e2e = { path = "crates/aiden-e2e" }
+aiden-storage-usage = { path = "crates/aiden-storage-usage" }
+aiden-schedule = { path = "crates/aiden-schedule" }
+aiden-keep-awake = { path = "crates/aiden-keep-awake" }
+aiden-mcp-server = { path = "crates/aiden-mcp-server" }
 aiden-feature-transcript = { path = "features/transcript" }
 aiden-feature-composer = { path = "features/composer" }
 aiden-feature-approvals = { path = "features/approvals" }
@@ -169,6 +198,8 @@ aiden-feature-onboarding = { path = "features/onboarding" }
 aiden-feature-models = { path = "features/models" }
 aiden-feature-providers = { path = "features/providers" }
 aiden-feature-terminal = { path = "features/terminal" }
+aiden-feature-voice = { path = "features/voice" }
+aiden-feature-scheduled = { path = "features/scheduled" }
 aiden-desktop = { path = "apps/aiden-desktop" }
 
 # Serialization. serde_json keeps object keys in insertion order, as JavaScript does.
@@ -193,6 +224,8 @@ scrypt = { version = "0.12.0", default-features = false }
 subtle = "2.6.1"
 zeroize = "1.9.2"
 base64 = "0.23.1"
+# NOTE R-voice2: dlopen of transcribe.cpp for aiden-voice-native (already in the lock via Rune).
+libloading = "0.8.9"
 getrandom = "0.4.3"
 
 # Storage and OS.
@@ -237,6 +270,14 @@ icu_normalizer = "2.4.0"
 # `String.prototype.localeCompare` (root collation, as Node's default locale sorts ids).
 icu_collator = "2.4"
 fancy-regex = "0.21.0"
+# Guest HTML admission (aiden-genui-core): a spec HTML5 tokenizer and tree builder, as TS uses parse5.
+html5ever = "0.40.1"
+# render_artifact's Script check (aiden-genui-core): a pure-Rust JavaScript parser, as TS compiles with node:vm.
+oxc_parser = "0.162.0"
+oxc_allocator = "0.162.0"
+oxc_span = "0.162.0"
+# JavaScript identifier classes (ID_Start / ID_Continue) for the admission scan's script lexer.
+unicode-id-start = "1.5.0"
 walkdir = "2.5.1"
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
@@ -280,6 +321,14 @@ opt-level = 3
 [profile.dev.package.crc32fast]
 opt-level = 3
 [profile.dev.package.memchr]
+opt-level = 3
+# The guest HTML admission check reads up to 512 KiB per visual (tokenizer, tree builder,
+# script sink scan); its linear-time parity tests take minutes unoptimised.
+[profile.dev.package.aiden-genui-core]
+opt-level = 2
+[profile.dev.package.html5ever]
+opt-level = 3
+[profile.dev.package.oxc_parser]
 opt-level = 3
 
 # What ships: the whole program optimised as one.

@@ -5,14 +5,18 @@
 
 pub(crate) mod approval_rules;
 mod approvals;
+pub(crate) mod apps_mcp; // NOTE R-sched: split from scheduled.rs
 pub(crate) mod composer;
 pub(crate) mod mcp_controls;
 pub(crate) mod models;
 mod onboarding;
 mod providers;
+pub(crate) mod scheduled;
 mod settings;
 mod shell;
+pub(crate) mod storage; // NOTE R-sched: split from scheduled.rs
 pub(crate) mod transcript;
+pub(crate) mod voice;
 pub(crate) mod web_search;
 pub(crate) mod web_search_existing_auth;
 

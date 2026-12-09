@@ -1,0 +1,32 @@
+[package]
+name = "aiden-genui-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aiden-json.workspace = true
+aiden-shared.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+html5ever.workspace = true
+indexmap.workspace = true
+oxc_allocator.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+unicode-id-start.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+aiden-core.workspace = true
+tempfile.workspace = true

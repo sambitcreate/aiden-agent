@@ -5,7 +5,9 @@
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::overlay::{AlertFrame, DialogActions, DialogLayer, alert_dialog, dialog_footer};
+use aiden_ui::components::overlay::{
+    AlertFrame, DialogActions, DialogLayer, alert_dialog, dialog_footer, info_hint_content, info_hint_trigger,
+};
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::usage_data_sheet::{UsageDataSheetProps, usage_data_sheet};
 use aiden_updater::{
@@ -67,6 +69,11 @@ pub mod copy {
     pub const SINK_FAILED: &str =
         "Some diagnostic evidence could not be retained. Product data and normal app behavior are unaffected.";
     pub const NOTHING_UPLOADED: &str = "Nothing is uploaded automatically.";
+    pub const CRASH_CAPTURE: &str = "Crash capture";
+    pub const CRASH_CAPTURE_HINT: &str =
+        "Dumps stay on this device and are never uploaded automatically. Aiden keeps at most three, for seven days.";
+    pub const CRASH_CAPTURE_DESCRIPTION: &str = "Off by default. When explicitly enabled, local memory dumps may contain sensitive app or workspace data and stop after restart.";
+    pub const CRASH_CAPTURE_ENABLE: &str = "Enable…";
     pub const TOAST_EXPORTED: &str = "Diagnostics exported. Aiden did not send the file anywhere.";
     pub const TOAST_EXPORT_FAILED: &str = "Aiden could not build a privacy-safe diagnostics export.";
     pub const TOAST_DELETED: &str = "Local diagnostic data deleted.";
@@ -95,6 +102,8 @@ pub const WHATS_SENT_DIALOG_KEY: &str = "about-usage-whats-sent-dialog";
 /// The sheet's Close button (`dialog_footer`'s `{key}-cancel`).
 pub const WHATS_SENT_CLOSE_KEY: &str = "about-usage-whats-sent-dialog-cancel";
 pub const DIAGNOSTICS_KEY: &str = "about-diagnostics";
+pub const CRASH_CAPTURE_KEY: &str = "about-diagnostics-crash-capture";
+pub const CRASH_HINT_KEY: &str = "about-diagnostics-crash-hint-tip";
 pub const DIAGNOSTICS_EVIDENCE_KEY: &str = "about-diagnostics-evidence";
 pub const REVEAL_KEY: &str = "about-diagnostics-reveal";
 pub const EXPORT_KEY: &str = "about-diagnostics-export";
@@ -363,7 +372,43 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         FieldLayout::Split,
         look,
     );
-    let mut rows = vec![local, destroy];
+    let crash_hint_open = host.settings_ui().about.crash_hint_open;
+    let mut hint = row().items_center().child(
+        info_hint_trigger("about-diagnostics-crash-hint", "crash capture", crash_hint_open, p).on_press(|s: &mut H| {
+            let slot = &mut s.settings_ui_mut().about.crash_hint_open;
+            *slot = !*slot;
+        }),
+    );
+    if crash_hint_open {
+        hint = hint.child(info_hint_content(
+            CRASH_HINT_KEY,
+            "about-diagnostics-crash-hint",
+            copy::CRASH_CAPTURE_HINT,
+            &look.m,
+            p,
+            t,
+        ));
+    }
+    let crash_capture = crate::widgets::field_with_hint(
+        CRASH_CAPTURE_KEY,
+        copy::CRASH_CAPTURE,
+        Some(copy::CRASH_CAPTURE_DESCRIPTION),
+        Some(hint),
+        row().items_center().justify_end().child(
+            Button::new("about-diagnostics-crash-enable", copy::CRASH_CAPTURE_ENABLE)
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .icon(&aiden_icons::lucide::SHIELD_ALERT)
+                .disabled(busy)
+                .on_press(|s: &mut H, _tx: &mut Tx| {
+                    s.settings_ui_mut().about.crash_hint_open = true;
+                })
+                .build(p, t),
+        ),
+        FieldLayout::Split,
+        look,
+    );
+    let mut rows = vec![local, crash_capture, destroy];
     if status.as_ref().is_some_and(|status| status.sink_failed || status.dropped_writes > 0) {
         rows.push(
             text(copy::SINK_FAILED)

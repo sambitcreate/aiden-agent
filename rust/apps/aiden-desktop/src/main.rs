@@ -3,6 +3,17 @@
 
 fn main() {
     let argv: Vec<String> = std::env::args().collect();
+    // NOTE R-voice2: the on-device speech worker (`local-speech-worker.ts`) is this executable
+    // started by `dictation::LocalVoice` with the worker flag; it never opens a window.
+    if argv.get(1).map(String::as_str) == Some(aiden_voice_native::WORKER_FLAG) {
+        // `SHERPA_ONNX_LIBRARY` overrides the bundled sherpa-onnx library, like `TRANSCRIBE_LIBRARY`.
+        #[allow(clippy::disallowed_methods, reason = "the app reads the worker's library override once")]
+        let sherpa_override = std::env::var_os("SHERPA_ONNX_LIBRARY").map(std::path::PathBuf::from);
+        std::process::exit(aiden_voice_native::run_worker(
+            argv.get(2).map(std::path::PathBuf::from),
+            sherpa_override.as_deref(),
+        ));
+    }
     let args = aiden_desktop::launch::parse_args(&argv);
     if args.version {
         println!("{}", env!("CARGO_PKG_VERSION"));

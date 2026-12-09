@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use aiden_core::Platform;
 use aiden_json::{Value, json};
-use aiden_secrets::pi_store::{EncryptedPiCredentialStore, Modifier, PiStoreOptions};
+use aiden_secrets::pi_store::{
+    CredentialInfo, EncryptedPiCredentialStore, ImageCredentialView, Modifier, PiStoreOptions,
+};
 use aiden_secrets::{Cipher, SafeStorage, SecretsError, SecureStorage};
 use aiden_testkit::{TempRoot, assert_json_eq};
 use zeroize::Zeroizing;
@@ -13,6 +15,7 @@ use zeroize::Zeroizing;
 use crate::support::Leases;
 
 const CHAT_SENTINEL: &str = "sk-or-SENTINEL-chat-41b7";
+const IMAGE_SENTINEL: &str = "fal-SENTINEL-image-9c21";
 
 /// The wiring test's synthetic `safeStorage` (`v10` + bytes XOR 0x33).
 #[derive(Default)]
@@ -70,6 +73,10 @@ fn chat_key() -> Modifier {
     Box::new(|_| Ok(json!({ "type": "api_key", "key": CHAT_SENTINEL }).as_object().cloned()))
 }
 
+fn image_key() -> Modifier {
+    Box::new(|_| Ok(json!({ "type": "api_key", "key": IMAGE_SENTINEL }).as_object().cloned()))
+}
+
 /// ts: credentials persist encrypted in the userData credential file
 #[test]
 fn credentials_persist_encrypted_in_the_user_data_credential_file() {
@@ -103,18 +110,45 @@ fn unavailable_os_encryption_refuses_writes_and_reads_without_leaking_the_key() 
     assert_eq!(disk_contents(&h.user_data), before);
 }
 
-/// The production wiring fences Bot authority for a chat key change and not for a re-save; the
-/// image-generation half of this TS test is excluded (image keys are v0.3).
+/// ts: image-generation writes leave Bot authority intact while chat credential changes fence it
 #[test]
-fn production_wiring_fences_bot_authority_only_for_grant_changes() {
+fn image_generation_writes_leave_bot_authority_intact_while_chat_credential_changes_fence_it() {
     let h = harness();
+    let images = ImageCredentialView::new(h.store.clone());
     let start = h.leases.revision();
-    h.store.modify("aiden-internal:image-gen:fal", chat_key(), None).unwrap();
-    h.store.delete("aiden-internal:image-gen:fal", None).unwrap();
+
+    images.modify("fal", image_key(), None).unwrap();
+    images.delete("fal", None).unwrap();
     assert_eq!(h.leases.revision(), start);
+
     h.store.modify("openrouter", chat_key(), None).unwrap();
     let after_login = h.leases.revision();
     assert!(after_login > start, "a chat key change invalidates Bot runtime authority");
+
+    // Re-saving the same API key is not a grant change.
     h.store.modify("openrouter", chat_key(), None).unwrap();
     assert_eq!(h.leases.revision(), after_login);
+}
+
+/// ts: image keys and chat keys share the file but never authorize each other
+#[test]
+fn image_keys_and_chat_keys_share_the_file_but_never_authorize_each_other() {
+    let h = harness();
+    let images = ImageCredentialView::new(h.store.clone());
+    images.modify("fal", image_key(), None).unwrap();
+    h.store.modify("openrouter", chat_key(), None).unwrap();
+
+    assert_eq!(h.store.read("fal", None).unwrap(), None);
+    assert_eq!(images.read("openrouter", None).unwrap(), None);
+    assert_eq!(
+        images.list(None).unwrap(),
+        vec![CredentialInfo { provider_id: "fal".to_owned(), credential_type: "api_key".to_owned() }]
+    );
+    assert_json_eq(
+        &Value::Object(images.read("fal", None).unwrap().unwrap()),
+        &json!({ "type": "api_key", "key": IMAGE_SENTINEL }),
+    );
+    let contents = disk_contents(&h.user_data);
+    assert!(!contents.contains(IMAGE_SENTINEL), "plaintext image secret written to disk");
+    assert!(!contents.contains(CHAT_SENTINEL), "plaintext chat secret written to disk");
 }

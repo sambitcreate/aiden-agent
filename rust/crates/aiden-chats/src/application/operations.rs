@@ -25,10 +25,52 @@ pub trait WorkspaceOperationDocumentOwner: Send + Sync {
     fn on_invalidated(&self, listener: Box<dyn Fn() + Send + Sync>) -> Box<dyn FnOnce() + Send>;
 }
 
-#[derive(Debug)]
+type AbortListener = Box<dyn FnOnce() + Send>;
+
 struct Operation {
     id: u64,
     aborted: AtomicBool,
+    next_listener: AtomicU64,
+    /// `signal.addEventListener("abort", …, { once: true })` listeners.
+    listeners: Mutex<Vec<(u64, AbortListener)>>,
+}
+
+impl std::fmt::Debug for Operation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Operation").field("id", &self.id).field("aborted", &self.aborted).finish_non_exhaustive()
+    }
+}
+
+impl Operation {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            aborted: AtomicBool::new(false),
+            next_listener: AtomicU64::new(0),
+            listeners: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// `controller.abort()`: the first abort runs each listener once, outside every lock.
+    fn abort(&self) {
+        if self.aborted.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let listeners = std::mem::take(&mut *self.listeners.lock().unwrap_or_else(PoisonError::into_inner));
+        for (_, listener) in listeners {
+            listener();
+        }
+    }
+
+    fn on_abort(&self, listener: AbortListener) -> u64 {
+        let id = self.next_listener.fetch_add(1, Ordering::SeqCst);
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push((id, listener));
+        id
+    }
+
+    fn remove_abort_listener(&self, id: u64) {
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).retain(|(listener, _)| *listener != id);
+    }
 }
 
 /// `WorkspaceOperationRegistry`.
@@ -57,7 +99,19 @@ impl WorkspaceOperationAdmission {
 
     /// `cancel()`.
     pub fn cancel(&self) {
-        self.operation.aborted.store(true, Ordering::SeqCst);
+        self.operation.abort();
+    }
+
+    /// `signal.addEventListener("abort", listener, { once: true })`: runs once when the operation
+    /// is aborted (never for an operation that is already aborted). Returns the id
+    /// [`Self::remove_abort_listener`] takes.
+    pub fn on_abort(&self, listener: impl FnOnce() + Send + 'static) -> u64 {
+        self.operation.on_abort(Box::new(listener))
+    }
+
+    /// `signal.removeEventListener("abort", listener)`.
+    pub fn remove_abort_listener(&self, id: u64) {
+        self.operation.remove_abort_listener(id);
     }
 
     /// `release()`.
@@ -92,7 +146,7 @@ struct CancelHandle(Arc<Operation>);
 
 impl CancelHandle {
     fn cancel(&self) {
-        self.0.aborted.store(true, Ordering::SeqCst);
+        self.0.abort();
     }
 }
 
@@ -108,8 +162,7 @@ impl WorkspaceOperationRegistry {
 
     /// `admit(workspaceId)`.
     pub fn admit(self: &Arc<Self>, workspace_id: &str) -> WorkspaceOperationAdmission {
-        let operation =
-            Arc::new(Operation { id: self.next.fetch_add(1, Ordering::SeqCst), aborted: AtomicBool::new(false) });
+        let operation = Arc::new(Operation::new(self.next.fetch_add(1, Ordering::SeqCst)));
         self.lock().entry(workspace_id.to_owned()).or_default().push(Arc::clone(&operation));
         WorkspaceOperationAdmission {
             registry: Arc::clone(self),
@@ -128,20 +181,24 @@ impl WorkspaceOperationRegistry {
         timeout: Option<Duration>,
     ) -> Result<(), String> {
         let except_id = except.map(|admission| admission.operation.id);
-        let mut active = self.lock();
-        let selected: Vec<u64> = active
+        let operations: Vec<Arc<Operation>> = self
+            .lock()
             .get(workspace_id)
             .into_iter()
             .flatten()
             .filter(|operation| Some(operation.id) != except_id)
-            .map(|operation| {
-                operation.aborted.store(true, Ordering::SeqCst);
-                operation.id
-            })
+            .cloned()
             .collect();
-        if selected.is_empty() {
+        if operations.is_empty() {
             return Ok(());
         }
+        // Abort listeners may release their own operation, so they run without the registry lock.
+        for operation in &operations {
+            operation.abort();
+        }
+        let selected: Vec<u64> = operations.iter().map(|operation| operation.id).collect();
+        drop(operations);
+        let mut active = self.lock();
         let clock = SystemClock::new();
         let deadline = clock.monotonic() + timeout.unwrap_or(DEFAULT_SETTLEMENT_TIMEOUT);
         loop {
@@ -181,6 +238,16 @@ impl OwnedWorkspaceOperation {
     /// `cancel()`.
     pub fn cancel(&self) {
         self.admission.cancel();
+    }
+
+    /// `signal.addEventListener("abort", listener, { once: true })`.
+    pub fn on_abort(&self, listener: impl FnOnce() + Send + 'static) -> u64 {
+        self.admission.on_abort(listener)
+    }
+
+    /// `signal.removeEventListener("abort", listener)`.
+    pub fn remove_abort_listener(&self, id: u64) {
+        self.admission.remove_abort_listener(id);
     }
 
     /// `release()`: removes the invalidation listener, then releases the admission. Idempotent.

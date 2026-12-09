@@ -171,6 +171,19 @@
                             },
                             {
                               "role": "button",
+                              "name": "Hooks",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Hooks",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
                               "name": "Web Search",
                               "states": [],
                               "children": [
@@ -222,6 +235,19 @@
                               ]
                             },
                             {
+                              "role": "button",
+                              "name": "Scheduled tasks",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Scheduled tasks",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
                               "role": "generic",
                               "name": "",
                               "states": [],
@@ -236,12 +262,25 @@
                             },
                             {
                               "role": "button",
-                              "name": "Control this device",
+                              "name": "Voice",
                               "states": [],
                               "children": [
                                 {
                                   "role": "StaticText",
-                                  "name": "Control this device",
+                                  "name": "Voice",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Connections",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Connections",
                                   "states": [],
                                   "children": []
                                 }
@@ -281,6 +320,19 @@
                                 {
                                   "role": "StaticText",
                                   "name": "Keyboard shortcuts",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Storage",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Storage",
                                   "states": [],
                                   "children": []
                                 }
@@ -866,6 +918,52 @@
                                         "checked"
                                       ],
                                       "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "group",
+                                  "name": "Inline visuals",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Inline visuals",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Let Aiden draw charts, diagrams, and interactive explainers in the chat.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "combobox",
+                                      "name": "Inline visuals",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Automatic",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
                                     }
                                   ]
                                 }

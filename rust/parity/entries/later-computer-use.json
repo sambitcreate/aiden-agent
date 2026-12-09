@@ -20,8 +20,15 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_history_handler.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "bb4fe3d95b65dcaf66e38251dd041db1c45c7bf3b3073bb5c530680d946272d1"
+    }
   },
   {
     "ts": "main/handlers/image-generation-parse.test.ts",
@@ -36,8 +43,15 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/voice_codec.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "c5b05c8f3e4a7cf98b2f2167c31c3070369b4e209a05afd9db0dd5bdbd3c1ec5"
+    }
   },
   {
     "ts": "main/services/browser-discovery.test.ts",
@@ -444,91 +458,178 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_cleanup_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "54f05c3f2bf1ecadb33f36fbb4dced77cd7d9fde843b203cb496a0b8794debac"
+    },
+    "reason": "Ported in aiden_voice::cleanup."
   },
   {
     "ts": "main/services/dictation-coordinator.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_coordinator.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b3491073891eee775bcc0165bef8fa92a4dea836d32c110749e9cc829e617faa"
+    },
+    "reason": "Ported in aiden_voice::coordinator (57/57 cases)."
   },
   {
     "ts": "main/services/dictation-history-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_history_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "0b7fe486bb5c904a4c9d4d3c8f580ac51b4c0323d5faa6fdcbcbe6d5a19c40b7"
+    },
+    "reason": "Ported in aiden_voice::history_store and wired into aiden-desktop."
   },
   {
     "ts": "main/services/dictation-hold-settings.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_hold_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "ed9403c42633493e0633cf92e0f45ae56e0dd39d22ec387d7d66569f69e11369"
+    }
   },
   {
     "ts": "main/services/dictation-hotkey.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_hotkey.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "996035bc198c9c09512ce1492e018bce1e619063c06037db036118711109d144"
+    },
+    "reason": "Ported in aiden_voice::hotkey."
   },
   {
     "ts": "main/services/dictation-key-state.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_key_state.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "8a49c660d13354bd5da63bd3ed8853772a84ab37d16c87cbd98df730996cd52f"
+    },
+    "reason": "Ported in aiden_voice::key_state."
   },
   {
     "ts": "main/services/dictation-keycode.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_keycode.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b16e958738769fcd1b08a3f82edbfeaa22e2eec3d3be6345d72c750ef843c313"
+    },
+    "reason": "Ported in aiden_voice::keycode."
   },
   {
     "ts": "main/services/dictation-paste-linux-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_paste_linux_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "f4ee11250cc8536e4311b9abcd50a27aec783651767c7203c00e95dfd79db90e"
+    },
+    "reason": "R-voice2: all cases pass (aiden_voice::paste_linux). Reached on Linux: dictation.rs SystemPaster::deliver_with_settings resolves dictationLinuxPasteMethod and runs SharedLinuxPaster (apps/aiden-desktop/src/dictation_linux.rs: LiveLinuxPasteDeps runs xdotool / wtype / ydotool and wl-copy / xclip / xsel without a shell, with timeouts), and Settings shows the Linux paste method. Built and unit-tested on macOS only; not exercised on a real Linux desktop."
   },
   {
     "ts": "main/services/dictation-paste.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.3",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_paste.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "de70e8958cad3b894c42c4348920e94160d8b63e998afca4cb3790ac09ec8b32"
+    },
+    "reason": "Ported in aiden_voice::paste."
   },
   {
     "ts": "main/services/dictation-platform.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_platform.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "8e2f6c43e1b4fb57260ab506144e41d688049875b4f25a189f6c2044eb4b1533"
+    },
+    "reason": "Ported in aiden_voice::platform."
   },
   {
     "ts": "main/services/dictation-voice-check.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_voice_check.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "45d16cac4d6313e1091b307c615f253536c660ea5ae5f723fc5ea0e6eae4af42"
+    },
+    "reason": "Ported in aiden_voice::voice_check."
   },
   {
     "ts": "main/services/form-fill/artifacts-core.test.ts",
@@ -639,120 +740,237 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/linux_dictation_portal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "4060c38dcc7ceee1036c0f6aa888b008945b6698826c28dbd6a6cae9bc070f58"
+    }
   },
   {
     "ts": "main/services/local-speech-catalog.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_catalog.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d4e74cccd83481db8646e2fa8455508db532791a53441e91b59e6bd3b0c3e26b"
+    },
+    "reason": "Ported in aiden_voice::local_speech::catalog (all 9 pinned models + bundled Silero VAD SHA-256)."
   },
   {
     "ts": "main/services/local-speech-downloads.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_downloads.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "29ae9c8a3c9871c18e0c6b8f7835757a50ec88bfd451b34b56a7270a8af85b86"
+    },
+    "reason": "Ported in aiden_voice::local_speech::downloads (manual-only Range resume, SHA-256 verify, tar extract, atomic swap) and wired into aiden-desktop."
   },
   {
     "ts": "main/services/local-speech-engine.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_engine.rs",
+      "rust/crates/aiden-voice-native/tests/local_speech_engine_real_vad.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6f8b1ec3d6704704ac2f923ed94862ffe1df748d6e19042326a2cfc0756dfe0e"
+    },
+    "reason": "S-final3: every case 1:1. The desktop speech worker (aiden_voice_native::worker, the app executable with --aiden-local-speech-worker) runs SpeechEngine over aiden_voice_native::sherpa_ffi::NativeSherpa: the pinned sherpa-onnx 1.13.8 C API (version-checked before any struct is built) for SenseVoice, Parakeet ONNX, Canary, Whisper ONNX and Moonshine, with Silero VAD trimming. The real-VAD case runs against the shipped library and resources/speech/silero_vad.onnx."
   },
   {
     "ts": "main/services/local-speech-idle-unload.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_idle_unload.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b897ba119475db95d560dbdbe13f7a83c67da160741b18ae63122f118952198a"
+    },
+    "reason": "All cases pass (aiden_voice::local_speech::idle_unload). The desktop now runs it (S-final3): dictation.rs ModelLease begins/ends the unloader's leases for warm-ups and on-device decodes, the last end arms the timer from localVoiceIdleUnloadMinutes on the UI clock, a settings change re-arms (reconfigure), firing retires the worker; Rust-only desktop tests dictation::idle_unload_tests."
   },
   {
     "ts": "main/services/local-speech-lane.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_lane.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "08c9ad32c6903ad15a709656a1f8edf3ad0d7db98d5960b70d74061906683468"
+    }
   },
   {
     "ts": "main/services/local-speech-model-state.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_model_state.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "154703073b0c9aa4e9b8fff803a550ccd63a354eeb8ac0c007063858e24437b8"
+    }
   },
   {
     "ts": "main/services/local-speech-opus.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_opus.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "e3e97bf6e22c96ad92349ab9a6b6258c01806c4a6c2607768ba2fd378d26a7b2"
+    },
+    "reason": "R-voice2: all 9 cases pass (aiden_voice::local_speech::opus). Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app's own executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host); the worker (aiden_voice_native::worker) serves worker_core frames over worker_wire with transcribe.cpp for GGUF models; the worker hands Ogg/Opus audio to decode_ogg_opus_to_pcm16k."
   },
   {
     "ts": "main/services/local-speech-process-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_process_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "43c7f046466ffb27af58bc4c075a32c092ccd1b96443f842bc6ea9ecbe51a4a0"
+    },
+    "reason": "aiden_voice::local_speech::process_core is ported against a fake worker port; all 15 titles are 1:1. Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host)."
   },
   {
     "ts": "main/services/local-speech-protocol.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_protocol.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "22767f8fd7606cded8b94bccb21f53cd5321cfc2156fd6809f59f1ade67d504b"
+    },
+    "reason": "R-voice2: all cases pass (aiden_voice::local_speech::protocol). Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app's own executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host); the worker (aiden_voice_native::worker) serves worker_core frames over worker_wire with transcribe.cpp for GGUF models; every frame is parsed and built by the protocol module."
   },
   {
     "ts": "main/services/local-speech-transcribe-cpp.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_transcribe_cpp.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6e6bc1307f9d1ca99503221d2b61651a4773dd571a8a7b7ac32c9b76f5e30e45"
+    },
+    "reason": "R-voice2: all 15 cases 1:1 against aiden_voice::local_speech::transcribe_cpp with a fake module. Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) starts the app's own executable with --aiden-local-speech-worker; aiden_voice_native::worker serves frames through worker_core and the transcribe.cpp 0.5.2 engine (libloading FFI in aiden-voice-native). Verified by hand: a WAV through the real worker transcribes on Apple silicon. Streaming entry points are reached by the worker but no desktop caller streams (no live recorder PCM)."
   },
   {
     "ts": "main/services/local-speech-vad.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_vad.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d468105cd20e631050bc3d8a4439b1f9402d3a4d69acbe9fe44065450f784865"
+    },
+    "reason": "S-final3: all cases pass (aiden_voice::local_speech::vad). Reached: the speech worker plans Silero regions from aiden_voice_native::sherpa_ffi (sherpa-onnx 1.13.8) for both the ONNX engine and the transcribe.cpp engine."
   },
   {
     "ts": "main/services/local-speech-worker-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_worker_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "05235b6c9cb9e5b35e8c66a16a1ec57e61eae19e5e2c05f5b2d90f5a3e118417"
+    },
+    "reason": "S-final3: all 21 titles 1:1. Reached: the desktop speech worker (aiden_voice_native::worker, the app executable with --aiden-local-speech-worker) serves these frames with sherpa-onnx (ONNX families) and transcribe.cpp (GGUF) behind RoutedSpeechEngine."
   },
   {
     "ts": "main/services/local-speech-worker-host.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_speech_worker_host.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "0dbc01a0715d9d9b511e61a31b92cf95229860355fca794ed65493ec63626a1d"
+    },
+    "reason": "aiden_voice::local_speech::worker_host is ported against a fake supervisor whose workers exit a few ms after a kill on their own thread (the TS fake setTimeout(exit, 5)); all 13 titles are 1:1. The host has no frame channel, so a load frame is recorded by the test as the caller sends it. Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host)."
   },
   {
     "ts": "main/services/local-voice-preload.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/local_voice_preload.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "908478b03c5ff6a842ba3e100970099ad30f5dbd9cbc879b2a29ac5ea928925d"
+    }
   },
   {
     "ts": "main/services/tts/audio-store.test.ts",
@@ -975,32 +1193,84 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_insertion.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "89d9ab9b8f49742bf18ee6dcd894e5073a350bce1f50e63295db3d72a47c9146"
+    },
+    "reason": "Ported in aiden_voice::insertion and wired into aiden-feature-voice composer dictation."
   },
   {
     "ts": "renderer/lib/dictation-operation-gate.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_operation_gate.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d2ebc1a4891593dde7454b86398fd78a265b8bda3a4ddc3fbf831d2099b7d846"
+    }
   },
   {
     "ts": "renderer/lib/dictation-sounds.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_sounds.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "7d62aca32ea0259161146e4d598d5f0cd3fda95fe76fc10d5bcca2d984f5b7a2"
+    },
+    "excludedCases": [
+      {
+        "title": "Live device preferences persist locally and tolerate invalid storage",
+        "milestone": "v0.5",
+        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
+      },
+      {
+        "title": "Live microphone capture uses exact selected input, not silent fallback",
+        "milestone": "v0.5",
+        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
+      },
+      {
+        "title": "Live output routes explicitly and rejects unavailable or unsupported sinks",
+        "milestone": "v0.5",
+        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
+      },
+      {
+        "title": "Live connection cues are distinct and more audible than dictation ticks",
+        "milestone": "v0.5",
+        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/dictation-vad.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_vad.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6eb3022a5398f76ee145f1f1b1d46095f67758f893717c211b98833ea0e392e7"
+    },
+    "reason": "Ported in aiden_voice::vad."
   },
   {
     "ts": "renderer/lib/ghostty-terminal/core.test.ts",
@@ -1087,32 +1357,64 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_dictionary.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "3bf142f7fd11e642d4c6e8b03a97799f4f8dca4e454859b7e048cf1e1893412d"
+    },
+    "reason": "Ported in aiden_voice::dictionary and wired into aiden-desktop."
   },
   {
     "ts": "renderer/shared/dictation-history.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_history.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "60108e9e1dbfb5ce95d932e3bc261ea6efadf95318ce02cb8b5f5efd539b6816"
+    },
+    "reason": "Ported in aiden_voice::history and wired into aiden-desktop."
   },
   {
     "ts": "renderer/shared/dictation-preferences.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_preferences.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "2682f37ab1990a8ad710061965800118e5808601f862dcb448d69c4900240c63"
+    },
+    "reason": "Ported in aiden_voice::preferences and wired into aiden-desktop."
   },
   {
     "ts": "renderer/shared/dictation-vocabulary.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-voice/tests/parity/dictation_vocabulary.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "7e61df98f68f360e24b59dc1ef2cf03186f5144477817d630d6f9d6ca6c3c943"
+    },
+    "reason": "Ported in aiden_voice::vocabulary and wired into aiden-desktop."
   },
   {
     "ts": "renderer/shared/image-generation/catalog.test.ts",

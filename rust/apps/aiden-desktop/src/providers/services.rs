@@ -325,7 +325,13 @@ impl ProviderServices {
             catalog,
             reader: catalog_reader,
             refresher,
-            consent: ConsentHandle { stores, env: snapshot, clock: env.clock.clone(), version: env.version.clone() },
+            consent: ConsentHandle {
+                stores,
+                env: snapshot,
+                clock: env.clock.clone(),
+                version: env.version.clone(),
+                analytics: None,
+            },
             credential_snapshot: Arc::new(aiden_config::credential_snapshot::PortableCredentialSnapshot::new()),
         }
     }

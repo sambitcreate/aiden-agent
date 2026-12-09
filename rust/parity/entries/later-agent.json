@@ -60,16 +60,31 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goals_handlers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "109e96223a51c4a51cd9dc83ca57c3a774b805e937ac64fe5ae8776802cd3756"
+    }
   },
   {
     "ts": "main/handlers/hooks.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_handlers.rs"
+    ],
+    "reason": "G-misc3: desktop Settings -> Hooks host (hosts/settings.rs) now routes through aiden_hooks::HookHandlers (all 10 TS cases ported in hook_handlers.rs and reached from the real desktop app).",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "05f1e0af364b270787d0d7429235941fb7404fc2b8a986b569649fe0f12bea03"
+    }
   },
   {
     "ts": "main/handlers/mcp-controls.test.ts",
@@ -156,8 +171,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/worktree_create_params.rs"
+    ],
+    "reason": "Every case ported in aiden-worktrees::params and reached by the desktop: the Environment branch menu New isolated worktree… validates the typed branch with parse_worktree_create_params before WorkspaceWorktreeApplicationService::create (TS git:createWorktree).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "a63e56699ed9a7c6abfa69ca4622f2c9db579662ffc329b554ef059ebc430a8f"
+    }
   },
   {
     "ts": "main/services/advisor-attempt-store.test.ts",
@@ -228,8 +251,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/agent_surface_hooks.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "20c3ecf113ef6c93c26e5ea54418721418335c28eaeade57d80249a62f48fc86"
+    }
   },
   {
     "ts": "main/services/approval-gate/approval-analytics.test.ts",
@@ -379,11 +410,12 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.3",
-    "status": "partial",
+    "status": "ported",
     "rust": [
-      "rust/crates/aiden-mcp/tests/parity/mcp_tool_assistant.rs"
+      "rust/crates/aiden-mcp/tests/parity/mcp_tool_assistant.rs",
+      "rust/apps/aiden-desktop/tests/e2e/assistant_mcp_tool.rs"
     ],
-    "reason": "All cases are ported and pass (aiden_mcp::assistant inventory and host instruction; McpManager::assistant_list_servers). Not reached yet: TS registers list_mcp_servers with the scheduling tools (agent-tool-assembly.ts allowScheduling, instructions name schedule_task/edit_automation.mcpServerIds); scheduled tasks are v0.3 (plan §10), so the desktop does not declare the tool in v0.2.",
+    "reason": "All cases are ported and pass (aiden_mcp::assistant inventory and host instruction; McpManager::assistant_list_servers). S-final2: reached from the app — desktop turns declare list_mcp_servers with schedule_task (turns/tools.rs list_mcp_servers_tool, the workspace disabledMcpServerIds left out; a scheduled run withholds it with schedule_task); e2e the_agent_lists_enabled_mcp_servers_for_an_automation.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "e9a7af17da79b1d95bd84fb9af33fa97042506684e7df1089b385998d082effb"
@@ -574,8 +606,17 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/first_message_worktree.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/first_message_worktree_parse.rs"
+    ],
+    "reason": "All 17 cases ported: the worktree service, ledger/coordinator and first-message commit path over real Git, and the first-message envelope parser (aiden-chat-orchestration::parse_chat_first_message) tying a worktree request to its draft and workspace through aiden-worktrees::params::parse_first_message_worktree_request. The desktop composer validates its draft worktree settings through that same parser.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "8a3c12953f2d68916b8df8cc805901c042061a2a4508a60b9823c53e9ec93544"
+    }
   },
   {
     "ts": "main/services/follow-through/answering-runs.test.ts",
@@ -622,8 +663,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/check_backs.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "875946f1b50171fa6d889b4bb389aec656a46d424340c2c9fdf015d5692c13c6"
+    },
+    "reason": "Ported 1:1 in aiden_github::follow_through::check_backs + wake_up_time; wired into aiden-desktop DesktopGitHubState & Settings check-backs toggle."
   },
   {
     "ts": "main/services/follow-through/done-when.test.ts",
@@ -654,24 +703,48 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/pull_request_follow_github.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "1204e45813dbef3161fe57037093a3bd8378676eb362f693fae5c64f8a9a67a8"
+    },
+    "reason": "Ported 1:1 in aiden_github::follow_through::pull_request_follow_github; wired into aiden-desktop PullRequestFollows."
   },
   {
     "ts": "main/services/follow-through/pull-request-follow.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/pull_request_follow.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "e0d5279af24030913beea251d79cf69490dc8d90ed18e0c607910dac4853fba5"
+    },
+    "reason": "Ported 1:1 in aiden_github::follow_through::pull_request_follow; used by PullRequestFollows in aiden-desktop."
   },
   {
     "ts": "main/services/follow-through/pull-request-follows.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/pull_request_follows.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d714d16e795ba93b308e745fcdfc4d68636c4d74ac91c9cf0c556f03dbbdccfb"
+    },
+    "reason": "Ported 1:1 in aiden_github::follow_through::pull_request_follows; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/generation-bound-connection-cache.test.ts",
@@ -694,251 +767,490 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/git_repo_watcher.rs"
+    ],
+    "reason": "Every case ported in aiden-worktrees::repo_watcher and reached by the desktop: git_queries::GitWatch runs one aiden-git-watch thread (spawned lazily on first observe, blocked on its channel while nothing is watched, 500 ms metadata polls otherwise, joined on drop) owning GitRepoWatcher + PollingWatchSource over HEAD/index/refs/packed-refs of the active workspace; re-observing each poll keeps it from idle eviction, closed watch slots are reused, and each notification sends AppEvent::GitChanged (query invalidation + probe refresh), so an external commit or checkout shows without fast polling.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "1c67b44c36feefaa5672ab107eaf82f80bd75265a2700172097d6912bfa9adff"
+    }
   },
   {
     "ts": "main/services/github-pull-request.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_pull_request.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "7afd3439dd077100f546b2f639c7ab523ce71f43316229b0d40b05066cfa4433"
+    },
+    "reason": "Ported 1:1 in aiden_github::pr_service; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/github/github-api.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_api.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "0ede0c95722b4e9e292544e5963ca6fe2d355e598ff96d4df342f477f5757bc0"
+    },
+    "reason": "Ported 1:1 in aiden_github::api; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/github/github-local-repository.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_local_repository.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "9de1851c531b2d797059de137921fc067b361afe83edcb24b4a96fe3358e30bb"
+    },
+    "reason": "Ported 1:1 in aiden_github::local_repository; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/github/github-pull-request-reader.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_pull_request_reader.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6560d44809ce166cefd434b1aac767754f4383c12acf1d17edea7605486cc7b0"
+    },
+    "reason": "Ported 1:1 in aiden_github::pr_reader; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/github/github-replay.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_replay.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "738f96e76d0e6135c4ed91fbbbed70141444c86e6c89e4fd49cac99a6e44e3a6"
+    },
+    "reason": "Ported 1:1 in aiden_github::fake_server + replay parity; exercises full GitHub stack wired into aiden-desktop."
   },
   {
     "ts": "main/services/github/github-request-gate.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_request_gate.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "43bcc6bebca9d541c2a12f770e756a419b1cb72ecd557bd27e6d9d5dce12a11b"
+    },
+    "reason": "Ported 1:1 in aiden_github::request_gate; wired into aiden-desktop DesktopGitHubState."
   },
   {
     "ts": "main/services/goal/goal-core.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "e37210291f4952347ae43af976e2e5124f5c034e8c97d68144661d6287152ae3"
+    }
   },
   {
     "ts": "main/services/goal/goal-loop.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_loop.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "a142a21ed712acea5dbdea0f34ddd73eabad1d4db7f96090889970a560c1afa2"
+    }
   },
   {
     "ts": "main/services/goal/goal-prompts.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_prompts.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "380abcf53b0e0677cdc32d7a08f35e5709b97b756a8c5d94427275476500dcaf"
+    }
   },
   {
     "ts": "main/services/goal/goal-proposals.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_proposals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "4cc702a935b1df1184cecd212130b27ca28fb74ad5d0c0ec74f034d252043294"
+    }
   },
   {
     "ts": "main/services/goal/goal-reviewer.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_reviewer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "1eddb7506b3c5f760769862cb7a4232130a29bc54e0654dc13d24ac040ead51c"
+    }
   },
   {
     "ts": "main/services/goal/goal-round-start.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_round_start.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "da165152f7989c1395bba8ea95e169cce392c8376919c0ac7b87a44c964623df"
+    }
   },
   {
     "ts": "main/services/goal/goal-round-starter.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_round_starter.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "a2c1f66bd5de27ade2baf62b6b477b93350f20ece4be96e019be9cfa444967e2"
+    }
   },
   {
     "ts": "main/services/goal/goal-verdict.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_verdict.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "570e3f8d794d5f34921b5514851cf9c4ab8a9540208abb77ae8c3dfc1987fda8"
+    }
   },
   {
     "ts": "main/services/goal/goal-window-rounds.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_window_rounds.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "1d1849b85541389b63efd29290a4dd55a9ab9bc3340cd722e2699f29f9a41aa9"
+    }
   },
   {
     "ts": "main/services/hook-blocked-prompt.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_blocked_prompt.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "cca2530a56752e7618a3f4055b83edbd5e196ba659866cdafa59bc81b446782e"
+    }
   },
   {
     "ts": "main/services/hooks-tool.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hooks_tool.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "b658aed6ae42a3231799158feb61546417192c905ecb4bfa7a0a96718fbf60ec"
+    }
   },
   {
     "ts": "main/services/hooks/hook-config.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_config.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "736411e4e2043803a5dfedf8b5cabd31dd2507c5fb87585f12bb35a94d273367"
+    }
   },
   {
     "ts": "main/services/hooks/hook-dispatcher.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_dispatcher.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "700029b1b48db9f92f26bf15d17d76b5f8b90cdc064a206c56630d84a84fc36f"
+    }
   },
   {
     "ts": "main/services/hooks/hook-matcher.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_matcher.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "4f3420c67f7168b29a1eeb5b2260fa0fb1e43885ceedbf776c66d094b1bf82d5"
+    }
   },
   {
     "ts": "main/services/hooks/hook-merge.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_merge.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "08f244770d8b8a66f700084100f5b1b170aa6490bfd346370a01c8da6eba245e"
+    }
   },
   {
     "ts": "main/services/hooks/hook-runner.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_runner.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "8dea241812c4decec9857c62d4fefa92581feb5e5b4cbdb09fc07f12637a3957"
+    }
   },
   {
     "ts": "main/services/hooks/hook-script-files.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_script_files.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "77de92697e274604355327cf17f470b8f0df590986b369ab2d596916d38a13c7"
+    }
   },
   {
     "ts": "main/services/hooks/hook-service.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hook_service.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "0ffeaf94f92c2cbd1fd5f682f7d03f148d73e45b7bbe94b5dd78f3e97ef670ae"
+    }
   },
   {
     "ts": "main/services/managed-worktree-admission.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_admission.rs"
+    ],
+    "reason": "aiden-desktop chat_application.rs assert_managed_worktree_admission -> worktree_send::assert_workspace_admission (aiden_worktrees::assert_managed_worktree_admission + FsWorktreeVerifier + removal-journal check) on every chat start/move into a managed worktree workspace.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6623942362897ed570d8ffa05b60e38acefb314f8e57c0871c480ab618c49951"
+    }
   },
   {
     "ts": "main/services/managed-worktree-creation-core.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_creation_core.rs"
+    ],
+    "reason": "aiden-desktop worktree_send.rs -> aiden_worktrees::create_from_base -> commit_managed_worktree_creation on every New worktree first send.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "26fc2797f14c0058ae7bcee52d8e9cd1ca46934825e55c921a1ef6617519c0cf"
+    }
   },
   {
     "ts": "main/services/managed-worktree-deletion-recovery.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_deletion_recovery.rs"
+    ],
+    "reason": "Every case passes in aiden-worktrees parity tests, and the desktop reaches it: App::start runs worktree_delete::reconcile_at_launch (reconcile_pending_managed_worktree_deletions over the shared GitService journal) before scheduled work, as main/index.ts does.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "c238afd143254484cabc3b90365e412f9ae257ed4e3f320a2d9849c9102ac3db"
+    }
   },
   {
     "ts": "main/services/managed-worktree-lifecycle.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.3",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_lifecycle.rs"
+    ],
+    "reason": "43/43 cases pass in aiden-worktrees and aiden-git: creation, provisioning (including the no-transfer and batch-abort paths), capacity, blob storage, manifests, snapshot capture, snapshot-aware/force deletion with the v4 journal, needs_review drift, and all 13 Restore cases. GitService::delete_managed_worktree_with_lifecycle and restore_deleted_managed_worktree_checkout are reached by the desktop Delete/Restore flows and launch reconciliation. No exclusions remain.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "37bdad6dff86b47edd0e4ddf7290a323185ed98233cc4d1e488a745d3e8bcffc"
+    }
   },
   {
     "ts": "main/services/managed-worktree-removal-core.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_removal_core.rs"
+    ],
+    "reason": "Every case passes in aiden-worktrees parity tests, and the desktop reaches it: the sidebar Delete worktree… confirmation runs worktree_delete::remove → WorkspaceWorktreeApplicationService::remove over the shared GitService deletion journal (e2e managed_worktree_delete_restore).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "5bc4c36df33916a00039723e13077332edc711e4d7f919b2f395e852cc91898a"
+    }
   },
   {
     "ts": "main/services/managed-worktree-remover.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_remover.rs"
+    ],
+    "reason": "All 11 cases ported. The 6 behavior cases run against the in-process helper (aiden-worktrees::remover::native), which is what the desktop installs (git_remover::native_remover). The 5 spawn-protocol cases (exact argv, sandboxed PATH/LANG/LC_ALL, ready handshake, exit-code/output mapping, test-control gating) run against aiden-worktrees::remover_process::ExternalHelper, an adapter no shipped Rust build reaches yet: Rust ships no packaged remover binary and nothing calls git_remover::external_native_remover. They pin the protocol for when a host ships the binary.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "f3b973a23a77479d5a0e269f15882b79b0f0d51c4fe3a223fdc6bc6e8c576712"
+    }
   },
   {
     "ts": "main/services/mcp-admission-queue.test.ts",
@@ -986,11 +1298,12 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
     "milestone": "v0.3",
-    "status": "partial",
+    "status": "ported",
     "rust": [
-      "rust/crates/aiden-mcp/tests/parity/mcp_dependents.rs"
+      "rust/crates/aiden-mcp/tests/parity/mcp_dependents.rs",
+      "rust/apps/aiden-desktop/tests/e2e/mcp_dependents.rs"
     ],
-    "reason": "All cases are ported and pass (aiden_mcp::dependents: scheduled tasks and Bot grants using a server). mcp:dependents is wired through McpControls but the v0.2 desktop has no schedules or Bots to read (both v0.3, plan §10), so it always answers none; partial until those stores exist.",
+    "reason": "All cases are ported and pass (aiden_mcp::dependents). S-final2: the desktop answers mcp:dependents from its scheduled tasks (hosts/settings.rs mcp_dependents → scheduled_tasks_using_mcp_server over the scheduler-kept task list); e2e removing_a_connector_a_scheduled_task_uses_names_the_task shows the task in the remove confirmation. Bots are v0.4 and have no store yet, so their half answers none.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "cf9345fb1067fa29e12fa845c7247fa9ebd2544decdbf8020b703adaaf4567fb"
@@ -1437,24 +1750,9 @@
     "status": "ported",
     "excludedCases": [
       {
-        "title": "visual and design tools tell the model when to load them, without a cut-off line",
-        "milestone": "v0.3",
-        "reason": "render_ui is generative UI (plan v0.3 capabilities) and design_mode is design mode (v0.6); neither tool exists yet."
-      },
-      {
         "title": "a design chat starts with the everyday canvas tools and loads the page and duplicate tools when it needs them",
         "milestone": "v0.6",
         "reason": "design canvas tools are design mode (plan v0.6 design and Studios)."
-      },
-      {
-        "title": "loading a visual tool answers with its guide in the same step, and a guide part two loaded tools share comes once",
-        "milestone": "v0.3",
-        "reason": "render_ui/render_artifact/visualize_guide are the generative UI extension (plan v0.3 generative UI)."
-      },
-      {
-        "title": "a load answer leaves out the guide parts the chat has already read, and its lead-in goes with what is sent",
-        "milestone": "v0.3",
-        "reason": "the visualize_guide load notes belong to the generative UI extension (plan v0.3 generative UI)."
       }
     ],
     "rust": [
@@ -1760,8 +2058,15 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/schedule_execution_tool_policy.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "865f452db0541bfa07825c95514ef93e47360239829bd1d7d0125e3b8ab381a8"
+    }
   },
   {
     "ts": "main/services/scratch-workspace.test.ts",
@@ -1980,14 +2285,7 @@
     "rust": [
       "rust/crates/aiden-web/tests/parity/web_search_service.rs"
     ],
-    "reason": "aiden_web::search::WebSearchService (search/mod.rs) runs the frozen route for desktop turns/tools.rs and aiden serve (aiden-tools web.rs): first-use foreground resolution persists settings.webSearch, legacy keyed-Exa migration reads hasExaKey once and reuses it, availability() projects categorical readiness, keyed routes read only the routed provider, execute_with carries per-attempt fences, existing provider auth is re-verified before/after I/O, and pooled keys cool down on KeyPoolTracker::shared. 15/16 cases ported; only PostHog analytics counting is excluded at v0.3.",
-    "excludedCases": [
-      {
-        "title": "a search that returned evidence counts its provider, and a failed or fenced one counts nothing",
-        "milestone": "v0.3",
-        "reason": "plan section 10 puts \"PostHog in distribution builds\" in v0.3; the Rust apps ship no analytics transport yet (apps/aiden-desktop/src/providers/analytics.rs stores consent only), so there is no sink for web_search_used to count into"
-      }
-    ],
+    "reason": "All 16 cases ported and passing in aiden-web::search::WebSearchService (including on_search_used callback firing only after validated, non-fenced evidence).",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "095441ce64a8b1dbd2704d359ee59ad428312c0ba42fa40381096cf945e5196f"
@@ -2078,8 +2376,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/workspace_chat_hooks.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "227009ba677a6ef56830cdd32c03fa8b0d9fce9f6cc11fce2f60a8bccf58a472"
+    }
   },
   {
     "ts": "main/services/workspace-environment-application-service.test.ts",
@@ -2153,19 +2459,35 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/workspace_schedule_restoration.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "84f9cbfc56ef06e31aa2d7a01adfd74147389cb201d55efbd1f026b855fd1b18"
+    },
+    "reason": "DS-sched: all 5 cases ported. Reached by the desktop: environment_ui::set_workspace_permission runs an authority change through with_workspace_schedule_restoration (cancel the workspace's scheduled runs, save, resume unless access was lost). aiden-worktrees::application_service keeps the same control flow for managed-worktree deletion."
   },
   {
     "ts": "main/services/workspace-worktree-application-service.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.3",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/workspace_worktree_application_service.rs"
+    ],
+    "reason": "Every case ported in aiden-worktrees::application_service and reached by the desktop: Delete/Restore already run through WorkspaceWorktreeApplicationService (worktree_delete.rs), and the Environment branch menu New isolated worktree… now runs git:createWorktree through the same service (worktree_delete::create_managed_worktree).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "241f9af24594b811b0e2501639b819da015b68f32ac9d1e9804fbabef0c15f04"
+    }
   },
   {
     "ts": "renderer/components/attach-workspace-dialog.test.tsx",
@@ -2204,24 +2526,47 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/git_branch_picker_draft.rs"
+    ],
+    "reason": "All 8 view cases ported over the real app: the started-chat Environment branch picker (branches, New isolated worktree…, no Work in), the composer draft Work in / Start from / origin / Branch name menu (dirty-checkout disable + Use a new worktree instead, existing worktrees most-recent first, This checkout from a worktree), the IME composition Enter guard, and Escape focus restoration (trigger, or the composer for a programmatic /worktree).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "c1682b28960d34ccd5d17b67038ff7aa26d858ae78e2b9d9c682db909e93fe93"
+    }
   },
   {
     "ts": "renderer/components/goal-bar.test.tsx",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/goal_bar.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-composer; R-hooksgoals: the desktop goal footer (turns/goals.rs goal_footer_view) renders these views, now matching goal-bar.tsx (Repeat/CircleCheck tone badge, rounded-card, Filled primary, truncation, aria-live)",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "af7f6f83f7a47a7ac0dace43fdee3f77e789a30dfacd787e6266573ba94798dd"
+    }
   },
   {
     "ts": "renderer/components/scheduled-task-mcp-access.test.tsx",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/scheduled_task_mcp_access.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b3974ff8d749f6ffa52c0a90558a707220d04534c306644f93a0fd493d8e1b38"
+    }
   },
   {
     "ts": "renderer/components/workspace-folder-missing-notice.test.tsx",
@@ -2276,8 +2621,17 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/draft_worktree_send.rs",
+      "rust/crates/aiden-shell-core/tests/parity/draft_worktree_seed.rs"
+    ],
+    "reason": "All 15 cases ported. The send state machine is aiden-worktrees::draft_send (the desktop worktree_send.rs shows the same progress row and failure card and follows its decisions); the frame-0 base seed is aiden-shell-core::drafts::git_memory::seed_draft_worktree_from_git_info, used by the desktop composer when the branch list has not resolved a base yet.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "307b65e5e1365ebbb6647a95eff9450028781c8ee6ff2175d35854a74ad2fba7"
+    }
   },
   {
     "ts": "renderer/lib/expired-cache-return.test.ts",
@@ -2292,24 +2646,47 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/git_query_sync.rs"
+    ],
+    "reason": "Every case ported in aiden-worktrees::git_query_sync and reached by the desktop: git_queries.rs owns the window Git display cache and feeds GitQuerySync from git:changed (after every desktop Git mutation and from the repo watcher), chats:settled (turns::apply_generation done/error and remote chat settles), chat:tool results (apply_generation Tool result/error phases; one trailing refresh, 5 s throttle, woken by App::poll at its due time) and window activation (refetches only stale entries). App::poll refreshes the top bar/Environment probe whenever the active workspace was invalidated, so an invalidation really refetches. The desktop has no workspace:files-touched emitter (tool results and settles cover it).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "a4de9c43dfae982dc44a93ec497fa500334c4d98051f225bd455f7cf541736fa"
+    }
   },
   {
     "ts": "renderer/lib/github-pause.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-github/tests/parity/github_pause.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "5435157e756f947fe5d7afc9d5a6eae8cba8531c9763f87402c9eabbb6a84388"
+    },
+    "reason": "Ported 1:1 in aiden_github::pause; wired into aiden-desktop PR popover rate-limit banner in github_pr.rs."
   },
   {
     "ts": "renderer/lib/goal-notification.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal_notification.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "a87b1026914c8f18f56541344dde61e2a80aea5fa42d3c96d0f1b4566a585bd4"
+    }
   },
   {
     "ts": "renderer/lib/live-chat-approvals.test.ts",
@@ -2452,8 +2829,15 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-goals/tests/parity/goal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "c5e04ae12976f30767c18ab5074216872acdfe5f84200324631acfe5759c0805"
+    }
   },
   {
     "ts": "renderer/shared/live-chat-tools.test.ts",
@@ -2484,8 +2868,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/worktree_on_send.rs"
+    ],
+    "reason": "aiden-desktop worktree_send.rs -> workspace_application::create_from_base uses auto_worktree_branch_name/unique_branch_name/is_valid_branch_name for the first-message branch.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "59c2e6965e51e13ec3037cc687ccfa90475f4683f6a2a91e08b0b768a8eab002"
+    }
   },
   {
     "ts": "scripts/apple-developer-tools.test.mjs",
@@ -2530,10 +2922,26 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.3",
+    "status": "ported",
     "platforms": [
       "macos"
+    ],
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/worktree_file_io.rs"
+    ],
+    "reason": "20/21 cases pass; held-descriptor transfers (rustix, O_NOFOLLOW) reached by the desktop New worktree send via provisioner -> file_io::transfer_copy; the removed restore operation is removed-feature (no string-dispatched operation exists).",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "e8c5bbe08828adb07165b4e05094732e2ae02592ea4663cb325cccb143e50016"
+    },
+    "excludedCases": [
+      {
+        "title": "removed restore operation is rejected with invalid_input",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "guards the C helper argv dispatcher against the removed restore operation; the Rust file I/O is typed functions with no operation selector string (transfer_copy only), so a restore request cannot be named"
+      }
     ]
   },
   {
@@ -2541,8 +2949,24 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-worktrees/tests/parity/worktree_remover.rs"
+    ],
+    "reason": "27/28 cases pass over the in-process held-descriptor remover the desktop installs (workspace_folder::shared_git_service -> git_remover::with_native_remover), reached by Environment Delete worktree (worktree_delete.rs -> GitService::delete_managed_worktree_with_lifecycle); the production pause-control cases re-execute the test binary with every AIDEN_REMOVER_TEST_* control set; the npm build-order case is build-tooling.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "4e4530181abc1cc309b537a5547523ed9d756b151b84faf9184ffdd734181b05"
+    },
+    "excludedCases": [
+      {
+        "title": "main test lifecycle builds the native worktree remover before GitService tests",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the npm pretest:serial script and the CI registry plan build the C helper before the GitService lane; the TS CI stays TS and the Rust remover is compiled into aiden-worktrees, with no separate build step to order"
+      }
+    ]
   },
   {
     "ts": "tests/e2e/design-live-board-tools.spec.ts",
@@ -2585,7 +3009,7 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/keep_going_goals.rs"
     ],
-    "reason": "/goal and propose_goal reach turns/goals.rs (GoalsState, tool-free reviewer via PiRuntime::complete_tool_free) and goal_footer_view draws the GoalBar/GoalProposalCard above the composer in view.rs; the Bot-conversation case is excluded (Bots v0.5).",
+    "reason": "/goal, /until, propose_goal and the goal bar reach the aiden-goals engine (apps/aiden-desktop/src/turns/goal_engine.rs: GoalLoop, GoalRoundStarter, window rounds, proposals, GoalHandlers) and goal_footer_view draws the GoalBar/GoalProposalCard above the composer; the Bot-conversation case is excluded (Bots v0.5).",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "850ef27d884bb8e128f4c39bc17a26a0bd0700d014ea01592461163b8eab0eb2"

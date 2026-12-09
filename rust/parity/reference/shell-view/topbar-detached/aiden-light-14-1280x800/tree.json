@@ -19,6 +19,19 @@
       ]
     },
     {
+      "role": "menuitem",
+      "name": "Duplicate chat",
+      "states": [],
+      "children": [
+        {
+          "role": "StaticText",
+          "name": "Duplicate chat",
+          "states": [],
+          "children": []
+        }
+      ]
+    },
+    {
       "role": "separator",
       "name": "",
       "states": [],

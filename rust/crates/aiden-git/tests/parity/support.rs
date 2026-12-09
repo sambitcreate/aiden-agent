@@ -19,6 +19,8 @@ pub struct Overrides {
     pub clock: Option<Arc<dyn Clock>>,
     pub extra_env: Vec<(String, String)>,
     pub summary_reader: bool,
+    /// `cacheTtlMs`; the TS fixtures disable the display cache unless they test it.
+    pub cache_ttl_ms: Option<i64>,
 }
 
 /// A service with the fixture's hardened environment (isolated `HOME`, no global config).
@@ -36,7 +38,12 @@ pub fn fixture_service(root: &TempRoot, git_binary: Option<&str>, overrides: Opt
         resolver: Arc::new(GitExecutableResolver::system(Arc::clone(&clock))),
         clock,
     };
-    if overrides.summary_reader { GitService::workspace_summary_reader(options) } else { GitService::new(options) }
+    let service =
+        if overrides.summary_reader { GitService::workspace_summary_reader(options) } else { GitService::new(options) };
+    service.with_tuning(aiden_git::GitServiceTuning {
+        cache_ttl_ms: Some(overrides.cache_ttl_ms.unwrap_or(0)),
+        ..aiden_git::GitServiceTuning::default()
+    })
 }
 
 /// Write an executable script and return its path.

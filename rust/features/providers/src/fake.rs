@@ -29,6 +29,8 @@ pub struct FakeProvidersHost {
     pub hidden: Option<Value>,
     pub gemini_scope: Option<String>,
     pub catalog: CatalogStatus,
+    pub apple_foundation_models: bool,
+    pub chat_title_provider_id: Option<String>,
     pub now: i64,
     pub platform: Platform,
     pub viewport: (f32, f32),
@@ -48,6 +50,8 @@ impl Default for FakeProvidersHost {
             hidden: None,
             gemini_scope: None,
             catalog: CatalogStatus { source: "bundled".into(), fetched_at: None },
+            apple_foundation_models: false,
+            chat_title_provider_id: None,
             now: 0,
             platform: Platform::MacOs,
             viewport: (1280.0, 900.0),
@@ -170,6 +174,18 @@ impl ProvidersHost for FakeProvidersHost {
         self.next_id += 1;
         self.requests.push((id, request));
         id
+    }
+
+    fn apple_foundation_models_supported(&self) -> bool {
+        self.apple_foundation_models
+    }
+
+    fn chat_title_provider_id(&self) -> Option<&str> {
+        self.chat_title_provider_id.as_deref()
+    }
+
+    fn set_chat_title_provider_id(&mut self, value: &str) {
+        self.chat_title_provider_id = Some(value.to_owned());
     }
 
     fn viewport(&self) -> (f32, f32) {

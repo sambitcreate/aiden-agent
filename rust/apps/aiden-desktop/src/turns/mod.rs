@@ -7,9 +7,12 @@
 
 pub mod btw;
 pub mod extensions;
+pub mod first_message;
 pub mod fork;
 pub mod fork_summary;
 pub mod generation;
+// NOTE S-final2: the keep-going loop (`goal-main.ts`) on the desktop.
+pub mod goal_engine;
 pub mod goals;
 pub mod interrupted;
 pub mod limits;
@@ -18,6 +21,7 @@ pub mod recovery;
 pub mod skills;
 pub mod titles;
 pub mod tools;
+pub mod visual_snapshots;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -32,7 +36,6 @@ use aiden_chat_orchestration::generation::start::{
     ChatGenerationStartDependencies, ChatGenerationStartParams, ChatTitleStartInput, desktop_chat_execution_options,
     start_generation_and_maybe_title,
 };
-use aiden_chat_orchestration::host_runs::HostRunOrigin;
 use aiden_chat_orchestration::pending_attention::{
     ChatPendingAttention, ChatPendingAttentionSources, GoalNeedsYou, InterruptedRunWaits, LiveRunAttention,
     PendingAttentionRecorder, dismiss_detached_attention, live_run_attention, parse_pending_attention_ids,
@@ -160,6 +163,8 @@ pub enum Event {
     CompactionTimeline { chat_id: String, timeline: GenerationTimeline },
     /// Settled manual compaction outcome (releases the queue hold on success or pauses on fail).
     Compacted { chat_id: String, timeline: Option<Value>, model: String, result: Result<bool, String> },
+    /// NOTE S-final2: the keep-going loop's work for the UI thread (`goal-main.ts`).
+    Goal(crate::turns::goal_engine::GoalEvent),
     /// A `/until` goal check command exited or was cancelled.
     GoalCheckFinished {
         chat_id: String,
@@ -169,12 +174,11 @@ pub enum Event {
         cancelled: bool,
         command: String,
     },
-    /// A keep-going goal reviewer side-call completed.
-    GoalReviewFinished { chat_id: String, goal_id: String, revision: u64, reply_text: Option<String> },
-    /// The `propose_goal` tool suggested a goal for the chat.
-    GoalProposed { chat_id: String, objective: String },
     /// The `ask_user_question` extension published a structured questionnaire for the chat.
     QuestionAsked { chat_id: String, prompt: Box<aiden_composer_core::ask_user_question::AskUserQuestionPrompt> },
+    /// `remote:approval-changed`: a paired phone's turn published or settled `prompt_id` on the
+    /// chat; the window re-reads the chat's pending phone question.
+    RemoteQuestionChanged { chat_id: String, prompt_id: String },
     /// The `rpiv-todo` extension committed a durable todo snapshot for the chat.
     TodoUpdated {
         chat_id: String,
@@ -247,6 +251,13 @@ pub struct TurnsState {
     pub append_reconciliation_toast_shown: bool,
     /// Active `ask_user_question` prompt per chat, displayed in the composer card.
     pub pending_questions: HashMap<String, aiden_composer_core::ask_user_question::AskUserQuestionPrompt>,
+    /// Active recovered-question wait id per chat (`chats:interruptedWaits`).
+    pub recovered_question_waits: HashMap<String, String>,
+    /// Chats whose recovered-question answer is currently being appended/sent (per-chat so other
+    /// chats' questions stay usable).
+    pub recovered_answer_sending: BTreeSet<String>,
+    /// Test seam: chats whose recovered-question answer stays in flight until settled.
+    pub hold_recovered_answer_chats: BTreeSet<String>,
     /// Generation owner for each pending approval (so the desktop can answer paired-phone approvals
     /// and distinguish local vs remote-origin approvals when leaving a chat).
     pub approval_owners: HashMap<String, aiden_generation_core::contracts::GenerationOwner>,
@@ -471,7 +482,14 @@ impl App {
     /// `hostRunRegistry.begin({ runId, chatId, origin })` for a turn this window started; what the
     /// previous run left unanswered is moot.
     fn begin_host_run(&self, chat_id: &str, stream_id: &str) {
-        self.services.host_runs.begin(stream_id, chat_id, HostRunOrigin::Renderer);
+        self.services.run_records.begin(
+            stream_id,
+            chat_id,
+            aiden_remote_server::run_records::RunRecordOrigin::Renderer,
+        );
+        // A running session's task state is published only through its durable callback; the
+        // progress channel still needs to know the chat's current generation.
+        self.services.progress_events.begin(chat_id, stream_id);
         self.pending_attention_recorder().run_began(chat_id);
     }
 
@@ -495,10 +513,7 @@ impl App {
         for (_chat_id, approval_id) in expired {
             // `recordRunAttentionResolved(..., { kind: "approval", decision: "deny" })` now, so the
             // next poll does not deny it again before the gate's reply lands.
-            self.services.host_runs.resolve_attention(
-                &approval_id,
-                Some(aiden_chat_orchestration::host_runs::HostRunPromptResolution::Approval { decision: "deny" }),
-            );
+            self.services.run_records.approval_resolved(&approval_id, "deny");
             self.decide(&ApprovalReply { approval_id, decision: Decision::Deny, scope: None });
         }
         self.services.ui.try_send(crate::app::UiEvent::App(crate::app::AppEvent::PendingAttentionChanged));
@@ -507,8 +522,8 @@ impl App {
 
     /// `goalNeedsYou(chatId)`: the chat's goal when it stopped at Needs you.
     pub fn goal_needs_you(&self, chat_id: &str) -> Option<GoalNeedsYou> {
-        let goal = self.goals.goals.get(chat_id)?;
-        if goal.status != aiden_chat_orchestration::goal::GoalStatus::NeedsYou {
+        let goal = self.goals.engine.goal_loop.get(chat_id)?;
+        if goal.status != aiden_goals::GoalStatus::NeedsYou {
             return None;
         }
         Some(GoalNeedsYou {
@@ -685,28 +700,30 @@ impl App {
             btw::start_btw_from_slash(self, rest.trim());
             return Ok(());
         }
-        if let Some(cmd) = aiden_chat_orchestration::goal::parse_goal_command(text) {
-            use aiden_chat_orchestration::goal::{GoalCommand, GoalSource};
+        // NOTE S-final2: `parseGoalCommand` from `renderer/shared/goal.ts` (aiden-goals).
+        if let Some(cmd) = aiden_goals::parse_goal_command(text) {
+            use aiden_chat_orchestration::goal::GoalSource;
+            use aiden_goals::GoalCommand;
             match cmd {
-                GoalCommand::Clear => {
-                    self.clear_goal(&chat_id);
-                    return Ok(());
-                }
-                GoalCommand::Pause => {
-                    self.pause_goal(&chat_id);
-                    return Ok(());
-                }
-                GoalCommand::Resume => {
-                    self.resume_goal(&chat_id);
-                    return Ok(());
-                }
-                GoalCommand::Show => {
-                    return Ok(());
-                }
-                GoalCommand::Invalid(msg) => return Err(msg),
-                GoalCommand::Set(objective) => {
+                GoalCommand::Set { objective } => {
+                    // `composer.tsx`: finish the current answer first.
+                    if self.turns.live.contains_key(&chat_id) {
+                        self.toast_now(
+                            crate::app::ToastKind::Info,
+                            "Finish the current answer first, then set the goal.",
+                            None,
+                        );
+                        return Err("Finish the current answer first, then set the goal.".to_owned());
+                    }
                     let was_draft = self.open_chat_id().is_none();
-                    self.start_turn_with_skill(&chat_id, &objective, attachments, selected_skill)?;
+                    // NOTE S-final2: the objective is the person's message; the goal is set once
+                    // it is saved (the chat exists then), before its answer starts, so the
+                    // objective's turn carries the kickoff note (`chat-pane.tsx` `options.goal`).
+                    self.queue_goal_for_send(&chat_id, &objective, GoalSource::Slash);
+                    if let Err(error) = self.start_turn_with_skill(&chat_id, &objective, attachments, selected_skill) {
+                        self.goals.pending_goal = None;
+                        return Err(error);
+                    }
                     if was_draft {
                         self.commit_draft_send(&chat_id);
                     }
@@ -715,12 +732,12 @@ impl App {
                         self.draft_id = self.env.ids.uuid();
                         self.sync_current_draft(None);
                     }
-                    self.set_reviewed_goal(&chat_id, &objective, GoalSource::Slash)?;
                     self.transcript.chat_id = self.composer_chat_id();
                     self.reload_transcript();
                     self.sync();
                     return Ok(());
                 }
+                other => return self.goal_command(&chat_id, other),
             }
         }
         if let Some(command) = aiden_chat_orchestration::goal::parse_until_command(text) {
@@ -788,12 +805,43 @@ impl App {
         attachments: Vec<Attachment>,
         selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
     ) -> Result<(), String> {
+        self.start_turn_inner(chat_id, text, attachments, selected_skill, None)
+    }
+
+    /// NOTE R-github: TS `notice-delivery-main.ts` `startTurn`: a follow-up notice (check-back,
+    /// followed pull request) is saved as the chat's user message with its `notice` card under a
+    /// main-owned lease (the renderer append contract refuses `notice`), then the turn starts.
+    pub(crate) fn start_turn_with_notice(&mut self, chat_id: &str, text: &str, notice: Value) -> Result<(), String> {
+        self.start_turn_inner(chat_id, text, Vec::new(), None, Some(notice))?;
+        if self.transcript.chat_id == chat_id {
+            self.reload_transcript();
+        }
+        self.reload_chats();
+        self.sync();
+        Ok(())
+    }
+
+    fn start_turn_inner(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        attachments: Vec<Attachment>,
+        selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
+        notice: Option<Value>,
+    ) -> Result<(), String> {
+        if self.services.background.is_none() {
+            return Err("Aiden is still starting. Try again in a moment.".to_owned());
+        }
+        // An existing chat sends on its own model/effort (`chatModelSelectionFor`); a new one
+        // takes the desktop's selected model.
+        // NOTE R-sched-A1: a scheduled task's turn runs on the task's pinned model.
+        let scheduled_override = crate::schedule_runtime::take_model_override(self, chat_id);
+        let scheduled = scheduled_override.is_some();
+        let selection = scheduled_override.unwrap_or_else(|| self.chat_model_selection_for(chat_id));
+        // NOTE R-github: borrowed after the override, which needs `&mut self`.
         let Some(background) = &self.services.background else {
             return Err("Aiden is still starting. Try again in a moment.".to_owned());
         };
-        // An existing chat sends on its own model/effort (`chatModelSelectionFor`); a new one
-        // takes the desktop's selected model.
-        let selection = self.chat_model_selection_for(chat_id);
         if selection.model.is_empty() {
             return Err(CHOOSE_MODEL.to_owned());
         }
@@ -812,13 +860,10 @@ impl App {
         // a chat the service already generates for admits no append lease.
         let generation_busy = background.service.is_busy(chat_id);
         let chat_id = chat_id.to_owned();
-        let mut workspace_id = match self.services.chats.get_meta(&chat_id) {
+        let workspace_id = match self.services.chats.get_meta(&chat_id) {
             Ok(Some(meta)) => meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned),
             _ => self.composer_snap.active_workspace_id.clone(),
         };
-        if let Some(wt_ws_id) = crate::workspace_folder::maybe_create_worktree_for_draft_send(self, text)? {
-            workspace_id = Some(wt_ws_id);
-        }
         crate::workspace_folder::check_before_send(self, &chat_id, workspace_id.as_deref())?;
         let provider_id = selection.provider_id.clone();
         let model = selection.model.clone();
@@ -832,7 +877,14 @@ impl App {
         let mut message_id = turn_id.clone();
         let mut lease: Option<LeaseGuard> = None;
         let mut prepared_skill = None;
-        if selected_skill.is_some() {
+        // NOTE R-git2: a draft's first send is `chats:createWithFirstMessage`
+        // (`createFirstMessageCommitter`): the chat and its first message are saved as one durable
+        // transaction under the draft's turn, never as an empty chat plus an append. A notice
+        // Aiden writes itself keeps the append frame.
+        let draft_send = notice.is_none()
+            && workspace_id.as_deref().is_some_and(|id| !id.is_empty())
+            && self.services.chats.get_meta(&chat_id).ok().flatten().is_none();
+        if !draft_send && (selected_skill.is_some() || notice.is_some()) {
             let Some(begin) =
                 self.services.admission.try_begin(&chat_id, &turn_id, crate::app::DOCUMENT_ID, generation_busy)
             else {
@@ -869,7 +921,7 @@ impl App {
         let intent = self.turns.test_seams.intent_for(&chat_id);
         // TS `firstDraft`: the pane's own first send; a chat created elsewhere has no view owner.
         let view_owned = was_draft && self.composer_chat_id() == chat_id;
-        if was_draft && selected_skill.is_some() && !lease.as_ref().is_some_and(LeaseGuard::is_active) {
+        if was_draft && !draft_send && selected_skill.is_some() && !lease.as_ref().is_some_and(LeaseGuard::is_active) {
             return Err("The workspace or message turn changed before the chat could be saved.".to_owned());
         }
         // The ordinary send takes its lease in `begin_append`, after the draft is saved below; a
@@ -888,6 +940,8 @@ impl App {
                 &self.paths.user_data,
             )
             .map_err(|e| e.to_string())?;
+        }
+        if was_draft && !draft_send {
             self.services
                 .chats
                 .create(NewChat {
@@ -905,7 +959,22 @@ impl App {
             self.sync();
             return Err(recovery::APPEND_RECONCILIATION_COMPOSER.to_owned());
         }
-        if let Some(guard) = lease.as_ref() {
+        if draft_send {
+            let (saved_id, committed_lease) =
+                self.commit_draft_first_message(&crate::turns::first_message::DraftFirstSend {
+                    chat_id: &chat_id,
+                    workspace_id: workspace_id.as_deref().unwrap_or_default(),
+                    provider_id: &provider_id,
+                    model: &model,
+                    thinking_level: selection.thinking_level.as_deref(),
+                    turn_id: &turn_id,
+                    text,
+                    attachments: &attachments,
+                    skill: selected_skill.as_ref(),
+                })?;
+            message_id = saved_id;
+            lease = committed_lease.map(LeaseGuard::new);
+        } else if let Some(guard) = lease.as_ref() {
             let mut message = aiden_json::json!({
                 "id": message_id,
                 "role": "user",
@@ -916,6 +985,9 @@ impl App {
                 && let (Some(object), Ok(saved)) = (message.as_object_mut(), aiden_json::to_value(&attachments))
             {
                 object.insert("attachments", saved);
+            }
+            if let (Some(notice), Some(object)) = (notice.as_ref(), message.as_object_mut()) {
+                object.insert("notice", notice.clone());
             }
             if let Some(prepared) = prepared_skill.as_ref()
                 && let Some(object) = message.as_object_mut()
@@ -958,6 +1030,17 @@ impl App {
                     self.sync();
                 }
                 return Err(e.to_string());
+            }
+            // `commitSkillInvocationForAppend` → `reportSkillUsed`: once the skill turn's message
+            // is saved; a user skill reports only its source, a bundled one its lowercased name.
+            if let Some(prepared) = prepared_skill.as_ref() {
+                let event = aiden_skills::invocation::skill_used_event(&prepared.provenance);
+                let mut props = Object::new();
+                props.insert("source", event.source.into());
+                if let Some(skill_id) = event.skill_id {
+                    props.insert("skill_id", skill_id.into());
+                }
+                self.services.analytics.track_raw("skill_used", Some(&props));
             }
             // `turn.settleAsyncWork()`: the append is settled, so the lease can hand off.
             guard.settle()?;
@@ -1002,6 +1085,15 @@ impl App {
                 }
             }
         }
+        // `reportChatMessageSent`: a person's message that started a turn. A notice Aiden wrote
+        // itself is not counted; a scheduled task's turn reports `origin: schedule`.
+        let analytics_origin = if notice.is_some() {
+            None
+        } else if scheduled {
+            Some("schedule")
+        } else {
+            Some("desktop")
+        };
         let item = recovery::PendingPostAppendStart {
             chat_id,
             was_draft,
@@ -1017,6 +1109,7 @@ impl App {
             history,
             intent,
             lease: lease.and_then(|mut guard| guard.take()),
+            analytics_origin,
         };
         if self.turns.test_seams.hold_after_append {
             self.turns.test_seams.hold_after_append = false;
@@ -1071,6 +1164,7 @@ impl App {
             item.turn_id,
             item.history,
             item.lease,
+            item.analytics_origin,
         );
     }
 
@@ -1125,7 +1219,10 @@ impl App {
         turn_id: String,
         history: Vec<aiden_json::Value>,
         lease: Option<ChatTurnLease>,
+        analytics_origin: Option<&'static str>,
     ) {
+        // NOTE S-final2: a `/goal` objective's goal is set now that its message is saved.
+        self.set_pending_goal_before_start(&chat_id);
         // The turn's prompt-time `syncChatMessagesToPiSession` journals the saved history (with
         // its `aiden.chat-message.v1` markers); a fresh journal needs no separate seed.
         self.services.sessions.record_visible_history(&chat_id, &history);
@@ -1159,6 +1256,10 @@ impl App {
         // the append was admitted under (`meta.turnId`), which the generation registers under.
         let options = desktop_chat_execution_options(turn_id, Arc::new(|| {}), None);
         let effective_thinking = self.effective_thinking_level(thinking_level.as_deref());
+        let analytics_thinking = effective_thinking.clone();
+        let analytics_provider = provider_id.clone();
+        let analytics_model = model.clone();
+        let analytics_workspace = workspace_id.clone();
         let params = StartTurnParams {
             chat_id: chat_id.clone(),
             provider_id: provider_id.clone(),
@@ -1214,7 +1315,63 @@ impl App {
             self.reload_chats();
             return;
         }
+        if let Some(origin) = analytics_origin {
+            self.report_chat_message_sent(
+                &chat_id,
+                &analytics_provider,
+                &analytics_model,
+                analytics_thinking.as_deref(),
+                analytics_workspace.as_deref(),
+                origin,
+            );
+        }
         self.reload_chats();
+    }
+
+    /// `reportChatMessageSent` at the place the turn started (`onStarted` in TS): the message is
+    /// counted after the generation registered, with the ids the turn actually used.
+    fn report_chat_message_sent(
+        &self,
+        chat_id: &str,
+        provider_id: &str,
+        model: &str,
+        thinking_level: Option<&str>,
+        workspace_id: Option<&str>,
+        origin: &'static str,
+    ) {
+        let in_workspace =
+            workspace_id.and_then(|id| self.workspace_of(Some(id))).is_some_and(|workspace| !workspace.no_workspace);
+        // The chat's own stored level, as the turn read it (`chatThinkingLevel`), not the level
+        // the model resolved for this turn.
+        let chat_level = self
+            .services
+            .chats
+            .get_meta(chat_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.get("thinkingLevel").and_then(Value::as_str).map(str::to_owned));
+        let slider = crate::hosts::models::agent_slider_value(&self.services.stores);
+        let provider = provider_id.to_owned();
+        let model_id = model.to_owned();
+        let slider_props = slider.map(|slider| {
+            aiden_composer_core::agent_slider::analytics_slider_stop(
+                &slider,
+                &aiden_composer_core::agent_slider::AgentSliderSelection {
+                    provider_id: provider,
+                    model: model_id,
+                    thinking_level: chat_level,
+                },
+            )
+        });
+        aiden_analytics::feature_reports::report_chat_message_sent(aiden_analytics::feature_reports::ChatMessageSent {
+            provider_id: provider_id.to_owned(),
+            model: model.to_owned(),
+            thinking_level: thinking_level.map(str::to_owned),
+            origin: aiden_analytics::feature_reports::MessageOrigin::Known(origin),
+            in_workspace: Box::new(move || in_workspace),
+            agent_slider: slider_props
+                .map(|props| Box::new(move || props) as Box<dyn FnOnce() -> Option<aiden_json::Object> + Send>),
+        });
     }
 
     /// Starts a generation turn for an already-persisted Quick Chat message, sharing the exact
@@ -1282,6 +1439,8 @@ impl App {
             message_id.to_owned(),
             history,
             lease.take(),
+            // Quick Chat sends through `chat:send` too (`origin: "desktop"`).
+            Some("desktop"),
         );
         let stream_id = self.turns.live.get(chat_id).and_then(|l| l.stream_id.clone()).unwrap_or_default();
         Ok(stream_id)
@@ -1416,6 +1575,11 @@ impl App {
     pub fn delete_chat_runtime_state(&mut self, chat_id: &str) -> Result<(), String> {
         // TS `beginChatDeletion` releases the chat's turn lease.
         self.services.admission.release_chat(chat_id);
+        // NOTE R-hooksgoals: `endChatWorkspaceSession` (SessionEnd hooks) with the deletion.
+        crate::chat_hooks::end_chat_session(self, chat_id);
+        // NOTE S-final2: `goalTurnHooks().chatDeleted`: its suggestion and goal go.
+        self.goals.engine.proposals.dismiss(chat_id);
+        self.goals.engine.goal_loop.delete_chat(chat_id);
         self.services.effects.delete_chat(chat_id).map_err(|e| e.to_string())?;
         self.services.sessions.delete_chat(chat_id)?;
         Ok(())
@@ -1509,7 +1673,13 @@ impl App {
             // TS `owedTurnStartRequest` registers the turn under its stream id.
             turn_id: Some(options.turn_id.clone()),
             visible_message_id: Some(prompt_id.clone()),
-            extra: Object::new(),
+            // NOTE R-hooksgoals: `options.screenedPrompt`: the saved input was screened by the
+            // person's UserPromptSubmit hooks already, so the owed turn keeps that context and
+            // never screens it twice.
+            extra: aiden_chat_orchestration::service::screened_prompt_extra(
+                prompt_id,
+                request.options.screened_prompt.context.as_deref(),
+            ),
         };
         let deps = DesktopGenerationStart {
             admission: self.services.admission.clone(),
@@ -1593,7 +1763,7 @@ impl App {
         // `detachStream` settles the card synchronously, before a quit can interrupt the run: the
         // saved wait must not survive as a Resume card a crash later offers again.
         self.services.interrupted_waits.forget(&pending.approval_id, None);
-        self.services.host_runs.resolve_attention(&pending.approval_id, None);
+        self.services.run_records.resolve_attention(&pending.approval_id);
         crate::dock_badge::record_detached_approval(self, chat_id, pending.summary.clone());
         if let Some(background) = &self.services.background {
             background.commands.send(AgentCommand::Approve {
@@ -1800,6 +1970,7 @@ impl App {
                 }
             }
         }
+        let mut hook_notice: Option<(String, Option<String>)> = None;
         match event.body {
             GenerationEventBody::Delta { delta, reset } => {
                 if reset {
@@ -1818,6 +1989,18 @@ impl App {
                 }
                 StatusPhase::ModelLoading => live.model_loading = true,
                 StatusPhase::ModelReady => live.model_loading = false,
+                // NOTE R-hooksgoals: `onHookMessages`: one info toast per batch (`hookMessagesNotice`).
+                StatusPhase::HookMessages => {
+                    let messages = aiden_transcript_core::live_reply::parse_hook_messages(fields.get("messages"));
+                    if let Some(notice) = aiden_hooks::hook_messages_notice(&messages) {
+                        let mut lines = notice.lines.clone();
+                        if notice.more > 0 {
+                            lines.push(format!("and {} more", notice.more));
+                        }
+                        let description = (!lines.is_empty()).then(|| lines.join("\n"));
+                        hook_notice = Some((notice.title, description));
+                    }
+                }
                 _ => {}
             },
             GenerationEventBody::ReasoningDelta { delta } => live.reasoning.push_str(delta.as_ref()),
@@ -1831,6 +2014,8 @@ impl App {
             GenerationEventBody::Approval(prompt) => {
                 let mut pending = PendingApproval::new(&prompt.approval_id, &prompt.tool_name, prompt.summary.as_ref());
                 pending.scopes = prompt.scopes.clone().unwrap_or_default();
+                // NOTE R-hooksgoals: the card's structured details (a hook proposal's facts).
+                pending.details = prompt.details.clone();
                 pending.preview = prompt
                     .preview
                     .as_ref()
@@ -1855,7 +2040,7 @@ impl App {
                 run_payload.insert("summary", prompt.summary.as_str().into());
                 run_payload.insert("toolCallId", prompt.tool_call_id.as_str().into());
                 run_payload.insert("toolName", prompt.tool_name.as_str().into());
-                self.services.host_runs.publish(&event.stream_id, "chat:approval", &Value::Object(run_payload));
+                self.services.run_records.publish(&event.stream_id, "chat:approval", &Value::Object(run_payload));
                 // `rememberInterruptedWait`: a quit or crash offers the approval again.
                 self.services.interrupted_waits.remember(
                     &chat_id,
@@ -1873,29 +2058,68 @@ impl App {
                 self.turns.approval_owners.remove(&approval_id);
                 // `interruptedWaitSettled`: a withdrawn card is settled, so it is not offered again.
                 self.services.interrupted_waits.forget(&approval_id, None);
-                self.services.host_runs.resolve_attention(&approval_id, None);
+                self.services.run_records.resolve_attention(&approval_id);
                 let approvals = self.approvals_of(&chat_id);
                 approvals.withdraw(&approval_id);
                 if approvals.pending.is_none() {
                     self.turns.approval_since.remove(&chat_id);
                 }
             }
+            // NOTE R-git2: `chat:tool` results arm the trailing working-tree refresh
+            // (`subscribeGitQuerySync`, at most every five seconds).
+            GenerationEventBody::Tool {
+                phase:
+                    aiden_generation_core::contracts::ToolPhase::Result | aiden_generation_core::contracts::ToolPhase::Error,
+                ..
+            } => {
+                let now = self.env.clock.now_ms();
+                self.git_queries.on_event("chat:tool", None, now);
+            }
             GenerationEventBody::Done(mut end) => {
                 if end.content.is_none() {
                     end.content = Some(JsString::from(live.text.as_str()));
                 }
                 self.finish_turn(&chat_id, &end, None);
+                // NOTE R-sched-A1: a scheduled run reads its answer here (`finishLlm`).
+                crate::schedule_runtime::turn_settled(
+                    self,
+                    &chat_id,
+                    &event.stream_id,
+                    crate::schedule_runtime::TurnFinish {
+                        content: end.content.as_deref().unwrap_or_default().to_owned(),
+                        error: None,
+                        cancelled: end.cancelled,
+                    },
+                );
                 self.refresh_workspace_files();
+                // NOTE R-git2: `chats:settled` refreshes the chat workspace's working-tree reads.
+                crate::git_queries::turn_settled(self, &chat_id);
                 crate::turns::queue::turn_finished(self, &chat_id, false, end.cancelled);
-                if !end.cancelled {
-                    self.maybe_review_goal_after_turn(&chat_id);
-                }
+                // NOTE S-final2: `goalTurnHooks().runSettled(...)`: the goal looks at the chat.
+                self.goal_run_settled(&chat_id, &event.stream_id, end.cancelled, false);
             }
             GenerationEventBody::Error { message, end } => {
+                // NOTE R-sched-A1: a scheduled run reads its failure here (`finishLlm`).
+                crate::schedule_runtime::turn_settled(
+                    self,
+                    &chat_id,
+                    &event.stream_id,
+                    crate::schedule_runtime::TurnFinish {
+                        content: end.content.as_deref().unwrap_or_default().to_owned(),
+                        error: Some(message.clone()),
+                        cancelled: end.cancelled,
+                    },
+                );
                 self.finish_turn(&chat_id, &end, Some(message));
+                crate::git_queries::turn_settled(self, &chat_id);
                 crate::turns::queue::turn_finished(self, &chat_id, true, end.cancelled);
+                // NOTE S-final2: a failed run settles the goal's look too (`failed`).
+                self.goal_run_settled(&chat_id, &event.stream_id, end.cancelled, !end.cancelled);
             }
             _ => {}
+        }
+        if let Some((title, description)) = hook_notice {
+            self.toast_now(crate::app::ToastKind::Info, &title, description.as_deref());
         }
     }
 
@@ -1931,15 +2155,23 @@ impl App {
             } else {
                 "chat:done"
             };
-            self.services.host_runs.publish(stream_id, channel, &Value::Object(Object::new()));
+            self.services.run_records.publish(stream_id, channel, &Value::Object(Object::new()));
+            self.services.run_records.settle(stream_id);
+            self.services.progress_events.settle(&live.chat_id, stream_id);
         }
         let failure = aiden_shared::provider_failure::parse_provider_failure_v1(end.provider_failure.as_ref());
         let displayed_images = self.services.extensions.take_pending_images(&live.chat_id);
+        let presented_ui_visuals = self.services.extensions.take_pending_ui_visuals(&live.chat_id);
+        let presented_html_visuals = self.services.extensions.take_pending_html_visuals(&live.chat_id);
         let stream_id = live.stream_id.clone();
         let service = self.services.background.as_ref().map(|background| background.service.clone());
         let mut saved_message_id: Option<String> = None;
         let mut save_failed = false;
-        if aiden_chat_orchestration::reply::should_save_reply(end) || !displayed_images.is_empty() {
+        if aiden_chat_orchestration::reply::should_save_reply(end)
+            || !displayed_images.is_empty()
+            || !presented_ui_visuals.is_empty()
+            || !presented_html_visuals.is_empty()
+        {
             let message_id = self.env.ids.uuid();
             let mut message = aiden_chat_orchestration::reply::assistant_reply(
                 &message_id,
@@ -1947,6 +2179,7 @@ impl App {
                 Some(live.model.as_str()),
                 self.now() as f64,
             );
+            let public_tool_call_ids = end.public_tool_call_ids.as_ref().and_then(Value::as_object).cloned();
             if !displayed_images.is_empty()
                 && let Some(object) = message.as_object_mut()
             {
@@ -1963,12 +2196,51 @@ impl App {
                         tool_call_id: image.tool_call_id.clone(),
                     })
                     .collect();
-                let public_tool_call_ids = end.public_tool_call_ids.as_ref().and_then(Value::as_object).cloned();
                 if let Some(placements) =
                     public_tool_call_ids.as_ref().and_then(|ids| aiden_chats::present_image_placements(&presented, ids))
                 {
                     object.insert("imagePlacements", Value::Array(placements));
                 }
+            }
+            if !presented_ui_visuals.is_empty()
+                && let Some(object) = message.as_object_mut()
+            {
+                let mut ui_arr = Vec::with_capacity(presented_ui_visuals.len());
+                for item in &presented_ui_visuals {
+                    let mut visual = item.visual.clone();
+                    if let Some(pub_id) =
+                        public_tool_call_ids.as_ref().and_then(|m| m.get(&item.tool_call_id)).and_then(Value::as_str)
+                    {
+                        visual.tool_call_id = Some(pub_id.to_owned());
+                    } else if visual.tool_call_id.is_none() {
+                        visual.tool_call_id = Some(item.tool_call_id.clone());
+                    }
+                    ui_arr.push(visual.to_aiden_value());
+                }
+                object.insert("uiVisuals", Value::Array(ui_arr));
+            }
+            if !presented_html_visuals.is_empty()
+                && let Some(object) = message.as_object_mut()
+            {
+                let mut html_arr = Vec::with_capacity(presented_html_visuals.len());
+                let mut place_arr = Vec::with_capacity(presented_html_visuals.len());
+                for item in &presented_html_visuals {
+                    html_arr.push(item.artifact.to_value());
+                    let call_id = public_tool_call_ids
+                        .as_ref()
+                        .and_then(|m| m.get(&item.tool_call_id))
+                        .and_then(Value::as_str)
+                        .unwrap_or(&item.tool_call_id);
+                    let mut p = Object::new();
+                    p.insert("mediaId", Value::String(item.artifact.media_id.clone().into()));
+                    p.insert("toolCallId", Value::String(call_id.to_owned().into()));
+                    if item.layout == "wide" {
+                        p.insert("layout", Value::String("wide".into()));
+                    }
+                    place_arr.push(Value::Object(p));
+                }
+                object.insert("htmlArtifacts", Value::Array(html_arr));
+                object.insert("htmlArtifactPlacements", Value::Array(place_arr));
             }
             match self.services.chats.append_message(&live.chat_id, &message, AppendMeta::default()) {
                 Ok(_) => {
@@ -1980,7 +2252,7 @@ impl App {
                     if let (Some(service), Some(stream_id)) = (&service, stream_id.as_deref()) {
                         service.commit_visible_turn(stream_id, &message_id, marked);
                     }
-                    saved_message_id = Some(message_id);
+                    saved_message_id = Some(message_id.clone());
                     if !displayed_images.is_empty() {
                         let ids: Vec<String> =
                             displayed_images.iter().map(|image| image.artifact.attachment.id.clone()).collect();
@@ -1988,6 +2260,40 @@ impl App {
                             eprintln!("aiden: could not clear committed display-image artifacts: {error}");
                         }
                     }
+                    if !presented_html_visuals.is_empty() {
+                        let media_ids: Vec<&str> =
+                            presented_html_visuals.iter().map(|item| item.artifact.media_id.as_str()).collect();
+                        if let Err(error) =
+                            self.services.extensions.generative_ui_artifacts().commit(&live.chat_id, &media_ids)
+                        {
+                            // TS `logger.warn("pi", "Could not commit HTML artifacts …")`; never fails the reply.
+                            eprintln!("aiden: could not commit HTML artifacts: {error}");
+                        }
+                    }
+                    // `visualSnapshots.enqueue`: phones get an image of each visual, drawn offscreen
+                    // after the reply is saved (turns/visual_snapshots.rs).
+                    // NOTE(S-final3): the reply's images go with it, so a snapshot draws `<Image>`.
+                    let message_images: Vec<aiden_genui_core::snapshot_core::SnapshotAttachment> = displayed_images
+                        .iter()
+                        .map(|image| {
+                            let a = &image.artifact.attachment;
+                            aiden_genui_core::snapshot_core::SnapshotAttachment {
+                                id: a.id.clone(),
+                                name: a.name.clone(),
+                                mime_type: a.mime_type.clone(),
+                                kind: "image".to_owned(),
+                                size: a.size,
+                                data: Some(a.data.clone()),
+                            }
+                        })
+                        .collect();
+                    self.services.extensions.enqueue_visual_snapshots(
+                        &live.chat_id,
+                        &message_id,
+                        &presented_ui_visuals,
+                        &presented_html_visuals,
+                        &message_images,
+                    );
                 }
                 Err(e) => {
                     save_failed = true;
@@ -2135,7 +2441,7 @@ pub fn apply_event(s: &mut App, event: Event) {
             // The gate settled the card (the person answered, or another responder won): either
             // way `interruptedWaitSettled` drops its saved wait and the run no longer waits on it.
             s.services.interrupted_waits.forget(&approval_id, None);
-            s.services.host_runs.resolve_attention(&approval_id, None);
+            s.services.run_records.resolve_attention(&approval_id);
             let result = if settled { Ok(()) } else { Err("This approval is no longer waiting.".to_owned()) };
             let holds = |state: &ApprovalsState| state.pending.as_ref().is_some_and(|p| p.approval_id == approval_id);
             if holds(&s.approvals) || s.approvals_by_chat.values().all(|state| !holds(state)) {
@@ -2197,19 +2503,10 @@ pub fn apply_event(s: &mut App, event: Event) {
                 }
             }
         }
-        Event::GoalCheckFinished { chat_id, goal_id, revision, exit_code, cancelled, command } => {
-            s.on_goal_check_finished(&chat_id, &goal_id, revision, exit_code, cancelled, &command);
+        Event::GoalCheckFinished { chat_id, command, .. } => {
+            s.on_goal_check_finished(&chat_id, &command);
         }
-        Event::GoalReviewFinished { chat_id, goal_id, revision, reply_text } => {
-            s.on_goal_review_finished(&chat_id, &goal_id, revision, reply_text);
-        }
-        Event::GoalProposed { chat_id, objective } => {
-            s.goals.proposals.insert(
-                chat_id.clone(),
-                aiden_chat_orchestration::goal::GoalProposalView { chat_id, objective, proposed_at: s.now() },
-            );
-            s.sync();
-        }
+        Event::Goal(event) => crate::turns::goal_engine::handle(s, event),
         Event::QuestionAsked { chat_id, prompt } => {
             if s.open_chat_id() == Some(chat_id.as_str()) {
                 s.composer.question = aiden_feature_composer::QuestionState::for_prompt(&prompt);
@@ -2217,6 +2514,29 @@ pub fn apply_event(s: &mut App, event: Event) {
             let now = s.now() as f64;
             s.turns.question_since.entry(chat_id.clone()).or_insert(now);
             s.turns.pending_questions.insert(chat_id, *prompt);
+            s.sync();
+        }
+        Event::RemoteQuestionChanged { chat_id, prompt_id } => {
+            // `chat-pane.tsx`: a phone's pending question shows in the window too (`source:
+            // "remote"`); once the phone, the window or an expiry settles it, the card goes.
+            match s.services.extensions.remote_pending_question(&chat_id) {
+                Some(prompt) => {
+                    if s.open_chat_id() == Some(chat_id.as_str())
+                        && s.turns.pending_questions.get(&chat_id).is_none_or(|p| p.prompt_id != prompt.prompt_id)
+                    {
+                        s.composer.question = aiden_feature_composer::QuestionState::for_prompt(&prompt);
+                    }
+                    let now = s.now() as f64;
+                    s.turns.question_since.entry(chat_id.clone()).or_insert(now);
+                    s.turns.pending_questions.insert(chat_id, prompt);
+                }
+                None => {
+                    if s.turns.pending_questions.get(&chat_id).is_some_and(|p| p.prompt_id == prompt_id) {
+                        s.turns.pending_questions.remove(&chat_id);
+                        s.turns.question_since.remove(&chat_id);
+                    }
+                }
+            }
             s.sync();
         }
         Event::TodoUpdated { chat_id, state, snapshot } => {

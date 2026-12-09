@@ -459,3 +459,330 @@ fn a_collapsed_sidebar_keeps_the_title_clear_of_the_leading_controls() {
         "title ({heading:?}) should start clear of leading controls ({controls:?})"
     );
 }
+
+// ---- R-worktrees (v0.3): the four managed-worktree draft cases ----
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().expect("git command should run");
+    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn worktree_list_lines(dir: &Path) -> usize {
+    git_out(dir, &["worktree", "list"]).trim().lines().count()
+}
+
+/// `contextBar(page).getByRole("button", { name })` on the draft's workspace bar.
+fn bar_button(app: &AppHarness, name: &str) -> Option<aiden_e2e::Node> {
+    let bar = app.role("group", "Composer workspace bar")?;
+    app.within(&bar.info.path, "button").into_iter().find(|n| n.name() == Some(name))
+}
+
+fn bar_button_starting(app: &AppHarness, prefix: &str) -> Option<aiden_e2e::Node> {
+    let bar = app.role("group", "Composer workspace bar")?;
+    app.within(&bar.info.path, "button").into_iter().find(|n| n.name().is_some_and(|name| name.starts_with(prefix)))
+}
+
+fn radio_in(app: &AppHarness, group: &str, prefix: &str) -> Option<aiden_e2e::Node> {
+    let g = app.role("radiogroup", group)?;
+    app.within(&g.info.path, "radio").into_iter().find(|n| n.name().is_some_and(|name| name.starts_with(prefix)))
+}
+
+fn texts_under(app: &AppHarness, key: &str) -> String {
+    let Some(node) = app.h.by_key(key) else { return String::new() };
+    let prefix = format!("{}/", node.info.path);
+    app.h
+        .elements()
+        .into_iter()
+        .filter(|n| n.path == node.info.path || n.path.starts_with(&prefix))
+        .filter_map(|n| n.text.or(n.label))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Launches a Git repository workspace (`main`, one empty commit) through LM Studio onboarding.
+fn launch_repo(extra: impl FnOnce(&Path)) -> AppHarness {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    let ws = app.workspace_dir().to_path_buf();
+    init_git_repo(&ws);
+    extra(&ws);
+    app.resize((1280.0, 800.0));
+    // The repository is made after launch; the bar asks Git again when it mounts.
+    app.h.update(|s, _| {
+        s.workspace_folder.cached_branch = None;
+        s.sync();
+    });
+    app.finish_lm_studio_onboarding();
+    app
+}
+
+fn click_node(app: &mut AppHarness, what: &str, find: impl Fn(&AppHarness) -> Option<aiden_e2e::Node>) {
+    app.wait_until(what, |a| find(a).is_some_and(|n| a.hittable(&n)));
+    let node = find(app).expect(what);
+    app.h.click_node(&node);
+    app.pump();
+}
+
+/// Opens the branch menu and chooses New worktree.
+fn choose_new_worktree(app: &mut AppHarness) {
+    click_node(app, "the main branch button", |a| bar_button(a, "main"));
+    click_node(app, "the New worktree radio", |a| radio_in(a, "Work in", "New worktree"));
+}
+
+/// Types an explicit branch name into the Branch name row.
+fn set_branch_name(app: &mut AppHarness, name: &str) {
+    use aiden_desktop::worktree_send::{BRANCH_NAME_INPUT_KEY, BRANCH_NAME_ROW_KEY};
+    app.click_key(BRANCH_NAME_ROW_KEY);
+    app.wait_until("the Branch name textbox", |a| a.h.by_key(BRANCH_NAME_INPUT_KEY).is_some());
+    app.h.focus(BRANCH_NAME_INPUT_KEY);
+    app.type_text(name);
+    app.press("Enter");
+    app.wait_until("the Branch name row shows the name", |a| texts_under(a, BRANCH_NAME_ROW_KEY).contains(name));
+}
+
+fn chats_index(app: &AppHarness) -> Vec<Value> {
+    read_json(&app.paths().user_data.join("chats").join("index.json")).as_array().cloned().unwrap_or_default()
+}
+
+/// `firstReplyState(userDataDir, workspaceId)`.
+fn first_reply_state(app: &AppHarness, workspace_id: &str) -> &'static str {
+    let index = chats_index(app);
+    let Some(meta) = index
+        .iter()
+        .find(|e| e.get("botId").is_none() && e.get("workspaceId").and_then(Value::as_str) == Some(workspace_id))
+    else {
+        return "no chat in the worktree";
+    };
+    let id = meta.get("id").and_then(Value::as_str).unwrap_or_default();
+    let saved = read_json(&app.paths().user_data.join("chats").join(format!("{id}.json")));
+    let messages = saved.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+    match messages.iter().find(|m| m.get("role").and_then(Value::as_str) == Some("assistant")) {
+        Some(reply) if reply.get("providerFailure").is_some() => "failed",
+        Some(_) => "answered",
+        None => "waiting",
+    }
+}
+
+/// `workspaces:list` → the managed worktree on `branch`.
+fn managed_workspace(app: &AppHarness, branch: &str) -> Option<Value> {
+    app.state()
+        .services
+        .stores
+        .list_workspaces()
+        .ok()?
+        .into_iter()
+        .find(|w| w.get("managedWorktree").and_then(|m| m.get("branch")).and_then(Value::as_str) == Some(branch))
+}
+
+fn wait_answered(app: &mut AppHarness, workspace_id: &str) {
+    let id = workspace_id.to_owned();
+    app.wait_until("the first reply in the worktree", move |a| first_reply_state(a, &id) == "answered");
+}
+
+/// ts: a draft in New worktree mode creates its worktree on send and runs there
+#[test]
+fn a_draft_in_new_worktree_mode_creates_its_worktree_on_send_and_runs_there() {
+    use aiden_desktop::workspace_folder::DRAFT_WORKTREE_HINT_KEY;
+    let mut app = launch_repo(|_| {});
+    let ws = app.workspace_dir().to_path_buf();
+
+    // Nothing is created yet: the chip and the headline describe the plan.
+    click_node(&mut app, "the main branch button", |a| bar_button(a, "main"));
+    let checkout = radio_in(&app, "Work in", "This checkout").expect("This checkout radio");
+    assert!(app.has_state("radio", checkout.name().unwrap_or_default(), "checked"));
+    click_node(&mut app, "the New worktree radio", |a| radio_in(a, "Work in", "New worktree"));
+    let base = radio_in(&app, "Start from", "main").expect("Start from main");
+    assert!(app.has_state("radio", base.name().unwrap_or_default(), "checked"));
+    // No remote, so there is no origin to start from.
+    let menu = app.h.by_key(aiden_desktop::worktree_send::WORK_IN_MENU_KEY).expect("the branch menu");
+    assert!(app.within(&menu.info.path, "switch").is_empty());
+    app.press("Escape");
+    let chip = bar_button(&app, "Branch: new worktree from main").expect("the New worktree chip");
+    assert!(
+        app.h
+            .elements()
+            .iter()
+            .any(|e| e.path.starts_with(&chip.info.path) && e.text.as_deref() == Some("New worktree · from main")),
+        "the chip reads New worktree · from main"
+    );
+    assert_eq!(
+        app.h.by_key(DRAFT_WORKTREE_HINT_KEY).and_then(|n| n.info.text.clone()).as_deref(),
+        Some("A new worktree from main will be created when you send")
+    );
+    assert_eq!(worktree_list_lines(&ws), 1);
+
+    app.send("Fix the login bug");
+    app.wait_until("chat title menu", |a| a.h.by_key(TITLE_KEY).is_some());
+
+    // The message showed straight away with the worktree's progress.
+    assert!(
+        app.state().worktree_sends.observed_progress.iter().any(|t| t.starts_with("Creating worktree")),
+        "progress seen: {:?}",
+        app.state().worktree_sends.observed_progress
+    );
+
+    // The chat now runs in the new worktree: the summary chip names its branch.
+    app.wait_until("the worktree summary chip", |a| {
+        bar_button_starting(a, "aiden/fix-the-login-bug, worktree").is_some()
+    });
+    assert!(git_out(&ws, &["worktree", "list"]).contains("[aiden/fix-the-login-bug]"));
+
+    // The worktree is registered as a workspace, listed in the sidebar.
+    let worktree = managed_workspace(&app, "aiden/fix-the-login-bug").expect("the managed worktree workspace");
+    let name = worktree.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let id = worktree.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let new_chat_in = format!("New chat in {name}");
+    assert_eq!(app.all("button").iter().filter(|b| b.name() == Some(new_chat_in.as_str())).count(), 1);
+
+    // The chat was saved in the worktree and its first response ran there.
+    wait_answered(&mut app, &id);
+    assert!(!app.has_text("Generation failed"));
+}
+
+/// ts: a failed worktree send waits for Retry, Cancel or Run in this checkout, even after leaving
+#[test]
+fn a_failed_worktree_send_waits_for_retry_cancel_or_run_in_this_checkout_even_after_leaving() {
+    use aiden_desktop::worktree_send::{SEND_FAILURE_KEY, SEND_VIEW_KEY};
+    let mut app = launch_repo(|_| {});
+    let ws = app.workspace_dir().to_path_buf();
+
+    // `main` is a valid name, but that branch is checked out here, so Git refuses it.
+    choose_new_worktree(&mut app);
+    set_branch_name(&mut app, "main");
+    app.press("Escape");
+
+    app.send("Fix the login bug");
+    app.wait_until("the failure card", |a| a.h.by_key(SEND_FAILURE_KEY).is_some());
+    let failure = texts_under(&app, SEND_FAILURE_KEY);
+    assert!(
+        failure.contains("couldn't prepare the new worktree") || failure.contains("couldn't create the new worktree"),
+        "{failure}"
+    );
+    assert!(texts_under(&app, SEND_VIEW_KEY).contains("Fix the login bug"));
+    assert!(app.has_text("Choose how to continue above."));
+
+    // Leaving and coming back keeps the failure; nothing is cancelled behind the user's back.
+    app.click_button("Settings");
+    app.click_button("Back to app");
+    app.wait_until("the failure card again", |a| a.h.by_key(SEND_FAILURE_KEY).is_some());
+
+    // Retry sends again with the same draft and fails the same way.
+    app.h.update(|s, _| s.worktree_sends.observed.clear());
+    app.click_button("Retry");
+    app.wait_until("running then failed", |a| {
+        let seen = &a.state().worktree_sends.observed;
+        seen.iter().any(|s| s == "running") && seen.iter().any(|s| s == "failed")
+    });
+    assert!(app.h.by_key(SEND_FAILURE_KEY).is_some());
+
+    // Cancel returns the message to the composer.
+    app.click_button("Cancel");
+    assert!(app.h.by_key(SEND_FAILURE_KEY).is_none());
+    assert_eq!(app.state().composer.edit.text, "Fix the login bug");
+    assert!(app.h.by_key("new-chat-headline").is_some());
+
+    // Run in this checkout instead, chosen after leaving and coming back,
+    // sends it in the repository itself and the reply still starts.
+    assert!(app.button("Send message").is_some() && !app.is_disabled("button", "Send message"));
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.press("Enter");
+    app.wait_until("the failure card once more", |a| a.h.by_key(SEND_FAILURE_KEY).is_some());
+    app.click_button("Settings");
+    app.click_button("Back to app");
+    app.click_button("Run in this checkout instead");
+    app.wait_until("chat title menu", |a| a.h.by_key(TITLE_KEY).is_some());
+    app.h.update(|s, _| {
+        s.refresh_workspace_git_probe();
+        s.sync();
+    });
+    app.pump();
+    assert!(app.role("button", "main").is_some());
+    let saved: Vec<Value> = chats_index(&app)
+        .into_iter()
+        .filter(|e| {
+            e.get("botId").is_none() && e.get("workspaceId").and_then(Value::as_str).is_some_and(|w| w != "assistant")
+        })
+        .collect();
+    assert_eq!(saved.len(), 1);
+    let ws_id = saved[0].get("workspaceId").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let record = app.state().services.stores.get_workspace(&ws_id).ok().flatten().expect("the saved workspace");
+    assert!(record.get("managedWorktree").is_none());
+    assert_eq!(worktree_list_lines(&ws), 1);
+    wait_answered(&mut app, &ws_id);
+    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
+}
+
+/// ts: Retry chosen after leaving a failed worktree send creates the worktree and starts the reply
+#[test]
+fn retry_chosen_after_leaving_a_failed_worktree_send_creates_the_worktree_and_starts_the_reply() {
+    use aiden_desktop::worktree_send::SEND_FAILURE_KEY;
+    // An explicit name that already exists fails until that branch is gone.
+    let mut app = launch_repo(|ws| git(ws, &["branch", "aiden/taken"]));
+    let ws = app.workspace_dir().to_path_buf();
+    choose_new_worktree(&mut app);
+    set_branch_name(&mut app, "aiden/taken");
+    app.press("Escape");
+
+    app.send("Retry after leaving");
+    app.wait_until("the failure card", |a| a.h.by_key(SEND_FAILURE_KEY).is_some());
+    app.click_button("Settings");
+    git(&ws, &["branch", "-D", "aiden/taken"]);
+    app.click_button("Back to app");
+    app.click_button("Retry");
+
+    app.wait_until("chat title menu", |a| a.h.by_key(TITLE_KEY).is_some());
+    app.wait_until("the worktree summary chip", |a| bar_button_starting(a, "aiden/taken, worktree").is_some());
+    let worktree = managed_workspace(&app, "aiden/taken").expect("the managed worktree workspace");
+    let id = worktree.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    wait_answered(&mut app, &id);
+}
+
+/// ts: ⌥↵ in New chat in… opens the draft with New worktree selected
+#[test]
+fn alt_enter_in_new_chat_in_opens_the_draft_with_new_worktree_selected() {
+    let mut app = launch_repo(|_| {});
+    app.wait_until("the main branch chip", |a| bar_button(a, "main").is_some());
+    app.h.focus(aiden_shell::primary_nav::NEW_AGENT_KEY);
+    app.press("mod+shift+n");
+    app.wait_until("Search workspaces", |a| a.role("combobox", "Search workspaces").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some(aiden_desktop::command_palette::PALETTE_INPUT_KEY));
+    assert_eq!(
+        app.h
+            .by_key(aiden_desktop::command_palette::NEW_CHAT_IN_FOOTER_KEY)
+            .and_then(|n| n.info.text.clone())
+            .as_deref(),
+        Some("⌥↵ in a new worktree")
+    );
+    app.press("alt+Enter");
+    assert!(app.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+    app.wait_until("the New worktree chip", |a| bar_button(a, "Branch: new worktree from main").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some(COMPOSER_INPUT_KEY));
+}
+
+/// Rust-only (React `composer-branch-trigger`: `min-w-0 max-w-[14rem] shrink`, label `truncate`):
+/// at 1280 px the "New worktree · from <base>" chip stays inside the composer workspace bar and no
+/// wider than 14rem, even for a long base branch.
+#[test]
+fn the_new_worktree_chip_truncates_inside_the_composer_bar_at_1280_px() {
+    let mut app = launch_repo(|ws| git(ws, &["branch", "release/2026-12-quarterly-platform-hardening-and-cleanup"]));
+    click_node(&mut app, "the main branch button", |a| bar_button(a, "main"));
+    click_node(&mut app, "the New worktree radio", |a| radio_in(a, "Work in", "New worktree"));
+    click_node(&mut app, "the long Start from branch", |a| {
+        radio_in(a, "Start from", "release/2026-12-quarterly-platform-hardening-and-cleanup")
+    });
+    app.press("Escape");
+    let name = "Branch: new worktree from release/2026-12-quarterly-platform-hardening-and-cleanup";
+    app.wait_until("the New worktree chip", |a| bar_button(a, name).is_some());
+    let chip = bar_button(&app, name).expect("the New worktree chip").info.rect;
+    let bar = app.role("group", "Composer workspace bar").expect("the composer workspace bar").info.rect;
+    let (chip_right, bar_right) = (chip[0] + chip[2], bar[0] + bar[2]);
+    assert!(chip[2] <= aiden_desktop::worktree_send::CHIP_MAX_W + 0.5, "chip is {}px wide", chip[2]);
+    assert!(chip_right <= bar_right + 0.5, "chip ends at {chip_right}, the bar at {bar_right}");
+    // NOTE S-final3: the offscreen render for review when `AIDEN_SNAP_DIR` is set.
+    if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
+        for _ in 0..60 {
+            app.pump();
+        }
+        drop(app.h.snap_to(std::path::Path::new(&dir).join("composer-worktree-chip-1280.png")));
+    }
+}

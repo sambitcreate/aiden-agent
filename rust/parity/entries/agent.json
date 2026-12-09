@@ -328,16 +328,6 @@
         "milestone": "v0.4"
       },
       {
-        "title": "real command process receipts never promote tool success or model claims to task acceptance",
-        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "a receipt that cannot be written never fails the command or the run",
-        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
-        "milestone": "v0.3"
-      },
-      {
         "title": "the meter's projection breaks static context down and lists tools deferred behind tool search",
         "milestone": "v0.4",
         "reason": "plan section 10 v0.4: \"codemode, MCP in the loop, browser (CEF sidecar on explicit use)\"; the case drives tools deferred behind createPiCodemodeTool, like the v0.4 deferred-MCP cases"
@@ -450,28 +440,6 @@
       "commit": "bdb4b26c6",
       "sha256": "ae3261dd4371c53f6c9ef2ba70d685ea3a3622c6924911953284e36575b09c19"
     },
-    "excludedCases": [
-      {
-        "title": "restart retries lifecycle receipt publication after effect recovery already committed",
-        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "reconciliation fences receipt catch-up items that have not been published yet",
-        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "unreadable verification receipts never block startup or fail a finished run",
-        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
-        "milestone": "v0.3"
-      },
-      {
-        "title": "legacy printable runtime identities remain usable with private receipt identities",
-        "reason": "verification and process receipts (pi-verification-store) port with goals and check-backs in v0.3",
-        "milestone": "v0.3"
-      }
-    ],
     "reason": "all 20 v0.1 cases pass against aiden-agent-runtime EffectStore; aiden-desktop opens and initializes <userData>/rust-runs/pi-runtime-effects.json, passes it via GenerationService::with_effect_store into Durability.effects, and cleans it up in delete_chat/reconcile_chats. Verification receipts port in v0.3."
   },
   {
@@ -515,11 +483,6 @@
     "status": "ported",
     "excludedCases": [
       {
-        "title": "a turn's hook context is journaled after its prompt and later turns keep it (${label})",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: hooks are v0.3"
-      },
-      {
         "title": "a Bot's second turn extends the first, memory section included",
         "milestone": "v0.5",
         "reason": "plan 8.2 / section 10: Bots are v0.5"
@@ -535,49 +498,9 @@
         "reason": "plan 8.2 / section 10: MCP client / codemode mid-turn loop is v0.4"
       },
       {
-        "title": "a workspace chat with inline visuals On request: a /visualize turn and a plain turn",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: generative UI /visualize is v0.3"
-      },
-      {
         "title": "a Bot chat: a routine turn, a person's turn and a Telegram turn",
         "milestone": "v0.5",
         "reason": "plan 8.2 / section 10: Bots & Telegram are v0.5"
-      },
-      {
-        "title": "an unattended follow-up declares the chat's tools and refuses what nobody can approve",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: unattended scheduled follow-ups are v0.3"
-      },
-      {
-        "title": "an unattended follow-up in a chat with connectors keeps the chat's connector section",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: unattended scheduled follow-ups are v0.3"
-      },
-      {
-        "title": "a chat that never connected a server shows no connector section on its follow-up",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: unattended scheduled follow-ups are v0.3"
-      },
-      {
-        "title": "the turn a settled run owes its chat declares the chat's tools and refuses what needs a window",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: settled-run owed turns are v0.3"
-      },
-      {
-        "title": "a goal's kickoff rides after the person's objective, and its round keeps the chat's prefix",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: goals are v0.3"
-      },
-      {
-        "title": "in a compacted chat, pausing, Needs you and resuming a goal leave the requests' bytes alone; Done drops the reminder once",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: goals are v0.3"
-      },
-      {
-        "title": "a scheduled run in a chat, then a turn on this computer: the desktop turn keeps the chat's tools",
-        "milestone": "v0.3",
-        "reason": "plan 8.2 / section 10: scheduled runs are v0.3"
       },
       {
         "title": "Bot open work changing between turns does not change system",
@@ -606,8 +529,8 @@
       },
       {
         "title": "a remote-audience turn and a turn on this computer (${label})",
-        "milestone": "v0.3",
-        "reason": "plan section 10: the case hinges on the generative UI phone turn note (v0.3) and refusals of hooks (v0.3), workspace_artifact and computer_use (v0.4); none of these tools exist in v0.1"
+        "milestone": "v0.4",
+        "reason": "The case asserts a phone turn keeps Computer Use declared and refuses computer_use and workspace_artifact (plan section 10: \"v0.4 peers and delegation | ... artifacts, Computer Use, form fill ...\"); it also builds createAidenAppTools, whose Rust port lives in the aiden-desktop binary (app_controls.rs), not a crate this test can reach. The v0.3 parts already reach production: chat_turn_tool_refusal_reason refuses hooks/computer_use/workspace_artifact for remote_audience and the generative-UI phone turn note (\"still image\") is emitted by aiden-extensions generative_ui with remote_audience; aiden-remote-server turn_extensions sets visual_audience remote."
       }
     ],
     "rust": [

@@ -167,23 +167,23 @@
       },
       {
         "title": "read aloud is a response footer action after copy, never a user or code-copy action",
-        "reason": "Read aloud lands with Aiden Live voice",
-        "milestone": "v0.3"
+        "milestone": "v0.5",
+        "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
       },
       {
         "title": "only the selected latest response tail has a speaker, with or without a timeline",
-        "reason": "Read aloud lands with Aiden Live voice",
-        "milestone": "v0.3"
+        "milestone": "v0.5",
+        "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
       },
       {
         "title": "paused speech keeps both Resume and Stop available",
-        "reason": "Read aloud lands with Aiden Live voice",
-        "milestone": "v0.3"
+        "milestone": "v0.5",
+        "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
       },
       {
         "title": "user messages render read-only grabbed element chips and filter linked grab thumbnails from MessageAttachments",
-        "reason": "Grabbed elements land with the browser and design surfaces",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "Grabbed DOM elements arrive with the browser surface; plan §10 v0.4 peers and delegation: \"browser (CEF sidecar on explicit use)\"."
       }
     ],
     "portedAgainst": {
@@ -204,18 +204,18 @@
     "excludedCases": [
       {
         "title": "subagent chips show on live and saved replies only while subagents are enabled",
-        "reason": "Subagents land in v0.3",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "Subagents are v0.4 per plan §10 (\"v0.4 peers and delegation: ... subagents, child chats\")."
       },
       {
         "title": "keyboard focus on a subagent group's header follows the group when it moves under its tool row",
-        "reason": "Subagents land in v0.3",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "Subagents are v0.4 per plan §10 (\"v0.4 peers and delegation: ... subagents, child chats\")."
       },
       {
         "title": "the call that started subagents has no row of its own while their card stands for it",
-        "reason": "Subagents land in v0.3",
-        "milestone": "v0.3"
+        "milestone": "v0.4",
+        "reason": "Subagents are v0.4 per plan §10 (\"v0.4 peers and delegation: ... subagents, child chats\")."
       }
     ],
     "portedAgainst": {

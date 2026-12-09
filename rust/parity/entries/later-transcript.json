@@ -12,8 +12,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_ui_visual_state.rs"
+    ],
+    "reason": "2/2 cases ported in aiden-chats::store::update_ui_visual_state; wired in aiden-desktop TranscriptActions::save_ui_visual_state.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "dbc2de3fd76378d63e9fe927ca36b026fe21fabc42f6cb03f751e0f4f24b3ea4"
+    }
   },
   {
     "ts": "main/services/attachment-contract.test.ts",
@@ -44,8 +52,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/parity/chat_first_message_commit.rs"
+    ],
+    "reason": "All 16 cases ported against aiden-chat-orchestration::first_message_commit::FirstMessageCommitter (TS createFirstMessageCommitter: turn admission + payload/skill reservations, in-flight sharing per owner+fingerprint, owned workspace admission with abort/drain, durable receipt via ChatStore::create_with_first_message with the currency fence, replay without a lease, reconciliation fencing, private-folder assignment release, chat_created analytics). The desktop's draft first send uses this same committer (turns::first_message::DesktopFirstMessageCommitter from turns::start_turn_inner), replacing the old create+append pair. Tests use a real ChatStore (syncFile seam), ChatTurnAdmission, WorkspaceOperationRegistry and HostSkills; the in-flight/cancel/owner-loss cases use real threads. Worktree first sends stay on the aiden-worktrees path.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d24677ff6e7ba1c8101ca81630a35c8227826e0b5f74a4d5e2d0bba5a2015d95"
+    }
   },
   {
     "ts": "main/services/chat-message-contract.test.ts",
@@ -76,56 +92,135 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_draft.rs"
+    ],
+    "reason": "13/13 cases ported in aiden-genui-core::draft.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "eeb93047b0e3a8cbc79547fa3a4bba73fc46615f02eee3a59325be40e9bfa3b3"
+    }
   },
   {
     "ts": "main/services/generative-ui-extension.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-extensions/tests/parity/generative_ui_extension.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "48abfeb480903a2369b045df48e56decee5bdcda7005b8cf2c1d2165ac83b021"
+    }
   },
   {
     "ts": "main/services/generative-ui-host-libraries.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_host_libraries.rs"
+    ],
+    "reason": "3/3 cases ported in aiden-genui-core::host_libraries.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "e3b2aad759ed6d825317d6fcbda5f42ca6c8f96a22add4f0e397fdbd31604bcf"
+    }
   },
   {
     "ts": "main/services/generative-ui-html.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_html.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "a735b068db834bfa2a87e89d360a20edfa50ee884ae3c23cb05c01eb12efd108"
+    },
+    "excludedCases": [
+      {
+        "title": "parent CSP lists only self frames so arbitrary https frames stay denied",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "Reads main-window.html; the guest CSP constant is checked in generative_ui.rs. The parent page CSP arrives with the v0.4 browser."
+      },
+      {
+        "title": "iframe preview uses aiden-genui protocol src, not inherited srcdoc",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "Reads html-artifact-frame.tsx and main-window.html source."
+      },
+      {
+        "title": "artifact chrome promotes one interactive iframe into the modal top layer",
+        "milestone": "v0.4",
+        "reason": "The iframe frame and its modal top layer need the browser; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
+      },
+      {
+        "title": "per-artifact HTML export is gated on unresolved GUI recovery",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "reason": "Reads main/handlers/chats.ts source."
+      }
+    ]
   },
   {
     "ts": "main/services/generative-ui-placements.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_placements.rs"
+    ],
+    "reason": "6/6 cases ported in aiden-genui-core::placements.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "3425fd750e595c45480b396d88c629b051ac81e16b8adc44bfa67da0019a5e7e"
+    }
   },
   {
     "ts": "main/services/generative-ui-preview-store.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_preview_store.rs"
+    ],
+    "reason": "3/3 cases ported in aiden-genui-core::preview_store.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "94163681d3a09b62a1c526adba2c46c6fd0c43ac7b1c0c79da9235061b5b26e3"
+    }
   },
   {
     "ts": "main/services/generative-ui-protocol.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_protocol.rs"
+    ],
+    "reason": "2/2 cases ported in aiden-genui-core::generative_ui.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "84f1f5a55b6be5a8bd67d56c75c7b8cdbdcb9a3269540ffcb5f21669ea7da770"
+    }
   },
   {
     "ts": "main/services/transcription-core.test.ts",
@@ -148,16 +243,32 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/visual_snapshot_core.rs"
+    ],
+    "reason": "10/10 cases ported in aiden-genui-core::snapshot_core.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "34493a561bdaab6b5073e80f38d92e91d7359f176a15e63a49c7574efcedc215"
+    }
   },
   {
     "ts": "main/services/visual-snapshot-store.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/visual_snapshot_store.rs"
+    ],
+    "reason": "4/4 cases ported in aiden-chats::store::add_visual_snapshots; wired in aiden-desktop turns/mod.rs.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "973f7cf4c08b9cdf016b645e61a877dc275bc1a8c3d34d78ff57e77d649fd20c"
+    }
   },
   {
     "ts": "main/services/visual-viewer-document.test.ts",
@@ -172,8 +283,29 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/aiden_ui_block.rs"
+    ],
+    "reason": "Milestone later -> v0.3 (R-genui, R-genui2): 17/19 cases ported and passing against the Rune renderer (aiden-feature-transcript::visuals). Charts draw natively (visual_chart.rs); the chart-instance checks become the drawn chart canvas (role img, named by its label), its screen-reader table rows (the same rows and series the chart draws) and, where a GPU can render, a pixel change after a theme switch. Images load only data/aiden-attachment sources through the host; visual Markdown is restricted (alt text for remote images, https links are buttons through the forced Open this link? prompt). The two remaining cases are excluded below (React error boundary n/a; artifact run()/compose() v0.4). Deviations: docs/plans/rust-rune-port/transcript.md section 5.3.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "4da99a4253a392f5686ae4b716a65be556d612556eafe39508fb221aa693b829"
+    },
+    "excludedCases": [
+      {
+        "title": "a visual that fails to draw shows its fallback text while the transcript keeps rendering",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Observes a render throwing into a React error boundary. The Rune renderer is total over a parsed tree, and a stored tree with a null child is refused at parse time (isTree / parse_chat_ui_visual_v1), as the TS message list also does."
+      },
+      {
+        "title": "an artifact page's run() and compose() buttons hand the host the evaluated values",
+        "milestone": "v0.4",
+        "reason": "run()/compose() exist only on workspace artifact pages (artifactActions); plan §10 v0.4: \"artifacts\"."
+      }
+    ]
   },
   {
     "ts": "renderer/components/artifacts-panel.test.tsx",
@@ -220,8 +352,15 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/composer_dictation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "08e47121439f9fa565bbf8a6e35fda70befc158709609750f3f863a81bf207ac"
+    }
   },
   {
     "ts": "renderer/components/composer-live-button.test.tsx",
@@ -338,8 +477,38 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/message_list_visuals.rs"
+    ],
+    "reason": "7/7 v0.3 cases ported in aiden-feature-transcript::visuals; Keep-in-Artifacts (v0.4) and Send-to-canvas (v0.6) cases excluded.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "a426e71df13b906e54121a114f24306a351718879a8c1849ecfe75166658dec8"
+    },
+    "excludedCases": [
+      {
+        "title": "a native visual offers Keep in Artifacts from its caption menu only once settled in a chat that can keep it",
+        "milestone": "v0.4",
+        "reason": "Workspace artifacts Keep flow is v0.4 (plan section 10: artifacts under v0.4)."
+      },
+      {
+        "title": "a refused keep tells the person why without the IPC wrapper",
+        "milestone": "v0.4",
+        "reason": "Workspace artifacts Keep flow is v0.4 (plan section 10: artifacts under v0.4)."
+      },
+      {
+        "title": "an HTML visual offers Send to canvas only where design mode is available, and sending turns design mode on",
+        "milestone": "v0.6",
+        "reason": "Design mode canvas is v0.6 (plan section 10)."
+      },
+      {
+        "title": "Send to canvas leaves design mode alone when it is on, and a canvas with no room says so",
+        "milestone": "v0.6",
+        "reason": "Design mode canvas is v0.6 (plan section 10)."
+      }
+    ]
   },
   {
     "ts": "renderer/components/reasoning-visibility-control.test.tsx",
@@ -450,8 +619,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/html_artifact_transcript.rs"
+    ],
+    "reason": "Milestone later -> v0.3 (R-genui): HTML visual slots and drafts in the transcript are generative UI. 6/6 cases ported against aiden-transcript-core::html_artifact_transcript.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "ee2cc63e59e38e86a2e7d24ba2ebcb184adbaf1d6011e73ad116bb49022c3c09"
+    }
   },
   {
     "ts": "renderer/lib/live-activity.test.ts",
@@ -506,48 +683,104 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-transcript-core/tests/parity/ui_visual_transcript.rs"
+    ],
+    "reason": "3/3 cases ported in aiden-transcript-core::ui_visual_transcript; wired in aiden-feature-transcript.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "83439545b7e90ecea2c94c0d7a82265c6c58f8fe4cc77848564ab81b80c8bb8f"
+    }
   },
   {
     "ts": "renderer/shared/aiden-ui/compile.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/aiden_ui_compile.rs"
+    ],
+    "reason": "Milestone later -> v0.3 (R-genui): AUM compilation is generative UI (plan §10 v0.3). 28/29 cases ported against aiden-genui-core::aiden_ui::compile on the shared .aum fixtures. In 'table cells drop characters drawn as nothing...' the lone-UTF-16-surrogate inputs cannot exist in a Rust String; every other check of that case is ported.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "beaa8da48d9fe4971cd069b73f57d6920e4773677d7669a51ab1cf706c3bf6bc"
+    },
+    "excludedCases": [
+      {
+        "title": "the fallback stops expanding once it is full, so the work tracks the cap, not the expansion",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "Counts reads through JS property getters (Object.defineProperty); a Rust JSON value has no read hook. The fallback text cap itself is covered by the other fallback cases."
+      }
+    ]
   },
   {
     "ts": "renderer/shared/aiden-ui/evaluate.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/aiden_ui_evaluate.rs"
+    ],
+    "reason": "Milestone later -> v0.3 (R-genui). 6/6 cases ported; the port fixed date-only fmt, deep-chain stack use and the UTF-16 concat cap in evaluate.rs. NaN truthiness and the prototype-pollution probe have no JSON/Rust form; the rest of those cases is ported.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "d5ee2c0541a473ebef37061922bdc7e8315ee46a53e30063f8643e94088f4230"
+    }
   },
   {
     "ts": "renderer/shared/aiden-ui/parse.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/aiden_ui_parse.rs"
+    ],
+    "reason": "Milestone later -> v0.3 (R-genui): AUM parsing is generative UI (plan §10 v0.3). 10/10 cases ported against aiden-genui-core::aiden_ui::parse.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "07ce2b2f614176f2b3ed1f22725ecd430aecd0b01670f1a4cd2a7ff83fec65c4"
+    }
   },
   {
     "ts": "renderer/shared/aiden-ui/validate.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/aiden_ui_validate.rs"
+    ],
+    "reason": "Milestone later -> v0.3 (R-genui). 13/13 cases ported on the shared .aum fixtures; the port restored the 'its data isn’t valid JSON.' refusal in validate.rs.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "bae304ff671e6ff7a1094d2e3aafb499cd7f2f5d2e1c447de0ee3bce77e5e822"
+    }
   },
   {
     "ts": "renderer/shared/aiden-ui/visual.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/aiden_ui_visual.rs"
+    ],
+    "reason": "6/6 cases ported in aiden-genui-core::aiden_ui::visual.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "cc6f2109c696b1a55fdc5f4bf5c3e78495004cf36f82475f387a776bd7fae83a"
+    }
   },
   {
     "ts": "renderer/shared/chat-artifacts.test.ts",
@@ -586,24 +819,48 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_bridge.rs"
+    ],
+    "reason": "4/4 cases ported in aiden-genui-core::bridge.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "09e0b23b334f2db4281ba8617b861d7b5dede8ae0c2da1ca52ca3760608df957"
+    }
   },
   {
     "ts": "renderer/shared/generative-ui.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui.rs"
+    ],
+    "reason": "6/6 cases ported in aiden-genui-core::generative_ui.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "37bc5a545839343d0bd194838df21be42046f3396ad3a9f3d3a6877f91439080"
+    }
   },
   {
     "ts": "renderer/shared/visual-snapshots.test.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/visual_snapshots.rs"
+    ],
+    "reason": "4/4 cases ported in aiden-genui-core::visual_snapshots.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "1a10e8fd15b6c89331867e528294d8429b103ed438c28082f95e8943a66260a4"
+    }
   },
   {
     "ts": "renderer/shared/web-extract.test.ts",
@@ -628,8 +885,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/vendor_generative_ui_libs.rs"
+    ],
+    "reason": "4/4 cases ported in aiden-genui-core::vendor.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b2ab7b526c6fedf203a34cdb363113551063fbf5d6febb0319d6f823c5f4c8f2"
+    }
   },
   {
     "ts": "tests/e2e/inline-visuals.spec.ts",
@@ -637,7 +902,7 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.3",
-    "status": "pending",
+    "status": "ported",
     "excludedCases": [
       {
         "title": "snapshots run guest HTML offline and keep everything down to its last margin",
@@ -655,7 +920,14 @@
         "reason": "Requires render_ui native visuals (v0.3), Artifacts tab / workspace-artifacts persistence (v0.4), and Design mode canvas (v0.6)."
       }
     ],
-    "reason": "Milestone v0.2 -> v0.3 (REVIEW-V2-transcript): no case is v0.2. Every case draws visuals through render_ui (generative UI, plan section 10 v0.3) and/or render_artifact sandboxed HTML + snapshot capture (artifacts/browser, v0.4); the Actions-menu case also needs Design mode canvas (v0.6). The first case is the v0.3 work; the other three stay excluded to v0.4/v0.6."
+    "reason": "G-misc3: case 1 runs end to end and passes against AppHarness + Pi runtime (native visual $60/$12 Tabs, follow-up confirmation, HTML visual loading frame + Export, offscreen PNG snapshot of native visual, relaunch restore with 64 later messages). Cases 2-4 stay excluded to v0.4 (CEF browser sidecar guest HTML) and v0.6 (Artifacts + Design mode); guest HTML live iframe/snapshot and wide breakout/design-mode tail of case 1 are documented v0.4/v0.6 deviations in transcript.md.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/inline_visuals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "54e9c405778297e0491b402fcf0e6db1b0e27b2a7e4e82e9affa5e70a515c8b0"
+    }
   },
   {
     "ts": "tests/e2e/interrupted-question-resume.spec.ts",

@@ -366,13 +366,27 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     let deciding = state.reply.is_deciding();
     let source = pending.source();
     let classifier = inspect_classifier(pending);
-    let malformed_classifier = matches!(classifier, ClassifierApproval::Malformed);
-    let can_allow = pending.can_allow && !malformed_classifier;
+    let hook_proposal = crate::hook_proposal::inspect_hook_proposal(pending);
+    let schedule = crate::schedule::parse_schedule_approval(pending);
+    // NOTE R-sched-A2: a schedule approval that fails its boundary is blocked too.
+    let malformed_privileged = matches!(classifier, ClassifierApproval::Malformed)
+        || crate::schedule::schedule_approval_malformed(pending)
+        || matches!(hook_proposal, crate::hook_proposal::HookProposalApproval::Malformed);
+    let is_hook_proposal = matches!(hook_proposal, crate::hook_proposal::HookProposalApproval::Valid(_));
+    let can_allow = pending.can_allow && !malformed_privileged;
     let reviewable = can_allow || pending.allow_elsewhere.is_some();
     let preview = if reviewable { pending.preview.as_ref() } else { None };
     let command = if reviewable { approval_command(&source) } else { None };
-    let headline = approval_headline(&source);
-    let scopes = if can_allow { pending.remember_scopes() } else { Vec::new() };
+    let headline = if malformed_privileged {
+        "Invalid privileged approval blocked".to_owned()
+    } else if let crate::hook_proposal::HookProposalApproval::Valid(hp) = &hook_proposal {
+        crate::hook_proposal::hook_proposal_headline(hp).to_owned()
+    } else if let Some(s) = &schedule {
+        crate::schedule::schedule_approval_headline(s).to_owned()
+    } else {
+        approval_headline(&source)
+    };
+    let scopes = if can_allow && !is_hook_proposal { pending.remember_scopes() } else { Vec::new() };
     let workspace_note = scopes.contains(&ToolApprovalScope::Workspace);
     let tinted = state.ui.arrival_until_ms.is_some_and(|until| until > host.now_ms());
     let fill = if tinted { p.popover.mix(p.status(Tone::Accent).ink, 0.12) } else { p.popover };
@@ -414,7 +428,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     }
     let head = head.child(title);
 
-    let body = if malformed_classifier {
+    let body = if malformed_privileged {
         text(MALFORMED_PRIVILEGED)
             .key("approval-summary")
             .font(t.small)
@@ -438,6 +452,10 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .fill(p.well)
     } else if let ClassifierApproval::Valid(payload) = &classifier {
         classifier_well::<H>(payload, state.ui.show_classifier_state, state.ui.show_classifier_questions, p, t)
+    } else if let crate::hook_proposal::HookProposalApproval::Valid(hp) = &hook_proposal {
+        crate::hook_proposal::hook_proposal_view(hp, p, t)
+    } else if let Some(sched) = &schedule {
+        crate::schedule::schedule_approval_view(sched, host.platform(), host.now_ms(), p, t)
     } else if let Some(ToolApprovalPreview::File { operation, path, lines, omitted_lines, .. }) = preview {
         file_change(*operation, path.as_str(), lines, *omitted_lines, p, t)
     } else if let Some(command) = &command {
@@ -485,13 +503,16 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         .child(head)
         .child(body)
         .child(
-            text(approval_meta(preview, &state.requester))
-                .key("approval-meta")
-                .font(t.small)
-                .color(p.text2)
-                .align(Align::Center)
-                .wrap()
-                .mt(10.0),
+            text(match &schedule {
+                Some(_) if !malformed_privileged => crate::schedule::schedule_approval_footer(host.platform()),
+                _ => approval_meta(preview, &state.requester),
+            })
+            .key("approval-meta")
+            .font(t.small)
+            .color(p.text2)
+            .align(Align::Center)
+            .wrap()
+            .mt(10.0),
         );
     if workspace_note {
         card = card.child(
@@ -527,7 +548,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
                 .mt(6.0),
         );
     }
-    card = card.child(actions(host, can_allow, &scopes, deciding, p, t));
+    card = card.child(actions(host, can_allow, &scopes, deciding, is_hook_proposal, p, t));
     for s in p.elevation.composer {
         card = card.box_shadow(to_shadow(s));
     }
@@ -712,6 +733,7 @@ fn actions<H: ApprovalsHost + 'static>(
     can_allow: bool,
     scopes: &[ToolApprovalScope],
     deciding: bool,
+    held_change: bool,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -719,14 +741,15 @@ fn actions<H: ApprovalsHost + 'static>(
     let platform = host.platform();
     let keys = state.keyboard_shortcuts;
     let hints = keys && !deciding && state.ui.actions_wide;
-    let mut deny = Button::<H>::new("approval-deny", "Deny")
+    let deny_label = if held_change { "Dismiss" } else { "Deny" };
+    let mut deny = Button::<H>::new("approval-deny", deny_label)
         .variant(Variant::Filled)
         .size(Size::Large)
         .disabled(deciding)
         .on_press(|h: &mut H, _| decide(h, Decision::Deny, None))
         .build(p, t)
         .grow(1.0)
-        .label("Deny");
+        .label(deny_label);
     if keys {
         deny = deny.shortcut_hint(approval_aria_key_shortcut(ApprovalShortcut::Deny, platform));
     }
@@ -746,7 +769,13 @@ fn actions<H: ApprovalsHost + 'static>(
         })
         .child(deny);
     if can_allow {
-        let allow_label = if deciding { "Sending…" } else { "Allow once" };
+        let allow_label = if deciding {
+            "Sending…"
+        } else if held_change {
+            "Apply"
+        } else {
+            "Allow once"
+        };
         let joined = !scopes.is_empty();
         let mut allow = Button::<H>::new("approval-allow", allow_label)
             .variant(Variant::Accent)

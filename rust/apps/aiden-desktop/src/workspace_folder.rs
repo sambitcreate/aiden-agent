@@ -9,15 +9,14 @@ use aiden_chats::NewChat;
 use aiden_feature_composer::WorkspaceEntry;
 use aiden_git::executable::{ExecPlatform, GitExecutableResolver};
 use aiden_git::service::{GitService, GitServiceOptions};
-use aiden_git::worktrees::{auto_worktree_branch_name, unique_branch_name, worktree_branch_slug};
 use aiden_icons::lucide;
-use aiden_json::{Object, Value};
+use aiden_json::Value;
 use aiden_shell_core::route::Route;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, MenuState, menu};
 use aiden_ui::{Pal, Type};
-use rune::{El, Key, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use crate::app::App;
 use crate::hosts::kit;
@@ -77,6 +76,9 @@ pub struct WorkspaceFolderState {
     pub draft_worktree_mode: bool,
     /// Whether the composer branch / "Work in" popover is open.
     pub branch_menu_open: bool,
+    /// The menu was opened programmatically (`/worktree`), so Escape returns focus to the
+    /// composer rather than the branch trigger.
+    pub branch_menu_programmatic: bool,
     /// Cached `(workspace_id, current_branch)` for the composer workspace bar.
     pub cached_branch: Option<(String, Option<String>)>,
 }
@@ -166,16 +168,24 @@ pub fn workspace_record_value(s: &App, id: &str) -> Option<Value> {
     local.get("workspaces")?.as_array()?.iter().find(|w| w.get("id").and_then(Value::as_str) == Some(id)).cloned()
 }
 
+/// The shared service the display reads and mutations use, so the read caches and mutation
+/// epochs are one instance per app (TS constructs one `GitService` in `main.ts`).
+pub fn shared_git_service(s: &App) -> Arc<GitService> {
+    Arc::clone(&s.services.git)
+}
+
 /// Builds a [`GitService`] from the desktop app's launch environment.
-pub fn git_service(s: &App) -> GitService {
-    let platform = match s.env.platform {
+pub fn git_service_from_env(launch: &crate::app::LaunchEnv) -> GitService {
+    let platform = match launch.platform {
         aiden_core::Platform::MacOs => ExecPlatform::Darwin,
         aiden_core::Platform::Linux => ExecPlatform::Linux,
         aiden_core::Platform::Other => ExecPlatform::Windows,
     };
-    let env = aiden_core::EnvSnapshot::from_pairs(s.env.child_env.iter().cloned());
-    let clock = Arc::clone(&s.env.clock);
-    GitService::new(GitServiceOptions {
+    let env = aiden_core::EnvSnapshot::from_pairs(launch.child_env.iter().cloned());
+    let clock = Arc::clone(&launch.clock);
+    // NOTE R-git: Electron's defaults remove managed worktrees through the native helper
+    // (per-entry manifest, crash resume); `aiden_worktrees::git_remover` is its port.
+    aiden_worktrees::git_remover::with_native_remover(GitService::new(GitServiceOptions {
         git_binary: None,
         max_buffer_bytes: None,
         read_timeout_ms: None,
@@ -183,7 +193,12 @@ pub fn git_service(s: &App) -> GitService {
         platform,
         clock: Arc::clone(&clock),
         resolver: Arc::new(GitExecutableResolver::system(clock)),
-    })
+    }))
+}
+
+/// A fresh service for callers that must own one (tests and isolated helpers).
+pub fn git_service(s: &App) -> GitService {
+    git_service_from_env(&s.env)
 }
 
 fn display_folder(folder: &str, home: &Path) -> String {
@@ -229,7 +244,7 @@ pub fn check_missing_workspace_folder(s: &App, chat_id: &str, workspace_id: &str
         let branch = mw.get("branch").and_then(Value::as_str)?.to_owned();
         let repository_path = PathBuf::from(mw.get("repositoryPath").and_then(Value::as_str)?);
         let worktree_path = PathBuf::from(mw.get("worktreePath").and_then(Value::as_str).unwrap_or(folder));
-        let git = git_service(s);
+        let git = shared_git_service(s);
         let restorable = inside_managed_worktree_root(s, &worktree_path)
             && git.worktree_restorable(&repository_path, &worktree_path, &branch);
         let (main_workspace_id, main_workspace_name) = match find_main_workspace_for_repo(s, &repository_path) {
@@ -396,6 +411,11 @@ pub fn new_chat_in_main_checkout(s: &mut App, main_workspace_id: &str, tx: &mut 
     s.workspace_folder.draft_worktree_mode = false;
     s.workspace_folder.branch_menu_open = false;
     s.new_chat(Some(main_workspace_id));
+    // It runs in the main checkout, not in another new worktree.
+    // TS `openNewChatIn(…, { gitMode: "checkout" })` reports a failure as a toast.
+    if let Err(error) = s.set_draft_git_mode(aiden_shell_core::drafts::git_memory::ChatDraftGitMode::Checkout) {
+        s.toast_error_now(&error.to_string(), None);
+    }
     s.composer.edit = rune::TextEdit::new(&unsent_text);
     s.composer.attachments = unsent_attachments;
     s.sync();
@@ -427,11 +447,13 @@ pub fn restore_worktree(s: &mut App) {
         s.toast_error_now("The worktree must be restored inside Aiden's worktree folder.", None);
         return;
     }
-    let git = git_service(s);
-    match git.restore_worktree(&wt.repository_path, &wt.worktree_path, &wt.branch) {
-        Ok(()) => {
+    // NOTE R-git-wt: `workspaces:restoreDeletedWorktree` → `restoreDeleted(owner, id)`: the checkout
+    // comes back under a fresh ownership token and identity, recorded on the same workspace.
+    match crate::worktree_delete::restore_deleted(s, &missing.workspace_id) {
+        Ok(_) => {
             s.workspace_folder.missing = None;
             s.workspace_folder.continue_menu = None;
+            s.reload_workspaces();
             s.sync();
         }
         Err(err) => {
@@ -441,83 +463,6 @@ pub fn restore_worktree(s: &mut App) {
             s.sync();
         }
     }
-}
-
-/// Creates a managed worktree on the first send of a draft that chose "New worktree".
-/// Returns `Ok(Some(new_workspace_id))` when a worktree was created, `Ok(None)` otherwise.
-pub fn maybe_create_worktree_for_draft_send(s: &mut App, first_message: &str) -> Result<Option<String>, String> {
-    if s.open_chat_id().is_some() || !s.workspace_folder.draft_worktree_mode {
-        return Ok(None);
-    }
-    let Some(source_ws_id) = s.composer_snap.active_workspace_id.clone() else {
-        return Ok(None);
-    };
-    let Some(source_record) = workspace_record_value(s, &source_ws_id) else {
-        return Ok(None);
-    };
-    let Some(source_folder) = source_record.get("folderPath").and_then(Value::as_str).filter(|p| !p.is_empty()) else {
-        return Ok(None);
-    };
-    let repo_path = Path::new(source_folder);
-    let git = git_service(s);
-    let branches = git.branches(repo_path, None).map_err(|e| e.message)?;
-    let start_point =
-        branches.current.clone().or_else(|| branches.info.default_branch.clone()).unwrap_or_else(|| "HEAD".to_owned());
-    let desired = auto_worktree_branch_name(first_message);
-    let branch = unique_branch_name(&desired, &branches.branches, 100)
-        .ok_or_else(|| "Could not pick a unique branch name for the new worktree.".to_owned())?;
-    let dir_slug = worktree_branch_slug(first_message, 40);
-    let wt_root = s.paths.user_data.join("worktrees").join(&source_ws_id);
-    let mut wt_path = wt_root.join(&dir_slug);
-    let mut suffix = 2u32;
-    while wt_path.exists() {
-        wt_path = wt_root.join(format!("{dir_slug}-{suffix}"));
-        suffix += 1;
-    }
-    let created = git.create_worktree(repo_path, &wt_path, &branch, &start_point).map_err(|e| e.message)?;
-    let source_name = source_record.get("name").and_then(Value::as_str).unwrap_or("Workspace");
-    let base =
-        Path::new(source_folder).file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).unwrap_or(source_name);
-    let wt_name: String = format!("{base} · {}", created.branch).chars().take(120).collect();
-    let permission = source_record.get("permission").and_then(Value::as_str).unwrap_or("ask").to_owned();
-    let new_ws_id = s.env.ids.uuid();
-    let now = s.now() as f64;
-    let wt_folder_str = created.worktree_path.to_string_lossy().into_owned();
-    let repo_str = created.repository_path.to_string_lossy().into_owned();
-
-    let mut managed = Object::new();
-    managed.insert("repositoryPath", Value::from(repo_str.as_str()));
-    managed.insert("worktreePath", Value::from(wt_folder_str.as_str()));
-    managed.insert("branch", Value::from(created.branch.as_str()));
-    managed.insert("createdFromHead", Value::from(created.created_from_head.as_str()));
-
-    let mut ws_obj = Object::new();
-    ws_obj.insert("id", Value::from(new_ws_id.as_str()));
-    ws_obj.insert("name", Value::from(wt_name.as_str()));
-    ws_obj.insert("folderPath", Value::from(wt_folder_str.as_str()));
-    ws_obj.insert("permission", Value::from(permission.as_str()));
-    ws_obj.insert("createdAt", Value::Number(now));
-    ws_obj.insert("updatedAt", Value::Number(now));
-    ws_obj.insert("managedWorktree", Value::Object(managed));
-
-    s.services
-        .stores
-        .local
-        .mutate(|config| {
-            let mut list = config.get("workspaces").and_then(Value::as_array).cloned().unwrap_or_default();
-            list.push(Value::Object(ws_obj.clone()));
-            if let Some(obj) = config.as_object_mut() {
-                obj.insert("workspaces", Value::Array(list));
-            }
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
-
-    s.workspace_folder.draft_worktree_mode = false;
-    s.workspace_folder.branch_menu_open = false;
-    s.reload_workspaces();
-    s.composer_snap.active_workspace_id = Some(new_ws_id.clone());
-    Ok(Some(new_ws_id))
 }
 
 /// Refreshes the cached git branch for the active draft workspace (when it changed).
@@ -533,7 +478,7 @@ pub fn refresh_composer_branch(s: &mut App) {
         return;
     }
     let branch = workspace_record_value(s, &ws_id).and_then(|r| {
-        if r.get("noWorkspace").and_then(Value::as_bool) == Some(true) || r.get("managedWorktree").is_some() {
+        if r.get("noWorkspace").and_then(Value::as_bool) == Some(true) {
             return None;
         }
         let folder = r.get("folderPath").and_then(Value::as_str).filter(|p| !p.is_empty())?;
@@ -541,10 +486,14 @@ pub fn refresh_composer_branch(s: &mut App) {
         if !path.is_dir() {
             return None;
         }
-        let info = git_service(s).info(path, None).ok()?;
+        let info = shared_git_service(s).info(path, None).ok()?;
         info.is_repo.then_some(info.branch).flatten()
     });
     s.workspace_folder.cached_branch = Some((ws_id, branch));
+    // NOTE R-worktrees: a New worktree draft reads its branches while the menu is closed too,
+    // to resolve its base (`useGitBranches(workspaceId, open || draftNewWorktree)`).
+    crate::worktree_send::refresh_branches(s);
+    crate::worktree_send::ensure_draft_worktree_defaults(s);
 }
 
 /// Renders the missing workspace/worktree folder callout above the composer.
@@ -689,11 +638,112 @@ pub fn missing_folder_notice(s: &App) -> Option<El> {
     )
 }
 
-/// Renders the branch button + "Work in" radiogroup popover + draft worktree hint inside
-/// `"Composer workspace bar"` on a draft chat whose workspace is a git repo.
+/// Whether the started-chat composer branch chip (`GitBranchPicker` without `draft`) is currently
+/// rendered in the composer workspace bar (`composerContextChips`: `branch = gitRepo && hasFolder
+/// && !accessOff`).
+pub fn started_chat_branch_chip_shown(s: &App) -> bool {
+    if s.open_chat_id().is_none() {
+        return false;
+    }
+    let Some(ws) = s.top_bar_workspace_entry() else {
+        return false;
+    };
+    let has_folder = ws.folder_path.as_deref().is_some_and(|f| !f.is_empty()) && !ws.no_workspace;
+    let access_ok = s.workspace_permission_for(&ws.id) != "none";
+    let probe = &s.environment_ui.git_probe;
+    has_folder && access_ok && probe.is_repo && (probe.detached || probe.branch.is_some())
+}
+
+/// The started-chat composer branch chip (`GitBranchPicker` compact trigger without `draft`,
+/// `renderer/components/git-branch-picker.tsx:321-360`). Shared by summary mode and full mode.
+pub fn started_chat_branch_chip(s: &App, p: &Pal, t: &Type) -> Option<El> {
+    if !started_chat_branch_chip_shown(s) {
+        return None;
+    }
+    let ws = s.top_bar_workspace_entry()?;
+    let probe = &s.environment_ui.git_probe;
+    let current = if probe.detached { "Detached HEAD" } else { probe.branch.as_deref()? };
+    let chip =
+        crate::worktree_send::branch_chip_state(current, probe.changed_files as u64, None, None, ws.managed_worktree);
+    let m = aiden_ui::Motion::new(s.applied.reduce_motion);
+    let summary = probe.current_summary();
+    let title = match &summary {
+        Some(summary) => format!("{current} \u{b7} {summary}"),
+        None => current.to_owned(),
+    };
+    let label_el = text(chip.label.clone()).font(t.small).color(p.text3).nowrap().truncate().min_w(0.0).shrink();
+    let content = if chip.changes > 0 {
+        row().items_center().gap(6.0).min_w(0.0).shrink().child(label_el).child(
+            aiden_ui::components::text::badge(
+                chip.changes.to_string(),
+                aiden_ui::components::text::BadgeColor::Warning,
+                true,
+                p,
+                t,
+            )
+            .a11y_hidden(),
+        )
+    } else {
+        label_el
+    };
+    let mut trigger = Button::new(COMPOSER_BRANCH_BUTTON_KEY, chip.label.clone())
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .reduced(m.reduced)
+        .icon(if chip.kind == "worktree" { &lucide::FOLDER_GIT_2 } else { &lucide::GIT_BRANCH })
+        .content(content)
+        .tint(p.text3)
+        .gap(6.0)
+        .padding(8.0)
+        .disabled(s.composer_snap.is_generating || s.environment_ui.git_busy)
+        .on_press(|s: &mut App, tx| {
+            if s.composer_snap.is_generating || s.environment_ui.git_busy {
+                return;
+            }
+            if s.environment_ui.branch_picker_open
+                && s.environment_ui.branch_picker_from_composer
+                && !s.environment_ui.branch_picker_programmatic
+            {
+                s.close_branch_picker(tx);
+                return;
+            }
+            s.refresh_workspace_git_probe();
+            s.refresh_branch_worktrees();
+            s.environment_ui.branch_picker_open = true;
+            s.environment_ui.create_branch_open = false;
+            s.environment_ui.create_worktree_open = false;
+            s.environment_ui.branch_picker_programmatic = false;
+            s.environment_ui.branch_picker_from_composer = true;
+            s.environment_ui.create_name_focused = false;
+            s.environment_ui.branch_search = rune::TextEdit::new("");
+            tx.focus(crate::environment_ui::BRANCH_SEARCH_KEY, false);
+        });
+    if let Some(aria) = chip.aria_label {
+        trigger = trigger.aria_label(aria);
+    }
+    Some(
+        trigger
+            .build(p, t)
+            .max_w(crate::worktree_send::CHIP_MAX_W)
+            .min_w(0.0)
+            .shrink()
+            .help(title)
+            .expanded(
+                s.environment_ui.branch_picker_open
+                    && s.environment_ui.branch_picker_from_composer
+                    && !s.environment_ui.branch_picker_programmatic,
+            )
+            .has_popup(rune::HasPopup::Menu),
+    )
+}
+
+/// The composer workspace bar's branch chip and its menu on a draft (`GitBranchPicker` with
+/// `draft`; see [`crate::worktree_send`]), or the started-chat branch chip when the context bar
+/// is in full mode (`autoHide: false`).
 pub fn composer_branch_control(s: &App, p: &Pal, t: &Type) -> Option<El> {
     if s.open_chat_id().is_some() {
-        return None;
+        let chip = started_chat_branch_chip(s, p, t)?;
+        return Some(row().key("composer-branch-strip").items_center().gap(6.0).min_w(0.0).shrink().child(chip));
     }
     let active_ws = s.composer_snap.active_workspace_id.as_deref()?;
     let branch = s
@@ -701,107 +751,33 @@ pub fn composer_branch_control(s: &App, p: &Pal, t: &Type) -> Option<El> {
         .cached_branch
         .as_ref()
         .and_then(|(id, b)| (id == active_ws).then_some(b.as_deref()).flatten())?;
-    let m = aiden_ui::Motion::new(s.applied.reduce_motion);
-    let wt_mode = s.workspace_folder.draft_worktree_mode;
-
-    let mut trigger_wrap = el().key("composer-branch-wrap").child(
-        Button::new(COMPOSER_BRANCH_BUTTON_KEY, branch)
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .reduced(m.reduced)
-            .on_press(|s: &mut App, _| {
-                s.workspace_folder.branch_menu_open = !s.workspace_folder.branch_menu_open;
-            })
-            .build(p, t),
-    );
-
-    if s.workspace_folder.branch_menu_open {
-        let local_radio = el()
-            .key("work-in-local")
-            .role("radio")
-            .label("This checkout")
-            .checked(!wt_mode)
-            .focusable(true)
-            .px(10.0)
-            .py(6.0)
-            .radius(RADII.control)
-            .fill(if !wt_mode { p.list_hover } else { rune::Color::TRANSPARENT })
-            .on_press(|s: &mut App| {
-                s.workspace_folder.draft_worktree_mode = false;
-            })
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(text("This checkout").font(t.small).color(p.text).grow(1.0).min_w(0.0).truncate())
-                    .child(text(branch.to_owned()).font(t.small).color(p.text3).truncate()),
-            );
-
-        let wt_radio = el()
-            .key("work-in-new-worktree")
-            .role("radio")
-            .label("New worktree")
-            .checked(wt_mode)
-            .focusable(true)
-            .px(10.0)
-            .py(6.0)
-            .radius(RADII.control)
-            .fill(if wt_mode { p.list_hover } else { rune::Color::TRANSPARENT })
-            .on_press(|s: &mut App| {
-                s.workspace_folder.draft_worktree_mode = true;
-            })
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .child(text("New worktree").font(t.small).color(p.text).grow(1.0).min_w(0.0).truncate())
-                    .child(text("created on send").font(t.small).color(p.text3).truncate()),
-            );
-
-        let popover = col()
-            .key("work-in-popover")
-            .role("radiogroup")
-            .label("Work in")
-            .focusable(true)
-            .w(240.0)
-            .padding(6.0)
-            .gap(2.0)
-            .radius(RADII.card)
-            .fill(p.popover)
-            .border(1.0, p.separator)
-            .anchored(COMPOSER_BRANCH_BUTTON_KEY, rune::Side::Top, rune::Align::Start, 6.0)
-            .raise()
-            .on_key(|s: &mut App, ev, _| {
-                if ev.key == Key::Escape {
-                    s.workspace_folder.branch_menu_open = false;
-                    return true;
-                }
-                false
-            })
-            .child(text("Work in").font(t.mini).color(p.text3).px(10.0).py(4.0))
-            .child(local_radio)
-            .child(wt_radio);
-
-        trigger_wrap = trigger_wrap.child(popover);
-    }
-
-    let mut strip = row().key("composer-branch-strip").items_center().gap(6.0).child(trigger_wrap);
-    if wt_mode {
-        strip = strip.child(
-            // `draftWorktreeHint(baseRef)`: the worktree starts from the current branch.
-            text(format!("A new worktree from {branch} will be created when you send"))
-                .key(DRAFT_WORKTREE_HINT_KEY)
-                .font(t.mini)
-                .color(p.text2),
-        );
-    }
-    Some(strip)
+    let managed = s.workspaces.iter().any(|w| w.id == active_ws && w.managed_worktree);
+    Some(
+        // NOTE S-final3: the strip shrinks (`min-w-0`) so the branch chip's 14rem cap and
+        // truncation hold inside the composer workspace bar.
+        row()
+            .key("composer-branch-strip")
+            .items_center()
+            .gap(6.0)
+            .min_w(0.0)
+            .shrink()
+            .child(crate::worktree_send::composer_branch_control(s, branch, managed, p, t)),
+    )
 }
 
-/// Closes the branch menu on global Escape if open.
-pub fn handle_escape(s: &mut App) -> bool {
+/// Closes the branch menu on global Escape if open, returning focus to where it came from
+/// (`GitBranchPicker`'s `onCloseAutoFocus`): the composer for a programmatic `/worktree` open,
+/// else the branch trigger.
+pub fn handle_escape(s: &mut App, tx: &mut rune::Tx) -> bool {
     if s.workspace_folder.branch_menu_open {
         s.workspace_folder.branch_menu_open = false;
+        s.worktree_sends.branch_name_edit = None;
+        if s.workspace_folder.branch_menu_programmatic {
+            s.workspace_folder.branch_menu_programmatic = false;
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+        } else {
+            tx.focus(COMPOSER_BRANCH_BUTTON_KEY, true);
+        }
         return true;
     }
     if s.workspace_folder.continue_menu.is_some() {

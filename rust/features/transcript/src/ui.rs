@@ -143,6 +143,28 @@ pub struct TranscriptUi {
     pub find: crate::chat_find_bar::ChatFindUi,
     /// Open right-click / Shift+F10 context menu on a settled message's fork actions.
     pub fork_context_menu: Option<ForkContextMenu>,
+    /// Local interactive state overrides for native (`render_ui`) visuals, keyed by `visual.id`.
+    pub visual_states: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    /// Pending follow-up prompt confirmation text per visual id (`send` action).
+    pub visual_pending_prompts: BTreeMap<String, String>,
+    /// Currently expanded HTML visual `(media_id, title)` if any.
+    pub visual_expanded_html: Option<(String, String)>,
+    /// A native visual's `<Disclosure>` open state flipped from its `open` default, keyed by the
+    /// node key (`Disclosure`'s own React state; never saved with the visual).
+    pub visual_disclosures_toggled: BTreeSet<String>,
+    /// A link a visual asked to open, waiting in the "Open this link?" dialog.
+    pub link_prompt: Option<String>,
+    /// The chart marks under the pointer, which draw Chart.js's hover tooltip.
+    pub chart_hover: Option<ChartHover>,
+}
+
+/// Chart.js's active tooltip elements: the chart's key, each mark's `(dataset, row)`, and the
+/// canvas size they were found at (the tooltip is placed against the same geometry).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartHover {
+    pub key: String,
+    pub items: Vec<(usize, usize)>,
+    pub size: [f32; 2],
 }
 
 /// Context menu state on a settled message (`MessageForkContextMenu`).
@@ -192,6 +214,12 @@ impl Default for TranscriptUi {
             fork_summary_busy: false,
             find: crate::chat_find_bar::ChatFindUi::default(),
             fork_context_menu: None,
+            visual_states: BTreeMap::new(),
+            visual_pending_prompts: BTreeMap::new(),
+            visual_expanded_html: None,
+            visual_disclosures_toggled: BTreeSet::new(),
+            link_prompt: None,
+            chart_hover: None,
         }
     }
 }

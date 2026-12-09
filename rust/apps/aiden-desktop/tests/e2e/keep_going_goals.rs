@@ -62,8 +62,8 @@ fn goal_as_a_new_chats_first_message_creates_the_chat_the_bar_follows_the_round_
         let chat_id = a.state().open_chat_id().unwrap_or_default();
         a.state().goal_for(chat_id).is_some_and(|g| g.status == GoalStatus::Done)
     });
-    assert!(app.has_text("Done"));
-    assert!(app.has_text("The release notes are written."));
+    // `await expect(bar).toContainText(...)` retries until the bar repaints.
+    app.wait_until("bar says Done", |a| a.has_text("Done") && a.has_text("The release notes are written."));
     assert_eq!(bar_buttons(&app, "Goal: Write the release notes"), vec!["Clear".to_owned()]);
 
     // Keyboard reaches the action, and Clear removes the bar at once.

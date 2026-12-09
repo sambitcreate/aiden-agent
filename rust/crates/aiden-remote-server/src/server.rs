@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -173,6 +174,28 @@ pub struct RunningServer {
     stop: CancellationToken,
     tracker: TaskTracker,
     accept: tokio::task::JoinHandle<()>,
+    connections: ConnectionGeneration,
+}
+
+/// The live generation of accepted connections. [`ConnectionGeneration::revoke`] cancels only the
+/// sockets accepted so far: new connections use the fresh token.
+#[derive(Clone)]
+struct ConnectionGeneration(Arc<Mutex<CancellationToken>>);
+
+impl ConnectionGeneration {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(CancellationToken::new())))
+    }
+
+    fn current(&self) -> CancellationToken {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    fn revoke(&self) {
+        let mut generation = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        generation.cancel();
+        *generation = CancellationToken::new();
+    }
 }
 
 impl RunningServer {
@@ -185,6 +208,12 @@ impl RunningServer {
         let _aborted = self.accept.await;
         self.tracker.close();
         let _waited = tokio::time::timeout(drain, self.tracker.wait()).await;
+    }
+
+    /// Drops every connection accepted so far (TS `destroyConnections`): the transport itself
+    /// keeps its lease and accepts again once it serves.
+    pub fn disconnect_connections(&self) {
+        self.connections.revoke();
     }
 
     /// How many connections are open.
@@ -240,6 +269,8 @@ fn convert_request(request: hyper::Request<Incoming>, peer: SocketAddr, timeout:
         headers,
         body: Box::new(IncomingBody { body: Some(body), timeout }),
         peer: Some(peer.ip()),
+        tailscale: false,
+        aborted: None,
     }
 }
 
@@ -262,6 +293,7 @@ pub fn into_response(reply: Reply) -> hyper::Response<ResponseBody> {
             http_body_util::StreamBody::new(futures_util::stream::iter([chunk])).map_err(|never| match never {}).boxed()
         }
         ReplyBody::Sse(sse) => sse.map_err(boxed_error).boxed(),
+        ReplyBody::HostFeed(feed) => feed.map_err(boxed_error).boxed(),
     };
     builder.body(body).unwrap_or_else(|_| {
         let mut fallback =
@@ -269,6 +301,32 @@ pub fn into_response(reply: Reply) -> hyper::Response<ResponseBody> {
         *fallback.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
         fallback
     })
+}
+
+/// Raises its flag when dropped before [`SocketClosed::disarm`]: the request's connection went
+/// away (or the listener stopped) while its handler was still running.
+#[derive(Default)]
+struct SocketClosed {
+    flag: Arc<AtomicBool>,
+    finished: bool,
+}
+
+impl SocketClosed {
+    fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
+
+    fn disarm(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for SocketClosed {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 /// Serves one accepted connection until it closes or the listener stops.
@@ -296,10 +354,20 @@ async fn serve_connection<I>(
                 }));
             }
             let mut request = convert_request(request, peer, timeout);
+            request.tailscale = strip;
             if strip {
                 request.target = with_base_path(&request.target);
             }
-            let reply = router.handle(request).await;
+            // Node keeps a handler running after its client goes away and fires the request's
+            // `close` event instead; hyper drops this future when the socket closes. The handler
+            // therefore runs on its own task and the drop of this future is the close signal
+            // (`Request.aborted`), so a clone in flight kills its `git` child and cleans up.
+            let closed = SocketClosed::default();
+            let flag = closed.flag();
+            let request = request.with_aborted(Arc::new(move || flag.load(Ordering::SeqCst)));
+            let reply = tokio::spawn(async move { router.handle(request).await }).await;
+            closed.disarm();
+            let reply = reply.unwrap_or(Reply { status: 500, headers: Vec::new(), body: ReplyBody::Empty });
             Ok::<_, Infallible>(into_response(reply))
         }
     });
@@ -336,6 +404,8 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
     let local_addr = listener.local_addr()?;
     let stop = router.deps().shutdown.clone();
     let tracker = TaskTracker::new();
+    let connections = ConnectionGeneration::new();
+    let accept_connections = connections.clone();
     let tls = options.tls.clone();
     let slots = Arc::new(Semaphore::new(options.max_connections));
     let options = options.clone();
@@ -370,25 +440,33 @@ pub fn serve(router: Arc<Router>, listener: TcpListener, options: &ListenerOptio
             let router = Arc::clone(&router);
             let stop = accept_stop.clone();
             let options = options.clone();
+            let generation = accept_connections.current();
             accept_tracker.spawn(async move {
                 let _slot = slot;
-                if options.plaintext {
-                    serve_connection(TokioIo::new(socket), router, peer, &options, &stop).await;
-                    return;
+                let connection = async move {
+                    if options.plaintext {
+                        serve_connection(TokioIo::new(socket), router, peer, &options, &stop).await;
+                        return;
+                    }
+                    // A stop closes a connection still in its handshake (TS destroys every socket).
+                    let handshake = tokio::select! {
+                        () = stop.cancelled() => return,
+                        handshake = tokio::time::timeout(options.request_timeout, acceptor.accept(socket)) => handshake,
+                    };
+                    let Ok(Ok(tls)) = handshake else {
+                        return;
+                    };
+                    serve_connection(TokioIo::new(tls), router, peer, &options, &stop).await;
+                };
+                tokio::select! {
+                    () = connection => {}
+                    // The transport went inactive: drop the socket at once (TS `socket.destroy()`).
+                    () = generation.cancelled() => {}
                 }
-                // A stop closes a connection still in its handshake (TS destroys every socket).
-                let handshake = tokio::select! {
-                    () = stop.cancelled() => return,
-                    handshake = tokio::time::timeout(options.request_timeout, acceptor.accept(socket)) => handshake,
-                };
-                let Ok(Ok(tls)) = handshake else {
-                    return;
-                };
-                serve_connection(TokioIo::new(tls), router, peer, &options, &stop).await;
             });
         }
     });
-    Ok(RunningServer { local_addr, stop, tracker, accept })
+    Ok(RunningServer { local_addr, stop, tracker, accept, connections })
 }
 
 /// The Remote runtime: one multi-thread tokio runtime whose workers are named

@@ -48,6 +48,10 @@ pub struct FakeShell {
     pub reveal: Option<crate::top_bar_presence::TitleReveal>,
     /// Workspace path formatting when showing workspace paths in the sidebar (`None` = hidden).
     pub workspace_path_format: Option<aiden_theme::WorkspacePathFormat>,
+    /// Whether the chat title menu offers "Duplicate chat" (the desktop offers it for an open chat).
+    pub duplicate: bool,
+    /// NOTE(S-final3): draw a stand-in update banner (keyed `app-update-banner`) in the footer.
+    pub update_banner: bool,
 }
 
 impl FakeShell {
@@ -65,6 +69,8 @@ impl FakeShell {
             commands: Vec::new(),
             reveal: None,
             workspace_path_format: None,
+            duplicate: false,
+            update_banner: false,
         }
     }
 
@@ -97,6 +103,9 @@ impl ShellUiAccess for FakeShell {
 impl SidebarHost for FakeShell {
     fn sidebar(&self) -> &SidebarData {
         &self.data
+    }
+    fn update_banner(&self) -> Option<rune::El> {
+        self.update_banner.then(|| rune::el().key("app-update-banner").w_full().h(120.0))
     }
     fn sidebar_title_reveal(&self) -> Option<&crate::top_bar_presence::TitleReveal> {
         self.reveal.as_ref()
@@ -183,6 +192,9 @@ impl ChatTopBarHost for FakeShell {
         }
         self.top.title = title.to_owned();
         Ok(())
+    }
+    fn can_duplicate_chat(&self) -> bool {
+        self.duplicate
     }
     fn copy_title(&mut self, tx: &mut Tx) {
         let title = self.top.title.clone();

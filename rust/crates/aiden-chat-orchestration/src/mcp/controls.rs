@@ -288,7 +288,20 @@ impl McpManager {
         confirm: &dyn McpLaunchConfirm,
         publish: &McpPublish,
     ) -> Result<McpServer, String> {
-        self.run_on_runtime(|| self.save_with_field_secrets(store, server, request, confirm, publish))
+        // `saveConfiguredMcpServer`: a server with no configured record before this save is an
+        // added connector, counted once after the save lands (never for an edit, a failed save or
+        // a declined launch).
+        let added = self.configured(&server.id).is_none();
+        let saved = self.run_on_runtime(|| self.save_with_field_secrets(store, server, request, confirm, publish))?;
+        if added {
+            let preset = aiden_mcp::presets::get_mcp_preset_for_server_id(&server.id);
+            aiden_analytics::feature_reports::report_connector_added(
+                preset.as_ref().map(|p| p.id.as_str()),
+                server.transport.as_str(),
+                &|id| aiden_mcp::presets::get_mcp_preset(id).is_some(),
+            );
+        }
+        Ok(saved)
     }
 
     async fn save_with_field_secrets(

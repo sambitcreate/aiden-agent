@@ -52,8 +52,16 @@
     "area": "design",
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_theme.rs"
+    ],
+    "reason": "4/4 cases ported in aiden-genui-core::theme.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "7f71e3f3196eca285cc6fb296112d1825af4900c101666567f80ec8f600a179c"
+    }
   },
   {
     "ts": "scripts/check-aiden-rules.test.mjs",

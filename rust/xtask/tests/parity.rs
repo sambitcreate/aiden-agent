@@ -164,6 +164,35 @@ fn a_ported_entry_covers_every_title_or_excludes_it() {
 }
 
 #[test]
+fn a_case_level_not_applicable_exclusion_needs_a_known_category_and_passes_its_milestone_gate() {
+    let v01 = CheckOptions { milestone: Some("v0.1".to_owned()), ..CheckOptions::default() };
+    for category in ["electron-source-grep", "js-runtime-only", "build-tooling", "removed-feature"] {
+        let fixture = Fixture::new("ledger");
+        fixture.edit("rust/crates/demo/tests/parity/math.rs", "/// ts: adds numbers\n", "");
+        fixture.edit(
+            "rust/parity/entries/foundation.json",
+            "\"status\": \"ported\",\n    \"rust\": [\n      \"rust/crates/demo",
+            &format!(
+                "\"status\": \"ported\",\n    \"excludedCases\": [{{\"title\": \"adds numbers\", \"reason\": \"TS-only\", \"milestone\": \"n/a\", \"naCategory\": \"{category}\"}}],\n    \"rust\": [\n      \"rust/crates/demo"
+            ),
+        );
+        assert!(errors(&check(&fixture, &v01)).is_empty(), "{category}");
+        // The category is what makes the exclusion acceptable: n/a without one fails the gate.
+        fixture.edit("rust/parity/entries/foundation.json", &format!(", \"naCategory\": \"{category}\""), "");
+        assert!(has(&check(&fixture, &v01), "main/math.test.ts", "exclusion"), "{category}");
+    }
+    // An unknown case category (for example "too-big") is a schema error, not an escape hatch.
+    let fixture = Fixture::new("ledger");
+    fixture.edit("rust/crates/demo/tests/parity/math.rs", "/// ts: adds numbers\n", "");
+    fixture.edit(
+        "rust/parity/entries/foundation.json",
+        "\"status\": \"ported\",\n    \"rust\": [\n      \"rust/crates/demo",
+        "\"status\": \"ported\",\n    \"excludedCases\": [{\"title\": \"adds numbers\", \"reason\": \"big\", \"milestone\": \"n/a\", \"naCategory\": \"too-big\"}],\n    \"rust\": [\n      \"rust/crates/demo",
+    );
+    assert!(has(&check(&fixture, &v01), "main/math.test.ts", "schema"));
+}
+
+#[test]
 fn a_renamed_ts_title_fails_with_both_names() {
     let fixture = Fixture::new("ledger");
     fixture.edit("main/math.test.ts", "test(\"adds numbers\"", "test(\"adds two numbers\"");

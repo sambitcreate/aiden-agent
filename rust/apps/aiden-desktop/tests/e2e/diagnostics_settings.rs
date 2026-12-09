@@ -138,3 +138,49 @@ fn damaged_chat_files_are_reported_only_when_some_were_set_aside() {
     app.click_button("About");
     app.wait_until("the damaged chat notice", |a| a.has_text_containing("1 damaged chat file could not be opened."));
 }
+
+/// ts: Settings exposes local-only reveal export delete and explicit crash consent
+#[test]
+fn settings_exposes_local_only_reveal_export_delete_and_explicit_crash_consent() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    app.click_button("Settings");
+    app.h.settle();
+    if app.button("About").is_some_and(|node| !app.hittable(&node)) {
+        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
+        app.pump();
+        app.h.settle();
+    }
+    app.click_button("About");
+    app.wait_until("the diagnostics controls", |a| a.has_text_containing("Nothing is uploaded automatically."));
+    // Local-only evidence: reveal, export and delete, and the explicit crash consent row.
+    for label in ["Reveal", "Export…", "Delete…", "Enable…"] {
+        assert!(app.button(label).is_some(), "{label} is missing");
+    }
+    assert!(app.has_text_containing("Off by default."));
+    assert!(app.has_text_containing("may contain sensitive app or workspace data"));
+    // The destructive delete confirmation and its focus return.
+    app.click_button("Delete…");
+    app.wait_until("the delete confirmation", |a| a.has_text_containing("Delete local diagnostic data?"));
+    assert!(app.button("Delete diagnostic data").is_some());
+}
+
+/// ts: crash capture keeps its sensitivity warning on the row and its retention in a hint
+#[test]
+fn crash_capture_keeps_its_sensitivity_warning_on_the_row_and_its_retention_in_a_hint() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    app.click_button("Settings");
+    app.h.settle();
+    if app.button("About").is_some_and(|node| !app.hittable(&node)) {
+        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
+        app.pump();
+        app.h.settle();
+    }
+    app.click_button("About");
+    app.wait_until("the Crash capture row", |a| a.has_text_containing("Off by default."));
+    assert!(app.has_text_containing("may contain sensitive app or workspace data"));
+    app.click_button("About crash capture");
+    app.wait_until("the crash capture hint", |a| a.has_text_containing("never uploaded automatically"));
+    assert!(app.has_text_containing("at most three, for seven days"));
+}

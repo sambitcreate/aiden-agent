@@ -541,3 +541,206 @@ fn a_chat_whose_next_turn_preloads_tools_and_the_turn_after_that_never_reorder_o
         names(&loading.initial_tools(&called, &visual.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(), &[]));
     assert!(fresh.iter().position(|name| name == "make_schedule") < fresh.iter().position(|name| name == "render_ui"));
 }
+
+fn admitted_genui_tools() -> Vec<AdmittedTool> {
+    use aiden_extensions::generative_ui::{GenerativeUiExtensionOptions, create_generative_ui_extension_runtime};
+    use aiden_genui_core::guide::visualize_guide_load_notes;
+    use aiden_genui_core::visual_routing::DesignCanvasState;
+
+    let runtime = create_generative_ui_extension_runtime(GenerativeUiExtensionOptions {
+        workspace_root: None,
+        artifact_namespace: "ns".to_owned(),
+        existing_chat_html_bytes: 0,
+        existing_chat_html_count: 0,
+        existing_chat_ui_count: 0,
+        prefer_artifact_this_turn: false,
+        on_request: false,
+        remote_audience: false,
+        design_canvas: DesignCanvasState::Off,
+        workspace_artifacts: false,
+        images: false,
+        on_artifact: Arc::new(|_, _, _, _| Ok(true)),
+        on_ui_visual: Some(Arc::new(|_, _| Ok(true))),
+    });
+    let to_load_notes = |modules: &[&str]| -> Vec<aiden_chat_orchestration::prompt::on_demand::OnDemandLoadNote> {
+        visualize_guide_load_notes(modules, true)
+            .into_iter()
+            .map(|n| {
+                let key = n.key.clone();
+                let heading = Some(n.heading.clone());
+                aiden_chat_orchestration::prompt::on_demand::OnDemandLoadNote {
+                    key,
+                    heading,
+                    text: Arc::new(move || n.render()),
+                }
+            })
+            .collect()
+    };
+    runtime
+        .extension
+        .tools()
+        .into_iter()
+        .map(|tool| {
+            let mut admitted = AdmittedTool::new(tool);
+            match admitted.name() {
+                "render_ui" => {
+                    admitted.on_demand_summary =
+                        Some("Draw a native visual inside the reply; use when showing charts, stats, tables, or interactive controls.".to_owned());
+                    admitted.on_demand_load_notes = to_load_notes(&["catalog"]);
+                }
+                "render_artifact" => {
+                    admitted.on_demand_summary =
+                        Some("Draw a sandboxed HTML visual inside the reply; use when custom canvas, 3D, or Plotly is needed.".to_owned());
+                    admitted.on_demand_load_notes = to_load_notes(&["design", "html", "charts", "interactive"]);
+                }
+                _ => {}
+            }
+            admitted
+        })
+        .collect()
+}
+
+/// ts: visual and design tools tell the model when to load them, without a cut-off line
+#[test]
+fn visual_and_design_tools_tell_the_model_when_to_load_them_without_a_cut_off_line() {
+    let mut render_ui = admitted_genui_tools().into_iter().find(|t| t.name() == "render_ui").unwrap();
+    render_ui.on_demand_summary =
+        Some("Draw a visual with native components; use when showing charts, stats, tables, or controls.".to_owned());
+    let mut design_mode = FixtureTool::plain("design_mode", "Ask to open the design canvas.");
+    design_mode.on_demand_summary =
+        Some("Ask to open design mode; use when designing app screens, whole pages, or several directions.".to_owned());
+    let tools = vec![FixtureTool::plain("read_file", "Read."), render_ui, design_mode];
+    let names_set: HashSet<String> = ["render_ui", "design_mode"].into_iter().map(str::to_owned).collect();
+    let loading = create_on_demand_tools(&tools, &names_set).unwrap();
+    let lines: Vec<&str> = loading
+        .loader
+        .description()
+        .lines()
+        .filter(|line| line.starts_with("- render_ui:") || line.starts_with("- design_mode:"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for line in &lines {
+        assert!(line.contains("use when"), "{line}");
+        assert!(!line.ends_with('…'), "{line}");
+    }
+    let design_line = lines.iter().find(|l| l.starts_with("- design_mode:")).unwrap();
+    assert!(design_line.contains("app screens") || design_line.contains("several directions"), "{design_line}");
+}
+
+/// ts: loading a visual tool answers with its guide in the same step, and a guide part two loaded tools share comes once
+#[tokio::test]
+async fn loading_a_visual_tool_answers_with_its_guide_in_the_same_step_and_a_guide_part_two_loaded_tools_share_comes_once()
+ {
+    let mut tools = vec![FixtureTool::plain("read_file", "Read.")];
+    tools.extend(admitted_genui_tools());
+    let loading =
+        create_on_demand_tools(&tools, &aiden_chat_orchestration::prompt::on_demand::default_on_demand_tool_names())
+            .unwrap();
+    let answer = |names: Vec<&str>| {
+        let loader = loading.loader.clone();
+        let owned: Vec<String> = names.into_iter().map(str::to_owned).collect();
+        async move {
+            let res = loader
+                .execute(
+                    "load",
+                    json!({ "names": owned }).as_object().unwrap().clone(),
+                    CancelSignal::new(),
+                    ToolUpdates::new(),
+                )
+                .await
+                .unwrap();
+            res.content
+                .into_iter()
+                .filter_map(|p| match p {
+                    aiden_pi_ai::Content::Text(t) => Some(t.text),
+                    _ => None,
+                })
+                .collect::<String>()
+        }
+    };
+
+    let ui = answer(vec!["render_ui"]).await;
+    assert!(ui.starts_with("Loaded render_ui."), "{ui}");
+    assert!(ui.contains("Aiden UI catalog (render_ui)"));
+    assert!(ui.contains("do not call visualize_guide"));
+    assert!(!ui.contains("## HTML structure"));
+
+    let html = answer(vec!["render_artifact"]).await;
+    assert!(html.contains("## HTML structure"));
+    assert!(html.contains("## Charts"));
+    assert!(!html.contains("Aiden UI catalog"));
+
+    let both = answer(vec!["render_ui", "render_artifact"]).await;
+    assert_eq!(both.matches("do not call visualize_guide").count(), 1, "the guide's lead-in appears once");
+    assert!(both.find("Aiden UI catalog").unwrap() < both.find("## HTML structure").unwrap());
+
+    let guide = answer(vec!["visualize_guide"]).await;
+    assert_eq!(guide, "Loaded visualize_guide. Call it from your next step.");
+}
+
+/// ts: a load answer leaves out the guide parts the chat has already read, and its lead-in goes with what is sent
+#[tokio::test]
+async fn a_load_answer_leaves_out_the_guide_parts_the_chat_has_already_read_and_its_lead_in_goes_with_what_is_sent() {
+    let mut tools = vec![FixtureTool::plain("read_file", "Read.")];
+    tools.extend(admitted_genui_tools());
+    let loading =
+        create_on_demand_tools(&tools, &aiden_chat_orchestration::prompt::on_demand::default_on_demand_tool_names())
+            .unwrap();
+    let guide_tool = tools.iter().find(|t| t.name() == "visualize_guide").unwrap().tool.clone();
+    let read_res = guide_tool
+        .execute(
+            "guide",
+            json!({ "modules": ["design", "html"] }).as_object().unwrap().clone(),
+            CancelSignal::new(),
+            ToolUpdates::new(),
+        )
+        .await
+        .unwrap();
+    let messages = vec![
+        AgentMessage::user_text("chart it", 1.0),
+        AgentMessage::Assistant(faux_assistant_message(
+            vec![faux_tool_call(
+                "guide",
+                "visualize_guide",
+                json!({ "modules": ["design", "html"] }).as_object().unwrap().clone(),
+            )],
+            StopReason::ToolUse,
+            2.0,
+        )),
+        AgentMessage::ToolResult(aiden_agent_core::AgentToolResultMessage {
+            tool_call_id: "guide".to_owned(),
+            tool_name: "visualize_guide".to_owned(),
+            content: read_res.content,
+            details: None,
+            is_error: false,
+            timestamp: 2.0,
+            duration_ms: None,
+            usage: None,
+        }),
+    ];
+    let before = names(&loading.initial_tools(&messages, &[], &[]));
+    assert!(before.contains(&"visualize_guide".to_owned()));
+
+    let res = loading
+        .loader
+        .execute(
+            "load",
+            json!({ "names": ["render_artifact"] }).as_object().unwrap().clone(),
+            CancelSignal::new(),
+            ToolUpdates::new(),
+        )
+        .await
+        .unwrap();
+    let html: String = res
+        .content
+        .into_iter()
+        .filter_map(|p| match p {
+            aiden_pi_ai::Content::Text(t) => Some(t.text),
+            _ => None,
+        })
+        .collect();
+    assert!(!html.contains("## Design"), "the design part was read through visualize_guide");
+    assert!(!html.contains("## HTML structure"));
+    assert!(html.contains("## Charts") && html.contains("## Interactivity"));
+    assert_eq!(html.matches("do not call visualize_guide").count(), 1);
+}

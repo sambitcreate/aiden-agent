@@ -39,6 +39,8 @@ pub struct FakeApprovalsHost {
     pub with_composer: bool,
     /// The window height the host reports (`None`: unknown).
     pub window_height: Option<f32>,
+    /// The platform the host reports (defaults to this build's).
+    pub platform: Platform,
 }
 
 impl FakeApprovalsHost {
@@ -56,6 +58,7 @@ impl FakeApprovalsHost {
             layer_open: false,
             with_composer: false,
             window_height: None,
+            platform: Platform::current(),
         }
     }
 
@@ -80,7 +83,7 @@ impl AppEnv for FakeApprovalsHost {
         self.now
     }
     fn platform(&self) -> Platform {
-        Platform::current()
+        self.platform
     }
     fn reduced_motion(&self) -> bool {
         self.reduced

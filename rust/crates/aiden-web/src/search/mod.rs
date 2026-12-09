@@ -413,6 +413,9 @@ pub fn default_adapter_for() -> AdapterFor {
     })
 }
 
+/// Callback fired when a web search returns validated, non-fenced evidence.
+pub type OnSearchUsed = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// The route runner (port of `WebSearchService.executeRequest`/`runAttempt`).
 #[derive(Clone)]
 pub struct WebSearchService {
@@ -424,6 +427,9 @@ pub struct WebSearchService {
     tracker: Arc<KeyPoolTracker>,
     /// Startup-bound provider-zoo rollout; pinned when the service is built.
     rollout: rollout::WebSearchRolloutPolicy,
+    /// Optional analytics hook called with the winning provider id only after a search returns
+    /// validated, non-fenced evidence (`web_search_used` with `{ search_provider }`).
+    on_search_used: Option<OnSearchUsed>,
 }
 
 impl std::fmt::Debug for WebSearchService {
@@ -447,7 +453,15 @@ impl WebSearchService {
             credentials: None,
             tracker: Arc::new(KeyPoolTracker::new(Arc::new(|| 0))),
             rollout: rollout::WebSearchRolloutPolicy::default(),
+            on_search_used: None,
         }
+    }
+
+    /// Observe successful, validated, non-fenced searches with their winning provider id
+    /// (`trackEvent("web_search_used", { search_provider })`).
+    pub fn with_on_search_used(mut self, callback: OnSearchUsed) -> Self {
+        self.on_search_used = Some(callback);
+        self
     }
 
     /// Read provider keys and existing-auth bindings through main-owned seams.
@@ -794,6 +808,9 @@ impl WebSearchService {
         }
         if cancelled() {
             return Err(web_search_error("cancelled", Some(&provider)));
+        }
+        if let Some(on_used) = &self.on_search_used {
+            on_used(&provider);
         }
         Ok(result)
     }

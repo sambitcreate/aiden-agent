@@ -150,10 +150,13 @@ pub struct Button<S> {
     expanded: Option<bool>,
     /// An ink override (React's `text-tertiary` on a bar/transparent trigger).
     tint: Option<rune::Color>,
+    hover_tint: Option<rune::Color>,
     /// The horizontal padding when it differs from the size's own (`px-1.5`).
     padding: Option<f32>,
     /// The label-to-icon gap when it differs from the size's own (`gap-1`).
     gap: Option<f32>,
+    /// The icon size when it differs from the size's own (`[&_svg]:size-3.5`).
+    icon_px: Option<f32>,
     role: &'static str,
     on_press: Option<Handler<S>>,
 }
@@ -177,8 +180,10 @@ impl<S: 'static> Button<S> {
             pressed: None,
             expanded: None,
             tint: None,
+            hover_tint: None,
             padding: None,
             gap: None,
+            icon_px: None,
             role: "button",
             on_press: None,
         }
@@ -226,6 +231,12 @@ impl<S: 'static> Button<S> {
         self
     }
 
+    /// Draws the icon at `px` instead of the size's own (`[&_svg]:size-3.5` is 14).
+    pub fn icon_size(mut self, px: f32) -> Self {
+        self.icon_px = Some(px);
+        self
+    }
+
     /// The `.96` press scale (`button-press-feedback`); off under Reduce Motion.
     pub fn press_feedback(mut self, reduced: bool) -> Self {
         self.press_feedback = true;
@@ -263,6 +274,13 @@ impl<S: 'static> Button<S> {
         self
     }
 
+    /// The ink while the pointer is over the button (`hover:text-primary` beside a `tint`).
+    /// NOTE S-final3: additive, for dictation History's `text-secondary hover:text-primary` actions.
+    pub fn hover_tint(mut self, ink: rune::Color) -> Self {
+        self.hover_tint = Some(ink);
+        self
+    }
+
     /// Overrides the horizontal padding (`px-1.5` on the chat title trigger).
     pub fn padding(mut self, px: f32) -> Self {
         self.padding = Some(px);
@@ -288,7 +306,8 @@ impl<S: 'static> Button<S> {
 
     /// Builds the element.
     pub fn build(self, p: &Pal, t: &Type) -> El {
-        let (h, size_px, size_gap, icon_size) = self.size.metrics();
+        let (h, size_px, size_gap, size_icon) = self.size.metrics();
+        let icon_size = self.icon_px.unwrap_or(size_icon);
         let (px, gap) = (self.padding.unwrap_or(size_px), self.gap.unwrap_or(size_gap));
         let on = self.pressed.unwrap_or(false) || self.expanded.unwrap_or(false);
         let mut look = look(p, self.variant, on);
@@ -338,7 +357,7 @@ impl<S: 'static> Button<S> {
             // `.glass-surface`: `backdrop-filter: blur(12px) saturate(1.2)`.
             b = b.backdrop_blur(GLASS_BLUR);
         }
-        let hover_ink = (self.variant == Variant::Bar).then_some(p.text);
+        let hover_ink = self.hover_tint.or((self.variant == Variant::Bar).then_some(p.text));
         if hover_ink.is_some() && !look.elevated {
             b = b.hover_group_pointer();
         }

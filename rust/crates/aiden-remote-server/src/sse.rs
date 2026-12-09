@@ -6,6 +6,7 @@
 //! keeps an idle stream open; `onClose(finished)` runs exactly once, with `finished` only after
 //! a clean end was handed to the connection.
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -98,6 +99,30 @@ pub struct SseTiming {
     pub drain_timeout: Duration,
 }
 
+/// A cursor the SSE pump drives (the turn-stream, run and progress cursors all share the pump).
+pub trait SseCursor: Send {
+    /// Next frames.
+    fn pull(&mut self) -> Pull;
+    /// Waits for a change or for the cursor's close.
+    fn changed(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
+    /// Releases the cursor; `finished` after a clean end was delivered.
+    fn close(&mut self, finished: bool);
+}
+
+impl SseCursor for EventCursor {
+    fn pull(&mut self) -> Pull {
+        EventCursor::pull(self)
+    }
+
+    fn changed(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(EventCursor::changed(self))
+    }
+
+    fn close(&mut self, finished: bool) {
+        EventCursor::close(self, finished);
+    }
+}
+
 impl Default for SseTiming {
     fn default() -> Self {
         Self { heartbeat: HEARTBEAT, drain_timeout: DRAIN_TIMEOUT }
@@ -124,13 +149,26 @@ pub fn open_cursor_sse(
     shutdown: CancellationToken,
     on_close: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 ) -> Reply {
+    open_cursor_sse_boxed(Box::new(cursor), timing, shutdown, on_close, Vec::new())
+}
+
+/// [`open_cursor_sse`] over any [`SseCursor`], with headers the stream's protocol adds.
+pub fn open_cursor_sse_boxed(
+    cursor: Box<dyn SseCursor>,
+    timing: SseTiming,
+    shutdown: CancellationToken,
+    on_close: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    extra_headers: Vec<(String, String)>,
+) -> Reply {
     let (sender, receiver) = mpsc::channel(CHANNEL_FRAMES);
     let (finished_tx, finished_rx) = oneshot::channel();
     let abort = Arc::new(AtomicBool::new(false));
     tokio::spawn(pump(cursor, sender, finished_rx, Arc::clone(&abort), timing, shutdown, on_close));
+    let mut headers = sse_headers();
+    headers.extend(extra_headers);
     Reply {
         status: 200,
-        headers: sse_headers(),
+        headers,
         body: ReplyBody::Sse(SseBody { receiver, finished: Some(finished_tx), abort, aborted: false }),
     }
 }
@@ -143,7 +181,7 @@ enum Step {
 }
 
 async fn pump(
-    mut cursor: EventCursor,
+    mut cursor: Box<dyn SseCursor>,
     sender: mpsc::Sender<Chunk>,
     finished: oneshot::Receiver<()>,
     abort: Arc<AtomicBool>,
@@ -237,4 +275,112 @@ async fn pump(
     if let Some(on_close) = on_close {
         on_close(delivered);
     }
+}
+
+/// The response body of a host feed (`GET /host/events`), fed by [`aiden_remote_host::host_feed::HostFeedService`].
+pub struct HostFeedBody {
+    receiver: mpsc::UnboundedReceiver<Chunk>,
+    finished: Option<oneshot::Sender<()>>,
+    abort: Arc<AtomicBool>,
+    aborted: bool,
+}
+
+impl HostFeedBody {
+    /// The next frame (tests read the stream without a socket).
+    pub async fn next_frame(&mut self) -> Option<Bytes> {
+        match self.receiver.recv().await {
+            Some(Chunk::Frame(bytes)) => Some(bytes),
+            None => {
+                if self.abort.load(Ordering::SeqCst) {
+                    self.aborted = true;
+                } else if let Some(done) = self.finished.take() {
+                    done.send(()).ok();
+                }
+                None
+            }
+        }
+    }
+
+    /// Whether the feed was destroyed (revocation or server stop).
+    pub fn was_aborted(&self) -> bool {
+        self.aborted
+    }
+}
+
+impl Body for HostFeedBody {
+    type Data = Bytes;
+    type Error = SseAborted;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, SseAborted>>> {
+        match self.receiver.poll_recv(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Chunk::Frame(bytes))) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            Poll::Ready(None) => {
+                if self.abort.load(Ordering::SeqCst) {
+                    self.aborted = true;
+                    return Poll::Ready(Some(Err(SseAborted)));
+                }
+                if let Some(done) = self.finished.take() {
+                    done.send(()).ok();
+                }
+                Poll::Ready(None)
+            }
+        }
+    }
+}
+
+struct ChannelSink {
+    sender: mpsc::UnboundedSender<Chunk>,
+    destroyed: AtomicBool,
+    /// `response.destroy()` aborts the body instead of ending it cleanly.
+    abort: Arc<AtomicBool>,
+}
+
+impl aiden_remote_host::host_feed::HostFeedSink for ChannelSink {
+    fn write_head(&self, _status: u16, _headers: &[(String, String)]) {}
+    fn write(&self, frame: &str) -> bool {
+        self.sender.send(Chunk::Frame(Bytes::from(frame.to_owned()))).is_ok()
+    }
+    fn end(&self) {
+        self.destroyed.store(true, Ordering::SeqCst);
+    }
+    fn destroy(&self) {
+        self.destroyed.store(true, Ordering::SeqCst);
+        self.abort.store(true, Ordering::SeqCst);
+        self.sender.send(Chunk::Frame(Bytes::new())).ok();
+    }
+    fn is_destroyed(&self) -> bool {
+        self.destroyed.load(Ordering::SeqCst)
+    }
+}
+
+/// Opens a live host feed (`hostFeed.open`): refresh, run the revocation fence `admit`, then the
+/// 200 reply with the service's subscription writing frames into it. As in TS, nothing is written
+/// before the fence passes: a failed opening read or a revocation that won while the feed was
+/// opening answers with that error instead of a 200 stream. `shutdown` ends the subscription.
+/// The service's own heartbeat frames keep an idle stream open.
+pub async fn open_host_feed_sse(
+    service: Arc<aiden_remote_host::host_feed::HostFeedService>,
+    device: aiden_remote_host::host_feed::HostFeedDevice,
+    cursor: Option<String>,
+    admit: Box<dyn FnOnce() -> aiden_remote_host::HostResult<()> + Send>,
+    shutdown: CancellationToken,
+) -> aiden_remote_host::HostResult<Reply> {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let (finished_tx, _finished_rx) = oneshot::channel();
+    let abort = Arc::new(AtomicBool::new(false));
+    let sink = Arc::new(ChannelSink { sender, destroyed: AtomicBool::new(false), abort: Arc::clone(&abort) });
+    let sink_for_open: Arc<dyn aiden_remote_host::host_feed::HostFeedSink> = sink;
+    service.open(&device, cursor.as_deref(), sink_for_open, admit).await?;
+    let revoke = Arc::clone(&service);
+    let revoked_device = device.id.clone();
+    tokio::spawn(async move {
+        shutdown.cancelled().await;
+        revoke.revoke_device(&revoked_device);
+    });
+    Ok(Reply {
+        status: 200,
+        headers: sse_headers(),
+        body: ReplyBody::HostFeed(HostFeedBody { receiver, finished: Some(finished_tx), abort, aborted: false }),
+    })
 }

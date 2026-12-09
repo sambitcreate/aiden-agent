@@ -85,6 +85,9 @@ impl ApprovalsHost for SlotHost {
 }
 
 impl ComposerHost for SlotHost {
+    fn voice_input(&self) -> Option<aiden_feature_composer::ComposerVoiceInput> {
+        self.composer.voice_input()
+    }
     fn composer(&self) -> &ComposerState {
         self.composer.composer()
     }

@@ -17,6 +17,7 @@ aiden-json.workspace = true
 aiden-keymap.workspace = true
 aiden-approvals.workspace = true
 aiden-generation-core.workspace = true
+aiden-hooks.workspace = true
 aiden-limits.workspace = true
 aiden-mcp.workspace = true
 aiden-shared.workspace = true

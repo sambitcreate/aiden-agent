@@ -632,3 +632,88 @@ impl EncryptedPiCredentialStore {
         })
     }
 }
+
+/// Stored-id prefix for image-generation keys (`main/services/image-generation/credential-view.ts`).
+///
+/// Deliberately never equals an inference provider id, so an image key can never authorize chat,
+/// and [`ImageCredentialView`] can never read a chat key such as `openrouter`.
+pub const IMAGE_CREDENTIAL_PREFIX: &str = "aiden-internal:image-gen:";
+
+/// Image-generation provider ids (`renderer/shared/image-generation/types.ts`).
+pub const IMAGE_GENERATION_PROVIDER_IDS: [&str; 3] = ["openrouter", "replicate", "fal"];
+
+/// Whether `provider_id` is one of the image-generation providers.
+#[must_use]
+pub fn is_image_generation_provider_id(provider_id: &str) -> bool {
+    IMAGE_GENERATION_PROVIDER_IDS.contains(&provider_id)
+}
+
+/// Maps an image-generation provider id to its namespaced stored id.
+#[must_use]
+pub fn image_credential_stored_id(provider_id: &str) -> String {
+    format!("{IMAGE_CREDENTIAL_PREFIX}{provider_id}")
+}
+
+fn image_slot_outside(provider_id: &str) -> SecretsError {
+    let prefix: String = provider_id.chars().take(64).collect();
+    SecretsError::msg(format!("Image generation has no credential slot for \"{prefix}\"."))
+}
+
+/// Namespaced view over the shared encrypted credential store (`createImageCredentialView`).
+///
+/// Provider id `p` maps to `aiden-internal:image-gen:<p>`, only the three image providers have a
+/// slot, and every other stored credential is invisible.
+#[derive(Clone)]
+pub struct ImageCredentialView {
+    base: EncryptedPiCredentialStore,
+}
+
+impl ImageCredentialView {
+    #[must_use]
+    pub fn new(base: EncryptedPiCredentialStore) -> Self {
+        Self { base }
+    }
+
+    pub fn read(&self, provider_id: &str, signal: Option<&AbortSignal>) -> Result<Option<Credential>, SecretsError> {
+        if !is_image_generation_provider_id(provider_id) {
+            return Ok(None);
+        }
+        self.base.read(&image_credential_stored_id(provider_id), signal)
+    }
+
+    pub fn list(&self, signal: Option<&AbortSignal>) -> Result<Vec<CredentialInfo>, SecretsError> {
+        let stored = self.base.list(signal)?;
+        let mut visible = Vec::new();
+        for info in stored {
+            let Some(provider_id) = info.provider_id.strip_prefix(IMAGE_CREDENTIAL_PREFIX) else {
+                continue;
+            };
+            if is_image_generation_provider_id(provider_id) {
+                visible.push(CredentialInfo {
+                    provider_id: provider_id.to_owned(),
+                    credential_type: info.credential_type,
+                });
+            }
+        }
+        Ok(visible)
+    }
+
+    pub fn modify(
+        &self,
+        provider_id: &str,
+        modifier: Modifier,
+        signal: Option<&AbortSignal>,
+    ) -> Result<Option<Credential>, SecretsError> {
+        if !is_image_generation_provider_id(provider_id) {
+            return Err(image_slot_outside(provider_id));
+        }
+        self.base.modify(&image_credential_stored_id(provider_id), modifier, signal)
+    }
+
+    pub fn delete(&self, provider_id: &str, signal: Option<&AbortSignal>) -> Result<(), SecretsError> {
+        if !is_image_generation_provider_id(provider_id) {
+            return Err(image_slot_outside(provider_id));
+        }
+        self.base.delete(&image_credential_stored_id(provider_id), signal)
+    }
+}

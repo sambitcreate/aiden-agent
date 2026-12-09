@@ -285,21 +285,44 @@ fn the_first_message_envelope_refuses_identities_it_cannot_own() {
 }
 
 #[test]
-fn first_message_worktree_requests_wait_for_their_milestone() {
+fn first_message_worktree_requests_belong_to_their_draft_and_workspace() {
     let worktree = json!({
         "sourceWorkspaceId": "w",
         "baseRef": "HEAD",
         "fromOrigin": true,
         "idempotencyKey": DRAFT_ID,
     });
-    let refused = parse_chat_first_message(Some(&json!({
+    let parsed = parse_chat_first_message(Some(&json!({
         "draftId": DRAFT_ID,
         "workspaceId": "w",
         "turnId": "turn-1",
         "worktree": worktree,
         "message": { "role": "user", "content": "hi" },
-    })));
-    assert_eq!(refused.expect_err("refused").message, "Worktree chats are not available in this build.");
+    })))
+    .expect("a worktree request from its own draft");
+    assert_eq!(parsed.worktree.expect("kept").base_ref, "HEAD");
+    for (field, value) in
+        [("sourceWorkspaceId", json!("other")), ("idempotencyKey", json!("22222222-2222-4222-8222-222222222222"))]
+    {
+        let mut request = json!({
+            "sourceWorkspaceId": "w",
+            "baseRef": "HEAD",
+            "fromOrigin": true,
+            "idempotencyKey": DRAFT_ID,
+        });
+        request.as_object_mut().unwrap().insert(field, value);
+        assert!(
+            parse_chat_first_message(Some(&json!({
+                "draftId": DRAFT_ID,
+                "workspaceId": "w",
+                "turnId": "turn-1",
+                "worktree": request,
+                "message": { "role": "user", "content": "hi" },
+            })))
+            .is_err(),
+            "{field} must belong to the draft"
+        );
+    }
     let temporary = parse_chat_first_message(Some(&json!({
         "draftId": DRAFT_ID,
         "workspaceId": "w",

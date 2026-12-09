@@ -229,8 +229,8 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
             .map(|_| "This workspace's folder is missing.".to_owned()))
     }
 
-    fn assert_managed_worktree_admission(&self, _workspace: &Object) -> AppResult<()> {
-        Ok(())
+    fn assert_managed_worktree_admission(&self, workspace: &Object) -> AppResult<()> {
+        crate::worktree_send::assert_workspace_admission(workspace)
     }
 
     fn delete_tool_outputs(&self, chat_id: &str) -> AppResult<()> {

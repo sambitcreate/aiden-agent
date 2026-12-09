@@ -591,26 +591,30 @@ fn apply_overrides(s: &mut App, overrides: &KeybindingOverrides) {
 }
 
 /// `reconcileGlobalShortcuts` over the app's Rune registrations.
-fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutReconcileResult<()> {
+fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutReconcileResult<CommandId> {
     let bindings = effective_bindings(overrides, None);
     // `RuntimeProfile.globalShortcutsEnabled`: production, or development with
     // `AIDEN_DEV_GLOBAL_SHORTCUTS=1` (`main/runtime-profile-core.ts`).
     let globals_enabled = (!aiden_profile::is_development_runtime(&s.env.env_snapshot, !cfg!(debug_assertions))
         || s.env.env_snapshot.get("AIDEN_DEV_GLOBAL_SHORTCUTS").map(str::trim) == Some("1"))
         && !s.menu.recording_suspended;
-    let desired: Vec<DesiredGlobalShortcut<()>> = COMMANDS
+    let desired: Vec<DesiredGlobalShortcut<CommandId>> = COMMANDS
         .iter()
         .filter(|definition| definition.global)
         .map(|definition| {
-            let accelerator = if globals_enabled && definition.id == CommandId::QuickChatToggle {
+            // NOTE R-voice: `dictation.toggle` (off by default; on once the user binds it) runs
+            // `toggleDictation` like Quick Chat's toggle.
+            let accelerator = if globals_enabled
+                && matches!(definition.id, CommandId::QuickChatToggle | CommandId::DictationToggle)
+            {
                 bindings.get(definition.id).and_then(normalize_accelerator)
             } else {
                 None
             };
-            DesiredGlobalShortcut { command_id: definition.id, accelerator, handler: () }
+            DesiredGlobalShortcut { command_id: definition.id, accelerator, handler: definition.id }
         })
         .collect();
-    let current: BTreeMap<CommandId, RegisteredGlobalShortcut<()>> = s
+    let current: BTreeMap<CommandId, RegisteredGlobalShortcut<CommandId>> = s
         .menu
         .registered
         .keys()
@@ -623,7 +627,7 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
         })
         .map(|definition| {
             let accelerator = bindings.get(definition.id).unwrap_or_default().to_owned();
-            (definition.id, RegisteredGlobalShortcut { command_id: definition.id, accelerator, handler: () })
+            (definition.id, RegisteredGlobalShortcut { command_id: definition.id, accelerator, handler: definition.id })
         })
         .collect();
     let mut port = RuneShortcutPort { handle: s.menu.handle.clone(), registered: &mut s.menu.registered };
@@ -639,15 +643,21 @@ struct RuneShortcutPort<'a> {
     registered: &'a mut BTreeMap<String, rune::ShortcutId>,
 }
 
-impl ShortcutRegistrationPort<()> for RuneShortcutPort<'_> {
-    fn register(&mut self, accelerator: &str, _handler: &()) -> bool {
+impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
+    fn register(&mut self, accelerator: &str, handler: &CommandId) -> bool {
         let Some(handle) = &self.handle else {
             // Headless (`AppHarness`): there is no host to claim a chord; the reconcile still
             // runs and reports what it would own.
             return true;
         };
         let Ok(shortcut) = accelerator.parse::<Shortcut>() else { return false };
-        match handle.register_shortcut(shortcut, |s: &mut App, _tx: &mut Tx| {
+        let command = *handler;
+        match handle.register_shortcut(shortcut, move |s: &mut App, _tx: &mut Tx| {
+            if command == CommandId::DictationToggle {
+                // `toggleDictation`: the pill records without activating Aiden.
+                crate::dictation::toggle(s);
+                return;
+            }
             // Quick Chat runs in its own `launcher_panel()` secondary window: toggling it
             // opens/hides that panel without activating or raising the main window.
             crate::quick_chat::toggle(s, aiden_shell_core::quick_chat::QuickChatOpenSource::Hotkey);

@@ -13,22 +13,27 @@ use aiden_core::{Clock, Platform};
 use aiden_feature_settings::remote_access::{
     RemoteApprovedRootView, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView,
     RemotePairingBootstrapView, RemotePairingStatusState, RemotePairingStatusView, RemotePairingTransport,
-    RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView,
+    RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview,
 };
 use aiden_profile::{HostProbe, RealHost, RuntimeProfileId};
 use aiden_remote_crypto::{OsRandom, RandomSource};
+use aiden_remote_host::approved_roots::{AddFolderOptions, ApprovedRootService, ApprovedRootStore};
+use aiden_remote_host::handles::{SystemFilesystem, now_millis};
 use aiden_remote_host::lan_hostname::{LanHostnames, LanPlatform, lan_hostnames};
 use aiden_remote_host::lan_ports::default_lan_port;
 use aiden_remote_host::pairing::{PairingState, PairingTransport};
+use aiden_remote_host::pairing_requests::{
+    PairingRequestDecision, PairingRequestNotifier, PairingRequestNotifierDependencies, PairingRequestSettingsStore,
+};
 use aiden_remote_host::state::{
     ConnectionMode, DataStoreStateStorage, StateDocument, StateRegistry, SystemStateDependencies, create_default_state,
 };
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::access::{
-    AccessStatus, BonjourFailure, BonjourInput, BonjourPublisher, NoTailscale, RemoteAccessOptions,
-    RemoteAccessService, ServedIdentity, SetupReview, SystemBonjour,
+    AccessStatus, BonjourFailure, BonjourInput, BonjourPublisher, RemoteAccessOptions, RemoteAccessService,
+    ServedIdentity, SetupReview, SystemBonjour,
 };
-use aiden_remote_server::router::RequestLog;
+use aiden_remote_server::router::{RequestLog, RouterExtensions};
 use aiden_remote_server::server::BindMode;
 use aiden_remote_server::sse::SseTiming;
 use aiden_remote_tls::{TlsIdentityOptions, load_or_create_tls_identity};
@@ -165,27 +170,195 @@ pub struct DesktopRemoteHost {
     config: DesktopRemoteConfig,
     inner: Mutex<Option<InitializedRemote>>,
     cached: Mutex<Option<RemoteSettingsSnapshot>>,
+    /// The device-local "Accept connection requests" choice (its own file, never the state doc).
+    pairing_settings: Arc<PairingRequestSettingsStore>,
+    accepting_pairing_requests: Arc<Mutex<Option<bool>>>,
     /// The desktop's chats/streams/models/workspaces/usage API, attached by `App::start` once the
     /// generation service has started. `None` until then (only the shell routes would build).
     runtime: Mutex<Option<Arc<crate::remote_api::DesktopRemoteRuntime>>>,
+    /// The same runtime handle for closures built before `attach_runtime` (connection-request
+    /// revocation runs the desktop's runtime transaction, like TS `pairingRequestSettings`).
+    runtime_cell: Arc<Mutex<Option<Arc<crate::remote_api::DesktopRemoteRuntime>>>>,
+    /// NOTE R-sched-B: the memoized workspace API the Remote listener serves, shared with the
+    /// MCP server's tools (TS `remoteWorkspaceApi`), and the MCP host stopped on quit.
+    mcp_api: Mutex<Option<aiden_remote_server::access::WorkspaceApiBuilder>>,
+    mcp_host: Mutex<Option<Arc<aiden_mcp_server::AidenMcpHost>>>,
+}
+
+/// NOTE R-sched-B: what the MCP server needs from the Remote runtime (`createRuntime`'s `state`,
+/// `remoteWorkspaceApi` and `revokeDevice`).
+pub struct McpRemoteParts {
+    pub registry: Arc<StateRegistry>,
+    pub workspace_api: Option<aiden_remote_server::access::WorkspaceApiBuilder>,
+    pub runtime: Option<Arc<crate::remote_api::DesktopRemoteRuntime>>,
 }
 
 struct InitializedRemote {
     registry: Arc<StateRegistry>,
     service: Arc<RemoteAccessService>,
+    tailscale: Arc<aiden_remote_server::tailscale::TailscaleController>,
 }
 
 impl DesktopRemoteHost {
     /// Creates the host handle without touching disk or binding any port.
     pub fn new(config: DesktopRemoteConfig) -> Self {
-        Self { config, inner: Mutex::new(None), cached: Mutex::new(None), runtime: Mutex::new(None) }
+        let pairing_settings = Arc::new(PairingRequestSettingsStore::new(&config.user_data));
+        Self {
+            config,
+            inner: Mutex::new(None),
+            cached: Mutex::new(None),
+            pairing_settings,
+            accepting_pairing_requests: Arc::new(Mutex::new(None)),
+            runtime: Mutex::new(None),
+            runtime_cell: Arc::new(Mutex::new(None)),
+            mcp_api: Mutex::new(None),
+            mcp_host: Mutex::new(None),
+        }
+    }
+
+    /// NOTE R-sched-B: the state registry, workspace API and runtime the MCP server shares with
+    /// Remote Access (builds the Remote registry on first use, never a listener).
+    pub fn mcp_parts(&self, runtime: &tokio::runtime::Runtime) -> Result<McpRemoteParts, String> {
+        let init = self.ensure_initialized(runtime)?;
+        Ok(McpRemoteParts {
+            registry: init.registry,
+            workspace_api: self.mcp_api.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            runtime: self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+        })
+    }
+
+    /// NOTE R-sched-B: the MCP host [`Self::stop_and_settle`] stops on quit (TS
+    /// `stopAidenRemoteServiceAndSettle` stops `runtime.mcp` first).
+    pub fn set_mcp_host(&self, host: Arc<aiden_mcp_server::AidenMcpHost>) {
+        *self.mcp_host.lock().unwrap_or_else(PoisonError::into_inner) = Some(host);
+    }
+
+    /// The persisted "Accept connection requests" choice (first run: off).
+    pub fn accepting_pairing_requests(&self) -> bool {
+        let mut cached = self.accepting_pairing_requests.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(value) = *cached {
+            return value;
+        }
+        let value = self.pairing_settings.load().unwrap_or(false);
+        *cached = Some(value);
+        value
+    }
+
+    /// `remote:setAcceptPairingRequests`: persist, then cancel open requests when turned off.
+    pub fn set_accept_pairing_requests(&self, accept: bool) -> Result<(), String> {
+        self.pairing_settings.save(accept).map_err(|error| error.to_string())?;
+        *self.accepting_pairing_requests.lock().unwrap_or_else(PoisonError::into_inner) = Some(accept);
+        if !accept && let Some(init) = self.inner.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            init.service.cancel_open_pairing_requests();
+        }
+        Ok(())
+    }
+
+    /// Pending connection requests for the app-wide approval sheet.
+    pub fn pairing_request_prompts(&self) -> Vec<aiden_feature_settings::remote_access::RemotePairingRequestPrompt> {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(init) = guard.as_ref() else {
+            return Vec::new();
+        };
+        init.service
+            .list_pairing_requests()
+            .into_iter()
+            .map(|prompt| aiden_feature_settings::remote_access::RemotePairingRequestPrompt {
+                request_id: prompt.request_id,
+                device_name: prompt.device_name,
+                device_type: prompt.device_type.as_str().to_owned(),
+                transport: prompt.transport.as_str().to_owned(),
+                match_code: prompt.match_code,
+                expires_at: prompt.expires_at,
+                approving: prompt.approving,
+            })
+            .collect()
+    }
+
+    /// `remote:respondPairingRequest`.
+    pub fn respond_pairing_request(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        request_id: &str,
+        decision: bool,
+    ) -> Result<Option<aiden_remote_host::pairing_requests::PairingRequestDecisionResult>, String> {
+        let service = {
+            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref().map(|init| Arc::clone(&init.service))
+        };
+        let Some(service) = service else {
+            return Ok(None);
+        };
+        runtime
+            .block_on(service.respond_pairing_request(
+                request_id,
+                if decision { PairingRequestDecision::Allow } else { PairingRequestDecision::Deny },
+            ))
+            .map_err(|error| error.to_string())
+    }
+
+    /// `remote:tailscaleConnect`.
+    pub fn connect_tailscale(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteSettingsSnapshot, String> {
+        let init = self.ensure_initialized(runtime)?;
+        runtime.block_on(init.service.connect_tailscale()).map_err(|error| error.to_string())?;
+        Ok(self.refresh_cached(runtime))
+    }
+
+    /// `remote:tailscaleDisconnect`.
+    pub fn disconnect_tailscale(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteSettingsSnapshot, String> {
+        let init = self.ensure_initialized(runtime)?;
+        runtime.block_on(init.service.disconnect_tailscale()).map_err(|error| error.to_string())?;
+        Ok(self.refresh_cached(runtime))
+    }
+
+    /// `remote:tailscaleReviewTakeover`.
+    pub fn review_tailscale_takeover(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteTakeoverReview, String> {
+        let init = self.ensure_initialized(runtime)?;
+        let doc = runtime.block_on(init.registry.snapshot()).map_err(|error| error.to_string())?;
+        let target = tailscale_target(&doc);
+        let review = runtime.block_on(init.tailscale.review_takeover(&target, doc.tailscale_ownership.as_ref()))?;
+        Ok(RemoteTakeoverReview { token: review.token, expires_at: review.expires_at })
+    }
+
+    /// `remote:tailscaleTakeOver`.
+    pub fn take_over_tailscale(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        token: &str,
+    ) -> Result<RemoteSettingsSnapshot, String> {
+        let init = self.ensure_initialized(runtime)?;
+        let doc = runtime.block_on(init.registry.snapshot()).map_err(|error| error.to_string())?;
+        let target = tailscale_target(&doc);
+        let registry = Arc::clone(&init.registry);
+        let persist: Arc<
+            dyn Fn(
+                    aiden_remote_host::state::TailscaleOwnership,
+                ) -> aiden_remote_host::util::BoxFut<'static, Result<(), String>>
+                + Send
+                + Sync,
+        > = Arc::new(move |ownership| {
+            let registry = Arc::clone(&registry);
+            Box::pin(async move {
+                registry.commit_tailscale_outcome(Some(ownership)).await.map_err(|error| error.to_string())
+            })
+        });
+        runtime.block_on(init.tailscale.take_over(&target, token, persist))?;
+        Ok(self.refresh_cached(runtime))
+    }
+
+    /// `remote:tailscaleReconcile`.
+    pub fn reconcile_tailscale(&self, runtime: &tokio::runtime::Runtime) -> Result<RemoteSettingsSnapshot, String> {
+        let init = self.ensure_initialized(runtime)?;
+        runtime.block_on(init.tailscale.reconcile_pending_outcome())?;
+        Ok(self.refresh_cached(runtime))
     }
 
     /// Attaches the desktop's workspace API (built from its own stores and generation service).
     /// Runs before [`Self::start_if_enabled`], so a persisted `enabled:true` host serves chats,
     /// streams, workspaces, models and usage from its first listener.
     pub fn attach_runtime(&self, runtime: Arc<crate::remote_api::DesktopRemoteRuntime>) {
-        *self.runtime.lock().unwrap_or_else(PoisonError::into_inner) = Some(runtime);
+        *self.runtime.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&runtime));
+        *self.runtime_cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(runtime);
     }
 
     /// Whether `stream_id` is a paired phone's live run on this desktop: the window shows it, may
@@ -239,6 +412,11 @@ impl DesktopRemoteHost {
 
     /// Stops listeners and Bonjour cleanly on quit.
     pub fn stop_and_settle(&self, runtime: &tokio::runtime::Runtime) {
+        // NOTE R-sched-B: the MCP server stops first, as TS `stopAidenRemoteServiceAndSettle`.
+        let mcp = self.mcp_host.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(mcp) = mcp {
+            runtime.block_on(mcp.stop());
+        }
         let service = {
             let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard.as_ref().map(|init| Arc::clone(&init.service))
@@ -268,17 +446,23 @@ impl DesktopRemoteHost {
     /// Remote Access has never been enabled.
     pub fn snapshot(&self, runtime: Option<&tokio::runtime::Runtime>) -> RemoteSettingsSnapshot {
         if let Some(snap) = self.cached.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-            return snap;
+            return self.apply_local_settings(snap);
         }
         if let Some(rt) = runtime
             && self.inner.lock().unwrap_or_else(PoisonError::into_inner).is_some()
         {
             self.refresh_cached(rt);
             if let Some(snap) = self.cached.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-                return snap;
+                return self.apply_local_settings(snap);
             }
         }
-        default_disabled_snapshot(self.config.profile)
+        self.apply_local_settings(default_disabled_snapshot(self.config.profile))
+    }
+
+    /// Fields the desktop owns outside the strict Remote state document.
+    fn apply_local_settings(&self, mut snapshot: RemoteSettingsSnapshot) -> RemoteSettingsSnapshot {
+        snapshot.status.accept_pairing_requests = Some(self.accepting_pairing_requests());
+        snapshot
     }
 
     pub fn set_enabled(
@@ -288,6 +472,48 @@ impl DesktopRemoteHost {
     ) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
         runtime.block_on(init.service.set_enabled(enabled)).map_err(|e| e.to_string())?;
+        Ok(self.refresh_cached(runtime))
+    }
+
+    /// `remote:addApprovedRoot`: approve `folder` for paired devices and refresh the snapshot.
+    pub fn add_approved_root(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        folder: &std::path::Path,
+        home: &std::path::Path,
+    ) -> Result<RemoteSettingsSnapshot, String> {
+        let init = self.ensure_initialized(runtime)?;
+        let store: Arc<dyn ApprovedRootStore> = init.registry.clone();
+        let home = home.to_string_lossy().into_owned();
+        let service = ApprovedRootService::new(
+            store,
+            Arc::new(SystemFilesystem),
+            Arc::new(now_millis),
+            Arc::new(OsRandom),
+            Arc::new(move || home.clone()),
+        );
+        runtime
+            .block_on(service.add_local_folder(&folder.to_string_lossy(), AddFolderOptions::default()))
+            .map_err(|error| error.to_string())?;
+        Ok(self.refresh_cached(runtime))
+    }
+
+    /// `remote:removeApprovedRoot`.
+    pub fn remove_approved_root(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        root_id: &str,
+    ) -> Result<RemoteSettingsSnapshot, String> {
+        let init = self.ensure_initialized(runtime)?;
+        let store: Arc<dyn ApprovedRootStore> = init.registry.clone();
+        let service = ApprovedRootService::new(
+            store,
+            Arc::new(SystemFilesystem),
+            Arc::new(now_millis),
+            Arc::new(OsRandom),
+            Arc::new(String::new),
+        );
+        runtime.block_on(service.remove_local_root(root_id, None)).map_err(|error| error.to_string())?;
         Ok(self.refresh_cached(runtime))
     }
 
@@ -406,14 +632,20 @@ impl DesktopRemoteHost {
             Some(project_snapshot(doc, status, pairing))
         });
         let result = snap.unwrap_or_else(|| default_disabled_snapshot(self.config.profile));
+        let result = self.apply_local_settings(result);
         *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(result.clone());
         result
     }
 
     fn ensure_initialized(&self, runtime: &tokio::runtime::Runtime) -> Result<InitializedRemote, String> {
+        let runtime_handle = runtime.handle().clone();
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(ref init) = *guard {
-            return Ok(InitializedRemote { registry: Arc::clone(&init.registry), service: Arc::clone(&init.service) });
+            return Ok(InitializedRemote {
+                registry: Arc::clone(&init.registry),
+                service: Arc::clone(&init.service),
+                tailscale: Arc::clone(&init.tailscale),
+            });
         }
         let random: Arc<dyn RandomSource> = Arc::new(OsRandom);
         let default_port = default_lan_port(self.config.profile);
@@ -487,7 +719,28 @@ impl DesktopRemoteHost {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .map(|runtime| runtime.workspace_api(Arc::clone(&registry)));
+        // NOTE R-sched-B: the MCP tools read the same memoized API.
+        *self.mcp_api.lock().unwrap_or_else(PoisonError::into_inner) = workspace_api.clone();
         let clock = Arc::clone(&self.config.clock);
+        let tailscale =
+            aiden_remote_server::tailscale::TailscaleController::new(
+                aiden_remote_server::tailscale::SystemTailscaleRunner::detect(
+                    if self.config.platform == Platform::MacOs { "darwin" } else { "linux" },
+                ),
+                aiden_remote_server::tailscale::ControllerOptions {
+                    now: {
+                        let clock = Arc::clone(&self.config.clock);
+                        Arc::new(move || clock.now_ms())
+                    },
+                    monotonic_now: {
+                        let clock = Arc::clone(&self.config.clock);
+                        Arc::new(move || clock.now_ms())
+                    },
+                    outcome_store: Some(Arc::new(RegistryOutcomeStore { registry: Arc::clone(&registry) })),
+                    ..Default::default()
+                },
+            );
+        let tailscale_port: Arc<dyn aiden_remote_server::access::TailscalePort> = Arc::new(Arc::clone(&tailscale));
         let service = Arc::new(RemoteAccessService::new(RemoteAccessOptions {
             state: Arc::clone(&registry),
             app_version: self.config.app_version.clone(),
@@ -497,7 +750,7 @@ impl DesktopRemoteHost {
             host_kind: "desktop",
             load_identity,
             resolve_endpoint_pin: None,
-            tailscale: Arc::new(NoTailscale),
+            tailscale: tailscale_port,
             bonjour,
             workspace_api,
             port_candidates: None,
@@ -514,9 +767,178 @@ impl DesktopRemoteHost {
             },
             sse: SseTiming::default(),
         }));
-        let init = InitializedRemote { registry: Arc::clone(&registry), service: Arc::clone(&service) };
-        *guard = Some(InitializedRemote { registry, service });
+        // Desktop connection requests: their own device-local setting lives in
+        // `pairingRequestSettings`, and the service owns the request lifecycle (TS
+        // `new AidenRemotePairingRequestService`), including revocation through the desktop's
+        // runtime transaction.
+        let instance_id =
+            runtime.block_on(registry.snapshot()).map(|doc| doc.instance_id).unwrap_or_else(|_| names.endpoint.clone());
+        let remote_instance_id = instance_id.clone();
+        // The pairing-request notifier needs the live service: fill this slot once both exist.
+        let notifier_slot: Arc<Mutex<Option<Arc<PairingRequestNotifier>>>> = Arc::new(Mutex::new(None));
+        let changed_slot = Arc::clone(&notifier_slot);
+        let settings_store = Arc::clone(&self.pairing_settings);
+        // NOTE R-hooksgoals: compile fix (E0382), the save closure owns its own handle.
+        let save_settings_store = Arc::clone(&self.pairing_settings);
+        let revoke_registry = Arc::clone(&registry);
+        let revoke_api = Arc::clone(&self.runtime_cell);
+        service.with_pairing_requests(aiden_remote_server::access::PairingRequestSettingsPort {
+            load: Arc::new(move || {
+                let store = Arc::clone(&settings_store);
+                Box::pin(async move { store.load().map_err(|error| error.to_string()) })
+            }),
+            save: Arc::new(move |accept: bool| {
+                let store = Arc::clone(&save_settings_store);
+                Box::pin(async move { store.save(accept).map_err(|error| error.to_string()) })
+            }),
+            revoke_device: Arc::new(move |device_id: String| {
+                let registry = Arc::clone(&revoke_registry);
+                let api = revoke_api.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                Box::pin(async move {
+                    match api {
+                        Some(api) => api.revoke_device(&registry, &device_id).await,
+                        None => registry.revoke_device(&device_id).await.map_err(|error| error.to_string()),
+                    }
+                })
+            }),
+            notify_changed: Some(Arc::new(move || {
+                let notifier = changed_slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                if let Some(notifier) = notifier {
+                    notifier.notify();
+                }
+            })),
+            notify_pairing_changed: None,
+        });
+        // Serve `/pairing/requests*`, the workspace CRUD/browser and the workspace read
+        // projection (with cached Git summaries) from this desktop host.
+        let desktop_runtime = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let remote_workspaces = desktop_runtime.as_ref().map(|runtime| {
+            runtime.remote_workspaces(remote_instance_id.clone(), Arc::clone(&registry), runtime_handle.clone())
+        });
+        let mut extensions = RouterExtensions::default();
+        if let Some(workspaces) = remote_workspaces {
+            extensions.workspaces = Some(workspaces.management());
+            extensions.workspace_read = Some(workspaces.reads());
+            extensions.workspace_browser = Some(workspaces.browser());
+            extensions.files = Some(workspaces.files());
+            extensions.git = Some(workspaces.git());
+        }
+        // `/runs/*` over this host's run journal, and the progress channel over its durable task
+        // state. Both are built once per runtime and share the lifecycle `RunRecorders` feeds.
+        if let Some(runtime) = &desktop_runtime {
+            extensions.host_runs = Some(runtime.host_run_service());
+            // `GET /host/events`: the live host feed, as `aiden serve` serves it.
+            extensions.host_feed_live = Some(runtime.host_feed());
+            extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
+            let progress = runtime.chat_progress_service(Arc::clone(&registry), remote_instance_id.clone());
+            extensions.progress_port =
+                Some(Arc::new(aiden_remote_server::progress_events_sse::ServiceProgressPort { service: progress }));
+            // `/memory/settings` and `POST /providers`, as the TS desktop host serves them.
+            extensions.memory_settings = Some(runtime.memory_settings());
+            // NOTE R-remote/F5: `/scheduled-tasks*` and `/server/keep-awake`.
+            extensions.schedules = Some(runtime.schedules());
+            extensions.providers = runtime.provider_creation();
+        }
+        service.set_router_extensions(extensions);
+        // System notifications for connection requests: the same title/body the Electron app
+        // shows, delivered through the platform backend.
+        let service_prompts = Arc::clone(&service);
+        let notifier = Arc::new(PairingRequestNotifier::new(PairingRequestNotifierDependencies {
+            list: Arc::new(move || service_prompts.list_pairing_requests()),
+            broadcast: Arc::new(|| {}),
+            system: Arc::new(crate::notifications::SystemNotifications::new()),
+            focus_app: Arc::new(|| {}),
+            host_noun: if self.config.platform == Platform::MacOs { "Mac" } else { "Linux" }.to_owned(),
+            on_error: Some(Arc::new(|stage: &str| {
+                eprintln!("Aiden Remote pairing-request notification failed: {stage}");
+            })),
+        }));
+        *notifier_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(notifier);
+        let init = InitializedRemote { registry: Arc::clone(&registry), service: Arc::clone(&service), tailscale };
+        *guard = Some(InitializedRemote {
+            registry: Arc::clone(&init.registry),
+            service: Arc::clone(&init.service),
+            tailscale: Arc::clone(&init.tailscale),
+        });
         Ok(init)
+    }
+}
+
+/// `tailscaleLoopbackTarget(lanPort)`.
+fn tailscale_target(state: &StateDocument) -> String {
+    format!("http://127.0.0.1:{}/api/aiden/v1", aiden_remote_server::access::tailscale_loopback_port(state.lan_port))
+}
+
+/// The durable pending-outcome record in `aiden-remote-v1.json`.
+struct RegistryOutcomeStore {
+    registry: Arc<StateRegistry>,
+}
+
+impl aiden_remote_server::tailscale::TailscaleOutcomeStore for RegistryOutcomeStore {
+    fn begin(
+        &self,
+        outcome: aiden_remote_server::tailscale::PendingRouteOutcome,
+    ) -> aiden_remote_host::util::BoxFut<'_, Result<(), String>> {
+        Box::pin(async move {
+            let value = aiden_json::json!({
+                "operation": outcome.operation.as_str(),
+                "target": outcome.target.as_str(),
+                "beforeFingerprint": outcome.before_fingerprint.as_str(),
+                "preservedFingerprint": outcome.preserved_fingerprint.as_str(),
+                "normalizeListenerScaffolding": outcome.normalize_listener_scaffolding,
+                "createdAt": outcome.created_at,
+            });
+            let mut value = value;
+            if let Some(previous) = outcome.previous_target
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert("previousTarget", previous.into());
+            }
+            self.registry.begin_tailscale_pending_outcome(&value).await.map_err(|error| error.to_string())
+        })
+    }
+
+    fn snapshot(
+        &self,
+    ) -> aiden_remote_host::util::BoxFut<'_, Result<Option<aiden_remote_server::tailscale::PendingRouteOutcome>, String>>
+    {
+        Box::pin(async move {
+            let doc = self.registry.snapshot().await.map_err(|error| error.to_string())?;
+            let Some(pending) = doc.tailscale_pending_outcome else {
+                return Ok(None);
+            };
+            let text = |key: &str| pending.get(key).and_then(aiden_json::Value::as_str).map(str::to_owned);
+            let Some(operation) = text("operation") else {
+                return Ok(None);
+            };
+            Ok(Some(aiden_remote_server::tailscale::PendingRouteOutcome {
+                operation,
+                target: text("target").unwrap_or_default(),
+                previous_target: text("previousTarget"),
+                before_fingerprint: text("beforeFingerprint").unwrap_or_default(),
+                preserved_fingerprint: text("preservedFingerprint").unwrap_or_default(),
+                normalize_listener_scaffolding: pending
+                    .get("normalizeListenerScaffolding")
+                    .and_then(aiden_json::Value::as_bool)
+                    == Some(true),
+                created_at: pending.get("createdAt").and_then(aiden_json::Value::as_i64).unwrap_or(0),
+            }))
+        })
+    }
+
+    fn commit(
+        &self,
+        ownership: Option<aiden_remote_host::state::TailscaleOwnership>,
+    ) -> aiden_remote_host::util::BoxFut<'_, Result<(), String>> {
+        Box::pin(
+            async move { self.registry.commit_tailscale_outcome(ownership).await.map_err(|error| error.to_string()) },
+        )
+    }
+
+    fn clear(&self) -> aiden_remote_host::util::BoxFut<'_, Result<(), String>> {
+        Box::pin(
+            async move { self.registry.clear_tailscale_pending_outcome().await.map_err(|error| error.to_string()) },
+        )
     }
 }
 
@@ -647,17 +1069,47 @@ fn project_snapshot(
 /// re-reads `remote:get` every `AIDEN_REMOTE_LIVE_POLL_MS`, so a phone that finishes pairing
 /// closes the QR dialog and appears in the device list.
 pub fn tick(s: &mut crate::app::App, tx: &mut rune::Tx, now: i64) -> bool {
+    let mut changed = false;
+    // The app-wide connection-request sheet: stamp each shown request once and arm Allow one
+    // second later (a fresh, deliberate press), ticking the countdown while any is open.
+    let prompts = s.services.remote.pairing_request_prompts();
+    if !prompts.is_empty() {
+        let ui = &mut s.settings_ui.remote;
+        for prompt in &prompts {
+            if !ui.pairing_request_seen.iter().any(|(id, _)| id == &prompt.request_id) {
+                ui.pairing_request_seen.push((prompt.request_id.clone(), now));
+            }
+        }
+        ui.pairing_request_seen.retain(|(id, _)| prompts.iter().any(|prompt| &prompt.request_id == id));
+        for (id, seen) in &ui.pairing_request_seen {
+            if now - seen >= 1_000 && !ui.pairing_request_armed.iter().any(|armed| armed == id) {
+                ui.pairing_request_armed.push(id.clone());
+            }
+        }
+        ui.pairing_request_armed.retain(|id| prompts.iter().any(|prompt| &prompt.request_id == id));
+        ui.pairing_request_answered.retain(|id| prompts.iter().any(|prompt| &prompt.request_id == id));
+        tx.wake_after(std::time::Duration::from_millis(500));
+        changed = true;
+    } else {
+        let ui = &mut s.settings_ui.remote;
+        if !ui.pairing_request_seen.is_empty() || !ui.pairing_request_armed.is_empty() {
+            ui.pairing_request_seen.clear();
+            ui.pairing_request_armed.clear();
+            ui.pairing_request_answered.clear();
+            ui.pairing_request_pending = None;
+        }
+    }
     let on_page = matches!(s.route(), aiden_shell_core::route::Route::Settings { .. })
         && s.settings_ui.section == aiden_settings_core::SettingsSection::RemoteAccess;
     if !on_page && !s.settings_ui.remote.live_poll_mounted {
-        return false;
+        return changed;
     }
     let now_ms = u64::try_from(now).unwrap_or(0);
     let (fetched, due) = aiden_feature_settings::remote_access::tick_live_poll(s, on_page, now_ms);
     if let Some(due) = due {
         tx.wake_after(std::time::Duration::from_millis(due.saturating_sub(now_ms).clamp(1, 1_000)));
     }
-    fetched
+    changed || fetched
 }
 
 #[cfg(test)]

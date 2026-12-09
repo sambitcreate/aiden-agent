@@ -8,6 +8,7 @@
 
 mod chat;
 mod common;
+mod context;
 mod device;
 mod error;
 mod stream;
@@ -15,6 +16,7 @@ mod workspace;
 
 pub use chat::*;
 pub use common::*;
+pub use context::*;
 pub use device::*;
 pub use error::*;
 pub use stream::*;

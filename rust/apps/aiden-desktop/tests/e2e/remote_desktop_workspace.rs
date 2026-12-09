@@ -365,8 +365,9 @@ fn a_paired_phone_lists_chats_opens_a_stream_and_gets_an_answer() {
 }
 
 /// The phone answers its turn's `ask_user_question` (`questions:respond`); the open desktop
-/// window follows the phone's run live without showing the question; a later window turn on the
-/// same chat asks in the window again.
+/// window follows the phone's run live and shows the phone's question too (`chat-pane.tsx`
+/// `source: "remote"`), dropping it once the phone answers; a later window turn on the same chat
+/// asks in the window again.
 #[test]
 fn a_phone_answers_its_turns_question_and_the_window_follows_the_run() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
@@ -398,15 +399,16 @@ fn a_phone_answers_its_turns_question_and_the_window_follows_the_run() {
     let prompt_id = text(&question, "promptId").to_owned();
     assert!(aiden_json::to_string(&question).contains("Which format should we use?"), "{question:?}");
 
-    // The window follows the phone's run: the chat is live and its saved message shows, but the
-    // question is the phone's (no card in the window).
+    // The window follows the phone's run: the chat is live, its saved message shows, and the
+    // phone's pending question shows in the window as well (TS `remote:getPendingQuestion`).
     app.wait_until("the phone's run is live in the window", |app| app.state().turns.live.contains_key(&chat_id));
     let open = chat_id.clone();
     app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &open, tx));
     app.pump();
     app.wait_until("the phone's message in the window", |app| app.has_text("Ask me about the format"));
-    assert!(!app.state().turns.pending_questions.contains_key(&chat_id), "the window never shows the phone's question");
-    assert!(app.state().composer_snap.question.is_none(), "no question card in the window");
+    app.wait_until("the phone's question in the window", |app| {
+        app.state().turns.pending_questions.get(&chat_id).is_some_and(|prompt| prompt.prompt_id == prompt_id)
+    });
 
     let (status, resolved) = post(
         port,
@@ -425,6 +427,9 @@ fn a_phone_answers_its_turns_question_and_the_window_follows_the_run() {
     assert_eq!(state.error, None);
     let tool_result = state.results.first().map(|(_, value)| aiden_json::to_string(value)).unwrap_or_default();
     assert!(tool_result.contains("JSON"), "the phone's answer reached the tool: {tool_result}");
+    app.wait_until("the phone's answer drops the window's card", |app| {
+        !app.state().turns.pending_questions.contains_key(&chat_id)
+    });
 
     // The window shows the saved reply once the run settles, and the live run is gone.
     app.wait_for_reply("Using JSON format as requested.");
@@ -466,13 +471,17 @@ fn the_window_stop_cancels_a_phones_live_run() {
     pending_question(&mut app, port, &stream, &credential);
     app.wait_until("the phone's run is live in the window", |app| app.state().turns.live.contains_key(&chat_id));
 
-    // The open window follows the phone's run and offers Stop, as TS does for an observed run.
+    // The open window follows the phone's run. Its pending question shows in the window too
+    // (`chat-pane.tsx` `source: "remote"`), and the question composer replaces the send/stop
+    // control, so the window stops the run with the Stop Reply command, as for its own question.
     let open = chat_id.clone();
     app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &open, tx));
     app.pump();
     app.wait_until("the phone's message in the window", |app| app.has_text("Stop this turn"));
-    app.wait_until("the composer offers Stop", |app| app.role("button", "Stop generating").is_some());
-    app.click_button("Stop generating");
+    app.wait_until("the phone's question in the window", |app| {
+        app.role("heading", "Which format should we use?").is_some()
+    });
+    app.h.update(|s, _| s.stop());
     app.pump();
 
     // The phone's stream ends cancelled: its Stop and the window's reach one cancellation.
@@ -659,4 +668,47 @@ fn a_phones_run_is_journaled_as_a_remote_host_run() {
     app.wait_until("the phone's run is done in the registry", |app| {
         app.state().services.host_runs.summary(&stream).is_some_and(|run| run.state == HostRunState::Done)
     });
+}
+
+/// A workspace a paired phone creates (`POST /workspaces`) reaches the desktop window's sidebar
+/// and workspace list, as React's `workspaces:changed` invalidation of both queries does
+/// (`renderer/main/root-view.tsx`). The host feed re-reads it too, but the window is the check.
+#[test]
+fn a_phone_created_workspace_reaches_the_desktop_sidebar() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) = launch_and_pair(false);
+    assert!(
+        !app.state().workspaces.iter().any(|workspace| workspace.name == "Phone Project"),
+        "the workspace does not exist before the phone creates it"
+    );
+
+    let (status, created) = post(
+        port,
+        "/workspaces",
+        &credential,
+        "workspace-create-key-0001",
+        &json!({"mode": "folderless", "name": "Phone Project"}),
+    );
+    assert_eq!(status, 201, "create: {created:?}");
+    let workspace_id = text(&created, "id").to_owned();
+    assert!(!workspace_id.is_empty(), "{created:?}");
+    assert_eq!(text(&created, "name"), "Phone Project");
+
+    // `notifyChanged: () => broadcast("workspaces:changed")`: the window reloads its workspaces
+    // and chat list, so the new workspace is in the sidebar and the composer's picker.
+    app.wait_until("the phone's workspace in the window", |app| {
+        app.state().workspaces.iter().any(|workspace| workspace.id == workspace_id && workspace.name == "Phone Project")
+    });
+    app.wait_until("the phone's workspace in the sidebar", |app| {
+        app.state().sidebar.workspaces.iter().any(|workspace| workspace.id == workspace_id)
+    });
+    let (status, listed) = get(port, "/workspaces", &credential);
+    assert_eq!(status, 200, "workspaces: {listed:?}");
+    assert!(
+        listed
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .is_some_and(|workspaces| workspaces.iter().any(|workspace| text(workspace, "id") == workspace_id)),
+        "the phone lists the workspace it made: {listed:?}"
+    );
 }

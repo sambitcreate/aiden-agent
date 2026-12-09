@@ -1,16 +1,16 @@
 //! port-of: main/services/analytics/analytics-service.test.ts
 //!
-//! The Rust service is synchronous: every call runs to completion under one lock, so the cases
-//! that depend on a JavaScript promise being parked mid-flight (startup still connecting, an
-//! opt-out request still sending, a metadata lookup waiting, the action reporter) are excluded
-//! until the threaded app bridge lands (v0.3; see the ledger). Calls the TS tests issue together
-//! with `Promise.all` run here in the order they were issued, which is the consent queue's order.
+//! The service runs consent changes one at a time in request order on their own threads, with
+//! `Pending` handles for the TS promises: a parked settings write, startup transport creation, a
+//! final opt-out request and a delayed metadata lookup are all reproduced with gates.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_analytics::event::ProviderAuth;
+use aiden_analytics::event::{MessageOrigin as EventOrigin, ProviderAuth, Thinking};
+use aiden_analytics::feature_reports::{ChatMessageSent, MessageOrigin, report_chat_message_sent};
+use aiden_analytics::report::{report_analytics_event, set_analytics_reporter, settled};
 use aiden_analytics::service::{
     AnalyticsStateStore, IntervalScheduler, PENDING_CRASH_FILE, RUN_MARKER_FILE, ServiceOptions, StoreError,
     TransportFactory,
@@ -56,6 +56,7 @@ struct Fake {
     sent: Mutex<Vec<AnalyticsMessage>>,
     immediate: Mutex<Vec<AnalyticsMessage>>,
     state: Mutex<FakeState>,
+    opt_out_gate: Mutex<Option<Arc<Gate>>>,
 }
 
 impl Fake {
@@ -65,7 +66,11 @@ impl Fake {
             sent: Mutex::default(),
             immediate: Mutex::default(),
             state: Mutex::new(FakeState::Open),
+            opt_out_gate: Mutex::default(),
         }
+    }
+    fn blocking_opt_out(self: &Arc<Self>, gate: Arc<Gate>) {
+        *self.opt_out_gate.lock().unwrap() = Some(gate);
     }
     fn queued(&self) -> Vec<AnalyticsMessage> {
         self.queued.lock().unwrap().clone()
@@ -95,6 +100,11 @@ impl ServiceTransport for Fake {
         self.queued.lock().unwrap().clear();
     }
     fn capture_opt_out(&self, message: AnalyticsMessage) {
+        let gate = self.opt_out_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.enter();
+            gate.wait();
+        }
         self.immediate.lock().unwrap().push(message);
     }
     fn capture_now(&self, message: AnalyticsMessage) -> bool {
@@ -146,6 +156,10 @@ impl IntervalScheduler for Ticks {
     }
 }
 
+type FactoryOverride = Box<
+    dyn Fn() -> Result<Arc<dyn aiden_analytics::ServiceTransport>, aiden_analytics::core::TransportError> + Send + Sync,
+>;
+
 #[derive(Default)]
 struct Config {
     initial: Option<AnalyticsState>,
@@ -155,6 +169,7 @@ struct Config {
     stored: Option<Shared>,
     run_directory: Option<PathBuf>,
     is_builtin_provider: Option<fn(&str) -> bool>,
+    create_transport: Option<FactoryOverride>,
 }
 
 struct Harness {
@@ -174,7 +189,9 @@ fn harness(config: Config) -> Harness {
     let stored = config.stored.unwrap_or_else(|| Arc::new(Mutex::new(config.initial.unwrap_or_default())));
     let transports: Arc<Mutex<Vec<Arc<Fake>>>> = Arc::default();
     let created = Arc::clone(&transports);
-    let create_transport: Option<TransportFactory> = if config.keyless {
+    let create_transport: Option<TransportFactory> = if let Some(factory) = config.create_transport {
+        Some(factory)
+    } else if config.keyless {
         None
     } else {
         Some(Box::new(move || {
@@ -191,6 +208,7 @@ fn harness(config: Config) -> Harness {
         env: EnvSnapshot::from_pairs(config.env),
         create_transport,
         super_properties: sup(),
+        app_roots: Vec::new(),
         run_directory: run_directory.clone(),
         is_builtin_provider: Box::new(builtin),
         clock: clock.clone(),
@@ -199,6 +217,8 @@ fn harness(config: Config) -> Harness {
         scheduler: Box::new(Ticks(Arc::clone(&ticks))),
         log: None,
         on_sending_changed: None,
+        read_state_sync: None,
+        uptime_seconds: None,
     });
     Harness { service, run_directory, transports, stored, clock, ticks, _root: root }
 }
@@ -654,4 +674,512 @@ fn a_feature_event_reaches_the_transport_only_while_sending_is_allowed() {
     h.service.track(Event::ProviderConnected { provider_id: "anthropic".into(), auth: ProviderAuth::Key });
     assert_eq!(h.names(), ["app_opened", "app_active", "terminal_opened", "provider_connected"]);
     assert!(h.events().iter().all(|m| m.properties.get("$process_person_profile") == Some(&Value::Bool(false))));
+}
+
+/// A one-shot barrier a blocking store or transport parks on.
+#[derive(Debug, Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: std::sync::Condvar,
+    entered: Mutex<bool>,
+    entered_changed: std::sync::Condvar,
+}
+
+impl Gate {
+    fn close() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+    fn wait(&self) {
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.opened.wait(open).unwrap();
+        }
+    }
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+    fn enter(&self) {
+        *self.entered.lock().unwrap() = true;
+        self.entered_changed.notify_all();
+    }
+    fn wait_entered(&self) {
+        let mut entered = self.entered.lock().unwrap();
+        while !*entered {
+            entered = self.entered_changed.wait(entered).unwrap();
+        }
+    }
+}
+
+/// A store whose next `update` parks until a gate opens (and says it entered).
+struct GatedStore {
+    stored: Shared,
+    gate: Arc<Gate>,
+    hold_update: Arc<Mutex<bool>>,
+    hold_read: Arc<Mutex<bool>>,
+}
+
+fn gated_store(stored: &Shared, gate: &Arc<Gate>) -> (GatedStore, Arc<Mutex<bool>>, Arc<Mutex<bool>>) {
+    let hold_update = Arc::new(Mutex::new(false));
+    let hold_read = Arc::new(Mutex::new(false));
+    (
+        GatedStore {
+            stored: Arc::clone(stored),
+            gate: Arc::clone(gate),
+            hold_update: Arc::clone(&hold_update),
+            hold_read: Arc::clone(&hold_read),
+        },
+        hold_update,
+        hold_read,
+    )
+}
+
+impl AnalyticsStateStore for GatedStore {
+    fn read(&self) -> Result<AnalyticsState, StoreError> {
+        let hold = {
+            let mut hold_read = self.hold_read.lock().unwrap();
+            if *hold_read {
+                *hold_read = false;
+                true
+            } else {
+                false
+            }
+        };
+        if hold {
+            self.gate.enter();
+            self.gate.wait();
+        }
+        Ok(self.stored.lock().unwrap().clone())
+    }
+    fn update(
+        &self,
+        mutate: &mut dyn FnMut(AnalyticsState) -> AnalyticsState,
+        _is_current: Option<&dyn Fn() -> bool>,
+    ) -> Result<AnalyticsState, StoreError> {
+        let hold = {
+            let mut hold_update = self.hold_update.lock().unwrap();
+            if *hold_update {
+                *hold_update = false;
+                true
+            } else {
+                false
+            }
+        };
+        if hold {
+            self.gate.enter();
+            self.gate.wait();
+        }
+        let next = mutate(self.stored.lock().unwrap().clone());
+        *self.stored.lock().unwrap() = next.clone();
+        Ok(next)
+    }
+}
+
+fn event_from(name: &str, props: Option<&aiden_json::Object>) -> Event {
+    let prop = |key: &str| props.and_then(|p| p.get(key)).and_then(Value::as_str).unwrap_or_default().to_owned();
+    match name {
+        "terminal_opened" => Event::TerminalOpened,
+        "provider_connected" => Event::ProviderConnected { provider_id: prop("provider_id"), auth: ProviderAuth::Key },
+        "chat_message_sent" => Event::ChatMessageSent {
+            provider_id: prop("provider_id"),
+            model_id: prop("model_id"),
+            in_workspace: props.and_then(|p| p.get("in_workspace")).and_then(Value::as_bool).unwrap_or(false),
+            thinking: match prop("thinking").as_str() {
+                "off" => Thinking::Off,
+                "minimal" => Thinking::Minimal,
+                "low" => Thinking::Low,
+                "medium" => Thinking::Medium,
+                "high" => Thinking::High,
+                "xhigh" => Thinking::Xhigh,
+                "max" => Thinking::Max,
+                _ => Thinking::Other,
+            },
+            origin: match prop("origin").as_str() {
+                "phone" => EventOrigin::Phone,
+                "peer" => EventOrigin::Peer,
+                "bot" => EventOrigin::Bot,
+                "schedule" => EventOrigin::Schedule,
+                _ => EventOrigin::Desktop,
+            },
+            slider_stop: None,
+            slider_stop_count: None,
+        },
+        other => panic!("unexpected event {other}"),
+    }
+}
+
+/// The report seam crosses tests; the feature-report cases take it one at a time.
+fn lock_seam() -> std::sync::MutexGuard<'static, ()> {
+    crate::lock_seam()
+}
+
+fn bind(service: &AnalyticsService) {
+    let tracked = service.clone();
+    let actions = service.clone();
+    set_analytics_reporter(
+        Some(Arc::new(move |event: &str, props: Option<&aiden_json::Object>| tracked.track(event_from(event, props)))),
+        Some(Arc::new(move || {
+            let report = actions.action_reporter();
+            Arc::new(move |event: &str, props: Option<&aiden_json::Object>| report.report(event_from(event, props)))
+                as Arc<dyn Fn(&str, Option<&aiden_json::Object>) + Send + Sync>
+        })),
+    );
+}
+
+fn unbind() {
+    set_analytics_reporter(None, None);
+}
+
+/// `delayedMessageReport`: a message whose workspace lookup has not finished.
+fn delayed_message() -> std::sync::mpsc::Sender<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    report_chat_message_sent(ChatMessageSent {
+        provider_id: "custom:private".into(),
+        model: "private-model".into(),
+        thinking_level: None,
+        origin: MessageOrigin::Known("desktop"),
+        in_workspace: Box::new(move || rx.recv().unwrap_or(false)),
+        agent_slider: None,
+    });
+    tx
+}
+
+/// ts: switching off then back on while the opt-out is still sending leaves it on
+#[test]
+fn switching_off_then_back_on_while_the_opt_out_is_still_sending_leaves_it_on() {
+    let gate = Gate::close();
+    let created: Arc<Mutex<Vec<Arc<Fake>>>> = Arc::default();
+    let made = Arc::clone(&created);
+    let hold = Arc::clone(&gate);
+    let h = harness(Config {
+        create_transport: Some(Box::new(move || {
+            let fake = Arc::new(Fake::new());
+            if made.lock().unwrap().is_empty() {
+                fake.blocking_opt_out(Arc::clone(&hold));
+            }
+            made.lock().unwrap().push(Arc::clone(&fake));
+            Ok(fake as Arc<dyn aiden_analytics::ServiceTransport>)
+        })),
+        ..consented()
+    });
+    h.service.start();
+
+    let off_service = h.service.clone();
+    let turning_off = std::thread::spawn(move || off_service.set_enabled(false, None));
+    gate.wait_entered();
+    let on_service = h.service.clone();
+    let turning_on = std::thread::spawn(move || on_service.set_enabled(true, None));
+    gate.open();
+    let off = turning_off.join().unwrap().unwrap();
+    let on = turning_on.join().unwrap().unwrap();
+
+    assert!(!off.enabled);
+    assert!(on.enabled);
+    assert!(h.stored().enabled);
+    assert!(h.service.status().enabled);
+    let all = created.lock().unwrap().clone();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].state(), FakeState::Discarded);
+    assert_eq!(all[1].state(), FakeState::Open);
+}
+
+/// ts: switching off and back on while startup is still connecting leaves sending on
+#[test]
+fn switching_off_and_back_on_while_startup_is_still_connecting_leaves_sending_on() {
+    let gate = Gate::close();
+    let created: Arc<Mutex<Vec<Arc<Fake>>>> = Arc::default();
+    let made = Arc::clone(&created);
+    let hold = Arc::clone(&gate);
+    let calls = Arc::new(Mutex::new(0usize));
+    let count = Arc::clone(&calls);
+    let h = harness(Config {
+        create_transport: Some(Box::new(move || {
+            let mut calls = count.lock().unwrap();
+            *calls += 1;
+            if *calls == 1 {
+                drop(calls);
+                hold.wait();
+            }
+            let fake = Arc::new(Fake::new());
+            made.lock().unwrap().push(Arc::clone(&fake));
+            Ok(fake as Arc<dyn aiden_analytics::ServiceTransport>)
+        })),
+        ..consented()
+    });
+
+    let starting = h.service.start_async();
+    while *calls.lock().unwrap() == 0 {
+        std::thread::yield_now();
+    }
+    h.service.set_enabled(false, None).unwrap();
+    let turning_on = std::thread::spawn({
+        let service = h.service.clone();
+        move || service.set_enabled(true, None)
+    });
+    std::thread::yield_now();
+    gate.open();
+    starting.wait();
+    turning_on.join().unwrap().unwrap();
+
+    let all = created.lock().unwrap().clone();
+    let live: Vec<_> = all.iter().filter(|fake| fake.state() == FakeState::Open).collect();
+    assert_eq!(live.len(), 1, "exactly one transport is left sending");
+    assert!(live[0].queued().iter().any(|message| message.event == "app_opened"));
+}
+
+/// ts: a yes that arrives during start doesn't cover what was held before it
+#[test]
+fn a_yes_that_arrives_during_start_doesnt_cover_what_was_held_before_it() {
+    let gate = Gate::close();
+    let stored: Shared = Arc::new(Mutex::new(AnalyticsState::default()));
+    let (store, _hold_update, hold_read) = gated_store(&stored, &gate);
+    let h = harness(Config { store: Some(Box::new(store)), stored: Some(stored), ..Config::default() });
+    h.service.track(Event::TerminalOpened);
+    *hold_read.lock().unwrap() = true;
+    let starting = h.service.start_async();
+    gate.wait_entered();
+    h.service.mark_notice_shown(None, None).unwrap();
+    gate.open();
+    starting.wait();
+    assert_eq!(h.count("terminal_opened"), 0);
+}
+
+/// ts: quitting during start still sends what was held
+#[test]
+fn quitting_during_start_still_sends_what_was_held() {
+    let gate = Gate::close();
+    let fake = Arc::new(Fake::new());
+    let made = Arc::clone(&fake);
+    let hold = Arc::clone(&gate);
+    let h = harness(Config {
+        create_transport: Some(Box::new(move || {
+            hold.wait();
+            Ok(Arc::clone(&made) as Arc<dyn aiden_analytics::ServiceTransport>)
+        })),
+        ..consented()
+    });
+    h.service.track(Event::TerminalOpened);
+    let starting = h.service.start_async();
+    let quit = h.service.shutdown_async(Some(Duration::from_millis(30)));
+    gate.open();
+    quit.wait();
+    starting.wait();
+    assert!(fake.sent().iter().any(|message| message.event == "terminal_opened"));
+}
+
+/// ts: a startup that outlives quitting makes no transport and sends nothing
+#[test]
+fn a_startup_that_outlives_quitting_makes_no_transport_and_sends_nothing() {
+    let gate = Gate::close();
+    let fake = Arc::new(Fake::new());
+    let made = Arc::clone(&fake);
+    let hold = Arc::clone(&gate);
+    let h = harness(Config {
+        create_transport: Some(Box::new(move || {
+            hold.wait();
+            Ok(Arc::clone(&made) as Arc<dyn aiden_analytics::ServiceTransport>)
+        })),
+        ..consented()
+    });
+    h.service.track(Event::TerminalOpened);
+    let starting = h.service.start_async();
+    let quit = h.service.shutdown_async(Some(Duration::from_millis(30)));
+    quit.wait();
+    gate.open();
+    starting.wait();
+    assert_eq!(fake.state(), FakeState::Discarded);
+    assert!(fake.sent().is_empty());
+}
+
+/// ts: a pre-disclosure message cannot borrow a later notice while its metadata lookup waits
+#[test]
+fn a_pre_disclosure_message_cannot_borrow_a_later_notice_while_its_metadata_lookup_waits() {
+    let _seam = lock_seam();
+    let h = harness(Config::default());
+    h.service.start();
+    bind(&h.service);
+    let finish = delayed_message();
+    assert!(h.service.status().notice_pending);
+    h.service.mark_notice_shown(None, None).unwrap();
+    finish.send(true).unwrap();
+    settled();
+    unbind();
+    assert_eq!(h.names(), ["app_opened", "app_active"]);
+}
+
+/// ts: a disabled message cannot borrow a later opt-in while its metadata lookup waits
+#[test]
+fn a_disabled_message_cannot_borrow_a_later_opt_in_while_its_metadata_lookup_waits() {
+    let _seam = lock_seam();
+    let h = harness(Config {
+        initial: Some(AnalyticsState {
+            enabled: false,
+            notice_shown_at: Some(SHOWN.into()),
+            ..AnalyticsState::default()
+        }),
+        ..Config::default()
+    });
+    h.service.start();
+    bind(&h.service);
+    let finish = delayed_message();
+    h.service.set_enabled(true, None).unwrap();
+    finish.send(false).unwrap();
+    settled();
+    unbind();
+    assert_eq!(h.names(), ["app_opened", "app_active"]);
+}
+
+/// ts: an opt-out request invalidates held metadata immediately and a later opt-in cannot restore it
+#[test]
+fn an_opt_out_request_invalidates_held_metadata_immediately_and_a_later_opt_in_cannot_restore_it() {
+    let _seam = lock_seam();
+    let h = harness(consented());
+    h.service.start();
+    bind(&h.service);
+    let old = delayed_message();
+    let off = h.service.set_enabled_async(false, None);
+    let on = h.service.set_enabled_async(true, None);
+    old.send(true).unwrap();
+    off.wait().unwrap();
+    on.wait().unwrap();
+    settled();
+    assert_eq!(h.count("chat_message_sent"), 0);
+
+    let fresh = delayed_message();
+    fresh.send(false).unwrap();
+    settled();
+    let sent: Vec<_> = h.events().into_iter().filter(|message| message.event == "chat_message_sent").collect();
+    unbind();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].properties.get("in_workspace"), Some(&Value::Bool(false)));
+    assert_eq!(sent[0].properties.get("model_id"), Some(&Value::from("custom")));
+}
+
+/// ts: a consented message begun during startup may finish its metadata after startup
+#[test]
+fn a_consented_message_begun_during_startup_may_finish_its_metadata_after_startup() {
+    let _seam = lock_seam();
+    let h = harness(consented());
+    bind(&h.service);
+    let finish = delayed_message();
+    h.service.start();
+    finish.send(true).unwrap();
+    settled();
+    let sent: Vec<_> = h.events().into_iter().filter(|message| message.event == "chat_message_sent").collect();
+    unbind();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].properties.get("in_workspace"), Some(&Value::Bool(true)));
+}
+
+/// ts: shutdown discards unfinished metadata without changing the action or sending after shutdown
+#[test]
+fn shutdown_discards_unfinished_metadata_without_changing_the_action_or_sending_after_shutdown() {
+    let _seam = lock_seam();
+    let h = harness(consented());
+    h.service.start();
+    bind(&h.service);
+    let finish = delayed_message();
+    h.service.shutdown(None);
+    finish.send(true).unwrap();
+    settled();
+    unbind();
+    assert_eq!(h.count("chat_message_sent"), 0);
+}
+
+/// ts: a message after a queued disable cannot use the prior core while an earlier consent write is held
+#[test]
+fn a_message_after_a_queued_disable_cannot_use_the_prior_core_while_an_earlier_consent_write_is_held() {
+    let _seam = lock_seam();
+    let gate = Gate::close();
+    let stored: Shared = Arc::new(Mutex::new(shown()));
+    let (store, hold_update, _hold_read) = gated_store(&stored, &gate);
+    let h = harness(Config { store: Some(Box::new(store)), stored: Some(stored), ..Config::default() });
+    h.service.start();
+    bind(&h.service);
+    *hold_update.lock().unwrap() = true;
+    let prior = h.service.set_enabled_async(true, None);
+    gate.wait_entered();
+    let disabled = h.service.set_enabled_async(false, None);
+    let finish = delayed_message();
+    finish.send(true).unwrap();
+    settled();
+    assert_eq!(h.count("chat_message_sent"), 0);
+    gate.open();
+    prior.wait().unwrap();
+    disabled.wait().unwrap();
+    h.service.set_enabled(true, None).unwrap();
+    settled();
+    unbind();
+    assert_eq!(h.count("chat_message_sent"), 0);
+}
+
+/// ts: metadata completed under initial consent keeps the existing startup-and-quit flush
+#[test]
+fn metadata_completed_under_initial_consent_keeps_the_existing_startup_and_quit_flush() {
+    let _seam = lock_seam();
+    let gate = Gate::close();
+    let fake = Arc::new(Fake::new());
+    let made = Arc::clone(&fake);
+    let hold = Arc::clone(&gate);
+    let h = harness(Config {
+        create_transport: Some(Box::new(move || {
+            hold.wait();
+            Ok(Arc::clone(&made) as Arc<dyn aiden_analytics::ServiceTransport>)
+        })),
+        ..consented()
+    });
+    bind(&h.service);
+    let start = h.service.start_async();
+    delayed_message().send(true).unwrap();
+    settled();
+    let quit = h.service.shutdown_async(None);
+    gate.open();
+    start.wait();
+    quit.wait();
+    unbind();
+    assert_eq!(fake.sent().iter().filter(|message| message.event == "chat_message_sent").count(), 1);
+}
+
+/// ts: a direct feature hook cannot reach a background flush after a queued disable request
+#[test]
+fn a_direct_feature_hook_cannot_reach_a_background_flush_after_a_queued_disable_request() {
+    let _seam = lock_seam();
+    let gate = Gate::close();
+    let stored: Shared = Arc::new(Mutex::new(shown()));
+    let (store, hold_update, _hold_read) = gated_store(&stored, &gate);
+    let h = harness(Config { store: Some(Box::new(store)), stored: Some(stored), ..Config::default() });
+    h.service.start();
+    bind(&h.service);
+    let transport = h.transports()[0].clone();
+    transport.flush();
+    *hold_update.lock().unwrap() = true;
+    let prior = h.service.set_enabled_async(true, None);
+    gate.wait_entered();
+    let disabled = h.service.set_enabled_async(false, None);
+    report_analytics_event("terminal_opened", None);
+    transport.flush();
+    assert_eq!(transport.sent().iter().filter(|message| message.event == "terminal_opened").count(), 0);
+    gate.open();
+    prior.wait().unwrap();
+    disabled.wait().unwrap();
+    h.service.set_enabled(true, None).unwrap();
+    report_analytics_event("terminal_opened", None);
+    h.transports().last().unwrap().flush();
+    unbind();
+    assert_eq!(h.count("terminal_opened"), 1);
+}
+
+/// ts: shutdown immediately rejects new direct feature hooks while preserving the existing queued flush
+#[test]
+fn shutdown_immediately_rejects_new_direct_feature_hooks_while_preserving_the_existing_queued_flush() {
+    let _seam = lock_seam();
+    let h = harness(consented());
+    h.service.start();
+    bind(&h.service);
+    report_analytics_event("terminal_opened", None);
+    let quit = h.service.shutdown_async(None);
+    report_analytics_event("terminal_opened", None);
+    quit.wait();
+    unbind();
+    assert_eq!(h.count("terminal_opened"), 1);
 }

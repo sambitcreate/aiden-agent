@@ -4,72 +4,158 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/src/transport.rs",
+      "rust/crates/aiden-analytics/tests/parity/analytics_client.rs"
+    ],
+    "reason": "PostHogTransport ports posthog-node's batching/retry/abort engine the app relies on: flushAt 20/30s, maxQueueSize 500, before_send validation, 400 dropped vs 408/429/5xx+network retried, revocation aborting in-flight retries, the separate opt-out request and the immediate crash send. The desktop's distribution build constructs it through analytics_wiring::transport_factory; source builds have no key and never construct it.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "8e67ca051bf664a4645ac6e6e6fe67e082bff0e7c24eee3fa3940995549da687"
+    }
   },
   {
     "ts": "main/services/analytics/analytics-crash-reporting.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/analytics_crash_reporting.rs"
+    ],
+    "reason": "AnalyticsService::handle_diagnostic_event, report_fatal, persist_early_fatal and pending-crash replay run the real capture path over fake transports and real files.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b57425172aa41a3955e90021d81075b67eb7d9b02a0dd166e3d0264d953ffaee"
+    }
   },
   {
     "ts": "main/services/analytics/analytics-crash.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/analytics_crash.rs"
+    ],
+    "reason": "aiden-analytics::crash persists/validates the pending record and maps journal events; AnalyticsService replays and acknowledges it.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "512cd8e203f923764ee20631dcea0295bf23984c1f58e718f184d2be5790389c"
+    }
   },
   {
     "ts": "main/services/analytics/analytics-feature-reports.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/src/feature_reports.rs",
+      "rust/crates/aiden-analytics/src/report.rs",
+      "rust/crates/aiden-analytics/tests/parity/analytics_feature_reports.rs"
+    ],
+    "reason": "All non-excluded cases ported and green (registry-filtered props through pick_valid_props): provider/model ids, workspace kind, run trigger, chat_message_sent with delayed metadata and slider stops (aiden-composer-core::agent_slider::analytics_slider_stop), custom provider, connector, design_* registry filters. The desktop installs the reporter seam (analytics_wiring::install_reporter) and reports chat_message_sent from the turn start (turns::report_chat_message_sent); design-canvas comment extraction is the v0.6 exclusion.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "610b47972aa715481812cf8188afcd3b64f37e5db6981b9c7034248845343b2d"
+    },
+    "excludedCases": [
+      {
+        "title": "a message carrying design comments reports only how many, from the person's latest message",
+        "milestone": "v0.6",
+        "reason": "Design-canvas comment parsing (renderer/shared/design-canvas/comments.ts) is design mode, which the plan v0.3 row leaves to v0.6; the analytics half (report_design_comments_sent bucketing) is ported and covered."
+      }
+    ]
   },
   {
     "ts": "main/services/analytics/analytics-sanitize.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-analytics/tests/parity/analytics_sanitize.rs"
+    ],
+    "reason": "aiden-analytics::sanitize rebuilds every exception before it leaves the device; AnalyticsCore::capture_exception and the pending-crash record use it.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "84a20d7c9ec5137ad65fe98ee6ad0802b6e75c2f0dbe5e12a3e2248607582584"
+    }
   },
   {
     "ts": "main/services/analytics/analytics-save-events.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "reason": "provider_connected from the desktop custom-provider save (providers/mod.rs, once for a new provider), connector_added from McpManager::save_configured_server (once for a new connector, not on edit/failure/declined launch), and the desktop binding (install_reporter) e2e.",
+    "rust": [
+      "rust/apps/aiden-desktop/src/providers/tests/analytics_save_events.rs",
+      "rust/crates/aiden-chat-orchestration/tests/analytics_save_events.rs",
+      "rust/apps/aiden-desktop/tests/e2e/analytics_save_events.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "afa6958fb8180b1e939716fc04432060b0507c0916d9a8b4c7cf809120ef16c6"
+    }
   },
   {
     "ts": "main/services/app-updater-core.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-updater/tests/parity/app_updater_controller.rs"
+    ],
+    "reason": "Engine port: all 27 TS cases ported 1:1 in aiden-updater against the real AppUpdateController and AppUpdateService (lazy backend loading, coalesced manual/background dialogs, disposal cancellation/suppression, protected shutdown ordering, Squirrel.Mac loopback port hold, sender-scoped retry) driven by an in-memory UpdaterBackend, as the TS test drives a fake electron-updater. R-misc3: the desktop still builds UpdaterService with is_packaged: false (source build: unavailable, zero update traffic) and does not construct AppUpdateService; no updater SDK backend, packaged build or staged Linux package exists before v1.0 (plan §10: \"Signed packaging and updates for macOS and Linux\"), so the pkexec restart branch is unreachable from the app until then. The sidebar banner keeps React's 10 s Restarting latch (update_banner::RESTART_TIMEOUT_MS, woken by the desktop poll).",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "ee704d243734ad66c823c4aa7f34e42f707e49a9afaeb22e651bfb5958369e4a"
+    }
   },
   {
     "ts": "main/services/app-updater-linux-package.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "reason": "aiden-updater::linux_package ports inspectLinuxPackage (ownership, protected ancestors, tools, dpkg list) and installLinuxPackageUpdate (pkexec/root helper argv, 126 cancel, 3 refusal, version readback); 10 cases, the 3 root-helper script cases run on Linux only like the TS skip.",
+    "rust": [
+      "rust/crates/aiden-updater/src/linux_package.rs",
+      "rust/crates/aiden-updater/tests/parity/app_updater_linux_package.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "12cecc0a38ec2a084ae25bcce5deee1af70c1a845ddd52090102474576f02c45"
+    }
   },
   {
     "ts": "main/services/app-updater-linux.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-updater/src/linux.rs",
+      "rust/crates/aiden-updater/tests/parity/app_updater_linux.rs"
+    ],
+    "reason": "aiden-updater::linux ports AppImage eligibility, the ELF type-2 header, mountinfo ownership, identity and the verified atomic replacement; its 5 cases pass.",
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "6bb7a23d926f99f71d8bdf23bf8eb8537b1404a2b2de597e45afa0dbf0722993"
+    }
   },
   {
     "ts": "main/services/diagnostics-contract.test.ts",
@@ -92,16 +178,32 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keep-awake/tests/parity/keep_awake_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "57086cd4e7a44a30dabd0bb6592c043a164caf3fc53980a7a174a437ff95a096"
+    },
+    "reason": "All 15 cases ported 1:1 by title against aiden_keep_awake::KeepAwakeController with a fake clock and an injectable blocker; App::start creates the real controller (caffeinate/systemd-inhibit blocker, real inputs) and the Settings switch and Remote keep-awake both drive it."
   },
   {
     "ts": "main/services/keep-awake/keep-awake-inputs.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keep-awake/tests/parity/keep_awake_inputs.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "bc6596e2cb8ffc576fd6eb9e8a1c344351b98f7255a998b5824687d4041d68c6"
+    },
+    "reason": "All 9 cases ported 1:1 by title (host run, usage limit, background job, done-when, due-soon, controller recheck). The desktop wires host runs, usage-limit waits, goal looks, running /until checks and check-backs; the background-job input is ported and tested but not wired yet (the Rust job record has no origin/ports seam, see report)."
   },
   {
     "ts": "main/services/onboarding-reset-core.test.ts",
@@ -166,8 +268,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-schedule/tests/parity/scheduled_settings_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "b4f781544610aa4ede8f54e0b5625212dc44e722f802ab9317b88dc6829fd139"
+    },
+    "reason": "DS-sched: all 4 cases ported. Reached by the desktop: remote_schedules::DesktopRemoteScheduleApp::update_settings parses the phone patch with scheduled_settings_patch (wired from remote_access.rs extensions.schedules), and ScheduledTaskApplicationService::update_settings applies it."
   },
   {
     "ts": "renderer/components/browser-settings.test.tsx",
@@ -287,8 +397,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/github_and_check_backs.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "7aef263ca858453dcc9a76e5a216f231709454eee78866f10b600a71eaeae5f5"
+    },
+    "reason": "Both cases ported 1:1 by title as desktop e2e over the real Settings → Scheduled tasks page (tree order for DOCUMENT_POSITION_FOLLOWING; settings.json chatCheckBacks false / cleared as TS scheduledSettingsPatch)."
   },
   {
     "ts": "renderer/components/settings/compaction-budget-settings.test.tsx",
@@ -330,18 +448,6 @@
     "milestone": "v0.2",
     "status": "ported",
     "reason": "The 3 v0.2 cases run on the real app path: App::report_ui_event (diagnostics:renderer-event: parse_renderer_report, main-owned 60s/3/60 limiter, categorical fields, policy off via AIDEN_DISABLE_RENDERER_DIAGNOSTICS), the UI error boundary diagnostics::guarded_view, and About > Diagnostics status with the damaged-chat notice (quarantined_chats_notice over ChatStore::quarantined_payload_count). The 2 crash-capture cases are excluded to v0.3 (Crashpad crash-reporting).",
-    "excludedCases": [
-      {
-        "title": "Settings exposes local-only reveal export delete and explicit crash consent",
-        "milestone": "v0.3",
-        "reason": "Crash capture is Crashpad local crash-dump capture (diagnostics:mode-enable, crashReporter.start, dump export confirmation); docs/plans/rust-rune-port/tests.md Later milestones: \"v0.3: subagent e2e (5 specs), `crash-reporting`, `inline-visuals`\", and plan section 10 v0.2 names only the diagnostics journal."
-      },
-      {
-        "title": "crash capture keeps its sensitivity warning on the row and its retention in a hint",
-        "milestone": "v0.3",
-        "reason": "Crash capture is Crashpad local crash-dump capture (diagnostics:mode-enable, crashReporter.start, dump export confirmation); docs/plans/rust-rune-port/tests.md Later milestones: \"v0.3: subagent e2e (5 specs), `crash-reporting`, `inline-visuals`\", and plan section 10 v0.2 names only the diagnostics journal."
-      }
-    ],
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/diagnostics_settings.rs"
     ],
@@ -355,32 +461,63 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/dictation_dictionary_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "c922834ac20b785ba232aeb62fe500506e51b3c69fef32aa9849f709ee69de9b"
+    },
+    "reason": "Ported in aiden_feature_voice::dictionary and wired into aiden-desktop Settings -> Voice & Speech."
   },
   {
     "ts": "renderer/components/settings/dictation-history-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/dictation_history_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "f7361fafde4258fdc4250d0f37fb5ed1ae45280c107f0486310c45e2122f26ce"
+    },
+    "reason": "Ported in aiden_feature_voice::history and wired into aiden-desktop Settings -> Voice & Speech."
   },
   {
     "ts": "renderer/components/settings/dictation-shortcut-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/dictation_shortcut_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "8f9ec55b7004344eadb65bae163c9df7bc48dffdfca3a8f305407b3d3e7c4d12"
+    }
   },
   {
     "ts": "renderer/components/settings/dictation-vocabulary-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/dictation_vocabulary_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "88031e145db7bd5ebb30f38539d4f677ddbfb3060637a0d93bc39217e344281a"
+    },
+    "reason": "Ported in aiden_feature_voice::vocabulary and wired into aiden-desktop Settings -> Voice & Speech."
   },
   {
     "ts": "renderer/components/settings/gemini-live-settings.test.tsx",
@@ -411,8 +548,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/hooks_settings.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-settings",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "35a67ff44056421b25d99b323cd8ef7876e8a27625e7f79836654defea8028e0"
+    }
   },
   {
     "ts": "renderer/components/settings/image-generation-settings.test.tsx",
@@ -451,8 +596,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/local_voice_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "8d146c7c58aa01456b86ef6ae756ffcf3b2ed1319285b1cfd56bf9f2c149cdf3"
+    },
+    "reason": "Ported in aiden_feature_voice::local_voice and wired into aiden-desktop Settings -> Voice & Speech."
   },
   {
     "ts": "renderer/components/settings/mcp-preset-icons.test.ts",
@@ -523,8 +676,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/scheduled_tasks_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "1be8ecbee1a24da6ad117e2885b5fc04bbc0561e63812470f39e66bbe18b17ae"
+    }
   },
   {
     "ts": "renderer/components/settings/sidebar-view-picker.test.tsx",
@@ -583,8 +743,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/storage_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "28e0805534ebc7c694d41ad2fa8b2881a3fe44e268cf3e0f92dd306d5722b834"
+    }
   },
   {
     "ts": "renderer/components/settings/subagent-agent-detail-sheet.test.tsx",
@@ -639,8 +806,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/voice_settings.rs",
+      "rust/apps/aiden-desktop/tests/e2e/voice_settings_gemini_setup.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "2e8c0e19cc944097e730cdb1aa449bc24403951c35e968cdcffb3bc4d288557d"
+    }
   },
   {
     "ts": "renderer/components/settings/web-page-settings.test.tsx",
@@ -767,16 +942,32 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-hooks/tests/parity/hooks_settings.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-hooks",
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "08e266c20e2220408c1a6fcfc34c2a816a915580d133a258c5be87bec10b4095"
+    }
   },
   {
     "ts": "renderer/shared/keep-awake.test.ts",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.3",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-keep-awake/tests/parity/keep_awake_status.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766",
+      "sha256": "ce440b60ba649a180df1fd7974f7970809545b95253d792c93b6b26af36b4124"
+    },
+    "reason": "Both cases ported 1:1 by title (status line labels/plurals/order, malformed parse and bad counts). Settings -> Scheduled tasks keeps its KeepAwakeStatusView but its live line now delegates to aiden_keep_awake::keep_awake_status_line."
   },
   {
     "ts": "renderer/shared/web-fetch-settings.test.ts",
@@ -852,8 +1043,15 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.3",
-    "status": "pending",
-    "reason": "Moved v0.2 -> v0.3 per the plan: rust-rune-port-plan.md section 10 v0.3 \"PostHog in distribution builds\", and integrations.md M3 \"analytics PostHog transport, crash reporting (Rust panic sanitiser), pending crash replay\" (R6: the Rust panic sanitiser changes the $exception schema). tests.md:672 still lists the spec in the v0.2 e2e batch; the spec exercises the M3 capture, sanitiser and analytics-pending-crash.json replay. The v0.2 journal observer seam it will use (Journal::observe + EventDetail.raw_error) is ported in aiden-analytics."
+    "status": "ported",
+    "reason": "G-misc3: crash_reporting.rs runs end to end against AppHarness with AIDEN_ANALYTICS_DEBUG=1 (pre-onboarding suppression, renderer error & unhandled rejection sanitization, main rejection, renderer process death, fatal pending crash file written & replayed across relaunch with zero secret leakage). Browser-tab renderer crash is v0.4 (browser sidecar).",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/crash_reporting.rs"
+    ],
+    "portedAgainst": {
+      "commit": "c72afd766ad9",
+      "sha256": "f2bfc56960e9411a7fad7459615b3116dc44be54e319da4a97135a621ce9586f"
+    }
   },
   {
     "ts": "tests/e2e/diagnostics-production.spec.ts",
@@ -881,8 +1079,8 @@
     "excludedCases": [
       {
         "title": "Composio metadata and Calendar read checks are separate explicit Settings actions with one allowance",
-        "milestone": "v0.3",
-        "reason": "Plan §10: v0.3 capabilities ships Composio"
+        "milestone": "v0.5",
+        "reason": "Drives mcp:composioWatch:inspect (Composio Calendar watch support for Bots); Bots and Connected-app watches are v0.5 per plan §10 (\"v0.5 Bots and media: Bots and Bot computers\")."
       }
     ],
     "rust": [

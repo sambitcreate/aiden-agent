@@ -123,6 +123,12 @@
             },
             {
               "role": "button",
+              "name": "Start voice input",
+              "states": [],
+              "children": []
+            },
+            {
+              "role": "button",
               "name": "Send message",
               "states": [
                 "disabled"

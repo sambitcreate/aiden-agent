@@ -36,7 +36,7 @@ import { chromium } from "playwright";
 import { createServer } from "vite";
 
 import { installApiStub, readFixture, stubOptions } from "./api-stub.mjs";
-import { hiddenOptionsForMilestone, installV01Hidden } from "./v01-hidden.mjs";
+import { DEFAULT_MILESTONE, hiddenOptionsForMilestone, installV01Hidden } from "./v01-hidden.mjs";
 import { axTreeOf } from "./ax-tree.mjs";
 import { appearanceSeed, chromiumLaunchOptions, pinnedTestFont, readContract, referencePlatform, referenceVariantName, repoRoot, variants } from "./contract.mjs";
 import { referenceShotsConfig } from "../vite.config.mjs";
@@ -316,7 +316,7 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
 }
 
 export async function runStoryShard(args) {
-  const milestone = args.milestone ?? "v0.2";
+  const milestone = args.milestone ?? DEFAULT_MILESTONE;
   hiddenOptionsForMilestone(milestone);
   const contract = readContract();
   const manifests = readManifests(args.shard, args.story);

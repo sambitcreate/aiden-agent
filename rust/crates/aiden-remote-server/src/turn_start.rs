@@ -151,7 +151,15 @@ pub async fn start_remote_turn(
         turn_id: Some(start.turn_id.clone()),
         // The user message is saved before the run starts.
         visible_message_id: Some(start.message_id.clone()),
-        extra: Object::new(),
+        extra: {
+            // Revision 28: the turn's inline-visual preference (`inlineVisuals`), when the host
+            // read one; a phone's visuals arrive as images (`visualAudience: remote`).
+            let mut extra = Object::new();
+            if let Some(mode) = &start.inline_visuals {
+                extra.insert("inlineVisuals", mode.as_str().into());
+            }
+            extra
+        },
     };
     let deps = RemoteGenerationStart::new(
         engine.admission.clone(),

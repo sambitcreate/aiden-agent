@@ -1,0 +1,304 @@
+//! Aiden hooks for surfaces outside desktop workspace chats
+//! (`main/services/agent-surface-hooks.ts`).
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::aliases::{claude_tool_input, claude_tool_name};
+use crate::config::hook_scopes_for;
+use crate::types::{
+    HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookScope, fence_as_data,
+};
+use crate::workspace_chat::{hook_dispatch_failure, hook_notice_lines};
+
+pub use crate::workspace_chat::{MAX_STOP_HOOK_CONTINUATIONS, hook_stop_message};
+
+/// Where one surface's hooks run and whose they are.
+#[derive(Debug, Clone)]
+pub struct SurfaceHookTarget {
+    pub scopes: Vec<HookScope>,
+    pub cwd: String,
+    pub session_id: String,
+}
+
+pub type HookLinesReporter = Arc<dyn Fn(Vec<String>) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct SurfaceHooks {
+    target: SurfaceHookTarget,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+    report: Option<HookLinesReporter>,
+}
+
+impl SurfaceHooks {
+    pub fn new(
+        target: SurfaceHookTarget,
+        dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+        report: Option<HookLinesReporter>,
+    ) -> Self {
+        Self { target, dispatcher, report }
+    }
+
+    pub fn target(&self) -> &SurfaceHookTarget {
+        &self.target
+    }
+
+    pub fn has(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
+        (self.dispatcher)().has_hooks(event, &self.target.scopes, tool_name)
+    }
+
+    pub async fn dispatch(
+        &self,
+        event: HookEvent,
+        mut payload: HookPayload,
+        idempotency_key: Option<String>,
+        signal: Option<CancellationToken>,
+        report: Option<HookLinesReporter>,
+    ) -> Option<HookOutcome> {
+        let tool_name = payload.aiden_tool_name.as_deref();
+        if !self.has(event, tool_name) {
+            return None;
+        }
+        payload.hook_event_name = event;
+        payload.session_id = self.target.session_id.clone();
+        payload.cwd = self.target.cwd.clone();
+        let report_async = report.or_else(|| self.report.clone());
+        let ctx = HookDispatchContext {
+            scopes: self.target.scopes.clone(),
+            cwd: self.target.cwd.clone(),
+            session_id: self.target.session_id.clone(),
+            idempotency_key,
+            signal,
+            report_async,
+        };
+        match (self.dispatcher)().dispatch(event, payload, ctx).await {
+            Ok(outcome) => Some(outcome),
+            Err(err) => hook_dispatch_failure(event, &err),
+        }
+    }
+
+    pub fn observe(
+        &self,
+        event: HookEvent,
+        payload: HookPayload,
+        idempotency_key: Option<String>,
+        report: Option<HookLinesReporter>,
+    ) {
+        if !self.has(event, None) {
+            return;
+        }
+        let this = self.clone();
+        let reporter = report.or_else(|| self.report.clone());
+        tokio::spawn(async move {
+            let outcome = this.dispatch(event, payload, idempotency_key, None, reporter.clone()).await;
+            let lines = hook_notice_lines(outcome.as_ref());
+            if !lines.is_empty()
+                && let Some(cb) = reporter
+            {
+                cb(lines);
+            }
+        });
+    }
+}
+
+pub fn bot_surface_hooks(
+    bot_id: &str,
+    bot_folder: &str,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+    report: Option<HookLinesReporter>,
+) -> SurfaceHooks {
+    SurfaceHooks::new(
+        SurfaceHookTarget {
+            scopes: hook_scopes_for(None, Some(bot_id), None),
+            cwd: bot_folder.to_owned(),
+            session_id: bot_id.to_owned(),
+        },
+        dispatcher,
+        report,
+    )
+}
+
+struct UnavailableBotDispatcher {
+    inner: Arc<dyn HookDispatcher>,
+    error: String,
+}
+
+#[async_trait]
+impl HookDispatcher for UnavailableBotDispatcher {
+    async fn dispatch(
+        &self,
+        _event: HookEvent,
+        _payload: HookPayload,
+        _context: HookDispatchContext,
+    ) -> Result<HookOutcome, String> {
+        Err(format!("the Bot's folder could not be read ({})", self.error))
+    }
+
+    fn has_hooks(&self, event: HookEvent, scopes: &[HookScope], tool_name: Option<&str>) -> bool {
+        self.inner.has_hooks(event, scopes, tool_name)
+    }
+}
+
+pub fn bot_hooks_without_folder(
+    bot_id: &str,
+    error: &str,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+    report: Option<HookLinesReporter>,
+) -> SurfaceHooks {
+    let err = error.to_owned();
+    let unavailable: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync> =
+        Arc::new(move || Arc::new(UnavailableBotDispatcher { inner: dispatcher(), error: err.clone() }));
+    bot_surface_hooks(bot_id, "", unavailable, report)
+}
+
+pub fn chat_surface_hooks(
+    chat_id: &str,
+    cwd: &str,
+    workspace_root: Option<&str>,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+    report: Option<HookLinesReporter>,
+) -> SurfaceHooks {
+    SurfaceHooks::new(
+        SurfaceHookTarget {
+            scopes: hook_scopes_for(workspace_root, None, Some(chat_id)),
+            cwd: cwd.to_owned(),
+            session_id: chat_id.to_owned(),
+        },
+        dispatcher,
+        report,
+    )
+}
+
+/// Build a tool payload with Claude spellings.
+pub fn hook_tool_payload(event: HookEvent, tool_name: &str, input: &Value, tool_use_id: Option<&str>) -> HookPayload {
+    let mut payload = HookPayload::new(event, "", "");
+    payload.tool_name = Some(claude_tool_name(tool_name));
+    payload.aiden_tool_name = Some(tool_name.to_owned());
+    payload.tool_input = Some(claude_tool_input(input.as_object()).unwrap_or_default());
+    if let Some(id) = tool_use_id {
+        payload.extra.insert("tool_use_id".to_owned(), Value::String(id.to_owned()));
+    }
+    payload
+}
+
+pub fn hooks_label(outcome: &HookOutcome, noun: &str) -> String {
+    if outcome.ran_hooks.is_empty() { format!("a {noun}") } else { format!("{noun} {}", outcome.ran_hooks.join(", ")) }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+    }
+}
+
+fn model_reason(outcome: &HookOutcome, fallback: &str) -> String {
+    let text = outcome.reason_for_model.as_deref().unwrap_or("").trim();
+    if text.is_empty() { fallback.to_owned() } else { text.to_owned() }
+}
+
+pub fn hook_block_text(outcome: &HookOutcome) -> String {
+    format!("Blocked by {}: {}", hooks_label(outcome, "hook"), model_reason(outcome, "no reason given"))
+}
+
+pub fn hook_ask_text(outcome: &HookOutcome) -> String {
+    let reason = outcome.reason.as_deref().unwrap_or("").trim();
+    let suffix = if reason.is_empty() { "asks for your approval" } else { reason };
+    format!("{}: {suffix}", capitalized(&hooks_label(outcome, "hook")))
+}
+
+pub fn hook_stop_continuation(outcome: Option<&HookOutcome>) -> Option<String> {
+    let outcome = outcome?;
+    if outcome.continue_turn != Some(true) || outcome.stop_turn == Some(true) {
+        return None;
+    }
+    let instruction = outcome.reason_for_model.as_deref()?.trim();
+    if instruction.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "[Aiden hook] {} asked you to keep going before you finish:\n{instruction}",
+        capitalized(&hooks_label(outcome, "Stop hook"))
+    ))
+}
+
+pub fn hook_post_tool_additions(outcome: Option<&HookOutcome>) -> Option<String> {
+    let outcome = outcome?;
+    let mut additions = Vec::new();
+    if outcome.flagged_result == Some(true) {
+        let reason = outcome
+            .reason_for_model
+            .clone()
+            .or_else(|| outcome.reason.as_deref().map(|r| fence_as_data("Hook feedback", r)));
+        let mut line = format!("{} flagged this result.", capitalized(&hooks_label(outcome, "hook")));
+        if let Some(r) = reason {
+            line.push('\n');
+            line.push_str(&r);
+        }
+        additions.push(line);
+    }
+    if let Some(ref ctx) = outcome.additional_context {
+        additions.push(ctx.clone());
+    }
+    if additions.is_empty() { None } else { Some(additions.join("\n\n")) }
+}
+
+pub fn hook_context_text(context: Option<&str>) -> Option<String> {
+    let ctx = context?;
+    if ctx.trim().is_empty() {
+        return None;
+    }
+    Some(format!("[Aiden hook] Context from the person's hooks for this turn:\n\n{ctx}"))
+}
+
+#[derive(Debug, Clone)]
+pub struct WorktreeSetupHookInput {
+    pub source_folder_path: String,
+    pub source_root: String,
+    pub worktree_path: String,
+    pub workspace_path: String,
+    pub workspace_id: String,
+    pub branch: String,
+}
+
+pub struct WorktreeSetupHookResult {
+    pub notices: Vec<String>,
+    pub ran_hooks: Vec<String>,
+}
+
+pub async fn run_worktree_setup_hooks_with_result(
+    input: &WorktreeSetupHookInput,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+) -> WorktreeSetupHookResult {
+    let hooks = SurfaceHooks::new(
+        SurfaceHookTarget {
+            scopes: hook_scopes_for(Some(&input.source_folder_path), None, None),
+            cwd: input.workspace_path.clone(),
+            session_id: input.workspace_id.clone(),
+        },
+        dispatcher,
+        None,
+    );
+    let mut payload = HookPayload::new(HookEvent::WorktreeSetup, &input.workspace_id, &input.workspace_path);
+    payload.extra.insert("worktree_path".to_owned(), Value::String(input.worktree_path.clone()));
+    payload.extra.insert("branch".to_owned(), Value::String(input.branch.clone()));
+    payload.extra.insert("source_root".to_owned(), Value::String(input.source_root.clone()));
+    let outcome = hooks
+        .dispatch(HookEvent::WorktreeSetup, payload, Some(format!("WorktreeSetup:{}", input.workspace_id)), None, None)
+        .await;
+    WorktreeSetupHookResult {
+        notices: hook_notice_lines(outcome.as_ref()),
+        ran_hooks: outcome.map_or_else(Vec::new, |o| o.ran_hooks),
+    }
+}
+
+pub async fn run_worktree_setup_hooks(
+    input: &WorktreeSetupHookInput,
+    dispatcher: Arc<dyn Fn() -> Arc<dyn HookDispatcher> + Send + Sync>,
+) -> Vec<String> {
+    run_worktree_setup_hooks_with_result(input, dispatcher).await.notices
+}

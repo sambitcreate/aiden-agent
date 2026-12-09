@@ -271,6 +271,8 @@ pub struct FloatingChatState {
     /// The shared Agent Slider popover's state (`AgentModelPopover`, `showDetails={false}`).
     /// Boxed: the main window's harness holds this state inline, deep in layout recursion.
     pub models_ui: Box<ModelsUi>,
+    /// Shared approval card state (`ChatApprovalCard`) for the active Quick Chat turn.
+    pub approvals: Box<aiden_feature_approvals::ApprovalsState>,
     pub status_menu_open: bool,
     pub attach_dialog_open: bool,
     pub promoting: bool,
@@ -308,6 +310,7 @@ impl Default for FloatingChatState {
             error: None,
             target_popover_open: false,
             models_ui: Box::default(),
+            approvals: Box::new(quick_chat_approvals()),
             status_menu_open: false,
             attach_dialog_open: false,
             promoting: false,
@@ -429,6 +432,8 @@ pub trait QuickChatHost: 'static {
     fn qc_set_agent_slider(&mut self, slider: QuickChatAgentSlider) -> PendingSliderSaveOutcome;
     fn qc_start_generation(&mut self, req: StartGenerationReq) -> StartGenerationResult;
     fn qc_cancel_generation(&mut self, stream_id: &str);
+    /// `chats:approve`: send a decision for the active approval card to the turn's gate.
+    fn qc_decide_approval(&mut self, _reply: &aiden_feature_approvals::ApprovalReply) {}
     fn qc_pick_attachments(&mut self) -> Vec<QuickChatAttachment>;
     /// Open the platform file picker and add what the person picks to `qc_state().attachments`
     /// when it answers (`attachments:pickAndRead`). Returns `false` when the host has no
@@ -455,8 +460,13 @@ pub trait QuickChatHost: 'static {
     }
     /// `quickChatApi.openSettings(section)`.
     fn qc_open_settings(&mut self, _section: &str) {}
-    /// `toast.error` (shown in the main window).
+    /// `toast.error`, in the Quick Chat window's own toaster (`quick-chat/main.tsx` mounts
+    /// `<Toaster position="bottom-center" />` beside `FloatingChatApp`).
     fn qc_toast_error(&mut self, _message: &str) {}
+    /// `toast(...)` / `toast.info`, in the same toaster.
+    fn qc_toast(&mut self, message: &str) {
+        self.qc_toast_error(message);
+    }
     /// The platform, for shortcut labels.
     fn qc_platform(&self) -> aiden_core::Platform {
         aiden_core::Platform::MacOs
@@ -621,6 +631,42 @@ pub fn close_model_popover<H: QuickChatHost>(host: &mut H) {
     ui.list.preview = None;
 }
 
+/// Quick Chat's approval card state: React's `FloatingChatApp` renders `ChatApprovalCard`
+/// without `keyboardShortcuts` (default `false`), so ⌘↩ / ⌘⌫ never answer it and the card shows
+/// no shortcut keycaps.
+#[must_use]
+pub fn quick_chat_approvals() -> aiden_feature_approvals::ApprovalsState {
+    aiden_feature_approvals::ApprovalsState { keyboard_shortcuts: false, ..Default::default() }
+}
+
+/// What the focused element is, for Quick Chat's approval card shortcuts (unused: Quick Chat's card has no
+/// keyboard shortcuts, see [`quick_chat_approvals`]).
+#[must_use]
+pub fn approval_shortcut_target<H: QuickChatHost>(
+    host: &H,
+    focused: Option<&str>,
+) -> aiden_composer_core::keys::ShortcutTarget {
+    let st = host.qc_state();
+    let message_box = focused.is_some_and(|f| f.ends_with(crate::quick_chat::view::INPUT_KEY));
+    aiden_composer_core::keys::ShortcutTarget {
+        reserved_surface: false,
+        editable: message_box,
+        message_box,
+        overlay_open: st.status_menu_open || st.attach_dialog_open || st.target_popover_open || st.model_popover_open(),
+    }
+}
+
+/// Drafts currently in Quick Chat's composer (for ⌘↩ / ⌘⌫ shortcut gating).
+#[must_use]
+pub fn approval_message_drafts<H: QuickChatHost>(host: &H) -> Vec<String> {
+    let st = host.qc_state();
+    let mut drafts = vec![st.input.text.clone()];
+    if !st.attachments.is_empty() {
+        drafts.push("[attachment]".to_owned());
+    }
+    drafts
+}
+
 /// Implements `AppEnv`, `AppFeedback` and `ModelsHost` for a [`QuickChatHost`], so Quick Chat
 /// draws the main window's `AgentModelPopover` over its own selection (`floating-composer.tsx`).
 #[macro_export]
@@ -639,7 +685,7 @@ macro_rules! impl_quick_chat_models_host {
         }
         impl ::aiden_kernel::host::AppFeedback for $ty {
             fn toast(&mut self, title: &str, _description: Option<&str>) {
-                $crate::quick_chat::state::QuickChatHost::qc_toast_error(self, title);
+                $crate::quick_chat::state::QuickChatHost::qc_toast(self, title);
             }
             fn toast_error(&mut self, title: &str, _description: Option<&str>) {
                 $crate::quick_chat::state::QuickChatHost::qc_toast_error(self, title);
@@ -735,6 +781,27 @@ macro_rules! impl_quick_chat_models_host {
             }
             fn viewport(&self) -> (f32, f32) {
                 $crate::quick_chat::state::QuickChatHost::qc_viewport(self)
+            }
+        }
+        impl ::aiden_kernel::host::AppOverlays for $ty {}
+        impl ::aiden_feature_approvals::ApprovalsHost for $ty {
+            fn approvals(&self) -> &::aiden_feature_approvals::ApprovalsState {
+                &$crate::quick_chat::state::QuickChatHost::qc_state(self).approvals
+            }
+            fn approvals_mut(&mut self) -> &mut ::aiden_feature_approvals::ApprovalsState {
+                &mut $crate::quick_chat::state::QuickChatHost::qc_state_mut(self).approvals
+            }
+            fn send_decision(&mut self, reply: &::aiden_feature_approvals::ApprovalReply) {
+                $crate::quick_chat::state::QuickChatHost::qc_decide_approval(self, reply);
+            }
+            fn shortcut_target(&self, focused: Option<&str>) -> ::aiden_composer_core::keys::ShortcutTarget {
+                $crate::quick_chat::state::approval_shortcut_target(self, focused)
+            }
+            fn message_drafts(&self) -> Vec<String> {
+                $crate::quick_chat::state::approval_message_drafts(self)
+            }
+            fn window_height(&self) -> Option<f32> {
+                Some($crate::quick_chat::state::QuickChatHost::qc_viewport(self).1)
             }
         }
     };
@@ -864,6 +931,7 @@ pub fn reset_to_starter<H: QuickChatHost>(host: &mut H, cancel_active: bool) {
     st.streaming_text = None;
     st.buffered_stream_text.clear();
     st.stream_frame_dirty = false;
+    *st.approvals = quick_chat_approvals();
     st.chat = None;
     st.sending = false;
     st.selection_saving = false;
@@ -988,6 +1056,7 @@ pub fn on_chat_done<H: QuickChatHost>(host: &mut H, stream_id: &str, full_conten
     st.streaming_text = None;
     st.buffered_stream_text.clear();
     st.stream_frame_dirty = false;
+    *st.approvals = quick_chat_approvals();
     drain_queued_follow_up(host);
 }
 
@@ -1252,6 +1321,7 @@ fn start_turn_stream<H: QuickChatHost>(host: &mut H, active_chat: &QuickChatChat
     host.qc_state_mut().streaming_text = Some(String::new());
     host.qc_state_mut().buffered_stream_text.clear();
     host.qc_state_mut().stream_frame_dirty = false;
+    *host.qc_state_mut().approvals = quick_chat_approvals();
 
     let start_res = host.qc_start_generation(StartGenerationReq {
         stream_id: stream_id.clone(),

@@ -236,8 +236,95 @@ fn is_default_ignorable(c: char) -> bool {
     matches!(u32::from(c), 0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8)
 }
 
-/// `isProtectedAgentConfigPath` (segment rules; the global trust-store roots are the host's to add).
+static PROTECTED_AGENT_CONFIG_ROOTS: std::sync::LazyLock<std::sync::RwLock<Vec<PathBuf>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(Vec::new()));
+
+fn normalize_protected_root(path: &Path) -> PathBuf {
+    resolve_existing_prefix(path)
+}
+
+fn resolve_existing_prefix(path: &Path) -> PathBuf {
+    let mut cleaned = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                cleaned.pop();
+            }
+            other => cleaned.push(other.as_os_str()),
+        }
+    }
+    let mut cur = cleaned.as_path();
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(real) = fs::canonicalize(cur) {
+            let mut out = real;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = cur.file_name() else {
+            return cleaned;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return cleaned;
+        };
+        if parent.as_os_str().is_empty() {
+            return cleaned;
+        }
+        cur = parent;
+    }
+}
+
+/// Replaces the registered protected agent config roots (e.g. `<profile>/hooks`).
+pub fn set_protected_agent_config_roots(roots: &[PathBuf]) {
+    let normalized: Vec<PathBuf> = roots.iter().map(|p| normalize_protected_root(p)).collect();
+    *PROTECTED_AGENT_CONFIG_ROOTS.write().unwrap_or_else(|e| e.into_inner()) = normalized;
+}
+
+/// Appends additional protected agent config roots without removing existing ones.
+pub fn add_protected_agent_config_roots(roots: &[PathBuf]) {
+    let mut guard = PROTECTED_AGENT_CONFIG_ROOTS.write().unwrap_or_else(|e| e.into_inner());
+    for root in roots {
+        let norm = normalize_protected_root(root);
+        if !guard.contains(&norm) {
+            guard.push(norm);
+        }
+    }
+}
+
+fn matches_registered_protected_root(candidate: &str) -> bool {
+    let roots = PROTECTED_AGENT_CONFIG_ROOTS.read().unwrap_or_else(|e| e.into_inner());
+    if roots.is_empty() {
+        return false;
+    }
+    let cand_path = Path::new(candidate);
+    if !cand_path.is_absolute() {
+        return false;
+    }
+    let resolved = resolve_existing_prefix(cand_path);
+    roots.iter().any(|root| {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let r_str = root.to_string_lossy().to_lowercase();
+            let c_str = resolved.to_string_lossy().to_lowercase();
+            c_str == r_str
+                || c_str.strip_prefix(&r_str).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            resolved == *root || resolved.starts_with(root)
+        }
+    })
+}
+
+/// `isProtectedAgentConfigPath` (segment rules + registered host trust-store roots).
 pub fn is_protected_agent_config_path(candidate: &str) -> bool {
+    if matches_registered_protected_root(candidate) {
+        return true;
+    }
     let segments = fold_segments(candidate);
     if segments.iter().any(|s| s == ".git") {
         return true;

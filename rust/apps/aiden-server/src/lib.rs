@@ -10,5 +10,6 @@ pub mod cli;
 pub mod extensions;
 pub mod guard;
 pub mod host;
+pub mod remote_extensions;
 pub mod runtime;
 pub mod turns;

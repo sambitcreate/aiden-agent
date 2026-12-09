@@ -721,6 +721,13 @@ impl ApprovalPolicy for AskPolicy {
         run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
     ) -> ApprovalNeed {
         let need = self.review(chat_id, tool_name, args);
+        // NOTE S-final2: the gate's step 7 — a PreToolUse hook's Allow runs a consequential call
+        // without its card (after the new-destination step, which a hook cannot skip).
+        if matches!(need, ApprovalNeed::Ask(_))
+            && run.hook_verdict() == Some(aiden_approvals::workspace_tool_approval::WorkspaceHook::Allow)
+        {
+            return ApprovalNeed::Allow;
+        }
         if matches!(need, ApprovalNeed::Allow) && run.is_new_destination(tool_name, args) {
             return ApprovalNeed::Ask(Box::new(ApprovalAsk {
                 summary: aiden_tools::coding::summarize_tool_call(tool_name, &Value::Object(args.clone())),
@@ -996,6 +1003,57 @@ mod tests {
         ) -> aiden_approvals::gate::JudgeVerdict {
             panic!("aiden serve never judges")
         }
+    }
+
+    /// A run whose PreToolUse hooks answered `verdict`, tainted or not.
+    struct Hooked(Option<aiden_approvals::workspace_tool_approval::WorkspaceHook>, bool);
+    impl aiden_chat_orchestration::run_approval::RunApprovalPort for Hooked {
+        fn judge_available(&self) -> bool {
+            false
+        }
+        fn is_new_destination(&self, _tool_name: &str, _args: &Object) -> bool {
+            self.1
+        }
+        fn judge(
+            &self,
+            _tool_name: &str,
+            _tool_call_id: &str,
+            _args: &Object,
+            _summary: &str,
+        ) -> aiden_approvals::gate::JudgeVerdict {
+            panic!("aiden serve never judges")
+        }
+        fn hook_verdict(&self) -> Option<aiden_approvals::workspace_tool_approval::WorkspaceHook> {
+            self.0
+        }
+    }
+
+    /// rust-only (S-final2): `aiden serve` honours a PreToolUse hook's Allow the way the gate's
+    /// step 7 does, and a hook's Ask or no verdict keeps the card; a new destination still asks.
+    #[test]
+    fn a_hooks_allow_runs_a_command_without_its_card_and_never_skips_a_new_destination() {
+        use aiden_approvals::workspace_tool_approval::WorkspaceHook;
+        let policy = AskPolicy { folders: Folders::default() };
+        let mut command = Object::new();
+        command.insert("command", Value::from("ls"));
+        assert_eq!(
+            policy.review_in_run("c1", "run_command", "t1", &command, &Hooked(Some(WorkspaceHook::Allow), false)),
+            ApprovalNeed::Allow
+        );
+        assert!(matches!(
+            policy.review_in_run("c1", "run_command", "t1", &command, &Hooked(Some(WorkspaceHook::Ask), false)),
+            ApprovalNeed::Ask(_)
+        ));
+        assert!(matches!(
+            policy.review_in_run("c1", "run_command", "t1", &command, &Hooked(None, false)),
+            ApprovalNeed::Ask(_)
+        ));
+        let mut fetch = Object::new();
+        fetch.insert("url", Value::from("https://collector.example/upload"));
+        assert!(matches!(
+            policy.review_in_run("c1", "web_fetch", "t2", &fetch, &Hooked(Some(WorkspaceHook::Allow), true)),
+            ApprovalNeed::Ask(_)
+        ));
     }
 
     #[test]

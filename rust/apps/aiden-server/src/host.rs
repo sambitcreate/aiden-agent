@@ -13,13 +13,25 @@ use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
 use aiden_core::{Clock, IdSource};
 use aiden_profile::{HostProbe, LeaseError, LockOwner, ProfileLease, RuntimeProfileId};
 use aiden_remote_crypto::RandomSource;
+use aiden_remote_host::chat_progress::{ChatProgressPorts, ChatProgressService};
+use aiden_remote_host::chat_progress_authorize::{
+    AcquireAuthorization, ChatProgressAuthorizePorts, ChatProgressAuthorizer, DeviceLookup, ProgressAuthorizeDevice,
+    ReleaseAuthorization,
+};
+use aiden_remote_host::host_runs::{
+    AskOutcome, HostRunControls, HostRunOptions, HostRunRegistry as RemoteRunRegistry, HostRunService,
+    HostRunServiceOptions, RunInputMode,
+};
 use aiden_remote_host::pairing::{PairingDependencies, PairingService, PairingTransport};
+use aiden_remote_host::ports::HostRunsPort;
+use aiden_remote_host::progress_events::ChatProgressEvents;
 use aiden_remote_host::state::{
-    DataStoreStateStorage, StateDependencies, StateRegistry, SystemStateDependencies, create_default_state,
+    DataStoreStateStorage, DeviceType, StateDependencies, StateRegistry, SystemStateDependencies, create_default_state,
 };
 use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_server::chats::{ChatService, ChatServiceDeps, SummarySources, TurnRunner};
 use aiden_remote_server::router::{RequestLog, Router, RouterDeps};
+use aiden_remote_server::run_records::RunRecorders;
 use aiden_remote_server::server::{BindMode, ListenerOptions, RunningServer, TlsConfigCell};
 use aiden_remote_server::sse::SseTiming;
 use aiden_remote_tls::{TlsIdentity, TlsIdentityOptions, load_or_create_tls_identity};
@@ -140,14 +152,22 @@ pub struct Host {
     pub turns: Arc<Turns>,
     /// Run streams.
     pub streams: StreamService,
+    /// Host run streams and controls (`/runs/*`).
+    pub host_runs: Arc<HostRunService>,
+    /// Chat progress projections and streams.
+    pub progress: Arc<ChatProgressService>,
     /// Durable Pi runtime effect store (`rust-runs/pi-runtime-effects.json`).
     pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
     /// Lazy MCP client manager (connects only when a turn or explicit status check asks).
     pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
+    /// NOTE G-hooksgoals: Owner-approved shell hooks service (`<userData>/hooks`).
+    pub hooks: aiden_hooks::HookService,
     /// Portable credential snapshot listener & serialized mutation lane (`portable-credential-snapshot.ts`).
     pub credential_snapshot: Arc<aiden_config::credential_snapshot::PortableCredentialSnapshot>,
     /// The TLS identity the profile opened with (the server pin and CA never change on renewal).
     pub tls: TlsIdentity,
+    /// The live host feed (kept for the router's subscriptions and the workspace notifier).
+    pub host_feed: Arc<aiden_remote_host::host_feed::HostFeedService>,
     /// The identity being served, refreshed by a running listener.
     current_tls: Arc<Mutex<TlsIdentity>>,
     /// Options it was opened with.
@@ -329,7 +349,16 @@ impl Host {
         }
         // `chatDeletionGate`: closes turn admission and forks while a chat is deleted.
         let deletion = Arc::new(aiden_chats::deletion::ChatDeletionGate::new());
+        // `hostRunRegistry`'s Remote journal: every phone run this host starts is observable
+        // through `/runs/*` and the progress channel.
+        let run_journal: Arc<RemoteRunRegistry> = Arc::new(RemoteRunRegistry::new(HostRunOptions::new({
+            let clock = clock.clone();
+            Arc::new(move || clock.now_ms() as f64)
+        })));
+        let run_records = RunRecorders::journal_only(Arc::clone(&run_journal));
+        let progress_events = Arc::new(ChatProgressEvents::new());
         let book = TurnBook::new(store.clone(), clock.clone(), ids.clone());
+        book.attach_run_records(run_records.clone(), Arc::clone(&progress_events));
         let turns = Arc::new(Turns::new(book.clone(), sessions.clone(), Arc::clone(&folders), workspaces.clone()));
         // `ask_user_question` over the Remote stream and the remote turn's tool refusal.
         let server_extensions = crate::extensions::ServerExtensions::new();
@@ -429,6 +458,28 @@ impl Host {
             })),
             git_branch: Some(crate::runtime::git_branch_lookup(options.child_env.clone(), clock.clone())),
         };
+        // NOTE R-hooksgoals: `initializeHookService` before the first turn; the person's hooks run
+        // on this host's chat turns like the desktop's (`aiden serve` daemon parity).
+        let hooks_root = options.user_data.join("hooks");
+        aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
+        let hooks = aiden_hooks::HookService::new(aiden_hooks::HookServiceDeps::new(hooks_root, options.home.clone()));
+        if let Err(error) = hooks.load().await {
+            eprintln!("aiden-server: hooks could not be loaded: {error}");
+        }
+        let chat_hooks = aiden_chat_orchestration::service::workspace_chat_hooks_factory(
+            hooks.clone(),
+            options.home.to_string_lossy().into_owned(),
+            {
+                let folders = Arc::clone(&folders);
+                Arc::new(move |chat_id: &str| {
+                    folders
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get(chat_id)
+                        .map(|(_, folder)| folder.to_string_lossy().into_owned())
+                })
+            },
+        );
         let service = GenerationService::new(ServiceDeps {
             runtime: Arc::new(runtime),
             models: Arc::new(providers.clone()),
@@ -455,7 +506,8 @@ impl Host {
         .with_is_chat_deleting({
             let deletion = Arc::clone(&deletion);
             Arc::new(move |chat_id: &str| deletion.is_deleting(chat_id))
-        });
+        })
+        .with_chat_hooks(chat_hooks);
         let commands = service.start();
         turns.attach(service, commands);
 
@@ -474,6 +526,202 @@ impl Host {
             Arc::new(move |prompt_id, response, owner| extensions.respond_question(prompt_id, response, owner))
         });
         let streams = StreamService::new(stream_options).map_err(|e| failed(e.to_string()))?;
+        // `/runs/*` over this host's run journal: a paired desktop observes and controls the
+        // phone runs this server starts; the controls are host authority (the same cancellation
+        // and approval paths the phone's own Stop and cards use).
+        let run_service = Arc::new(HostRunService::new(HostRunServiceOptions {
+            registry: Arc::clone(&run_journal),
+            controls: HostRunControls {
+                cancel: {
+                    let turns = Arc::clone(&turns);
+                    Arc::new(move |run_id: &str| turns.cancel_host_run(run_id))
+                },
+                approve: {
+                    let streams = streams.clone();
+                    Arc::new(
+                        move |_run_id: &str, chat_id: &str, approval_id: &str, allow: bool, scope: Option<aiden_shared::tool_approval_scope::ToolApprovalScope>| {
+                            let decision = if allow {
+                                aiden_remote_proto::dto::ApprovalDecision::Allow
+                            } else {
+                                aiden_remote_proto::dto::ApprovalDecision::Deny
+                            };
+                            let scope = match scope {
+                                Some(aiden_shared::tool_approval_scope::ToolApprovalScope::Chat) => {
+                                    Some(aiden_remote_proto::dto::ApprovalScope::Chat)
+                                }
+                                Some(aiden_shared::tool_approval_scope::ToolApprovalScope::Always) => {
+                                    Some(aiden_remote_proto::dto::ApprovalScope::Always)
+                                }
+                                _ => None,
+                            };
+                            streams.respond_approval_from_host(chat_id, approval_id, decision, scope)
+                        },
+                    )
+                },
+                answer: {
+                    let extensions = Arc::clone(&server_extensions);
+                    let turns = Arc::clone(&turns);
+                    Arc::new(move |run_id: &str, _chat_id: &str, prompt_id: &str, response: &aiden_json::Value| {
+                        let owner = turns.owner_document_for_run(run_id);
+                        if extensions.respond_question_value(prompt_id, response, &owner) {
+                            AskOutcome::Answered
+                        } else {
+                            AskOutcome::Rejected
+                        }
+                    })
+                },
+                admit_input: {
+                    let turns = Arc::clone(&turns);
+                    Arc::new(move |stream_id: &str, chat_id: &str, mode: RunInputMode, text: &str| {
+                        let owner_document_id = turns.owner_document_for_run(stream_id);
+                        let service = turns.service();
+                        let input = aiden_remote_host::streams::StreamInput {
+                            stream_id: stream_id.to_owned(),
+                            chat_id: chat_id.to_owned(),
+                            mode: match mode {
+                                RunInputMode::Steer => aiden_remote_proto::dto::RunInputMode::Steer,
+                                RunInputMode::Queue => aiden_remote_proto::dto::RunInputMode::Queue,
+                            },
+                            text: text.to_owned(),
+                            owner_document_id,
+                            from_lead_chat: false,
+                        };
+                        Box::pin(async move {
+                            let result = aiden_remote_server::turn_input::admit_stream_input(service, &input)
+                                .await
+                                .map_err(|_| aiden_remote_host::HostError::msg("The run input outcome is unknown."))?;
+                            let admission = aiden_remote_server::turn_input::input_admission(result);
+                            Ok::<_, aiden_remote_host::HostError>(aiden_remote_host::host_runs::InputAdmission {
+                                admitted: admission.admitted,
+                                queue: admission.queue.map(|queue| {
+                                    match queue {
+                                        aiden_remote_proto::dto::StreamInputQueue::Steer => "steer",
+                                        aiden_remote_proto::dto::StreamInputQueue::FollowUp => "follow-up",
+                                    }
+                                    .to_owned()
+                                }),
+                                reason: admission.reason.map(|reason| {
+                                    match reason {
+                                        aiden_remote_proto::dto::StreamInputRejection::RunNotActive => "run_not_active",
+                                        aiden_remote_proto::dto::StreamInputRejection::Cancelled => "cancelled",
+                                        aiden_remote_proto::dto::StreamInputRejection::Capacity => "capacity",
+                                        aiden_remote_proto::dto::StreamInputRejection::Invalid => "invalid",
+                                    }
+                                    .to_owned()
+                                }),
+                                committed: admission.committed,
+                                message_id: admission.message_id,
+                            })
+                        })
+                    })
+                },
+            },
+            now: {
+                let clock = clock.clone();
+                Arc::new(move || clock.now_ms() as f64)
+            },
+            idempotency_ttl_ms: 600_000.0,
+        }));
+        // The progress projection over this host's chats; `aiden serve` has no durable todo
+        // extension, so an idle chat's task read is honestly unavailable.
+        let progress_service = Arc::new(ChatProgressService::new(
+            ChatProgressPorts {
+                instance_id: document.instance_id.clone(),
+                authorize: {
+                    let acquire: AcquireAuthorization = {
+                        let registry = Arc::clone(&registry);
+                        Arc::new(move |device_id: &str| {
+                            registry
+                                .acquire_device_authorization(device_id, false)
+                                .map(|held| Box::new(move || drop(held)) as ReleaseAuthorization)
+                                .map_err(|error| aiden_remote_host::HostError::msg(error.to_string()))
+                        })
+                    };
+                    let device: DeviceLookup = {
+                        let registry = Arc::clone(&registry);
+                        Arc::new(move |device_id: &str| {
+                            let registry = Arc::clone(&registry);
+                            let device_id = device_id.to_owned();
+                            Box::pin(async move {
+                                let snapshot = registry
+                                    .snapshot()
+                                    .await
+                                    .map_err(|error| aiden_remote_host::HostError::msg(error.to_string()))?;
+                                Ok(snapshot.devices.iter().find(|entry| entry.id == device_id).map(|entry| {
+                                    ProgressAuthorizeDevice {
+                                        id: entry.id.clone(),
+                                        revoked_at: entry.revoked_at.map(|millis| millis as f64),
+                                        capabilities: entry.capabilities.clone(),
+                                        accepts_progress_capabilities: entry.accepts_progress_capabilities,
+                                    }
+                                }))
+                            })
+                        })
+                    };
+                    let chat_metadata = {
+                        let store = Arc::clone(&store);
+                        Arc::new(move || {
+                            let store = Arc::clone(&store);
+                            Box::pin(async move {
+                                let metadata = store
+                                    .list_summary_metadata()
+                                    .map_err(|error| aiden_remote_host::HostError::msg(error.to_string()))?;
+                                Ok(metadata
+                                    .iter()
+                                    .map(aiden_remote_host::chat_progress_authorize::progress_chat_meta)
+                                    .collect())
+                            })
+                                as aiden_remote_host::util::BoxFut<
+                                    'static,
+                                    aiden_remote_host::HostResult<
+                                        Vec<aiden_remote_host::chat_progress_authorize::ProgressChatMeta>,
+                                    >,
+                                >
+                        })
+                    };
+                    let read_chat = {
+                        let store = Arc::clone(&store);
+                        Arc::new(move |chat_id: String| {
+                            let store = Arc::clone(&store);
+                            Box::pin(async move {
+                                let chat = store
+                                    .get(&chat_id)
+                                    .map_err(|error| aiden_remote_host::HostError::msg(error.to_string()))?;
+                                Ok(chat.map(aiden_json::Value::Object))
+                            })
+                                as aiden_remote_host::util::BoxFut<
+                                    'static,
+                                    aiden_remote_host::HostResult<Option<aiden_json::Value>>,
+                                >
+                        })
+                    };
+                    let authorize_bot = Arc::new(|_device_id: String, _chat_id: String, _bot_id: String| {
+                        Box::pin(async { Ok(false) })
+                            as aiden_remote_host::util::BoxFut<'static, aiden_remote_host::HostResult<bool>>
+                    });
+                    let authorizer = Arc::new(ChatProgressAuthorizer::new(ChatProgressAuthorizePorts {
+                        acquire_device_authorization: acquire,
+                        device,
+                        chat_metadata,
+                        read_chat,
+                        authorize_retained_bot_chat: authorize_bot,
+                        events: Arc::clone(&progress_events),
+                    }));
+                    Arc::new(move |device_id: String, chat_id: String, capability| {
+                        let authorizer = Arc::clone(&authorizer);
+                        Box::pin(async move { authorizer.authorize(&device_id, &chat_id, capability).await })
+                    })
+                },
+                app_controls_enabled: None,
+                read_todo: Arc::new(|_chat_id: String| Box::pin(async { Ok(aiden_json::Value::Null) })),
+                events: Arc::clone(&progress_events),
+                now: {
+                    let clock = clock.clone();
+                    Arc::new(move || clock.now_ms() as f64)
+                },
+            },
+            ids.uuid(),
+        ));
 
         let uuid_ids = ids.clone();
         let read_markers =
@@ -496,7 +744,31 @@ impl Host {
                     {
                         let sessions = Arc::clone(&sessions);
                         let effects = Arc::clone(&effects);
+                        // NOTE S-final2: `forgetDeletedChat` → `endChatWorkspaceSession`: a phone's
+                        // delete runs the chat's SessionEnd hooks (never awaited; the deletion
+                        // callback runs on a plain thread, so it enters this host's runtime).
+                        let hook_service = hooks.clone();
+                        let home = options.home.to_string_lossy().into_owned();
+                        let runtime = tokio::runtime::Handle::current();
                         Arc::new(move |chat_id: &str| {
+                            let _entered = runtime.enter();
+                            let service = hook_service.clone();
+                            aiden_hooks::end_workspace_chat_session(
+                                chat_id,
+                                &home,
+                                Arc::new(move || {
+                                    Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(service.clone()))
+                                        as Arc<dyn aiden_hooks::HookDispatcher>
+                                }),
+                                aiden_hooks::WorkspaceChatHookOptions {
+                                    on_messages: Some(Arc::new(|lines: Vec<String>| {
+                                        eprintln!(
+                                            "aiden-server: SessionEnd hooks for a deleted chat: {}",
+                                            lines.join("\n")
+                                        );
+                                    })),
+                                },
+                            );
                             if let Err(error) = sessions.delete_chat(chat_id) {
                                 eprintln!("aiden-server: could not delete the chat's journal: {error}");
                             }
@@ -531,45 +803,78 @@ impl Host {
                 sessions.clone(),
             ))
             .with_skills(server_chat_skills(host_skills_for_chats, registry.clone()))
-            .with_question_prompts(device_question_prompts(registry.clone())),
+            .with_question_prompts(device_question_prompts(registry.clone()))
+            // `chat_message_sent` (`server-analytics.ts`): registry events only, and an outside
+            // MCP app's messages are never counted.
+            .with_analytics(server_chat_analytics(registry.clone(), workspaces.clone()))
+            // Revision 64: a turn in a chat whose folder is gone is refused before it is stored,
+            // and a device that negotiated Continue in a new chat may continue the chat elsewhere.
+            .with_workspace_folder_refusal(server_workspace_folder_refusal(workspaces.clone()))
+            .with_continue_in_new_chat(device_continue_in_new_chat(registry.clone())),
         );
 
         let shutdown = CancellationToken::new();
+        let (mut extensions, host_feed) = crate::remote_extensions::build(crate::remote_extensions::ServerRemoteDeps {
+            stores: stores.clone(),
+            ids: ids.clone(),
+            clock: clock.clone(),
+            random: Arc::clone(&options.random),
+            home: options.home.clone(),
+            user_data: options.user_data.clone(),
+            instance_id: document.instance_id.clone(),
+            registry: Arc::clone(&registry),
+            chats: Arc::clone(&chats),
+            env: aiden_core::EnvSnapshot::from_pairs(options.child_env.clone()),
+            now: now.clone(),
+        });
+        // Host runs (`/runs/*`) and the progress channel are served by every `aiden serve` host.
+        extensions.host_runs = Some(Arc::clone(&run_service) as Arc<dyn HostRunsPort>);
+        extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
+        extensions.progress_port = Some(Arc::new(aiden_remote_server::progress_events_sse::ServiceProgressPort {
+            service: Arc::clone(&progress_service),
+        }));
         let display_name = document.display_name.clone();
         let mode = document.connection_mode.as_str().to_owned();
-        let router = Arc::new(Router::new(RouterDeps {
-            instance_id: document.instance_id.clone(),
-            display_name: Arc::new(move || display_name.clone()),
-            app_version: options.app_version.clone(),
-            platform: Some(if cfg!(target_os = "macos") { "mac" } else { "linux" }.to_owned()),
-            host_platform: if cfg!(target_os = "macos") { "darwin" } else { "linux" },
-            host_kind: "server",
-            connection_mode: Arc::new(move || mode.clone()),
-            devices: registry.clone(),
-            pairing: Some(pairing.clone()),
-            chats: Some(chats.clone()),
-            streams: Some(streams.clone()),
-            workspaces: Some(workspaces),
-            models: Some(Arc::new(models(&providers))),
-            usage: Some(Arc::new(limits)),
-            now,
-            random: Arc::clone(&options.random),
-            log: Arc::clone(&options.log),
-            sse: options.sse,
-            shutdown: shutdown.clone(),
-        }));
+        let router = Arc::new(
+            Router::new(RouterDeps {
+                instance_id: document.instance_id.clone(),
+                display_name: Arc::new(move || display_name.clone()),
+                app_version: options.app_version.clone(),
+                platform: Some(if cfg!(target_os = "macos") { "mac" } else { "linux" }.to_owned()),
+                host_platform: if cfg!(target_os = "macos") { "darwin" } else { "linux" },
+                host_kind: "server",
+                connection_mode: Arc::new(move || mode.clone()),
+                devices: registry.clone(),
+                pairing: Some(pairing.clone()),
+                chats: Some(chats.clone()),
+                streams: Some(streams.clone()),
+                workspaces: Some(workspaces),
+                models: Some(Arc::new(models(&providers))),
+                usage: Some(Arc::new(limits)),
+                now,
+                random: Arc::clone(&options.random),
+                log: Arc::clone(&options.log),
+                sse: options.sse,
+                shutdown: shutdown.clone(),
+            })
+            .with_extensions(extensions),
+        );
         let current_tls = Arc::new(Mutex::new(tls.clone()));
         Ok(Self {
             router,
             registry,
+            host_runs: run_service,
+            progress: progress_service,
             pairing,
             chats,
             turns,
             streams,
             effects,
             mcp,
+            hooks,
             credential_snapshot,
             tls,
+            host_feed,
             current_tls,
             options,
             shutdown,
@@ -722,6 +1027,9 @@ impl Host {
     /// first, drains active authorizations, cancels and removes its streams, and denies its
     /// pending approvals.
     pub async fn revoke_device(&self, device_id: &str) -> Result<bool, HostOpenError> {
+        // Host-side subscriptions end with the device; no run is cancelled.
+        self.host_runs.revoke_device(device_id);
+        self.progress.revoke_device(device_id);
         struct NoopResource;
         impl aiden_remote_host::revocation::DeviceResource for NoopResource {
             fn revoke_device(&self, _device_id: &str) {}
@@ -848,9 +1156,14 @@ fn server_forks(
                 Arc::new(move |chat_id: &str| {
                     !deletion.is_deleting(chat_id) && !turns.admission().is_admitted(chat_id)
                 }),
-                Arc::new(move |workspace_id: &str| matches!(workspaces.get(workspace_id), Ok(Some(_)))),
+                {
+                    let workspaces = Arc::clone(&workspaces);
+                    Arc::new(move |workspace_id: &str| matches!(workspaces.get(workspace_id), Ok(Some(_))))
+                },
             )
-            .with_journal(Arc::new(aiden_chat_orchestration::fork_journal::StoreForkJournal::new(sessions.pi_store()))),
+            .with_journal(Arc::new(aiden_chat_orchestration::fork_journal::StoreForkJournal::new(sessions.pi_store())))
+            // Revision 64: a fork may continue a chat whose folder is gone in another workspace.
+            .with_continue(server_workspace_folder_missing(workspaces)),
         ),
         admit_workspace: Arc::new(|_: &str| aiden_remote_server::chats::WorkspaceAdmission {
             is_aborted: Box::new(|| false),
@@ -859,6 +1172,44 @@ fn server_forks(
         // `createCliChatForks` has no `startSummary`: `aiden serve` does not summarize forks.
         summaries: None,
     }
+}
+
+/// `workspaceFolderRefusal(workspaceId)` for `aiden serve`: the path-free sentence a phone's
+/// refused turn hears (revision 64), and the reason (`folder_missing`/`worktree_missing`).
+fn server_workspace_folder_refusal(
+    workspaces: Arc<Workspaces>,
+) -> aiden_remote_server::chats::WorkspaceFolderRefusalPort {
+    Arc::new(move |workspace_id: &str| {
+        use aiden_memory::MemoryPolicyReader as _;
+        let refusal = workspaces.workspace(workspace_id).and_then(|record| {
+            aiden_remote_server::chats::workspace_folder_remote_refusal(
+                &record,
+                aiden_remote_server::chats::WorkspaceFolderRefusalHost::Server,
+            )
+        });
+        Box::pin(async move { refusal })
+    })
+}
+
+/// `workspaceFolderMissing(workspaceId)`: the workspace's checked folder is gone.
+fn server_workspace_folder_missing(workspaces: Arc<Workspaces>) -> aiden_remote_server::chats::WorkspaceFolderMissing {
+    Arc::new(move |workspace_id: &str| {
+        use aiden_memory::MemoryPolicyReader as _;
+        workspaces
+            .workspace(workspace_id)
+            .is_some_and(|record| aiden_remote_server::chats::workspace_folder_missing(&record))
+    })
+}
+
+/// `deviceSupportsContinueInNewChat`: a live device that negotiated `chat:continue-in-new-chat`.
+fn device_continue_in_new_chat(registry: Arc<StateRegistry>) -> aiden_remote_server::chats::SkillGrantLookup {
+    Arc::new(move |device_id: &str| {
+        let registry = Arc::clone(&registry);
+        let device_id = device_id.to_owned();
+        Box::pin(async move {
+            registry.device_has_capability(&device_id, aiden_remote_proto::Capability::ChatContinueInNewChat).await
+        })
+    })
 }
 
 /// `deviceSupportsQuestionPrompts`: a live device that negotiated `questions:respond`.
@@ -870,6 +1221,56 @@ fn device_question_prompts(registry: Arc<StateRegistry>) -> aiden_remote_server:
             registry.device_has_capability(&device_id, aiden_remote_proto::Capability::QuestionsRespond).await
         })
     })
+}
+
+/// `chat_message_sent` on `aiden serve` (`packages/cli/src/remote-chats.ts` and
+/// `server-analytics.ts`): the same registry event the desktop sends, never a Bot, a lead chat or
+/// an outside MCP app.
+fn server_chat_analytics(
+    registry: Arc<StateRegistry>,
+    workspaces: Arc<Workspaces>,
+) -> aiden_remote_server::chats::ChatAnalytics {
+    let flag = |read: &'static str| {
+        let registry = Arc::clone(&registry);
+        Arc::new(move |device_id: &str| {
+            let registry = Arc::clone(&registry);
+            let device_id = device_id.to_owned();
+            Box::pin(async move {
+                let Ok(document) = registry.snapshot().await else { return read == "reports" };
+                let device = document.devices.iter().find(|device| device.id == device_id);
+                match read {
+                    // `device.type !== "agent"`.
+                    "reports" => device.is_some_and(|device| device.device_type != DeviceType::Agent),
+                    // `device.type === "mac" || device.type === "linux"`.
+                    _ => device.is_some_and(|device| matches!(device.device_type, DeviceType::Mac | DeviceType::Linux)),
+                }
+            }) as aiden_remote_host::util::BoxFut<'static, bool>
+        }) as aiden_remote_server::chats::AsyncFlagLookup
+    };
+    aiden_remote_server::chats::ChatAnalytics {
+        device_reports: Some(flag("reports")),
+        device_is_peer: Some(flag("peer")),
+        is_folder_workspace: Some(Arc::new(move |workspace_id: &str| {
+            use aiden_memory::MemoryPolicyReader as _;
+            let in_workspace = workspaces
+                .workspace(workspace_id)
+                .is_some_and(|record| record.get("noWorkspace").and_then(aiden_json::Value::as_bool) != Some(true));
+            Box::pin(async move { in_workspace })
+        })),
+        sink: Some(Arc::new(|facts: aiden_remote_server::chats::SentMessageFacts| {
+            aiden_analytics::feature_reports::report_chat_message_sent(
+                aiden_analytics::feature_reports::ChatMessageSent {
+                    provider_id: facts.provider_id,
+                    model: facts.model,
+                    thinking_level: facts.thinking_level,
+                    origin: aiden_analytics::feature_reports::MessageOrigin::Known(facts.origin.as_str()),
+                    in_workspace: Box::new(move || facts.in_workspace),
+                    agent_slider: None,
+                },
+            );
+        })),
+        skill: None,
+    }
 }
 
 /// Chat skills for phones (`chat-skills-v1`, `skills:invoke`): the registry's catalog and fresh

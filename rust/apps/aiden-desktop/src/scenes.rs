@@ -142,6 +142,97 @@ fn settings_appearance(s: &mut App) {
     s.settings_ui.section = aiden_settings_core::SettingsSection::Appearance;
 }
 
+/// The `inline-visuals.spec.ts` reply: a native visual (the e2e's plan options markup) and an
+/// HTML visual drawn inline under the assistant's text.
+fn inline_visuals(s: &mut App) {
+    const MARKUP: &str = r#"<Visual title="Plan options" state={{plan: "team"}}>
+  <Tabs bind="plan" label="Plan" options={[{value:"solo",label:"Solo"},{value:"team",label:"Team"}]} />
+  <If test={$plan == "solo"}><Stat label="Price" value={12} format="currency" /></If>
+  <If test={$plan == "team"}><Stat label="Price" value={60} format="currency" /></If>
+  <Button variant="accent" action={sendPrompt("Start the " + $plan + " plan")}>Choose plan</Button>
+</Visual>"#;
+    with_chat(s);
+    let compiled = aiden_genui_core::aiden_ui::compile::compile_aum(MARKUP, Default::default());
+    let (Some(tree), Some(state)) = (compiled.tree, compiled.state) else { return };
+    let Ok(tree) = aiden_json::to_value(&tree) else { return };
+    let Ok(state) = aiden_json::to_value(&state) else { return };
+    if let Ok(reply) = aiden_json::from_value::<ChatMessage>(aiden_json::json!({
+        "id": "m3",
+        "role": "assistant",
+        "content": "Here are your plan options and weekly total.",
+        "createdAt": 1_764_000_002_000.0,
+        "uiVisuals": [{
+            "version": 1, "kind": "ui", "id": "ui-plan", "title": "Plan options", "catalogVersion": 1,
+            "tree": tree, "state": state, "fallbackText": compiled.fallback_text
+        }],
+        "htmlArtifacts": [{
+            "version": 1, "kind": "html", "id": "html-weekly", "title": "Weekly total",
+            "mimeType": "text/html", "size": 96, "mediaId": "media-weekly"
+        }]
+    })) {
+        s.transcript.messages.push(reply);
+    }
+    inline_visual_media(s);
+}
+
+/// A second reply in the `inline-visuals` scene: the native catalog's drawn parts (bar and line
+/// charts, a sparkline, a heatmap, an attachment picture and restricted Markdown), for review
+/// shots against React's `chart.tsx` and `components.tsx`.
+fn inline_visual_media(s: &mut App) {
+    use base64::Engine as _;
+    const MARKUP: &str = r#"<Visual title="Signups review">
+  <Chart kind="bar" data={$data.regions} x="region" series={[{key:"q2",label:"Q2"},{key:"q3",label:"Q3"}]} label="Signups by region" />
+  <Chart kind="line" data={$data.weeks} x="week" y="users" height={180} label="Users per week" />
+  <Row gap={4}><Sparkline values={[3,5,4,8,9,12]} label="Signups" /><Chart kind="donut" data={$data.plans} x="plan" y="seats" height={160} label="Seats by plan" /></Row>
+  <Heatmap rows={$data.activity} x="day" y="hour" value="count" label="Activity" />
+  <Image attachment="scene-photo" alt="Signup funnel screenshot" />
+  <Markdown>**Notes.** Signups rose in *every* region. See [the full report](https://example.com/report) or [the old one](http://example.com/old).</Markdown>
+  <Data name="data">{
+    "regions": [{"region":"AMER","q2":2400,"q3":3100},{"region":"EMEA","q2":1800,"q3":2400},{"region":"APAC","q2":900,"q3":1430}],
+    "weeks": [{"week":"W1","users":120},{"week":"W2","users":180},{"week":"W3","users":160},{"week":"W4","users":240},{"week":"W5","users":310}],
+    "plans": [{"plan":"Solo","seats":40},{"plan":"Team","seats":95},{"plan":"Enterprise","seats":60}],
+    "activity": ACTIVITY
+  }</Data>
+</Visual>"#;
+    // Three days by 24 hours of counts for the heatmap.
+    let activity: Vec<String> = ["Mon", "Tue", "Wed"]
+        .iter()
+        .enumerate()
+        .flat_map(|(d, day)| {
+            (0..24).map(move |h| format!(r#"{{"day":"{h}","hour":"{day}","count":{}}}"#, (h * 7 + d * 5) % 11))
+        })
+        .collect();
+    let markup = MARKUP.replace("ACTIVITY", &format!("[{}]", activity.join(",")));
+    let compiled = aiden_genui_core::aiden_ui::compile::compile_aum(&markup, Default::default());
+    let Some(tree) = compiled.tree else { return };
+    let Ok(tree) = aiden_json::to_value(&tree) else { return };
+    let picture = image::RgbaImage::from_fn(96, 64, |x, y| {
+        let (x, y) = (x as f32 / 96.0, y as f32 / 64.0);
+        image::Rgba([(30.0 + 150.0 * x) as u8, (136.0 + 60.0 * y) as u8, (199.0 - 80.0 * x) as u8, 255])
+    });
+    let mut png = Vec::new();
+    if picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_err() {
+        return;
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(&png);
+    if let Ok(reply) = aiden_json::from_value::<ChatMessage>(aiden_json::json!({
+        "id": "m4",
+        "role": "assistant",
+        "content": "Here is the signups review.",
+        "createdAt": 1_764_000_003_000.0,
+        "attachments": [{
+            "id": "scene-photo", "name": "funnel.png", "mimeType": "image/png", "kind": "image",
+            "size": png.len() as f64, "data": data
+        }],
+        "uiVisuals": [{
+            "version": 1, "kind": "ui", "id": "ui-signups", "title": "Signups review", "catalogVersion": 1,
+            "tree": tree, "dataJson": compiled.data_json, "fallbackText": compiled.fallback_text
+        }]
+    })) {
+        s.transcript.messages.push(reply);
+    }
+}
+
 /// A scene: seeds the app's state before the first frame.
 pub type Scene = fn(&mut App);
 
@@ -154,6 +245,7 @@ pub const SCENES: &[(&str, Scene)] = &[
     ("workspace-picker", workspace_picker),
     ("settings-appearance", settings_appearance),
     ("onboarding", onboarding),
+    ("inline-visuals", inline_visuals),
 ];
 
 #[cfg(test)]

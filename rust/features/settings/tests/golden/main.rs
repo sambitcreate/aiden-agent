@@ -65,8 +65,9 @@ fn shell(s: &FakeSettingsHost, cx: &mut Cx<FakeSettingsHost>) -> El {
     aiden_feature_settings::view(s, cx)
 }
 
-/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus v0.2
-/// ported Settings sections matching `hosts/settings.rs`.
+/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus the v0.3
+/// Settings sections and Mac host features of the desktop's `hosts/settings.rs`
+/// `settings_capabilities` (the references are captured with `--milestone v0.3`).
 fn reference_app(host: &mut FakeSettingsHost) {
     host.capabilities = SettingsCapabilities {
         ported: SectionSet::of(&[
@@ -75,14 +76,23 @@ fn reference_app(host: &mut FakeSettingsHost) {
             SettingsSection::Limits,
             SettingsSection::Skills,
             SettingsSection::Mcp,
+            SettingsSection::Hooks,
             SettingsSection::Websearch,
             SettingsSection::RemoteAccess,
             SettingsSection::Approvals,
+            SettingsSection::AppControls,
             SettingsSection::Appearance,
             SettingsSection::Shortcut,
             SettingsSection::About,
             SettingsSection::Memory,
+            SettingsSection::Voice,
+            SettingsSection::ScheduledTasks,
+            SettingsSection::Storage,
+            SettingsSection::OtherApps,
         ]),
+        // `hostPlatformCapabilities()` on a Mac: hooks and Aiden's MCP server (Apps using Aiden).
+        mcp_server: true,
+        hooks: true,
         ..SettingsCapabilities::v0_1()
     };
     host.app_icon = Some(app_icon());

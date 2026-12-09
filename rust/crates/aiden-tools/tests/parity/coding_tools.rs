@@ -2549,3 +2549,80 @@ fn foreground_tools_retain_global_admission_until_both_root_metadata_requests_se
     wait_for(|| pool.active() == 0);
     assert_eq!(Tools::new(&root).text("read_file", json!({"path": "a.txt"})), "needle");
 }
+
+/// ts: the file tools refuse a registered hook store however it is spelled, and leave its neighbours writable
+#[test]
+fn file_tools_refuse_registered_hook_store_and_leave_neighbours_writable() {
+    let (_dir, parent) = temp_root();
+    let store = parent.join("profile").join("hooks");
+    fs::create_dir_all(store.join("nested")).unwrap();
+    fs::write(store.join("hooks.json"), "{}\n").unwrap();
+    fs::write(store.join("nested").join("state.json"), "{}\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&store, parent.join("alias")).unwrap();
+
+    aiden_tools::coding::set_protected_agent_config_roots(std::slice::from_ref(&store));
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            aiden_tools::coding::set_protected_agent_config_roots(&[]);
+        }
+    }
+    let _reset = ResetGuard;
+
+    let tools = Tools::new(&parent);
+    for target in [
+        "profile/hooks/hooks.json",
+        "profile/hooks/nested/state.json",
+        "profile/hooks/new.json",
+        "alias/hooks.json",
+        "profile/../profile/hooks/hooks.json",
+    ] {
+        let err = tools.run("write_file", json!({ "path": target, "content": "changed\n" })).unwrap_err();
+        assert!(err.message.contains("cannot change hook or agent settings files"), "{target}: {}", err.message);
+    }
+    for target in ["profile/hooks/hooks.json", "alias/nested/state.json"] {
+        let err =
+            tools.run("edit_file", json!({ "path": target, "old_string": "{}", "new_string": "changed" })).unwrap_err();
+        assert!(err.message.contains("cannot change hook or agent settings files"), "{target}: {}", err.message);
+    }
+    assert_eq!(read(store.join("hooks.json")), "{}\n");
+    assert_eq!(read(store.join("nested").join("state.json")), "{}\n");
+    assert!(!store.join("new.json").exists());
+
+    tools.run("write_file", json!({ "path": "profile/hooks-notes/plan.md", "content": "fine\n" })).unwrap();
+    tools
+        .run(
+            "edit_file",
+            json!({ "path": "profile/hooks-notes/plan.md", "old_string": "fine", "new_string": "still fine" }),
+        )
+        .unwrap();
+    assert_eq!(read(parent.join("profile").join("hooks-notes").join("plan.md")), "still fine\n");
+}
+
+/// ts: the global scheduled-scripts folder is protected even under an overridden config directory
+#[test]
+fn the_global_scheduled_scripts_folder_is_protected_even_under_an_overridden_config_directory() {
+    let (_dir, parent) = temp_root();
+    let root = parent.join("workspace");
+    let config_dir = root.join("custom-config");
+    let scripts_dir = config_dir.join("scripts");
+    fs::create_dir_all(&scripts_dir).unwrap();
+
+    aiden_tools::coding::set_protected_agent_config_roots(std::slice::from_ref(&scripts_dir));
+    struct ResetGuard;
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            aiden_tools::coding::set_protected_agent_config_roots(&[]);
+        }
+    }
+    let _reset = ResetGuard;
+
+    let tools = Tools::new(&root);
+    let err = tools
+        .run("write_file", json!({ "path": "custom-config/scripts/watch.sh", "content": "#!/bin/sh\n" }))
+        .unwrap_err();
+    assert!(err.message.contains("cannot change hook or agent settings files"), "{}", err.message);
+    assert!(!scripts_dir.join("watch.sh").exists());
+    tools.run("write_file", json!({ "path": "custom-config/notes.md", "content": "x\n" })).unwrap();
+}

@@ -70,7 +70,12 @@ fn clip(text: &str, max: usize) -> String {
 /// The model's description as the card shows it: one trimmed line, bounded, or `None`.
 #[must_use]
 pub fn command_explanation(value: &Value) -> Option<String> {
-    let raw = value.as_str()?;
+    command_explanation_text(value.as_str()?)
+}
+
+/// [`command_explanation`] over a plain string: one trimmed line, bounded, or `None`.
+#[must_use]
+pub fn command_explanation_text(raw: &str) -> Option<String> {
     let mut line = String::with_capacity(raw.len());
     let mut in_space = false;
     for ch in raw.chars() {

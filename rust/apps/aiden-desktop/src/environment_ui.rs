@@ -71,6 +71,12 @@ pub const QV_ROW_COMPARE_KEY: &str = "qv-row-compare";
 pub const QV_CHANGES_SIDEBAR_KEY: &str = "qv-changes-sidebar";
 pub const BRANCH_SEARCH_KEY: &str = "branch-search-input";
 pub const NEW_BRANCH_NAME_KEY: &str = "new-branch-name-input";
+/// The create-worktree form's branch name (`New isolated worktree…`).
+pub const NEW_WORKTREE_NAME_KEY: &str = "new-worktree-name-input";
+/// Cancel button inside the branch / worktree create form.
+pub const WORKTREE_CANCEL_KEY: &str = "branch-create-cancel";
+/// Submit button inside the branch / worktree create form (`Create workspace` / `Create`).
+pub const WORKTREE_CREATE_KEY: &str = "branch-create-submit";
 pub const FILE_EDITOR_KEY: &str = "file-editor-input";
 pub const FILE_SAVE_KEY: &str = "file-save-btn";
 pub const FILE_REFRESH_KEY: &str = "files-refresh-btn";
@@ -244,16 +250,56 @@ pub struct WorkspaceGitProbe {
     pub is_repo: bool,
     pub branch: Option<String>,
     pub detached: bool,
+    pub unborn: bool,
     pub github_url: Option<String>,
     pub branches: Vec<String>,
     pub changed_files: usize,
+    pub ahead: usize,
+    pub behind: usize,
+    pub upstream: Option<String>,
+    /// The remote default branch (`GitBranches.defaultBranch`): its row reads "Default branch".
+    pub default_branch: Option<String>,
+    /// Remote tracking refs (`GitBranches.remoteBranches`), listed disabled under the local ones.
+    pub remote_branches: Vec<String>,
     pub additions: usize,
     pub deletions: usize,
+}
+
+/// `statusSummary(uncommitted, ahead, behind, upstream)` (`renderer/components/git-branch-picker.tsx`).
+pub fn git_status_summary(uncommitted: usize, ahead: usize, behind: usize, upstream: Option<&str>) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if uncommitted > 0 {
+        parts.push(format!("{uncommitted} change{}", if uncommitted == 1 { "" } else { "s" }));
+    }
+    if ahead > 0 {
+        parts.push(format!("\u{2191}{ahead}"));
+    }
+    if behind > 0 {
+        parts.push(format!("\u{2193}{behind}"));
+    }
+    if let Some(upstream) = upstream.filter(|u| !u.is_empty()) {
+        parts.push(format!("{upstream} (last fetched)"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
 impl WorkspaceGitProbe {
     pub fn to_git_info(&self) -> GitInfo {
         GitInfo { is_repo: self.is_repo, branch: self.branch.clone(), detached: self.detached }
+    }
+
+    /// `currentSummary` (`renderer/components/git-branch-picker.tsx`): `"No commits yet"` on an
+    /// unborn branch, followed by uncommitted / ahead / behind / upstream counts separated by ` · `.
+    pub fn current_summary(&self) -> Option<String> {
+        let status = git_status_summary(self.changed_files, self.ahead, self.behind, self.upstream.as_deref());
+        let mut parts = Vec::new();
+        if self.unborn {
+            parts.push("No commits yet".to_owned());
+        }
+        if let Some(status) = status {
+            parts.push(status);
+        }
+        (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
     }
 }
 
@@ -287,6 +333,17 @@ pub struct EnvironmentUi {
     pub branch_picker_open: bool,
     pub branch_search: TextEdit,
     pub create_branch_open: bool,
+    /// The started-chat branch menu is naming a new isolated worktree (`git:createWorktree`).
+    pub create_worktree_open: bool,
+    /// True when the branch picker was opened programmatically (e.g. `/worktree` on a started chat).
+    pub branch_picker_programmatic: bool,
+    /// True when the started-chat branch picker was opened from the composer branch chip (or `/worktree`).
+    pub branch_picker_from_composer: bool,
+    /// Branches checked out in another worktree of this repository, with that worktree's path
+    /// (`useGitWorktrees` while the branch list shows): their rows are disabled and say where.
+    pub branch_worktrees: Vec<(String, String)>,
+    /// True while the branch/worktree create name input has focus (for `Input` fill depth).
+    pub create_name_focused: bool,
     pub new_branch_name: TextEdit,
     /// Files tab state.
     pub files_workspace_folder: Option<PathBuf>,
@@ -335,6 +392,11 @@ impl Default for EnvironmentUi {
             branch_picker_open: false,
             branch_search: TextEdit::default(),
             create_branch_open: false,
+            create_worktree_open: false,
+            branch_picker_programmatic: false,
+            branch_picker_from_composer: false,
+            branch_worktrees: Vec::new(),
+            create_name_focused: false,
             new_branch_name: TextEdit::default(),
             files_workspace_folder: None,
             files_list: Vec::new(),
@@ -518,10 +580,17 @@ pub fn probe_git_info(folder: &Path) -> WorkspaceGitProbe {
         Some(b) if !b.is_empty() => (Some(b), false),
         _ => (None, true),
     };
+    let unborn = run_git(folder, &["rev-parse", "--verify", "HEAD"]).is_none();
     let github_url = run_git(folder, &["remote", "get-url", "origin"]).and_then(|u| github_url_from_remote(&u));
-    let branches = run_git(folder, &["branch", "--format=%(refname:short)"])
+    let mut branches: Vec<String> = run_git(folder, &["branch", "--format=%(refname:short)"])
         .map(|out| out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect())
         .unwrap_or_default();
+    if unborn
+        && let Some(ref b) = branch
+        && !branches.contains(b)
+    {
+        branches.insert(0, b.clone());
+    }
     let porcelain = run_git(folder, &["status", "--porcelain"]).unwrap_or_default();
     let changed_files = porcelain.lines().filter(|l| !l.trim().is_empty()).count();
     // Line totals are read off the UI thread by `refresh_workspace_line_counts`.
@@ -530,9 +599,15 @@ pub fn probe_git_info(folder: &Path) -> WorkspaceGitProbe {
         is_repo: true,
         branch,
         detached,
+        unborn,
         github_url,
         branches,
         changed_files,
+        ahead: 0,
+        behind: 0,
+        upstream: None,
+        default_branch: None,
+        remote_branches: Vec::new(),
         additions: 0,
         deletions: 0,
     }
@@ -566,6 +641,32 @@ fn list_workspace_files(folder: &Path) -> Vec<String> {
     }
     names.sort();
     names
+}
+
+/// Writes one workspace's `permission` into `<userData>/config.json` (TS `saveWorkspace`).
+fn save_workspace_permission_in(
+    stores: &aiden_config::PortableConfigStores,
+    workspace_id: &str,
+    permission: &str,
+) -> Result<(), String> {
+    let ws_id = workspace_id.to_owned();
+    let perm = permission.to_owned();
+    stores
+        .local
+        .mutate(move |doc| {
+            if let Some(list) = doc.as_object_mut().and_then(|o| o.get_mut("workspaces")).and_then(Value::as_array_mut)
+            {
+                for entry in list {
+                    if entry.get("id").and_then(Value::as_str) == Some(ws_id.as_str())
+                        && let Some(obj) = entry.as_object_mut()
+                    {
+                        obj.insert("permission", Value::from(perm.as_str()));
+                    }
+                }
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())
 }
 
 impl App {
@@ -612,22 +713,72 @@ impl App {
     }
 
     /// Updates the workspace permission in `<userData>/config.json` and refreshes state.
+    ///
+    /// TS `workspace-application-service.ts` `update` when the authority changed: the workspace's
+    /// scheduled runs are cancelled before the save, and restored afterwards unless the workspace
+    /// lost access (`withWorkspaceScheduleRestoration`).
     pub fn set_workspace_permission(&mut self, workspace_id: &str, permission: &str) {
-        let ws_id = workspace_id.to_owned();
+        let previous = self.workspace_permission_for(workspace_id);
+        let authority_changed = previous != permission;
+        if !authority_changed {
+            self.save_workspace_permission(workspace_id, permission);
+            return;
+        }
+        let scheduler = self.scheduled.runtime.scheduler.clone();
+        let Some(scheduler) = scheduler else {
+            self.save_workspace_permission(workspace_id, permission);
+            return;
+        };
+        let core = std::sync::Arc::clone(&scheduler.core);
+        let stores = std::sync::Arc::clone(&self.services.stores);
+        let id = workspace_id.to_owned();
         let perm = permission.to_owned();
-        drop(self.services.stores.local.mutate(move |doc| {
-            if let Some(list) = doc.as_object_mut().and_then(|o| o.get_mut("workspaces")).and_then(Value::as_array_mut)
-            {
-                for entry in list {
-                    if entry.get("id").and_then(Value::as_str) == Some(ws_id.as_str())
-                        && let Some(obj) = entry.as_object_mut()
-                    {
-                        obj.insert("permission", Value::from(perm.as_str()));
-                    }
-                }
+        let restore_on_exit = previous != "none";
+        let outcome = crate::schedule_runtime::block_on(&scheduler.handle, {
+            let id = id.clone();
+            let perm = perm.clone();
+            async move {
+                aiden_schedule::with_workspace_schedule_restoration(
+                    restore_on_exit,
+                    || {
+                        let core = std::sync::Arc::clone(&core);
+                        let id = id.clone();
+                        async move { core.resume_workspace(&id).await }
+                    },
+                    |error: String| {
+                        eprintln!("aiden: could not restore scheduled tasks after workspace update failed: {error}");
+                    },
+                    |control| {
+                        let core = std::sync::Arc::clone(&core);
+                        let stores = std::sync::Arc::clone(&stores);
+                        let id = id.clone();
+                        let perm = perm.clone();
+                        async move {
+                            core.cancel_workspace(&id).await?;
+                            save_workspace_permission_in(&stores, &id, &perm)?;
+                            if perm != "none" {
+                                control.ensure_resumed_on_exit();
+                                core.resume_workspace(&id).await?;
+                            }
+                            control.keep_paused();
+                            Ok::<(), String>(())
+                        }
+                    },
+                )
+                .await
             }
-            Ok(())
-        }));
+        });
+        if let Err(error) = outcome {
+            self.toast_error_now(&error, None);
+        }
+        self.workspace_access_changed(workspace_id, permission);
+        self.reload_workspaces();
+        self.sync();
+    }
+
+    fn save_workspace_permission(&mut self, workspace_id: &str, permission: &str) {
+        let stores = std::sync::Arc::clone(&self.services.stores);
+        drop(save_workspace_permission_in(&stores, workspace_id, permission));
         self.workspace_access_changed(workspace_id, permission);
         self.reload_workspaces();
         self.sync();
@@ -646,14 +797,92 @@ impl App {
             return;
         };
         let previous = std::mem::take(&mut self.environment_ui.git_probe);
-        let mut probe = probe_git_info(Path::new(folder));
+        // NOTE DS-git: the top bar's Git info is a display query: cached for five seconds and
+        // refreshed from `git:changed`/`chats:settled`/window activation
+        // (`renderer/lib/git-query-sync.ts`) instead of five Git spawns on every refresh.
+        let mut probe = {
+            let git = crate::workspace_folder::shared_git_service(self);
+            let now = self.now();
+            let info = self.git_queries.read_info(&git, &ws.id, Path::new(folder), now);
+            let branches = self.git_queries.read_branches(&git, &ws.id, Path::new(folder), now);
+            match (info, branches) {
+                (Some(info), branches) => {
+                    let branches = branches.unwrap_or(Value::Null);
+                    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+                    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0) as usize;
+                    let bool_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+                    WorkspaceGitProbe {
+                        folder: Some(folder.to_owned()),
+                        is_repo: bool_of(&info, "isRepo"),
+                        branch: str_of(&info, "branch"),
+                        detached: bool_of(&info, "detached"),
+                        unborn: bool_of(&info, "unborn"),
+                        github_url: previous
+                            .github_url
+                            .clone()
+                            .filter(|_| previous.folder.as_deref() == Some(folder))
+                            .or_else(|| {
+                                run_git(Path::new(folder), &["remote", "get-url", "origin"])
+                                    .and_then(|url| github_url_from_remote(&url))
+                            }),
+                        branches: branches
+                            .get("branches")
+                            .and_then(Value::as_array)
+                            .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                            .unwrap_or_default(),
+                        changed_files: num(&info, "uncommitted"),
+                        ahead: num(&info, "ahead"),
+                        behind: num(&info, "behind"),
+                        upstream: str_of(&info, "upstream"),
+                        default_branch: str_of(&branches, "defaultBranch").or_else(|| str_of(&info, "defaultBranch")),
+                        remote_branches: branches
+                            .get("remoteBranches")
+                            .and_then(Value::as_array)
+                            .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                            .unwrap_or_default(),
+                        additions: 0,
+                        deletions: 0,
+                    }
+                }
+                _ => probe_git_info(Path::new(folder)),
+            }
+        };
         if probe.folder == previous.folder && probe.changed_files > 0 {
             // Keep the last known totals until the background read below answers.
             probe.additions = previous.additions;
             probe.deletions = previous.deletions;
         }
+        // The composer's branch chip follows the same read, so a branch learned after the draft
+        // mounted still shows (`useGitBranches` shares the display query).
+        let branch = probe.branch.clone();
+        let id = ws.id.clone();
+        if self.workspace_folder.cached_branch.as_ref().and_then(|(_, branch)| branch.clone()) != branch {
+            self.workspace_folder.cached_branch = Some((id, branch));
+            crate::worktree_send::refresh_branches(self);
+        }
         self.environment_ui.git_probe = probe;
         self.refresh_workspace_line_counts();
+    }
+
+    /// `useGitWorktrees(workspaceId, open && showBranchList && !createMode)`: the branches checked
+    /// out in this repository's other worktrees, read when the branch list is shown.
+    pub fn refresh_branch_worktrees(&mut self) {
+        let probe = &self.environment_ui.git_probe;
+        let Some(folder) = probe.folder.clone().filter(|_| probe.is_repo) else {
+            self.environment_ui.branch_worktrees.clear();
+            return;
+        };
+        let git = crate::workspace_folder::shared_git_service(self);
+        // A failed read shows no badges, as React's query leaves `worktrees.data` empty.
+        self.environment_ui.branch_worktrees = git
+            .worktrees(Path::new(&folder), None)
+            .map(|list| {
+                list.into_iter()
+                    .filter(|w| !w.current)
+                    .filter_map(|w| w.branch.map(|b| (b, w.path.to_string_lossy().into_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
     }
 
     /// Reads the Changes line totals for the probed folder on a background thread; the answer
@@ -709,6 +938,19 @@ impl App {
     }
 
     /// Available width for the chat + Environment panel container (viewport minus open sidebar).
+    /// The docked Environment panel's width beside the chat column (`view.rs` lays it out in a
+    /// row with the chat shell on Home and chat routes), or 0 when it floats or is closed.
+    pub fn docked_environment_panel_width(&self) -> f32 {
+        let chat_route =
+            matches!(self.route(), aiden_shell_core::route::Route::Home | aiden_shell_core::route::Route::Chat { .. });
+        let cw = self.environment_container_width();
+        if chat_route && self.environment_ui.is_docked(cw) {
+            resolve_panel_layout(self.environment_ui.width, cw).width
+        } else {
+            0.0
+        }
+    }
+
     pub fn environment_container_width(&self) -> f32 {
         let vw = self.viewport().0;
         let sidebar_w = if self.shell.split.state().collapsed { 0.0 } else { self.shell.split.width() };
@@ -734,6 +976,7 @@ impl App {
             active_tab: self.environment_ui.active_tab.to_top_bar(),
             terminal_open: self.terminal.is_open(),
             git_busy: self.environment_ui.git_busy,
+            git_dimmed: self.environment_ui.git_busy,
         })
     }
 
@@ -1066,8 +1309,16 @@ impl App {
         let Some(folder) = self.active_environment_folder() else {
             return;
         };
-        let _ = run_git(&folder, &["checkout", branch]);
-        self.environment_ui.branch_picker_open = false;
+        // `gitApi.checkout` goes through the shared Git service, so its mutation epoch drops the
+        // cached display reads (a raw `git` spawn would leave the old branch on screen).
+        let git = crate::workspace_folder::shared_git_service(self);
+        match git.checkout(&folder, branch, None) {
+            Ok(()) => self.environment_ui.branch_picker_open = false,
+            Err(error) => self.toast_error_now(&error.message, None),
+        }
+        if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
+            self.git_changed(&workspace_id);
+        }
         self.refresh_workspace_git_probe();
         self.sync();
     }
@@ -1079,14 +1330,67 @@ impl App {
         if let Some(branch) = self.environment_ui.held_checkout_branch.take()
             && let Some(folder) = self.active_environment_folder()
         {
-            let _ = run_git(&folder, &["checkout", &branch]);
+            let git = crate::workspace_folder::shared_git_service(self);
+            if let Err(error) = git.checkout(&folder, &branch, None) {
+                self.toast_error_now(&error.message, None);
+            }
+        }
+        if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
+            self.git_changed(&workspace_id);
         }
         self.refresh_workspace_git_probe();
         self.sync();
     }
 
     /// Creates and checks out a new Git branch `name` in the active workspace's repository.
+    /// `git:createWorktree` (`GitBranchPicker`'s "New isolated worktree…"): the branch name is
+    /// validated at the boundary (`parseWorktreeCreateParams`) and the worktree goes through the
+    /// managed-worktree application service, so it is registered, provisioned and owned like the
+    /// composer's New worktree.
+    /// Creates the managed worktree; `true` once it exists (failures toast, as `GitBranchPicker`).
+    pub fn create_worktree_from_branch(&mut self, name: &str) -> bool {
+        if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
+            return false;
+        }
+        let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) else {
+            return false;
+        };
+        let parsed = match aiden_worktrees::parse_worktree_create_params(Some(&workspace_id), Some(name)) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.toast_error_now(&error, None);
+                return false;
+            }
+        };
+        let result = crate::worktree_delete::create_managed_worktree(self, &parsed.workspace_id, &parsed.branch);
+        match result {
+            Ok(_workspace) => {
+                self.environment_ui.create_worktree_open = false;
+                self.environment_ui.create_branch_open = false;
+                self.environment_ui.branch_picker_open = false;
+                self.environment_ui.branch_picker_programmatic = false;
+                self.environment_ui.create_name_focused = false;
+                self.environment_ui.branch_search = TextEdit::new("");
+                self.environment_ui.new_branch_name = TextEdit::new("");
+                self.reload_workspaces();
+                if let Some(source) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
+                    self.git_changed(&source);
+                }
+                self.refresh_workspace_git_probe();
+                self.sync();
+                true
+            }
+            Err(error) => {
+                self.toast_error_now(&error.message, None);
+                false
+            }
+        }
+    }
+
     pub fn create_and_checkout_branch(&mut self, name: &str) {
+        if self.environment_ui.git_busy || self.environment_ui.git_probe.unborn {
+            return;
+        }
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return;
@@ -1094,13 +1398,73 @@ impl App {
         let Some(folder) = self.active_environment_folder() else {
             return;
         };
-        if run_git(&folder, &["checkout", "-b", trimmed]).is_some() {
-            self.environment_ui.create_branch_open = false;
+        // `gitApi.createBranch` through the shared Git service (validation, mutation epoch); a
+        // failure is a toast, as `GitBranchPicker`'s `create` shows it.
+        let git = crate::workspace_folder::shared_git_service(self);
+        if let Err(error) = git.create_branch(&folder, trimmed, None) {
+            self.toast_error_now(&error.message, None);
+            if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
+                self.git_changed(&workspace_id);
+            }
+            return;
+        }
+        self.environment_ui.create_branch_open = false;
+        self.environment_ui.create_worktree_open = false;
+        self.environment_ui.branch_picker_open = false;
+        self.environment_ui.branch_picker_programmatic = false;
+        self.environment_ui.create_name_focused = false;
+        self.environment_ui.branch_search = TextEdit::new("");
+        self.environment_ui.new_branch_name = TextEdit::new("");
+        if let Some(workspace_id) = self.top_bar_workspace_entry().map(|ws| ws.id.clone()) {
+            self.git_changed(&workspace_id);
+        }
+        self.refresh_workspace_git_probe();
+        self.sync();
+    }
+
+    /// `GitBranchPicker`'s `backToList`: returns to the branch search list keeping the query, or
+    /// closes the popover and restores focus to the composer if opened programmatically (`/worktree`).
+    pub fn back_to_branch_list(&mut self, tx: &mut Tx) {
+        if self.environment_ui.git_busy {
+            return;
+        }
+        self.environment_ui.create_worktree_open = false;
+        self.environment_ui.create_branch_open = false;
+        self.environment_ui.create_name_focused = false;
+        self.environment_ui.new_branch_name = TextEdit::new("");
+        if self.environment_ui.branch_picker_programmatic {
             self.environment_ui.branch_picker_open = false;
+            self.environment_ui.branch_picker_programmatic = false;
+            self.environment_ui.branch_picker_from_composer = false;
             self.environment_ui.branch_search = TextEdit::new("");
-            self.environment_ui.new_branch_name = TextEdit::new("");
-            self.refresh_workspace_git_probe();
-            self.sync();
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+        } else {
+            self.refresh_branch_worktrees();
+            tx.focus(BRANCH_SEARCH_KEY, false);
+        }
+    }
+
+    /// Closes the Environment branch picker and restores focus to its origin.
+    pub fn close_branch_picker(&mut self, tx: &mut Tx) {
+        if self.environment_ui.git_busy {
+            return;
+        }
+        let programmatic = self.environment_ui.branch_picker_programmatic;
+        let from_composer = self.environment_ui.branch_picker_from_composer;
+        self.environment_ui.branch_picker_open = false;
+        self.environment_ui.create_worktree_open = false;
+        self.environment_ui.create_branch_open = false;
+        self.environment_ui.branch_picker_programmatic = false;
+        self.environment_ui.branch_picker_from_composer = false;
+        self.environment_ui.create_name_focused = false;
+        self.environment_ui.branch_search = TextEdit::new("");
+        self.environment_ui.new_branch_name = TextEdit::new("");
+        if programmatic {
+            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
+        } else if from_composer {
+            tx.focus(crate::workspace_folder::COMPOSER_BRANCH_BUTTON_KEY, true);
+        } else {
+            tx.focus(QV_ROW_BRANCH_KEY, true);
         }
     }
 
@@ -1130,8 +1494,11 @@ impl App {
 /// Handles Escape at the window level for branch picker, Environment tools, and Quick View.
 pub fn handle_escape(s: &mut App, tx: &mut Tx) -> bool {
     if s.environment_ui.branch_picker_open {
-        s.environment_ui.branch_picker_open = false;
-        s.environment_ui.create_branch_open = false;
+        if s.environment_ui.create_worktree_open || s.environment_ui.create_branch_open {
+            s.back_to_branch_list(tx);
+        } else {
+            s.close_branch_picker(tx);
+        }
         return true;
     }
     let cw = s.environment_container_width();
@@ -1176,6 +1543,8 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     if s.environment_ui.workspace_settings_open {
         out.push(workspace_settings_dialog(s));
     }
+    // NOTE R-git: Environment → Review's commit and push dialogs mount in their own top layer
+    // in view.rs (Radix portals them above every panel; here the docked tools panel covered them).
     out
 }
 
@@ -1521,11 +1890,16 @@ fn review_tab_body(s: &App) -> El {
     col()
         .key("environment-review-panel")
         .role("tabpanel")
-        .label("Changes")
+        .label(if sub == ReviewSubtab::Compare { "Compare" } else { "Changes" })
         .w_full()
+        .grow(1.0)
+        .min_h(0.0)
         .gap(8.0)
         .padding(12.0)
         .child(row().role("tablist").label("Review mode").gap(4.0).child(changes).child(compare))
+        // NOTE D-gitmut: the reviewed change list, frozen diffs and Compare rendering
+        // (`review-panel.tsx`).
+        .child(crate::git_review_ui::review_body(s))
 }
 
 fn quick_view_surface(s: &App, cx: &rune::Cx<App>, vw: f32) -> El {
@@ -1545,8 +1919,11 @@ fn quick_view_surface(s: &App, cx: &rune::Cx<App>, vw: f32) -> El {
         .on_key(|s: &mut App, ev, tx| {
             if ev.key == Key::Escape {
                 if s.environment_ui.branch_picker_open {
-                    s.environment_ui.branch_picker_open = false;
-                    s.environment_ui.create_branch_open = false;
+                    if s.environment_ui.create_worktree_open || s.environment_ui.create_branch_open {
+                        s.back_to_branch_list(tx);
+                    } else {
+                        s.close_branch_picker(tx);
+                    }
                     return true;
                 }
                 s.close_quick_view(tx);
@@ -1561,9 +1938,14 @@ fn quick_view_surface(s: &App, cx: &rune::Cx<App>, vw: f32) -> El {
 }
 
 fn branch_picker_popover(s: &App) -> El {
-    let (p, t, _) = kit(s);
+    let (p, t, m) = kit(s);
     let query = s.environment_ui.branch_search.text.trim().to_owned();
-    let branches = &s.environment_ui.git_probe.branches;
+    let probe = &s.environment_ui.git_probe;
+    let branches = &probe.branches;
+    let unborn = probe.unborn;
+    let busy = s.environment_ui.git_busy;
+    let unavailable = busy;
+    let current = if probe.detached { "Detached HEAD" } else { probe.branch.as_deref().unwrap_or("HEAD") };
     let matching: Vec<String> = branches
         .iter()
         .filter(|b| query.is_empty() || b.to_lowercase().contains(&query.to_lowercase()))
@@ -1572,49 +1954,166 @@ fn branch_picker_popover(s: &App) -> El {
     let exact_exists = branches.iter().any(|b| b == &query);
     let show_create = !query.is_empty() && !exact_exists;
 
-    let cw = s.environment_container_width();
-    let right_offset = if s.environment_ui.is_docked(cw) {
-        resolve_panel_layout(s.environment_ui.width, cw).width + SURFACE_GAP + 16.0
+    let programmatic = s.environment_ui.branch_picker_programmatic;
+    let from_composer = s.environment_ui.branch_picker_from_composer || programmatic;
+    // `CustomDropdownMenuContent align="start"` (`sideOffset` 6): below its trigger, left edges
+    // aligned, flipping above when there is no room. The Environment card's branch row is the
+    // overview trigger; on a started chat, clicking the composer branch chip or running `/worktree`
+    // opens React's composer `GitBranchPicker`, anchored to that chip above the composer bar.
+    let anchor = if from_composer {
+        if crate::workspace_folder::started_chat_branch_chip_shown(s) {
+            Some((crate::workspace_folder::COMPOSER_BRANCH_BUTTON_KEY, rune::Side::Top))
+        } else {
+            Some((aiden_feature_composer::COMPOSER_KEY, rune::Side::Top))
+        }
+    } else if crate::quick_view::branch_row_shown(s) {
+        Some((QV_ROW_BRANCH_KEY, rune::Side::Bottom))
     } else {
-        16.0
+        None
     };
-    let mut content = col()
-        .key("branch-picker-popover")
-        .role("dialog")
-        .label("Switch branch")
-        .pin(None, Some(HEADER_BAND + 64.0), Some(right_offset), None)
-        .w(280.0)
-        .radius(RADII.popover)
-        .fill(p.popover)
-        .padding(8.0)
-        .gap(6.0)
-        .paint_order(70)
-        .on_key(|s: &mut App, ev, _| {
+    let mut content = col().key("branch-picker-popover").role("dialog").label("Switch branch");
+    content = match anchor {
+        Some((key, side)) => content.anchored(key, side, rune::Align::Start, 6.0),
+        // Opened while its row is not drawn (the card collapsed or Quick View closed under it):
+        // the top-right corner of the chat column, beside a docked Environment panel.
+        None => {
+            let cw = s.environment_container_width();
+            let right_offset = if s.environment_ui.is_docked(cw) {
+                resolve_panel_layout(s.environment_ui.width, cw).width + SURFACE_GAP + 16.0
+            } else {
+                16.0
+            };
+            content.pin(None, Some(HEADER_BAND + 64.0), Some(right_offset), None)
+        }
+    };
+    let mut content =
+        content.w(288.0).radius(RADII.popover).fill(p.popover).paint_order(70).on_key_preview(|s: &mut App, ev, tx| {
             if ev.key == Key::Escape {
-                s.environment_ui.branch_picker_open = false;
-                s.environment_ui.create_branch_open = false;
+                if s.environment_ui.create_worktree_open || s.environment_ui.create_branch_open {
+                    s.back_to_branch_list(tx);
+                } else {
+                    s.close_branch_picker(tx);
+                }
                 return true;
             }
             false
         });
+    for shadow in p.elevation.popover.iter().map(aiden_ui::pal::to_shadow) {
+        content = content.box_shadow(shadow);
+    }
 
-    if s.environment_ui.create_branch_open {
-        let name_input = text_input(&s.environment_ui.new_branch_name, t.regular)
-            .key(NEW_BRANCH_NAME_KEY)
+    if s.environment_ui.create_worktree_open || s.environment_ui.create_branch_open {
+        let is_worktree = s.environment_ui.create_worktree_open;
+        let input_key = if is_worktree { NEW_WORKTREE_NAME_KEY } else { NEW_BRANCH_NAME_KEY };
+        let title = if is_worktree {
+            format!("Isolated worktree from {current}")
+        } else {
+            format!("New branch from {current}")
+        };
+        // `worktreeDescription`: the Environment overview's, or chat-pane's for the composer
+        // picker a started chat's branch chip or `/worktree` opens.
+        let description = if from_composer {
+            "Creates a separate workspace and opens a new chat. This conversation stays here."
+        } else {
+            "Creates a separate workspace and keeps this checkout unchanged."
+        };
+        let name_empty = s.environment_ui.new_branch_name.text.trim().is_empty();
+        let submit_disabled = busy || name_empty || unborn;
+        let submit_label = if busy {
+            if is_worktree { "Creating workspace\u{2026}" } else { "Creating branch\u{2026}" }
+        } else if is_worktree {
+            "Create workspace"
+        } else {
+            "Create"
+        };
+        let fill = if s.environment_ui.create_name_focused { p.control } else { p.input };
+        let mut field = text_input(&s.environment_ui.new_branch_name, t.regular)
+            .key(input_key)
             .role("textbox")
             .label("New branch name")
             .single_line()
+            .placeholder("feature/my-branch", p.text2)
+            .caret(p.text, p.list_selection)
             .color(p.text)
-            .padding(8.0)
-            .radius(RADII.control)
-            .fill(p.control)
+            .grow(1.0)
+            .no_focus_ring()
+            .on_focus_change(|s: &mut App, on: bool, _| s.environment_ui.create_name_focused = on)
             .on_edit(|s: &mut App| &mut s.environment_ui.new_branch_name)
-            .on_submit(|s: &mut App, _| {
-                let name = s.environment_ui.new_branch_name.text.clone();
-                s.create_and_checkout_branch(&name);
+            .on_key(|s: &mut App, ev, tx| {
+                if ev.key == Key::Escape && !s.environment_ui.git_busy {
+                    s.back_to_branch_list(tx);
+                    return true;
+                }
+                false
             })
             .autofocus();
-        content = content.child(name_input);
+        if !busy {
+            field = field.on_submit(move |s: &mut App, _| {
+                if s.environment_ui.git_busy || s.environment_ui.git_probe.unborn {
+                    return;
+                }
+                let name = s.environment_ui.new_branch_name.text.clone();
+                if name.trim().is_empty() {
+                    return;
+                }
+                if is_worktree {
+                    s.create_worktree_from_branch(&name);
+                } else {
+                    s.create_and_checkout_branch(&name);
+                }
+            });
+        }
+        let mut input_shell = row()
+            .key(format!("{input_key}-shell"))
+            .w_full()
+            .items_center()
+            .h(32.0)
+            .px(12.0)
+            .radius(RADII.control)
+            .border(1.0, p.border_field)
+            .hover_border(aiden_ui::components::field::hover_border(&p))
+            .fill(fill)
+            .child(field);
+        if busy {
+            input_shell = input_shell.opacity(aiden_ui::components::DISABLED_OPACITY).disabled(true);
+        }
+        let mut form =
+            col().w_full().padding(12.0).gap(8.0).child(text(title).font(t.small).color(p.text3).wrap().w_full());
+        if is_worktree {
+            form = form.child(text(description).font(t.small).color(p.text2).wrap().w_full());
+        }
+        form = form.child(input_shell).child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(8.0)
+                .child(
+                    Button::new(WORKTREE_CANCEL_KEY, "Cancel")
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .disabled(busy)
+                        .reduced(m.reduced)
+                        .on_press(|s: &mut App, tx| s.back_to_branch_list(tx))
+                        .build(&p, &t),
+                )
+                .child(
+                    Button::new(WORKTREE_CREATE_KEY, submit_label)
+                        .variant(Variant::Accent)
+                        .size(Size::Small)
+                        .disabled(submit_disabled)
+                        .reduced(m.reduced)
+                        .on_press(move |s: &mut App, _| {
+                            let name = s.environment_ui.new_branch_name.text.clone();
+                            if is_worktree {
+                                s.create_worktree_from_branch(&name);
+                            } else {
+                                s.create_and_checkout_branch(&name);
+                            }
+                        })
+                        .build(&p, &t),
+                ),
+        );
+        content = content.child(form);
     } else {
         let search_query = query.clone();
         let search = text_input(&s.environment_ui.branch_search, t.regular)
@@ -1626,51 +2125,148 @@ fn branch_picker_popover(s: &App) -> El {
             .radius(RADII.control)
             .fill(p.control)
             .on_edit(|s: &mut App| &mut s.environment_ui.branch_search)
+            .on_key(|s: &mut App, ev, tx| {
+                if ev.key == Key::Escape && !s.environment_ui.git_busy {
+                    s.close_branch_picker(tx);
+                    return true;
+                }
+                false
+            })
             .on_submit(move |s: &mut App, tx| {
-                if show_create {
+                if show_create && !s.environment_ui.git_busy && !s.environment_ui.git_probe.unborn {
                     s.environment_ui.create_branch_open = true;
                     s.environment_ui.new_branch_name = TextEdit::new(&search_query);
                     tx.focus(NEW_BRANCH_NAME_KEY, false);
                 }
             })
             .autofocus();
+        let current_summary = probe.current_summary();
         let mut list = col().role("listbox").label("Branches").gap(2.0);
+        let option_row = |key: String, label: String| {
+            row().key(key).role("option").label(label).items_center().gap(8.0).px(8.0).py(6.0).radius(RADII.control)
+        };
+        let branch_icon = || rune::icon(&lucide::GIT_BRANCH, 16.0).color(p.text3).a11y_hidden();
+        let list_has_no_branch_match = matching.is_empty();
         for b in matching {
             let branch = b.clone();
-            list = list.child(
-                row()
-                    .key(format!("branch-option-{b}"))
-                    .role("option")
-                    .label(b.clone())
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(RADII.control)
-                    .hover_fill(p.control)
-                    .on_press(move |s: &mut App| s.checkout_branch(&branch))
-                    .child(text(b).font(t.small).color(p.text)),
-            );
+            let is_active = b == current;
+            // `branchWorktrees.get(name)`: a branch checked out in another worktree can't be switched to.
+            let other_worktree = s
+                .environment_ui
+                .branch_worktrees
+                .iter()
+                .find(|(name, _)| name == &b)
+                .map(|(_, path)| path.split('/').rfind(|part| !part.is_empty()).unwrap_or_default().to_owned());
+            let caption = if let Some(folder) = &other_worktree {
+                Some(format!("Checked out in {folder}"))
+            } else if is_active && current_summary.is_some() {
+                current_summary.clone()
+            } else if unborn && is_active {
+                Some("Create the first commit to continue".to_owned())
+            } else if probe.default_branch.as_deref() == Some(b.as_str()) {
+                Some("Default branch".to_owned())
+            } else {
+                None
+            };
+            let mut label_col =
+                col().min_w(0.0).grow(1.0).child(text(b.clone()).font(t.small_strong).color(p.text).truncate());
+            if let Some(caption) = caption {
+                label_col = label_col.child(text(caption).font(t.small).color(p.text3).truncate());
+            }
+            let mut option = option_row(format!("branch-option-{b}"), b).child(branch_icon()).child(label_col);
+            if is_active {
+                option = option.child(rune::icon(&lucide::CHECK, 16.0).color(p.accent_text).a11y_hidden());
+            }
+            option = if unavailable || other_worktree.is_some() {
+                option.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY)
+            } else {
+                option.hover_fill(p.list_selection).on_press(move |s: &mut App| s.checkout_branch(&branch))
+            };
+            list = list.child(option);
         }
-        if show_create {
-            let label = format!("Create branch \u{201c}{query}\u{201d}\u{2026}");
+        // `Remote tracking refs`: listed for reference, switching needs a local branch first.
+        if !probe.remote_branches.is_empty() {
+            list = list.child(
+                text("Remote tracking refs").font(t.small_strong).color(p.text3).px(8.0).pt(8.0).pb(4.0).a11y_hidden(),
+            );
+            let lowered = query.to_lowercase();
+            for name in probe.remote_branches.iter().filter(|n| format!("remote {n}").to_lowercase().contains(&lowered))
+            {
+                list = list.child(
+                    option_row(format!("branch-option-remote-{name}"), name.clone())
+                        .disabled(true)
+                        .opacity(aiden_ui::components::DISABLED_OPACITY)
+                        .child(branch_icon())
+                        .child(
+                            col()
+                                .min_w(0.0)
+                                .grow(1.0)
+                                .child(text(name.clone()).font(t.small_strong).color(p.text).truncate())
+                                .child(text("Create a local branch to switch").font(t.small).color(p.text3).truncate()),
+                        ),
+                );
+            }
+        }
+        // `<CommandSeparator alwaysRender />`.
+        list = list.child(el().role("separator").h(1.0).my(4.0).w_full().fill(p.separator));
+        // The create item is always offered (`forceMount`): it names the typed branch when the
+        // query matches none, else it opens the form empty.
+        let create_disabled = unavailable || unborn;
+        {
+            let label = if show_create {
+                format!("Create branch \u{201c}{query}\u{201d}\u{2026}")
+            } else {
+                "Create and checkout new branch\u{2026}".to_owned()
+            };
+            let q = if show_create { query.clone() } else { String::new() };
+            let mut item = option_row("branch-option-create".to_owned(), label.clone())
+                .child(rune::icon(&lucide::PLUS, 16.0).color(p.text2).a11y_hidden())
+                .child(text(label).font(t.small_strong).color(p.text2).truncate());
+            if create_disabled {
+                item = item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+            } else {
+                // cmdk selects the first enabled item: with no branch matching the query, that is this one.
+                if show_create && list_has_no_branch_match {
+                    item = item.fill(p.list_selection);
+                }
+                item = item.hover_fill(p.list_selection).on_press_tx(move |s: &mut App, tx| {
+                    s.environment_ui.create_branch_open = true;
+                    s.environment_ui.new_branch_name = TextEdit::new(&q);
+                    tx.focus(NEW_BRANCH_NAME_KEY, false);
+                });
+            }
+            list = list.child(item);
+        }
+        // `GitBranchPicker`'s "New isolated worktree…" (`git:createWorktree`).
+        {
+            // React's label never interpolates the query; the query only seeds the new name.
+            let label = "New isolated worktree\u{2026}".to_owned();
             let q = query.clone();
-            list = list.child(
-                row()
-                    .key("branch-option-create")
-                    .role("option")
-                    .label(label.clone())
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(RADII.control)
-                    .fill(p.list_selection)
-                    .on_press_tx(move |s: &mut App, tx| {
-                        s.environment_ui.create_branch_open = true;
-                        s.environment_ui.new_branch_name = TextEdit::new(&q);
-                        tx.focus(NEW_BRANCH_NAME_KEY, false);
-                    })
-                    .child(text(label).font(t.small).color(p.text)),
-            );
+            let mut item = row()
+                .key("branch-option-create-worktree")
+                .role("option")
+                .label(label.clone())
+                .items_center()
+                .gap(8.0)
+                .px(8.0)
+                .py(6.0)
+                .radius(RADII.control)
+                .child(rune::icon(&lucide::FOLDER_GIT_2, 16.0).color(p.text2))
+                .child(text(label).font(t.small_strong).color(p.text2).truncate());
+            if create_disabled {
+                item = item.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+            } else {
+                item = item.hover_fill(p.list_hover).on_press_tx(move |s: &mut App, tx| {
+                    s.environment_ui.create_worktree_open = true;
+                    s.environment_ui.new_branch_name = TextEdit::new(&q);
+                    tx.focus(NEW_WORKTREE_NAME_KEY, false);
+                });
+            }
+            list = list.child(item);
         }
-        content = content.child(search).child(list);
+        // `<div className="px-3 pt-2"><Text variant="small" color="tertiary">Local branches</Text></div>`
+        let caption = el().px(4.0).pt(2.0).child(text("Local branches").font(t.small).color(p.text3));
+        content = content.child(col().w_full().padding(8.0).gap(6.0).child(search).child(caption).child(list));
     }
     content
 }

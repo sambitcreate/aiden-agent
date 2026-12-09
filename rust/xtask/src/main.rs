@@ -17,7 +17,7 @@ use aiden_xtask::update_model_capabilities::{
 use aiden_xtask::{aiden_rules, arch, ledger, runner, seed};
 
 /// The milestone `ci` gates on (master plan 8.1).
-const GATE_MILESTONE: &str = "v0.2";
+const GATE_MILESTONE: &str = "v0.3";
 
 /// Gate errors `ci` prints before pointing at `parity check --milestone`.
 const GATE_SUMMARY_LINES: usize = 50;

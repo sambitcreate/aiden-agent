@@ -1775,3 +1775,686 @@ async fn a_paired_device_without_question_prompts_and_a_turn_on_this_computer() 
     let attended = ChatTurnAudience::default();
     assert_eq!(chat_turn_tool_refusal(workspace_surface, attended)(ASK_USER_QUESTION_TOOL_NAME, &Value::Null), None);
 }
+
+/// ts: a workspace chat with inline visuals On request: a /visualize turn and a plain turn
+#[tokio::test]
+async fn a_workspace_chat_with_inline_visuals_on_request_a_visualize_turn_and_a_plain_turn() {
+    use aiden_extensions::chat_turn_tool_policy::InlineVisualsMode;
+    use aiden_extensions::generative_ui::{
+        GenerativeUiExtensionOptions, GenerativeUiExtensionScope, create_generative_ui_extension_runtime,
+        should_enable_generative_ui_extension,
+    };
+    use aiden_genui_core::visual_routing::DesignCanvasState;
+
+    let build_visuals = |visualize: bool| {
+        let scope = GenerativeUiExtensionScope {
+            usage_source: Some("chat".to_owned()),
+            assistant_mode: false,
+            permission: "ask".to_owned(),
+            excluded: false,
+            inline_visuals: Some(aiden_extensions::generative_ui::GenerativeUiInlineVisuals::OnRequest),
+            ..Default::default()
+        };
+        assert!(should_enable_generative_ui_extension(&scope), "On request declares the drawing tools on every turn");
+        create_generative_ui_extension_runtime(GenerativeUiExtensionOptions {
+            workspace_root: None,
+            artifact_namespace: "ns".to_owned(),
+            existing_chat_html_bytes: 0,
+            existing_chat_html_count: 0,
+            existing_chat_ui_count: 0,
+            prefer_artifact_this_turn: visualize,
+            on_request: true,
+            remote_audience: false,
+            design_canvas: DesignCanvasState::Off,
+            workspace_artifacts: false,
+            images: false,
+            on_artifact: Arc::new(|_, _, _, _| Ok(true)),
+            on_ui_visual: Some(Arc::new(|_, _| Ok(true))),
+        })
+    };
+
+    let plain_rt = build_visuals(false);
+    let vis_rt = build_visuals(true);
+
+    let mut plain_tools = workspace_tools();
+    plain_tools.extend(plain_rt.extension.tools().into_iter().map(AdmittedTool::new));
+    let mut vis_tools = workspace_tools();
+    vis_tools.extend(vis_rt.extension.tools().into_iter().map(AdmittedTool::new));
+
+    let plain_ext = PromptExtension {
+        id: plain_rt.extension.id().to_owned(),
+        system_prompt: plain_rt.extension.system_prompt(),
+        volatile_system_prompt: None,
+        tools: Vec::new(),
+        skills: Vec::new(),
+        approved_facts_reader: None,
+    };
+    let vis_ext = PromptExtension {
+        id: vis_rt.extension.id().to_owned(),
+        system_prompt: vis_rt.extension.system_prompt(),
+        volatile_system_prompt: None,
+        tools: Vec::new(),
+        skills: Vec::new(),
+        approved_facts_reader: None,
+    };
+
+    let asm_plain = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, plain_tools, vec![plain_ext]);
+    let asm_vis = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, vis_tools, vec![vis_ext]);
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h.turn_with_assembly("Check the repo.", &asm_plain, vec![text_reply("Checked.").into()]).await;
+    let note_msg =
+        aiden_chat_orchestration::prompt::turn_note_message(&[vis_rt.turn_note.as_deref().unwrap_or("")], 2000.0)
+            .expect("visualize turn note");
+    let two = h
+        .turn_inner(
+            "Now list the files.",
+            false,
+            Some(&asm_vis),
+            None,
+            None,
+            Some(vec![note_msg]),
+            vec![text_reply("Listed.").into()],
+        )
+        .await;
+
+    let prev = one.last().unwrap();
+    let curr = &two[0];
+    assert_eq!(
+        first_wire_mismatch(prev, curr),
+        None,
+        "tools and system are the same; /visualize rides after the prompt"
+    );
+    assert!(curr.carries("render_artifact"), "the drawing tools stay declared");
+
+    use aiden_extensions::chat_turn_tool_policy::{
+        ChatToolSurface, ChatTurnAudienceOptions, ChatTurnAudienceParams, chat_turn_audience_for,
+        chat_turn_tool_refusal,
+    };
+    let workspace_surface = ChatToolSurface {
+        usage_source: Some("chat".into()),
+        bot: false,
+        assistant: false,
+        harness_provider: false,
+        ..Default::default()
+    };
+    let plain_audience = chat_turn_audience_for(
+        &ChatTurnAudienceOptions::default(),
+        &ChatTurnAudienceParams { inline_visuals: Some(InlineVisualsMode::OnRequest), ..Default::default() },
+    );
+    let refusal = chat_turn_tool_refusal(workspace_surface.clone(), plain_audience)("render_artifact", &Value::Null);
+    let refusal_text = refusal.expect("plain On request turn refuses render_artifact");
+    assert!(refusal_text.contains("not available in this turn") && refusal_text.contains("/visualize"));
+
+    let vis_audience = chat_turn_audience_for(
+        &ChatTurnAudienceOptions::default(),
+        &ChatTurnAudienceParams { inline_visuals: Some(InlineVisualsMode::OnRequest), visualize: true },
+    );
+    assert_eq!(chat_turn_tool_refusal(workspace_surface, vis_audience)("render_artifact", &Value::Null), None);
+}
+
+/// ts: a turn's hook context is journaled after its prompt and later turns keep it (${label})
+#[tokio::test]
+async fn a_turns_hook_context_is_journaled_after_its_prompt_and_later_turns_keep_it() {
+    let context = aiden_hooks::hook_turn_context_text(&[Some("ticket: OPS-12")]).expect("hook turn context");
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    for &(wire, mid, _label) in WIRES {
+        let mut h = PromptPrefixHarness::new(wire, mid);
+        let one = h
+            .turn_inner(
+                "Summarize the project.",
+                false,
+                Some(&assembly),
+                None,
+                None,
+                Some(vec![aiden_hooks::hook_context_message(&context, 1_000.0)]),
+                vec![text_reply("It is a small project.").into()],
+            )
+            .await;
+        let two =
+            h.turn_with_assembly("Now list the files.", &assembly, vec![text_reply("Here they are.").into()]).await;
+        assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+        let texts = two[0].user_texts();
+        assert_eq!(texts.first().map(String::as_str), Some("Summarize the project."));
+        assert_eq!(texts.get(1).map(String::as_str), Some(context.as_str()));
+        assert_eq!(texts.last().map(String::as_str), Some("Now list the files."));
+    }
+}
+
+/// ts: a goal's kickoff rides after the person's objective, and its round keeps the chat's prefix
+#[tokio::test]
+async fn a_goals_kickoff_rides_after_the_persons_objective_and_its_round_keeps_the_chats_prefix() {
+    let created = aiden_goals::create_goal(aiden_goals::CreateGoalInput {
+        id: "goal".to_owned(),
+        chat_id: "chat".to_owned(),
+        objective: "Make the tests pass".to_owned(),
+        source: aiden_goals::GoalSource::Slash,
+        boot: "boot".to_owned(),
+        now: 1,
+        check: None,
+    })
+    .expect("goal");
+    let kickoff_text = aiden_goals::goal_kickoff_note(aiden_goals::GoalText::from(&created));
+    let kickoff_msg = aiden_chat_orchestration::prompt::turn_note_message(&[kickoff_text.as_str()], 1_000.0)
+        .expect("kickoff turn note");
+    let round = aiden_goals::goal_round_start_request(
+        "chat",
+        &aiden_goals::OwedTurnContext {
+            provider_id: "provider".to_owned(),
+            model: "model".to_owned(),
+            ..aiden_goals::OwedTurnContext::default()
+        },
+        "round",
+    );
+    assert!(round.options.goal_round);
+    let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h
+        .turn_inner(
+            "Make the tests pass",
+            false,
+            Some(&assembly),
+            None,
+            None,
+            Some(vec![kickoff_msg]),
+            vec![text_reply("Working on it.").into()],
+        )
+        .await;
+    let two =
+        h.turn_with_assembly("Keep going · round 2 of 50.", &assembly, vec![text_reply("All pass.").into()]).await;
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+    let texts = two[0].user_texts();
+    assert!(
+        texts.iter().any(|t| {
+            t.contains("<turn_note>") && t.contains("<untrusted_objective>") && t.contains("Make the tests pass")
+        }),
+        "the kickoff stays in the history"
+    );
+}
+
+/// ts: in a compacted chat, pausing, Needs you and resuming a goal leave the requests' bytes alone; Done drops the reminder once
+#[test]
+fn in_a_compacted_chat_pausing_needs_you_and_resuming_a_goal_leave_the_requests_bytes_alone_done_drops_the_reminder_once()
+ {
+    let created = aiden_goals::create_goal(aiden_goals::CreateGoalInput {
+        id: "goal".to_owned(),
+        chat_id: "chat".to_owned(),
+        objective: "Make the tests pass".to_owned(),
+        source: aiden_goals::GoalSource::Slash,
+        boot: "boot".to_owned(),
+        now: 1,
+        check: None,
+    })
+    .expect("goal");
+    let state = aiden_chat_orchestration::prompt::ChatTurnState {
+        branch: Some("main".to_owned()),
+        permission: ChatSystemPromptPermission::Ask,
+        memory: String::new(),
+        canvas: String::new(),
+        approved: None,
+    };
+    let compacted = vec![
+        AgentMessage::CompactionSummary(aiden_agent_core::CompactionSummaryMessage {
+            summary: "Earlier rounds fixed the parser.".to_owned(),
+            tokens_before: 10.0,
+            timestamp: 4.0,
+        }),
+        AgentMessage::user_text("Keep going.", 5.0),
+    ];
+    let request = |g: &aiden_goals::GoalRecordV1| {
+        let reminder = aiden_goals::goal_reminder_for(Some(g));
+        serde_json::to_string(&aiden_chat_orchestration::prompt::chat_state_request_messages(
+            &state,
+            &state,
+            reminder.as_deref(),
+            &compacted,
+        ))
+        .expect("json")
+    };
+    let active = created;
+    let paused = aiden_goals::pause_goal(&active, 2, aiden_goals::GoalCause::Person, None);
+    let needs_you = aiden_goals::goal_prompt_unanswered(&active, 3);
+    let resumed = aiden_goals::resume_goal(&paused, 4, "boot");
+    let sent_active = request(&active);
+    assert!(sent_active.contains("Make the tests pass"));
+    assert_eq!(request(&paused), sent_active);
+    assert_eq!(request(&needs_you), sent_active);
+    assert_eq!(request(&resumed), sent_active);
+    let done = aiden_goals::apply_goal_verdict(
+        &active,
+        Some(&aiden_goals::GoalVerdict {
+            verdict: aiden_goals::GoalVerdictKind::Done,
+            reason: "All green.".to_owned(),
+        }),
+        aiden_goals::GoalRoundActivity { tool_calls: 1, new_text_chars: 0 },
+        5,
+    )
+    .goal;
+    assert_eq!(done.status, aiden_goals::GoalStatus::Done);
+    assert_eq!(request(&done), serde_json::to_string(&compacted).expect("json"));
+}
+
+/// ts: an unattended follow-up declares the chat's tools and refuses what nobody can approve
+#[tokio::test]
+async fn an_unattended_follow_up_declares_the_chats_tools_and_refuses_what_nobody_can_approve() {
+    use aiden_extensions::chat_turn_tool_policy::{
+        ChatToolSurface, ChatTurnAudienceOptions, ChatTurnAudienceParams, chat_tool_offers,
+        chat_turn_args_tool_refusal, chat_turn_audience_for, chat_turn_tool_refusal, first_turn_tool_refusal,
+    };
+
+    let workspace_surface = ChatToolSurface {
+        usage_source: Some("chat".into()),
+        bot: false,
+        assistant: false,
+        harness_provider: false,
+        ..Default::default()
+    };
+    let follow_up_surface = ChatToolSurface { usage_source: Some("chat".into()), ..workspace_surface.clone() };
+    let follow_up_audience = chat_turn_audience_for(
+        &ChatTurnAudienceOptions { unattended: true, ..Default::default() },
+        &ChatTurnAudienceParams::default(),
+    );
+    let attended = chat_turn_audience_for(&ChatTurnAudienceOptions::default(), &ChatTurnAudienceParams::default());
+
+    let hooks_tool = || TestTool::admitted("hooks", "List, propose and test this chat's hooks.", "ok");
+    let computer_use_tool = || TestTool::admitted("computer_use", "Drive the computer.", "ok");
+    let subagent_tool = || TestTool::admitted("subagent", "Start a focused subagent.", "ok");
+
+    let build_tools = |surface: &ChatToolSurface| {
+        let offers = chat_tool_offers(surface);
+        let mut tools = workspace_tools();
+        tools.push(codemode_tool());
+        tools.push(computer_use_tool());
+        if offers.hooks {
+            tools.push(hooks_tool());
+        }
+        tools.push(subagent_tool());
+        tools
+    };
+
+    let asm_one =
+        workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, build_tools(&workspace_surface), Vec::new());
+    let asm_two =
+        workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, build_tools(&follow_up_surface), Vec::new());
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h.turn_with_assembly("Summarize the project.", &asm_one, vec![text_reply("Summary.").into()]).await;
+    let two = h.turn_with_assembly("Now list the files.", &asm_two, vec![text_reply("Files.").into()]).await;
+    let prev = one.last().unwrap();
+    let curr = &two[0];
+
+    assert_eq!(first_wire_mismatch(prev, curr), None);
+    assert!(curr.carries("List, propose and test this chat's hooks."), "hooks stays declared");
+    assert!(curr.carries("Start a focused subagent"), "the subagent tool stays declared");
+
+    let refuse = first_turn_tool_refusal(Arc::new(std::sync::RwLock::new(vec![
+        chat_turn_tool_refusal(follow_up_surface, follow_up_audience.clone()),
+        chat_turn_args_tool_refusal(follow_up_audience),
+    ])));
+    for name in ["hooks", "computer_use"] {
+        let msg = refuse(name, &Value::Null).unwrap_or_default();
+        assert!(msg.contains("not available in this turn") && msg.contains("follow-up"), "{name}: {msg}");
+    }
+    let subagent_launch = refuse("subagent", &json!({})).unwrap_or_default();
+    assert!(
+        subagent_launch.contains("cannot launch") && subagent_launch.contains("follow-up"),
+        "subagent launch refused: {subagent_launch}"
+    );
+    assert_eq!(refuse("subagent", &json!({ "action": "status" })), None, "subagent status stays allowed");
+    assert_eq!(refuse("read_file", &json!({})), None);
+
+    let refuse_attended = first_turn_tool_refusal(Arc::new(std::sync::RwLock::new(vec![
+        chat_turn_tool_refusal(workspace_surface, attended.clone()),
+        chat_turn_args_tool_refusal(attended),
+    ])));
+    for name in ["hooks", "computer_use", "subagent"] {
+        assert_eq!(refuse_attended(name, &json!({})), None, "{name}");
+    }
+}
+
+/// ts: an unattended follow-up in a chat with connectors keeps the chat's connector section
+#[tokio::test]
+async fn an_unattended_follow_up_in_a_chat_with_connectors_keeps_the_chats_connector_section() {
+    use aiden_chat_orchestration::prompt::sections::MCP_SERVERS_SECTION;
+    use aiden_chat_orchestration::prompt::{ChatMcpServersSection, journaled_mcp_servers_section, turn_note_message};
+
+    let linear_discoverable = || {
+        DiscoverableTool::mcp(
+            "mcp_linear_list",
+            "mcp:linear",
+            "Linear",
+            Some("linear".to_owned()),
+            Some("Issue tracker tools.".to_owned()),
+        )
+    };
+
+    let mut base_tools = workspace_tools();
+    base_tools.push(codemode_tool());
+    let follow_up_tools = base_tools.clone();
+    assert!(!follow_up_tools.iter().any(|t| t.name() == "mcp_linear_list"));
+
+    let asm_attended = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, base_tools, Vec::new());
+    let asm_follow_up =
+        workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, follow_up_tools.clone(), Vec::new());
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+
+    // Turn 1: attended turn builds and journals the mcp_servers section.
+    let declared: HashSet<String> = ["codemode".to_owned()].into_iter().collect();
+    let mut section_one = ChatMcpServersSection::new(
+        Box::new(move || vec![linear_discoverable()]),
+        declared,
+        None,
+        None,
+        false,
+        Some(Box::new(|| 0.0)),
+    );
+    let rendered_one = {
+        let msgs = section_one.apply(Vec::new());
+        msgs.first()
+            .and_then(|m| match m {
+                AgentMessage::System(s) => {
+                    s.sections.as_ref().and_then(|o| o.get(MCP_SERVERS_SECTION)).and_then(Value::as_str)
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(rendered_one.contains("Issue tracker tools."));
+    h.mcp_section = Some(Box::new(move || rendered_one.clone()));
+    let one = h.turn_with_assembly("Summarize the project.", &asm_attended, vec![text_reply("Summary.").into()]).await;
+    section_one.record(&*h.session).await.expect("record mcp section");
+
+    // Turn 2: unattended follow-up withholds connectors, reuses journaled section, appends turn note.
+    let branch = h.session.branch().await.unwrap();
+    let journaled = journaled_mcp_servers_section(&branch);
+    let mut section_two =
+        ChatMcpServersSection::new(Box::new(Vec::new), HashSet::new(), None, journaled, true, Some(Box::new(|| 0.0)));
+    let rendered_two = {
+        let msgs = section_two.apply(Vec::new());
+        msgs.first()
+            .and_then(|m| match m {
+                AgentMessage::System(s) => {
+                    s.sections.as_ref().and_then(|o| o.get(MCP_SERVERS_SECTION)).and_then(Value::as_str)
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let note = turn_note_message(&[section_two.turn_note()], 2_000.0).expect("withheld connectors turn note");
+    h.mcp_section = Some(Box::new(move || rendered_two.clone()));
+    let two = h
+        .turn_inner(
+            "Now list the files.",
+            false,
+            Some(&asm_follow_up),
+            None,
+            None,
+            Some(vec![note]),
+            vec![text_reply("Files.").into()],
+        )
+        .await;
+
+    let prev = one.last().unwrap();
+    let curr = &two[0];
+    assert!(prev.carries("Issue tracker tools."), "the attended turn lists the connector");
+    assert_eq!(first_wire_mismatch(prev, curr), None);
+    let texts = curr.user_texts();
+    assert_eq!(texts.get(texts.len() - 2).map(String::as_str), Some("Now list the files."));
+    let last_text = texts.last().map(String::as_str).unwrap_or_default();
+    assert!(
+        last_text.contains("<turn_note>")
+            && last_text.contains("not connected for this follow-up")
+            && last_text.contains("</turn_note>"),
+        "expected withheld connectors turn note, got: {last_text}"
+    );
+    assert!(!follow_up_tools.iter().any(|t| t.name() == "mcp_linear_list"), "the listed connector cannot be called");
+}
+
+/// ts: a chat that never connected a server shows no connector section on its follow-up
+#[tokio::test]
+async fn a_chat_that_never_connected_a_server_shows_no_connector_section_on_its_follow_up() {
+    use aiden_chat_orchestration::prompt::{ChatMcpServersSection, journaled_mcp_servers_section, turn_note_message};
+
+    let asm = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, workspace_tools(), Vec::new());
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+
+    let mut section_one =
+        ChatMcpServersSection::new(Box::new(Vec::new), HashSet::new(), None, None, false, Some(Box::new(|| 0.0)));
+    let _ = section_one.apply(Vec::new());
+    let one = h.turn_with_assembly("Summarize the project.", &asm, vec![text_reply("Summary.").into()]).await;
+    section_one.record(&*h.session).await.expect("record empty mcp section");
+
+    let branch = h.session.branch().await.unwrap();
+    let journaled = journaled_mcp_servers_section(&branch);
+    let mut section_two =
+        ChatMcpServersSection::new(Box::new(Vec::new), HashSet::new(), None, journaled, true, Some(Box::new(|| 0.0)));
+    let _ = section_two.apply(Vec::new());
+    let following = turn_note_message(&[section_two.turn_note()], 2_000.0).map(|m| vec![m]);
+    let two = h
+        .turn_inner("Now list the files.", false, Some(&asm), None, None, following, vec![text_reply("Files.").into()])
+        .await;
+
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+    assert!(!two[0].carries("not connected for this follow-up"), "no note when no connector is listed");
+}
+
+/// ts: the turn a settled run owes its chat declares the chat's tools and refuses what needs a window
+#[tokio::test]
+async fn the_turn_a_settled_run_owes_its_chat_declares_the_chats_tools_and_refuses_what_needs_a_window() {
+    use std::collections::BTreeSet;
+
+    use aiden_chat_orchestration::admission::OwedChatInput;
+    use aiden_chat_orchestration::owed_turns::{OwedTurnContext, OwedTurnPlan, owed_turn_start_request};
+    use aiden_extensions::chat_turn_tool_policy::{
+        ChatToolSurface, ChatTurnAudienceOptions, ChatTurnAudienceParams, ChatTurnOwnerScope, chat_tool_offers,
+        chat_turn_audience_for, chat_turn_tool_refusal, declares_app_tools, declares_window_tools,
+        windowless_chat_turn,
+    };
+
+    let plan = OwedTurnPlan {
+        chat_id: "chat".to_owned(),
+        settled_stream_id: "run".to_owned(),
+        stop_origin: None::<()>,
+        context: OwedTurnContext {
+            provider_id: "provider".to_owned(),
+            model: "model".to_owned(),
+            ..OwedTurnContext::default()
+        },
+        inputs: vec![OwedChatInput { message_id: "queued".to_owned(), hook_context: None }],
+    };
+    let owed = owed_turn_start_request(&plan, "owed");
+
+    let desktop_scope = ChatTurnOwnerScope {
+        window: true,
+        remote: false,
+        usage_source: Some("chat".into()),
+        assistant_mode: false,
+        bot_bound: false,
+        interaction_surface: None,
+    };
+    let owed_scope = ChatTurnOwnerScope {
+        window: false,
+        remote: false,
+        usage_source: Some(owed.options.usage_source.to_owned()),
+        assistant_mode: false,
+        bot_bound: false,
+        interaction_surface: None,
+    };
+    assert!(windowless_chat_turn(&owed_scope));
+    assert!(!windowless_chat_turn(&desktop_scope));
+
+    let workspace_surface = ChatToolSurface {
+        usage_source: Some("chat".into()),
+        bot: false,
+        assistant: false,
+        harness_provider: false,
+        ..Default::default()
+    };
+
+    let window_gated_tools = |scope: &ChatTurnOwnerScope, excluded: &BTreeSet<String>| {
+        let mut tools = Vec::new();
+        if declares_window_tools(scope) {
+            tools.push(TestTool::admitted("browser_open", "Open a page in the in-app browser.", "ok"));
+            tools.push(TestTool::admitted("device_list", "List the Simulator devices.", "ok"));
+            tools.push(TestTool::admitted("canvas_place_frame", "Place a frame on the design canvas.", "ok"));
+        }
+        if declares_app_tools(scope, false, !excluded.contains("schedule_task")) {
+            tools.push(TestTool::admitted("aiden_open", "Open an Aiden surface.", "ok"));
+        }
+        tools.retain(|t| !excluded.contains(t.name()));
+        tools
+    };
+
+    let owned_turn_tools = |scope: &ChatTurnOwnerScope, allow_cu: bool, excluded: &BTreeSet<String>| {
+        let mut tools = workspace_tools();
+        tools.push(codemode_tool());
+        if allow_cu {
+            tools.push(TestTool::admitted("computer_use", "Drive the computer.", "ok"));
+        }
+        tools.push(TestTool::admitted("workspace_artifact", "Save an artifact.", "ok"));
+        let surface = ChatToolSurface {
+            usage_source: scope.usage_source.clone(),
+            excluded_tool_names: excluded.clone(),
+            ..workspace_surface.clone()
+        };
+        if chat_tool_offers(&surface).hooks {
+            tools.push(TestTool::admitted("hooks", "List, propose and test this chat's hooks.", "ok"));
+        }
+        if declares_window_tools(scope) && !excluded.contains("ask_user_question") {
+            tools.push(TestTool::admitted("ask_user_question", "Ask the person a question with choices.", "ok"));
+        }
+        tools.extend(window_gated_tools(scope, excluded));
+        tools
+    };
+
+    let empty = BTreeSet::new();
+    let owed_excluded: BTreeSet<String> = owed.options.exclude_tool_names.iter().cloned().collect();
+    let asm_desktop = workspace_chat(
+        Some("main"),
+        ChatSystemPromptPermission::Ask,
+        owned_turn_tools(&desktop_scope, true, &empty),
+        Vec::new(),
+    );
+    let asm_owed = workspace_chat(
+        Some("main"),
+        ChatSystemPromptPermission::Ask,
+        owned_turn_tools(&owed_scope, true, &owed_excluded),
+        Vec::new(),
+    );
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let one = h.turn_with_assembly("Summarize the project.", &asm_desktop, vec![text_reply("Summary.").into()]).await;
+    let two = h.turn_with_assembly("Now list the files.", &asm_owed, vec![text_reply("Files.").into()]).await;
+    assert_eq!(first_wire_mismatch(one.last().unwrap(), &two[0]), None);
+    for description in ["List, propose and test this chat's hooks.", "Ask the person a question"] {
+        assert!(two[0].carries(description), "{description}");
+    }
+
+    let window_only: BTreeSet<String> =
+        window_gated_tools(&owed_scope, &owed_excluded).into_iter().map(|t| t.name().to_owned()).collect();
+    for name in ["browser_open", "device_list", "aiden_open", "canvas_place_frame"] {
+        assert!(window_only.contains(name), "the owed turn declares {name}");
+    }
+    let mut owed_audience = chat_turn_audience_for(
+        &ChatTurnAudienceOptions { windowless: windowless_chat_turn(&owed_scope), ..Default::default() },
+        &ChatTurnAudienceParams::default(),
+    );
+    owed_audience.window_only_tool_names = Some(Arc::new(std::sync::RwLock::new(window_only.clone())));
+    let refuse = chat_turn_tool_refusal(workspace_surface.clone(), owed_audience);
+    for name in ["computer_use", "hooks", "ask_user_question", "todo", "advisor"]
+        .into_iter()
+        .chain(window_only.iter().map(String::as_str))
+    {
+        let msg = refuse(name, &Value::Null).unwrap_or_default();
+        assert!(msg.contains("not available in this turn") && msg.contains("no window owns it"), "{name}: {msg}");
+    }
+    for name in ["read_file", "workspace_artifact", "subagent"] {
+        assert_eq!(refuse(name, &Value::Null), None, "{name}");
+    }
+    let refuse_attended = chat_turn_tool_refusal(
+        workspace_surface,
+        chat_turn_audience_for(
+            &ChatTurnAudienceOptions { windowless: windowless_chat_turn(&desktop_scope), ..Default::default() },
+            &ChatTurnAudienceParams::default(),
+        ),
+    );
+    for name in ["computer_use", "hooks", "ask_user_question"] {
+        assert_eq!(refuse_attended(name, &Value::Null), None, "{name}");
+    }
+}
+
+/// ts: a scheduled run in a chat, then a turn on this computer: the desktop turn keeps the chat's tools
+#[tokio::test]
+async fn a_scheduled_run_in_a_chat_then_a_turn_on_this_computer_the_desktop_turn_keeps_the_chats_tools() {
+    use aiden_extensions::chat_turn_tool_policy::{
+        ChatToolSurface, ChatTurnOwnerScope, chat_tool_offers, declares_window_tools, windowless_chat_turn,
+    };
+
+    let desktop_scope = ChatTurnOwnerScope {
+        window: true,
+        remote: false,
+        usage_source: Some("chat".into()),
+        assistant_mode: false,
+        bot_bound: false,
+        interaction_surface: None,
+    };
+    let scheduled_scope = ChatTurnOwnerScope {
+        window: false,
+        remote: false,
+        usage_source: Some("schedule".into()),
+        assistant_mode: false,
+        bot_bound: false,
+        interaction_surface: None,
+    };
+    // A scheduled run keeps its own tool policy; it is not a windowless chat turn.
+    assert!(!windowless_chat_turn(&scheduled_scope));
+
+    let owned_turn_tools = |scope: &ChatTurnOwnerScope, allow_cu: bool| {
+        let mut tools = workspace_tools();
+        tools.push(codemode_tool());
+        if allow_cu {
+            tools.push(TestTool::admitted("computer_use", "Drive the computer.", "ok"));
+        }
+        let surface = ChatToolSurface {
+            usage_source: scope.usage_source.clone(),
+            bot: false,
+            assistant: false,
+            harness_provider: false,
+            ..Default::default()
+        };
+        if chat_tool_offers(&surface).hooks {
+            tools.push(TestTool::admitted("hooks", "List, propose and test this chat's hooks.", "ok"));
+        }
+        if declares_window_tools(scope) {
+            tools.push(TestTool::admitted("ask_user_question", "Ask the person a question with choices.", "ok"));
+        }
+        tools
+    };
+
+    let desktop_tools = owned_turn_tools(&desktop_scope, true);
+    let scheduled_tools = owned_turn_tools(&scheduled_scope, false);
+    assert!(desktop_tools.iter().any(|t| t.name() == "hooks"));
+    assert!(desktop_tools.iter().any(|t| t.name() == "computer_use"));
+    assert!(!scheduled_tools.iter().any(|t| t.name() == "hooks"));
+    assert!(!scheduled_tools.iter().any(|t| t.name() == "computer_use"));
+
+    let asm_desktop = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, desktop_tools, Vec::new());
+    let asm_scheduled = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, scheduled_tools, Vec::new());
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let first = h
+        .turn_with_assembly("Summarize the project.", &asm_desktop, vec![text_reply("It is a small project.").into()])
+        .await;
+    let run =
+        h.turn_with_assembly("Check the build.", &asm_scheduled, vec![text_reply("The build passes.").into()]).await;
+    let desktop =
+        h.turn_with_assembly("Now list the files.", &asm_desktop, vec![text_reply("Here they are.").into()]).await;
+
+    assert!(!run[0].carries("computer_use"), "the scheduled run withholds Computer Use");
+    assert!(!run[0].carries("List, propose and test this chat's hooks."), "the scheduled run withholds hooks");
+    // The desktop turn after it reads the cache the chat's earlier desktop turn wrote.
+    assert_eq!(first_wire_mismatch(first.last().unwrap(), &desktop[0]), None);
+}

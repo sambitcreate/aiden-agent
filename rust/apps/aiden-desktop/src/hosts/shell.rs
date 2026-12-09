@@ -15,9 +15,40 @@ use rune::{KeyEvent, Tx};
 
 use crate::app::App;
 
+thread_local! {
+    /// `resources/app-icon.png` decoded once, for the update banner's 32 pt Aiden mark.
+    static APP_ICON: std::cell::OnceCell<Option<rune::Pixels>> = const { std::cell::OnceCell::new() };
+}
+
+fn app_icon_pixels() -> Option<rune::Pixels> {
+    APP_ICON.with(|cell| {
+        cell.get_or_init(|| {
+            const BYTES: &[u8] = include_bytes!("../../../../../resources/app-icon.png");
+            let image = image::load_from_memory(BYTES).ok()?.to_rgba8();
+            let pixels = rune::Pixels::new();
+            pixels.set(image.width(), image.height(), image.into_raw());
+            Some(pixels)
+        })
+        .clone()
+    })
+}
+
 impl SidebarHost for App {
     fn sidebar(&self) -> &SidebarData {
         &self.sidebar
+    }
+    // NOTE S-final3: the sidebar update banner (`UpdateReadyBanner`) above Profile. A source
+    // build's updater stays idle, so this is `None` there and nothing is fetched.
+    fn update_banner(&self) -> Option<rune::El> {
+        use aiden_feature_settings::host::SettingsHost;
+        aiden_updater::update_banner_key(&self.update_snapshot())?;
+        // `environmentWorkBlockedReason({gitBusy, saving}, "restarting")`.
+        let blocked = self
+            .environment_ui
+            .git_busy
+            .then(|| "Wait for the current Git operation to finish before restarting.".to_owned());
+        let look = self.settings_look();
+        aiden_feature_settings::update_banner::update_banner(self, blocked, app_icon_pixels().as_ref(), &look)
     }
     fn open_chat(&mut self, id: &str, tx: &mut Tx) {
         if self.is_draft(id) && self.sidebar.chats.iter().any(|c| c.id == id && c.draft) {
@@ -87,6 +118,12 @@ impl SidebarHost for App {
             }
             _ => {}
         }
+    }
+    fn workspace_is_managed_worktree(&self, workspace_id: &str) -> bool {
+        crate::worktree_delete::is_managed_worktree(self, workspace_id)
+    }
+    fn delete_worktree_requested(&mut self, workspace_id: &str, tx: &mut Tx) {
+        crate::worktree_delete::open(self, workspace_id, tx);
     }
     fn retry_load(&mut self, _tx: &mut Tx) {
         self.reload_chats();
@@ -235,6 +272,9 @@ impl ChatTopBarHost for App {
     }
     fn top_bar_tools(&self) -> Option<aiden_shell::host::TopBarTools> {
         App::top_bar_tools(self)
+    }
+    fn docked_right_panel_width(&self) -> f32 {
+        App::docked_environment_panel_width(self)
     }
     fn toggle_quick_view(&mut self, tx: &mut Tx) {
         App::toggle_quick_view(self, tx);

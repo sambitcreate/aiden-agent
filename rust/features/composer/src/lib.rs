@@ -50,6 +50,7 @@ pub use views::context_panel::{
     ChatContextDetails, RecordedChatUsage, chat_context_panel, format_usage_tokens, recorded_chat_usage,
     resolve_context_icon_slug,
 };
+pub use views::goal_bar::{goal_bar_el, goal_proposal_card_el};
 pub use views::headline::new_chat_headline;
 pub use views::history::{
     HISTORY_KEY, HISTORY_LIST_KEY, HISTORY_REPLY_KEY, history_option_key, reply_status_label, unwind_blocked_history,
@@ -150,6 +151,19 @@ pub enum ExpiryState {
     LateAnswer,
     /// The app restarted while it waited.
     Restarted,
+}
+
+/// The composer mic's state (`voice.recording` / `voice.transcribing`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ComposerVoiceInput {
+    /// Recording: the mic reads "Stop recording" and turns destructive.
+    pub recording: bool,
+    /// Transcribing: the mic spins and is disabled.
+    pub transcribing: bool,
+    /// Another surface (Aiden Live) holds the microphone.
+    pub mic_busy: bool,
+    /// Live dictation preview words are visible in the draft (`readOnly`).
+    pub previewing: bool,
 }
 
 /// What the shell supplies each frame.
@@ -444,6 +458,12 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         let _ = (slot, p, t);
         None
     }
+    /// The composer mic (`useVoiceRecorder`): `None` hides it (hosts without voice input).
+    fn voice_input(&self) -> Option<ComposerVoiceInput> {
+        None
+    }
+    /// The mic's press: start voice input, or stop the recording.
+    fn toggle_voice_input(&mut self, _tx: &mut rune::Tx) {}
     /// Optional trailing controls inside the `"Composer workspace bar"` strip (e.g. git branch / worktree picker).
     fn context_bar_extra(&self, _p: &Pal, _t: &Type) -> Option<El> {
         None
@@ -550,5 +570,14 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn send_with_options(&mut self, draft: SubmittedDraft, mode: SendMode, visualize: bool) -> Result<(), String> {
         let _ = visualize;
         self.send(draft, mode)
+    }
+    /// Whether this chat has folder access enabled (required by `/until`).
+    fn has_folder_access(&self) -> bool {
+        true
+    }
+    /// Sets a `/until <command>` keep-going goal for the active chat.
+    fn set_until_goal(&mut self, chat_id: &str, command: &str) -> Result<(), String> {
+        let _ = (chat_id, command);
+        Ok(())
     }
 }

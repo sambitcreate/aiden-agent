@@ -2,9 +2,9 @@
 //! and appends its first turn in one request.
 //!
 //! A dedicated draft UUID keeps a draft from impersonating bot, Assistant, scheduled, or imported
-//! chat identities. The ordinary chat envelopes can never carry Bot identity. Worktree creation is
-//! v0.3 (plan section 10), so a `worktree` request is refused in this build rather than partially
-//! understood.
+//! chat identities. The ordinary chat envelopes can never carry Bot identity. A `worktree` request
+//! is validated by `aiden-worktrees`' `parse_first_message_worktree_request` (the same function the
+//! renderer shares) and must belong to this draft and start from its workspace.
 
 use aiden_json::{Object, Value};
 
@@ -76,6 +76,8 @@ pub struct ParsedChatFirstMessage {
     pub thinking_level: Option<ThinkingLevel>,
     /// Conservative bytes retained across persistence.
     pub retained_bytes: f64,
+    /// Create a managed worktree from the draft's workspace and save the chat there.
+    pub worktree: Option<aiden_worktrees::params::ParsedFirstMessageWorktreeRequest>,
 }
 
 /// `parseChatFirstMessage`.
@@ -131,14 +133,20 @@ pub fn parse_chat_first_message(input: Option<&Value>) -> Result<ParsedChatFirst
         None => false,
         Some(value) => value.as_bool().ok_or_else(|| ParseError::new("Expected a boolean for \"ephemeral\"."))?,
     };
-    if let Some(worktree) = record.get("worktree") {
+    let mut worktree = None;
+    if let Some(value) = record.get("worktree") {
         if ephemeral {
             return Err(ParseError::new("Temporary chats cannot create a worktree."));
         }
-        if worktree.is_null() || !worktree.is_object() {
-            return Err(ParseError::new("Invalid worktree request."));
+        let parsed = aiden_worktrees::params::parse_first_message_worktree_request(value).map_err(ParseError::new)?;
+        if parsed.source_workspace_id != create.workspace_id {
+            return Err(ParseError::new("A new worktree must start from the draft's workspace."));
         }
-        return Err(ParseError::new("Worktree chats are not available in this build."));
+        let draft_id = record.get("draftId").and_then(Value::as_str).unwrap_or_default();
+        if parsed.idempotency_key != draft_id.to_lowercase() {
+            return Err(ParseError::new("The worktree request does not belong to this draft."));
+        }
+        worktree = Some(parsed);
     }
     let workspace_bytes = create.workspace_id.len() as f64;
     // `Buffer.byteLength(title, "utf8")`.
@@ -153,5 +161,6 @@ pub fn parse_chat_first_message(input: Option<&Value>) -> Result<ParsedChatFirst
         ephemeral,
         thinking_level,
         retained_bytes,
+        worktree,
     })
 }

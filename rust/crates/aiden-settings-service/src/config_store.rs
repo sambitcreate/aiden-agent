@@ -1147,6 +1147,46 @@ impl ConfigStore {
     /// stay hidden while Gemini is limited to transcription.
     ///
     /// # Errors
+    /// `setGeminiVoiceSetup`: atomically selects Gemini voice, records its usage scope, and
+    /// applies the Google chat-model visibility policy.
+    ///
+    /// # Errors
+    /// A deferred migration or the store's write error.
+    pub fn set_gemini_voice_setup(&self, scope: &str, voice_model: &str) -> Result<Object, ConfigStoreError> {
+        self.update_settings(|settings| {
+            settings.insert("geminiUsageScope", Value::from(scope));
+            settings.insert("voiceProvider", Value::from("gemini"));
+            settings.insert("voiceModel", Value::from(voice_model));
+            let next = aiden_shared::model_visibility::with_provider_policy_hidden(
+                settings.get("hiddenModelsByProvider"),
+                aiden_shared::google_provider::GOOGLE_PROVIDER_ID,
+                scope == "transcription_only",
+            )
+            .map_err(|error| StoreError::other(error.to_string()))?;
+            set_or_remove(settings, "hiddenModelsByProvider", next.map(Value::Object));
+            Ok(())
+        })
+    }
+
+    /// `setGeminiUsageScope`: update Gemini's allowed purpose without changing the active voice
+    /// provider.
+    ///
+    /// # Errors
+    /// A deferred migration or the store's write error.
+    pub fn set_gemini_usage_scope(&self, scope: &str) -> Result<Object, ConfigStoreError> {
+        self.update_settings(|settings| {
+            settings.insert("geminiUsageScope", Value::from(scope));
+            let next = aiden_shared::model_visibility::with_provider_policy_hidden(
+                settings.get("hiddenModelsByProvider"),
+                aiden_shared::google_provider::GOOGLE_PROVIDER_ID,
+                scope == "transcription_only",
+            )
+            .map_err(|error| StoreError::other(error.to_string()))?;
+            set_or_remove(settings, "hiddenModelsByProvider", next.map(Value::Object));
+            Ok(())
+        })
+    }
+
     /// An invalid identity, a deferred migration, or the store's write error.
     pub fn set_model_visibility(
         &self,

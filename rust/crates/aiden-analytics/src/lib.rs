@@ -14,6 +14,7 @@ pub mod build_config;
 pub mod commands;
 pub mod consent;
 pub mod core;
+pub mod crash;
 pub mod diagnostic_contract;
 pub mod diagnostic_health;
 pub mod diagnostic_journal;
@@ -21,17 +22,24 @@ pub mod diagnostic_ref_salt;
 pub mod diagnostic_support;
 pub mod event;
 pub mod events;
+pub mod feature_reports;
 pub mod ids;
 pub mod renderer_diagnostics;
+pub mod report;
+pub mod sanitize;
 pub mod service;
 pub mod time;
 pub mod transport;
 
 pub use crate::build_config::{ANALYTICS_BUILD_CONFIG, AnalyticsBuildConfig, Channel};
 pub use crate::consent::{AnalyticsState, BlockReason, SendStatus};
-pub use crate::core::{AnalyticsCore, AnalyticsMessage, SuperProperties, validate_outgoing_event};
+pub use crate::core::{
+    AnalyticsCore, AnalyticsMessage, ExceptionContext, ExceptionLevel, ExceptionOrigin, ExceptionProcessType,
+    ExceptionSource, SuperProperties, validate_outgoing_event,
+};
 pub use crate::event::Event;
 pub use crate::events::AnalyticsEventName;
+pub use crate::sanitize::{ErrorInput, SanitizedException, sanitize_exception};
 pub use crate::service::{AnalyticsService, AnalyticsStatus};
 #[cfg(feature = "distribution")]
 pub use crate::transport::PostHogTransport;

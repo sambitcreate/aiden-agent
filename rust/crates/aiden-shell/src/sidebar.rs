@@ -687,6 +687,21 @@ pub fn group_menu_entries(g: &GroupModel, workspaces: usize, manual: bool) -> Ve
     out
 }
 
+/// The managed worktree ••• item id ("Delete worktree…").
+pub const DELETE_WORKTREE_ITEM: &str = "delete-worktree";
+
+/// A managed worktree's ••• menu: "Delete worktree…" (trash, red) takes Remove's place
+/// (`chat-sidebar.tsx`: `workspaces.length > 1 && workspace.managedWorktree`).
+fn managed_worktree_menu_entries(entries: &mut [MenuEntry]) {
+    for entry in entries.iter_mut() {
+        if let MenuEntry::Item(item) = entry
+            && item.id == "remove"
+        {
+            *item = MenuItem::new(DELETE_WORKTREE_ITEM, "Delete worktree…").icon(&lucide::TRASH).tone(MenuTone::Red);
+        }
+    }
+}
+
 fn add_workspace_entries() -> Vec<MenuEntry> {
     aiden_shell_core::sidebar::ADD_WORKSPACE_MENU
         .iter()
@@ -1551,6 +1566,10 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     }
     let blocked = data.settings_blocked.is_some();
     let mut footer = col().key("sidebar-footer").w_full().px(8.0).pb(8.0).gap(2.0);
+    // NOTE(S-final3): `<UpdateReadyBanner>` leads the footer, above Profile and Settings.
+    if let Some(banner) = h.update_banner() {
+        footer = footer.child(banner);
+    }
     if data.caps.profile {
         footer = footer.child(list_item::<H>(
             PROFILE_KEY,
@@ -1656,10 +1675,14 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
             let model = SidebarModel::of(h);
             let g = model.groups.iter().find(|g| g.workspace.id == ws)?.clone();
             let trigger = format!("{}-more", group_key(&ws));
-            let entries =
+            let mut entries =
                 group_menu_entries(&g, h.sidebar().workspaces.len(), ui.project_sort == SidebarProjectSort::Manual);
+            if h.workspace_is_managed_worktree(&ws) {
+                managed_worktree_menu_entries(&mut entries);
+            }
             let order = model.project_order.clone();
             let select: MenuSelect<H> = Rc::new(move |s: &mut H, id: &str, tx: &mut Tx| match group_item_of(id) {
+                _ if id == DELETE_WORKTREE_ITEM => s.delete_worktree_requested(&g.workspace.id, tx),
                 Some(GroupMenuItem::NewChat) => s.new_chat(Some(&g.workspace.id), tx),
                 Some(GroupMenuItem::OpenLatestChat) => {
                     if let Some(latest) = &g.latest {

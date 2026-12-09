@@ -1,0 +1,35 @@
+[package]
+name = "aiden-mcp-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Aiden local MCP server (Apps using Aiden): loopback Streamable HTTP JSON-RPC listener, 8 aiden_* tools, rate/concurrency limits, and local chat provenance."
+
+[dependencies]
+aiden-analytics.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-remote-host.workspace = true
+aiden-remote-server.workspace = true
+async-trait.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+aiden-chats.workspace = true
+aiden-remote-crypto.workspace = true
+aiden-remote-proto.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

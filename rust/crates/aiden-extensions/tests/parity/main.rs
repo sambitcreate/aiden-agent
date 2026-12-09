@@ -14,6 +14,7 @@ mod ask_user_question_extension;
 mod btw_shared;
 mod chat_turn_tool_policy;
 mod display_image_extension;
+mod generative_ui_extension;
 mod rpiv_btw_context;
 mod rpiv_btw_integration_contract;
 mod rpiv_btw_operation_registry;

@@ -127,7 +127,8 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         p,
         t,
     );
-    let mut mode_control = row().w_full().child(trigger.w_full());
+    // `w-48 max-w-full`: 192 px at the field's control column end.
+    let mut mode_control = row().w_full().justify_end().child(trigger.w(192.0).min_w(0.0).shrink());
     if is_open {
         let entries: Vec<MenuEntry> = persistence_options()
             .into_iter()

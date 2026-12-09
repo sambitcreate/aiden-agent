@@ -495,6 +495,26 @@ fn set_builtin_key(services: &ProviderServices, provider_id: &str, key: &str) ->
 /// transition drops any old key before saving so a rotated endpoint never inherits the old secret.
 pub fn save_with_key(
     services: &ProviderServices,
+    provider: Provider,
+    api_key: Option<&str>,
+) -> Result<Provider, String> {
+    // `saveProviderWithCredentialRotation`: a provider with no saved record before this save is a
+    // new connection, counted once after it lands (never an edit or a failed save).
+    let added = aiden_pi_ai::catalog::provider(&provider.id).is_none()
+        && load_custom_provider(&services.stores, &provider.id).is_none();
+    let saved = save_with_key_inner(services, provider, api_key)?;
+    if added {
+        let local = aiden_provider_prefs::helpers::is_local_provider_deployment(
+            saved.deployment.as_deref(),
+            Some(saved.base_url.as_str()),
+        );
+        aiden_analytics::feature_reports::report_custom_provider_connected(saved.needs_key, local);
+    }
+    Ok(saved)
+}
+
+fn save_with_key_inner(
+    services: &ProviderServices,
     mut provider: Provider,
     api_key: Option<&str>,
 ) -> Result<Provider, String> {
@@ -1007,6 +1027,9 @@ mod tests {
         assert!(!saved_rotated.has_key);
         assert!(services.stored_key(&rotated).is_none(), "rotated endpoint must not inherit old key");
     }
+
+    // NOTE S-final3: the analytics-save-events port lives in its own file for its port-of header.
+    mod analytics_save_events;
 
     #[test]
     fn save_with_key_keyless_ignores_stray_key_and_remove_cleans_cache() {

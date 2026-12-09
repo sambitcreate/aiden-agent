@@ -455,7 +455,7 @@ Field rules (enforced by `tests.schema.json` and the checker):
 | `status` | enum | `pending`, `partial`, `ported`, `not-applicable`, `ts-removed` |
 | `rust` | path[] | Required for `partial`/`ported`; each file must exist and carry `//! port-of: <ts>` |
 | `platforms` | enum[] | Where the TS test does its full work (`macos`, `linux`); defaults to both |
-| `excludedCases` | `{title, reason, milestone?}`[] | TS case titles deliberately not ported (yet); a `milestone` means pending, none means not applicable |
+| `excludedCases` | `{title, reason, milestone?, naCategory?, coveredBy?}`[] | TS case titles deliberately not ported (yet); a version `milestone` means pending; `milestone: "n/a"` needs a case `naCategory`: `electron-source-grep` (only greps Electron/TS source), `js-runtime-only` (observes JS runtime machinery), `build-tooling` (asserts the TS npm script / CI registry plan), `removed-feature` (guards that an entry point TS removed stays rejected, where the Rust API never had a selector that could name it). Never for a case with real Rust behaviour |
 | `naCategory` | enum | Required for `not-applicable`: `electron-only` (IPC, preload, fuses, BrowserWindow, Chromium), `build-tooling` (TS CI/registry policy), `replaced` (behaviour moved; requires `coveredBy`), `out-of-scope` (iOS/Android/Apple release), `removed-feature` |
 | `coveredBy` | string[] | Rust test ids (`crate::module::fn`) that cover a `replaced` file |
 | `reason` | string | Required for `not-applicable` and `partial`; plain sentence |
@@ -506,7 +506,7 @@ hand-editable and merge-friendly; one entry per line block, sorted by `ts`.
 | --- | --- | --- |
 | `parity check` | Structural validation (below). Default mode in CI. | 1 on any error |
 | `parity check --strict` | Also fails on stale ports (TS changed since `portedAgainst`) and on unregistered TS files | 1 |
-| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `v0.1` (`GATE_MILESTONE`) | 1 |
+| `parity check --milestone <m>` | Fails unless every `<m>` entry is `ported` or `not-applicable` and none of its `excludedCases` names `<m>`. Cumulative: an entry of an earlier milestone also fails when one of its `excludedCases` is deferred to a milestone after its own and at or before `<m>` (a v0.1 row with a case excluded to v0.2 fails `--milestone v0.2`). `cargo xtask ci` runs it with `GATE_MILESTONE` (`v0.3` since 2026-12-09) | 1 |
 | `parity verify --junit <path>` | Reads nextest's JUnit report and fails if any `/// ts:` test of a `ported` entry did not run and pass (catches `#[ignore]`, cfg-ed out, or filtered tests) | 1 |
 | `parity report [--json\|--markdown]` | Progress per area × milestone (files and cases), stale list; prints to stdout only | 0 |
 | `parity seed` / `parity sync` | Seed once; `sync` adds new TS files as `pending`/`unassigned` and marks deleted ones `ts-removed` (writes the ledger; never in CI) | 0 |
@@ -556,14 +556,24 @@ Other xtask commands: `aiden-rules [--staged]` (the AGENTS.md/DESIGN.md source r
 #### 3.6.1 Reference-shot milestones
 
 The React references show surfaces the Rust app does not ship yet. `rust/tools/reference-shots/run.mjs
---milestone v0.1|v0.2` (default `v0.2`) picks the hide list in `lib/v01-hidden.mjs`
+--milestone v0.1|v0.2|v0.3` (default `v0.3`, `DEFAULT_MILESTONE`; `rust/tools/linux/run.sh capture`
+takes `AIDEN_CAPTURE_MILESTONE`) picks the hide list in `lib/v01-hidden.mjs`
 (`hiddenOptionsForMilestone`): before each non-design capture it sets `display: none` on exactly
 the surfaces the Rust side never builds at that milestone (Settings pages outside
-`V01_SETTINGS_PAGES`/`V02_SETTINGS_PAGES`, which follow `settings_capabilities()`; slash commands
-outside `V0x_SLASH_COMMANDS`; Scheduled, Profile and the Device connections popover; the Browser
-tool, v0.4; Read aloud, v0.5; the v0.1-only top-bar tools, `Duplicate chat` and branch chip). Each rule names where Rust drops the surface. Never use the list to
-hide a surface the milestone is meant to ship; the design shard never runs it. Recapture the
-affected stories whenever the list or a milestone's page set changes.
+`V01_SETTINGS_PAGES`/`V02_SETTINGS_PAGES`/`V03_SETTINGS_PAGES`, which follow
+`settings_capabilities()`; slash commands outside `V0x_SLASH_COMMANDS`; Profile and the Device
+connections popover; the Browser tool, v0.4; Read aloud, v0.5; the v0.1-only top-bar tools,
+`Duplicate chat` and branch chip). Before v0.3 it also hides Scheduled, voice input, the Inline
+visuals row and the Hooks/Scheduled tasks/Voice/Storage pages; at v0.3 it hides only the later
+Settings tabs (`V03_LATER_SETTINGS_TABS`: Control other devices, Telegram, Text to Speech, Aiden
+Live) and a tab strip left with one tab. Each rule names where Rust drops the surface. Never use
+the list to hide a surface the milestone is meant to ship; the design shard never runs it.
+Recapture the affected stories whenever the list or a milestone's page set changes. The v0.3
+default was recaptured on 2026-12-09 for the stories whose trees or pixels changed (composer,
+desktop a11y and window stories, settings About/Appearance/Approvals/Shortcuts, shell and top-bar
+stories, Providers editor) on macOS and Linux; the feature golden hosts mirror it (`aiden-shell`
+`NavCapabilities::V0_3` and `FakeShell.duplicate`, `FakeComposerHost.voice`, the settings golden's
+desktop capabilities).
 Captures pin the page timezone to UTC (the Rust goldens use a fixed UTC clock) and launch
 Chromium through `lib/chromium-classic-scrollbars.sh` (`-AppleShowScrollBars Always`; Playwright
 rejects non-flag `args`), so scrollbar gutters do not depend on the host's settings.
@@ -676,6 +686,20 @@ Flake notes (fixed, not retried):
   `spawnSync(..., { timeout: 2_000 })`; a timeout counts as no answer. (`R-S-sweep`)
 - `hosts::mcp_controls::tests::approve_launch_refuses_a_fingerprint_that_was_not_shown` failed
   once in a full `--lib` run and passes alone (`R-S-chatcore`); record it if it recurs.
+- **Apps using Aiden port range (e2e).** The loopback MCP server binds the first free port of a
+  fixed range shared by every app in the e2e process, and a restart rebinds only the saved port,
+  so a parallel test could take it. Tests whose app runs that server hold
+  `aiden_e2e::hold_mcp_port_range()` (like `hold_remote_port_range`). (`R-final`)
+- **Scheduled task result (e2e).** The run's `Finished` event reaches the Scheduled view
+  asynchronously (TS: `schedule:updated`, then a refetch), so the test waits for the view's
+  `last_result` instead of reading it right after the reply. (`R-final`)
+- **Live dictation final answer (e2e).** The fake speech worker polls for its answer file to
+  exist; a plain `fs::write` could be seen created but empty, so the final decode answered "".
+  The answer is now written beside the file and renamed into place. (`R-final`)
+- Open: `analytics_save_events` reports through the process-global analytics seam, which every
+  app launch in the e2e process replaces. It failed once, only with extra app processes added on
+  top of a full run. The fix is to run it with no other app alive (an exclusive harness lock, or
+  its own test binary); record it if it recurs in a normal run.
 
 Platform split mirrors the TS `macos` lane rule: a test whose TS twin is in the `macos` lane (24
 files today: git, worktrees, workspace files, coding tools, devices, dictation paste, ...) gets
@@ -685,7 +709,7 @@ Ubuntu.
 ### 3.8 CI for the Rust workspace
 
 Landed in v0.2 (wave D). The jobs as they run are in [`docs/ci.md`](../../ci.md): required
-`rust-parity` (`parity check --strict --milestone v0.2`, also on TS test-file changes),
+`rust-parity` (`parity check --strict --milestone v0.3` since 2026-12-09, also on TS test-file changes),
 `rust-static` and `rust-test` (Linux, `ci` and `e2e` profiles, then `parity verify`);
 report-only `rust-goldens-linux` (the 3.6.2 container) and `rust-macos` (golden profile on PRs,
 whole `cargo xtask ci` on `main`). The original proposal follows; where it differs, `docs/ci.md`

@@ -1,0 +1,677 @@
+//! Managed worktree Delete and Restore, and the launch reconciliation of interrupted deletions.
+//!
+//! - "Delete worktree…" in a managed worktree's sidebar ••• menu opens the `chat-sidebar.tsx`
+//!   confirmation; Delete runs `git:deleteManagedWorktree` →
+//!   `workspaceWorktreeApplicationService.remove(owner, id, undefined, { force: false })`.
+//! - "Restore worktree" in the missing-folder notice runs `workspaces:restoreDeletedWorktree` →
+//!   `workspaceWorktreeApplicationService.restoreDeleted(owner, id)`.
+//! - At launch, before scheduled work starts, `reconcilePendingManagedWorktreeDeletions` finishes
+//!   journaled deletions and finalizes orphaned journals (`main/index.ts`).
+//!
+//! The application service is [`aiden_worktrees::WorkspaceWorktreeApplicationService`]; the Git
+//! side is the one shared [`aiden_git::GitService`] (`Services.git`), whose journaled quarantine
+//! machine performs every deletion.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aiden_git::{CancelToken, GitService};
+use aiden_json::Value;
+use aiden_ui::components::overlay::{
+    AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
+};
+use aiden_worktrees::deletion_recovery::{
+    ManagedWorktreeDeletionRecovery, RecoveryWorkspace, reconcile_pending_managed_worktree_deletions,
+};
+use aiden_worktrees::{
+    CreateWorktreeOptions, GitCreatedWorktree, GitDeleteWorktreeResult, ManagedWorktreeDeletionLifecycle,
+    ManagedWorktreeDirtyState, ManagedWorktreeGit, ManagedWorktreeRecord, ManagedWorktreeSnapshotCapture,
+    ResolvedWorkspace, ServiceResult, WorkspaceWorktreeDependencies, WorktreeProvisionerDependencies,
+    WorktreeServiceError, create_workspace_worktree_application_service,
+};
+use rune::{El, Tx};
+
+use crate::app::App;
+
+/// The confirmation's key (`AlertDialog`).
+pub const DELETE_WORKTREE_DIALOG_KEY: &str = "delete-worktree";
+/// The confirmation's title.
+pub const DELETE_WORKTREE_TITLE: &str = "Delete this worktree?";
+/// `workspaceOwner(event)` for the desktop window.
+const OWNER: &str = "desktop";
+
+/// The workspace the confirmation is open for (`deletingWorktree`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteTarget {
+    pub id: String,
+    pub name: String,
+    pub folder: Option<String>,
+}
+
+/// `deletingWorktree` / `deletingWorktreeBusy`.
+#[derive(Debug, Default)]
+pub struct WorktreeDeleteState {
+    pub target: Option<DeleteTarget>,
+    pub busy: bool,
+}
+
+/// Whether `workspace_id` is an Aiden-managed worktree.
+pub fn is_managed_worktree(s: &App, workspace_id: &str) -> bool {
+    s.workspaces.iter().any(|w| w.id == workspace_id && w.managed_worktree)
+}
+
+/// "Delete worktree…": `setDeletingWorktree(workspace)`.
+pub fn open(s: &mut App, workspace_id: &str, tx: &mut Tx) {
+    let Some(w) = s.workspaces.iter().find(|w| w.id == workspace_id && w.managed_worktree) else { return };
+    s.worktree_delete.target =
+        Some(DeleteTarget { id: w.id.clone(), name: w.name.clone(), folder: w.folder_path.clone() });
+    tx.focus_when_shown(format!("{DELETE_WORKTREE_DIALOG_KEY}-cancel"), tx.focus_visible());
+    s.sync();
+}
+
+fn dismiss(s: &mut App) {
+    if !s.worktree_delete.busy {
+        s.worktree_delete.target = None;
+        s.sync();
+    }
+}
+
+/// The confirmation's description (`chat-sidebar.tsx`).
+pub fn description(target: &DeleteTarget) -> String {
+    format!(
+        "The clean checkout for “{}” will be removed. Its branch is deleted only if it has no commits beyond where \
+         Aiden created it. Chats stay on disk. Dirty worktrees are refused. Target: {}.",
+        target.name,
+        target.folder.as_deref().unwrap_or(&target.name)
+    )
+}
+
+/// The open confirmation, if any.
+pub fn dialog(s: &App) -> Option<El> {
+    let target = s.worktree_delete.target.as_ref()?;
+    let (p, t, m) = crate::hosts::kit(s);
+    let mut state = DialogState::new();
+    state.open = true;
+    state.busy = s.worktree_delete.busy;
+    let footer = dialog_footer(
+        DialogActions::<App> {
+            key: DELETE_WORKTREE_DIALOG_KEY,
+            cancel_label: None,
+            confirm_label: Some(if s.worktree_delete.busy { "Deleting…" } else { "Delete worktree" }),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: true,
+            on_cancel: Box::new(|s: &mut App, _tx: &mut Tx| dismiss(s)),
+            on_confirm: Box::new(|s: &mut App, tx: &mut Tx| commit(s, tx)),
+        },
+        &state,
+        &p,
+        &t,
+    );
+    let description = description(target);
+    Some(alert_dialog_small_description(
+        AlertFrame {
+            key: DELETE_WORKTREE_DIALOG_KEY,
+            title: DELETE_WORKTREE_TITLE,
+            description: Some(&description),
+            layer: DialogLayer::Modal,
+            viewport: s.viewport(),
+        },
+        &state,
+        None,
+        footer,
+        |s: &mut App, _tx: &mut Tx| dismiss(s),
+        &m,
+        &p,
+        &t,
+    ))
+}
+
+/// `commitDeleteWorktree`: leave the workspace first when it is the active one, then delete.
+pub fn commit(s: &mut App, tx: &mut Tx) {
+    let Some(target) = s.worktree_delete.target.clone() else { return };
+    if s.worktree_delete.busy {
+        return;
+    }
+    let Some(remaining) = s.workspaces.iter().find(|w| w.id != target.id && !w.no_workspace).map(|w| w.id.clone())
+    else {
+        return;
+    };
+    s.worktree_delete.busy = true;
+    if s.composer_snap.active_workspace_id.as_deref() == Some(target.id.as_str()) {
+        // `enterWorkspace(remaining[0].id, true)`.
+        aiden_shell::host::SidebarHost::new_chat(s, Some(&remaining), tx);
+    }
+    let result = remove(s, &target.id, false);
+    s.worktree_delete.busy = false;
+    match result {
+        Ok(result) => {
+            s.worktree_delete.target = None;
+            s.toast_now(
+                aiden_ui::toast::ToastKind::Success,
+                if result.branch_deleted {
+                    "Worktree and unchanged branch deleted."
+                } else {
+                    "Worktree deleted; branch kept."
+                },
+                None,
+            );
+        }
+        Err(error) => {
+            let message =
+                if error.message.is_empty() { "Couldn't delete that worktree.".to_owned() } else { error.message };
+            s.toast_error_now(&message, None);
+        }
+    }
+    s.reload_workspaces();
+    s.reload_chats();
+    s.sync();
+}
+
+/// `git:deleteManagedWorktree`.
+pub fn remove(s: &mut App, workspace_id: &str, force: bool) -> ServiceResult<GitDeleteWorktreeResult> {
+    let git = crate::workspace_folder::shared_git_service(s);
+    let mut service = create_workspace_worktree_application_service(DesktopWorktrees { app: s, git });
+    service.remove(OWNER, workspace_id, None, force)
+}
+
+/// `git:createWorktree`: `workspaceWorktreeApplicationService.create(owner, source, branch)`.
+///
+/// # Errors
+/// The application service's refusal (bad branch, dirty source, capacity, …).
+pub fn create_managed_worktree(s: &mut App, workspace_id: &str, branch: &str) -> ServiceResult<Value> {
+    let git = crate::workspace_folder::shared_git_service(s);
+    let mut service = create_workspace_worktree_application_service(DesktopWorktrees { app: s, git });
+    service.create(OWNER, workspace_id, branch, None)
+}
+
+/// `workspaces:restoreDeletedWorktree`.
+pub fn restore_deleted(s: &mut App, workspace_id: &str) -> ServiceResult<Value> {
+    let git = crate::workspace_folder::shared_git_service(s);
+    let mut service = create_workspace_worktree_application_service(DesktopWorktrees { app: s, git });
+    service.restore_deleted(OWNER, workspace_id)
+}
+
+/// `reconcilePendingManagedWorktreeDeletions` at launch, before scheduled work starts.
+pub fn reconcile_at_launch(s: &mut App) {
+    let git = crate::workspace_folder::shared_git_service(s);
+    let mut recovery = Recovery { app: s, git, records: std::collections::HashMap::new() };
+    if let Err(error) = reconcile_pending_managed_worktree_deletions(&mut recovery) {
+        eprintln!("aiden: git: Could not reconcile interrupted managed worktree deletions: {error}");
+    }
+}
+
+fn record_of(s: &App, workspace_id: &str) -> Option<Value> {
+    s.services.stores.get_workspace(workspace_id).ok().flatten()
+}
+
+fn managed_of(s: &App, workspace_id: &str) -> Result<ManagedWorktreeRecord, String> {
+    record_of(s, workspace_id)
+        .as_ref()
+        .and_then(ManagedWorktreeRecord::from_workspace)
+        .ok_or_else(|| "This workspace is not an Aiden-managed worktree.".to_owned())
+}
+
+fn git_error(error: aiden_git::GitError) -> WorktreeServiceError {
+    WorktreeServiceError::from(error)
+}
+
+/// `GitManagedWorktreeDeleteError` with its `GitServiceError` cause.
+fn delete_error(error: aiden_git::ManagedDeleteError) -> WorktreeServiceError {
+    let cause = WorktreeServiceError::with_code(error.code().as_str(), error.message());
+    WorktreeServiceError::managed_delete(error.message(), error.destructive_mutation_attempted, Some(cause))
+}
+
+fn delete_with_git(
+    git: &GitService,
+    managed: &ManagedWorktreeRecord,
+    cancel: Option<&CancelToken>,
+) -> ServiceResult<GitDeleteWorktreeResult> {
+    git.delete_managed_worktree(
+        &managed.repository_path,
+        &managed.worktree_path,
+        &managed.branch,
+        managed.created_from_head.as_deref().unwrap_or_default(),
+        managed.worktree_git_dir.as_deref(),
+        managed.ownership_token.as_deref(),
+        managed.worktree_device,
+        managed.worktree_inode,
+        true,
+        cancel,
+    )
+    .map(|result| GitDeleteWorktreeResult { branch_deleted: result.branch_deleted })
+    .map_err(delete_error)
+}
+
+/// The desktop host steps of the managed-worktree application service (TS
+/// `workspace-worktree-application-service-main.ts`).
+struct DesktopWorktrees<'a> {
+    app: &'a mut App,
+    git: Arc<GitService>,
+}
+
+impl DesktopWorktrees<'_> {
+    fn managed_git(&self) -> ManagedWorktreeGit<'_> {
+        ManagedWorktreeGit::new(&self.git)
+    }
+
+    fn resolve_record(&self, workspace_id: &str) -> ServiceResult<ResolvedWorkspace> {
+        let workspace = record_of(self.app, workspace_id)
+            .ok_or_else(|| WorktreeServiceError::new(format!("Workspace {workspace_id} was not found.")))?;
+        if workspace.get("permission").and_then(Value::as_str) == Some("none") {
+            return Err("This workspace does not allow local file access.".into());
+        }
+        let folder = workspace.get("folderPath").and_then(Value::as_str).unwrap_or_default();
+        let folder_path = std::fs::canonicalize(folder).map_err(|error| error.to_string())?;
+        Ok(ResolvedWorkspace { folder_path, workspace })
+    }
+
+    fn user_data_dir(&self, name: &str) -> ServiceResult<PathBuf> {
+        let root = self.app.paths.user_data.join(name);
+        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        Ok(root)
+    }
+}
+
+struct Provisioner<'a>(ManagedWorktreeGit<'a>);
+
+impl WorktreeProvisionerDependencies for Provisioner<'_> {
+    fn list_files(&mut self, cwd: &Path, args: &[String]) -> Result<String, String> {
+        self.0.list_files(cwd, args).map_err(|error| error.message)
+    }
+    fn check_ignored(&mut self, cwd: &Path, paths: &[String]) -> Result<Vec<String>, String> {
+        self.0.check_ignored_paths(cwd, paths, None).map_err(|error| error.message)
+    }
+}
+
+impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
+    fn resolve(&mut self, workspace_id: &str, _for_mutation: bool) -> ServiceResult<Option<ResolvedWorkspace>> {
+        self.resolve_record(workspace_id).map(Some)
+    }
+    fn environment_run(&mut self, _owner: &str, workspace_id: &str) -> ServiceResult<(ResolvedWorkspace, CancelToken)> {
+        Ok((self.resolve_record(workspace_id)?, CancelToken::new()))
+    }
+    fn environment_run_record(&mut self, _owner: &str, workspace_id: &str) -> ServiceResult<(Value, CancelToken)> {
+        let workspace = record_of(self.app, workspace_id)
+            .ok_or_else(|| WorktreeServiceError::new(format!("Workspace {workspace_id} was not found.")))?;
+        Ok((workspace, CancelToken::new()))
+    }
+    fn ensure_worktree_root(&mut self) -> ServiceResult<PathBuf> {
+        self.user_data_dir("worktrees")
+    }
+    fn ensure_snapshot_root(&mut self) -> ServiceResult<PathBuf> {
+        self.user_data_dir("worktree-snapshots")
+    }
+    fn create_worktree(
+        &mut self,
+        folder_path: &Path,
+        root: &Path,
+        branch: &str,
+        cancel: &CancelToken,
+        options: Option<&CreateWorktreeOptions>,
+    ) -> ServiceResult<GitCreatedWorktree> {
+        self.managed_git().create_worktree(folder_path, root, branch, Some(cancel), options)
+    }
+    fn rollback_worktree(
+        &mut self,
+        folder_path: &Path,
+        created: &GitCreatedWorktree,
+        provisioned_ignored: &[String],
+    ) -> ServiceResult<()> {
+        self.managed_git().rollback_worktree(folder_path, created, provisioned_ignored)
+    }
+    fn delete_managed_worktree(
+        &mut self,
+        managed: &ManagedWorktreeRecord,
+        cancel: &CancelToken,
+        lifecycle: Option<&ManagedWorktreeDeletionLifecycle>,
+    ) -> ServiceResult<GitDeleteWorktreeResult> {
+        let lifecycle = lifecycle.map(|lifecycle| aiden_git::ManagedWorktreeDeletionLifecycle {
+            force: lifecycle.force,
+            snapshot: lifecycle.snapshot.as_ref().map(|snapshot| aiden_git::ManagedWorktreeDeletionSnapshot {
+                id: snapshot.id.clone(),
+                snapshot_ref: snapshot.snapshot_ref.clone(),
+                commit: snapshot.commit.clone(),
+                tree: snapshot.tree.clone(),
+            }),
+            provisioned_ignored: lifecycle.provisioned_ignored.clone(),
+        });
+        let Some(git_dir) = managed.worktree_git_dir.as_deref() else {
+            return delete_with_git(&self.git, managed, Some(cancel));
+        };
+        self.git
+            .delete_managed_worktree_with_lifecycle(
+                &managed.repository_path,
+                &managed.worktree_path,
+                &managed.branch,
+                managed.created_from_head.as_deref().unwrap_or_default(),
+                Some(git_dir),
+                managed.ownership_token.as_deref(),
+                managed.worktree_device,
+                managed.worktree_inode,
+                true,
+                lifecycle.as_ref(),
+                Some(cancel),
+            )
+            .map(|result| GitDeleteWorktreeResult { branch_deleted: result.branch_deleted })
+            .map_err(delete_error)
+    }
+    fn managed_worktree_deletion_pending(&mut self, managed: &ManagedWorktreeRecord) -> ServiceResult<bool> {
+        let (Some(git_dir), Some(token)) = (&managed.worktree_git_dir, &managed.ownership_token) else {
+            return Ok(false);
+        };
+        self.git.managed_worktree_deletion_pending(&managed.worktree_path, git_dir, token).map_err(git_error)
+    }
+    fn managed_worktree_registered(&mut self, managed: &ManagedWorktreeRecord) -> ServiceResult<bool> {
+        self.git
+            .managed_worktree_registered(
+                &managed.repository_path,
+                &managed.worktree_path,
+                &managed.branch,
+                managed.worktree_git_dir.as_deref(),
+                managed.ownership_token.as_deref(),
+                None,
+            )
+            .map_err(git_error)
+    }
+    fn managed_worktree_usable(&mut self, managed: &ManagedWorktreeRecord) -> ServiceResult<bool> {
+        self.git
+            .managed_worktree_usable(
+                &managed.repository_path,
+                &managed.worktree_path,
+                &managed.branch,
+                managed.worktree_git_dir.as_deref(),
+                managed.ownership_token.as_deref(),
+                managed.worktree_device,
+                managed.worktree_inode,
+                None,
+            )
+            .map_err(git_error)
+    }
+    fn finalize_managed_worktree_deletion(&mut self, managed: &ManagedWorktreeRecord) -> ServiceResult<()> {
+        let (Some(git_dir), Some(token)) = (&managed.worktree_git_dir, &managed.ownership_token) else {
+            return Ok(());
+        };
+        self.git.finalize_managed_worktree_deletion(&managed.worktree_path, git_dir, token).map_err(git_error)
+    }
+    fn workspace_path_exists(&mut self, path: &Path) -> ServiceResult<bool> {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.to_string().into()),
+        }
+    }
+    fn check_create_capacity(&mut self, root: &Path, estimated_bytes: u64) -> ServiceResult<()> {
+        aiden_worktrees::try_check_create_capacity(root, estimated_bytes)
+            .map(|_| ())
+            .map_err(|error| WorktreeServiceError::with_code(error.code(), error.to_string()))
+    }
+    fn check_snapshot_capacity(&mut self, root: &Path, estimated_bytes: u64) -> ServiceResult<()> {
+        aiden_worktrees::try_check_snapshot_capacity(root, estimated_bytes)
+            .map(|_| ())
+            .map_err(|error| WorktreeServiceError::with_code(error.code(), error.to_string()))
+    }
+    fn provision_included_files(
+        &mut self,
+        source_root: &Path,
+        worktree_path: &Path,
+        cancel: &CancelToken,
+        on_provisioned: &mut dyn FnMut(&str),
+    ) -> ServiceResult<Vec<String>> {
+        let mut deps = Provisioner(self.managed_git());
+        aiden_worktrees::provision_worktree_included_files(
+            &mut deps,
+            source_root,
+            worktree_path,
+            on_provisioned,
+            &mut || cancel.is_cancelled(),
+        )
+        .map(|provisioned| provisioned.provisioned)
+        .map_err(|error| WorktreeServiceError::with_code(error.code.as_str(), error.message))
+    }
+    fn repository_paths(&mut self, folder_path: &Path) -> ServiceResult<(PathBuf, PathBuf)> {
+        self.managed_git().repository_paths(folder_path)
+    }
+    fn dirty_state(
+        &mut self,
+        repository_path: &Path,
+        worktree_path: &Path,
+    ) -> ServiceResult<ManagedWorktreeDirtyState> {
+        self.managed_git().managed_worktree_dirty_state(repository_path, worktree_path)
+    }
+    fn expand_ignored_paths(
+        &mut self,
+        repository_path: &Path,
+        worktree_path: &Path,
+        ignored_paths: &[String],
+    ) -> ServiceResult<Option<Vec<String>>> {
+        self.managed_git().expand_managed_worktree_ignored(repository_path, worktree_path, ignored_paths)
+    }
+    fn snapshot_content_bytes(&mut self, repository_path: &Path, worktree_path: &Path) -> ServiceResult<u64> {
+        self.managed_git().managed_worktree_dirty_bytes(repository_path, worktree_path)
+    }
+    fn capture_worktree_snapshot(
+        &mut self,
+        repository_path: &Path,
+        worktree_path: &Path,
+        snapshot_id: &str,
+        cancel: &CancelToken,
+    ) -> ServiceResult<ManagedWorktreeSnapshotCapture> {
+        self.managed_git().capture_managed_worktree_snapshot(repository_path, worktree_path, snapshot_id, Some(cancel))
+    }
+    fn delete_snapshot_ref(
+        &mut self,
+        repository_path: &Path,
+        snapshot_id: &str,
+        expected_commit: &str,
+    ) -> ServiceResult<bool> {
+        self.managed_git().delete_managed_worktree_snapshot_ref(repository_path, snapshot_id, expected_commit)
+    }
+    fn supports_restore_deleted_checkout(&self) -> bool {
+        true
+    }
+    fn restore_deleted_checkout(
+        &mut self,
+        managed: &ManagedWorktreeRecord,
+        root: &Path,
+        workspace_subpath: &str,
+        commit: &mut dyn FnMut(&mut Self, &GitCreatedWorktree) -> ServiceResult<()>,
+        _cancel: &CancelToken,
+    ) -> ServiceResult<GitCreatedWorktree> {
+        restore_checkout(self, managed, root, workspace_subpath, commit)
+    }
+    fn save_workspace(&mut self, workspace: Value) -> ServiceResult<Value> {
+        self.app.services.stores.save_workspace(&workspace, None).map_err(|error| error.to_string().into())
+    }
+    fn remove_workspace(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string().into())
+    }
+    fn begin_workspace_mutation(&mut self, _workspace_id: &str) {}
+    fn finish_workspace_mutation(&mut self, _workspace_id: &str) {}
+    fn workspace_is_changing(&mut self, _workspace_id: &str) -> bool {
+        false
+    }
+    fn cancel_workspace_operations(&mut self, _workspace_id: &str, _except: &CancelToken) -> ServiceResult<()> {
+        Ok(())
+    }
+    fn close_workspace_terminals(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        self.app.terminal.close_workspace(workspace_id);
+        Ok(())
+    }
+    fn cancel_workspace_generation(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        let chats: Vec<String> = self
+            .app
+            .services
+            .chat_workspaces
+            .lock()
+            .map(|map| map.iter().filter(|(_, (ws, _))| ws == workspace_id).map(|(chat, _)| chat.clone()).collect())
+            .unwrap_or_default();
+        for chat in chats {
+            self.app.cancel_chat_turn(&chat);
+        }
+        Ok(())
+    }
+    fn cancel_workspace_schedules(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        let id = workspace_id.to_owned();
+        crate::schedule_runtime::with_core(self.app, move |core| {
+            Box::pin(async move { core.cancel_workspace(&id).await })
+        })
+        .unwrap_or(Ok(()))
+        .map_err(WorktreeServiceError::from)
+    }
+    fn resume_workspace_schedules(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        let id = workspace_id.to_owned();
+        crate::schedule_runtime::with_core(self.app, move |core| {
+            Box::pin(async move { core.resume_workspace(&id).await })
+        })
+        .unwrap_or(Ok(()))
+        .map_err(WorktreeServiceError::from)
+    }
+    fn create_workspace_id(&mut self) -> String {
+        self.app.env.ids.uuid()
+    }
+    fn now(&mut self) -> ServiceResult<i64> {
+        Ok(self.app.now())
+    }
+    fn notify_changed(&mut self, _created_workspace: Option<&Value>) {
+        self.app.reload_workspaces();
+        self.app.sync();
+    }
+    fn log_error(&mut self, area: &str, message: &str, error: &str) {
+        eprintln!("aiden: {area}: {message}: {error}");
+    }
+}
+
+/// `restoreDeletedCheckout` over the shared GitService: the branch is checked out again at the
+/// same path (Git's stale record set aside first), the new checkout gets a fresh ownership token
+/// and identity, and the record is saved before it returns. A failed save keeps the folder: Aiden
+/// never deletes a checkout an editor may already have written into.
+fn restore_checkout<'a>(
+    host: &mut DesktopWorktrees<'a>,
+    managed: &ManagedWorktreeRecord,
+    root: &Path,
+    workspace_subpath: &str,
+    commit: &mut dyn FnMut(&mut DesktopWorktrees<'a>, &GitCreatedWorktree) -> ServiceResult<()>,
+) -> ServiceResult<GitCreatedWorktree> {
+    let (Some(git_dir), Some(token)) = (managed.worktree_git_dir.as_ref(), managed.ownership_token.as_ref()) else {
+        return Err(WorktreeServiceError::with_code(
+            "command_failed",
+            "This workspace is not a worktree Aiden can restore.",
+        ));
+    };
+    let git = Arc::clone(&host.git);
+    let mut save = |restored: &aiden_git::GitCreatedWorktree| -> Result<(), aiden_git::GitError> {
+        let converted = worktree_record(restored);
+        commit(host, &converted)
+            .map_err(|error| aiden_git::GitError::new(aiden_git::GitErrorCode::CommandFailed, error.message))
+    };
+    let restored = git
+        .restore_deleted_managed_worktree_checkout(
+            &managed.repository_path,
+            root,
+            &managed.worktree_path,
+            &managed.branch,
+            git_dir,
+            token,
+            workspace_subpath,
+            &mut save,
+            None,
+        )
+        .map_err(git_error)?;
+    Ok(worktree_record(&restored))
+}
+
+/// The application-service shape of a Git-created checkout.
+fn worktree_record(restored: &aiden_git::GitCreatedWorktree) -> GitCreatedWorktree {
+    GitCreatedWorktree {
+        path: restored.path.clone(),
+        workspace_path: restored.workspace_path.clone(),
+        repository_path: restored.repository_path.clone(),
+        worktree_git_dir: restored.worktree_git_dir.clone(),
+        ownership_token: restored.ownership_token.clone(),
+        worktree_device: restored.worktree_device,
+        worktree_inode: restored.worktree_inode,
+        created_from_head: restored.created_from_head.clone(),
+        head: restored.head.clone(),
+        branch: restored.branch.clone(),
+    }
+}
+
+/// The launch reconciliation's host steps (`main/index.ts`).
+struct Recovery<'a> {
+    app: &'a mut App,
+    git: Arc<GitService>,
+    /// Each pending workspace's record, captured before its record is removed.
+    records: std::collections::HashMap<String, ManagedWorktreeRecord>,
+}
+
+impl ManagedWorktreeDeletionRecovery for Recovery<'_> {
+    fn list_workspaces(&mut self) -> Result<Vec<RecoveryWorkspace>, String> {
+        let records = self.app.services.stores.list_workspaces().map_err(|error| error.to_string())?;
+        Ok(records
+            .iter()
+            .filter_map(|record| {
+                let id = record.get("id")?.as_str()?.to_owned();
+                let ownership_token = record.get("managedWorktree").and_then(Value::as_object).map(|managed| {
+                    managed.get("ownershipToken").and_then(Value::as_str).unwrap_or_default().to_owned()
+                });
+                Some(RecoveryWorkspace { id, ownership_token })
+            })
+            .collect())
+    }
+    fn deletion_pending(&mut self, workspace: &RecoveryWorkspace) -> Result<bool, String> {
+        let managed = managed_of(self.app, &workspace.id)?;
+        let (Some(git_dir), Some(token)) = (&managed.worktree_git_dir, &managed.ownership_token) else {
+            return Ok(false);
+        };
+        self.git
+            .managed_worktree_deletion_pending(&managed.worktree_path, git_dir, token)
+            .map_err(|error| error.message)
+    }
+    fn block_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
+        let id = workspace_id.to_owned();
+        crate::schedule_runtime::with_core(self.app, move |core| {
+            Box::pin(async move { core.cancel_workspace(&id).await })
+        })
+        .unwrap_or(Ok(()))
+    }
+    fn delete_worktree(&mut self, workspace: &RecoveryWorkspace) -> Result<(), String> {
+        let managed = managed_of(self.app, &workspace.id)?;
+        self.records.insert(workspace.id.clone(), managed.clone());
+        delete_with_git(&self.git, &managed, None).map(|_| ()).map_err(|error| error.message)
+    }
+    fn remove_workspace_record(&mut self, workspace_id: &str) -> Result<(), String> {
+        self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())
+    }
+    fn finalize_deletion(&mut self, workspace: &RecoveryWorkspace) -> Result<(), String> {
+        // The record is removed by now: finalize with the record captured before the deletion.
+        let Some(managed) = self.records.get(&workspace.id) else { return Ok(()) };
+        let (Some(git_dir), Some(token)) = (&managed.worktree_git_dir, &managed.ownership_token) else {
+            return Ok(());
+        };
+        self.git
+            .finalize_managed_worktree_deletion(&managed.worktree_path, git_dir, token)
+            .map_err(|error| error.message)
+    }
+    fn finalize_orphaned_deletions(&mut self, referenced_ownership_tokens: &BTreeSet<String>) -> Result<(), String> {
+        let root = self.app.paths.user_data.join("worktrees");
+        if !root.is_dir() {
+            return Ok(());
+        }
+        let referenced: Vec<String> = referenced_ownership_tokens.iter().cloned().collect();
+        if let Err(error) = self.git.finalize_orphaned_managed_worktree_deletion_journals(&root, &referenced) {
+            eprintln!(
+                "aiden: git: Could not finalize an orphaned managed worktree deletion journal; it was preserved: {}",
+                error.message
+            );
+        }
+        Ok(())
+    }
+    fn on_error(&mut self, _workspace_id: &str, error: &str) {
+        eprintln!(
+            "aiden: git: Could not reconcile an interrupted managed worktree deletion; its scheduled work remains \
+             blocked: {error}"
+        );
+    }
+}

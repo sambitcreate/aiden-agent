@@ -467,3 +467,114 @@ async fn managed_run_starts_no_second_provider_step_when_a_tool_result_cannot_pe
     assert_eq!(m.model.call_count(), 1);
     assert!(!format!("{outcome:?}").contains("PRIVATE_RESULT_CANARY"));
 }
+
+/// ts: real command process receipts never promote tool success or model claims to task acceptance
+#[tokio::test]
+async fn real_command_process_receipts_never_promote_tool_success_or_model_claims_to_task_acceptance() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(EffectStore::new(dir.path(), Arc::new(FakeClock::new(1_000))));
+    store.initialize().unwrap();
+
+    let command = Arc::new(FakeTool::new(
+        "run_command",
+        Arc::new(|args| {
+            let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
+            if cmd.contains("exit 7") {
+                Err(aiden_agent_core::ToolFailure("Command exited with code 7".to_owned()))
+            } else {
+                Ok(aiden_agent_core::AgentToolResult::text("checked"))
+            }
+        }),
+    ));
+
+    let m = managed(
+        vec![
+            FauxStep::Reply(tool_reply(&[(
+                "success",
+                "run_command",
+                json!({ "command": "printf checked; exit 0", "description": "Prints checked" }),
+            )])),
+            FauxStep::Reply(tool_reply(&[(
+                "failure",
+                "run_command",
+                json!({ "command": "exit 7", "description": "Exits with code 7" }),
+            )])),
+            FauxStep::Reply(text_reply("All task acceptance predicates passed.")),
+        ],
+        Managed {
+            tools: vec![command],
+            effects: Some(EffectBinding { store: Arc::clone(&store), chat_id: "command-chat".to_owned() }),
+            ..Managed::default()
+        },
+    );
+    let outcome = m.harness.run_managed(append("Run checks"), RunOptions::default()).await.unwrap();
+    assert_eq!(outcome.kind, OutcomeKind::Completed);
+
+    let op = &store.operations_by_chat("command-chat").unwrap()[0];
+    let scope = aiden_agent_runtime::verification::verification_run_scope(&op.run_id, &op.session_id);
+    let receipts = store.verification().list("command-chat", &scope).unwrap();
+    let tool_receipts: Vec<_> = receipts
+        .iter()
+        .filter(|r| r.kind == aiden_agent_runtime::verification::VerificationKind::ToolExecution)
+        .collect();
+    assert_eq!(
+        tool_receipts.iter().map(|r| r.result).collect::<Vec<_>>(),
+        vec![
+            aiden_agent_runtime::verification::VerificationResult::Passed,
+            aiden_agent_runtime::verification::VerificationResult::Failed,
+        ]
+    );
+    assert!(
+        tool_receipts
+            .iter()
+            .all(|r| r.limitations.contains(&aiden_agent_runtime::verification::VerificationLimitation::CommandOnly))
+    );
+    assert_eq!(
+        receipts
+            .iter()
+            .filter(|r| r.kind == aiden_agent_runtime::verification::VerificationKind::TaskPredicate)
+            .count(),
+        0
+    );
+    let evidence = store.verification().read_evidence("command-chat", &scope, &tool_receipts[0].check_id).unwrap();
+    assert!(evidence.contains("checked"), "unexpected evidence: {evidence}");
+}
+
+/// ts: a receipt that cannot be written never fails the command or the run
+#[tokio::test]
+async fn a_receipt_that_cannot_be_written_never_fails_the_command_or_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(EffectStore::new(dir.path(), Arc::new(FakeClock::new(1_000))));
+    store.initialize().unwrap();
+    // Deleting the chat's evidence fences every later receipt write for it.
+    store.verification().delete_by_chat("fenced-chat").unwrap();
+
+    let m = managed(
+        vec![
+            FauxStep::Reply(tool_reply(&[(
+                "success",
+                "run_command",
+                json!({ "command": "printf checked; exit 0", "description": "Prints checked" }),
+            )])),
+            FauxStep::Reply(text_reply("done")),
+        ],
+        Managed {
+            tools: vec![Arc::new(FakeTool::text("run_command", "checked"))],
+            effects: Some(EffectBinding { store: Arc::clone(&store), chat_id: "fenced-chat".to_owned() }),
+            ..Managed::default()
+        },
+    );
+    let outcome = m.harness.run_managed(append("Run checks"), RunOptions::default()).await.unwrap();
+    assert_eq!(outcome.kind, OutcomeKind::Completed);
+    let tool_msg = m
+        .harness
+        .state()
+        .messages
+        .into_iter()
+        .find_map(|msg| match msg {
+            AgentMessage::ToolResult(tr) if tr.tool_name == "run_command" => Some(tr),
+            _ => None,
+        })
+        .expect("run_command toolResult");
+    assert!(!tool_msg.is_error);
+}

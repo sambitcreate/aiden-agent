@@ -321,6 +321,22 @@ impl HttpTransport for UreqTransport {
         })?;
         let status = response.status().as_u16();
         let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        if status >= 400 {
+            // Non-2xx responses (such as HTTP 429 quota errors) discard their body on a detached
+            // cleanup thread so a stalled upstream body never blocks error settlement or fallback.
+            drop(std::thread::Builder::new().name("aiden-web-discard".into()).spawn(move || drop(response)));
+            return Ok(HttpResponse { status, body: Vec::new(), content_type });
+        }
+        let declared_too_large = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .is_some_and(|len| len > JSON_RESPONSE_MAX_BYTES as u64);
+        if declared_too_large {
+            drop(std::thread::Builder::new().name("aiden-web-discard".into()).spawn(move || drop(response)));
+            return Ok(HttpResponse { status, body: vec![0; JSON_RESPONSE_MAX_BYTES + 1], content_type });
+        }
         let mut body = Vec::new();
         use std::io::Read as _;
         response

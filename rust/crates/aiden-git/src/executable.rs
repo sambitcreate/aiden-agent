@@ -116,7 +116,7 @@ impl GitExecutableDeps for SystemDeps {
 
     fn developer_directory(&self, env: &EnvSnapshot, cancel: Option<&CancelToken>) -> Result<String, String> {
         let env: Environment = env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-        let limits = ProcessLimits { timeout_ms: 2_000, max_buffer_bytes: 16_384 };
+        let limits = ProcessLimits::new(2_000, 16_384);
         match run_process(
             "/usr/bin/xcode-select",
             &["--print-path"],
@@ -370,7 +370,7 @@ pub fn verify_apple_signed_git_binary(path: &str, clock: &dyn Clock) -> bool {
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
     let args = ["--verify", "--strict", "-R", "=anchor apple and identifier \"com.apple.git\"", "--", path];
-    let limits = ProcessLimits { timeout_ms: 2_000, max_buffer_bytes: 64 * 1024 };
+    let limits = ProcessLimits::new(2_000, 64 * 1024);
     matches!(
         run_process("/usr/bin/codesign", &args, Path::new("/"), &env, limits, None, clock),
         ProcessEnd::Exited { code: Some(0), .. }

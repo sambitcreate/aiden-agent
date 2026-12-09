@@ -144,6 +144,17 @@ pub enum AppEvent {
     /// `chats:pendingAttention` changed with no generation event to carry it (a detached prompt
     /// was recorded or dismissed): the Inbox and Dock badge recount.
     PendingAttentionChanged,
+    /// GitHub pull requests and follow-through (`crate::github_pr`).
+    GitHub(crate::github_pr::GitHubEvent),
+    /// NOTE R-sched-A1: scheduled tasks' chats, turns and notifications (`crate::schedule_runtime`).
+    Scheduled(crate::schedule_runtime::ScheduleUiEvent),
+    /// NOTE D-remote-d: the keep-awake controller's status changed (`schedule:keep-awake-changed`).
+    KeepAwakeChanged,
+    /// NOTE D-remote-d: a paired phone created, updated or removed a workspace
+    /// (`workspaces:changed`): the side window re-reads its workspaces and chats.
+    WorkspacesChanged,
+    /// NOTE DS-git: a Git mutation changed `workspace_id`'s repository (`git:changed`).
+    GitChanged { workspace_id: String },
 }
 
 /// State of the `⌘/` Keyboard shortcuts modal dialog (`KeyboardShortcutsDialog`).
@@ -263,6 +274,9 @@ pub type InterruptedWaits = aiden_chat_orchestration::interrupted_wait::Interrup
 >;
 
 /// The headless services the window runs on.
+/// `readTodo(chatId)`: the chat's durable todo journal, projected for progress reads.
+pub type TodoSnapshots = Arc<dyn Fn(&str) -> Option<aiden_json::Value> + Send + Sync>;
+
 pub struct Services {
     pub stores: Arc<PortableConfigStores>,
     /// The config store that ran `ensureSeeded`; later reads retry a deferred key migration.
@@ -271,6 +285,9 @@ pub struct Services {
     pub onboarding: OnboardingService,
     pub profile: ProfileService,
     pub chats: Arc<ChatStore>,
+    /// The one `GitService` for display reads and mutations (TS `main.ts`), so the read caches
+    /// and mutation epochs are shared.
+    pub git: Arc<aiden_git::GitService>,
     _title_subscription: aiden_chats::Subscription,
     pub rules: Arc<ToolApprovalRuleBook>,
     pub providers: ProviderBook,
@@ -281,6 +298,7 @@ pub struct Services {
     pub effects: Arc<EffectStore>,
     /// The shared memory database (`<configDir>/memory`), read for prompts and written by chat.
     pub memory: Arc<aiden_memory::MemoryStore>,
+    pub folder_memory_moves: aiden_memory::FolderMemoryMoves<aiden_memory::FileFolderMemoryMovesDeps>,
     pub memory_facts: Arc<dyn MemoryFactsPort>,
     pub stable_heads: Arc<Mutex<StableHeadRegistry>>,
     /// `chatDeletionGate`: closes turn admission while a chat and its runtime state are deleted.
@@ -305,6 +323,13 @@ pub struct Services {
     pub interrupted_waits: Arc<InterruptedWaits>,
     /// `hostRunRegistry`: every local run and what it is waiting on, for the Inbox and dock badge.
     pub host_runs: Arc<aiden_chat_orchestration::host_runs::HostRunRegistry>,
+    /// `createHostRunRecorders`: the one writer that feeds both the attention registry above and
+    /// the Remote run journal the paired-device `/runs/*` routes stream from.
+    pub run_records: aiden_remote_server::run_records::RunRecorders,
+    /// `chatProgressEvents`: the invalidations the paired-device progress channel observes.
+    pub progress_events: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
+    /// `readTodo(chatId)`: the chat's durable todo journal for an idle progress read.
+    pub todo_snapshots: TodoSnapshots,
     /// The runs started as owed turns (`owed:<stream>` owners): the cards `owedTurnPrompts` keeps,
     /// which another surface may answer and which are denied once their lifetime ends.
     pub owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns,
@@ -316,6 +341,11 @@ pub struct Services {
     pub web_tools: Arc<crate::turns::tools::WebToolsRuntime>,
     /// The bounded local diagnostics journal (`diagnostic-journal.ts`).
     pub diagnostics: Arc<aiden_analytics::diagnostic_journal::Journal>,
+    /// Product analytics (`createAnalyticsService`): consent, the crash tap and the transport.
+    pub analytics: Arc<aiden_analytics::service::AnalyticsService>,
+    /// `AppUpdaterService`: a source build answers `unavailable` and never checks (integrations
+    /// 1.16, 2.1). It is also where a signed distribution build's controller would sit.
+    pub updater: aiden_updater::UpdaterService,
     /// The 90-day closed-outcome counters beside the journal (`diagnostic-health.ts`).
     pub diagnostic_health: Arc<aiden_analytics::diagnostic_health::DiagnosticHealth>,
     /// `toolOutputStore`: `<userData>/tool-output-spills.json` (retained oversized tool output).
@@ -334,6 +364,8 @@ pub struct Services {
     pub extensions: Arc<crate::turns::extensions::DesktopExtensions>,
     /// Ephemeral `/btw` side-question service.
     pub btw: Arc<crate::turns::btw::DesktopBtwService>,
+    /// GitHub pull requests, PR follows, chat check-backs, and Composio service tool wiring.
+    pub github: crate::github_pr::DesktopGitHubState,
 }
 
 /// The desktop app's state.
@@ -391,6 +423,16 @@ pub struct App {
     /// The chat [`Self::approvals`] belongs to.
     pub(crate) approvals_owner: String,
     pub settings_ui: SettingsUi,
+    /// Settings → Voice & Speech (`aiden-feature-voice`).
+    pub voice_ui: aiden_feature_voice::VoiceSpeechPageState,
+    /// Composer voice dictation state (`aiden-feature-voice`).
+    pub composer_dictation: aiden_feature_voice::composer_dictation::ComposerDictationState,
+    /// 280×56 floating dictation pill state (`aiden-feature-voice`).
+    pub dictation_pill: aiden_feature_voice::pill::DictationPillState,
+    /// Global dictation + composer voice runtime (R-voice): hotkey, recorder, transcription, paste.
+    pub dictation: crate::dictation::DictationRuntime,
+    /// Manual on-device model downloads in flight (R-voice).
+    pub voice_downloads: Vec<(String, std::sync::mpsc::Receiver<crate::hosts::voice::ModelDownloadDone>)>,
     pub onboarding_ui: OnboardingUi,
     pub models_ui: ModelsUi,
     /// Settings → Agent Slider (`agent-slider-settings.tsx`).
@@ -412,6 +454,8 @@ pub struct App {
     composer_drafts: HashMap<String, (rune::TextEdit, Vec<aiden_protocol::Attachment>)>,
     /// Drafts the person left with unsent text, by id → workspace (session only, never on disk).
     pub(crate) draft_workspaces: HashMap<String, String>,
+    /// NOTE R-git2: `createFirstMessageCommitter` for this window (`turns::first_message`).
+    pub(crate) first_message_committer: Option<Arc<crate::turns::first_message::DesktopFirstMessageCommitter>>,
     /// The system appearance the last frame saw (`nativeTheme.shouldUseDarkColors`); the view
     /// records it and `poll` applies a change.
     pub system_dark_seen: std::cell::Cell<Option<bool>>,
@@ -459,6 +503,13 @@ pub struct App {
     pub workspace_folder: crate::workspace_folder::WorkspaceFolderState,
     /// In-flight repository clones for the workspace picker (v0.2).
     pub workspace_clones: crate::workspace_intake::WorkspaceCloneManager,
+    /// NOTE R-worktrees: draft New worktree sends and the Work in menu state.
+    pub worktree_sends: crate::worktree_send::WorktreeSendState,
+    /// NOTE DS-git: the window's Git display queries and the active repository's metadata watcher.
+    pub git_queries: crate::git_queries::GitQueries,
+    pub git_watch: crate::git_queries::GitWatch,
+    /// NOTE R-git-wt: the sidebar's Delete worktree… confirmation.
+    pub worktree_delete: crate::worktree_delete::WorktreeDeleteState,
     /// Floating Quick Chat window & state machine (v0.2).
     pub quick_chat: crate::quick_chat::FloatingChatState,
     /// Shared bridge connecting the main `App` to the secondary Quick Chat Rune window.
@@ -473,10 +524,22 @@ pub struct App {
     pub image_actions: std::cell::OnceCell<crate::image_actions::ImageActions>,
     /// Keep-going goals, `/until` checks, PR follow-through, and pending questions (v0.2).
     pub goals: crate::turns::goals::GoalsState,
+    /// NOTE G-hooksgoals: Owner-approved shell hooks service (`<userData>/hooks`).
+    pub hooks: aiden_hooks::HookService,
     /// Tests only: suppress graceful shutdown hooks on drop to simulate a crash (`SIGKILL`).
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
     /// Top-bar Environment work surface, Quick View, branch picker, and workspace settings state.
     pub environment_ui: crate::environment_ui::EnvironmentUi,
+    /// Open chat PR chip/popover and Scheduled tasks check-backs toggle state.
+    pub github_pr: crate::github_pr::GitHubPrUiState,
+    /// NOTE G-sched: Settings → Storage, Scheduled tasks, and Apps using Aiden state.
+    pub(crate) scheduled: crate::hosts::scheduled::DesktopScheduledState,
+    /// NOTE D-remote-d: keep-awake while Aiden works (TS `startKeepAwake`).
+    pub keep_awake: crate::keep_awake::DesktopKeepAwake,
+    /// NOTE R-sched-C: Settings → Storage (scan, review, cleanup) over `aiden-storage-usage`.
+    pub(crate) storage: crate::hosts::storage::DesktopStorage,
+    /// Environment → Review: the reviewed change list, diffs, compare, and the commit/push dialogs.
+    pub git: crate::git_review_ui::GitPanel,
     /// In-chat inert settings cards (`aiden_show_controls`) and confirmation dialog state.
     pub app_controls: crate::app_controls::AppControlsUi,
     /// The open chat's read marker writer (`useMarkChatRead` → `chats:markRead`).
@@ -548,7 +611,7 @@ impl Services {
         ));
         let provider_book = ProviderBook::default();
         limits.set_providers(provider_book.clone());
-        let provider_services = crate::providers::services::ProviderServices::new(
+        let mut provider_services = crate::providers::services::ProviderServices::new(
             paths,
             env,
             stores.clone(),
@@ -575,6 +638,27 @@ impl Services {
                 }])
                 .with_scope_aliases(memory_scope_aliases(stores.local.load().ok().as_ref())),
         );
+        let folder_memory_moves = aiden_memory::FolderMemoryMoves::new(aiden_memory::FileFolderMemoryMovesDeps::new(
+            &paths.user_data,
+            memory.clone(),
+            {
+                let stores = stores.clone();
+                move |workspace_id: &str| {
+                    stores.local.load().ok().and_then(|doc| {
+                        doc.get("workspaces")?.as_array()?.iter().find_map(|ws| {
+                            if ws.get("id").and_then(Value::as_str) != Some(workspace_id)
+                                || ws.get("noWorkspace").and_then(Value::as_bool).unwrap_or(false)
+                            {
+                                return None;
+                            }
+                            ws.get("folderPath").and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from)
+                        })
+                    })
+                }
+            },
+            |message, error| eprintln!("aiden memory: {message}: {error}"),
+        ));
+        folder_memory_moves.settle();
         let memory_facts: Arc<dyn MemoryFactsPort> = Arc::new(DesktopMemoryFacts::new(memory.clone()));
         // `resolveRuntimeProfile` decides the log name and the production field projection
         // (`main/bootstrap.ts`); production can be narrowed to fatal-only tombstones.
@@ -623,6 +707,18 @@ impl Services {
         // `recordDiagnosticHealth` runs in the journal's write path (only admitted events count);
         // the journal's one observer stays free for analytics, as in TS.
         diagnostics.record_health(Some((*diagnostic_health).clone()));
+        // `analyticsService()` + `installAnalyticsCrashCapture()`: the real service over
+        // settings.json, the build's transport and the journal's crash tap.
+        let analytics = crate::analytics_wiring::desktop_analytics(
+            env,
+            &stores,
+            &paths.user_data,
+            &paths.user_data.join("logs").join(log_name),
+        );
+        provider_services.consent.analytics = Some(Arc::clone(&analytics));
+        crate::analytics_wiring::install_crash_capture(&analytics, &diagnostics);
+        // `installAnalyticsReporter()`: shared services report registry events to this service.
+        crate::analytics_wiring::install_reporter(&analytics);
         // `writeRemoteLog`: desktop-hosted Remote requests feed the same health and journal.
         let remote_diagnostics = crate::remote_access::RemoteDiagnostics {
             journal: Arc::clone(&diagnostics),
@@ -658,6 +754,17 @@ impl Services {
                 let clock = env.clock.clone();
                 Arc::new(move || clock.now_ms() as f64)
             }));
+        // `hostRunRegistry`'s Remote journal (`HostRunService`): the same lifecycle, written by one
+        // recorder so a phone-origin run on this desktop host appears in both registries.
+        let run_journal: Arc<aiden_remote_host::host_runs::HostRunRegistry> = Arc::new(
+            aiden_remote_host::host_runs::HostRunRegistry::new(aiden_remote_host::host_runs::HostRunOptions::new({
+                let clock = env.clock.clone();
+                Arc::new(move || clock.now_ms() as f64)
+            })),
+        );
+        let run_records =
+            aiden_remote_server::run_records::RunRecorders::new(Arc::clone(&host_runs), Arc::clone(&run_journal));
+        let progress_events = Arc::new(aiden_remote_host::progress_events::ChatProgressEvents::new());
         let display_image_artifacts = {
             let store = Arc::new(aiden_chats::display_image_store::DisplayImageArtifactStore::at(&paths.user_data));
             if let Err(error) = store.initialize() {
@@ -681,7 +788,13 @@ impl Services {
                 sessions: Some(Arc::clone(&sessions)),
                 interrupted_waits: Arc::clone(&interrupted_waits),
                 host_runs: Arc::clone(&host_runs),
+                run_records: run_records.clone(),
+                progress_events: Arc::clone(&progress_events),
             });
+        let todo_snapshots: TodoSnapshots = {
+            let extensions = Arc::clone(&extensions);
+            Arc::new(move |chat_id: &str| extensions.progress_todo_snapshot(chat_id))
+        };
         let btw =
             crate::turns::btw::DesktopBtwService::new(Arc::clone(&chats), provider_book.clone(), None, ui.clone());
         let mcp = {
@@ -728,12 +841,13 @@ impl Services {
             sessions,
             effects,
             memory,
+            folder_memory_moves,
             memory_facts,
             stable_heads: Arc::new(Mutex::new(StableHeadRegistry::new())),
             deleting_chats: Arc::default(),
             deleted_chats: Arc::default(),
             tool_folders: Arc::default(),
-            chat_workspaces,
+            chat_workspaces: Arc::clone(&chat_workspaces),
             wake,
             ui,
             events,
@@ -743,12 +857,44 @@ impl Services {
             fork_summaries: Arc::default(),
             interrupted_waits,
             host_runs,
+            run_records,
+            progress_events,
+            todo_snapshots,
             owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new(),
             detached_prompts: Arc::default(),
             titles: Arc::default(),
             limits,
             web_tools: Arc::default(),
             diagnostics,
+            analytics,
+            updater: {
+                #[cfg(unix)]
+                {
+                    let executable_path = std::env::current_exe().unwrap_or_default();
+                    let resources_path = executable_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                    let app_image = env.env_snapshot.get("APPIMAGE").map(std::path::PathBuf::from);
+                    let update_config_exists = resources_path.join("app-update.yml").is_file();
+                    let updater_env = aiden_updater::AppUpdaterEnvironment {
+                        is_packaged: false,
+                        platform: aiden_core::Platform::current(),
+                        runtime_profile: aiden_updater::RuntimeProfile::Development,
+                        update_config_exists,
+                        linux_appimage_eligible: false,
+                        linux_package_eligible: false,
+                    };
+                    let linux_runtime = aiden_updater::linux_package::LinuxPackageUpdateRuntime {
+                        resources_path,
+                        executable_path,
+                        app_image,
+                        ..Default::default()
+                    };
+                    aiden_updater::UpdaterService::for_desktop(updater_env, Some(linux_runtime))
+                }
+                #[cfg(not(unix))]
+                {
+                    aiden_updater::UpdaterService::new(aiden_core::Platform::current())
+                }
+            },
             diagnostic_health,
             tool_outputs: Arc::new(aiden_tools::tool_output_store::ToolOutputStore::new(
                 {
@@ -782,6 +928,12 @@ impl Services {
             credential_snapshot,
             extensions,
             btw,
+            git: Arc::new(crate::workspace_folder::git_service_from_env(env)),
+            github: crate::github_pr::DesktopGitHubState::open(
+                paths.user_data.clone(),
+                env.clock.clone(),
+                chat_workspaces,
+            ),
         }
     }
 }
@@ -900,7 +1052,14 @@ impl App {
             chat_load_failed: false,
             toasts: aiden_ui::toast::ToastStack::new(),
             shell,
-            sidebar: SidebarData { caps: aiden_shell::host::NavCapabilities::V0_2, ..SidebarData::default() },
+            // NOTE R-sched-A2: the sidebar's Scheduled entry opens the Scheduled view.
+            sidebar: SidebarData {
+                caps: aiden_shell::host::NavCapabilities {
+                    scheduled: true,
+                    ..aiden_shell::host::NavCapabilities::V0_2
+                },
+                ..SidebarData::default()
+            },
             inbox: crate::dock_badge::InboxDesktopState::new(
                 paths.user_data.clone(),
                 env.clock.clone(),
@@ -923,6 +1082,16 @@ impl App {
             approvals_by_chat: HashMap::new(),
             approvals_owner: String::new(),
             settings_ui,
+            voice_ui: aiden_feature_voice::VoiceSpeechPageState::default(),
+            composer_dictation: aiden_feature_voice::composer_dictation::ComposerDictationState::default(),
+            dictation_pill: aiden_feature_voice::pill::DictationPillState::default(),
+            dictation: crate::dictation::DictationRuntime::new(
+                &paths.user_data,
+                &paths.home,
+                env.clock.clone(),
+                env.platform,
+            ),
+            voice_downloads: Vec::new(),
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
@@ -935,6 +1104,7 @@ impl App {
             composer_owner: String::new(),
             composer_drafts: HashMap::new(),
             draft_workspaces: HashMap::new(),
+            first_message_committer: None,
             system_dark_seen: std::cell::Cell::new(None),
             system_reduced_motion_seen: std::cell::Cell::new(None),
             system_reduced_motion: false,
@@ -959,15 +1129,34 @@ impl App {
             window_chrome: aiden_shell_core::chrome::v0_1_window_chrome(env.platform),
             workspace_folder: crate::workspace_folder::WorkspaceFolderState::default(),
             workspace_clones: crate::workspace_intake::WorkspaceCloneManager::default(),
+            worktree_sends: crate::worktree_send::WorktreeSendState::default(),
+            git_queries: crate::git_queries::GitQueries::new(),
+            git_watch: crate::git_queries::GitWatch::new(),
+            worktree_delete: crate::worktree_delete::WorktreeDeleteState::default(),
             quick_chat: crate::quick_chat::FloatingChatState::default(),
             quick_chat_bridge: Arc::new(crate::quick_chat::QuickChatBridge::new()),
             ephemeral_attach_dialog_chat: None,
             quick_view,
             terminal: crate::terminal::TerminalState::default(),
             image_actions: std::cell::OnceCell::new(),
-            goals: crate::turns::goals::GoalsState::open(&paths.user_data, env.ids.uuid(), env.clock.now_ms()),
+            // NOTE S-final2: the keep-going loop restores here (`startGoalLoop`).
+            goals: crate::turns::goals::GoalsState::open(&paths.user_data, &services, &env),
+            hooks: {
+                let hooks_root = paths.user_data.join("hooks");
+                aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
+                // `process.env`: hook commands inherit it, and `AIDEN_HOOKS=0` turns hooks off.
+                let mut deps = aiden_hooks::HookServiceDeps::new(hooks_root, paths.home.clone());
+                deps.env = env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+                aiden_hooks::HookService::new(deps)
+            },
             suppress_graceful_shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             environment_ui,
+            github_pr: crate::github_pr::GitHubPrUiState::default(),
+            scheduled: crate::hosts::scheduled::DesktopScheduledState::new(&paths, env.platform, env.clock.clone()),
+            // NOTE D-remote-d: started in `start()` once the services its inputs read exist.
+            keep_awake: crate::keep_awake::DesktopKeepAwake::default(),
+            storage: crate::hosts::storage::DesktopStorage::default(),
+            git: crate::git_review_ui::GitPanel::default(),
             app_controls: crate::app_controls::AppControlsUi {
                 panels_by_chat: crate::app_controls::load_panels(&paths.user_data),
                 ..Default::default()
@@ -1057,6 +1246,8 @@ impl App {
         // `applyShortcutFromSettings` runs once at startup: legacy keys migrate, the canonical
         // document is persisted, and the global registrations reconcile (v0.1 registers none).
         crate::menu::apply_shortcuts(self);
+        // NOTE G-voice3: schedule on-device voice model preload when enabled & installed.
+        crate::dictation::schedule_preload(self);
         if self.services.background.is_some() {
             return;
         }
@@ -1067,16 +1258,44 @@ impl App {
             self.toast_error_now("Aiden could not start its background work.", None);
             return;
         };
+        // NOTE R-github: follow-through restore, timers and the follow tick (TS `startFollowThrough`).
+        {
+            let (ui, stores, chats) =
+                (self.services.ui.clone(), Arc::clone(&self.services.stores), Arc::clone(&self.services.chats));
+            self.services.github.start(ui, stores, chats);
+            self.github_pr.chat_check_backs = crate::github_pr::saved_chat_check_backs(self);
+            self.scheduled.settings_state.settings.chat_check_backs = self.github_pr.chat_check_backs;
+        }
+        // NOTE R-git-wt: finish crash-left managed worktree deletions before scheduled work starts.
+        crate::worktree_delete::reconcile_at_launch(self);
+        // NOTE G-sched: attach tokio runtime handle to Storage/Schedule/MCP-server host.
+        self.scheduled.attach_runtime(runtime.handle().clone());
+        // NOTE R-sched-A1: scheduled tasks run (timer, catch-up, kill switch) from here on.
+        crate::schedule_runtime::start(self, runtime.handle().clone());
         let s = &self.services;
         let mut workspace_tools = crate::turns::tools::workspace_tools(s, &self.env);
         workspace_tools.ui = Some(s.ui.clone());
         let skills = workspace_tools.skills.clone();
         let tools: Arc<WorkspaceTools> = Arc::new(workspace_tools);
+        // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
+        // the host-run, usage-limit, goal, check and check-back services the window already runs.
+        let keep_awake = crate::keep_awake::start(self);
+        self.keep_awake = keep_awake;
         // Desktop-hosted Remote: the phone's chats, streams, workspaces, models and usage, and
         // the bridge that mirrors its turns into the same generation service the window uses.
         // A phone's turn asks its questions on the phone (`aiden serve`'s extensions).
         let remote_extensions = aiden_remote_server::turn_extensions::RemoteTurnExtensions::new();
         s.extensions.set_remote(Arc::clone(&remote_extensions));
+        // NOTE R-remote: `remote:approval-changed` — the window shows a phone turn's question too.
+        {
+            let ui = s.ui.clone();
+            remote_extensions.set_question_listener(Arc::new(move |chat_id: &str, prompt_id: &str| {
+                ui.send(crate::app::UiEvent::Turns(crate::turns::Event::RemoteQuestionChanged {
+                    chat_id: chat_id.to_owned(),
+                    prompt_id: prompt_id.to_owned(),
+                }));
+            }));
+        }
         let remote_runtime =
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 chats: s.chats.clone(),
@@ -1093,14 +1312,34 @@ impl App {
                 skills: s.skills.clone(),
                 home: self.paths.home.clone(),
                 user_data: self.paths.user_data.clone(),
+                platform: self.env.platform,
                 ui: s.ui.clone(),
                 clock: self.env.clock.clone(),
                 ids: self.env.ids.clone(),
                 random: Arc::new(aiden_remote_crypto::OsRandom),
                 extensions: remote_extensions,
                 host_runs: Arc::clone(&s.host_runs),
+                run_records: s.run_records.clone(),
+                progress_events: Arc::clone(&s.progress_events),
+                todo_snapshots: s.todo_snapshots.clone(),
                 owed_runs: s.owed_runs.clone(),
             }));
+        remote_runtime.set_provider_services(s.provider_services.clone());
+        // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.
+        remote_runtime.set_keep_awake(self.keep_awake.slot());
+        // NOTE R-remote/F3: `answerQuestionnaireAsHost` — a paired controller answers a window
+        // run's question (`/runs/{id}/questions/*`).
+        {
+            let extensions = s.extensions.clone();
+            remote_runtime.set_window_questions(Arc::new(move |prompt_id: &str, response: &aiden_json::Value| {
+                use aiden_extensions::ask_user_question::AskUserQuestionRespondOutcome as Outcome;
+                match extensions.respond_question_as_host(prompt_id, response) {
+                    Outcome::Answered => aiden_remote_host::host_runs::AskOutcome::Answered,
+                    Outcome::Expired => aiden_remote_host::host_runs::AskOutcome::Expired,
+                    Outcome::Rejected => aiden_remote_host::host_runs::AskOutcome::Rejected,
+                }
+            }));
+        }
         let deleting_chats = s.deleting_chats.clone();
         let pi_runtime = PiRuntime::new(
             self.env.clock.clone(),
@@ -1129,9 +1368,7 @@ impl App {
                 stable_heads: s.stable_heads.clone(),
                 skills,
                 extensions: Some(s.extensions.clone()),
-                git_branch: Some(crate::turns::generation::git_branch_lookup(crate::workspace_folder::git_service(
-                    self,
-                ))),
+                git_branch: Some(crate::turns::generation::git_branch_lookup(Arc::clone(&s.git))),
             }),
             approvals: Arc::new(AskPolicy {
                 stores: s.stores.clone(),
@@ -1167,7 +1404,11 @@ impl App {
         .with_owed_turn_host(Arc::new(DesktopOwedTurnHost {
             ui: s.ui.clone(),
             deleting_chats: s.deleting_chats.clone(),
-        }));
+        }))
+        // NOTE R-hooksgoals: the person's Aiden hooks run on every ordinary chat turn.
+        .with_chat_hooks(crate::chat_hooks::factory(self));
+        // NOTE R-hooksgoals: `initializeHookService`: load `<userData>/hooks/` before any turn.
+        crate::chat_hooks::load(self, &runtime);
         let commands = {
             let _entered = runtime.enter();
             service.start()
@@ -1192,7 +1433,17 @@ impl App {
             )));
         }
         self.services.remote.attach_runtime(remote_runtime);
+        // NOTE R-sched-B: the MCP server starts only when it was left on (`runtime.mcp.initialize()`).
+        crate::hosts::apps_mcp::start(self, &runtime);
         self.services.remote.start_if_enabled(&runtime);
+        // NOTE S-final2: the keep-going loop's runtime, generation service and model runtime.
+        self.goals.engine.attach(
+            runtime.handle().clone(),
+            service.clone(),
+            self.services.admission.clone(),
+            commands.clone(),
+            pi_runtime.clone(),
+        );
         self.services.pi_runtime = Some(pi_runtime);
         self.services.background = Some(Background {
             runtime,
@@ -1497,8 +1748,17 @@ impl App {
                 updated_at: w.created_at as f64,
             })
             .collect();
+        // NOTE D-remote-d: the keep-awake inputs re-read when their answer changed (TS re-reads on
+        // the follow-through and run broadcasts).
+        self.keep_awake.sync_checks(self.goals.running_checks.keys());
+        self.keep_awake.refresh();
         self.key_composer_to_chat();
         self.key_approvals_to_chat();
+        // NOTE S-final2: `chats:goal:view`: the window reports which chat it shows.
+        self.goals.engine.report_view(self.route());
+        self.goals.engine.links.set_live(self.turns.live.keys());
+        // NOTE S-final3: the sidebar update banner's flags follow the updater snapshot.
+        aiden_feature_settings::update_banner::sync_update_banner(self);
         self.sync_draft_rows();
         self.sync_chat_row_states();
         crate::dock_badge::sync_inbox(self);
@@ -1562,6 +1822,7 @@ impl App {
             }
         }
         self.sync_environment_ui();
+        crate::github_pr::sync_sidebar_pull_requests(self);
         self.maybe_discover_external_editors();
         // Transcript.
         let chat_id = self.composer_chat_id();
@@ -1594,6 +1855,15 @@ impl App {
         self.transcript.streaming_text = live.map(|l| l.text.clone());
         self.transcript.streaming_reasoning = live.filter(|l| !l.reasoning.is_empty()).map(|l| l.reasoning.clone());
         self.transcript.streaming_artifacts = live.map(|l| l.displayed_images.clone()).unwrap_or_default();
+        // Generative UI (R-genui): the running turn's presented visuals draw live, and a visual's
+        // confirmed follow-up offers "Add to draft" while a reply runs.
+        let live_visuals =
+            if live.is_some() { self.services.extensions.live_visuals(&chat_id) } else { Default::default() };
+        self.transcript.streaming_ui_visuals = live_visuals.ui;
+        self.transcript.streaming_html_artifacts = live_visuals.html;
+        self.transcript.streaming_html_placements = live_visuals.placements;
+        self.transcript.streaming_wide_visuals = live_visuals.wide;
+        self.transcript.visual_follow_up_busy = live.is_some();
         self.transcript.timeline = live
             .and_then(|l| l.live_timeline.clone())
             .or_else(|| self.turns.manual_compacting.get(&chat_id).and_then(Clone::clone));
@@ -1702,11 +1972,38 @@ impl App {
         self.composer_snap.show_context_meter =
             self.appearance.show_composer_context_usage && self.composer_snap.context.is_some();
         self.composer_snap.chat_id = chat_id.clone();
-        self.composer_snap.question = self.turns.pending_questions.get(&chat_id).cloned();
-        if let Some(prompt) = self.composer_snap.question.as_ref()
-            && self.composer.question.prompt_id != prompt.prompt_id
+        if let Some(live_prompt) = self.turns.pending_questions.get(&chat_id).cloned() {
+            self.turns.recovered_question_waits.remove(&chat_id);
+            self.composer_snap.question = Some(live_prompt);
+            self.composer_snap.expiry = None;
+        } else if is_open_persisted
+            && !busy
+            && let Some((wait_id, recovered_prompt)) =
+                crate::turns::interrupted::recovered_question_for_chat(self, &chat_id)
         {
-            self.composer.question = aiden_feature_composer::QuestionState::for_prompt(prompt);
+            self.turns.recovered_question_waits.insert(chat_id.clone(), wait_id);
+            self.composer_snap.question = Some(recovered_prompt);
+            self.composer_snap.expiry = Some(aiden_feature_composer::ExpiryState::Restarted);
+        } else {
+            self.turns.recovered_question_waits.remove(&chat_id);
+            self.composer_snap.question = None;
+            self.composer_snap.expiry = None;
+        }
+        if let Some(prompt) = self.composer_snap.question.as_ref() {
+            if self.composer.question.prompt_id != prompt.prompt_id {
+                self.composer.question = aiden_feature_composer::QuestionState::for_prompt(prompt);
+            }
+            if self.turns.recovered_question_waits.contains_key(&chat_id) {
+                self.composer.question.submitting = self.turns.recovered_answer_sending.contains(&chat_id);
+            }
+            self.composer_snap.question_ms_left = prompt
+                .expires_at
+                .as_deref()
+                .and_then(crate::turns::interrupted::parse_rfc3339_utc_ms)
+                .map(|deadline| (deadline - now).max(0))
+                .filter(|&ms| ms > 0);
+        } else {
+            self.composer_snap.question_ms_left = None;
         }
         self.composer_snap.todo = self.turns.todos.get(&chat_id).cloned();
         self.composer_snap.has_messages = !self.transcript.messages.is_empty() || busy;
@@ -1870,6 +2167,10 @@ impl App {
             self.sync_current_draft(None);
         }
         crate::workspaces::sync_active_workspace_for_open_chat(self);
+        // NOTE R-sched-A2: the Scheduled view reads the workspaces, connectors and providers.
+        if matches!(self.route(), Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH) {
+            crate::hosts::scheduled::sync_scheduled_view_inputs(self);
+        }
         self.sync();
     }
 
@@ -2123,6 +2424,14 @@ impl App {
                 AppEvent::PendingAttentionChanged => {
                     self.sync();
                 }
+                AppEvent::GitHub(event) => crate::github_pr::apply_event(self, event),
+                AppEvent::Scheduled(event) => crate::schedule_runtime::apply_ui_event(self, event),
+                AppEvent::KeepAwakeChanged => crate::keep_awake::refresh_view(self),
+                AppEvent::WorkspacesChanged => {
+                    self.reload_workspaces();
+                    self.reload_chats();
+                }
+                AppEvent::GitChanged { workspace_id } => self.git_changed(&workspace_id),
                 AppEvent::McpAuthorizeFinished { server_id, result } => {
                     crate::hosts::mcp_controls::finish_authorize(self, &server_id, result);
                 }
@@ -2152,6 +2461,8 @@ impl App {
                     self.after_chat_removed(&chat_id, deleted_workspace.as_deref());
                 }
                 AppEvent::RemoteChatChanged { chat_id, stream_id } => {
+                    // NOTE R-git2: `chats:settled` for the phone's turn: its working-tree reads refetch.
+                    crate::git_queries::turn_settled(self, &chat_id);
                     // The phone's run settled: its reply is saved, so the live run goes before the
                     // transcript reloads (the sink publishes the terminal event after this).
                     if let Some(stream_id) = stream_id
@@ -2352,8 +2663,14 @@ impl App {
     /// paired phone (`DELETE /chats/{id}` on the desktop-hosted Remote).
     pub(crate) fn after_chat_removed(&mut self, id: &str, deleted_workspace: Option<&str>) {
         self.forget_deleted_chat(id);
+        // NOTE S-final2: `forgetDeletedChat` → `endChatWorkspaceSession`: SessionEnd hooks for a chat
+        // deleted from the window or a paired phone, and `goalTurnHooks().chatDeleted`.
+        crate::chat_hooks::end_chat_session(self, id);
+        self.goals.engine.proposals.dismiss(id);
+        self.goals.engine.goal_loop.delete_chat(id);
         // `interruptedWaits.forgetChat(chatId)`: a deleted chat's saved cards go with it.
         self.services.interrupted_waits.forget_chat(id);
+        self.services.github.delete_chat(id);
         // `memoryStore.deleteSourceChat(chatId)`: drop the facts and index the chat left behind.
         if let Err(error) = self.services.memory.delete_source_chat(id, None) {
             eprintln!("aiden: memory cleanup for {id} failed: {error}");
@@ -2479,6 +2796,18 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
     changed |= crate::turns::queue::tick_steer(s, tx);
+    // NOTE D-gitmut: Environment → Review rereads Git while its tab or a dialog is open.
+    // NOTE S-final3: poll also lands the background commit/push (it needs `tx` for focus and wakes).
+    changed |= crate::git_review_ui::poll(s, tx);
+    // NOTE R-worktrees: a New worktree draft's first send (progress, failure, ready).
+    changed |= crate::worktree_send::poll(s, tx);
+    // NOTE DS-git: Git display queries — the trailing tool-result refresh and the active
+    // repository's metadata watcher (external commits, checkouts and index writes).
+    changed |= crate::git_queries::poll(s, tx);
+    // NOTE R-sched-A1: a scheduled turn that ended without a terminal event settles its run.
+    changed |= crate::schedule_runtime::poll(s);
+    // NOTE R-sched-C: Settings → Storage mounts on open and lands its background answers.
+    changed |= crate::hosts::storage::poll(s);
     // Settings → Agent Slider: a name saves after its pause, and one still waiting is saved
     // when the page goes.
     changed |= aiden_feature_models::slider_settings::tick(s, tx);
@@ -2506,6 +2835,9 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::turns::tick_owed_turn_card_lifetime(s, tx);
     changed |= crate::dock_badge::tick_approval_focus(s, tx);
     changed |= crate::chat_copy_export::tick(s, tx);
+    // NOTE R-voice: global dictation / composer voice (recorder, transcription jobs, pill, timers).
+    changed |= crate::dictation::poll(s, tx);
+    changed |= crate::hosts::voice::poll_model_downloads(s);
     crate::quick_chat::sync_live_turn(s);
     if s.environment_ui.open_file.is_some() {
         let dirty = s.environment_ui.file_editor.text != s.environment_ui.file_saved_content;
@@ -2629,6 +2961,42 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
             tx.wake_after(std::time::Duration::from_millis(wait as u64));
         }
     }
+    // NOTE R-misc3: `AskUserQuestionCountdown` owns a one-second tick (`setInterval(…, 1000)`);
+    // the docked countdown re-reads its deadline each second and disappears at zero.
+    if let Some(deadline) = s
+        .composer_snap
+        .question
+        .as_ref()
+        .and_then(|q| q.expires_at.as_deref())
+        .and_then(crate::turns::interrupted::parse_rfc3339_utc_ms)
+    {
+        let now_ms = s.now();
+        let left = (deadline - now_ms).max(0);
+        let next = (left > 0).then_some(left);
+        if next.map(|ms| (ms + 999) / 1000) != s.composer_snap.question_ms_left.map(|ms| (ms + 999) / 1000) {
+            changed = true;
+        }
+        s.composer_snap.question_ms_left = next;
+        if left > 0 {
+            let to_next_second = match left % 1000 {
+                0 => 1000,
+                rem => rem,
+            };
+            tx.wake_after(std::time::Duration::from_millis(to_next_second as u64));
+        }
+    }
+    // NOTE R-misc3: the sidebar banner's "Restarting…" latch ends 10 s after an accepted restart
+    // (`window.setTimeout(() => setRestarting(false), 10_000)` in `chat-sidebar.tsx`).
+    if let Some(started) = s.settings_ui.update_banner.restarting_since_ms {
+        let due = started + aiden_feature_settings::update_banner::RESTART_TIMEOUT_MS;
+        let now_ms = s.now();
+        if now_ms >= due {
+            aiden_feature_settings::update_banner::sync_update_banner(s);
+            changed = true;
+        } else {
+            tx.wake_after(std::time::Duration::from_millis((due - now_ms).clamp(1, 1_000) as u64));
+        }
+    }
     crate::quick_view::poll(s);
     // The palette's polite result count settles 500 ms after it last changed.
     changed |= crate::command_palette::tick(s, tx);
@@ -2650,3 +3018,19 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
 
 /// One stored message for the transcript, normalized on read (moved to `turns`).
 pub use crate::turns::{LiveTurn, stored_message};
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // A simulated hard crash (`relaunch_after_crash`) skips every graceful step, including the
+        // analytics run marker, so the next launch reports the unclean exit.
+        if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        // A clean quit flushes what analytics queued, then clears the run marker so the next
+        // launch is not reported as a crash (`markCleanExit` is the last synchronous step).
+        self.keep_awake.stop();
+        self.services.github.shutdown();
+        self.services.analytics.shutdown(None);
+        self.services.analytics.mark_clean_exit();
+    }
+}

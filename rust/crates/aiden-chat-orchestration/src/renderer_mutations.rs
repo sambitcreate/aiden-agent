@@ -198,7 +198,7 @@ fn mark_reconciliation_required(admission: &ChatTurnAdmission, owner: &Arc<Rende
     owner.on_invalidated(move || admission.clear_append_reconciliation_required(&document_id));
 }
 
-fn attachment_value(attachment: &ParsedAttachment) -> Value {
+pub(crate) fn attachment_value(attachment: &ParsedAttachment) -> Value {
     let mut object = Object::new();
     object.insert("id", attachment.id.clone().into());
     object.insert("name", attachment.name.clone().into());

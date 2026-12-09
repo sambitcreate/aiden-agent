@@ -29,6 +29,26 @@ pub fn kind_icon(kind: ToastKind) -> Option<&'static rune::Icon> {
     }
 }
 
+/// Sonner's `max-width: 600px` breakpoint, below which a toaster uses its `mobileOffset`s.
+const SONNER_MOBILE_BREAKPOINT: f32 = 600.0;
+
+/// Where a [`toaster_at`] sits: Sonner's `position` and `offset`, plus `mobileOffset`
+/// (`bottom`/`top`, `left`, `right`) for windows at most 600 points wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ToasterPlacement {
+    /// `position="bottom-center"` (otherwise `top-center`).
+    pub bottom: bool,
+    /// `offset`: the distance from the window's top (or bottom) edge.
+    pub offset: f32,
+    /// `mobileOffset`: `(edge, left, right)`.
+    pub mobile_offset: Option<(f32, f32, f32)>,
+}
+
+impl ToasterPlacement {
+    /// The main window's `<Toaster />`: top centre at offset 52.
+    pub const TOP_CENTER: Self = Self { bottom: false, offset: SONNER.offset, mobile_offset: None };
+}
+
 /// The toaster at the top centre of a `viewport_w`-wide window. `on_action(id, action_id)` runs
 /// a toast's action; the caller dismisses the toast, as Sonner does after an action click.
 pub fn toaster<S: 'static>(
@@ -39,7 +59,31 @@ pub fn toaster<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let x = (viewport_w - SONNER.width) / 2.0;
+    toaster_at(stack, (viewport_w, 0.0), ToasterPlacement::TOP_CENTER, on_action, m, p, t)
+}
+
+/// [`toaster`] at `placement` in a `viewport`-sized window. A bottom toaster mirrors Sonner's
+/// stack: the front toast rests `offset` above the bottom edge, the ones behind peek (or, when
+/// expanded, stack) above it, and a new toast slides up from below.
+pub fn toaster_at<S: 'static>(
+    stack: &ToastStack,
+    viewport: (f32, f32),
+    placement: ToasterPlacement,
+    on_action: super::ToastActionHandler<S>,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let (viewport_w, viewport_h) = viewport;
+    // `@media (max-width: 600px)`: the toaster starts at the left mobile offset, and each toast
+    // spans the window less both side offsets.
+    let (x, width, edge) = match placement.mobile_offset {
+        Some((edge, left, right)) if viewport_w <= SONNER_MOBILE_BREAKPOINT => {
+            (left, (viewport_w - left - right).max(0.0), edge)
+        }
+        _ => ((viewport_w - SONNER.width) / 2.0, SONNER.width, placement.offset),
+    };
+    let root_y = if placement.bottom { viewport_h - edge } else { edge };
     let sized = |mut style: rune::TextStyle, lh: f32| {
         style.size = TOAST_FONT_SIZE;
         style.lh(TOAST_FONT_SIZE * lh)
@@ -52,7 +96,7 @@ pub fn toaster<S: 'static>(
     } else {
         rune::Anim::new(Curve::tween(SONNER_MS / 1000.0, Easing::cubic(0.25, 0.1, 0.25, 1.0)))
     };
-    let mut root = el().key("toaster").absolute(x, SONNER.offset).w(SONNER.width);
+    let mut root = el().key("toaster").absolute(x, root_y).w(width);
     // Behind toasts first, so the front one paints on top (Sonner's z-index by index).
     for place in stack.placements().into_iter().filter(|pl| pl.visible).rev() {
         let Some(spec) = stack.spec(place.id) else { continue };
@@ -63,11 +107,14 @@ pub fn toaster<S: 'static>(
         if let Some(d) = &spec.description {
             body = body.child(text(d.clone()).font(description_style).color(p.text).wrap());
         }
+        // A bottom toaster grows upward from its edge.
+        let (card_y, enter_dy) =
+            if placement.bottom { (-(place.y + place.height), place.height) } else { (place.y, -place.height) };
         let mut card = row()
             .key(format!("toast-{}", place.id.0))
             .role("status")
-            .absolute(0.0, place.y)
-            .w(SONNER.width)
+            .absolute(0.0, card_y)
+            .w(width)
             .min_h(place.height)
             .scale(place.scale)
             .radius(RADII.card)
@@ -75,11 +122,11 @@ pub fn toaster<S: 'static>(
             .padding(16.0)
             .gap(6.0)
             .items_center()
-            // Sonner slides a toast in from above (`translateY(-100%)`) and fades it.
+            // Sonner slides a toast in from its edge (`translateY(∓100%)`) and fades it.
             .transition(if m.reduced {
                 Transition::opacity()
             } else {
-                Transition::offset(0.0, -place.height).combined(Transition::opacity())
+                Transition::offset(0.0, enter_dy).combined(Transition::opacity())
             })
             .transition_motion(sonner, sonner);
         for s in p.elevation.toast {

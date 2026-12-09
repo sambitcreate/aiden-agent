@@ -836,6 +836,8 @@ pub fn effect_data_store(
 pub struct EffectStore {
     store: DataStore<EffectDatabase>,
     clock: Arc<dyn Clock>,
+    verification: Arc<crate::verification::PiVerificationStore>,
+    receipt_catch_up: Mutex<Option<std::thread::JoinHandle<()>>>,
     startup: Mutex<Startup>,
     wake: Condvar,
     /// A terminal write that could not be published: same-process unknown evidence.
@@ -849,7 +851,9 @@ pub struct EffectStore {
 impl EffectStore {
     /// A store rooted at `root` (use [`EffectStore::open`] for the app profile).
     pub fn new(root: impl Into<PathBuf>, clock: Arc<dyn Clock>) -> Self {
-        Self::from_data_store(effect_data_store(root, clock.clone(), None, None), clock)
+        let root = root.into();
+        let verification = Arc::new(crate::verification::PiVerificationStore::open(&root, clock.clone()));
+        Self::from_data_store_with_verification(effect_data_store(root, clock.clone(), None, None), clock, verification)
     }
 
     /// The app's store under `<userData>/rust-runs/` (plan D11).
@@ -859,15 +863,67 @@ impl EffectStore {
 
     /// A store over a caller-built `DataStore` (fault injection, alternate roots).
     pub fn from_data_store(store: DataStore<EffectDatabase>, clock: Arc<dyn Clock>) -> Self {
+        let root =
+            store.path().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
+        let verification = Arc::new(crate::verification::PiVerificationStore::open(&root, clock.clone()));
+        Self::from_data_store_with_verification(store, clock, verification)
+    }
+
+    fn from_data_store_with_verification(
+        store: DataStore<EffectDatabase>,
+        clock: Arc<dyn Clock>,
+        verification: Arc<crate::verification::PiVerificationStore>,
+    ) -> Self {
         Self {
             store,
             clock,
+            verification,
+            receipt_catch_up: Mutex::new(None),
             startup: Mutex::new(Startup::new()),
             wake: Condvar::new(),
             local_unknown: Mutex::new(BTreeMap::new()),
             startup_sweeps: AtomicUsize::new(0),
             startup_attempts: AtomicUsize::new(0),
         }
+    }
+
+    /// Private host verification receipt store (`PiRuntimeEffectStore.verification`).
+    #[must_use]
+    pub fn verification(&self) -> &Arc<crate::verification::PiVerificationStore> {
+        &self.verification
+    }
+
+    /// Wait for any startup verification-receipt catch-up to finish; failures are absorbed.
+    pub fn settle_verification_receipts(&self) {
+        let handle = lock(&self.receipt_catch_up).take();
+        if let Some(h) = handle {
+            drop(h.join());
+        }
+    }
+
+    fn publish_operation_verification(verification: &crate::verification::PiVerificationStore, finished: &Operation) {
+        let scope = crate::verification::verification_run_scope(&finished.run_id, &finished.session_id);
+        let snapshot_bytes = serde_json::to_vec(finished).unwrap_or_default();
+        let result = match finished.state {
+            OperationState::Completed => crate::verification::VerificationResult::Passed,
+            OperationState::AppCancelled => crate::verification::VerificationResult::NotRun,
+            _ => crate::verification::VerificationResult::Inconclusive,
+        };
+        drop(verification.record(
+            &finished.chat_id,
+            &scope,
+            crate::verification::HostVerificationInput {
+                check_id: crate::verification::verification_identity("check", &finished.operation_id),
+                run_id: crate::verification::verification_identity("run", &finished.run_id),
+                turn_id: crate::verification::verification_identity("turn", &finished.operation_id),
+                artifact_id: crate::verification::verification_identity("artifact", &finished.operation_id),
+                kind: crate::verification::VerificationKind::ResponseEnded,
+                snapshot: crate::verification::verification_snapshot(&snapshot_bytes),
+                result,
+                evidence: None,
+                cancelled: false,
+            },
+        ));
     }
 
     /// `currentTime()`: a non-negative finite clock reading.
@@ -1001,8 +1057,24 @@ impl EffectStore {
         })?;
         self.startup_sweeps.fetch_add(1, Ordering::SeqCst);
         // Terminal operations are the durable publication outbox for verification receipts,
-        // retried off the startup path. Receipts are private evidence (v0.3) and must never
-        // delay or fail runtime recovery, so the Rust store publishes none yet.
+        // retried off the startup path. Failures are absorbed so unreadable receipts never
+        // block startup.
+        if let Ok(database) = self.store.load() {
+            let terminal: Vec<Operation> =
+                database.operations.into_iter().filter(|op| op.state != OperationState::Running).collect();
+            if !terminal.is_empty() {
+                let verification = Arc::clone(&self.verification);
+                if let Ok(handle) =
+                    std::thread::Builder::new().name("aiden-verification-catchup".into()).spawn(move || {
+                        for op in &terminal {
+                            Self::publish_operation_verification(&verification, op);
+                        }
+                    })
+                {
+                    *lock(&self.receipt_catch_up) = Some(handle);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1123,6 +1195,7 @@ impl EffectStore {
         for effect in &local_terminal {
             lock(&self.local_unknown).remove(&effect.effect_id);
         }
+        Self::publish_operation_verification(&self.verification, &finished);
         Ok(finished)
     }
 
@@ -1581,6 +1654,7 @@ impl EffectStore {
             Ok(())
         })?;
         lock(&self.local_unknown).retain(|_, effect| effect.chat_id != chat_id);
+        drop(self.verification.delete_by_chat(chat_id));
         Ok(())
     }
 
@@ -1588,12 +1662,16 @@ impl EffectStore {
     pub fn reconcile_chats(&self, valid: &BTreeSet<String>) -> Result<(), EffectError> {
         self.require_initialized()?;
         let valid: BTreeSet<String> = valid.iter().filter(|chat_id| is_safe_identity(chat_id)).cloned().collect();
+        let mut orphan_chats: Vec<String> = Vec::new();
         self.mutate(|database, _| {
             let orphan_ids: BTreeSet<String> = database
                 .operations
                 .iter()
                 .filter(|operation| !valid.contains(&operation.chat_id))
-                .map(|operation| operation.operation_id.clone())
+                .map(|operation| {
+                    orphan_chats.push(operation.chat_id.clone());
+                    operation.operation_id.clone()
+                })
                 .collect();
             if orphan_ids.is_empty() {
                 return Ok(());
@@ -1604,6 +1682,9 @@ impl EffectStore {
             Ok(())
         })?;
         lock(&self.local_unknown).retain(|_, effect| valid.contains(&effect.chat_id));
+        self.verification.revoke_chats(&orphan_chats);
+        let valid_set: HashSet<String> = valid.into_iter().collect();
+        drop(self.verification.reconcile_chats(&valid_set));
         Ok(())
     }
 }

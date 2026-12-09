@@ -40,8 +40,25 @@ pub fn input<S: 'static>(
     edit: &TextEdit,
     access: fn(&mut S) -> &mut TextEdit,
     placeholder: &str,
+    flags: (bool, bool),
+    focus: Focus<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    input_submitting(key, label, edit, access, placeholder, flags, focus, None, p, t)
+}
+
+/// NOTE S-final2: [`input`] whose Enter runs `submit` (a dialog's `submitOnEnter`).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn input_submitting<S: 'static>(
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    access: fn(&mut S) -> &mut TextEdit,
+    placeholder: &str,
     (invalid, disabled): (bool, bool),
     focus: Focus<S>,
+    submit: Option<fn(&mut S, &mut rune::Tx)>,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -62,6 +79,10 @@ pub fn input<S: 'static>(
         .color(p.text)
         .grow(1.0)
         .on_edit(access);
+    let field = match submit {
+        Some(submit) if !disabled => field.on_submit(move |s: &mut S, tx: &mut rune::Tx| submit(s, tx)),
+        _ => field,
+    };
     let mut shell = row()
         .key(format!("{key}-shell"))
         .items_center()

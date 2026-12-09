@@ -33,6 +33,7 @@ mod chat_frozen_state;
 mod chat_pending_attention;
 mod chat_title_policy;
 mod chats_append_contract;
+mod first_message_worktree_parse;
 mod fork_summary_service;
 mod interrupted_reply;
 mod on_demand_tools;

@@ -189,6 +189,14 @@ impl TerminalState {
         matches!(self.phase, DrawerPhase::Closing { .. })
     }
 
+    /// `closeWorkspaceTerminals(id)`: a deleted workspace's shells end with it.
+    pub fn close_workspace(&mut self, workspace_id: &str) {
+        if self.workspace_id.as_deref() == Some(workspace_id) {
+            self.reset_if_workspace_changed("");
+            self.workspace_id = None;
+        }
+    }
+
     fn reset_if_workspace_changed(&mut self, workspace_id: &str) {
         if self.workspace_id.as_deref() != Some(workspace_id) {
             self.panes.clear();

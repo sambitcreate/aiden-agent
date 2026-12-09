@@ -7,4 +7,5 @@ mod pi_compaction_core;
 mod pi_compaction_core_journal;
 mod pi_journal_fork;
 mod pi_legacy_session;
+mod pi_session_migration;
 mod pi_session_port_receipt;

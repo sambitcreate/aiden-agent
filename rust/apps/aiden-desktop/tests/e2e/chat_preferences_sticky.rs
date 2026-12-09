@@ -159,29 +159,24 @@ fn scroll_to_y(app: &mut AppHarness, y: f32) {
     }
 }
 
-/// ts: automatic trail collapse restores a stuck reader before hiding details, but respects tail following
-/// ts: automatically closing a focused activity trail returns focus to its header
-#[test]
-fn sticky_activity_header_auto_collapse_restores_scroll_and_focus() {
-    let (mut app, feed_key) = launch_with_sticky_chat(14, WorkDetails::Detailed, CollapseTiming::NextInput);
-
+/// Scrolls the reader ~180 pt into the open activity trail (its header stuck below the toolbar,
+/// not following the tail) and returns `(reading_top, scroll offset)`.
+fn scroll_into_stuck_trail(app: &mut AppHarness, feed_key: &str) -> (f32, f32) {
     let viewport_rect = app.h.by_key(SCROLL_KEY).expect("scroll viewport").info.rect;
     let toolbar_h = app.h.by_key(TOOLBAR_KEY).map_or(0.0, |n| n.info.rect[3]);
     assert!(toolbar_h > 0.0, "desktop chat has a real toolbar height, got {toolbar_h}");
     let reading_top = viewport_rect[1] + toolbar_h;
-
     let header_key = format!("{feed_key}-header");
-    let trail_key = format!("{feed_key}-trail");
 
     // Scroll so the activity section's top is ~180 pt above reading_top while NOT at the bottom.
-    let section_initial = app.h.by_key(&feed_key).expect("activity section").info.rect;
-    let current_y = scroll_offset_y(&app);
+    let section_initial = app.h.by_key(feed_key).expect("activity section").info.rect;
+    let current_y = scroll_offset_y(app);
     let target_scroll = (current_y + (section_initial[1] - reading_top) + 180.0).max(0.0);
-    scroll_to_y(&mut app, target_scroll);
+    scroll_to_y(app, target_scroll);
 
-    assert!(!at_bottom(&app), "reader is mid-trail, not following the tail");
+    assert!(!at_bottom(app), "reader is mid-trail, not following the tail");
 
-    let section_before = app.h.by_key(&feed_key).expect("section before collapse").info.rect;
+    let section_before = app.h.by_key(feed_key).expect("section before collapse").info.rect;
     let header_before = app.h.by_key(&header_key).expect("header before collapse");
     assert!(
         sticky_header_is_stuck(section_before[1], header_before.info.rect[1]),
@@ -195,14 +190,12 @@ fn sticky_activity_header_auto_collapse_restores_scroll_and_focus() {
         "sticky header rests directly below toolbar: header_top={}, reading_top={reading_top}",
         header_before.info.rect[1]
     );
+    (reading_top, target_scroll)
+}
 
-    // Focus inside the open trail before automatic collapse.
-    app.h.focus(&trail_key);
-    app.pump();
-    assert_eq!(app.h.focused().as_deref(), Some(trail_key.as_str()));
-
-    // Trigger an automatic collapse (changing collapse timing from NextInput -> Completion clears
-    // retain_latest_work_details, so Detailed mode automatically folds the completed trail).
+/// Folds the completed trail automatically: changing collapse timing from NextInput to Completion
+/// clears `retain_latest_work_details`, so Detailed mode folds it (TS `retainDetails` dropping).
+fn fold_automatically(app: &mut AppHarness) {
     app.h.update(|s, _| {
         let mut cfg = s.appearance.clone();
         cfg.work_details_collapse_timing = CollapseTiming::Completion;
@@ -211,21 +204,50 @@ fn sticky_activity_header_auto_collapse_restores_scroll_and_focus() {
     for _ in 0..4 {
         app.pump();
     }
+}
 
-    assert!(app.h.by_key(&trail_key).is_none(), "trail collapsed automatically");
+/// A trail at the tail folds without a scroll restore: the follow latch owns the destination.
+fn assert_tail_following_fold_does_not_restore() {
+    let (mut tail_app, tail_feed_key) = launch_with_sticky_chat(0, WorkDetails::Verbose, CollapseTiming::NextInput);
+    tail_app.wait_until("pinned at bottom", at_bottom);
+    let tail_header_key = format!("{tail_feed_key}-header");
+    let header_at_tail = tail_app.h.by_key(&tail_header_key).expect("header stuck at tail");
+    assert!(
+        header_at_tail.info.stuck > 1.0,
+        "tall bottom activity trail sticks its header even while pinned at bottom"
+    );
+
+    tail_app.h.update(|s, _| {
+        let mut cfg = s.appearance.clone();
+        cfg.work_details = WorkDetails::Compact;
+        s.preview_appearance(&cfg);
+    });
+    for _ in 0..4 {
+        tail_app.pump();
+    }
+
+    assert!(tail_app.h.by_key(&format!("{tail_feed_key}-trail")).is_none(), "tail trail collapsed");
+    assert_eq!(
+        tail_app.state().transcript_ui.sticky_sections.get(&tail_feed_key).map(|s| s.restore_count),
+        Some(0),
+        "tail-following owns the scroll destination"
+    );
+}
+
+/// ts: automatic trail collapse restores a stuck reader before hiding details, but respects tail following
+#[test]
+fn sticky_activity_header_auto_collapse_restores_a_stuck_reader_but_respects_tail_following() {
+    let (mut app, feed_key) = launch_with_sticky_chat(14, WorkDetails::Detailed, CollapseTiming::NextInput);
+    let (reading_top, target_scroll) = scroll_into_stuck_trail(&mut app, &feed_key);
+
+    fold_automatically(&mut app);
+
+    assert!(app.h.by_key(&format!("{feed_key}-trail")).is_none(), "trail collapsed automatically");
     assert_eq!(
         app.state().transcript_ui.sticky_sections.get(&feed_key).map(|s| s.restore_count),
         Some(1),
         "collapse controller restored scroll once"
     );
-    assert_eq!(app.h.focused().as_deref(), Some(header_key.as_str()), "focus returned to the activity header");
-    // AGENTS.md: keyboard focus stays visible. The trail was focused from the keyboard, so the
-    // header it hands focus to shows `:focus-visible` (its selection fill), as Chromium does.
-    assert!(
-        app.h.by_key(&header_key).expect("header after collapse").info.focus_visible,
-        "returned keyboard focus shows on the header"
-    );
-
     let section_after = app.h.by_key(&feed_key).expect("section after collapse").info.rect;
     assert!(
         (section_after[1] - reading_top).abs() <= 4.0,
@@ -236,6 +258,35 @@ fn sticky_activity_header_auto_collapse_restores_scroll_and_focus() {
         scroll_offset_y(&app) < target_scroll - 100.0,
         "scroll offset moved back up from {target_scroll} to {}",
         scroll_offset_y(&app)
+    );
+    drop(app);
+
+    // "but respects tail following": the follow latch owns the new-message destination.
+    assert_tail_following_fold_does_not_restore();
+}
+
+/// ts: automatically closing a focused activity trail returns focus to its header
+#[test]
+fn sticky_activity_header_auto_collapse_returns_focus_to_its_header() {
+    let (mut app, feed_key) = launch_with_sticky_chat(14, WorkDetails::Detailed, CollapseTiming::NextInput);
+    scroll_into_stuck_trail(&mut app, &feed_key);
+    let header_key = format!("{feed_key}-header");
+    let trail_key = format!("{feed_key}-trail");
+
+    // Focus inside the open trail before automatic collapse.
+    app.h.focus(&trail_key);
+    app.pump();
+    assert_eq!(app.h.focused().as_deref(), Some(trail_key.as_str()));
+
+    fold_automatically(&mut app);
+
+    assert!(app.h.by_key(&trail_key).is_none(), "trail collapsed automatically");
+    assert_eq!(app.h.focused().as_deref(), Some(header_key.as_str()), "focus returned to the activity header");
+    // AGENTS.md: keyboard focus stays visible. The trail was focused from the keyboard, so the
+    // header it hands focus to shows `:focus-visible` (its selection fill), as Chromium does.
+    assert!(
+        app.h.by_key(&header_key).expect("header after collapse").info.focus_visible,
+        "returned keyboard focus shows on the header"
     );
 }
 
@@ -319,30 +370,7 @@ fn sticky_activity_auto_collapse_ignores_offscreen_header() {
 
 #[test]
 fn sticky_activity_auto_collapse_respects_tail_following() {
-    let (mut tail_app, tail_feed_key) = launch_with_sticky_chat(0, WorkDetails::Verbose, CollapseTiming::NextInput);
-    tail_app.wait_until("pinned at bottom", at_bottom);
-    let tail_header_key = format!("{tail_feed_key}-header");
-    let header_at_tail = tail_app.h.by_key(&tail_header_key).expect("header stuck at tail");
-    assert!(
-        header_at_tail.info.stuck > 1.0,
-        "tall bottom activity trail sticks its header even while pinned at bottom"
-    );
-
-    tail_app.h.update(|s, _| {
-        let mut cfg = s.appearance.clone();
-        cfg.work_details = WorkDetails::Compact;
-        s.preview_appearance(&cfg);
-    });
-    for _ in 0..4 {
-        tail_app.pump();
-    }
-
-    assert!(tail_app.h.by_key(&format!("{tail_feed_key}-trail")).is_none(), "tail trail collapsed");
-    assert_eq!(
-        tail_app.state().transcript_ui.sticky_sections.get(&tail_feed_key).map(|s| s.restore_count),
-        Some(0),
-        "tail-following owns the scroll destination"
-    );
+    assert_tail_following_fold_does_not_restore();
 }
 
 /// ts: automatic folds ignore headers covered by the toolbar but restore visible pinned headers
