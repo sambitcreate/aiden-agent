@@ -636,7 +636,12 @@ row's button, `data-roving-row` on the wrapper that holds its other buttons,
 
 `npm run check:aiden-rules` (`scripts/check-aiden-rules.mjs`) encodes the
 scriptable design rules and prints `file:line rule message` for each hit; run it
-for the current list.
+for the current list. That includes `no-local-bounded-body`, which blocks raw
+`.getReader()` calls in production `main/` TypeScript files outside
+`main/shared/bounded-body.ts` so buffered HTTP responses share one
+`readBoundedBody`/`readBoundedText`/`cancelResponseBody` implementation
+(streaming pass-through and disk-download readers stay explicitly allowlisted
+with ratcheting `max` budgets).
 
 Known gaps: the checker does not see focus styles on `focus-within` wrappers,
 CSS `:focus` outlines, a `className` passed in through a variable, or a
