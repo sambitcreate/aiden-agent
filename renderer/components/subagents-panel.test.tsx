@@ -2447,6 +2447,275 @@ test("detail growth follows untouched live updates and preserves user navigation
   assert.equal(subagentDetailIsAwayFromLatest(1_000, 400, 560), false);
 });
 
+test("mounted SubagentDetail resets to top on runId change, honors OS reduced motion on jump to latest, and guards Stop", async () => {
+  const releaseMountedDomTest = await acquireMountedDomTest();
+  const { Window } = await import("happy-dom");
+  const happyWindow = new Window({
+    url: "http://localhost/",
+    settings: {
+      disableJavaScriptFileLoading: true,
+      disableJavaScriptEvaluation: true,
+      disableCSSFileLoading: true,
+      disableIframePageLoading: true,
+      handleDisabledFileLoadingAsSuccess: true,
+    },
+  });
+  const resizeCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = [];
+  class FakeResizeObserver {
+    private readonly callback: (entries: ResizeObserverEntry[]) => void;
+    constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+      this.callback = callback;
+      resizeCallbacks.push(callback);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      const index = resizeCallbacks.indexOf(this.callback);
+      if (index >= 0) resizeCallbacks.splice(index, 1);
+    }
+  }
+  const globals = [
+    "window",
+    "document",
+    "navigator",
+    "Node",
+    "Element",
+    "HTMLElement",
+    "HTMLButtonElement",
+    "HTMLDivElement",
+    "SVGElement",
+    "Event",
+    "MouseEvent",
+    "PointerEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+    "ResizeObserver",
+    "matchMedia",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+  ] as const;
+  const previous = new Map<PropertyKey, PropertyDescriptor | undefined>(
+    globals.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+  );
+  let osReducedMotion = true;
+  const matchMedia = (query: string) => ({
+    matches: query === "(prefers-reduced-motion: reduce)" ? osReducedMotion : false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  });
+  const source = happyWindow as unknown as Record<string, unknown>;
+  for (const key of globals) {
+    if (key === "ResizeObserver") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: FakeResizeObserver,
+      });
+      continue;
+    }
+    if (key === "matchMedia") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: matchMedia,
+      });
+      continue;
+    }
+    if (key === "requestAnimationFrame") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: () => 1,
+      });
+      continue;
+    }
+    if (key === "cancelAnimationFrame") {
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        writable: true,
+        value: () => undefined,
+      });
+      continue;
+    }
+    const value = source[key];
+    if (value === undefined) continue;
+    Object.defineProperty(globalThis, key, {
+      configurable: true,
+      writable: true,
+      value:
+        typeof value === "function" && /^[a-z]/u.test(key)
+          ? (value as (...args: unknown[]) => unknown).bind(happyWindow)
+          : value,
+    });
+  }
+  Object.defineProperty(happyWindow, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: matchMedia,
+  });
+  Object.defineProperty(happyWindow, "requestAnimationFrame", {
+    configurable: true,
+    writable: true,
+    value: () => 1,
+  });
+  Object.defineProperty(happyWindow, "cancelAnimationFrame", {
+    configurable: true,
+    writable: true,
+    value: () => undefined,
+  });
+
+  const { createRoot } = await import("react-dom/client");
+  const { flushSync } = await import("react-dom");
+  const { fireEvent } = await import("@testing-library/react");
+  const containerNode = happyWindow.document.createElement("div");
+  happyWindow.document.body.appendChild(containerNode);
+  const container = containerNode as unknown as HTMLElement;
+  const root = createRoot(container);
+  let unhandledRejection: unknown = null;
+  const onUnhandledRejection = (reason: unknown) => {
+    unhandledRejection = reason;
+  };
+  process.on("unhandledRejection", onUnhandledRejection);
+
+  try {
+    let scrollHeight = 1_000;
+    const clientHeight = 300;
+    const scrollToCalls: Array<{ top?: number; behavior?: ScrollBehavior }> = [];
+    const stopCalls: string[] = [];
+    const onStop = async (target: { runId: string }) => {
+      stopCalls.push(target.runId);
+      throw new Error("IPC stop failed");
+    };
+
+    const renderDetail = (
+      snapshot: SubagentRunSnapshotV2,
+      options: { stopPending?: boolean; stopError?: string | null } = {},
+    ) => {
+      flushSync(() => {
+        root.render(
+          <SubagentDetail
+            run={snapshot}
+            onStop={onStop}
+            stopPending={options.stopPending ?? false}
+            stopError={options.stopError ?? null}
+            now={4_000}
+          />,
+        );
+      });
+    };
+
+    renderDetail(v2Run({ runId: "detail-1", revision: 1 }));
+    const scrollRegion = container.querySelector<HTMLDivElement>("[data-subagent-scroll-region]");
+    assert.ok(scrollRegion);
+    Object.defineProperty(scrollRegion, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(scrollRegion, "clientHeight", {
+      configurable: true,
+      get: () => clientHeight,
+    });
+    scrollRegion.scrollTo = ((options: ScrollToOptions) => {
+      scrollToCalls.push({ top: options.top, behavior: options.behavior });
+      if (typeof options.top === "number") scrollRegion.scrollTop = options.top;
+    }) as typeof scrollRegion.scrollTo;
+
+    assert.equal(scrollRegion.scrollTop, 0, "initial mount resets detail to top");
+    scrollHeight = 1_200;
+    flushSync(() => {
+      for (const callback of resizeCallbacks) callback([]);
+    });
+    assert.equal(
+      scrollRegion.scrollTop,
+      0,
+      "top reset leaves followGrowth disabled until live revision growth occurs",
+    );
+
+    renderDetail(v2Run({ runId: "detail-1", revision: 2 }));
+    assert.equal(
+      scrollRegion.scrollTop,
+      1_200,
+      "live revision growth on the same run follows to the latest content",
+    );
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 100;
+    fireEvent.scroll(scrollRegion);
+    const jumpButton = container.querySelector<HTMLButtonElement>("[data-subagent-jump-latest]");
+    assert.ok(jumpButton, "scrolling away after user navigation reveals Jump to latest");
+
+    delete (happyWindow.document.documentElement as unknown as HTMLElement).dataset.reduceMotion;
+    osReducedMotion = true;
+    fireEvent.click(jumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_200, behavior: "auto" },
+      "OS reduced motion disables smooth scrolling when dataset.reduceMotion is unset",
+    );
+    assert.equal(container.querySelector("[data-subagent-jump-latest]"), null);
+
+    fireEvent.wheel(scrollRegion);
+    scrollRegion.scrollTop = 100;
+    fireEvent.scroll(scrollRegion);
+    const secondJumpButton = container.querySelector<HTMLButtonElement>(
+      "[data-subagent-jump-latest]",
+    );
+    assert.ok(secondJumpButton);
+    (happyWindow.document.documentElement as unknown as HTMLElement).dataset.reduceMotion = "false";
+    fireEvent.click(secondJumpButton);
+    assert.deepEqual(
+      scrollToCalls[scrollToCalls.length - 1],
+      { top: 1_200, behavior: "smooth" },
+      "explicit dataset.reduceMotion='false' keeps smooth scrolling",
+    );
+
+    renderDetail(v2Run({ runId: "detail-2", revision: 1 }));
+    assert.equal(scrollRegion.scrollTop, 0, "switching runId resets SubagentDetail back to top");
+
+    renderDetail(v2Run({ runId: "detail-2", revision: 1 }), { stopPending: true });
+    const pendingStopButton = container.querySelector<HTMLButtonElement>(
+      "[data-subagent-controls] button",
+    );
+    assert.ok(pendingStopButton);
+    assert.equal(pendingStopButton.disabled, true);
+    fireEvent.click(pendingStopButton);
+    assert.deepEqual(stopCalls, [], "Stop ignores clicks while stopPending is true");
+
+    renderDetail(v2Run({ runId: "detail-2", revision: 1 }), {
+      stopPending: false,
+      stopError: "Timed out",
+    });
+    const activeStopButton = container.querySelector<HTMLButtonElement>(
+      "[data-subagent-controls] button",
+    );
+    assert.ok(activeStopButton);
+    fireEvent.click(activeStopButton);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(stopCalls, ["detail-2"]);
+    assert.equal(unhandledRejection, null, "guarded Stop swallows rejected onStop promises");
+    const controlError = container.querySelector("[data-subagent-control-error]");
+    assert.ok(controlError);
+    assert.match(controlError.textContent ?? "", /Subagent action failed/u);
+    assert.match(controlError.textContent ?? "", /Timed out/u);
+  } finally {
+    process.off("unhandledRejection", onUnhandledRejection);
+    flushSync(() => root.unmount());
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await happyWindow.happyDOM.close();
+    for (const key of globals) {
+      const descriptor = previous.get(key);
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    releaseMountedDomTest();
+  }
+});
+
 test("compact Back restores the externally selected roster row", () => {
   let focused = "";
   const buttons = [
@@ -2934,14 +3203,8 @@ test("detail and panel preserve bounded rendering and navigation contracts", () 
 
   assert.match(detailSource, /<ErrorBoundary/u);
   assert.match(detailSource, /<Markdown content=\{resultText\}/u);
-  assert.match(detailSource, /\{awayFromLatest \? \(/u);
-  assert.match(detailSource, /data-subagent-jump-latest="true"/u);
-  assert.match(detailSource, /onPointerDownCapture=\{markUserNavigation\}/u);
-  assert.doesNotMatch(detailSource, /event\.target === event\.currentTarget/u);
-  assert.match(detailSource, /dataset\.reduceMotion === "true"/u);
   assert.match(detailSource, /data-subagent-detail-heading="true"/u);
   assert.match(detailSource, /Copy result from/u);
-  assert.match(detailSource, /<Callout color="red" role="note">/u);
 
   assert.match(panelSource, /chatId: string \| null/u);
   assert.match(panelSource, /workspaceId: string \| null/u);
