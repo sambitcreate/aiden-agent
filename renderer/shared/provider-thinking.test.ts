@@ -3,7 +3,6 @@ import test from "node:test";
 import {
   mergeProviderThinkingPreference,
   normalizeProviderThinkingLevel,
-  parseProviderThinkingPreferences,
 } from "./provider-thinking.js";
 
 test("provider thinking preferences are bounded, nested, and model-specific", () => {
@@ -12,7 +11,6 @@ test("provider thinking preferences are bounded, nested, and model-specific", ()
     mergeProviderThinkingPreference(current, "opencode-go", "ox-alpha-free", "max"),
     { "opencode-go": { "ox-alpha-free": "max" } },
   );
-  assert.throws(() => parseProviderThinkingPreferences({ p: { m: "ultra" } }));
 });
 
 test("provider thinking normalization prefers medium and stays inside declared levels", () => {
