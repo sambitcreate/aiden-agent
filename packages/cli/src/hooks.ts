@@ -3,7 +3,7 @@
 // the desktop app runs; `aiden hooks …` talks to it over the daemon socket,
 // or opens the store itself (under the serve lease) when no daemon runs.
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createHookService, type HookService } from "../../../main/services/hooks/hook-service.js";
 import {
   setHookDispatcher,
@@ -27,7 +27,7 @@ const DIGEST = /^[0-9a-f]{64}$/u;
 /** At most this much of a test run's output is printed. */
 const TEST_OUTPUT_CHARS = 4_000;
 
-export const cliHooksRoot = (agentDir: string) => join(agentDir, "hooks");
+export const cliHooksRoot = (agentDir: string) => resolve(agentDir, "hooks");
 
 export function createCliHookService(agentDir: string): HookService {
   return createHookService({ root: () => cliHooksRoot(agentDir), homeDir: () => homedir() });

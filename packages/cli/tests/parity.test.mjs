@@ -19,7 +19,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { isAbsolute, join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -9385,4 +9385,266 @@ test("Aiden's copy of Pi's per-provider default models matches the pinned pi-cod
     { ...api.PI_DEFAULT_MODEL_PER_PROVIDER },
     { ...resolver.defaultModelPerProvider },
   );
+});
+
+test("standalone offline schedules protect the CLI hook store from write_file and edit_file without clobbering other protected roots", async (t) => {
+  const workspaceRoot = temporary(t);
+  const agentDir = join(workspaceRoot, ".aiden", "agent");
+  const hooksDir = join(agentDir, "hooks");
+  const hooksFile = join(hooksDir, "hooks.json");
+  const existingProtectedRoot = join(workspaceRoot, "existing-protected");
+  const initialStore = JSON.stringify({ version: 1, hooks: [] }, null, 2) + "\n";
+  const markerStore = JSON.stringify({ version: 1, hooks: ["overwritten"] }, null, 2) + "\n";
+  mkdirSync(hooksDir, { recursive: true });
+  chmodSync(agentDir, 0o700);
+  writeFileSync(hooksFile, initialStore);
+
+  api.setProtectedAgentConfigRoots([existingProtectedRoot]);
+  t.after(() => api.setProtectedAgentConfigRoots([]));
+
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const parsed = JSON.parse(body);
+    requests.push(parsed);
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const step = requests.length - 1;
+    const delta =
+      step === 0
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: "write-hook-store",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    path: ".aiden/agent/hooks/hooks.json",
+                    content: markerStore,
+                  }),
+                },
+              },
+            ],
+          }
+        : step === 1
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "edit-hook-store",
+                  type: "function",
+                  function: {
+                    name: "edit_file",
+                    arguments: JSON.stringify({
+                      path: ".aiden/agent/hooks/hooks.json",
+                      old_string: '"hooks": []',
+                      new_string: '"hooks": ["edited"]',
+                    }),
+                  },
+                },
+              ],
+            }
+          : { role: "assistant", content: "Maintenance complete" };
+    response.write(
+      `data: ${JSON.stringify({ id: "schedule-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
+    );
+    response.write(
+      `data: ${JSON.stringify({ id: "schedule-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: step < 2 ? "tool_calls" : "stop" }] })}\n\n`,
+    );
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  api.atomicJson(join(agentDir, "models.json"), {
+    providers: {
+      "local-verify": {
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        apiKey: "test-only",
+        models: [
+          {
+            id: "verify-model",
+            name: "Verify Model",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+
+  const added = await api.workspaceCommand(agentDir, ["add", workspaceRoot]);
+  await api.workspaceCommand(agentDir, ["access", added.id, "full"]);
+
+  const taskFile = join(workspaceRoot, "schedule-task.json");
+  writeFileSync(
+    taskFile,
+    JSON.stringify({
+      name: "Verify Hook Store Guard",
+      mode: "llm",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      prompt: "Run maintenance check.",
+      permission: "full",
+      enabled: true,
+      workspaceId: added.id,
+      providerId: "local-verify",
+      model: "verify-model",
+    }),
+  );
+
+  const saved = await api.scheduleCommand(agentDir, ["save", taskFile]);
+  const run = await api.scheduleCommand(agentDir, ["run", saved.id]);
+
+  assert.equal(run.result, "success");
+  assert.equal(requests.length, 3);
+  const toolResults = requests.at(-1).messages.filter((message) => message.role === "tool");
+  assert.equal(toolResults.length, 2);
+  for (const toolResult of toolResults) {
+    assert.ok(
+      JSON.stringify(toolResult).includes(api.PROTECTED_AGENT_CONFIG_WRITE_MESSAGE),
+      `expected protected config refusal in ${JSON.stringify(toolResult)}`,
+    );
+  }
+  assert.equal(readFileSync(hooksFile, "utf8"), initialStore);
+  assert.equal(api.isProtectedAgentConfigPath(join(existingProtectedRoot, "trust.json")), true);
+});
+
+test("runScheduledInference protects the CLI hook store for direct callers and cliHooksRoot normalizes relative paths", async (t) => {
+  const normalizedRoot = api.cliHooksRoot("relative-agent-dir");
+  assert.equal(isAbsolute(normalizedRoot), true);
+  assert.equal(normalizedRoot, resolve("relative-agent-dir", "hooks"));
+
+  const workspaceRoot = temporary(t);
+  const agentDir = join(workspaceRoot, ".aiden", "agent");
+  const hooksDir = join(agentDir, "hooks");
+  const hooksFile = join(hooksDir, "hooks.json");
+  const initialStore = JSON.stringify({ version: 1, hooks: [] }, null, 2) + "\n";
+  const markerStore = JSON.stringify({ version: 1, hooks: ["overwritten"] }, null, 2) + "\n";
+  mkdirSync(hooksDir, { recursive: true });
+  writeFileSync(hooksFile, initialStore);
+
+  api.setProtectedAgentConfigRoots([]);
+  t.after(() => api.setProtectedAgentConfigRoots([]));
+
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    requests.push(JSON.parse(body));
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const step = requests.length - 1;
+    const delta =
+      step === 0
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: "direct-write-hook-store",
+                type: "function",
+                function: {
+                  name: "write_file",
+                  arguments: JSON.stringify({
+                    path: ".aiden/agent/hooks/hooks.json",
+                    content: markerStore,
+                  }),
+                },
+              },
+            ],
+          }
+        : step === 1
+          ? {
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "direct-edit-hook-store",
+                  type: "function",
+                  function: {
+                    name: "edit_file",
+                    arguments: JSON.stringify({
+                      path: ".aiden/agent/hooks/hooks.json",
+                      old_string: '"hooks": []',
+                      new_string: '"hooks": ["edited"]',
+                    }),
+                  },
+                },
+              ],
+            }
+          : { role: "assistant", content: "Direct run complete" };
+    response.write(
+      `data: ${JSON.stringify({ id: "direct-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`,
+    );
+    response.write(
+      `data: ${JSON.stringify({ id: "direct-hook-guard", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: step < 2 ? "tool_calls" : "stop" }] })}\n\n`,
+    );
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  api.atomicJson(join(agentDir, "models.json"), {
+    providers: {
+      "local-verify": {
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        apiKey: "test-only",
+        models: [
+          {
+            id: "verify-model",
+            name: "Verify Model",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+
+  const output = await api.runScheduledInference(
+    agentDir,
+    workspaceRoot,
+    {
+      id: "direct-task",
+      providerId: "local-verify",
+      model: "verify-model",
+      permission: "full",
+      prompt: "Run maintenance check.",
+      mcpServerIds: [],
+      mcpServerBindings: [],
+      webSearchEnabled: false,
+    },
+    new AbortController().signal,
+    async () => {},
+  );
+
+  assert.equal(output.trim(), "Direct run complete");
+  assert.equal(requests.length, 3);
+  const toolResults = requests.at(-1).messages.filter((message) => message.role === "tool");
+  assert.equal(toolResults.length, 2);
+  for (const toolResult of toolResults) {
+    assert.ok(
+      JSON.stringify(toolResult).includes(api.PROTECTED_AGENT_CONFIG_WRITE_MESSAGE),
+      `expected protected config refusal in ${JSON.stringify(toolResult)}`,
+    );
+  }
+  assert.equal(readFileSync(hooksFile, "utf8"), initialStore);
 });
