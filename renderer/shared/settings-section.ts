@@ -513,14 +513,14 @@ export type SettingsGroup =
   | "Models & Context"
   | "Capabilities"
   | "Autonomy & Devices"
-  | "Voice & Channels"
+  | "Voice & Connections"
   | "App";
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   "Models & Context",
   "Capabilities",
   "Autonomy & Devices",
-  "Voice & Channels",
+  "Voice & Connections",
   "App",
 ];
 
@@ -603,13 +603,13 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   {
     id: "voiceSpeech",
     title: "Voice & Speech",
-    group: "Voice & Channels",
+    group: "Voice & Connections",
     tabs: ["voice", "tts", "geminiLive"],
   },
   {
     id: "connections",
     title: "Connections",
-    group: "Voice & Channels",
+    group: "Voice & Connections",
     tabs: ["remoteAccess", "peerHosts", "otherApps"],
   },
   { id: "appearance", title: "Appearance", group: "App", tabs: ["appearance"], anchors: ["links"] },

@@ -430,8 +430,8 @@ test("a Bot sets its own wake-ups only in turns a person started, and never from
   const cases: Array<[string, readonly (string | undefined)[], boolean]> = [
     ["a message from the Mac", [DESK], true],
     ["a message from a phone", [PHONE], true],
-    ["a retired-channel message", [RETIRED], true],
-    ["a person's turn a retired-channel message joined", [DESK, RETIRED], true],
+    ["a retired-channel message", [RETIRED], false],
+    ["a person's turn a retired-channel message joined", [DESK, RETIRED], false],
     // Every routine fire, catch-up, retry and wake-up runs under a routine request id.
     ["a routine or wake-up run", [ROUTINE], false],
     ["a routine run a person's steer joined", [ROUTINE, DESK], false],

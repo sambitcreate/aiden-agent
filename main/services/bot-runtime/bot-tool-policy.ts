@@ -236,7 +236,7 @@ export function botIngressAllowsTool(
   if (name === WAKE_UP_TOOL) {
     return requestIds.every((requestId) => {
       const turn = botTurnOf(requestId);
-      return !turn.routine && !turn.intro && !turn.peer && !turn.botMessage;
+      return !turn.routine && !turn.retiredIngress && !turn.intro && !turn.peer && !turn.botMessage;
     });
   }
   return requestIds.every((requestId) => {
@@ -469,7 +469,10 @@ export async function botToolVerdict(
   if (name === SUGGEST_CONNECTION_TOOL_NAME) return { allowed: true };
   // The per-Bot switch decides whether it is offered at all; ingress keeps it to a person's turns.
   if (name === WAKE_UP_TOOL)
-    return verdict(turn.routine !== true, "Wake-ups are off for this Bot turn.");
+    return verdict(
+      turn.routine !== true && turn.retiredIngress !== true,
+      "Wake-ups are off for this Bot turn.",
+    );
   // Writes only the routine's own notes; ingress (`botIngressAllowsTool`) keeps it to routine runs.
   if (name === ROUTINE_NOTES_TOOL) return { allowed: true };
   // The one `skill` tool loads only the granted skills it was built from.

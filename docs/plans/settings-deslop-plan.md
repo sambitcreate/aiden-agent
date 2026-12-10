@@ -363,7 +363,7 @@ Each phase is one PR unless noted, and each updates `docs/settings-design-system
 
 1. **Kit and rules.** Sweep every authority, data and billing string and finish the must-stay table, then add one behavioral test per row. Add the kit components, `settingsStatus()`, the copy budget and checklist in the design doc, and the lint rule as a warning. Fix `Field`'s double geometry and check the dialogs and Bot pages that use it. No page changes yet beyond the components' own tests.
 2. **Shell.** Title-only headings through `SettingsPageHeading`, descriptions moved to search text, the first `SETTINGS_ROWS` entries with row-level search, the sidebar on `SidebarListItem` and `ListSearchField`, and one status vocabulary. Small, and visible on every page.
-3. **Copy pass**, four PRs by sidebar group: Models & Context; Capabilities; Autonomy & Devices; Voice & Channels with App. Each applies the budget, moves state into badges, deletes explanatory Callouts and footnotes, and moves tests to role queries.
+3. **Copy pass**, four PRs by sidebar group: Models & Context; Capabilities; Autonomy & Devices; Voice & Connections with App. Each applies the budget, moves state into badges, deletes explanatory Callouts and footnotes, and moves tests to role queries.
 4. **Lists and sheets**, two PRs: Providers, Connectors, Skills and Hooks; then Web Search providers, Connections (devices, peers, apps), Memory, Scheduled tasks, Keyboard shortcuts and the dictionary.
 5. **Outliers.** Web Search's header and provider browser, the Browser settings dialog, the Workspace settings dialog, a Bot's Advanced tab and the transcription model manager.
 6. **Lock it in.** The lint rule becomes an error.

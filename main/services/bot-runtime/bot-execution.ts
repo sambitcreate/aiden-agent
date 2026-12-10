@@ -281,15 +281,6 @@ export async function withBotExecutionAdmission<T>(
   };
   return claimScope(claim, run);
 }
-export async function stampBotExecutionTask(
-  tx: Tx,
-  taskId: TaskId,
-  claim: BotExecutionClaim,
-): Promise<void> {
-  const binding = await tx.doc(BotExecutionDoc, taskId);
-  binding.claimId = claim.id;
-  binding.requestId = claim.requestId;
-}
 /** Background reviews own an explicit default claim, separate from any live turn. */
 export function createBotBackgroundExecutionModels(
   claim: BotExecutionClaim,
