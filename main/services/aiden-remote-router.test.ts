@@ -12130,3 +12130,134 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     await withResume.close();
   }
 });
+
+test("multi-check speech and Bot routes verify credentials once per request while rechecking live revocation and grants", async () => {
+  const credential = "a".repeat(43);
+  const headers = {
+    authorization: `Bearer ${credential}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  let authenticateCalls = 0;
+  let recheckCalls = 0;
+  let revoked = false;
+  let capabilities: AidenRemoteCapability[] = [
+    "server:read",
+    "chat:read",
+    "chat:write",
+    "bot:read",
+    "bot:write",
+    "bot:routine-models",
+  ];
+  let onListRoutines: (() => void) | undefined;
+
+  const handler = createAidenRemoteRequestHandler({
+    instanceId: "instance-1",
+    displayName: () => "Studio Mac",
+    appVersion: "0.73.0",
+    connectionMode: () => "lan",
+    devices: {
+      acquireDeviceAuthorization: () => () => undefined,
+      authenticate: async (token) => {
+        authenticateCalls += 1;
+        if (token !== credential) return null;
+        return {
+          id: "device-1",
+          name: "iPhone",
+          type: "iphone",
+          revoked,
+          acceptsBotCapabilities: true,
+          acceptsProgressCapabilities: true,
+          capabilities: new Set(capabilities),
+        };
+      },
+      getAuthenticatedDevice: async (deviceId) => {
+        recheckCalls += 1;
+        if (deviceId !== "device-1") return null;
+        return {
+          id: "device-1",
+          name: "iPhone",
+          type: "iphone",
+          revoked,
+          acceptsBotCapabilities: true,
+          acceptsProgressCapabilities: true,
+          capabilities: new Set(capabilities),
+        };
+      },
+    },
+    pairing: {
+      exchange: async () => {
+        throw new Error("unused");
+      },
+    },
+    speech: {
+      status: async () => ({ available: true, models: [] }) as never,
+      select: async () => ({}) as never,
+      startDownload: async () => ({}) as never,
+      cancelDownload: async () => ({}) as never,
+      deleteModel: async () => ({}) as never,
+      transcribe: async () => ({ text: "ok" }) as never,
+    },
+    botRoutineModels: {
+      listRoutines: async (botId) => {
+        onListRoutines?.();
+        return {
+          botId,
+          routines: [],
+        } as never;
+      },
+      resumeStatus: async () => ({}) as never,
+      read: async () => ({}) as never,
+      catalog: async () => ({}) as never,
+      readRuns: async () => ({}) as never,
+      save: async () => ({}) as never,
+    },
+    now: Date.now,
+    log: () => {},
+  });
+
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+
+  try {
+    // 1. POST /speech/transcriptions verifies credentials once and rechecks live state once.
+    const speechOk = await fetch(`${base}/speech/transcriptions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ audioBase64: "" }),
+    });
+    assert.equal(speechOk.status, 200);
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 2. Multi-check Bot route verifies once and rejects mid-request revocation with 403.
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      revoked = true;
+    };
+    const revokedMidRequest = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(revokedMidRequest.status, 403);
+    assert.equal((await revokedMidRequest.json()).error?.code, "credential_revoked");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 3. Multi-check Bot route verifies once and rejects mid-request capability drop with 403.
+    revoked = false;
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      capabilities = ["server:read", "chat:read", "bot:read"];
+    };
+    const capabilityDropped = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(capabilityDropped.status, 403);
+    assert.equal((await capabilityDropped.json()).error?.code, "capability_denied");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

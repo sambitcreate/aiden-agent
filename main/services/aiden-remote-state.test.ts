@@ -1413,3 +1413,180 @@ test("readPersistedApprovedRoots reads approved roots directly and fails closed 
     await rm(userData, { recursive: true, force: true });
   }
 });
+
+test("warm authentication caches verified HMAC tags with zero scrypt and zero structuredClone calls", async () => {
+  let stored = createDefaultAidenRemoteState(() => Buffer.alloc(24, 3));
+  let now = 10_000;
+  let randomCounter = 1;
+  let deriveCalls = 0;
+  const registry = new AidenRemoteStateRegistry(
+    {
+      load: async () => structuredClone(stored),
+      save: async (document) => {
+        stored = structuredClone(document);
+      },
+    },
+    {
+      now: () => now,
+      randomBytes: (size) => Buffer.alloc(size, ++randomCounter),
+      deriveCredentialDigest: async (credential, salt) => {
+        deriveCalls += 1;
+        return createHash("sha256").update(credential).update(salt).digest();
+      },
+    },
+  );
+
+  const issued = await registry.issueDevice({
+    name: "Phone",
+    type: "iphone",
+    clientVersion: "1",
+    capabilities: ["server:read", "chat:read"],
+  });
+  const derivesAfterIssue = deriveCalls;
+
+  // Cold authentication verifies once and persists lastSeenAt.
+  now = 20_000;
+  const first = await registry.authenticate(issued.credential);
+  assert.equal(first?.id, issued.device.id);
+  assert.equal(first?.revoked, false);
+  assert.equal(deriveCalls, derivesAfterIssue + 1);
+
+  // Warm authentications within LAST_SEEN_WRITE_INTERVAL_MS run zero derivations and zero structuredClone calls.
+  const originalStructuredClone = globalThis.structuredClone;
+  let cloneCalls = 0;
+  globalThis.structuredClone = ((value: unknown, options?: StructuredSerializeOptions) => {
+    cloneCalls += 1;
+    return originalStructuredClone(value, options);
+  }) as typeof structuredClone;
+  try {
+    now = 30_000;
+    const warm1 = await registry.authenticate(issued.credential);
+    const warm2 = await registry.authenticate(issued.credential);
+    assert.equal(warm1?.id, issued.device.id);
+    assert.equal(warm2?.id, issued.device.id);
+    assert.equal(deriveCalls, derivesAfterIssue + 1);
+    assert.equal(cloneCalls, 0);
+
+    // Mutating returned capabilities Set does not mutate internal state.
+    (warm1!.capabilities as Set<string>).clear();
+    const warm3 = await registry.authenticate(issued.credential);
+    assert.equal(warm3?.capabilities.has("chat:read"), true);
+    assert.equal(cloneCalls, 0);
+  } finally {
+    globalThis.structuredClone = originalStructuredClone;
+  }
+
+  // Once LAST_SEEN_WRITE_INTERVAL_MS elapses, warm auth persists lastSeenAt without re-running scrypt.
+  now = 20_000 + 6 * 60_000;
+  const afterInterval = await registry.authenticate(issued.credential);
+  assert.equal(afterInterval?.id, issued.device.id);
+  assert.equal(deriveCalls, derivesAfterIssue + 1);
+  assert.equal((await registry.getDevice(issued.device.id))?.lastSeenAt, now);
+
+  // Revocation immediately evicts the cached tag and surfaces revoked: true.
+  assert.equal(await registry.revokeDevice(issued.device.id), true);
+  const afterRevoke = await registry.authenticate(issued.credential);
+  assert.equal(afterRevoke?.revoked, true);
+  assert.equal(deriveCalls, derivesAfterIssue + 2);
+});
+
+test("concurrent cold authentications with the same credential coalesce into one derivation", async () => {
+  let stored = createDefaultAidenRemoteState(() => Buffer.alloc(24, 4));
+  let randomCounter = 1;
+  let deriveCalls = 0;
+  let blockDerive = false;
+  let releaseDerive: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    releaseDerive = resolve;
+  });
+  const registry = new AidenRemoteStateRegistry(
+    {
+      load: async () => structuredClone(stored),
+      save: async (document) => {
+        stored = structuredClone(document);
+      },
+    },
+    {
+      now: () => 5_000,
+      randomBytes: (size) => Buffer.alloc(size, ++randomCounter),
+      deriveCredentialDigest: async (credential, salt) => {
+        deriveCalls += 1;
+        if (blockDerive) await gate;
+        return createHash("sha256").update(credential).update(salt).digest();
+      },
+    },
+  );
+
+  const issued = await registry.issueDevice({
+    name: "Phone",
+    type: "iphone",
+    clientVersion: "1",
+  });
+  const derivesAfterIssue = deriveCalls;
+
+  blockDerive = true;
+  const pending = Promise.all(
+    Array.from({ length: 6 }, () => registry.authenticate(issued.credential)),
+  );
+  await Promise.resolve();
+  releaseDerive?.();
+  const results = await pending;
+
+  assert.equal(
+    results.every((device) => device?.id === issued.device.id && device.revoked === false),
+    true,
+  );
+  assert.equal(deriveCalls, derivesAfterIssue + 1);
+});
+
+test("narrow device and hostIdentity projections avoid structuredClone and isolate internal state", async () => {
+  const state = fixture();
+  const issued = await state.registry.issueDevice({
+    name: "Studio",
+    type: "mac",
+    clientVersion: "1",
+    capabilities: ["server:read", "chat:read", "chat:write"],
+  });
+
+  const originalStructuredClone = globalThis.structuredClone;
+  let cloneCalls = 0;
+  globalThis.structuredClone = ((value: unknown, options?: StructuredSerializeOptions) => {
+    cloneCalls += 1;
+    return originalStructuredClone(value, options);
+  }) as typeof structuredClone;
+  try {
+    const device = await state.registry.getDevice(issued.device.id);
+    const authDevice = await state.registry.getAuthenticatedDevice(issued.device.id);
+    const identity = await state.registry.hostIdentity();
+    assert.equal(cloneCalls, 0);
+
+    assert.equal(device?.id, issued.device.id);
+    assert.equal(device?.type, "mac");
+    assert.deepEqual(device?.capabilities, ["server:read", "chat:read", "chat:write"]);
+    assert.equal(authDevice?.id, issued.device.id);
+    assert.equal(authDevice?.revoked, false);
+    assert.equal(authDevice?.capabilities.has("chat:write"), true);
+    assert.equal(typeof identity.instanceId, "string");
+    assert.equal(identity.instanceId.length > 0, true);
+    assert.equal(typeof identity.displayName, "string");
+
+    // Mutating returned projections never alters internal registry state.
+    device!.name = "Tampered";
+    device!.capabilities.push("bot:write");
+    (authDevice!.capabilities as Set<string>).clear();
+    identity.displayName = "Tampered Host";
+
+    const deviceAgain = await state.registry.getDevice(issued.device.id);
+    const authAgain = await state.registry.getAuthenticatedDevice(issued.device.id);
+    const identityAgain = await state.registry.hostIdentity();
+    assert.equal(cloneCalls, 0);
+    assert.equal(deviceAgain?.name, "Studio");
+    assert.deepEqual(deviceAgain?.capabilities, ["server:read", "chat:read", "chat:write"]);
+    assert.equal(authAgain?.capabilities.has("chat:write"), true);
+    assert.notEqual(identityAgain.displayName, "Tampered Host");
+    assert.equal(await state.registry.getDevice("missing-device"), null);
+    assert.equal(await state.registry.getAuthenticatedDevice("missing-device"), null);
+  } finally {
+    globalThis.structuredClone = originalStructuredClone;
+  }
+});

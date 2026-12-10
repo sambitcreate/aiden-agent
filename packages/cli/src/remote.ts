@@ -539,8 +539,7 @@ export async function createCliRemote(
         authorize: createChatProgressAuthorizer({
           acquireDeviceAuthorization: (deviceId) =>
             state.acquireDeviceAuthorization(deviceId, false),
-          device: async (deviceId) =>
-            (await state.snapshot()).devices.find((entry) => entry.id === deviceId),
+          device: async (deviceId) => (await state.getDevice(deviceId)) ?? undefined,
           chatMetadata: () => chats.chatStore.listSummaryMetadata(),
           readChat: async (chatId) =>
             (await chats.chatStore.getWithImageReferences(chatId)) ?? undefined,
@@ -746,7 +745,7 @@ export async function createCliRemote(
     defaultPort: options.mcpPort,
     services: async () => {
       const api = await loadChatApi();
-      const { instanceId } = await state.snapshot();
+      const { instanceId } = await state.hostIdentity();
       if (mcpWorkspaces?.instanceId !== instanceId) {
         const browser = new AidenRemoteWorkspaceBrowserService({
           instanceId,

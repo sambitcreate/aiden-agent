@@ -288,6 +288,7 @@ type AidenRemoteRouterAuthenticatedDevice = Omit<
 
 type AidenRemoteRouterDeviceRegistry = {
   authenticate(credential: string): Promise<AidenRemoteRouterAuthenticatedDevice | null>;
+  getAuthenticatedDevice?(deviceId: string): Promise<AidenRemoteRouterAuthenticatedDevice | null>;
   acquireDeviceAuthorization: AidenRemoteStateRegistry["acquireDeviceAuthorization"];
   updateDeviceName?: AidenRemoteStateRegistry["updateDeviceName"];
   upgradeDeviceCapabilities?: AidenRemoteStateRegistry["upgradeDeviceCapabilities"];
@@ -1658,9 +1659,17 @@ function simulatorAudience(
   return device.type === "mac" || device.type === "linux" ? "desktop" : "mobile";
 }
 
+interface MemoizedRequestCredential {
+  devices: Pick<AidenRemoteRouterDeviceRegistry, "authenticate" | "getAuthenticatedDevice">;
+  credential: string;
+  deviceId: string;
+}
+
+const verifiedRequestCredentials = new WeakMap<IncomingMessage, MemoizedRequestCredential>();
+
 async function authenticateCredential(
   request: IncomingMessage,
-  devices: Pick<AidenRemoteRouterDeviceRegistry, "authenticate">,
+  devices: Pick<AidenRemoteRouterDeviceRegistry, "authenticate" | "getAuthenticatedDevice">,
   /** One required grant, or a list of which the device must hold at least one. */
   capability: AidenRemoteCapability | readonly AidenRemoteCapability[],
 ): Promise<AidenRemoteRouterAuthenticatedDevice> {
@@ -1681,7 +1690,15 @@ async function authenticateCredential(
       401,
     );
   }
-  const device = await devices.authenticate(credential);
+  const memoized = verifiedRequestCredentials.get(request);
+  const canRecheckLive =
+    memoized !== undefined &&
+    memoized.devices === devices &&
+    memoized.credential === credential &&
+    typeof devices.getAuthenticatedDevice === "function";
+  const device = canRecheckLive
+    ? await devices.getAuthenticatedDevice!(memoized.deviceId)
+    : await devices.authenticate(credential);
   // An outside app's credential belongs to the loopback MCP server only. It
   // reads here exactly like an unknown credential, so this API never confirms
   // that an app token exists.
@@ -1700,6 +1717,9 @@ async function authenticateCredential(
       "This device was revoked in Aiden Settings.",
       403,
     );
+  }
+  if (!canRecheckLive) {
+    verifiedRequestCredentials.set(request, { devices, credential, deviceId: device.id });
   }
   const capabilities = negotiatedDeviceCapabilities(device);
   const required: readonly AidenRemoteCapability[] =

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import type { RuntimeProfileId } from "../runtime-profile-core.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
 import path from "node:path";
@@ -169,6 +169,16 @@ export interface AidenRemoteDeviceProjection {
   createdAt: number;
   lastSeenAt: number;
   revokedAt?: number;
+}
+
+export interface AidenRemoteDeviceReadProjection extends AidenRemoteDeviceProjection {
+  acceptsBotCapabilities: boolean;
+  acceptsProgressCapabilities: boolean;
+}
+
+export interface AidenRemoteHostIdentity {
+  instanceId: string;
+  displayName: string;
 }
 
 export interface AidenRemoteAuthenticatedDevice {
@@ -631,6 +641,21 @@ function projectDevice<T extends AidenRemoteDeviceType>(
   };
 }
 
+function projectDeviceRead(device: StoredAidenRemoteDevice): AidenRemoteDeviceReadProjection {
+  return {
+    id: device.id,
+    name: device.name,
+    type: device.type,
+    clientVersion: device.clientVersion,
+    capabilities: [...device.capabilities],
+    acceptsBotCapabilities: device.acceptsBotCapabilities === true,
+    acceptsProgressCapabilities: device.acceptsProgressCapabilities === true,
+    createdAt: device.createdAt,
+    lastSeenAt: device.lastSeenAt,
+    ...(device.revokedAt === undefined ? {} : { revokedAt: device.revokedAt }),
+  };
+}
+
 export function defaultAidenRemoteStateDependencies(): AidenRemoteStateDependencies {
   return {
     now: Date.now,
@@ -654,6 +679,14 @@ export function defaultAidenRemoteStateDependencies(): AidenRemoteStateDependenc
 export class AidenRemoteStateRegistry {
   private document: AidenRemoteStateDocument | null = null;
   private mutationTail: Promise<void> = Promise.resolve();
+  private readonly credentialCacheKey = randomBytes(32);
+  private readonly devicesById = new Map<string, StoredAidenRemoteDevice>();
+  private readonly devicesByLookupDigest = new Map<string, StoredAidenRemoteDevice>();
+  private readonly verifiedCredentials = new Map<
+    string,
+    { credentialSalt: string; credentialDigest: string; tag: Buffer }
+  >();
+  private readonly inFlightDerivations = new Map<string, Promise<Buffer>>();
   private readonly blockedDeviceAuthorizations = new Set<string>();
   private readonly activeDeviceAuthorizations = new Map<string, number>();
   private readonly authorizationWaiters = new Map<string, Set<() => void>>();
@@ -667,6 +700,114 @@ export class AidenRemoteStateRegistry {
     },
   ) {}
 
+  private setDocument(document: AidenRemoteStateDocument): void {
+    this.document = document;
+    this.devicesById.clear();
+    this.devicesByLookupDigest.clear();
+    for (const device of document.devices) {
+      this.devicesById.set(device.id, device);
+      this.devicesByLookupDigest.set(device.lookupDigest, device);
+    }
+    for (const [deviceId, cached] of this.verifiedCredentials) {
+      const live = this.devicesById.get(deviceId);
+      if (
+        !live ||
+        live.revokedAt !== undefined ||
+        this.blockedDeviceAuthorizations.has(deviceId) ||
+        live.credentialSalt !== cached.credentialSalt ||
+        live.credentialDigest !== cached.credentialDigest
+      ) {
+        this.verifiedCredentials.delete(deviceId);
+      }
+    }
+  }
+
+  private computeCredentialTag(
+    credential: string,
+    deviceId: string,
+    credentialSalt: string,
+    credentialDigest: string,
+  ): Buffer {
+    return createHmac("sha256", this.credentialCacheKey)
+      .update(deviceId)
+      .update("\0")
+      .update(credentialSalt)
+      .update("\0")
+      .update(credentialDigest)
+      .update("\0")
+      .update(credential)
+      .digest();
+  }
+
+  private cacheVerifiedCredential(device: StoredAidenRemoteDevice, credential: string): void {
+    if (device.revokedAt !== undefined || this.blockedDeviceAuthorizations.has(device.id)) return;
+    if (
+      !this.verifiedCredentials.has(device.id) &&
+      this.verifiedCredentials.size >= MAX_RETAINED_DEVICES
+    ) {
+      const oldestKey = this.verifiedCredentials.keys().next().value;
+      if (oldestKey !== undefined) this.verifiedCredentials.delete(oldestKey);
+    }
+    this.verifiedCredentials.set(device.id, {
+      credentialSalt: device.credentialSalt,
+      credentialDigest: device.credentialDigest,
+      tag: this.computeCredentialTag(
+        credential,
+        device.id,
+        device.credentialSalt,
+        device.credentialDigest,
+      ),
+    });
+  }
+
+  private deriveCredentialDigestCoalesced(
+    credential: string,
+    salt: Buffer,
+    saltKey: string,
+  ): Promise<Buffer> {
+    const key = createHmac("sha256", this.credentialCacheKey)
+      .update("derive\0")
+      .update(saltKey)
+      .update("\0")
+      .update(credential)
+      .digest("base64url");
+    const existing = this.inFlightDerivations.get(key);
+    if (existing) return existing;
+    const pending = Promise.resolve().then(() =>
+      this.dependencies.deriveCredentialDigest(credential, salt),
+    );
+    this.inFlightDerivations.set(key, pending);
+    void pending.finally(() => {
+      if (this.inFlightDerivations.get(key) === pending) {
+        this.inFlightDerivations.delete(key);
+      }
+    });
+    return pending;
+  }
+
+  private buildAuthenticatedDevice(
+    device: StoredAidenRemoteDevice,
+  ): AidenRemoteAuthenticatedDevice | null {
+    const acceptsBotCapabilities =
+      this.hostPolicy.botCapabilitiesSupported() && device.acceptsBotCapabilities === true;
+    const capabilities = parsePersistedCapabilities(
+      device.capabilities,
+      acceptsBotCapabilities,
+      device.acceptsProgressCapabilities === true,
+      device.type,
+    );
+    if (!capabilities) return null;
+    return {
+      id: device.id,
+      name: device.name,
+      type: device.type,
+      capabilities: new Set(capabilities),
+      acceptsBotCapabilities,
+      acceptsProgressCapabilities: device.acceptsProgressCapabilities === true,
+      revoked: device.revokedAt !== undefined || this.blockedDeviceAuthorizations.has(device.id),
+    };
+  }
+
   private serialized<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.mutationTail.then(operation, operation);
     this.mutationTail = result.then(
@@ -679,6 +820,7 @@ export class AidenRemoteStateRegistry {
   async initialize(): Promise<AidenRemoteStateDocument> {
     return this.serialized(async () => {
       if (this.document) return structuredClone(this.document);
+      this.verifiedCredentials.clear();
       const raw = await this.storage.load();
       const loaded = parseAidenRemoteStateDocument(raw);
       const botCapabilitiesSupported = this.hostPolicy.botCapabilitiesSupported();
@@ -718,7 +860,7 @@ export class AidenRemoteStateRegistry {
       if (storageNeedsSave || devicesNeedVocabularyMigration || devicesNeedHostPolicyMigration) {
         await this.storage.save(loaded);
       }
-      this.document = loaded;
+      this.setDocument(loaded);
       return structuredClone(loaded);
     });
   }
@@ -739,7 +881,7 @@ export class AidenRemoteStateRegistry {
       const result = await operation(draft);
       const validated = parseAidenRemoteStateDocument(draft);
       await this.storage.save(validated);
-      this.document = validated;
+      this.setDocument(validated);
       return result;
     });
   }
@@ -756,7 +898,7 @@ export class AidenRemoteStateRegistry {
       if (!result.changed) return result.value;
       const validated = parseAidenRemoteStateDocument(draft);
       await this.storage.save(validated);
-      this.document = validated;
+      this.setDocument(validated);
       return result.value;
     });
   }
@@ -764,6 +906,34 @@ export class AidenRemoteStateRegistry {
   async snapshot(): Promise<AidenRemoteStateDocument> {
     await this.mutationTail;
     return structuredClone(await this.current());
+  }
+
+  /** Clone-free projection of a single device's metadata and grants. */
+  async getDevice(deviceId: string): Promise<AidenRemoteDeviceReadProjection | null> {
+    if (!boundedString(deviceId, 128)) return null;
+    await this.mutationTail;
+    await this.current();
+    const device = this.devicesById.get(deviceId);
+    return device ? projectDeviceRead(device) : null;
+  }
+
+  /** Clone-free live authorization projection for an already-verified device id. */
+  async getAuthenticatedDevice(deviceId: string): Promise<AidenRemoteAuthenticatedDevice | null> {
+    if (!boundedString(deviceId, 128)) return null;
+    await this.mutationTail;
+    await this.current();
+    const device = this.devicesById.get(deviceId);
+    return device ? this.buildAuthenticatedDevice(device) : null;
+  }
+
+  /** Clone-free projection of this host's stable instance id and display name. */
+  async hostIdentity(): Promise<AidenRemoteHostIdentity> {
+    await this.mutationTail;
+    const document = await this.current();
+    return {
+      instanceId: document.instanceId,
+      displayName: document.displayName,
+    };
   }
 
   async setEnabled(enabled: boolean): Promise<void> {
@@ -1068,46 +1238,95 @@ export class AidenRemoteStateRegistry {
   async authenticate(credential: string): Promise<AidenRemoteAuthenticatedDevice | null> {
     if (!digestString(credential)) return null;
     await this.mutationTail;
-    const document = await this.current();
+    await this.current();
     const lookupDigest = fastLookupDigest(credential);
-    const device = document.devices.find((candidate) => candidate.lookupDigest === lookupDigest);
+    const device = this.devicesByLookupDigest.get(lookupDigest);
     if (!device) return null;
-    const salt = decodeDigest(device.credentialSalt);
-    const stored = decodeDigest(device.credentialDigest);
-    if (!salt || !stored) return null;
-    const actual = await this.dependencies.deriveCredentialDigest(credential, salt);
-    if (!safeEqual(stored, actual)) return null;
+
+    const cached = this.verifiedCredentials.get(device.id);
+    let verifiedFromCache = false;
+    if (
+      cached &&
+      cached.credentialSalt === device.credentialSalt &&
+      cached.credentialDigest === device.credentialDigest &&
+      device.revokedAt === undefined &&
+      !this.blockedDeviceAuthorizations.has(device.id)
+    ) {
+      const expectedTag = this.computeCredentialTag(
+        credential,
+        device.id,
+        device.credentialSalt,
+        device.credentialDigest,
+      );
+      verifiedFromCache = safeEqual(cached.tag, expectedTag);
+    }
+
+    if (!verifiedFromCache) {
+      const salt = decodeDigest(device.credentialSalt);
+      const stored = decodeDigest(device.credentialDigest);
+      if (!salt || !stored) return null;
+      const actual = await this.deriveCredentialDigestCoalesced(
+        credential,
+        salt,
+        device.credentialSalt,
+      );
+      if (!safeEqual(stored, actual)) return null;
+      // Wait for any revocation or mutation that raced the cold derivation.
+      await this.mutationTail;
+    }
+
+    const live = this.devicesById.get(device.id);
+    if (
+      !live ||
+      live.credentialSalt !== device.credentialSalt ||
+      live.credentialDigest !== device.credentialDigest
+    ) {
+      return null;
+    }
 
     const now = this.dependencies.now();
-    return this.mutateIfChanged((draft) => {
-      // Re-resolve inside the mutation queue. Revocation or retention may have
-      // changed while the expensive credential digest was being derived.
-      const current = draft.devices.find((candidate) => candidate.id === device.id);
-      if (!current) return { changed: false, value: null };
-      const acceptsBotCapabilities =
-        this.hostPolicy.botCapabilitiesSupported() && current.acceptsBotCapabilities === true;
-      const capabilities = parsePersistedCapabilities(
-        current.capabilities,
-        acceptsBotCapabilities,
-        current.acceptsProgressCapabilities === true,
-        current.type,
-      );
-      if (!capabilities) return { changed: false, value: null };
-      const authenticated: AidenRemoteAuthenticatedDevice = {
-        id: current.id,
-        name: current.name,
-        type: current.type,
-        capabilities: new Set(capabilities),
-        acceptsBotCapabilities,
-        acceptsProgressCapabilities: current.acceptsProgressCapabilities === true,
-        revoked: current.revokedAt !== undefined,
-      };
-      const shouldPersistLastSeen =
-        !authenticated.revoked &&
-        (current.lastSeenAt === 0 || now - current.lastSeenAt >= LAST_SEEN_WRITE_INTERVAL_MS);
-      if (shouldPersistLastSeen) current.lastSeenAt = now;
-      return { changed: shouldPersistLastSeen, value: authenticated };
-    });
+    const needsLastSeenPersist =
+      live.revokedAt === undefined &&
+      !this.blockedDeviceAuthorizations.has(live.id) &&
+      (live.lastSeenAt === 0 || now - live.lastSeenAt >= LAST_SEEN_WRITE_INTERVAL_MS);
+
+    let authenticated: AidenRemoteAuthenticatedDevice | null;
+    if (needsLastSeenPersist) {
+      authenticated = await this.mutateIfChanged((draft) => {
+        // Re-resolve inside the mutation queue. Revocation or retention may have
+        // changed while the credential was being verified or waiting to persist.
+        const current = draft.devices.find((candidate) => candidate.id === device.id);
+        if (
+          !current ||
+          current.credentialSalt !== device.credentialSalt ||
+          current.credentialDigest !== device.credentialDigest
+        ) {
+          return { changed: false, value: null };
+        }
+        const projected = this.buildAuthenticatedDevice(current);
+        if (!projected) return { changed: false, value: null };
+        const shouldPersistLastSeen =
+          !projected.revoked &&
+          (current.lastSeenAt === 0 || now - current.lastSeenAt >= LAST_SEEN_WRITE_INTERVAL_MS);
+        if (shouldPersistLastSeen) current.lastSeenAt = now;
+        return { changed: shouldPersistLastSeen, value: projected };
+      });
+    } else {
+      authenticated = this.buildAuthenticatedDevice(live);
+    }
+
+    if (!authenticated) return null;
+    if (!verifiedFromCache && !authenticated.revoked) {
+      const latest = this.devicesById.get(device.id);
+      if (
+        latest &&
+        latest.credentialSalt === device.credentialSalt &&
+        latest.credentialDigest === device.credentialDigest
+      ) {
+        this.cacheVerifiedCredential(latest, credential);
+      }
+    }
+    return authenticated;
   }
 
   acquireDeviceAuthorization(deviceId: string, tracksMutationDrain = true): () => void {
@@ -1158,6 +1377,7 @@ export class AidenRemoteStateRegistry {
     if (inFlight) return inFlight;
     const pending = (async () => {
       this.blockedDeviceAuthorizations.add(deviceId);
+      this.verifiedCredentials.delete(deviceId);
       let status: "revoked" | "already_revoked" | "missing";
       try {
         status = await this.mutate((draft) => {
