@@ -754,6 +754,11 @@ test-without-building` printed nothing for about 35 minutes, until the
   (`No New chat button after opening Workspaces twice`) plus
   `AidenSandboxedHTMLUITests.testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes`
   (`a real tap must offer the link`).
+- iOS shell UI on #1124 (`fd37cff`, run 48493982672 / job 148989446388, whose
+  `ios/` changes are comments only): the known
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn`
+  (`No New chat button after opening Workspaces twice`, Workspaces tab selected
+  at its root). Unit tests passed, as did the Xcode 27 job.
 
 The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
 were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported
