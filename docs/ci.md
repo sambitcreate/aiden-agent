@@ -90,9 +90,13 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `build/native/`) to feed the macOS `e2e` shards, saving a `macos-26` slot on
   desktop pull requests without macOS-only E2E specs. `verify` runs diagnostics,
   branding, the foreground file-tools Electron smoke,
-  `test:subagent-worker-smoke:run`, and production-profile diagnostics against
-  the restored bundle; the model-catalog suite runs in its own Ubuntu `catalog`
-  job.
+  `test:subagent-worker-smoke:run`, `test:workflow-script-worker-smoke:run`
+  (locally `npm run test:workflow-script-worker-smoke` builds
+  `build/main/workflow-script-host.cjs` and runs the Node 22 `--permission`
+  sandbox smoke; `packages/cli/Dockerfile` and `server-bundle.yml` also run it
+  against `packages/cli/dist/app/workflow-script-host.cjs`), and
+  production-profile diagnostics against the restored bundle; the model-catalog
+  suite runs in its own Ubuntu `catalog` job, in `npm test`, and in `release.yml`.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
   `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
   every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
@@ -133,7 +137,11 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   asserts less off macOS, plus the native helper suites, terminal coverage and
   Rust checks. Main runs all four lanes on macOS, so a macOS-only regression in a
   file that stayed in an Ubuntu lane is caught at merge rather than on its PR.
-  When you add a test that only does its work on macOS, put its file in `macos`.
+  When you add a test that only does its work on macOS, put its file in `macos`:
+  `validateRegistry()` and `npm run test:ci-policy` fail closed if any file in
+  `core-git`, `runtime-subagents`, or `renderer-other` skips off `darwin`,
+  skips on case-sensitive filesystems (`caseInsensitive`), or branches
+  assertions on `process.platform === "darwin"`.
 - Every ordinary file in
   the `pretest:serial`/`test:serial` graph belongs to exactly one lane. New files
   require explicit assignment; unknown shell commands, environment changes, test
@@ -143,11 +151,16 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   dependency-free before `npm ci`, while `validateRegistry()` runs static
   multi-ecosystem manifest discovery on Ubuntu in `jobs.policy` without requiring
   macOS runners or Xcode:
-  - **JS/TS test files and root scripts**: every `*.test.*` file under `main/`,
-    `renderer/` and `scripts/` must be reachable from the serial graph, from a
-    `workflowScripts` entry (npm scripts executed unconditionally in a blocking
-    workflow job and step whose `continue-on-error` is absent or statically
-    `false`), or from the `manual` allowlist with a reason; every root
+  - **JS/TS test files, smoke scripts, and root scripts**: every `*.test.*` file
+    and standalone `*-smoke.(cjs|mjs|js|ts|tsx)` script under `main/`,
+    `renderer/` and `scripts/` (outside `fixtures/` and `node_modules/`) must be
+    reachable from the serial graph, from a `workflowScripts` entry (npm scripts
+    executed unconditionally in a blocking workflow job and step whose
+    `continue-on-error` is absent or statically `false`, annotated with
+    `platforms` and `areas` verified against parsed workflow `runs-on` and `if`
+    gates), or from the `manual` allowlist with a reason; every file covered
+    only by Linux-gated `workflowScripts` must avoid `darwin` platform branches
+    and appear in `linuxOnlyTestFiles` with a reason; every root
     `package.json` `test:*` script and `build:native` must be covered by the
     serial graph, `workflowScripts`, a covered local alias, or `manualScripts`.
   - **Swift packages (`native/*/Package.swift`)**: every `.target`,
@@ -175,9 +188,9 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     keyless bundle (`npm run cli:build`) and running
     `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
     `npm run cli:dist` and `npm pack ./packages/cli`.
-    Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
-    `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
-    a previously manual target. Prerequisite and preserved ids must be unique, so
+    Every allowlist (`manual`, `manualScripts`, `linuxOnlyTestFiles`,
+    `manualSwiftTargets`, `manualIosUiTests`) fails closed on stale entries
+    whenever CI begins executing a previously manual or Linux-only target. Prerequisite and preserved ids must be unique, so
     the runner schedules each build once.
 - `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
   concurrently, then the four lanes concurrently with prefixed output (sharing

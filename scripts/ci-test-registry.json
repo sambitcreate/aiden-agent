@@ -196,7 +196,6 @@
         "main/services/mcp-apps-core.test.ts",
         "main/services/mcp-apps-bot.test.ts",
         "main/services/mcp-apps-server-port.test.ts",
-        "main/services/download-quarantine.test.ts",
         "main/services/mcp-apps-store.test.ts",
         "main/services/mcp-server-instructions.test.ts",
         "main/services/mcp-status.test.ts",
@@ -419,7 +418,6 @@
         "scripts/check-ci-policy.test.mjs",
         "scripts/pullfrog-locked-runtime.test.mjs",
         "scripts/ci-changes.test.mjs",
-        "scripts/e2e-shutdown-diagnostics.test.mjs",
         "scripts/ci-e2e-shards.test.mjs",
         "scripts/ci-e2e-timings.test.mjs",
         "scripts/ci-related-tests.test.mjs",
@@ -521,7 +519,6 @@
         "renderer/shared/design-canvas/app-directions.test.ts",
         "main/services/design-canvas/app-server/app-page-files-core.test.ts",
         "main/services/design-canvas/app-server/app-adopt-core.test.ts",
-        "main/services/design-canvas/app-server/app-page-files.test.ts",
         "main/services/design-canvas/app-page-ledger.test.ts",
         "main/services/design-canvas/app-server/design-app-template.test.ts",
         "main/services/design-canvas/app-server/mock-app-core.test.ts",
@@ -546,7 +543,6 @@
         "main/services/design-canvas/design-md/live-tokens.test.ts",
         "main/services/design-canvas/styles-frames.test.ts",
         "main/services/design-canvas/app-labels.test.ts",
-        "main/services/design-canvas/design-md/watcher.test.ts",
         "main/handlers/design-canvas-sender-resets.test.ts",
         "main/services/design-canvas/design-mode-exit.test.ts",
         "main/services/design-canvas/cleanup.test.ts",
@@ -559,7 +555,9 @@
         "main/services/design-canvas/components/place-component-cards.test.ts",
         "main/services/design-canvas/components/design-board-runner-resources.test.ts",
         "main/services/design-canvas/components/tsconfig-paths-core.test.ts",
-        "main/services/design-canvas/components/component-snapshot-queue.test.ts"
+        "main/services/design-canvas/components/component-snapshot-queue.test.ts",
+        "main/services/models-dev-cache-core.test.ts",
+        "scripts/model-catalog-check-core.test.ts"
       ],
       "preserved": ["browser"]
     },
@@ -931,7 +929,6 @@
         "main/services/subagents/background-lifecycle-v2.test.ts",
         "main/services/subagents/background-subagent-coordinator-v2.test.ts",
         "main/services/subagents/background-subagent-runtime.test.ts",
-        "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
         "main/services/subagents/background-subagent-notices-and-actions.test.ts",
         "main/services/subagents/subagent-notifications.test.ts",
         "main/services/subagents/subagent-escalation-v2.test.ts",
@@ -1796,7 +1793,11 @@
         "renderer/design/design-toolbar.test.tsx",
         "renderer/shared/mcp-apps.test.ts",
         "renderer/lib/mcp-app-host.test.ts",
-        "renderer/components/mcp-app-frame.test.tsx"
+        "renderer/components/mcp-app-frame.test.tsx",
+        "renderer/components/window-controls.test.tsx",
+        "renderer/components/settings/provider-model-visibility.test.tsx",
+        "renderer/lib/provider-catalog-revalidation.test.ts",
+        "renderer/components/settings/providers-catalog-update.test.tsx"
       ],
       "preserved": ["ios-release-policy", "cli-package"]
     },
@@ -1811,7 +1812,8 @@
         "subagent-shell-runner-build",
         "subagent-shell-runner-test-build",
         "bot-inbox-writer-build",
-        "bot-inbox-writer-test-build"
+        "bot-inbox-writer-test-build",
+        "subagent-run-store-build"
       ],
       "files": [
         "main/services/agents-instructions.test.ts",
@@ -1837,7 +1839,13 @@
         "scripts/run-macos-distribution.test.mjs",
         "scripts/worktree-file-io.test.mjs",
         "main/services/design-canvas/app-server/app-server-process.test.ts",
-        "main/services/design-canvas/app-server/app-attach-process.test.ts"
+        "main/services/design-canvas/app-server/app-attach-process.test.ts",
+        "main/services/design-canvas/design-md/watcher.test.ts",
+        "main/services/design-canvas/app-server/app-page-files.test.ts",
+        "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
+        "scripts/e2e-shutdown-diagnostics.test.mjs",
+        "main/services/download-quarantine.test.ts",
+        "main/services/subagents/subagent-run-store-io.test.ts"
       ],
       "preserved": [
         "terminal-coverage",
@@ -1887,7 +1895,7 @@
     },
     {
       "id": "subagent-run-store-build",
-      "for": ["runtime-subagents", "subagent-file-mutator-native"],
+      "for": ["macos", "runtime-subagents", "subagent-file-mutator-native"],
       "command": ["npm", "run", "build:subagent-run-store"],
       "reason": "pretest:subagents production helper build."
     },
@@ -2014,71 +2022,225 @@
   "workflowScripts": [
     {
       "script": "build:native",
+      "platforms": ["darwin"],
+      "areas": ["mac-e2e", "release"],
       "reason": "ci.yml build job compiles both required macOS Swift helpers into the desktop production artifact."
     },
     {
       "script": "test:diagnostics",
+      "platforms": ["darwin", "linux"],
+      "areas": ["desktop", "release"],
       "reason": "ci.yml verify job and release.yml run the diagnostics privacy and storage contracts."
     },
     {
       "script": "test:branding",
+      "platforms": ["darwin"],
+      "areas": ["desktop", "release"],
       "reason": "ci.yml verify job and release.yml run the branding, updater, and release policy tests."
     },
     {
       "script": "test:model-catalog",
+      "platforms": ["darwin", "linux"],
+      "areas": ["catalog", "release"],
       "reason": "ci.yml catalog job, implied by every desktop change, runs the model catalog contracts."
     },
     {
       "script": "test:linux-contracts",
+      "platforms": ["linux"],
+      "areas": ["linux", "release"],
       "reason": "ci.yml Linux jobs run the platform contracts on Linux."
     },
     {
       "script": "test:linux-native",
+      "platforms": ["linux"],
+      "areas": ["linux", "release"],
       "reason": "ci.yml Linux jobs build and test the Linux native helpers."
     },
     {
       "script": "test:pi-extensions",
+      "platforms": ["linux"],
+      "areas": ["linux"],
       "reason": "ci.yml Linux and Fedora RPM jobs exercise the desktop Pi extensions."
     },
     {
       "script": "test:secret-service-integration",
+      "platforms": ["linux"],
+      "areas": ["linux"],
       "reason": "ci.yml Linux job runs the Secret Service D-Bus integration harness."
     },
     {
       "script": "test:foreground-file-tools:electron",
+      "platforms": ["darwin"],
+      "areas": ["desktop"],
       "reason": "ci.yml verify job smokes foreground file tools in pinned Electron."
     },
     {
       "script": "test:subagent-worker-smoke:run",
+      "platforms": ["darwin"],
+      "areas": ["desktop", "release"],
       "reason": "ci.yml verify job and release.yml smoke the bundled subagent inference worker in pinned Electron."
     },
     {
+      "script": "test:workflow-script-worker-smoke:run",
+      "platforms": ["darwin"],
+      "areas": ["desktop", "release"],
+      "reason": "ci.yml verify job and release.yml smoke the bundled workflow-script-host.cjs under Node 22 --permission."
+    },
+    {
       "script": "test:native",
+      "platforms": ["darwin"],
+      "areas": ["apple", "release"],
       "reason": "ci.yml apple job and release.yml run the Apple Foundation Models Swift package tests."
     },
     {
       "script": "test:form-fill:native",
+      "platforms": ["darwin"],
+      "areas": ["apple", "release"],
       "reason": "ci.yml apple job and release.yml run the CUA-S1 form-fill Swift package tests."
     },
     {
       "script": "test:e2e:diagnostics:production",
+      "platforms": ["darwin"],
+      "areas": ["release"],
       "reason": "release.yml macos-e2e-diagnostics job verifies the production-profile diagnostics support workflow."
     },
     {
       "script": "test:e2e:diagnostics:production:run",
+      "platforms": ["darwin"],
+      "areas": ["desktop"],
       "reason": "ci.yml verify job runs production-profile diagnostics against the restored build."
     },
     {
       "script": "test:e2e:diagnostics:packaged",
+      "platforms": ["darwin"],
+      "areas": ["release"],
       "reason": "release.yml verifies diagnostics in the signed packaged macOS app."
     },
     {
       "script": "test:subagents:migration:packaged",
+      "platforms": ["darwin"],
+      "areas": ["release"],
       "reason": "release.yml verifies reboot-safe subagent migration in the signed packaged macOS app."
     },
     {
       "script": "test:design-md:packaged",
+      "platforms": ["darwin"],
+      "areas": ["release"],
       "reason": "release.yml verifies the DESIGN.md linter in the signed packaged macOS app."
+    }
+  ],
+  "linuxOnlyTestFiles": [
+    {
+      "file": "main/application-lifecycle-core.test.ts",
+      "reason": "Linux desktop platform contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/desktop-cli-core.test.ts",
+      "reason": "Linux desktop CLI contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/handlers/bots-platform-contract.test.ts",
+      "reason": "Linux bots platform capability contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/handlers/window-controls.test.ts",
+      "reason": "Linux window controls handler contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/aiden-remote-platform-contract.test.ts",
+      "reason": "Linux Aiden Remote platform contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/application-menu-core.test.ts",
+      "reason": "Linux application menu platform contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/computer-use/platform.test.ts",
+      "reason": "Linux computer-use platform gating contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/dictation-platform.test.ts",
+      "reason": "Linux dictation platform contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/host-platform-capabilities.test.ts",
+      "reason": "Host platform capabilities table contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/models-dev-live-app-policy.test.ts",
+      "reason": "Linux live-app models.dev policy contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/secure-storage-core.test.ts",
+      "reason": "Linux secure-storage backend selection contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/services/telegram/telegram-bot-binding-platform.test.ts",
+      "reason": "Linux Telegram bot-binding platform contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/windows/main-window-options.test.ts",
+      "reason": "Linux main window options contract verified by test:linux-contracts."
+    },
+    {
+      "file": "main/windows/pill-window-platform.test.ts",
+      "reason": "Linux pill window platform contract verified by test:linux-contracts."
+    },
+    {
+      "file": "renderer/shared/window-chrome.test.ts",
+      "reason": "Linux window chrome contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/global-shortcuts-portal.test.mjs",
+      "reason": "Linux XDG GlobalShortcuts portal native helper test verified by test:linux-native."
+    },
+    {
+      "file": "scripts/linux-computer-use-host-preflight.test.mjs",
+      "reason": "Linux computer-use host preflight contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-electron-role-probe/cleanup.test.mjs",
+      "reason": "Linux SELinux Electron role probe cleanup contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-electron-role-probe/verify.test.mjs",
+      "reason": "Linux SELinux Electron role probe verification contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-managed-payload.test.mjs",
+      "reason": "Linux managed payload packaging contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-payload-inventory.test.mjs",
+      "reason": "Linux payload inventory contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-protected-ipc-probe/cleanup.test.mjs",
+      "reason": "Linux SELinux protected IPC probe cleanup contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-protected-ipc-probe/verify.test.mjs",
+      "reason": "Linux SELinux protected IPC probe verification contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-selinux-boundary-probe/cleanup.test.mjs",
+      "reason": "Linux SELinux boundary probe cleanup contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/linux-selinux-boundary-probe/verify.test.mjs",
+      "reason": "Linux SELinux boundary probe verification contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/native-c-build-core.test.mjs",
+      "reason": "Linux native C helper build contract verified by test:linux-contracts."
+    },
+    {
+      "file": "scripts/secret-service-authority.test.mjs",
+      "reason": "Linux Secret Service authority native helper test verified by test:linux-native."
+    },
+    {
+      "file": "scripts/verify-linux-package.test.mjs",
+      "reason": "Linux package verification contract verified by test:linux-contracts."
     }
   ],
   "manual": [

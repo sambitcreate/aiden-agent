@@ -12,7 +12,11 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { AREA_NAMES } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
-import { isDarwinDivergentE2ESpec, readE2ESpecMap } from "./ci-related-tests.mjs";
+import {
+  isDarwinDivergentE2ESpec,
+  isDarwinDivergentUnitTest,
+  readE2ESpecMap,
+} from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import {
   PROJECT_ROOT,
@@ -1175,6 +1179,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   const subagentSmokeVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
   );
+  const workflowSmokeVerify = jobs.verify.steps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
+  );
   const diagnosticsVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production:run",
   );
@@ -1183,8 +1190,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
       rebuildVerifyNative > restoreVerify &&
       smokeVerify > rebuildVerifyNative &&
       subagentSmokeVerify > rebuildVerifyNative &&
+      workflowSmokeVerify > rebuildVerifyNative &&
       diagnosticsVerify > rebuildVerifyNative,
-    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes and production diagnostics",
+    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes, workflow worker smoke, and production diagnostics",
   );
   const linuxDistStep = jobs.linux.steps.find(
     (step) => step.name === "Build, install, and verify Linux distributions",
@@ -1273,6 +1281,73 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
   );
 });
 
+test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Darwin-divergent unit tests", () => {
+  const registry = readRegistry();
+  const nonMacLanes = registry.lanes.filter((lane) => lane.name !== "macos");
+  const misplaced = [];
+  for (const lane of nonMacLanes) {
+    for (const file of lane.files) {
+      if (isDarwinDivergentUnitTest(file)) {
+        misplaced.push(`${lane.name}:${file}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    misplaced,
+    [],
+    `Darwin-divergent unit tests must belong to lanes.macos: ${misplaced.join(", ")}`,
+  );
+
+  const syntheticUnitFiles = {
+    "main/services/skip-darwin.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "darwin" }, () => {});\n',
+    "main/services/skip-apfs.test.ts":
+      'import test from "node:test";\ntest("x", async (t) => { if (!(await caseInsensitive(dir))) { t.skip("case-sensitive"); return; } });\n',
+    "main/services/darwin-assert.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } });\n',
+    "main/services/win-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform === "win32" }, () => {});\n',
+    "main/services/linux-only-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "linux" }, () => {});\n',
+    "main/services/env-cleanup.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") delete env.__CF_USER_TEXT_ENCODING; });\n',
+  };
+  const readSyntheticUnit = (file) => {
+    if (file in syntheticUnitFiles) return syntheticUnitFiles[file];
+    throw new Error(`missing ${file}`);
+  };
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-darwin.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-apfs.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-assert.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/win-skip.test.ts", { readFile: readSyntheticUnit }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/env-cleanup.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+});
+
 test("Pullfrog uses immutable action source and frozen local runtime with OIDC", async () => {
   const { jobs } = parse(await readFile(pullfrogWorkflowUrl, "utf8"));
   const job = jobs.pullfrog;
@@ -1336,19 +1411,46 @@ test("every release build and publisher requires main even on manual dispatch", 
   assert.ok(e2eStep, "release macos-e2e job must run sharded Electron E2E");
   assert.equal(e2eStep["continue-on-error"], undefined);
 
+  const macosBuildModelCatalogIndex = jobs["macos-build"].steps.findIndex(
+    (step) => step.run === "npm run test:model-catalog",
+  );
+  assert.ok(
+    macosBuildModelCatalogIndex >= 0,
+    "release macos-build job must run npm run test:model-catalog",
+  );
+  assert.equal(
+    jobs["macos-build"].steps[macosBuildModelCatalogIndex]["continue-on-error"],
+    undefined,
+  );
+
   const diagSteps = jobs["macos-e2e-diagnostics"].steps;
   const workerSmokeIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
+  );
+  const workflowWorkerSmokeIndex = diagSteps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
   );
   const prodDiagIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production",
   );
   assert.ok(
-    workerSmokeIndex >= 0 && prodDiagIndex > workerSmokeIndex,
-    "release macos-e2e-diagnostics job must run subagent worker smoke and production diagnostics",
+    workerSmokeIndex >= 0 &&
+      workflowWorkerSmokeIndex > workerSmokeIndex &&
+      prodDiagIndex > workflowWorkerSmokeIndex,
+    "release macos-e2e-diagnostics job must run subagent worker smoke, workflow script worker smoke, and production diagnostics",
   );
   assert.equal(diagSteps[workerSmokeIndex]["continue-on-error"], undefined);
+  assert.equal(diagSteps[workflowWorkerSmokeIndex]["continue-on-error"], undefined);
   assert.equal(diagSteps[prodDiagIndex]["continue-on-error"], undefined);
+
+  const linuxReleaseVerifyStep = jobs["linux-release"].steps.find((step) =>
+    String(step.run ?? "").includes("npm run test:linux-contracts"),
+  );
+  assert.ok(
+    linuxReleaseVerifyStep &&
+      String(linuxReleaseVerifyStep.run).includes("npm run test:model-catalog"),
+    "release linux-release job must run npm run test:model-catalog",
+  );
 });
 
 test("server-bundle workflow runs CLI tests on a keyless bundle before building and packing the keyed tarball", async () => {
@@ -1360,6 +1462,11 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
       String(step.run ?? "").includes("npm run cli:build") &&
       String(step.run ?? "").includes("npm --prefix packages/cli test"),
   );
+  const workerSmokeIndex = steps.findIndex(
+    (step) =>
+      step.run ===
+      "node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs",
+  );
   const keyedDistIndex = steps.findIndex((step) => step.run === "npm run cli:dist");
   const packIndex = steps.findIndex((step) =>
     String(step.run ?? "").includes("npm pack ./packages/cli"),
@@ -1368,10 +1475,21 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
   assert.equal(steps[keylessTestIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
   assert.doesNotMatch(steps[keylessTestIndex].run, /AIDEN_POSTHOG_PROJECT_KEY/u);
   assert.ok(
-    keyedDistIndex > keylessTestIndex,
-    "keyed cli:dist build must follow keyless CLI test execution",
+    workerSmokeIndex > keylessTestIndex && keyedDistIndex > workerSmokeIndex,
+    "server-bundle must smoke keyless workflow-script-host.cjs before keyed cli:dist build",
   );
+  assert.equal(steps[workerSmokeIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
+  assert.equal(steps[workerSmokeIndex]["continue-on-error"], undefined);
   assert.ok(packIndex > keyedDistIndex, "npm pack must follow keyed cli:dist build");
+
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    cliDockerfile,
+    /RUN node scripts\/workflow-script-worker-smoke\.mjs packages\/cli\/dist\/app\/workflow-script-host\.cjs/u,
+  );
 });
 
 const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";

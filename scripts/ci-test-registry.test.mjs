@@ -12,6 +12,7 @@ import {
   collectSourceTests,
   discoverCliTestFiles,
   discoverIosUiTests,
+  discoverSmokeScripts,
   discoverSwiftPackages,
   discoverTestFiles,
   parseIosUiTestSource,
@@ -1028,6 +1029,88 @@ test("root package.json test:* scripts and build:native fail closed when unwired
   assert.throws(
     () => validateRegistry({ registry: missingManualScript }),
     /Manual script allowlist references a missing or unsupported package script: test:deleted-packaged-check/u,
+  );
+});
+
+test("standalone *-smoke.* scripts are discovered and fail closed when unwired", () => {
+  const discoveredSmoke = discoverSmokeScripts();
+  assert.ok(discoveredSmoke.includes("scripts/workflow-script-worker-smoke.mjs"));
+  assert.ok(discoveredSmoke.includes("scripts/run-foreground-file-tools-smoke.mjs"));
+  assert.ok(!discoveredSmoke.some((file) => file.includes("/fixtures/")));
+
+  assert.throws(
+    () =>
+      validateRegistry({
+        discoveredSmokeScripts: [...discoveredSmoke, "scripts/example-smoke.mjs"],
+      }),
+    /never run in CI: \["scripts\/example-smoke\.mjs"\]/u,
+  );
+});
+
+test("workflowScripts require verified platforms and areas matching parsed workflows", () => {
+  const missingPlatforms = structuredClone(readRegistry());
+  delete missingPlatforms.workflowScripts[0].platforms;
+  assert.throws(
+    () => validateRegistry({ registry: missingPlatforms }),
+    /must declare non-empty platforms/u,
+  );
+
+  const wrongPlatforms = structuredClone(readRegistry());
+  const linuxNative = wrongPlatforms.workflowScripts.find(
+    (entry) => entry.script === "test:linux-native",
+  );
+  linuxNative.platforms = ["darwin", "linux"];
+  assert.throws(() => validateRegistry({ registry: wrongPlatforms }), /platforms mismatch/u);
+
+  const wrongAreas = structuredClone(readRegistry());
+  const catalogEntry = wrongAreas.workflowScripts.find(
+    (entry) => entry.script === "test:model-catalog",
+  );
+  catalogEntry.areas = ["desktop"];
+  assert.throws(() => validateRegistry({ registry: wrongAreas }), /areas mismatch/u);
+});
+
+test("non-macos unit lanes reject Darwin-divergent unit tests and Linux-only workflow tests require linuxOnlyTestFiles without darwin branches", () => {
+  const misplacedRegistry = structuredClone(readRegistry());
+  const macosLane = misplacedRegistry.lanes.find((lane) => lane.name === "macos");
+  const coreGitLane = misplacedRegistry.lanes.find((lane) => lane.name === "core-git");
+  macosLane.files = macosLane.files.filter(
+    (file) => file !== "main/services/download-quarantine.test.ts",
+  );
+  coreGitLane.files.push("main/services/download-quarantine.test.ts");
+  assert.throws(
+    () => validateRegistry({ registry: misplacedRegistry }),
+    /Darwin-divergent unit test files must belong to the "macos" lane: \["core-git:main\/services\/download-quarantine\.test\.ts"\]/u,
+  );
+
+  const missingLinuxOnly = structuredClone(readRegistry());
+  missingLinuxOnly.linuxOnlyTestFiles = missingLinuxOnly.linuxOnlyTestFiles.filter(
+    (entry) => entry.file !== "scripts/verify-linux-package.test.mjs",
+  );
+  assert.throws(
+    () => validateRegistry({ registry: missingLinuxOnly }),
+    /covered only by Linux-gated workflowScripts.*scripts\/verify-linux-package\.test\.mjs/u,
+  );
+
+  const staleLinuxOnly = structuredClone(readRegistry());
+  staleLinuxOnly.linuxOnlyTestFiles.push({
+    file: "renderer/components/window-controls.test.tsx",
+    reason: "stale now that window-controls runs in test:serial",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: staleLinuxOnly }),
+    /no longer Linux-only workflow tests.*renderer\/components\/window-controls\.test\.tsx/u,
+  );
+
+  assert.throws(
+    () =>
+      validateRegistry({
+        readFile: (relativePath) =>
+          relativePath === "scripts/verify-linux-package.test.mjs"
+            ? 'if (process.platform === "darwin") { assert.ok(true); }\n'
+            : undefined,
+      }),
+    /Linux-only workflow test files branch on darwin.*scripts\/verify-linux-package\.test\.mjs/u,
   );
 });
 

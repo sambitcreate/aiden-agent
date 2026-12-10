@@ -675,20 +675,32 @@ function tokenizePlatformExpr(expr) {
   return tokens;
 }
 
+function asTruthiness(value) {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") return value.length > 0;
+  if (value === undefined) return false;
+  return UNKNOWN;
+}
+
 function kleeneNot(value) {
-  if (typeof value === "boolean") return !value;
+  const truth = asTruthiness(value);
+  if (typeof truth === "boolean") return !truth;
   return UNKNOWN;
 }
 
 function kleeneAnd(left, right) {
-  if (left === false || right === false) return false;
-  if (left === true && right === true) return true;
+  const l = asTruthiness(left);
+  const r = asTruthiness(right);
+  if (l === false || r === false) return false;
+  if (l === true && r === true) return true;
   return UNKNOWN;
 }
 
 function kleeneOr(left, right) {
-  if (left === true || right === true) return true;
-  if (left === false && right === false) return false;
+  const l = asTruthiness(left);
+  const r = asTruthiness(right);
+  if (l === true || r === true) return true;
+  if (l === false && r === false) return false;
   return UNKNOWN;
 }
 
@@ -1059,6 +1071,191 @@ export function isDarwinDivergentE2ESpec(specFile, { readFile } = {}) {
     if (companionSource !== null && sourceHasDarwinDivergence(companionSource)) return true;
   }
   return false;
+}
+
+function extractIfBranch(text, closeParen) {
+  const afterCond = skipSpace(text, closeParen + 1);
+  let bodyText = "";
+  let afterBody = afterCond;
+  if (text[afterCond] === "{") {
+    const closeBrace = findMatchingDelimiter(text, afterCond);
+    if (closeBrace !== -1) {
+      bodyText = text.slice(afterCond + 1, closeBrace);
+      afterBody = skipSpace(text, closeBrace + 1);
+    }
+  } else {
+    const semi = text.indexOf(";", afterCond);
+    if (semi !== -1) {
+      bodyText = text.slice(afterCond, semi + 1);
+      afterBody = skipSpace(text, semi + 1);
+    }
+  }
+  let elseBodyText = "";
+  const hasElse = /^else\b/u.test(text.slice(afterBody));
+  if (hasElse) {
+    const afterElse = skipSpace(text, afterBody + 4);
+    if (text[afterElse] === "{") {
+      const closeBrace = findMatchingDelimiter(text, afterElse);
+      if (closeBrace !== -1) {
+        elseBodyText = text.slice(afterElse + 1, closeBrace);
+      }
+    } else {
+      const semi = text.indexOf(";", afterElse);
+      if (semi !== -1) {
+        elseBodyText = text.slice(afterElse, semi + 1);
+      }
+    }
+  }
+  return { bodyText, hasElse, elseBodyText };
+}
+
+function branchHasTestEffect(bodyText) {
+  return /\b(?:assert|expect|throw)\b/u.test(bodyText) || /\.skip\s*\(/u.test(bodyText);
+}
+
+function collectStringRanges(text) {
+  const ranges = [];
+  for (let cursor = 0; cursor < text.length; ) {
+    const ch = text[cursor];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const end = skipStringLiteral(text, cursor);
+      ranges.push([cursor, end]);
+      cursor = end;
+      continue;
+    }
+    cursor += 1;
+  }
+  return ranges;
+}
+
+function isInsideRanges(index, ranges) {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const [start, end] = ranges[mid];
+    if (index < start) hi = mid - 1;
+    else if (index >= end) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+function unitSourceHasDarwinDivergence(source) {
+  const text = stripComments(String(source ?? ""));
+  const stringRanges = collectStringRanges(text);
+  const linuxEnv = { platform: "linux", hostEnv: {} };
+  linuxEnv.bindings = collectPlatformBindings(text, linuxEnv);
+  const darwinHostedEnv = { platform: "darwin", hostEnv: {} };
+  darwinHostedEnv.bindings = collectPlatformBindings(text, darwinHostedEnv);
+
+  // 1. Node test options `{ skip: <expr> }` that skip on Linux while running on darwin.
+  for (const match of text.matchAll(/\bskip\s*:/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    let cursor = skipSpace(text, match.index + match[0].length);
+    const start = cursor;
+    let depth = 0;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (ch === '"' || ch === "'" || ch === "`") {
+        cursor = skipStringLiteral(text, cursor);
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") {
+        depth += 1;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (ch === "," && depth === 0) {
+        break;
+      }
+      cursor += 1;
+    }
+    const skipExpr = text.slice(start, cursor).trim();
+    if (!skipExpr) continue;
+    const onLinux = asTruthiness(evaluatePlatformExpr(skipExpr, linuxEnv));
+    const onDarwin = asTruthiness(evaluatePlatformExpr(skipExpr, darwinHostedEnv));
+    if (onLinux === true && onDarwin !== true) return true;
+  }
+
+  // 2. APFS / case-insensitive volume skips and `if (...)` branches that diverge on darwin.
+  for (const match of text.matchAll(/\bif\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const condExpr = text.slice(openParen + 1, closeParen);
+    const { bodyText, hasElse, elseBodyText } = extractIfBranch(text, closeParen);
+
+    if (
+      /\bcaseInsensitive\s*\(/u.test(condExpr) &&
+      (/\.skip\s*\(/u.test(bodyText) || /\breturn\s*;/u.test(bodyText))
+    ) {
+      return true;
+    }
+
+    const onLinux = evaluatePlatformExpr(condExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(condExpr, darwinHostedEnv);
+    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin) {
+      continue;
+    }
+    if (onDarwin === true && onLinux === false) {
+      if (branchHasTestEffect(bodyText)) {
+        return true;
+      }
+      continue;
+    }
+    // `onLinux === true && onDarwin === false`: skip/return aborting on Linux, or `else` with darwin assertions.
+    if (
+      /\.skip\s*\(/u.test(bodyText) ||
+      /\breturn\s*;/u.test(bodyText) ||
+      (hasElse && branchHasTestEffect(elseBodyText))
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Any spread `...(cond ? a : b)` that omits array items or object assertions on Linux while keeping them on darwin.
+  for (const match of text.matchAll(/\.\.\.\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const spreadExpr = text.slice(openParen + 1, closeParen);
+    const onLinux = evaluatePlatformExpr(spreadExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(spreadExpr, darwinHostedEnv);
+    if (
+      onLinux?.emptyCollection === true &&
+      onDarwin !== UNKNOWN &&
+      onDarwin?.emptyCollection !== true
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isDarwinDivergentUnitTest(testFile, { readFile } = {}) {
+  const normalized = posix(testFile);
+  const source = readSpecText(normalized, readFile);
+  if (source === null) return false;
+  return unitSourceHasDarwinDivergence(source);
+}
+
+export function unitTestHasDarwinPlatformBranch(testFile, { readFile } = {}) {
+  const normalized = posix(testFile);
+  const source = readSpecText(normalized, readFile);
+  if (source === null) return false;
+  if (unitSourceHasDarwinDivergence(source)) return true;
+  const text = stripComments(source);
+  return /\bprocess\.platform\s*(?:===|!==|==|!=)\s*["'`]darwin["'`]|["'`]darwin["'`]\s*(?:===|!==|==|!=)\s*process\.platform\b/u.test(
+    text,
+  );
 }
 
 // Prose documents (docs/*.md, README.md and the like) feed no import graph.
