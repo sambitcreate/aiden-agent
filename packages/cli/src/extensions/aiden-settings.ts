@@ -4,7 +4,7 @@
  * (main/services/types.ts) so Phase 3 desktop interop reads the same fields.
  */
 
-import { atomicJson, readJson, acquireLease } from "../state.ts";
+import { atomicJson, readJson, readJsonAsync, acquireLease } from "../state.ts";
 import { join } from "node:path";
 
 export interface AidenCliSettings {
@@ -17,7 +17,7 @@ export function aidenSettingsPath(agentDir: string): string {
   return join(agentDir, "aiden.json");
 }
 
-function normalizeSettings(value: unknown): AidenCliSettings {
+export function normalizeAidenSettings(value: unknown): AidenCliSettings {
   if (typeof value !== "object" || value === null) return {};
   const source = value as Record<string, unknown>;
   const settings: AidenCliSettings = {};
@@ -37,7 +37,11 @@ function normalizeSettings(value: unknown): AidenCliSettings {
 }
 
 export function readAidenSettings(agentDir: string): AidenCliSettings {
-  return normalizeSettings(readJson(aidenSettingsPath(agentDir), {}));
+  return normalizeAidenSettings(readJson(aidenSettingsPath(agentDir), {}));
+}
+
+export async function readAidenSettingsAsync(agentDir: string): Promise<AidenCliSettings> {
+  return normalizeAidenSettings(await readJsonAsync(aidenSettingsPath(agentDir), {}));
 }
 
 export function writeAidenSettings(agentDir: string, settings: AidenCliSettings): void {
@@ -46,7 +50,7 @@ export function writeAidenSettings(agentDir: string, settings: AidenCliSettings)
   try {
     atomicJson(file, {
       ...readJson<Record<string, unknown>>(file, {}),
-      ...normalizeSettings(settings),
+      ...normalizeAidenSettings(settings),
     });
   } finally {
     release();

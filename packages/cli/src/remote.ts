@@ -43,7 +43,7 @@ import {
   createUsageStore,
   createEmptyUsageDatabase,
 } from "../../../main/services/usage-store-core.js";
-import { JsonStore, readJson, atomicJson } from "./state.ts";
+import { JsonStore, readJsonAsync, atomicJsonAsync } from "./state.ts";
 import { createCliWorkspaceApplication } from "./workspace-application.ts";
 import type { createDaemonChats } from "./daemon-chats.ts";
 import type { createCliScheduler } from "./schedules.ts";
@@ -365,6 +365,7 @@ export async function createCliRemote(
   const operations = new JsonStore<AidenIdempotencySnapshot>(
     join(agentDir, "remote-operations.json"),
     new AidenIdempotencyLedger().snapshot(),
+    { compact: true },
   );
   const idempotency = new AidenIdempotencyLedger(await operations.load());
   const persistIdempotency = (snapshot: AidenIdempotencySnapshot) => operations.save(snapshot);
@@ -697,8 +698,8 @@ export async function createCliRemote(
             }),
         }),
         usage: createUsageStore({
-          load: async () => readJson(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
-          save: async (value) => atomicJson(join(agentDir, "usage.json"), value),
+          load: () => readJsonAsync(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
+          save: (value) => atomicJsonAsync(join(agentDir, "usage.json"), value, { compact: true }),
         }),
         speech: speech.service,
         settle: () => {

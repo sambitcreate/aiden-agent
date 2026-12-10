@@ -69,16 +69,17 @@ import {
   withReadableImages,
 } from "../../../main/services/attachment-contract.js";
 import { createCliModelRuntime } from "./providers.ts";
-import { acquireLease, JsonStore, readJson } from "./state.ts";
+import { acquireLeaseAsync, JsonStore, readJson } from "./state.ts";
 import { deleteCliBotSubagentHistory } from "./bot-subagents.ts";
 import { createCliBackgroundSubagents } from "./background-subagents.ts";
 import { DaemonGenerationRun, DaemonTurnOwner } from "./daemon-turn-lifecycle.ts";
 import { createDaemonApprovals } from "./daemon-approvals.ts";
 import {
   workspaceStore,
-  accessFor,
-  accessForWorkspace,
+  accessForAsync,
+  accessForWorkspaceAsync,
   assertCliWorkspaceFolderPresent,
+  type AccessTier,
   type CliWorkspace,
 } from "./workspaces.ts";
 import {
@@ -371,12 +372,17 @@ export function createDaemonChats(agentDir: string) {
       if (options.usageSource === "chat" && !options.botAudienceId) {
         backgroundSubagents.resumeChat(params.chatId);
       }
-      let releaseFile: () => void;
+      let releaseFile: () => Promise<void>;
       try {
-        releaseFile = acquireLease(sessionPath(params.chatId));
+        releaseFile = await acquireLeaseAsync(sessionPath(params.chatId));
       } catch (error) {
         admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId);
         throw error;
+      }
+      if (!turns.accepting || owner.isDestroyed()) {
+        admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId);
+        await releaseFile();
+        return false;
       }
       const entry = new DaemonGenerationRun<AgentSession>({
         streamId,
@@ -384,7 +390,11 @@ export function createDaemonChats(agentDir: string) {
         workspaceId: params.workspaceId,
       });
       // Each step runs whatever an earlier one threw: idle waiters and shutdown read `settled` as all of them.
-      const cleanUp = () => {
+      // Release the file lease before freeing turn custody so a follow-up turn never observes the old lock.
+      let cleanedUp = false;
+      const cleanUp = async () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         const failures: unknown[] = [];
         for (const step of [
           () => activity.settle(streamId),
@@ -392,17 +402,16 @@ export function createDaemonChats(agentDir: string) {
           releaseFile,
         ]) {
           try {
-            step();
+            await step();
           } catch (error) {
             failures.push(error);
           }
         }
+        turns.release(params.chatId, entry);
         entry.markReleased();
         if (failures.length) throw failures[0];
       };
-      const release = () => {
-        if (turns.release(params.chatId, entry)) cleanUp();
-      };
+      const release = () => cleanUp();
       let handedOff: boolean;
       try {
         handedOff = turns.handoff(
@@ -417,17 +426,16 @@ export function createDaemonChats(agentDir: string) {
         );
       } catch (error) {
         // Registration failed partway, so nothing will ever run or release this entry.
-        turns.release(params.chatId, entry);
         admission.releaseMatching(params.chatId, options.turnId ?? streamId, owner.documentId);
         try {
-          cleanUp();
+          await cleanUp();
         } catch {
           /* The registration failure is the one to report. */
         }
         throw error;
       }
       if (!handedOff) {
-        releaseFile();
+        await releaseFile();
         return false;
       }
       void perform(streamId, params, owner, options, entry)
@@ -525,12 +533,15 @@ export function createDaemonChats(agentDir: string) {
               requireCanonicalPath: true,
             })
           : undefined;
-      const initialAccess = botAdmission ? "full" : accessForWorkspace(agentDir, workspace.id);
+      const initialAccess: AccessTier = botAdmission
+        ? "full"
+        : await accessForWorkspaceAsync(agentDir, workspace.id);
+      let latestWorkspaceAccess: AccessTier = initialAccess;
       if (
         unattended &&
         (!workspace.folderPath ||
           initialAccess !== "full" ||
-          accessFor(agentDir, workspace.folderPath) !== "full")
+          (await accessForAsync(agentDir, workspace.folderPath)) !== "full")
       )
         throw new Error("Unattended generation requires explicitly granted full workspace access.");
       const hasWorkspaceAccess = Boolean(
@@ -593,10 +604,12 @@ export function createDaemonChats(agentDir: string) {
           return;
         }
         if (pinnedWorkspaceRoot) await assertCanonicalDirectoryIdentity(pinnedWorkspaceRoot);
-        const currentTier = accessForWorkspace(agentDir, workspace.id);
-        if (unattended && (currentTier !== "full" || accessFor(agentDir, cwd) !== "full"))
+        const currentTier = await accessForWorkspaceAsync(agentDir, workspace.id);
+        const currentPathTier = await accessForAsync(agentDir, cwd);
+        latestWorkspaceAccess = currentTier;
+        if (unattended && (currentTier !== "full" || currentPathTier !== "full"))
           throw new Error("The unattended workspace authority was revoked.");
-        if (currentTier === "none" || accessFor(agentDir, cwd) === "none")
+        if (currentTier === "none" || currentPathTier === "none")
           throw new Error("Workspace instruction access changed. Start a new response.");
         signal?.throwIfAborted();
       };
@@ -641,7 +654,7 @@ export function createDaemonChats(agentDir: string) {
                     JSON.stringify({
                       id: workspace.id,
                       folderPath: workspace.folderPath ?? null,
-                      permission: accessForWorkspace(agentDir, workspace.id),
+                      permission: latestWorkspaceAccess,
                     }),
                   )
                   .digest("hex")
@@ -876,9 +889,12 @@ export function createDaemonChats(agentDir: string) {
                   const tier = botAdmission
                     ? "full"
                     : hasWorkspaceAccess
-                      ? accessForWorkspace(agentDir, workspace.id)
+                      ? await accessForWorkspaceAsync(agentDir, workspace.id)
                       : "none";
-                  if (tier === "none" || (!botAdmission && accessFor(agentDir, cwd) === "none"))
+                  if (
+                    tier === "none" ||
+                    (!botAdmission && (await accessForAsync(agentDir, cwd)) === "none")
+                  )
                     return { block: true, reason: "Workspace tools are disabled." };
                   if (
                     !botAdmission &&
@@ -953,8 +969,8 @@ export function createDaemonChats(agentDir: string) {
                   if (
                     outcome !== "allowed" ||
                     JSON.stringify(event.input) !== original ||
-                    accessForWorkspace(agentDir, workspace.id) === "none" ||
-                    accessFor(agentDir, cwd) === "none"
+                    (await accessForWorkspaceAsync(agentDir, workspace.id)) === "none" ||
+                    (await accessForAsync(agentDir, cwd)) === "none"
                   )
                     return {
                       block: true,

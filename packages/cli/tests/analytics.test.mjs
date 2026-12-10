@@ -1153,3 +1153,29 @@ test("a real crash keeps its exit code and message, and waits at most the flush 
     );
   }
 });
+
+test("updateServerAnalyticsStateAsync retries contended consent lock without blocking the event loop", async (t) => {
+  const agentDir = agentDirFor(t, allowed);
+  const holder = await holdConsentLock(t, agentDir);
+  let ticks = 0;
+  const timer = setInterval(() => {
+    ticks += 1;
+  }, 5);
+  try {
+    const pending = api.updateServerAnalyticsStateAsync(
+      agentDir,
+      (state) => ({ ...state, installId: NEW_ID }),
+      2_000,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.ok(ticks >= 3, `expected event loop to keep ticking while waiting, saw ${ticks} ticks`);
+    holder.resume();
+    await holder.closed;
+    const updated = await pending;
+    assert.equal(updated.installId, NEW_ID);
+    assert.equal(readState(agentDir).installId, NEW_ID);
+  } finally {
+    clearInterval(timer);
+    holder.resume();
+  }
+});
