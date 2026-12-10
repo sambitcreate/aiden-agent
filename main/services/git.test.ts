@@ -172,8 +172,128 @@ test("unpushed commits count what no remote holds, and an unreadable branch is n
   await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
   assert.equal(await service.managedWorktreeUnpushedCommits(repository, "work"), 0);
 
+  // Branch with an explicit upstream counts commits ahead of that upstream directly.
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["branch", "--set-upstream-to=origin/main", "work"]);
+  assert.equal(await service.managedWorktreeUnpushedCommits(repository, "work"), 0);
+  await git(repository, ["checkout", "work"]);
+  await fs.writeFile(path.join(repository, "LOCAL.md"), "ahead\n", "utf8");
+  await git(repository, ["add", "LOCAL.md"]);
+  await git(repository, ["commit", "-m", "local commit"]);
+  assert.equal(await service.managedWorktreeUnpushedCommits(repository, "work"), 1);
+
   // "Zero unpushed" lets a worktree be deleted, so a failed read must not say so.
   await assert.rejects(service.managedWorktreeUnpushedCommits(repository, "no-such-branch"));
+});
+
+test("managedWorktreeStates batches worktrees per repository, matches single-worktree counts, and fails closed on missing branches", async (t) => {
+  const repository = await createRepository(t);
+  const worktreesDir = await temporaryDirectory(t);
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+  // 1) Clean worktree pushed to origin/main
+  const cleanPath = path.join(worktreesDir, "wt-clean");
+  await git(repository, ["worktree", "add", "-b", "feat-clean", cleanPath, "HEAD"]);
+
+  // 2) Dirty worktree (modified + untracked) pushed to origin/main
+  const dirtyPath = path.join(worktreesDir, "wt-dirty");
+  await git(repository, ["worktree", "add", "-b", "feat-dirty", dirtyPath, "HEAD"]);
+  await fs.writeFile(path.join(dirtyPath, "UNTRACKED.txt"), "hello\n", "utf8");
+
+  // 3) Unpushed worktree with explicit upstream tracking origin/main
+  const unpushedUpstreamPath = path.join(worktreesDir, "wt-unpushed-up");
+  await git(repository, [
+    "worktree",
+    "add",
+    "-b",
+    "feat-unpushed-up",
+    unpushedUpstreamPath,
+    "HEAD",
+  ]);
+  await git(unpushedUpstreamPath, ["branch", "--set-upstream-to=origin/main", "feat-unpushed-up"]);
+  await fs.writeFile(path.join(unpushedUpstreamPath, "UP.txt"), "1\n", "utf8");
+  await git(unpushedUpstreamPath, ["add", "UP.txt"]);
+  await git(unpushedUpstreamPath, ["commit", "-m", "ahead of upstream"]);
+
+  // 4) Unpushed worktree without upstream (2 commits ahead of all remotes)
+  const unpushedNoUpPath = path.join(worktreesDir, "wt-unpushed-noup");
+  await git(repository, ["worktree", "add", "-b", "feat-unpushed-noup", unpushedNoUpPath, "HEAD"]);
+  await fs.writeFile(path.join(unpushedNoUpPath, "A.txt"), "1\n", "utf8");
+  await git(unpushedNoUpPath, ["add", "A.txt"]);
+  await git(unpushedNoUpPath, ["commit", "-m", "local 1"]);
+  await fs.writeFile(path.join(unpushedNoUpPath, "B.txt"), "2\n", "utf8");
+  await git(unpushedNoUpPath, ["add", "B.txt"]);
+  await git(unpushedNoUpPath, ["commit", "-m", "local 2"]);
+
+  // Count git subprocess invocations via a thin wrapper to verify repository batching.
+  const spawnLog = path.join(worktreesDir, "git-spawns.log");
+  const wrapper = path.join(worktreesDir, "git-count-wrapper.mjs");
+  await fs.writeFile(
+    wrapper,
+    [
+      "#!/usr/bin/env node",
+      "import { appendFileSync } from 'node:fs';",
+      "import { spawnSync } from 'node:child_process';",
+      `appendFileSync(${JSON.stringify(spawnLog)}, process.argv.slice(2).join(' ') + '\\n');`,
+      "const result = spawnSync('git', process.argv.slice(2), { env: process.env, stdio: 'inherit' });",
+      "if (result.error) throw result.error;",
+      "process.exit(result.status ?? 1);",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  const service = new GitService({ cacheTtlMs: 0, gitBinary: wrapper });
+  const targets = [
+    { repositoryPath: repository, worktreePath: cleanPath, branch: "feat-clean" },
+    { repositoryPath: repository, worktreePath: dirtyPath, branch: "feat-dirty" },
+    {
+      repositoryPath: repository,
+      worktreePath: unpushedUpstreamPath,
+      branch: "feat-unpushed-up",
+    },
+    { repositoryPath: repository, worktreePath: unpushedNoUpPath, branch: "feat-unpushed-noup" },
+    { repositoryPath: repository, worktreePath: cleanPath, branch: "no-such-branch" },
+  ];
+
+  const batched = await service.managedWorktreeStates(targets);
+  assert.deepEqual(batched[0], { uncommitted: 0, unpushed: 0 });
+  assert.deepEqual(batched[1], { uncommitted: 1, unpushed: 0 });
+  assert.deepEqual(batched[2], { uncommitted: 0, unpushed: 1 });
+  assert.deepEqual(batched[3], { uncommitted: 0, unpushed: 2 });
+  assert.equal(batched[4], null, "missing branch fails closed so gitStateKnown becomes false");
+
+  // Confirm exact parity with single-worktree methods for valid targets.
+  const plainService = new GitService({ cacheTtlMs: 0 });
+  for (let index = 0; index < 4; index += 1) {
+    const target = targets[index]!;
+    const [dirty, unpushed] = await Promise.all([
+      plainService.managedWorktreeDirtyState(target.repositoryPath, target.worktreePath),
+      plainService.managedWorktreeUnpushedCommits(target.repositoryPath, target.branch),
+    ]);
+    assert.deepEqual(batched[index], { uncommitted: dirty.uncommitted, unpushed });
+  }
+
+  // Verify shared repo discovery + for-each-ref ran once for the whole group.
+  const spawns = (await fs.readFile(spawnLog, "utf8")).trim().split("\n").filter(Boolean);
+  const revParseSpawns = spawns.filter((line) => line.startsWith("rev-parse "));
+  const forEachRefSpawns = spawns.filter((line) => line.startsWith("for-each-ref "));
+  assert.equal(revParseSpawns.length, 1, "repository discovery runs once per repositoryPath");
+  assert.equal(forEachRefSpawns.length, 1, "for-each-ref runs once per repositoryPath");
+  assert.ok(spawns.length <= 10, `expected <= 10 git spawns for 5 targets, saw ${spawns.length}`);
+
+  // Aborted signal spawns zero processes and returns all null.
+  const beforeAbortCount = spawns.length;
+  const aborted = new AbortController();
+  aborted.abort();
+  const skipped = await service.managedWorktreeStates(targets, { signal: aborted.signal });
+  assert.deepEqual(skipped, [null, null, null, null, null]);
+  const afterAbortSpawns = (await fs.readFile(spawnLog, "utf8")).trim().split("\n").filter(Boolean);
+  assert.equal(
+    afterAbortSpawns.length,
+    beforeAbortCount,
+    "aborted batch spawns zero git processes",
+  );
 });
 
 async function persistRemovalJournal(

@@ -1094,3 +1094,221 @@ test("picture hashes are read once per transcript", () => {
   assert.deepEqual([...imageHashes(`"sha256": "${hash}" "sha256": "${hash}"`)], [hash]);
   assert.equal(imageHashes(`"sha256": "short"`).size, 0);
 });
+
+test("an expired scan budget skips remaining Git probes and marks unprobed worktrees unknown-git-state", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-budget-git-"));
+  try {
+    // 1) Pre-exhausted budget (entry cap hit during walk) skips batch worktreeGitStates completely.
+    for (let index = 0; index < 20; index += 1) {
+      const target = path.join(root, "logs", `entry-${index}.log`);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, Buffer.alloc(128, 0x61));
+    }
+    let batchCalls = 0;
+    let singleCalls = 0;
+    const preExhausted = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-1"), workspace("ws-2")],
+      listChats: async () => [],
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => {
+        singleCalls += 1;
+        return { uncommitted: 0, unpushed: 0 };
+      },
+      worktreeGitStates: async () => {
+        batchCalls += 1;
+        return [
+          { uncommitted: 0, unpushed: 0 },
+          { uncommitted: 0, unpushed: 0 },
+        ];
+      },
+      readTranscript: async () => undefined,
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => NOW,
+      limits: { maxEntries: 5, maxDurationMs: 60_000 },
+    });
+    const report = await preExhausted.refresh();
+    assert.equal(report.scan.truncated, true);
+    assert.equal(batchCalls, 0, "pre-exhausted budget skips batch Git probes");
+    assert.equal(singleCalls, 0, "pre-exhausted budget skips single Git probes");
+    assert.equal(report.worktrees.length, 2);
+    for (const entry of report.worktrees) {
+      assert.equal(entry.protected, true);
+      assert.equal(entry.protectionReason, "unknown-git-state");
+    }
+    preExhausted.dispose();
+
+    // 2) Time budget expiring mid-scan aborts worktreeGitStates signal and marks unprobed worktrees unknown-git-state.
+    let signalAborted = false;
+    const timedOut = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-a"), workspace("ws-b")],
+      listChats: async () => [],
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => ({ uncommitted: 0, unpushed: 0 }),
+      worktreeGitStates: async (targets, options) => {
+        await new Promise<void>((resolve) => {
+          if (options?.signal?.aborted) {
+            signalAborted = true;
+            resolve();
+            return;
+          }
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              signalAborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+          setTimeout(resolve, 2_000);
+        });
+        return targets.map((_, index) => (index === 0 ? { uncommitted: 0, unpushed: 0 } : null));
+      },
+      readTranscript: async () => undefined,
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      limits: { maxEntries: 100_000, maxDurationMs: 25 },
+    });
+    const timedReport = await timedOut.refresh();
+    assert.equal(signalAborted, true, "maxDurationMs aborts the batch Git probe signal");
+    assert.equal(timedReport.scan.truncated, true);
+    assert.equal(
+      timedReport.worktrees.find((entry) => entry.workspaceId === "ws-a")?.protected,
+      false,
+    );
+    const unprobed = timedReport.worktrees.find((entry) => entry.workspaceId === "ws-b");
+    assert.equal(unprobed?.protected, true);
+    assert.equal(unprobed?.protectionReason, "unknown-git-state");
+    timedOut.dispose();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("worktreeGitStates batches scan probes while describeThreads bounds concurrent transcript reads", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-batch-"));
+  try {
+    const sharedHash = "a".repeat(64);
+    const uniqueHash = "b".repeat(64);
+    const sharedImgPath = path.join(root, "chats", "images", "aa", sharedHash);
+    const uniqueImgPath = path.join(root, "chats", "images", "bb", uniqueHash);
+    await fs.mkdir(path.dirname(sharedImgPath), { recursive: true });
+    await fs.mkdir(path.dirname(uniqueImgPath), { recursive: true });
+    await fs.writeFile(sharedImgPath, Buffer.alloc(16_384, 0x41));
+    await fs.writeFile(uniqueImgPath, Buffer.alloc(8_192, 0x42));
+    // Hard-link shared image into create-images; threads must still win attribution.
+    await fs.mkdir(path.join(root, "create-images"), { recursive: true });
+    await fs.link(sharedImgPath, path.join(root, "create-images", "dup.bin"));
+
+    const chats: ChatMeta[] = [];
+    for (let index = 0; index < 24; index += 1) {
+      const id = `chat-${String(index).padStart(2, "0")}`;
+      chats.push(chat(id, { updatedAt: NOW - (100 + index) * DAY }));
+      const body =
+        index === 0
+          ? JSON.stringify({ sha256: sharedHash, extra: { sha256: uniqueHash } })
+          : index === 1
+            ? JSON.stringify({ sha256: sharedHash })
+            : JSON.stringify({ text: `message-${index}` });
+      await fs.writeFile(path.join(root, "chats", `${id}.json`), body, "utf8");
+    }
+
+    let inFlightTranscripts = 0;
+    let peakTranscripts = 0;
+    let batchCalls = 0;
+    let singleCalls = 0;
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-1"), workspace("ws-2"), workspace("ws-3")],
+      listChats: async () => chats,
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => {
+        singleCalls += 1;
+        return { uncommitted: 0, unpushed: 0 };
+      },
+      worktreeGitStates: async (targets) => {
+        batchCalls += 1;
+        return targets.map((_, index) => ({
+          uncommitted: index === 1 ? 2 : 0,
+          unpushed: index === 2 ? 1 : 0,
+        }));
+      },
+      readTranscript: async (filePath) => {
+        inFlightTranscripts += 1;
+        peakTranscripts = Math.max(peakTranscripts, inFlightTranscripts);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        try {
+          return await fs.readFile(filePath);
+        } finally {
+          inFlightTranscripts -= 1;
+        }
+      },
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => NOW,
+      limits: { maxEntries: 100_000, maxDurationMs: 10_000 },
+    });
+
+    const report = await service.refresh();
+    assert.equal(batchCalls, 1, "scan uses worktreeGitStates in one batched call");
+    assert.equal(
+      singleCalls,
+      0,
+      "scan does not fall back to worktreeGitState when batch port exists",
+    );
+    assert.ok(
+      peakTranscripts > 1,
+      `expected concurrent transcript reads, saw peak ${peakTranscripts}`,
+    );
+    assert.ok(
+      peakTranscripts <= 16,
+      `expected bounded transcript reads <= 16, saw ${peakTranscripts}`,
+    );
+
+    // Shared image is not counted for either chat-00 or chat-01; unique image is counted only for chat-00.
+    const chat0 = report.threads.find((entry) => entry.chatId === "chat-00")!;
+    const chat1 = report.threads.find((entry) => entry.chatId === "chat-01")!;
+    assert.equal(
+      chat0.bytes,
+      (await allocated(root, "chats/chat-00.json")) +
+        (await allocated(root, `chats/images/bb/${uniqueHash}`)),
+    );
+    assert.equal(chat1.bytes, await allocated(root, "chats/chat-01.json"));
+    // Hard-linked file was counted under threads, so artifacts (create-images) gets 0.
+    assert.equal(report.categories.find((entry) => entry.id === "artifacts")?.bytes ?? 0, 0);
+
+    // Worktree protection reflects batched states.
+    assert.equal(report.worktrees.find((entry) => entry.workspaceId === "ws-1")?.protected, false);
+    assert.equal(
+      report.worktrees.find((entry) => entry.workspaceId === "ws-2")?.protectionReason,
+      "uncommitted",
+    );
+    assert.equal(
+      report.worktrees.find((entry) => entry.workspaceId === "ws-3")?.protectionReason,
+      "unpushed",
+    );
+    service.dispose();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
