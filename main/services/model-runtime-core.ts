@@ -201,7 +201,7 @@ export function withPinnedBotProviderAuth(
             throw new Error("Pinned Bot provider auth cannot be reused for another model.");
           }
           const requestModel = auth.auth.baseUrl ? { ...model, baseUrl: auth.auth.baseUrl } : model;
-          let headers =
+          const headers =
             auth.auth.headers || options?.headers
               ? { ...(options?.headers ?? {}), ...(auth.auth.headers ?? {}) }
               : undefined;

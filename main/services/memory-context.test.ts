@@ -109,9 +109,14 @@ test("recall is exact-scope and remember writes only after its tool executes", a
       anchorMessageId: "message-a",
     },
   });
-  const recall = extension.tools?.find(({ name }) => name === RECALL_MEMORY_TOOL_NAME)!;
-  const remember = extension.tools?.find(({ name }) => name === REMEMBER_MEMORY_TOOL_NAME)!;
-  const forget = extension.tools?.find(({ name }) => name === FORGET_MEMORY_TOOL_NAME)!;
+  const requireTool = (name: string) => {
+    const tool = extension.tools?.find((candidate) => candidate.name === name);
+    assert.ok(tool, `expected memory tool ${name}`);
+    return tool;
+  };
+  const recall = requireTool(RECALL_MEMORY_TOOL_NAME);
+  const remember = requireTool(REMEMBER_MEMORY_TOOL_NAME);
+  const forget = requireTool(FORGET_MEMORY_TOOL_NAME);
 
   const recalled = await recall.execute("recall", { query: "release notes" });
   assert.match(
@@ -150,7 +155,8 @@ test("live policy disables tools retained by an already-running turn", async (t)
     scope: { kind: "workspace", id: "workspace-a" },
     enabled: async () => enabled,
   });
-  const recall = extension.tools?.find(({ name }) => name === RECALL_MEMORY_TOOL_NAME)!;
+  const recall = extension.tools?.find(({ name }) => name === RECALL_MEMORY_TOOL_NAME);
+  assert.ok(recall);
   enabled = false;
   await assert.rejects(recall.execute("recall", { query: "anything" }), /disabled/u);
 });
@@ -176,7 +182,8 @@ test("headless memory is read-only and cancellation commits no proposed fact", a
       anchorMessageId: "message-a",
     },
   });
-  const remember = attended.tools?.find(({ name }) => name === REMEMBER_MEMORY_TOOL_NAME)!;
+  const remember = attended.tools?.find(({ name }) => name === REMEMBER_MEMORY_TOOL_NAME);
+  assert.ok(remember);
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(
@@ -205,7 +212,8 @@ test("recall distinguishes approved facts from unapproved transcript metadata", 
     },
   ]);
   const extension = await createMemoryExtension({ store, scope });
-  const recall = extension.tools?.find(({ name }) => name === RECALL_MEMORY_TOOL_NAME)!;
+  const recall = extension.tools?.find(({ name }) => name === RECALL_MEMORY_TOOL_NAME);
+  assert.ok(recall);
   const result = await recall.execute("recall", { query: "cobalt release" });
   const text = result.content[0]?.type === "text" ? result.content[0].text : "";
   assert.match(text, /Owner-approved fact: The cobalt release is Wednesday/u);

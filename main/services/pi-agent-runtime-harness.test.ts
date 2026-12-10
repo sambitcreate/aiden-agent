@@ -753,7 +753,6 @@ test("registry descriptors and critical faults remain operation-scoped snapshots
   const registry = new PiAgentRuntimeExtensionRegistry();
   registry.register(extension);
   let reentry: Promise<unknown> | undefined;
-  let harness!: PiAgentRuntimeHarness;
   const fixture = testHarness([fauxAssistantMessage("reply")], {
     extensions: registry.snapshot(),
     onFault: (fault) => {
@@ -762,7 +761,7 @@ test("registry descriptors and critical faults remain operation-scoped snapshots
       }
     },
   });
-  harness = fixture.harness;
+  const harness: PiAgentRuntimeHarness = fixture.harness;
   extension.onEvent = () => {
     mutatedEvents += 1;
   };
@@ -934,11 +933,11 @@ test("managed run commits an assistant tool plan before executing effects", asyn
 
 test("codemode nested calls retain approval, schema validation, sequential execution and durable effect ownership", async (t) => {
   const effectStore = await effectStoreFixture(t);
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const trace: string[] = [];
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -967,7 +966,7 @@ test("codemode nested calls retain approval, schema validation, sequential execu
     },
   };
   const events: string[] = [];
-  ({ harness } = await managedTestHarness(
+  const { harness } = await managedTestHarness(
     [
       fauxAssistantMessage(
         [
@@ -989,7 +988,8 @@ test("codemode nested calls retain approval, schema validation, sequential execu
       beforeToolCall: async ({ toolCall }) =>
         toolCall.name === "write_file" ? { block: true, reason: "Denied by user" } : undefined,
     },
-  ));
+  );
+  harnessRef.current = harness;
   harness.subscribe((event) => {
     if (event.type === "tool_execution_start" || event.type === "tool_execution_end")
       events.push(`${event.type}:${event.toolCallId}`);
@@ -1050,7 +1050,6 @@ test("codemode cannot recover from a nested effect whose terminal persistence fa
     }
     return finish(input);
   };
-  let harness!: PiAgentRuntimeHarness;
   let mutations = 0;
   const codemode = createPiCodemodeTool({
     tools: () => harness.state.tools,
@@ -1081,7 +1080,7 @@ test("codemode cannot recover from a nested effect whose terminal persistence fa
     ],
     { tools: [write, codemode], effects: { store: effectStore, chatId: "nested-failure" } },
   );
-  harness = prepared.harness;
+  const harness: PiAgentRuntimeHarness = prepared.harness;
   const outcome = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "run", timestamp: 1 },
@@ -1094,10 +1093,10 @@ test("codemode cannot recover from a nested effect whose terminal persistence fa
 });
 
 test("nested result redaction removes stale structured data before the script receives it", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -1110,7 +1109,7 @@ test("nested result redaction removes stale structured data before the script re
       details: null,
     }),
   };
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage(
         [
@@ -1129,7 +1128,8 @@ test("nested result redaction removes stale structured data before the script re
           ? { content: [{ type: "text", text: "redacted" }] }
           : undefined,
     },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   const result = harness.state.messages.find(
     (message) => message.role === "toolResult" && message.toolName === "codemode",
@@ -1143,10 +1143,10 @@ test("nested result redaction removes stale structured data before the script re
 });
 
 test("nested MCP calls hand the script their full result while the parent transcript stays bounded", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const long = `HEAD${"x".repeat(120_000)}TAIL`;
   const remote: AgentTool = Object.assign(
@@ -1163,7 +1163,7 @@ test("nested MCP calls hand the script their full result while the parent transc
     },
     { codemode: true },
   );
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage(
         [
@@ -1176,7 +1176,8 @@ test("nested MCP calls hand the script their full result while the parent transc
       fauxAssistantMessage("done"),
     ],
     { initialState: { tools: [remote, codemode] } },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   const result = harness.state.messages.find(
     (message) => message.role === "toolResult" && message.toolName === "codemode",
@@ -1190,10 +1191,10 @@ test("nested MCP calls hand the script their full result while the parent transc
 });
 
 test("nested call arguments are retained within per-call and per-script budgets that reset for each parent", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -1205,7 +1206,7 @@ test("nested call arguments are retained within per-call and per-script budgets 
   // Each call's arguments serialize to exactly 7000 UTF-8 bytes ({"path":"…"} adds 11 bytes, "é" is two).
   const script =
     'for (const size of [6989, 6989, 6989, 6989, 6989]) await tools.read_file({path:"x".repeat(size)}); await tools.read_file({path:"é".repeat(4100)});';
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage([fauxToolCall("codemode", { code: script }, { id: "first" })], {
         stopReason: "toolUse",
@@ -1223,7 +1224,8 @@ test("nested call arguments are retained within per-call and per-script budgets 
       fauxAssistantMessage("done"),
     ],
     { initialState: { tools: [read, codemode] } },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   const nested = (id: string) => {
     const message = harness.state.messages.find(
@@ -1245,11 +1247,11 @@ test("nested call arguments are retained within per-call and per-script budgets 
 });
 
 test("nested termination fences tool calls already queued by a script", async () => {
-  let harness!: PiAgentRuntimeHarness;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
   let calls = 0;
   const codemode = createPiCodemodeTool({
-    tools: () => harness.state.tools,
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.state.tools,
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const read: AgentTool = {
     name: "read_file",
@@ -1261,7 +1263,7 @@ test("nested termination fences tool calls already queued by a script", async ()
       return { content: [{ type: "text", text: "stop" }], details: null, terminate: true };
     },
   };
-  ({ harness } = testHarness(
+  const { harness } = testHarness(
     [
       fauxAssistantMessage(
         [
@@ -1274,7 +1276,8 @@ test("nested termination fences tool calls already queued by a script", async ()
       fauxAssistantMessage("must not continue"),
     ],
     { initialState: { tools: [read, codemode] } },
-  ));
+  );
+  harnessRef.current = harness;
   await harness.prompt("run");
   assert.equal(calls, 1);
   assert.equal(harness.state.messages.filter((message) => message.role === "assistant").length, 1);
@@ -4224,7 +4227,6 @@ test("the meter's projection breaks static context down and lists tools deferred
     },
     { codemode: true, discovery: { namespace: "docs", label: "Documents" } },
   );
-  let harness!: PiAgentRuntimeHarness;
   const codemode = createPiCodemodeTool({
     tools: () => harness.getCallableTools(),
     executeTool: (...args) => harness.executeNestedToolCall(...args),
@@ -4239,7 +4241,7 @@ test("the meter's projection breaks static context down and lists tools deferred
       pressures.push(chatContextPressureFromProjection(projection, options));
     },
   });
-  harness = prepared.harness;
+  const harness: PiAgentRuntimeHarness = prepared.harness;
   const outcome = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "measure", timestamp: 1 },
@@ -4791,7 +4793,7 @@ test(
 
 test("host preparation failures remain closed, including explicit host faults concurrent with Stop", async () => {
   for (const concurrentStop of [false, true]) {
-    let stop: (() => void) | undefined;
+    const stopRef: { current?: () => void } = {};
     const tool = declarePiRuntimeReplay(
       {
         name: "prepare_next_turn",
@@ -4814,14 +4816,14 @@ test("host preparation failures remain closed, including explicit host faults co
         tools: [tool],
         prepareNextTurnWithContext: async () => {
           if (concurrentStop) {
-            stop?.();
+            stopRef.current?.();
             throw new PiAgentRuntimeHostError("PRIVATE_HOST_CANARY", "policy");
           }
           throw new Error("PRIVATE_HOST_CANARY");
         },
       },
     );
-    stop = () => harness.abort();
+    stopRef.current = () => harness.abort();
     const outcome = await harness.runManaged({
       kind: "append-and-run",
       message: { role: "user", content: "Inspect browser", timestamp: 1 },
@@ -4990,7 +4992,6 @@ test("AGENTS edits enter only the next logical model request and preserve the to
   );
   const prompts: string[] = [];
   const toolSets: string[][] = [];
-  let providerCore!: ReturnType<typeof createFauxCore>;
   const { core, harness } = await managedTestHarness(
     [
       fauxAssistantMessage([fauxToolCall(tool.name, {})], { stopReason: "toolUse" }),
@@ -5010,7 +5011,7 @@ test("AGENTS edits enter only the next logical model request and preserve the to
       }),
     },
   );
-  providerCore = core;
+  const providerCore: ReturnType<typeof createFauxCore> = core;
   const result = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Run the edit", timestamp: 1 },
@@ -5049,7 +5050,6 @@ test("a design turn's canvas note reaches its first request and the journal, so 
     (error) => warnings.push(error),
   );
   const requests: string[] = [];
-  let providerCore!: ReturnType<typeof createFauxCore>;
   const { core, harness } = await managedTestHarness(
     [fauxAssistantMessage("Here is the layout.")],
     {
@@ -5061,7 +5061,7 @@ test("a design turn's canvas note reaches its first request and the journal, so 
       },
     },
   );
-  providerCore = core;
+  const providerCore: ReturnType<typeof createFauxCore> = core;
   const result = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Tighten it", timestamp: 3 },
@@ -5119,7 +5119,6 @@ test("a section patch the host declares durable is journaled where it was added 
     "safe",
   );
   const requests: string[] = [];
-  let providerCore!: ReturnType<typeof createFauxCore>;
   let patched = false;
   const { core, harness, session } = await managedTestHarness(
     [
@@ -5153,7 +5152,7 @@ test("a section patch the host declares durable is journaled where it was added 
       },
     },
   );
-  providerCore = core;
+  const providerCore: ReturnType<typeof createFauxCore> = core;
   const result = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Design it", timestamp: 1 },
@@ -5175,8 +5174,8 @@ test("a section patch the host declares durable is journaled where it was added 
 
 test("deferred MCP schemas stay outside provider requests while discovery and approved effects remain available", async (t) => {
   const store = await effectStoreFixture(t);
-  let harness!: PiAgentRuntimeHarness;
-  let providerCore!: ReturnType<typeof createFauxCore>;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
+  const providerCoreRef: { current?: ReturnType<typeof createFauxCore> } = {};
   const leaseRegistry = new McpConfigurationLeaseRegistry();
   const lease = leaseRegistry.acquire("docs");
   const toolSets: string[][] = [];
@@ -5204,8 +5203,8 @@ test("deferred MCP schemas stay outside provider requests while discovery and ap
   );
   const deferred = [remote];
   const codemode = createPiCodemodeTool({
-    tools: () => harness.getCallableTools(),
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.getCallableTools(),
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
   });
   const prepared = await managedTestHarness(
     [
@@ -5230,12 +5229,13 @@ test("deferred MCP schemas stay outside provider requests while discovery and ap
       },
       streamFn: (model, context, options) => {
         toolSets.push(getCurrentTools(context.messages).map((tool) => tool.name));
-        return providerCore.streamSimple(model, context, options);
+        return providerCoreRef.current!.streamSimple(model, context, options);
       },
     },
   );
-  harness = prepared.harness;
-  providerCore = prepared.core;
+  const harness = prepared.harness;
+  harnessRef.current = harness;
+  providerCoreRef.current = prepared.core;
   deferred.length = 0;
   remote.parameters = Type.Object({ changed: Type.Number() });
   assert.equal(
@@ -5345,8 +5345,8 @@ test("a persisted system-only prefix adds no hidden summary before bounded activ
 
 test("an MCP server that finished discovery after the turn started is searchable and callable through codemode", async (t) => {
   const store = await effectStoreFixture(t);
-  let harness!: PiAgentRuntimeHarness;
-  let providerCore!: ReturnType<typeof createFauxCore>;
+  const harnessRef: { current?: PiAgentRuntimeHarness } = {};
+  const providerCoreRef: { current?: ReturnType<typeof createFauxCore> } = {};
   const toolSets: string[][] = [];
   const approved: string[] = [];
   const late: AgentTool[] = [];
@@ -5372,8 +5372,8 @@ test("an MCP server that finished discovery after the turn started is searchable
     };
   });
   const codemode = createPiCodemodeTool({
-    tools: () => harness.getCallableTools(),
-    executeTool: (...args) => harness.executeNestedToolCall(...args),
+    tools: () => harnessRef.current!.getCallableTools(),
+    executeTool: (...args) => harnessRef.current!.executeNestedToolCall(...args),
     settled: () => arrived,
   });
   const prepared = await managedTestHarness(
@@ -5398,12 +5398,13 @@ test("an MCP server that finished discovery after the turn started is searchable
       },
       streamFn: (model, context, options) => {
         toolSets.push(getCurrentTools(context.messages).map((tool) => tool.name));
-        return providerCore.streamSimple(model, context, options);
+        return providerCoreRef.current!.streamSimple(model, context, options);
       },
     },
   );
-  harness = prepared.harness;
-  providerCore = prepared.core;
+  const harness = prepared.harness;
+  harnessRef.current = harness;
+  providerCoreRef.current = prepared.core;
   assert.deepEqual(
     harness.getCallableTools().map((tool) => tool.name),
     ["codemode"],
@@ -5470,7 +5471,6 @@ test("a loaded held-back tool a script can call runs and the reply finishes", as
     {},
   );
   const loading = createOnDemandTools([read, classify], new Set(["classify"]))!;
-  let harness!: PiAgentRuntimeHarness;
   const callable: string[][] = [];
   const prepared = await managedTestHarness(
     [
@@ -5493,7 +5493,7 @@ test("a loaded held-back tool a script can call runs and the reply finishes", as
       },
     },
   );
-  harness = prepared.harness;
+  const harness: PiAgentRuntimeHarness = prepared.harness;
   const outcome = await harness.runManaged({
     kind: "append-and-run",
     message: { role: "user", content: "Classify great", timestamp: 1 },

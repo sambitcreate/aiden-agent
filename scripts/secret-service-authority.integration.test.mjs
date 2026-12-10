@@ -1,4 +1,3 @@
-/* global process */
 import assert from "node:assert/strict";
 import { setTimeout, clearTimeout } from "node:timers";
 import { stat, writeFile } from "node:fs/promises";

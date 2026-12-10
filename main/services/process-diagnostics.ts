@@ -14,9 +14,9 @@ interface DiagnosticProcess {
   emitWarning(warning: string, type: string): void;
   kill(pid: number, signal: DiagnosticSignal): boolean;
   memoryUsage(): NodeJS.MemoryUsage;
-  on(event: string, listener: (...args: any[]) => void): this;
-  once(event: string, listener: (...args: any[]) => void): this;
-  removeListener(event: string, listener: (...args: any[]) => void): this;
+  on(event: string, listener: (...args: never[]) => void): this;
+  once(event: string, listener: (...args: never[]) => void): this;
+  removeListener(event: string, listener: (...args: never[]) => void): this;
   uptime(): number;
 }
 

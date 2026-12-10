@@ -107,13 +107,13 @@ export async function runCuaDriverCommand(
     let stderrBytes = 0;
     let settled = false;
     let terminationError: CuaDriverError | null = null;
-    let timeoutTimer: NodeJS.Timeout | undefined;
+    const timeoutTimerRef: { current?: NodeJS.Timeout } = {};
     let terminationPromise: Promise<void> | null = null;
 
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeoutTimer);
+      clearTimeout(timeoutTimerRef.current);
       options.signal?.removeEventListener("abort", abort);
       if (error) reject(error);
       else
@@ -138,7 +138,7 @@ export async function runCuaDriverCommand(
     };
     const abort = () =>
       terminate(new CuaDriverError("cancelled", "cua-driver request was cancelled."));
-    timeoutTimer = setTimeout(
+    timeoutTimerRef.current = setTimeout(
       () => terminate(new CuaDriverError("timeout", "cua-driver did not respond in time.", true)),
       options.timeoutMs ?? 5_000,
     );

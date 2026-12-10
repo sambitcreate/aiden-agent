@@ -1,4 +1,3 @@
-/* global process */
 // Test preload: traps every network and subprocess entry point and logs each
 // resolved module URL, per thread, to the file named by AIDEN_TEST_TRAP_LOG.
 // It proves the DESIGN.md lint worker stays offline and loads only the linter.

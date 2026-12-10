@@ -1,4 +1,3 @@
-/* global setTimeout */
 // A worker that posts ready, then answers each request after a short sleep.
 import { parentPort } from "node:worker_threads";
 

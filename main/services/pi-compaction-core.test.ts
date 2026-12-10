@@ -1550,8 +1550,7 @@ test("cancelling summary generation leaves the journal uncompacted", async () =>
   const session = await memorySession();
   const last = await appendCompressibleHistory(session, model);
   const before = await session.getEntries();
-  let coordinator!: PiCompactionCoordinator;
-  coordinator = new PiCompactionCoordinator({
+  const coordinator: PiCompactionCoordinator = new PiCompactionCoordinator({
     session,
     models,
     model,
@@ -1576,13 +1575,12 @@ test("cancellation racing checkpoint append restores the exact prior branch leaf
   const last = await appendCompressibleHistory(session, model);
   const priorLeaf = await session.getLeafId();
   const appendCompaction = session.appendCompaction.bind(session);
-  let coordinator!: PiCompactionCoordinator;
   session.appendCompaction = async (...args) => {
     const checkpointId = await appendCompaction(...args);
     coordinator.abort();
     return checkpointId;
   };
-  coordinator = new PiCompactionCoordinator({
+  const coordinator: PiCompactionCoordinator = new PiCompactionCoordinator({
     session,
     models,
     model,
@@ -1617,7 +1615,6 @@ for (const failure of [
     const priorLeaf = await session.getLeafId();
     const priorContext = await session.buildContext();
     const appendCompaction = session.appendCompaction.bind(session);
-    let coordinator!: PiCompactionCoordinator;
     session.appendCompaction = async (...args) => {
       if (failure === "before-append") throw new Error("private append failure");
       const checkpoint = await appendCompaction(...args);
@@ -1629,7 +1626,7 @@ for (const failure of [
       throw new Error("private reconstruction failure");
     };
     const events: PiCompactionEvent[] = [];
-    coordinator = new PiCompactionCoordinator({
+    const coordinator: PiCompactionCoordinator = new PiCompactionCoordinator({
       session,
       models,
       model,

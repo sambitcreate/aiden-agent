@@ -1,5 +1,3 @@
-/* global AbortController, clearTimeout, console, process, setTimeout */
-
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

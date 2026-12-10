@@ -1577,13 +1577,13 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           }),
         });
         activeHostFeed = hostFeed;
-        let seedInboxHintBaseline: (() => void) | undefined;
+        const seedInboxHintBaselineRef: { current?: () => void } = {};
         const inboxHints = new AidenRemoteInboxHintService({
-          onSubscribe: () => seedInboxHintBaseline?.(),
+          onSubscribe: () => seedInboxHintBaselineRef.current?.(),
         });
         activeInboxHints = inboxHints;
         const inboxHintTracker = createAidenRemoteInboxHintTracker(inboxHints, chats);
-        seedInboxHintBaseline = () => {
+        seedInboxHintBaselineRef.current = () => {
           void inboxHintTracker.seedBaseline();
         };
         const hostFeedChannels = new Set([

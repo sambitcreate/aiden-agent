@@ -281,8 +281,7 @@ class AbortOwnedWebSocketFactory {
     headers: Record<string, string>,
     callbacks: SdkWebSocketCallbacks,
   ): AbortOwnedWebSocket {
-    let socket!: AbortOwnedWebSocket;
-    socket = new AbortOwnedWebSocket(
+    const socket: AbortOwnedWebSocket = new AbortOwnedWebSocket(
       url,
       headers,
       callbacks,

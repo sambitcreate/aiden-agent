@@ -1745,7 +1745,7 @@ function inputFixture(
     messageId?: string;
   }>,
 ) {
-  let now = 1_000;
+  const now = 1_000;
   const calls: Array<Record<string, unknown>> = [];
   const service = new AidenRemoteStreamService({
     now: () => now,
@@ -2963,19 +2963,20 @@ test("image prompts cannot be authorized through a truncated Remote summary", as
 test("an older client's stream cancel stops a running Bot chat turn without the Bot stop route", async () => {
   // Bot chats run turns through the chat stream route, so a client that has not
   // adopted POST /bots/{id}/stop still stops the run with POST /streams/{id}/cancel.
-  let run: ReturnType<AidenRemoteStreamService["create"]> | undefined;
+  const runRef: { current?: ReturnType<AidenRemoteStreamService["create"]> } = {};
   const runStops: string[] = [];
   const service = new AidenRemoteStreamService({
     now: () => 1_000,
     cancel: (streamId) => {
       runStops.push(streamId);
       // The host run aborts and reports its own terminal back to the stream.
-      run?.owner.send("chat:done", { streamId, chat: { messages: [] } });
+      runRef.current?.owner.send("chat:done", { streamId, chat: { messages: [] } });
       return true;
     },
     approve: () => false,
   });
-  run = service.create("device-1", "stream-bot-1", "bot-chat-1", "turn-1");
+  const run = service.create("device-1", "stream-bot-1", "bot-chat-1", "turn-1");
+  runRef.current = run;
   run.owner.send("chat:delta", { streamId: "stream-bot-1", delta: "Working" });
 
   const cancelled = await service.cancel("device-1", "stream-bot-1", "older-client-stop-0001");

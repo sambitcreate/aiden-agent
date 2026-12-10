@@ -925,7 +925,7 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
           const peer = await owner(command.peerBotId);
           others.push(peer);
           changed.add(peer.botId);
-          let pair = state.pairs.find(
+          const pair = state.pairs.find(
             (pair) =>
               [pair.left.botId, pair.right.botId].includes(botId) &&
               [pair.left.botId, pair.right.botId].includes(peer.botId),

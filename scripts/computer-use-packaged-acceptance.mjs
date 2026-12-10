@@ -1,5 +1,3 @@
-/* global Buffer, console, process, setTimeout */
-
 import { spawn, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";

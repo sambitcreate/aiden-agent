@@ -17,8 +17,8 @@ COPY resources ./resources
 COPY native ./native
 COPY scripts ./scripts
 COPY packages/cli ./packages/cli
-COPY THIRD_PARTY_NOTICES.md ./
-RUN npm run build --prefix packages/cli && npm run type-check --prefix packages/cli
+COPY eslint.config.js THIRD_PARTY_NOTICES.md ./
+RUN npm run lint --prefix packages/cli && npm run build --prefix packages/cli && npm run type-check --prefix packages/cli
 
 RUN node scripts/build-subagent-file-mutator.mjs --test && node --test scripts/subagent-file-mutator.test.mjs && node scripts/build-subagent-shell-runner.mjs --test && node_modules/.bin/tsx --test main/services/subagents/subagent-shell-runner-io.test.ts
 

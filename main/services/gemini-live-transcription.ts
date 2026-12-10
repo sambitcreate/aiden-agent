@@ -88,7 +88,7 @@ class GeminiLiveTranscriptionManager {
     if (previous) this.cancelById(previous);
 
     const id = randomUUID();
-    let record: LiveRecord | undefined;
+    const recordRef: { current?: LiveRecord } = {};
     const ai = new GoogleGenAI({ apiKey: key });
     let rejectStartup = (_error: Error): void => {};
     const startupFailure = new Promise<never>((_resolve, reject) => {
@@ -108,20 +108,21 @@ class GeminiLiveTranscriptionManager {
           },
           callbacks: {
             onmessage: (message: LiveServerMessage) => {
-              if (record) this.onMessage(record, message);
+              if (recordRef.current) this.onMessage(recordRef.current, message);
             },
             onerror: (event: ErrorEvent) => {
               const error = errorFromEvent(event, "Gemini Live transcription failed.");
-              if (record) this.onFailure(record, error);
+              if (recordRef.current) this.onFailure(recordRef.current, error);
               else rejectStartup(error);
             },
             onclose: (event: CloseEvent) => {
               const error = errorFromEvent(event, "Gemini Live transcription closed unexpectedly.");
-              if (!record) {
+              if (!recordRef.current) {
                 rejectStartup(error);
-              } else if (!record.settled) {
-                if (record.finishing && record.transcript.fullText()) void this.settle(record);
-                else this.onFailure(record, error);
+              } else if (!recordRef.current.settled) {
+                if (recordRef.current.finishing && recordRef.current.transcript.fullText())
+                  void this.settle(recordRef.current);
+                else this.onFailure(recordRef.current, error);
               }
             },
           },
@@ -138,7 +139,7 @@ class GeminiLiveTranscriptionManager {
       throw error;
     }
 
-    record = {
+    const record: LiveRecord = {
       id,
       ownerKey: keyForOwner,
       owner,
@@ -151,11 +152,12 @@ class GeminiLiveTranscriptionManager {
       settled: false,
       removeOwnerInvalidation: () => {},
     };
+    recordRef.current = record;
     const ownerBound = bindOwnerInvalidation(
       record,
       owner,
       () => {
-        this.sessions.set(id, record!);
+        this.sessions.set(id, record);
         this.activeByOwner.set(keyForOwner, id);
       },
       () => this.cancelById(id),

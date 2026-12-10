@@ -1,5 +1,3 @@
-/* global Buffer, clearTimeout, process, setInterval, setTimeout */
-
 import { spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";

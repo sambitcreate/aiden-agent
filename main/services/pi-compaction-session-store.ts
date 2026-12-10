@@ -1484,8 +1484,7 @@ export class PiCompactionSessionStore {
     if (!SAFE_SESSION_ID.test(chatId)) {
       throw new Error("Invalid chat identity for the Pi compaction journal.");
     }
-    let guarded: Promise<void>;
-    guarded = recovery.then(() => {
+    const guarded: Promise<void> = recovery.then(() => {
       if (this.quarantined.get(chatId) === guarded) {
         this.quarantined.delete(chatId);
       }

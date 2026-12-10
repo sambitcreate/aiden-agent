@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/* global process, setTimeout, URL */
 /**
  * Protocol-faithful fake ACP agent for tests. It speaks real ACP over stdio
  * through the official SDK and follows scripted prompts:

@@ -18,8 +18,7 @@ function harness(
 ) {
   const requests: LiveRendererToolRequest[] = [];
   const cancels: string[] = [];
-  let broker: LiveRendererToolBroker;
-  broker = new LiveRendererToolBroker("s1", (event) => {
+  const broker: LiveRendererToolBroker = new LiveRendererToolBroker("s1", (event) => {
     if (event.type === "tool_cancel") {
       cancels.push(event.requestId);
       return;

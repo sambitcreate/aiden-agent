@@ -36,6 +36,7 @@ import {
 import {
   getCurrentSystemPrompt,
   getCurrentSystemMessage,
+  type Api,
   type AssistantMessage,
   type ImageContent,
   type ToolResultMessage,
@@ -230,7 +231,7 @@ export interface PiRuntimeContributionSnapshot {
 }
 
 export interface PiProviderRequestContext {
-  model: Model<any>;
+  model: Model<Api>;
   sessionId?: string;
   /** Secret-free curated options. Auth, callbacks, and the live signal are never exposed. */
   options: Readonly<AgentHarnessStreamOptions>;
@@ -239,12 +240,12 @@ export interface PiProviderRequestContext {
 export type PiProviderRequestPatch = AgentHarnessStreamOptionsPatch;
 
 export interface PiProviderPayloadContext {
-  model: Model<any>;
+  model: Model<Api>;
   payload: unknown;
 }
 
 export interface PiProviderResponseContext {
-  model: Model<any>;
+  model: Model<Api>;
   response: ProviderResponse;
 }
 

@@ -1,5 +1,3 @@
-/* global process */
-
 // A stand-in for the guest side of the driver bridge (`ssh … -- cua-driver mcp
 // --embedded --socket …`): MCP JSON-RPC on stdio over the shared fake 0.38.0
 // driver. Unlike Aiden's native bridge on the Mac, the guest's MCP proxy

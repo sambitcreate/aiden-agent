@@ -21,11 +21,11 @@ export function runLinuxTool(
 ): Promise<LinuxRunResult> {
   return new Promise((resolve) => {
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timerRef: { current?: ReturnType<typeof setTimeout> } = {};
     const finish = (result: LinuxRunResult) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      if (timerRef.current) clearTimeout(timerRef.current);
       resolve(result);
     };
     let child: ReturnType<typeof spawn>;
@@ -49,7 +49,7 @@ export function runLinuxTool(
     });
     child.on("error", (error) => finish({ kind: "spawn-error", error }));
     child.on("close", (code) => finish({ kind: "exit", code, stdout, stderr }));
-    timer = setTimeout(() => {
+    timerRef.current = setTimeout(() => {
       child.kill("SIGKILL");
       finish({ kind: "timeout" });
     }, options.timeoutMs);
@@ -92,11 +92,11 @@ export function runWlCopy(
 ): Promise<LinuxRunResult> {
   return new Promise((resolve) => {
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timerRef: { current?: ReturnType<typeof setTimeout> } = {};
     const finish = (result: LinuxRunResult) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      if (timerRef.current) clearTimeout(timerRef.current);
       resolve(result);
     };
     let child: ReturnType<typeof spawn>;
@@ -112,7 +112,7 @@ export function runWlCopy(
     }
     child.on("error", (error) => finish({ kind: "spawn-error", error }));
     child.on("exit", (code) => finish({ kind: "exit", code, stdout: "", stderr: "" }));
-    timer = setTimeout(() => {
+    timerRef.current = setTimeout(() => {
       child.kill("SIGKILL");
       finish({ kind: "timeout" });
     }, options.timeoutMs);

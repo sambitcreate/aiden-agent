@@ -162,8 +162,8 @@ class FakeElement {
     });
   }
   closest(selector: string): FakeElement | null {
-    for (let node: FakeElement | null = this; node; node = node.parent)
-      if (node.matches(selector)) return node;
+    if (this.matches(selector)) return this;
+    for (let node = this.parent; node; node = node.parent) if (node.matches(selector)) return node;
     return null;
   }
   querySelectorAll(selector: string): FakeElement[] {

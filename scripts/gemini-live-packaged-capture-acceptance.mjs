@@ -1,5 +1,3 @@
-/* global clearTimeout, console, process, setTimeout */
-
 import { spawn, execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

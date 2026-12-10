@@ -706,7 +706,7 @@ test("summarizeComputerUseApproval renders element vs coordinate and suffixes", 
 });
 
 test("ComputerUseGrantLedger happy path: prepare -> authorize -> consume", () => {
-  let revision = 1;
+  const revision = 1;
   const ledger = new ComputerUseGrantLedger("gen-1", () => revision);
   const args = { action: "click", element: 5, button: "left" } as never;
   const prepared = ledger.prepare(args);

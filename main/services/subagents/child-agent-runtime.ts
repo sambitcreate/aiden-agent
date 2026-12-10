@@ -356,7 +356,7 @@ export class SubagentRuntimeRegistry {
     }
     const { childId, sessionId } = childIdentity(spec.groupId, spec.childId);
     if (this.children.has(childId)) throw new Error("Subagent child identity was reused.");
-    let entry!: RegisteredSubagentChild;
+    const entryRef: { current?: RegisteredSubagentChild } = {};
     const isolatedRuntime =
       this.inferenceIsolation?.wrap(spec.runtime, {
         runId: spec.runId ?? childId,
@@ -474,7 +474,7 @@ export class SubagentRuntimeRegistry {
       // response for this child. It deliberately carries no response content,
       // headers, model metadata, or identity beyond the already-owned entry.
       onResponse: () => {
-        entry.providerResponseReceived = true;
+        if (entryRef.current) entryRef.current.providerResponseReceived = true;
       },
       beforeToolCall: spec.beforeToolCall,
       prepareNextTurnWithContext: spec.prepareNextTurnWithContext,
@@ -487,7 +487,7 @@ export class SubagentRuntimeRegistry {
         messages: spec.initialMessages ?? [],
       },
     });
-    entry = {
+    const entry: RegisteredSubagentChild = {
       ...(spec.runId ? { runId: spec.runId } : {}),
       agent,
       cancellation,
@@ -500,6 +500,7 @@ export class SubagentRuntimeRegistry {
       yieldingInference: false,
       cleanupPending: false,
     };
+    entryRef.current = entry;
     this.children.set(childId, entry);
 
     const cancel = (reason = new Error("Subagent task cancelled.")) => {

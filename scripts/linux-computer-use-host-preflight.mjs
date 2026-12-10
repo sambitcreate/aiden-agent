@@ -1,4 +1,3 @@
-/* global process */
 import { Buffer } from "node:buffer";
 import { closeSync, constants, openSync, readSync } from "node:fs";
 import { pathToFileURL } from "node:url";

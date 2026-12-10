@@ -5,7 +5,7 @@ import {
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { withoutMessageThreads } from "../../../main/services/pi-message-threads.js";
 import { createCliModelRuntime } from "./providers.ts";
 import { subagentWorkerSettingsManager } from "./daemon-session-settings.ts";
@@ -22,12 +22,20 @@ interface Start {
   messages: AgentMessage[];
   tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>;
 }
+type WorkerInboundMessage =
+  | Start
+  | { type: "cancel" }
+  | { type: "tool-result"; id: string; error?: string; result?: AgentToolResult<unknown> };
+
 let session: AgentSession | undefined,
   started = false,
   finished = false;
-const pending = new Map<string, { resolve(value: any): void; reject(error: Error): void }>();
-const send = (value: unknown) => {
-  if (process.connected) process.send?.(value as any);
+const pending = new Map<
+  string,
+  { resolve(value: AgentToolResult<unknown>): void; reject(error: Error): void }
+>();
+const send = (value: Record<string, unknown>) => {
+  if (process.connected) process.send?.(value);
 };
 process.on("disconnect", () => {
   if (!finished) {
@@ -35,16 +43,18 @@ process.on("disconnect", () => {
     process.exit(1);
   }
 });
-process.on("message", (message: any) => {
-  if (message?.type === "tool-result") {
+process.on("message", (raw: unknown) => {
+  if (!raw || typeof raw !== "object" || !("type" in raw)) return;
+  const message = raw as WorkerInboundMessage;
+  if (message.type === "tool-result") {
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id);
     if (message.error) request.reject(new Error(message.error));
-    else request.resolve(message.result);
-  } else if (message?.type === "cancel") {
+    else request.resolve(message.result as AgentToolResult<unknown>);
+  } else if (message.type === "cancel") {
     void session?.abort();
-  } else if (message?.type === "start" && !started) {
+  } else if (message.type === "start" && !started) {
     started = true;
     void run(message).catch((error) => {
       send({ type: "failure", message: error instanceof Error ? error.message : String(error) });
@@ -81,7 +91,7 @@ async function run(input: Start) {
               label: tool.name,
               parameters: Type.Unsafe(tool.parameters),
               execute: async (id, args) =>
-                new Promise<any>((resolve, reject) => {
+                new Promise<AgentToolResult<unknown>>((resolve, reject) => {
                   pending.set(id, { resolve, reject });
                   send({
                     type: "tool",

@@ -1,4 +1,3 @@
-/* global process */
 import { Buffer } from "node:buffer";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";

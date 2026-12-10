@@ -1024,7 +1024,7 @@ export class AidenRemoteChatProgressService {
     let running = false;
     let dirty = false;
     let unsubscribe = () => {};
-    let revalidate: ReturnType<typeof setInterval> | undefined;
+    const revalidateRef: { current?: ReturnType<typeof setInterval> } = {};
     let scheduled: ReturnType<typeof setTimeout> | undefined;
     const resumed =
       after > 0 && (epoch === undefined || epoch === this.epoch)
@@ -1040,19 +1040,19 @@ export class AidenRemoteChatProgressService {
     // Snapshots are full state, so a client that cannot keep up only needs the
     // newest of each kind: at most one per kind waits while the socket drains.
     const pending = new Map<ProgressEventType, ProgressSnapshot>();
-    let handle: CursorSseHandle | undefined;
+    const handleRef: { current?: CursorSseHandle } = {};
     const release = () => {
       if (closed) return;
       closed = true;
       unsubscribe();
-      if (revalidate) clearInterval(revalidate);
+      if (revalidateRef.current) clearInterval(revalidateRef.current);
       if (scheduled) clearTimeout(scheduled);
       pending.clear();
       if (this.subscribers.get(response)?.close === close) this.subscribers.delete(response);
     };
     const close = () => {
       release();
-      if (handle) handle.close();
+      if (handleRef.current) handleRef.current.close();
       else response.destroy();
     };
     const offer = (type: ProgressEventType, snapshot: ProgressSnapshot) => {
@@ -1109,7 +1109,7 @@ export class AidenRemoteChatProgressService {
           if (observesControls) await this.authorizeControls(deviceId, chatId);
           if (observesControls)
             offer("app_controls_changed", { revision: this.ports.events.appControlsRevision() });
-          handle?.wake();
+          handleRef.current?.wake();
         }
       } catch {
         close();
@@ -1132,7 +1132,7 @@ export class AidenRemoteChatProgressService {
       schedule();
     });
     this.subscribers.set(response, { deviceId, close });
-    handle = openCursorSse(response, {
+    handleRef.current = openCursorSse(response, {
       pull,
       onClose: release,
       headers: {
@@ -1147,7 +1147,7 @@ export class AidenRemoteChatProgressService {
     // rebuilt only when the chat publishes a change.
     // A check slower than the heartbeat is never stacked by the next tick.
     let revalidating = false;
-    revalidate = setInterval(() => {
+    revalidateRef.current = setInterval(() => {
       if (revalidating) return;
       revalidating = true;
       void (async () => {
@@ -1163,7 +1163,7 @@ export class AidenRemoteChatProgressService {
         }
       })();
     }, AIDEN_REMOTE_SSE_HEARTBEAT_MS);
-    revalidate.unref();
+    revalidateRef.current.unref();
   }
 
   private async authorizeControls(deviceId: string, chatId: string): Promise<void> {

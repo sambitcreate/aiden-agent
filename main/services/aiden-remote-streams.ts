@@ -2089,13 +2089,13 @@ export class AidenRemoteStreamService {
     // pulls one event at a time and stops while Node's writable buffer is
     // blocked, so a slow client holds at most one frame past the high-water
     // mark and never duplicates the journal into memory.
-    let handle: CursorSseHandle | undefined;
+    const handleRef: { current?: CursorSseHandle } = {};
     const subscriber: StreamSubscriber = {
-      flush: () => handle?.wake(),
-      close: () => handle?.close(),
+      flush: () => handleRef.current?.wake(),
+      close: () => handleRef.current?.close(),
     };
     stream.subscribers.add(subscriber);
-    handle = openCursorSse(response, {
+    handleRef.current = openCursorSse(response, {
       pull: () => {
         const firstSequence = stream.events[0]?.sequence ?? 1;
         if (needsGapSnapshot) {

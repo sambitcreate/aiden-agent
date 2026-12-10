@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/* global process, console */
 // Composes the README hero from the staged screenshots:
 //   node scripts/compose-readme-hero.mjs <desktop-window.png> <phone.png> <phone-bots.png> [out.png]
 // The desktop image is the page capture from `npm run readme:hero`; the phone images

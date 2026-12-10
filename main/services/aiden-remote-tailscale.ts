@@ -316,9 +316,9 @@ async function probeLoopbackHealth(target: string): Promise<boolean> {
   const endpoint = aidenTailscaleHealthEndpoint(target);
   return new Promise((resolve) => {
     let settled = false;
-    let request: ReturnType<typeof httpGet> | undefined;
+    const requestRef: { current?: ReturnType<typeof httpGet> } = {};
     const deadline = setTimeout(() => {
-      request?.destroy();
+      requestRef.current?.destroy();
       finish(false);
     }, HEALTH_TIMEOUT_MS);
     const finish = (healthy: boolean) => {
@@ -327,7 +327,7 @@ async function probeLoopbackHealth(target: string): Promise<boolean> {
       clearTimeout(deadline);
       resolve(healthy);
     };
-    request = httpGet(
+    const request = httpGet(
       endpoint,
       {
         headers: { accept: "application/json", connection: "close" },
@@ -340,7 +340,7 @@ async function probeLoopbackHealth(target: string): Promise<boolean> {
           const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           bytes += buffer.length;
           if (bytes > MAX_HEALTH_BYTES) {
-            request?.destroy();
+            requestRef.current?.destroy();
             finish(false);
             return;
           }
@@ -367,6 +367,7 @@ async function probeLoopbackHealth(target: string): Promise<boolean> {
         response.once("error", () => finish(false));
       },
     );
+    requestRef.current = request;
     request.once("timeout", () => {
       request.destroy();
       finish(false);

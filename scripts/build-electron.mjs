@@ -1,4 +1,3 @@
-/* global console, URL */
 import { build } from "esbuild";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import path from "node:path";

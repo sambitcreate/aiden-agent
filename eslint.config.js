@@ -21,6 +21,11 @@ const reactLegacyRefSelectors = (name, { includeRuntime = false } = {}) => {
   return selectors.join(", ");
 };
 
+const tsRecommendedRules = Object.assign(
+  {},
+  ...tsPlugin.configs["flat/recommended"].map((config) => config.rules ?? {}),
+);
+
 export default [
   {
     ignores: [
@@ -33,21 +38,22 @@ export default [
       ".agents/**",
       "resources/generative-ui/**",
       "packages/cli/dist/**",
+      "dist/**",
       "**/node_modules/**",
     ],
   },
   js.configs.recommended,
   {
-    files: [
-      "scripts/aiden-remote-*.mjs",
-      "packages/cli/**/*.mjs",
-      "scripts/ios-asc-monitor*.mjs",
-      "scripts/ios-live-activity-process-proof*.mjs",
-      "scripts/vendor-generative-ui-libs.mjs",
-      "tests/fixtures/**/*.mjs",
-    ],
+    files: ["*.js", "**/*.mjs"],
     languageOptions: {
       globals: { ...globals.node },
+    },
+  },
+  {
+    files: ["**/*.cjs"],
+    languageOptions: {
+      sourceType: "commonjs",
+      globals: { ...globals.node, ...globals.commonjs },
     },
   },
   {
@@ -59,6 +65,7 @@ export default [
     },
     plugins: { "@typescript-eslint": tsPlugin },
     rules: {
+      ...tsRecommendedRules,
       "no-unused-vars": "off",
       "@typescript-eslint/no-unused-vars": [
         "error",
@@ -97,9 +104,9 @@ export default [
     },
   },
   {
-    // The desktop MCP client is Pi's (`@earendil-works/pi-mcp`). The official
+    // The desktop and CLI MCP client is Pi's (`@earendil-works/pi-mcp`). The official
     // SDK stays only for code that hosts MCP servers (the ACP bridge).
-    files: ["main/**/*.{ts,tsx,mjs}", "renderer/**/*.{ts,tsx}"],
+    files: ["main/**/*.{ts,tsx,mjs}", "renderer/**/*.{ts,tsx}", "packages/cli/**/*.{ts,tsx,mjs}"],
     ignores: ["main/services/acp/**"],
     rules: {
       "no-restricted-imports": [

@@ -598,10 +598,12 @@ test("the block names each comment's attached picture, the element's markup, the
     LATER,
   );
   const block = designCommentsBlock(doc, queuedComments(doc, CHAT), { c2: "Design comment 2.png" });
-  const json = JSON.parse(block.slice(block.indexOf("["), block.lastIndexOf("]") + 1)) as Record<
-    string,
-    any
-  >[];
+  const json = JSON.parse(block.slice(block.indexOf("["), block.lastIndexOf("]") + 1)) as Array<{
+    picture?: string;
+    element: { html: string };
+    look?: string;
+    yourReply?: string;
+  }>;
   assert.equal(json[0]!.picture, undefined, "a comment whose picture did not go names none");
   assert.equal(json[1]!.picture, "Design comment 2.png");
   assert.match(block, /picture names the attached image of that comment's spot/u);

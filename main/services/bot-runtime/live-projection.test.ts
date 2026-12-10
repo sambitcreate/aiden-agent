@@ -100,27 +100,28 @@ async function start(
     projection?: Partial<BotLiveProjectionDeps>;
   } = {},
 ): Promise<Harness> {
-  let projection: BotLiveProjection | undefined;
+  const projectionRef: { current?: BotLiveProjection } = {};
   const service = await createBotSessionService({
     profileDir: tempProfile(),
     models: fauxModels.models,
     extension: recordingDeps(),
     resolveModel: async () => FAUX_MODEL_REF,
     knownBotIds: async () => new Set(["bot:a"]),
-    onStateChange: (botId, state) => projection?.notifyState(botId, state),
+    onStateChange: (botId, state) => projectionRef.current?.notifyState(botId, state),
     ...options.service,
   });
-  projection = createBotLiveProjection({
+  const projection = createBotLiveProjection({
     conversation: (botId) => service.conversation(botId),
     state: (botId) => service.state(botId),
     quietInputs: (botId, ids) => service.quietInputs(botId, ids),
     ...options.projection,
   });
+  projectionRef.current = projection;
   return {
     service,
     projection,
     async close() {
-      await projection!.close();
+      await projection.close();
       await service.shutdown();
     },
   };
@@ -407,18 +408,18 @@ test("a run that ends while its feed is still opening is reported settled, and n
   let held = true;
   const opened = new Promise<void>((resolve) => (release = resolve));
   const settled: Array<{ botId: string; kind: string }> = [];
-  let service: BotSessionRuntime | undefined;
+  const serviceRef: { current?: BotSessionRuntime } = {};
   const live = await start(fauxModels, {
     projection: {
       // Opening the feed waits until the turn is over.
       conversation: async (botId) => {
         if (held) await opened;
-        return service!.conversation(botId);
+        return serviceRef.current!.conversation(botId);
       },
       onRunSettled: (botId, state) => settled.push({ botId, kind: state.kind }),
     },
   });
-  service = live.service;
+  serviceRef.current = live.service;
   try {
     const sent = await live.service.send("bot:a", { text: "Quick one", requestId: "desk-1" });
     const outcome = await live.service.awaitReply(
@@ -488,17 +489,17 @@ test("a Bot paused while its feed is still opening reads paused, not running", a
   let held = true;
   const opened = new Promise<void>((resolve) => (release = resolve));
   const settled: string[] = [];
-  let service: BotSessionRuntime | undefined;
+  const serviceRef: { current?: BotSessionRuntime } = {};
   const live = await start(fauxModels, {
     projection: {
       conversation: async (botId) => {
         if (held) await opened;
-        return service!.conversation(botId);
+        return serviceRef.current!.conversation(botId);
       },
       onRunSettled: (_botId, state) => settled.push(state.kind),
     },
   });
-  service = live.service;
+  serviceRef.current = live.service;
   try {
     await live.service.send("bot:a", { text: "Take your time", requestId: "desk-1" });
     assert.equal((await live.service.pause("bot:a", "mac")).kind, "paused");
@@ -572,7 +573,7 @@ test("a running notice that joins a failed opening behind a notice that wasn't r
   const failure = new Error("the conversation closed while the feed opened");
   const settled: string[] = [];
   let reports = 0;
-  let service: BotSessionRuntime | undefined;
+  const serviceRef: { current?: BotSessionRuntime } = {};
   const live = await start(fauxModels, {
     // The test sends every state notice itself.
     service: { onStateChange: () => undefined },
@@ -584,7 +585,7 @@ test("a running notice that joins a failed opening behind a notice that wasn't r
           throw failure;
         }
         // The first feed follows the real conversation until the test ends its watch.
-        const real = await service!.conversation(botId);
+        const real = await serviceRef.current!.conversation(botId);
         return new Proxy(real, {
           get(target, property) {
             if (property === "watch") {
@@ -610,7 +611,7 @@ test("a running notice that joins a failed opening behind a notice that wasn't r
       },
     },
   });
-  service = live.service;
+  serviceRef.current = live.service;
   try {
     // A window keeps watching the Bot while its feed ends underneath it.
     const watching = await live.projection.subscribe("bot:a", recorder().sink);
@@ -1628,7 +1629,7 @@ test("a waiting question reaches subscribers and late joiners, and its answer re
 });
 
 test("needsYou agrees with the summary, with or without an open feed, and never reads the transcript", async () => {
-  let service: BotSessionRuntime | undefined;
+  const serviceRef: { current?: BotSessionRuntime } = {};
   let transcriptReads = 0;
   let issueOpen = false;
   let unavailable = false;
@@ -1636,16 +1637,16 @@ test("needsYou agrees with the summary, with or without an open feed, and never 
     projection: {
       conversation: async (botId) => {
         transcriptReads += 1;
-        return service!.conversation(botId);
+        return serviceRef.current!.conversation(botId);
       },
       state: async (botId) =>
         unavailable
           ? { kind: "unavailable", reason: "held_by_live_process" }
-          : service!.state(botId),
+          : serviceRef.current!.state(botId),
       issuePending: () => issueOpen,
     },
   });
-  service = live.service;
+  serviceRef.current = live.service;
   const agree = async (expected: boolean, label: string) => {
     const before = transcriptReads;
     const needsYou = await live.projection.needsYou("bot:a");
@@ -2576,7 +2577,7 @@ test("Resume is announced only for a Resume the session carried out, and before 
   const intents = createBotTurnIntents();
   const heard: string[] = [];
   intents.onIntent((botId, intent) => void heard.push(`${intent} ${botId}`));
-  let projection: BotLiveProjection | undefined;
+  const projectionRef: { current?: BotLiveProjection } = {};
   const live = await start(createFauxModels([fauxAssistantMessage("resumed answer")]), {
     service: {
       profileDir,
@@ -2585,11 +2586,11 @@ test("Resume is announced only for a Resume the session carried out, and before 
       onResumed: (botId) => intents.announce(botId, "resuming"),
       onStateChange: (botId, state) => {
         heard.push(`${state.kind} ${botId}`);
-        projection?.notifyState(botId, state);
+        projectionRef.current?.notifyState(botId, state);
       },
     },
   });
-  projection = live.projection;
+  projectionRef.current = live.projection;
   const unwire = wireBotLiveTurnIntents({ intents, projection: () => live.projection });
   try {
     await live.service.initialize();
@@ -2623,17 +2624,17 @@ test("a Resume after a crash mid-reply picks up where it left off; the killed ru
   await child.kill();
   const answer = gatedAnswer("resumed answer");
   const intents = createBotTurnIntents();
-  let projection: BotLiveProjection | undefined;
+  const projectionRef: { current?: BotLiveProjection } = {};
   const live = await start(createFauxModels([answer.step]), {
     service: {
       profileDir,
       knownBotIds: async () => new Set(["bot:killed"]),
       // The desktop wiring (`bot-session-main.ts`).
       onResumed: (botId) => intents.announce(botId, "resuming"),
-      onStateChange: (botId, state) => projection?.notifyState(botId, state),
+      onStateChange: (botId, state) => projectionRef.current?.notifyState(botId, state),
     },
   });
-  projection = live.projection;
+  projectionRef.current = live.projection;
   const unwire = wireBotLiveTurnIntents({ intents, projection: () => live.projection });
   try {
     await live.service.initialize();
@@ -3981,8 +3982,12 @@ test("checkpointed active turns skip JSON.stringify on settled prefix entries wh
     // active turn checkpoint (including the shared image) must keep object identity and never be serialized.
     const originalStringify = JSON.stringify;
     let settledImageSerializations = 0;
-    t.mock.method(JSON, "stringify", ((value: unknown, ...rest: [any?, any?]) => {
-      const serialized = originalStringify(value, ...rest);
+    t.mock.method(JSON, "stringify", ((
+      value: unknown,
+      replacer?: Parameters<typeof JSON.stringify>[1],
+      space?: Parameters<typeof JSON.stringify>[2],
+    ) => {
+      const serialized = originalStringify(value, replacer as never, space);
       if (typeof serialized === "string" && serialized.includes(PNG_SENTINEL))
         settledImageSerializations += 1;
       return serialized;
@@ -4161,7 +4166,7 @@ test("a run observer that attaches while the feed is busy still sees the progres
       model: [{ role: "user", content: [{ type: "text", text: "Start" }], timestamp: 1_000 }],
     },
   ];
-  let gate: Promise<void> | undefined;
+  const gateRef: { current?: Promise<void> } = {};
   const projection = createBotLiveProjection({
     conversation: async () =>
       ({
@@ -4177,13 +4182,13 @@ test("a run observer that attaches while the feed is busy still sees the progres
       }) as never,
     state: async () => ({ kind: "running", submissionId: "sub_busy" }),
     quietInputs: async (_botId, ids) => {
-      await gate;
+      await gateRef.current;
       return new Map(ids.map((id) => [id, false]));
     },
   });
   const first = await projection.observeRun("bot:a", () => {});
   let release!: () => void;
-  gate = new Promise<void>((resolve) => {
+  gateRef.current = new Promise<void>((resolve) => {
     release = resolve;
   });
   try {

@@ -369,7 +369,7 @@ test("the TanStack literal is rewritten at its call site, or refused", async () 
   assert.deepEqual(rewrite(bom, "/pricing", "/pricing-v2"), { bytes: bomCopy });
 
   // @tanstack/router-core's own route example (data-loading/SKILL.md), as a file.
-  const doc = await readFile(path.join(here, "fixtures/tanstack-route.tsx"));
+  const doc = await readFile(path.join(here, "fixtures/tanstack-route.tsx.fixture"));
   const docCopy = Buffer.from(
     doc.toString("utf8").replace("createFileRoute('/posts')(", "createFileRoute('/posts-v2')("),
   );

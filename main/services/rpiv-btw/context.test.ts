@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Message, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import { BTW_LIMITS } from "../../../renderer/shared/btw.js";
 import { boundedContextMessages, boundedHistory, buildBtwContext } from "./context.js";
 
@@ -15,7 +15,7 @@ const model = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 32_000,
   maxTokens: 4_096,
-} as Model<any>;
+} as Model<Api>;
 
 test("BTW context strips thinking/tool calls and bounds old messages", () => {
   const messages: Message[] = Array.from({ length: BTW_LIMITS.contextMessages + 20 }, (_, index) =>

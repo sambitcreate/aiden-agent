@@ -136,9 +136,22 @@ export interface CliSessionInstructions {
 
 export type CliAuthorityCheck = (signal?: AbortSignal) => Promise<void>;
 
+type TransformHeadersHandler = (
+  headers: ProviderHeaders,
+) => ProviderHeaders | Promise<ProviderHeaders>;
+type OnPayloadHandler = (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>;
+type StreamAuthorityOptions = {
+  signal?: AbortSignal;
+  transformHeaders?: TransformHeadersHandler;
+  onPayload?: OnPayloadHandler;
+};
+
 const boundModelRuntimeAuthority = new WeakMap<object, CliAuthorityCheck>();
-const guardedTransformHeadersByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Function>>();
-const guardedOnPayloadByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Function>>();
+const guardedTransformHeadersByCheck = new WeakMap<
+  CliAuthorityCheck,
+  WeakSet<TransformHeadersHandler>
+>();
+const guardedOnPayloadByCheck = new WeakMap<CliAuthorityCheck, WeakSet<OnPayloadHandler>>();
 const guardedProvidersByCheck = new WeakMap<CliAuthorityCheck, WeakMap<Provider, Provider>>();
 const isGuardedProviderByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Provider>>();
 
@@ -222,17 +235,27 @@ function createAuthorityDispatchWrappers(assertCurrent: CliAuthorityCheck) {
   };
 
   const wrapStream = <
-    TStream extends (model: Model<Api>, arg: any, options?: any) => AssistantMessageEventStream,
+    TStream extends (model: never, arg: never, options?: never) => AssistantMessageEventStream,
   >(
     original: TStream,
   ): TStream =>
-    ((requestModel, arg, requestOptions) =>
+    ((
+      requestModel: Model<Api>,
+      arg: unknown,
+      requestOptions?: StreamAuthorityOptions,
+    ): AssistantMessageEventStream =>
       lazyStream(
         requestModel,
         async () => {
-          const signal = requestOptions?.signal as AbortSignal | undefined;
+          const signal = requestOptions?.signal;
           await assertCurrent(signal);
-          return original(requestModel, arg, {
+          return (
+            original as unknown as (
+              model: Model<Api>,
+              arg: unknown,
+              options?: StreamAuthorityOptions,
+            ) => AssistantMessageEventStream
+          )(requestModel, arg, {
             ...requestOptions,
             transformHeaders: wrapTransformHeaders(requestOptions?.transformHeaders, signal),
             onPayload: wrapOnPayload(requestOptions?.onPayload, signal),
@@ -240,7 +263,7 @@ function createAuthorityDispatchWrappers(assertCurrent: CliAuthorityCheck) {
         },
         undefined,
         requestOptions?.signal,
-      )) as TStream;
+      )) as unknown as TStream;
 
   const wrapProvider = (provider: Provider): Provider => {
     if (isGuardedProvider.has(provider)) return provider;

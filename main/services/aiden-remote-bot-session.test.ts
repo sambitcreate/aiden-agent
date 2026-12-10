@@ -843,11 +843,55 @@ function drivenConversation(initial: RawEntry[], initialDocs: Record<string, unk
   };
 }
 
+type SessionEntryRecord = {
+  id: string;
+  type: string;
+  status?: string;
+  text: string;
+  exchangeId?: string;
+  createdAt?: string;
+  submissionId: string;
+  [key: string]: unknown;
+};
+
+type FrameActivity = {
+  phase: string;
+  app?: string;
+  startedAt: number;
+  [key: string]: unknown;
+};
+
+type FrameSession = {
+  entries: SessionEntryRecord[];
+  state: string;
+  approval: unknown;
+  activity: FrameActivity;
+  queued: Array<{ submissionId: string; [key: string]: unknown }>;
+  partial?: string;
+  hasOlder: boolean;
+  epoch: string;
+  plan: { status: string; [key: string]: unknown };
+  [key: string]: unknown;
+};
+
+interface FramePayload {
+  session: FrameSession;
+  entry: SessionEntryRecord;
+  activity: FrameActivity;
+  queued: Array<{ submissionId: string; [key: string]: unknown }>;
+  issues: Array<{ id: string; resolved: boolean; [key: string]: unknown }>;
+  accessRequest?: { approvalCount?: number; [key: string]: unknown };
+  approval?: { alwaysCount?: number; [key: string]: unknown };
+  handoff?: { waitId?: string; [key: string]: unknown };
+  state?: string;
+  [key: string]: unknown;
+}
+
 interface Frame {
   type: string;
   seq: number;
   epoch: string;
-  payload: any;
+  payload: FramePayload;
 }
 
 /** Serve one Bot's SSE stream over HTTP and collect parsed frames. */
@@ -1043,8 +1087,8 @@ test("a phone watching the chat sees a connect card turn connected once the app 
         stream.frames.some(
           (frame) =>
             frame.type === "snapshot" &&
-            frame.payload.session.entries.some(
-              (entry: any) => entry.type === "connect_card" && entry.status === "connected",
+            (frame.payload.session as { entries: SessionEntryRecord[] }).entries.some(
+              (entry) => entry.type === "connect_card" && entry.status === "connected",
             ),
         ) && stream.frames.length >= 2,
       "the connected card",
@@ -1077,10 +1121,13 @@ test("a connect card refreshed outside the phone's window does not reappear at t
   const stream = await openStream(service);
   try {
     await stream.until(() => stream.frames.length >= 1, "the first snapshot");
-    const first = stream.frames[0]!.payload.session;
+    const first = stream.frames[0]!.payload.session as {
+      hasOlder: boolean;
+      entries: SessionEntryRecord[];
+    };
     assert.equal(first.hasOlder, true);
     assert.equal(
-      first.entries.some((entry: any) => entry.type === "connect_card"),
+      first.entries.some((entry) => entry.type === "connect_card"),
       false,
       "the card starts outside the window",
     );
@@ -1094,11 +1141,13 @@ test("a connect card refreshed outside the phone's window does not reappear at t
     );
     const refreshed = stream.frames[stream.frames.length - 1]!;
     assert.equal(refreshed.type, "snapshot");
-    const texts = refreshed.payload.session.entries.map((entry: any) => entry.text);
-    assert.equal(texts.at(-1), "Message 202", "the newest message stays last");
+    const texts = (refreshed.payload.session as { entries: SessionEntryRecord[] }).entries.map(
+      (entry) => entry.text,
+    );
+    assert.equal(texts[texts.length - 1], "Message 202", "the newest message stays last");
     assert.deepEqual(
       texts,
-      first.entries.map((entry: any) => entry.text),
+      first.entries.map((entry) => entry.text),
     );
   } finally {
     await stream.close();
@@ -1637,7 +1686,62 @@ test("a phone can deny a Bot approval but only the Mac can allow Computer Use", 
 // Contract revision 27: memory, routine proposals and suggestions, `bot:cards`
 // ---------------------------------------------------------------------------
 
-async function contractFixture(): Promise<Record<string, any>> {
+interface ContractFixtureUpload {
+  request: { name: string; mimeType: string; data: string };
+  response: { id: string; kind: string; size: number; [key: string]: unknown };
+}
+
+interface ContractFixtureHandoffCard {
+  waitId: string;
+  action: string;
+  why: string;
+  takesNote?: boolean;
+  onMac?: boolean;
+  [key: string]: unknown;
+}
+
+interface ContractFixture {
+  botSessionCards: { entries: Record<string, unknown>[] };
+  botMemory: Omit<BotMemoryView, "updatedAt"> & { updatedAt: string };
+  botMemoryEdit: {
+    request: BotMemoryEditInput;
+    errors: Array<{ status: number; code: string }>;
+  };
+  botRoutineProposalRespond: {
+    request: BotRoutineProposalRespondInput;
+    response: Record<string, unknown>;
+  };
+  botAttachments: {
+    imageUpload: ContractFixtureUpload;
+    textUpload: ContractFixtureUpload;
+    rejectedSends: unknown[];
+  };
+  botHandoffs: {
+    session: Record<string, unknown>;
+    pausedSession: Record<string, unknown>;
+    pausedError: { error: { code: string; message: string; [key: string]: unknown } };
+    events: Frame[];
+    noNoteHandoff: ContractFixtureHandoffCard;
+    onMacHandoff: ContractFixtureHandoffCard;
+    answer: { request: Record<string, unknown>; response: Record<string, unknown> };
+    pause: { response: Record<string, unknown> };
+    unpause: { response: Record<string, unknown> };
+    openOnMac: { request: Record<string, unknown>; response: Record<string, unknown> };
+    legacy: {
+      session: Record<string, unknown>;
+      pausedSession: Record<string, unknown>;
+      pausedError: { error: { code: string; message: string; [key: string]: unknown } };
+      events: Frame[];
+    };
+  };
+  botImages: {
+    entry: { id?: string; size?: number; name: string; [key: string]: unknown };
+    legacyEntry: { id?: string; [key: string]: unknown };
+  };
+  [key: string]: unknown;
+}
+
+async function contractFixture(): Promise<ContractFixture> {
   return JSON.parse(
     await readFile(
       path.resolve(process.cwd(), "protocol/aiden-remote/v1/fixtures/contract.json"),
@@ -5189,8 +5293,7 @@ test("a hand-off answer reads as the person's message, and a call id the wire re
     action: "Enter the 2FA code your bank sent you",
     note: "The code was from 9:01.",
   };
-  const answerEntry = fixture.events.find((event: { type: string }) => event.type === "entry")
-    .payload.entry;
+  const answerEntry = fixture.events.find((event) => event.type === "entry")!.payload.entry;
   assert.deepEqual(projectBotSessionEntries([handoffResult(42, done)] as never), [answerEntry]);
 
   const [skipped] = projectBotSessionEntries([
@@ -8108,7 +8211,7 @@ test("a device pages back from the oldest entry it holds to the start of the cha
   try {
     const session = await service.session(BOT_ID);
     assert.equal(session.hasOlder, true);
-    let texts = session.entries.map((entry: any) => entry.text as string);
+    let texts = session.entries.map((entry) => (entry as SessionEntryRecord).text as string);
     let before = session.entries[0]!.id;
     let hasOlder = true;
     let pages = 0;
@@ -8116,7 +8219,10 @@ test("a device pages back from the oldest entry it holds to the start of the cha
       const page = await service.olderEntries(BOT_ID, { before, limit: 25 });
       assert.equal(page.epoch, session.epoch, "a page names the session it belongs to");
       assert.ok(page.entries.length > 0 && page.entries.length <= 25);
-      texts = [...page.entries.map((entry: any) => entry.text as string), ...texts];
+      texts = [
+        ...page.entries.map((entry) => (entry as SessionEntryRecord).text as string),
+        ...texts,
+      ];
       before = page.entries[0]!.id;
       hasOlder = page.hasOlder;
       pages += 1;
@@ -8284,7 +8390,9 @@ test("the person takes back a queued message before its turn: it never runs, and
     await waitFor(async () => (await runtime.state(BOT_ID)).kind === "idle", {
       what: "the turns to end",
     });
-    const texts = (await service.session(BOT_ID)).entries.map((entry: any) => entry.text);
+    const texts = (await service.session(BOT_ID)).entries.map(
+      (entry) => (entry as SessionEntryRecord).text,
+    );
     assert.equal(
       texts.includes("Then forget it"),
       false,
@@ -8468,8 +8576,8 @@ test("refreshConnectCards invalidates cached projections after pi.live streaming
         stream.frames.some(
           (frame) =>
             frame.type === "snapshot" &&
-            frame.payload.session.entries.some(
-              (entry: any) => entry.type === "connect_card" && entry.status === "connected",
+            (frame.payload.session as { entries: SessionEntryRecord[] }).entries.some(
+              (entry) => entry.type === "connect_card" && entry.status === "connected",
             ),
         ),
       "the connected card snapshot",
@@ -8484,11 +8592,11 @@ test("refreshConnectCards invalidates cached projections after pi.live streaming
         stream.frames.some(
           (frame) =>
             frame.type === "entry" &&
-            (frame.payload as any)?.entry?.type === "connect_card" &&
-            (frame.payload as any)?.entry?.status === "pending",
+            (frame.payload.entry as SessionEntryRecord | undefined)?.type === "connect_card" &&
+            (frame.payload.entry as SessionEntryRecord | undefined)?.status === "pending",
         ) &&
         stream.frames.some(
-          (frame) => frame.type === "partial" && (frame.payload as any)?.text === "Checking again…",
+          (frame) => frame.type === "partial" && frame.payload.text === "Checking again…",
         ),
       "the reverted pending card update",
     );
