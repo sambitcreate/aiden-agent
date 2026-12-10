@@ -1219,6 +1219,7 @@
         "renderer/components/context-meter.test.tsx",
         "renderer/components/device-host-diagnostics.test.tsx",
         "renderer/components/device-tools-panel.test.tsx",
+        "renderer/components/device-viewport-canvas.test.tsx",
         "renderer/components/devices-panel.test.tsx",
         "renderer/components/environment-subagents-contract.test.ts",
         "renderer/components/form-fill-approval.test.tsx",
