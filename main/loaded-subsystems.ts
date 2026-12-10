@@ -95,7 +95,10 @@ import type {
 } from "./services/goal/goal-main.js";
 import type { stopKeepAwake } from "./services/keep-awake/keep-awake-main.js";
 import type { botSkillContentWatcher } from "./services/bot-capability-services-main.js";
-import type { shutdownBotSessionRuntime } from "./services/bot-runtime/bot-session-main.js";
+import type {
+  refreshBotConnectCards,
+  shutdownBotSessionRuntime,
+} from "./services/bot-runtime/bot-session-main.js";
 import type { shutdownBotComputers } from "./services/bot-computers/bot-computers-main.js";
 
 export interface LoadedSubsystemMap {
@@ -201,6 +204,7 @@ export interface LoadedSubsystemMap {
   botSkillContentWatcher: typeof botSkillContentWatcher;
   botSessionRuntime: {
     shutdownBotSessionRuntime: typeof shutdownBotSessionRuntime;
+    refreshConnectCards?: typeof refreshBotConnectCards;
   };
   botComputers: { shutdownBotComputers: typeof shutdownBotComputers };
 }

@@ -3,6 +3,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { randomUUID } from "node:crypto";
 import { app, logger } from "../platform.js";
+import { peekLoadedSubsystem } from "../loaded-subsystems.js";
 import { configStore } from "./config-store.js";
 import {
   externalMcpCredentialCleanupKind,
@@ -145,6 +146,9 @@ async function reconcileNow(
     // successful saves prune to their published launch, and Remove forgets.
     assertCurrent(isCurrent);
     await clearPending();
+    if (cleanup.clearOAuth || cleanup.clearPresetKey) {
+      void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
+    }
   } finally {
     release();
   }
@@ -160,14 +164,19 @@ export function cleanupRetiredMcpServerCredentials(): Promise<void> {
     const retired = await configStore.retiredMcpServerIds();
     if (retired.length === 0) return;
     const live = new Set((await configStore.listMcpServers()).map(({ id }) => id));
+    let removedAny = false;
     for (const id of retired) {
       if (live.has(id)) continue;
       invalidateMcpOAuthOperation(id);
       await clearOAuth(id);
       await pruneStoredMcpFieldSecrets(id, undefined);
+      removedAny = true;
       logger.info("mcp", `Removed stored credentials of retired SSE MCP server "${id}".`);
     }
     configStore.forgetRetiredMcpServerIds(retired);
+    if (removedAny) {
+      void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
+    }
   });
 }
 
@@ -238,7 +247,9 @@ export function mutateCredentialForConfiguredMcp<R>(
     );
     if (!configured) throw new Error("This MCP server is no longer configured.");
     assertCurrent(isCurrent);
-    return mutation(configured);
+    const result = await mutation(configured);
+    void peekLoadedSubsystem("botSessionRuntime")?.refreshConnectCards?.();
+    return result;
   });
 }
 
