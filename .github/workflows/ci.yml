@@ -370,6 +370,8 @@ jobs:
         run: npm run test:foreground-file-tools:electron
       - name: Verify subagent inference worker in pinned Electron
         run: npm run test:subagent-worker-smoke:run
+      - name: Verify workflow script worker sandbox
+        run: npm run test:workflow-script-worker-smoke:run
       - name: Verify production-profile diagnostics support workflow
         run: npm run test:e2e:diagnostics:production:run
 

@@ -113,6 +113,9 @@ jobs:
       - name: Verify branding, updater, and release policy
         run: npm run test:branding
 
+      - name: Verify model catalog contracts
+        run: npm run test:model-catalog
+
       - name: Build production bundles once
         run: npm run build
 
@@ -348,6 +351,9 @@ jobs:
 
       - name: Verify subagent inference worker in pinned Electron
         run: npm run test:subagent-worker-smoke:run
+
+      - name: Verify workflow script worker sandbox
+        run: npm run test:workflow-script-worker-smoke:run
 
       - name: Verify production-profile diagnostics support workflow
         id: e2e_diagnostics
@@ -620,6 +626,7 @@ jobs:
           npm run format:check
           npm run lint
           npm run test:diagnostics
+          npm run test:model-catalog
           npm run test:linux-contracts
           npm run test:linux-native
 

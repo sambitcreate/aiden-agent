@@ -5,12 +5,15 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { isDarwinDivergentUnitTest, unitTestHasDarwinPlatformBranch } from "./ci-related-tests.mjs";
 
 export const PROJECT_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const PACKAGE_JSON_PATH = path.join(PROJECT_ROOT, "package.json");
 const REGISTRY_JSON_PATH = path.join(PROJECT_ROOT, "scripts/ci-test-registry.json");
 const WORKFLOWS_PATH = path.join(PROJECT_ROOT, ".github/workflows");
 const TEST_FILE_PATTERN = /\.test\.(?:cjs|mjs|js|ts|tsx)$/u;
+const SMOKE_SCRIPT_PATTERN = /-smoke\.(?:cjs|mjs|js|ts|tsx)$/u;
+const VALID_WORKFLOW_PLATFORMS = new Set(["darwin", "linux"]);
 // Every test file under these roots must run in CI or be allowlisted as manual.
 // packages/cli/tests, native/*/Package.swift, and ios/AidenOnTheGoUITests are
 // audited by their dedicated manifest parsers below; tests/ holds Playwright specs.
@@ -47,6 +50,7 @@ const COVERED_ALIAS_HELPER_SCRIPTS = new Set([
   "build:subagent-shell-runner",
   "build:vcc",
   "build:visual-viewer",
+  "build:workflow-script-host",
   "build:worktree-file-io",
   "build:worktree-remover",
   "type-check:e2e",
@@ -88,6 +92,25 @@ export function discoverTestFiles(root = PROJECT_ROOT) {
         .relative(root, path.join(entry.parentPath, entry.name))
         .replaceAll(path.sep, "/");
       if (file.split("/").includes("node_modules")) continue;
+      files.push(file);
+    }
+  }
+  return files.sort();
+}
+
+/** Lists repository-relative standalone smoke scripts on disk under the discovery roots. */
+export function discoverSmokeScripts(root = PROJECT_ROOT) {
+  const files = [];
+  for (const directory of DISCOVERY_ROOTS) {
+    const absolute = path.join(root, directory);
+    if (!existsSync(absolute)) continue;
+    for (const entry of readdirSync(absolute, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !SMOKE_SCRIPT_PATTERN.test(entry.name)) continue;
+      const file = path
+        .relative(root, path.join(entry.parentPath, entry.name))
+        .replaceAll(path.sep, "/");
+      const segments = file.split("/");
+      if (segments.includes("node_modules") || segments.includes("fixtures")) continue;
       files.push(file);
     }
   }
@@ -1777,19 +1800,93 @@ function extractNpmRunScriptName(tokens) {
   return scriptName;
 }
 
+function runnerLabelToPlatform(runner) {
+  if (typeof runner !== "string") return null;
+  const trimmed = runner.trim().toLowerCase();
+  if (trimmed.startsWith("macos-")) return "darwin";
+  if (trimmed.startsWith("ubuntu-") || trimmed.startsWith("linux")) return "linux";
+  return null;
+}
+
+function extractJobPlatforms(job) {
+  const platforms = new Set();
+  const rawRunsOn = job?.["runs-on"];
+  const runners = Array.isArray(rawRunsOn) ? rawRunsOn : [rawRunsOn];
+  for (const runner of runners) {
+    if (typeof runner !== "string") continue;
+    const direct = runnerLabelToPlatform(runner);
+    if (direct) {
+      platforms.add(direct);
+      continue;
+    }
+    if (/\bmatrix\.runner\b/u.test(runner)) {
+      const matrix = job?.strategy?.matrix;
+      if (Array.isArray(matrix?.include)) {
+        for (const entry of matrix.include) {
+          const mapped = runnerLabelToPlatform(entry?.runner);
+          if (mapped) platforms.add(mapped);
+        }
+      }
+      if (Array.isArray(matrix?.runner)) {
+        for (const entry of matrix.runner) {
+          const mapped = runnerLabelToPlatform(entry);
+          if (mapped) platforms.add(mapped);
+        }
+      }
+    }
+    for (const literal of runner.matchAll(/['"](macos-[^'"]+|ubuntu-[^'"]+)['"]/giu)) {
+      const mapped = runnerLabelToPlatform(literal[1]);
+      if (mapped) platforms.add(mapped);
+    }
+  }
+  return platforms;
+}
+
+function extractInvocationAreas(parsedDoc, job, step) {
+  const areas = new Set();
+  const combinedIf = `${String(job?.if ?? "")}\n${String(step?.if ?? "")}`;
+  for (const match of combinedIf.matchAll(
+    /\bneeds\.changes\.outputs\.([a-z0-9-]+)\s*==\s*['"]true['"]/giu,
+  )) {
+    areas.add(match[1].toLowerCase());
+  }
+  if (areas.size === 0) {
+    const workflowName = String(parsedDoc?.name ?? "").trim();
+    if (/\bRELEASES_ENABLED\b/u.test(combinedIf) || workflowName === "Release") {
+      areas.add("release");
+    } else if (workflowName === "Linux installers") {
+      areas.add("linux");
+    } else if (workflowName === "Build keyed server bundle") {
+      areas.add("cli");
+    } else {
+      areas.add("always");
+    }
+  }
+  return areas;
+}
+
 function collectInvokedWorkflowNpmScripts(workflowDocs) {
-  const invoked = new Set();
+  const invoked = new Map();
   for (const parsed of workflowDocs) {
     for (const job of Object.values(parsed?.jobs ?? {})) {
       if (isSkippedWorkflowCondition(job?.if) || isContinueOnErrorEnabled(job)) continue;
+      const jobPlatforms = extractJobPlatforms(job);
       for (const step of job?.steps ?? []) {
         if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorEnabled(step)) continue;
         if (typeof step?.run !== "string") continue;
+        const stepAreas = extractInvocationAreas(parsed, job, step);
         for (const segment of extractWorkflowShellSegments(step.run)) {
           if (!segment.unconditional) continue;
           const { index } = splitEnvironmentAssignments(segment.tokens);
           const scriptName = extractNpmRunScriptName(segment.tokens.slice(index));
-          if (scriptName) invoked.add(scriptName);
+          if (!scriptName) continue;
+          let info = invoked.get(scriptName);
+          if (!info) {
+            info = { platforms: new Set(), areas: new Set() };
+            invoked.set(scriptName, info);
+          }
+          for (const platform of jobPlatforms) info.platforms.add(platform);
+          for (const area of stepAreas) info.areas.add(area);
         }
       }
     }
@@ -1797,12 +1894,46 @@ function collectInvokedWorkflowNpmScripts(workflowDocs) {
   return invoked;
 }
 
+function extractDirectSmokeScript(segment, index, root) {
+  const executable = segment[index];
+  if (executable !== "node" && executable !== "tsx") return null;
+  if (segment[index + 1] === "--test") return null;
+  const flagsWithValue = new Set([
+    "--import",
+    "-r",
+    "--require",
+    "--loader",
+    "--conditions",
+    "-C",
+    "--tsconfig",
+  ]);
+  for (let i = index + 1; i < segment.length; i += 1) {
+    const token = segment[i];
+    if (token === "-e" || token === "--eval" || token === "-p" || token === "--print") {
+      return null;
+    }
+    if (flagsWithValue.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    const normalized = token.replace(/^\.\//u, "").replaceAll(path.sep, "/");
+    if (SMOKE_SCRIPT_PATTERN.test(normalized) && existsSync(path.join(root, normalized))) {
+      return normalized;
+    }
+    return null;
+  }
+  return null;
+}
+
 /**
  * Audits workflowScripts entries in scripts/ci-test-registry.json:
  * - Every entry must exist in root package.json and appear as an executed
  *   `npm run <script>` command in a non-failure workflow step.
- * - Any `tsx --test` / `node --test` segments reachable from workflowScripts
- *   contribute their files to `workflowFiles`.
+ * - Every entry must declare `platforms` and `areas` matching the parsed
+ *   workflow `runs-on` platforms and `if` gates.
+ * - Any `tsx --test` / `node --test` segments or direct smoke script runs
+ *   reachable from workflowScripts contribute their files to `workflowFiles`.
  * - Reachable `swift test`, `swift build`, and `node scripts/build-*.mjs --required`
  *   segments are returned so Swift manifest targets can be verified against
  *   workflow-invoked scripts.
@@ -1815,6 +1946,7 @@ function collectWorkflowScriptCoverage(
 ) {
   const entries = registry.workflowScripts ?? [];
   const declared = new Set();
+  const entriesByScript = new Map();
   for (const entry of entries) {
     if (
       !entry ||
@@ -1828,6 +1960,7 @@ function collectWorkflowScriptCoverage(
       throw new Error(`Duplicate workflow script entry: ${entry.script}`);
     }
     declared.add(entry.script);
+    entriesByScript.set(entry.script, entry);
     if (typeof packageManifest.scripts?.[entry.script] !== "string") {
       throw new Error(`Workflow script is missing from package.json: ${entry.script}`);
     }
@@ -1836,18 +1969,71 @@ function collectWorkflowScriptCoverage(
     }
   }
 
+  for (const entry of entries) {
+    if (!Array.isArray(entry.platforms) || entry.platforms.length === 0) {
+      throw new Error(`Workflow script entry must declare non-empty platforms: ${entry.script}`);
+    }
+    const declaredPlatforms = new Set();
+    for (const platform of entry.platforms) {
+      if (typeof platform !== "string" || !VALID_WORKFLOW_PLATFORMS.has(platform)) {
+        throw new Error(
+          `Workflow script ${entry.script} declares invalid platform: ${JSON.stringify(platform)}`,
+        );
+      }
+      if (declaredPlatforms.has(platform)) {
+        throw new Error(`Workflow script ${entry.script} declares duplicate platform: ${platform}`);
+      }
+      declaredPlatforms.add(platform);
+    }
+    if (!Array.isArray(entry.areas) || entry.areas.length === 0) {
+      throw new Error(`Workflow script entry must declare non-empty areas: ${entry.script}`);
+    }
+    const declaredAreas = new Set();
+    for (const area of entry.areas) {
+      if (typeof area !== "string" || area.trim().length === 0) {
+        throw new Error(
+          `Workflow script ${entry.script} declares invalid area: ${JSON.stringify(area)}`,
+        );
+      }
+      if (declaredAreas.has(area)) {
+        throw new Error(`Workflow script ${entry.script} declares duplicate area: ${area}`);
+      }
+      declaredAreas.add(area);
+    }
+    const observed = invokedWorkflowScripts.get(entry.script);
+    const expectedPlatforms = [...observed.platforms].sort();
+    const actualPlatforms = [...declaredPlatforms].sort();
+    if (!isDeepStrictEqual(actualPlatforms, expectedPlatforms)) {
+      throw new Error(
+        `Workflow script ${entry.script} platforms mismatch: declared=${JSON.stringify(actualPlatforms)}, observed=${JSON.stringify(expectedPlatforms)}`,
+      );
+    }
+    const expectedAreas = [...observed.areas].sort();
+    const actualAreas = [...declaredAreas].sort();
+    if (!isDeepStrictEqual(actualAreas, expectedAreas)) {
+      throw new Error(
+        `Workflow script ${entry.script} areas mismatch: declared=${JSON.stringify(actualAreas)}, observed=${JSON.stringify(expectedAreas)}`,
+      );
+    }
+  }
+
   const visited = new Set();
   const files = new Set();
+  const filesByScript = new Map();
+  const scriptsByFile = new Map();
   const segmentsByScript = new Map();
 
-  const visit = (scriptName, required) => {
-    if (visited.has(scriptName)) return;
+  const visit = (scriptName, required, active = new Set()) => {
+    if (filesByScript.has(scriptName)) return filesByScript.get(scriptName);
+    if (active.has(scriptName)) return new Set();
     const command = packageManifest.scripts?.[scriptName];
     if (typeof command !== "string") {
       if (required) throw new Error(`Referenced package script is missing: ${scriptName}`);
-      return;
+      return new Set();
     }
     visited.add(scriptName);
+    active.add(scriptName);
+    const scriptFiles = new Set();
     const segments = tokenizeScript(command, scriptName);
     segmentsByScript.set(scriptName, segments);
     for (const segment of segments) {
@@ -1862,9 +2048,13 @@ function collectWorkflowScriptCoverage(
         }
         const child = segment[index + 2];
         const preHook = `pre${child}`;
-        if (packageManifest.scripts?.[preHook] && !child.startsWith("pre")) visit(preHook, false);
-        visit(child, true);
-        if (!child.startsWith("pre") && !child.startsWith("post")) visit(`post${child}`, false);
+        if (packageManifest.scripts?.[preHook] && !child.startsWith("pre")) {
+          for (const file of visit(preHook, false, active)) scriptFiles.add(file);
+        }
+        for (const file of visit(child, true, active)) scriptFiles.add(file);
+        if (!child.startsWith("pre") && !child.startsWith("post")) {
+          for (const file of visit(`post${child}`, false, active)) scriptFiles.add(file);
+        }
         continue;
       }
       if ((executable === "tsx" || executable === "node") && segment[index + 1] === "--test") {
@@ -1878,24 +2068,46 @@ function collectWorkflowScriptCoverage(
         if (directFiles.length === 0) {
           throw new Error(`${scriptName} has a test runner command without test files`);
         }
-        for (const file of directFiles) files.add(file);
+        for (const file of directFiles) scriptFiles.add(file);
+        continue;
+      }
+      const smokeScript = extractDirectSmokeScript(segment, index, root);
+      if (smokeScript) {
+        scriptFiles.add(smokeScript);
       }
     }
+    active.delete(scriptName);
+    filesByScript.set(scriptName, scriptFiles);
+    return scriptFiles;
   };
 
   for (const entry of entries) {
+    const entryFiles = new Set();
     const preHook = `pre${entry.script}`;
-    if (packageManifest.scripts?.[preHook] && !entry.script.startsWith("pre"))
-      visit(preHook, false);
-    visit(entry.script, true);
-    if (!entry.script.startsWith("pre") && !entry.script.startsWith("post"))
-      visit(`post${entry.script}`, false);
+    if (packageManifest.scripts?.[preHook] && !entry.script.startsWith("pre")) {
+      for (const file of visit(preHook, false)) entryFiles.add(file);
+    }
+    for (const file of visit(entry.script, true)) entryFiles.add(file);
+    if (!entry.script.startsWith("pre") && !entry.script.startsWith("post")) {
+      for (const file of visit(`post${entry.script}`, false)) entryFiles.add(file);
+    }
+    for (const file of entryFiles) {
+      files.add(file);
+      let owners = scriptsByFile.get(file);
+      if (!owners) {
+        owners = new Set();
+        scriptsByFile.set(file, owners);
+      }
+      owners.add(entry.script);
+    }
   }
 
   return {
     declaredScripts: declared,
+    entriesByScript,
     visitedScripts: visited,
     files,
+    scriptsByFile,
     segmentsByScript,
   };
 }
@@ -2788,7 +3000,10 @@ function manualTestFiles(registry, root = PROJECT_ROOT) {
       throw new Error("Every manual test entry needs a file and reason");
     }
     if (files.has(entry.file)) throw new Error(`Duplicate manual test file: ${entry.file}`);
-    if (!TEST_FILE_PATTERN.test(entry.file) || !existsSync(path.join(root, entry.file))) {
+    if (
+      (!TEST_FILE_PATTERN.test(entry.file) && !SMOKE_SCRIPT_PATTERN.test(entry.file)) ||
+      !existsSync(path.join(root, entry.file))
+    ) {
       throw new Error(
         `Manual test allowlist references a missing or unsupported test file: ${entry.file}`,
       );
@@ -2798,16 +3013,82 @@ function manualTestFiles(registry, root = PROJECT_ROOT) {
   return files;
 }
 
+function validateLinuxOnlyTestFiles({ registry, sourceFiles, workflowCoverage, root, readFile }) {
+  const declared = new Set();
+  for (const entry of registry.linuxOnlyTestFiles ?? []) {
+    if (
+      !entry ||
+      typeof entry.file !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
+      throw new Error("Every linuxOnlyTestFiles entry needs a file and reason");
+    }
+    if (declared.has(entry.file)) {
+      throw new Error(`Duplicate linuxOnlyTestFiles entry: ${entry.file}`);
+    }
+    if (!TEST_FILE_PATTERN.test(entry.file) || !existsSync(path.join(root, entry.file))) {
+      throw new Error(
+        `linuxOnlyTestFiles references a missing or unsupported test file: ${entry.file}`,
+      );
+    }
+    declared.add(entry.file);
+  }
+
+  const linuxOnlyScripts = new Set(
+    [...workflowCoverage.entriesByScript.values()]
+      .filter((entry) => !entry.platforms.includes("darwin"))
+      .map((entry) => entry.script),
+  );
+
+  const observed = new Set();
+  const darwinBranching = [];
+  for (const file of workflowCoverage.files) {
+    if (sourceFiles.has(file) || !TEST_FILE_PATTERN.test(file)) continue;
+    const owners = workflowCoverage.scriptsByFile.get(file);
+    if (!owners || owners.size === 0) continue;
+    if (![...owners].every((script) => linuxOnlyScripts.has(script))) continue;
+    if (unitTestHasDarwinPlatformBranch(file, { readFile })) {
+      darwinBranching.push(file);
+      continue;
+    }
+    observed.add(file);
+  }
+  if (darwinBranching.length > 0) {
+    throw new Error(
+      `Linux-only workflow test files branch on darwin and must run on macOS (register in test:serial and lanes.macos): ${JSON.stringify(darwinBranching.sort())}`,
+    );
+  }
+
+  const stale = [...declared].filter((file) => !observed.has(file)).sort();
+  if (stale.length > 0) {
+    throw new Error(
+      `linuxOnlyTestFiles allowlist names files that are no longer Linux-only workflow tests: ${JSON.stringify(stale)}`,
+    );
+  }
+
+  const missing = [...observed].filter((file) => !declared.has(file)).sort();
+  if (missing.length > 0) {
+    throw new Error(
+      `Test files covered only by Linux-gated workflowScripts must be registered in test:serial or allowlisted in "linuxOnlyTestFiles" with a reason: ${JSON.stringify(missing)}`,
+    );
+  }
+
+  return [...declared].sort();
+}
+
 export function validateRegistry({
   registry = readRegistry(),
   packageManifest = readPackageManifest(),
   cliManifest = readCliPackageManifest(),
   workflows = readWorkflows(),
   discoveredFiles = discoverTestFiles(),
+  discoveredSmokeScripts = discoverSmokeScripts(),
   discoveredCliFiles = discoverCliTestFiles(),
   swiftPackages = discoverSwiftPackages(),
   discoveredIosUi = discoverIosUiTests(),
   helperScriptSources,
+  readFile,
   root = PROJECT_ROOT,
 } = {}) {
   if (registry.version !== 1)
@@ -2941,14 +3222,49 @@ export function validateRegistry({
       `Manual test allowlist names files CI already runs: ${JSON.stringify(staleManual)}`,
     );
   }
-  const unrun = discoveredFiles
+  const rootReadFile =
+    readFile ??
+    (root === PROJECT_ROOT
+      ? undefined
+      : (relativePath) => readFileSync(path.join(root, relativePath), "utf8"));
+
+  const darwinDivergentAllowlist = new Set(
+    (registry.darwinDivergentUnitAllowlist ?? []).map((entry) =>
+      typeof entry === "string" ? entry : entry.file,
+    ),
+  );
+  const misplacedDarwinUnitFiles = [];
+  for (const lane of registry.lanes ?? []) {
+    if (lane.name === "macos") continue;
+    for (const file of lane.files ?? []) {
+      if (darwinDivergentAllowlist.has(file)) continue;
+      if (isDarwinDivergentUnitTest(file, { readFile: rootReadFile })) {
+        misplacedDarwinUnitFiles.push(`${lane.name}:${file}`);
+      }
+    }
+  }
+  if (misplacedDarwinUnitFiles.length > 0) {
+    throw new Error(
+      `Darwin-divergent unit test files must belong to the "macos" lane: ${JSON.stringify(misplacedDarwinUnitFiles.sort())}`,
+    );
+  }
+
+  const unrun = [...new Set([...discoveredFiles, ...discoveredSmokeScripts])]
     .filter((file) => !sourceFiles.has(file) && !workflowFiles.has(file) && !manualFiles.has(file))
     .sort();
   if (unrun.length > 0) {
     throw new Error(
-      `Test files on disk never run in CI: ${JSON.stringify(unrun)}; register them in test:serial and a lane, or allowlist them under "manual" with a reason`,
+      `Test files on disk never run in CI: ${JSON.stringify(unrun)}; register them in test:serial and a lane, wire them in workflowScripts, or allowlist them under "manual" with a reason`,
     );
   }
+
+  const linuxOnlyTestFiles = validateLinuxOnlyTestFiles({
+    registry,
+    sourceFiles,
+    workflowCoverage,
+    root,
+    readFile: rootReadFile,
+  });
 
   const coveredTestFiles = new Set([...sourceFiles, ...workflowFiles]);
   const rootScripts = validateRootManifestScripts({
@@ -2981,6 +3297,8 @@ export function validateRegistry({
   return {
     sourceFiles: [...sourceFiles].sort(),
     workflowFiles: [...workflowFiles].sort(),
+    smokeScripts: [...discoveredSmokeScripts].sort(),
+    linuxOnlyTestFiles,
     manualFiles: [...manualFiles].sort(),
     manualScripts: rootScripts.manualScripts,
     swiftTargets,
