@@ -485,7 +485,7 @@ test("browser tools stay out of a request until the gateway has answered it", ()
   assert.equal(withheldUntilDisclosed([result("browser", false)])("browser_click"), false);
 });
 
-test("the browser needs the Browser access and a person there to answer: never on routines or Telegram, never scripts", async () => {
+test("the browser needs the Browser access and a person there to answer: never on routines, never scripts", async () => {
   const facts = (kinds: string[]) =>
     ({
       authority: { otherCapabilities: kinds.map((kind) => ({ kind })) },
@@ -500,13 +500,8 @@ test("the browser needs the Browser access and a person there to answer: never o
       (await botToolVerdict(name, facts(["browser"]), { routine: true })).allowed,
       false,
     );
-    assert.equal(
-      (await botToolVerdict(name, facts(["browser"]), { telegram: true })).allowed,
-      false,
-    );
     assert.equal(botIngressAllowsTool(name, ["desk-1"]), true);
     assert.equal(botIngressAllowsTool(name, ["routine:task-1:2026-10-07T09:00:00.000Z"]), false);
-    assert.equal(botIngressAllowsTool(name, ["tg:bot:1:0:5"]), false);
   }
   assert.deepEqual(await botToolVerdict("browser_evaluate", facts(["browser"]), {}), {
     allowed: false,

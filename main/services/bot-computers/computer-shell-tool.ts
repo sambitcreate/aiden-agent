@@ -116,7 +116,7 @@ export interface BotComputerShellDependencies {
 
 export interface BotComputerShellTurn {
   routine: boolean;
-  /** Nobody can answer on this turn (a routine or Telegram run). Defaults to `routine`. */
+  /** Nobody can answer on this turn (a routine run). Defaults to `routine`. */
   unattended?: boolean;
   /** An unattended turn's wait for Give back, shared with its `computer` (its own otherwise). */
   giveBackBudget?: BotComputerGiveBackBudget;

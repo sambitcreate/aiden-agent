@@ -1,12 +1,12 @@
 // The per-Bot delivery log: one durable row for every Bot message the person
 // can hear about (routine results today; issues, proposals and digests next).
 // The phone feed reads this log instead of projecting `schedule-runs.json`, so
-// what the Mac and Telegram got is what the phones see.
+// what the Mac got is what the phones see.
 //
 // Rows live beside the Bot's session in `<profile>/bots/<dir>/deliveries.json`,
 // newest first, at most 200 per Bot. Writes are atomic and serialized per Bot,
-// the same way the routine notes are kept. Each channel is stamped as it
-// succeeds, so a retry sends only what the row still owes; a suppressed row
+// the same way the routine notes are kept. A row is stamped once it went out,
+// so a retry never sends it twice; a suppressed row
 // stays for the record but never reaches a person.
 
 import { randomUUID } from "node:crypto";
@@ -63,10 +63,6 @@ export interface BotDeliveryRow {
   /** Kept for the record only: a suppressed row never reaches a person. */
   suppressed?: boolean;
   /** When the Mac banner went out; unset while it is still owed. */
-  macSentAt?: number;
-  /** When Telegram accepted the message; unset while it is still owed. */
-  telegramSentAt?: number;
-  /** When every channel had gone out; unset until the row is fully delivered. */
   sentAt?: number;
   /** Sent inside one "While you were away" digest: the group counts as one notification. */
   coveredBy?: string;
@@ -81,9 +77,6 @@ export interface BotDeliveryRow {
   /** Protected publication proofs were settled before this log row may be pruned. */
   peerSettledAt?: number;
 }
-
-/** The two live channels a row has to clear; phones read the log itself. */
-export type BotDeliveryChannel = "mac" | "telegram";
 
 export interface BotDeliveryLog {
   /** Dedupes by `(botId, dedupeKey)`; a repeat returns the stored row. */
@@ -107,15 +100,7 @@ export interface BotDeliveryLog {
     suppressed: ReadonlySet<string>,
     publication?: { assertCurrent(): Promise<void> },
   ): Promise<void>;
-  /** Records one channel's success; the first time sticks. */
-  markChannel(
-    botId: string,
-    id: string,
-    channel: BotDeliveryChannel,
-    at: number,
-    publication?: { assertCurrent(): Promise<void> },
-  ): Promise<void>;
-  /** Records that every channel went out; keeps the first time. */
+  /** Records that the row went out; keeps the first time. */
   markSent(
     botId: string,
     id: string,
@@ -123,7 +108,7 @@ export interface BotDeliveryLog {
     publication?: { assertCurrent(): Promise<void> },
   ): Promise<void>;
   /**
-   * Ties more peer roots to a note that still owes a channel, so they wait for
+   * Ties more peer roots to a note that is still owed, so they wait for
    * it. A note that went out owes nothing and is left alone. Refuses a root the
    * stored row could not hold, since a row over the limit would not load back.
    */
@@ -144,7 +129,7 @@ export interface BotDeliveryLog {
   list(botId: string): Promise<BotDeliveryRow[]>;
   /** Bots that have a delivery log. */
   botIds(): Promise<string[]>;
-  /** These rows went out inside one digest, sent on every channel at `at`. */
+  /** These rows went out inside one digest, sent at `at`. */
   markCovered(
     botId: string,
     ids: readonly string[],
@@ -204,12 +189,10 @@ function parseRow(value: unknown, botId: string): BotDeliveryRow | undefined {
   const routineId = optionalText(value.routineId, 160);
   const requestId = optionalText(value.requestId, 160);
   const suppressed = value.suppressed === true;
-  const macSentAt = optionalTimestamp(value.macSentAt);
-  const telegramSentAt = optionalTimestamp(value.telegramSentAt);
-  const sentAt = optionalTimestamp(value.sentAt);
+  // Older releases stamped the banner apart from `sentAt`; a shown banner is never owed again.
+  const sentAt = optionalTimestamp(value.sentAt ?? value.macSentAt);
   const peerSettledAt = optionalTimestamp(value.peerSettledAt);
-  if (macSentAt === null || telegramSentAt === null || sentAt === null || peerSettledAt === null)
-    return undefined;
+  if (sentAt === null || peerSettledAt === null) return undefined;
   const coveredBy = optionalText(value.coveredBy, 160);
   const quiet = value.quiet === true;
   const peerRootIds = value.peerRootIds;
@@ -239,8 +222,6 @@ function parseRow(value: unknown, botId: string): BotDeliveryRow | undefined {
     ...(timestamp(value.releasedAt) !== undefined
       ? { releasedAt: value.releasedAt as number }
       : {}),
-    ...(macSentAt !== undefined ? { macSentAt } : {}),
-    ...(telegramSentAt !== undefined ? { telegramSentAt } : {}),
     ...(sentAt !== undefined ? { sentAt } : {}),
     ...(peerSettledAt !== undefined ? { peerSettledAt } : {}),
     ...(coveredBy !== undefined ? { coveredBy } : {}),
@@ -267,14 +248,7 @@ function parseFile(text: string, botId: string): BotDeliveryRow[] {
 /** Already delivered rows from older releases retain their original feed cursor. */
 export function deliveryVisibleAt(row: BotDeliveryRow): number | undefined {
   if (row.releasedAt !== undefined) return row.releasedAt;
-  if (
-    row.deliverAfter <= row.createdAt ||
-    row.macSentAt !== undefined ||
-    row.telegramSentAt !== undefined ||
-    row.sentAt !== undefined
-  ) {
-    return row.deliverAfter;
-  }
+  if (row.deliverAfter <= row.createdAt || row.sentAt !== undefined) return row.deliverAfter;
   return undefined;
 }
 
@@ -397,21 +371,6 @@ export function createBotDeliveryLog(options: {
       });
     },
 
-    markChannel(botId, id, channel, at, publication) {
-      return serial(botId, async () => {
-        if (forgotten.has(botId)) return;
-        const rows = await load(botId);
-        const index = rows.findIndex((row) => row.id === id);
-        if (index < 0) return;
-        const row = rows[index]!;
-        if ((channel === "mac" ? row.macSentAt : row.telegramSentAt) !== undefined) return;
-        const next = [...rows];
-        next[index] =
-          channel === "mac" ? { ...row, macSentAt: at } : { ...row, telegramSentAt: at };
-        await save(botId, next, publication);
-      });
-    },
-
     markSent(botId, id, at, publication) {
       return serial(botId, async () => {
         if (forgotten.has(botId)) return;
@@ -419,13 +378,7 @@ export function createBotDeliveryLog(options: {
         const index = rows.findIndex((row) => row.id === id);
         if (index < 0) return;
         const row = rows[index]!;
-        // "Sent" means every channel went out; one channel alone leaves it owed.
-        if (
-          row.sentAt !== undefined ||
-          row.macSentAt === undefined ||
-          row.telegramSentAt === undefined
-        )
-          return;
+        if (row.sentAt !== undefined) return;
         const next = [...rows];
         next[index] = { ...row, sentAt: at };
         await save(botId, next, publication);
@@ -515,8 +468,6 @@ export function createBotDeliveryLog(options: {
             wanted.has(row.id)
               ? {
                   ...row,
-                  macSentAt: row.macSentAt ?? at,
-                  telegramSentAt: row.telegramSentAt ?? at,
                   sentAt: row.sentAt ?? at,
                   coveredBy: digestId,
                 }

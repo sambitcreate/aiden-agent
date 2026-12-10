@@ -26,7 +26,6 @@ export const ASK_USER_QUESTION_EXTENSION_ID = "aiden.gui.ask-user-question";
 
 export interface AskUserQuestionExtensionScope {
   usageSource?: string;
-  interactionSurface?: string;
   assistantMode: boolean;
   botBound: boolean;
   rendererOwner: boolean;
@@ -55,14 +54,13 @@ export function resolveAskUserQuestionTimeoutMs(
 /**
  * Questionnaires run where someone can answer them: attended desktop or
  * paired-device chats, including Bot chats (their A–E quick replies).
- * Telegram and Assistant turns have no questionnaire surface.
+ * Assistant turns have no questionnaire surface.
  */
 export function shouldEnableAskUserQuestionExtension(
   scope: AskUserQuestionExtensionScope,
 ): boolean {
   return (
     scope.usageSource === "chat" &&
-    scope.interactionSurface !== "telegram" &&
     (scope.rendererOwner || scope.remoteOwner === true) &&
     !scope.excluded &&
     !scope.assistantMode

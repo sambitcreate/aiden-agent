@@ -264,14 +264,12 @@ export function canHostAcpHarness(input: {
   bot: boolean;
   assistant: boolean;
   usageSource?: string;
-  interactionSurface?: string;
 }): boolean {
   return (
     input.rendererOwner &&
     !input.remoteOwner &&
     !input.bot &&
     !input.assistant &&
-    (input.usageSource === undefined || input.usageSource === "chat") &&
-    (input.interactionSurface === undefined || input.interactionSurface === "desktop")
+    (input.usageSource === undefined || input.usageSource === "chat")
   );
 }

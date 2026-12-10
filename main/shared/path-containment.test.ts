@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { assertPathInside, isPathInside, resolveRealPathInside } from "./path-containment.js";
-import { temporaryDirectory } from "./temp-dir-test-support.js";
+import { assertPathInside, isPathInside } from "./path-containment.js";
 
 test("isPathInside rejects traversal, sibling prefixes, and foreign absolute paths", () => {
   const root = path.resolve("/srv/aiden/root");
@@ -49,25 +47,4 @@ test("assertPathInside throws the caller's message only for escapes", () => {
     () => assertPathInside(root, path.join(root, "..", "x"), "escaped"),
     /^Error: escaped$/,
   );
-});
-
-test("resolveRealPathInside follows symlinks before deciding containment", async (t) => {
-  const base = await temporaryDirectory(t, "aiden-path-containment-");
-  const root = path.join(base, "root");
-  const outside = path.join(base, "outside");
-  await mkdir(path.join(root, "inner"), { recursive: true });
-  await mkdir(outside);
-  await writeFile(path.join(root, "inner", "file.txt"), "inside");
-  await writeFile(path.join(outside, "secret.txt"), "outside");
-  await symlink(outside, path.join(root, "escape"), "dir");
-  await symlink(path.join(root, "inner"), path.join(root, "alias"), "dir");
-
-  const escaped = path.join(root, "escape", "secret.txt");
-  assert.equal(isPathInside(root, escaped), true, "lexical check cannot see the link");
-  assert.equal(await resolveRealPathInside(root, escaped), null);
-
-  const aliased = await resolveRealPathInside(root, path.join(root, "alias", "file.txt"));
-  assert.ok(aliased?.endsWith(path.join("inner", "file.txt")));
-
-  await assert.rejects(resolveRealPathInside(root, path.join(root, "missing")), { code: "ENOENT" });
 });

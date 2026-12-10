@@ -308,7 +308,6 @@ test("every other turn keeps the default cache lifetime", async () => {
     ["a scheduled run", { usageSource: "scheduled" }, anthropic],
     ["a subagent", { usageSource: "subagent" }, anthropic],
     ["a compaction", { usageSource: "compaction" }, anthropic],
-    ["a Telegram turn", { usageSource: "telegram" }, anthropic],
     ["a paired device's turn", { ownerKind: "remote", usageSource: "chat" }, anthropic],
     [
       "OpenRouter routing to Anthropic",

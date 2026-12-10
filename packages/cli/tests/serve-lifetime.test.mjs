@@ -99,7 +99,7 @@ test("a stop that arrives during startup ends it there", posix, async (t) => {
   process.env.HOME = box.env.HOME;
   const controller = new AbortController(),
     { listen } = Server.prototype;
-  // The socket is being bound, so scheduler and Telegram startup are still ahead.
+  // The socket is being bound, so scheduler startup is still ahead.
   Server.prototype.listen = function (...args) {
     controller.abort();
     return listen.apply(this, args);

@@ -49,7 +49,7 @@ export type GateAttendance =
   | "person"
   /** Only routine inputs. */
   | "routine"
-  /** Nobody is watching: a routine mixed with other inputs, Telegram. */
+  /** Nobody is watching: a routine mixed with other inputs. */
   | "unattended"
   /** A message from another Bot. */
   | "bot-message"

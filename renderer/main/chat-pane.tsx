@@ -3116,7 +3116,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       if (text.length > MAX_RUN_INPUT_TEXT) {
         throw new Error("Guidance is too long to steer. Queue it as a follow-up instead.");
       }
-      // The same main-owned admission as Remote and Telegram: the guidance is
+      // The same main-owned admission as Remote: the guidance is
       // durable in the transcript before Pi reads it. A run that already
       // ended, or ends unsaved while admission waits, queues the draft as the
       // next turn instead; a run the person is stopping keeps the draft.

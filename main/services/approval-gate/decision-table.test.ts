@@ -397,7 +397,8 @@ const BOT_ACTIONS: Record<string, BotClassifiableAction> = {
 const BOT_TURNS: Record<string, { requestIds: string[]; hasRoutineInputs?: true }> = {
   person: { requestIds: ["req-1"] },
   routine: { requestIds: ["routine:daily:fire-1"], hasRoutineInputs: true },
-  telegram: { requestIds: ["tg:chat-1"] },
+  // A request id kept from a removed channel: nobody is there to answer it.
+  "retired channel": { requestIds: ["tg:chat-1"] },
   "bot message": { requestIds: ["bot:J:1:00112233-4455-4677-8899-aabbccddeeff"] },
 };
 
@@ -826,14 +827,14 @@ const EXPECTED = {
     // Phase 2: a routine refuses where it would ask (plan §3.2 Unattended runs).
     "purchase click | approval | purchase ask | routine | go ahead":
       "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
-    "purchase click | approval | purchase ask | telegram": "ask (rule)",
+    "purchase click | approval | purchase ask | retired channel": "ask (rule)",
     "purchase click | approval | purchase ask | bot message": "ask (rule)",
     "purchase click | approval | purchase hand_off | person": "hand off",
     "purchase click | approval | purchase hand_off | routine":
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
     "purchase click | approval | purchase hand_off | routine | go ahead":
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
-    "purchase click | approval | purchase hand_off | telegram":
+    "purchase click | approval | purchase hand_off | retired channel":
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
     "purchase click | approval | purchase hand_off | bot message":
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
@@ -842,7 +843,7 @@ const EXPECTED = {
       "block: This needs the person's OK (Make a purchase or booking). Tell them in your reply.",
     "purchase click | no approval | purchase ask | routine | go ahead":
       "block: This needs the person's OK (Make a purchase or booking). Tell them in your reply.",
-    "purchase click | no approval | purchase ask | telegram":
+    "purchase click | no approval | purchase ask | retired channel":
       "block: This needs the person's OK (Make a purchase or booking). Tell them in your reply.",
     "purchase click | no approval | purchase ask | bot message": "ask (rule)",
     "purchase click | no approval | purchase hand_off | person": "hand off",
@@ -850,7 +851,7 @@ const EXPECTED = {
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
     "purchase click | no approval | purchase hand_off | routine | go ahead":
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
-    "purchase click | no approval | purchase hand_off | telegram":
+    "purchase click | no approval | purchase hand_off | retired channel":
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
     "purchase click | no approval | purchase hand_off | bot message":
       "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
@@ -861,19 +862,19 @@ const EXPECTED = {
     // Phase 2: a routine refuses where it would ask (plan §3.2 Unattended runs).
     "plain click | approval | purchase ask | routine | go ahead":
       "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
-    "plain click | approval | purchase ask | telegram": "ask",
+    "plain click | approval | purchase ask | retired channel": "ask",
     "plain click | approval | purchase ask | bot message": "ask",
     "plain click | no approval | purchase ask | person": "allow",
     "plain click | no approval | purchase ask | routine": "allow",
     "plain click | no approval | purchase ask | routine | go ahead": "allow",
-    "plain click | no approval | purchase ask | telegram": "allow",
+    "plain click | no approval | purchase ask | retired channel": "allow",
     "plain click | no approval | purchase ask | bot message": "allow",
     "password typing | approval | purchase ask | person": "hand off",
     "password typing | approval | purchase ask | routine":
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
     "password typing | approval | purchase ask | routine | go ahead":
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
-    "password typing | approval | purchase ask | telegram":
+    "password typing | approval | purchase ask | retired channel":
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
     "password typing | approval | purchase ask | bot message":
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
@@ -882,7 +883,7 @@ const EXPECTED = {
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
     "password typing | no approval | purchase ask | routine | go ahead":
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
-    "password typing | no approval | purchase ask | telegram":
+    "password typing | no approval | purchase ask | retired channel":
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
     "password typing | no approval | purchase ask | bot message":
       "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
@@ -891,14 +892,14 @@ const EXPECTED = {
     "send email | approval | communicate ask | routine":
       "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
     "send email | approval | communicate ask | routine | go ahead": "allow (go ahead)",
-    "send email | approval | communicate ask | telegram": "ask (rule)",
+    "send email | approval | communicate ask | retired channel": "ask (rule)",
     "send email | approval | communicate ask | bot message": "ask (rule)",
     "send email | approval | communicate hand_off | person": "hand off",
     "send email | approval | communicate hand_off | routine":
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
     "send email | approval | communicate hand_off | routine | go ahead":
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
-    "send email | approval | communicate hand_off | telegram":
+    "send email | approval | communicate hand_off | retired channel":
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
     "send email | approval | communicate hand_off | bot message":
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
@@ -906,7 +907,7 @@ const EXPECTED = {
     "send email | no approval | communicate ask | routine":
       "block: This needs the person's OK (Send a message or email to someone). Tell them in your reply.",
     "send email | no approval | communicate ask | routine | go ahead": "allow (go ahead)",
-    "send email | no approval | communicate ask | telegram":
+    "send email | no approval | communicate ask | retired channel":
       "block: This needs the person's OK (Send a message or email to someone). Tell them in your reply.",
     "send email | no approval | communicate ask | bot message": "ask (rule)",
     "send email | no approval | communicate hand_off | person": "hand off",
@@ -914,7 +915,7 @@ const EXPECTED = {
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
     "send email | no approval | communicate hand_off | routine | go ahead":
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
-    "send email | no approval | communicate hand_off | telegram":
+    "send email | no approval | communicate hand_off | retired channel":
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
     "send email | no approval | communicate hand_off | bot message":
       "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
@@ -924,7 +925,7 @@ const EXPECTED = {
     // Phase 3: disclosure tools are explicit-only for Bots too (plan deviation e), so the routines go-ahead no longer shares.
     "share image | approval | routine | go ahead":
       "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
-    "share image | approval | telegram": "ask",
+    "share image | approval | retired channel": "ask",
     "share image | approval | bot message": "ask",
   },
   computerUse: {

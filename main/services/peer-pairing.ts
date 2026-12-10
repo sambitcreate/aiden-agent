@@ -38,7 +38,14 @@ export function peerDisplayName(value: unknown): string {
   return value;
 }
 
-export function peerStrings(value: unknown, max = 64): string[] {
+/**
+ * Maximum capability tokens accepted by desktop peer parsing (`capabilities`
+ * and `serverCapabilities`). Kept well above `AIDEN_REMOTE_CAPABILITIES.length`
+ * so a host advertising newer capabilities never makes this client reject `/server`.
+ */
+export const PEER_MAX_CAPABILITIES = 128;
+
+export function peerStrings(value: unknown, max = PEER_MAX_CAPABILITIES): string[] {
   if (!Array.isArray(value) || value.length > max) throw new Error("Invalid peer capabilities.");
   return [...new Set(value.map((item) => peerText(item, 80)))];
 }

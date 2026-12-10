@@ -8,16 +8,12 @@ import {
   BOOTSTRAP_SERVICE,
   botCapabilityAuthorityAccountForCanonicalRoot,
   ROLLBACK_SERVICE,
-  TELEGRAM_BINDING_BOOTSTRAP_SERVICE,
-  TELEGRAM_BINDING_SERVICE,
 } from "./bot-capability-authority-item.js";
 import { createBotAuthorities } from "./bot-capability-authority.js";
 import { BotCapabilityUnavailableError } from "./bot-capability-store-core.js";
 import {
   createBotCapabilitySecretServiceAnchor,
   createBotCapabilitySecretServiceBootstrapMarker,
-  createTelegramBotBindingSecretServiceAnchor,
-  createTelegramBotBindingSecretServiceBootstrapMarker,
   createSecretServiceAuthorityCommand,
   resolveSecretServiceAuthorityHelper,
   secretServiceAuthorityEnvironment,
@@ -49,12 +45,7 @@ test("Linux authority preserves independent namespaces, stdin-only values and ma
   await marker.store(pending, null);
   await assert.rejects(marker.store(pending, pending), /transition/);
   await marker.store({ ...pending, phase: "consumed" }, pending);
-  await createTelegramBotBindingSecretServiceAnchor(options).store("telegram-one", null);
-  await createTelegramBotBindingSecretServiceBootstrapMarker(options).store(
-    "telegram-bootstrap",
-    null,
-  );
-  assert.equal(values.size, 4);
+  assert.equal(values.size, 2);
 });
 test("Linux authority rejects locked, duplicate, unavailable and invalid responses without diagnostics", async () => {
   for (const code of [2, 3, 5, 6, 99]) {
@@ -251,9 +242,7 @@ test("native authority helper inherits only validated desktop bus context", asyn
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
-test("macOS and Linux Bot authorities keep the Telegram binding namespaces separate from Bot policy", async () => {
-  // Telegram route authority is its own rollback item, so narrowing a binding
-  // never depends on (or contends with) the Bot capability authority.
+test("macOS and Linux Bot authorities keep the rollback and bootstrap namespaces separate", async () => {
   const queried = async (
     platform: NodeJS.Platform,
     notFound: (args: readonly string[]) => boolean,
@@ -279,10 +268,8 @@ test("macOS and Linux Bot authorities keep the Telegram binding namespaces separ
   const expected = {
     anchor: [ROLLBACK_SERVICE],
     bootstrapMarker: [BOOTSTRAP_SERVICE],
-    telegramAnchor: [TELEGRAM_BINDING_SERVICE],
-    telegramBootstrapMarker: [TELEGRAM_BINDING_BOOTSTRAP_SERVICE],
   };
-  assert.equal(new Set(Object.values(expected).flat()).size, 4);
+  assert.equal(new Set(Object.values(expected).flat()).size, 2);
   assert.deepEqual(
     await queried("darwin", (args) => args[0] === "find-generic-password"),
     expected,
