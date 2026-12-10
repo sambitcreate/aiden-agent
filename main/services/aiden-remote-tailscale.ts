@@ -363,7 +363,9 @@ async function probeLoopbackHealth(target: string): Promise<boolean> {
             finish(false);
           }
         });
-        response.once("aborted", () => finish(false));
+        response.once("close", () => {
+          if (!response.complete) finish(false);
+        });
         response.once("error", () => finish(false));
       },
     );

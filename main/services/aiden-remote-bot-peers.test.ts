@@ -489,3 +489,110 @@ test("normative peer schemas are closed and restrict final markers, notification
     parseAidenRemoteBotSession({ ...session, entries: [{ ...fixture.peerEntry, final: true }] }),
   );
 });
+
+test("disconnect during authentication or after body read cancels peer mutations without effects", async (t) => {
+  const f = service();
+  let authBlock: ReturnType<typeof barrier> | undefined;
+  let closeResolved!: () => void;
+  let responseClosed = new Promise<void>((resolve) => {
+    closeResolved = resolve;
+  });
+  let mutateSignal: AbortSignal | undefined;
+  let mutateCalls = 0;
+  const originalMutate = f.port.mutate;
+  let mutateBlock: ReturnType<typeof barrier> | undefined;
+  f.port.mutate = async (bot, command, lifetime) => {
+    mutateCalls++;
+    mutateSignal = lifetime.signal;
+    if (mutateBlock) await mutateBlock.block();
+    return originalMutate(bot, command, lifetime);
+  };
+  const handler = createAidenRemoteRequestHandler({
+    instanceId: "peer-disconnect-test",
+    displayName: () => "Host",
+    appVersion: "0.64.0",
+    connectionMode: () => "lan",
+    now: Date.now,
+    log() {},
+    devices: {
+      authenticate: async () => {
+        if (authBlock) await authBlock.block();
+        return {
+          id: "device-peers",
+          type: "iphone",
+          revoked: false,
+          acceptsBotCapabilities: true,
+          capabilities: new Set(all),
+        };
+      },
+      acquireDeviceAuthorization: () => () => {},
+    },
+    pairing: {
+      exchange: async () => {
+        throw new Error("unused");
+      },
+    },
+    botPeers: f.port,
+  });
+  const server = createServer((req, res) => {
+    res.once("close", () => closeResolved());
+    void handler(req, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const send = (signal: AbortSignal) =>
+    fetch(`http://127.0.0.1:${address.port}/api/aiden/v1${base}/peers`, {
+      method: "POST",
+      signal,
+      headers: {
+        authorization: `Bearer ${"p".repeat(43)}`,
+        "aiden-protocol-version": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(fixture.approve),
+    }).catch(() => undefined);
+
+  // 1. Disconnect while initial authentication is in flight (before botPeers attaches close listener).
+  authBlock = barrier();
+  const authAbort = new AbortController();
+  const duringAuth = send(authAbort.signal);
+  await authBlock.entered;
+  authAbort.abort();
+  await duringAuth;
+  await responseClosed;
+  authBlock.release();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(mutateCalls, 0);
+  assert.equal(f.effects, 0);
+
+  // 2. Disconnect after readJsonBody has drained the request body and mutate is in flight.
+  authBlock = undefined;
+  mutateBlock = barrier();
+  responseClosed = new Promise<void>((resolve) => {
+    closeResolved = resolve;
+  });
+  const bodyAbort = new AbortController();
+  const afterBody = send(bodyAbort.signal);
+  await mutateBlock.entered;
+  assert.ok(mutateSignal);
+  assert.equal(mutateSignal.aborted, false);
+  const aborted = new Promise<void>((resolve) =>
+    mutateSignal!.addEventListener("abort", () => resolve(), { once: true }),
+  );
+  bodyAbort.abort();
+  await afterBody;
+  await aborted;
+  mutateBlock.release();
+  await responseClosed;
+  assert.equal(mutateSignal.aborted, true);
+  assert.equal(mutateCalls, 1);
+  assert.equal(f.effects, 0);
+});

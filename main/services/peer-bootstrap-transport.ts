@@ -252,7 +252,9 @@ export class PeerBootstrapTransport implements PeerBootstrapClient {
             }
           });
           response.on("error", () => finish(new PeerTransportError("unavailable")));
-          response.on("aborted", () => finish(new PeerTransportError("unavailable")));
+          response.once("close", () => {
+            if (!response.complete) finish(new PeerTransportError("unavailable"));
+          });
         },
       );
       const abort = () => {

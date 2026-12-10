@@ -312,3 +312,100 @@ test("project cloning is desktop-only, requires folder browsing, and cancels wit
   assert.equal(captured?.aborted, true);
   assert.equal(calls, 1);
 });
+
+test("project cloning cancels immediately when client disconnects during authentication after body read", async (t) => {
+  let enterAuth!: () => void;
+  const authEntered = new Promise<void>((resolve) => {
+    enterAuth = resolve;
+  });
+  let releaseAuth!: () => void;
+  const authHeld = new Promise<void>((resolve) => {
+    releaseAuth = resolve;
+  });
+  let closeResolved!: () => void;
+  const responseClosed = new Promise<void>((resolve) => {
+    closeResolved = resolve;
+  });
+  let captured: AbortSignal | undefined;
+  let createEntered!: () => void;
+  const created = new Promise<void>((resolve) => {
+    createEntered = resolve;
+  });
+  const handler = createAidenRemoteRequestHandler({
+    instanceId: "instance",
+    displayName: () => "Host",
+    appVersion: "test",
+    connectionMode: () => "lan",
+    now: Date.now,
+    log: () => undefined,
+    pairing: {
+      exchange: async () => {
+        throw new Error("not used");
+      },
+    },
+    devices: {
+      acquireDeviceAuthorization: () => () => undefined,
+      authenticate: async () => {
+        enterAuth();
+        await authHeld;
+        return {
+          id: "device",
+          type: "mac",
+          revoked: false,
+          capabilities: new Set(["workspace:manage" as const, "workspace:browse" as const]),
+        };
+      },
+    },
+    workspaces: {
+      supportsClone: true,
+      list: async () => ({ workspaces: [] }),
+      get: async () => {
+        throw new Error("not used");
+      },
+      update: async () => {
+        throw new Error("not used");
+      },
+      remove: async () => undefined,
+      create: async (_device, _key, _input, signal) => {
+        captured = signal;
+        createEntered();
+        throw new Error("cancelled");
+      },
+    },
+  });
+  const server = createServer((req, res) => {
+    res.once("close", () => closeResolved());
+    void handler(req, res);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const controller = new AbortController();
+  const pending = fetch(`http://127.0.0.1:${address.port}/api/aiden/v1/workspaces`, {
+    method: "POST",
+    signal: controller.signal,
+    headers: {
+      authorization: `Bearer ${"a".repeat(43)}`,
+      "aiden-protocol-version": "1",
+      "idempotency-key": "clone-auth-disconnect",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      mode: "clone",
+      selection: `sel_${"a".repeat(43)}`,
+      url: "https://example.invalid/widget.git",
+      files: [],
+    }),
+  }).catch(() => undefined);
+  await authEntered;
+  controller.abort();
+  await pending;
+  await responseClosed;
+  releaseAuth();
+  await created;
+  assert.equal(captured?.aborted, true);
+});
