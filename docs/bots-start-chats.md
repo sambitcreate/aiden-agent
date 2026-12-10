@@ -74,7 +74,7 @@ Bot's own run treats what comes back from a chat as outside content.
 A start that needs no card (only Always-allow workspaces) is decided like any
 other Bot call, and the rules page can block `workspace_chats` like any tool;
 a Block row wins over the card. A turn from
-Telegram or an approved peer can't use the tool at all, and a turn answering
+an approved peer can't use the tool at all, and a turn answering
 another Bot's message can follow chats but not start them.
 
 ## In the started chat
@@ -123,7 +123,7 @@ owed; it goes with the Bot's next ending, or at Aiden's next start.
 
 ## Stop, Pause and Delete
 
-The person's **Stop** on the Bot (on the Mac, a phone or Telegram) and
+The person's **Stop** on the Bot (on the Mac or a phone) and
 **Pause** stop the chats it started too, except ones the person took over, and
 their endings aren't reported to it; once the Bot starts or sends to a chat
 again, endings reach it again. A Bot's own stop of a stalled run leaves its

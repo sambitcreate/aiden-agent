@@ -30,7 +30,7 @@ function operations(
   };
   return {
     clearImageGeneration: () => run("clearImageGeneration"),
-    clearRetiredModelScoring: () => run("clearRetiredModelScoring"),
+    clearRetiredData: () => run("clearRetiredData"),
     resetConfiguration: () => run("resetConfiguration"),
     clearLegacySecrets: () => run("clearLegacySecrets"),
     clearPiCredentials: () => run("clearPiCredentials"),
@@ -45,7 +45,7 @@ test("reset clears dedicated stores before clearing every setup-owned store", as
 
   assert.deepEqual(
     new Set(events.slice(0, 2)),
-    new Set(["clearImageGeneration", "clearRetiredModelScoring"]),
+    new Set(["clearImageGeneration", "clearRetiredData"]),
   );
   assert.deepEqual(
     new Set(events.slice(2)),
@@ -78,7 +78,7 @@ test("reset attempts every cleanup and returns a retryable aggregate failure", a
     new Set(events),
     new Set([
       "clearImageGeneration",
-      "clearRetiredModelScoring",
+      "clearRetiredData",
       "resetConfiguration",
       "clearLegacySecrets",
       "clearPiCredentials",

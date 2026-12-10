@@ -74,19 +74,3 @@ export function useBotAccess(botId: string | undefined) {
     enabled: Boolean(botId),
   });
 }
-
-export function useBotTelegramBinding(botId: string | undefined) {
-  return useQuery({
-    queryKey: queryKeys.botTelegramBinding(botId),
-    queryFn: () => botsApi.getTelegramBinding(botId!),
-    enabled: Boolean(botId),
-  });
-}
-
-export function useBotTelegramTargets(enabled: boolean) {
-  return useQuery({
-    queryKey: queryKeys.botTelegramTargets,
-    queryFn: botsApi.listTelegramTargets,
-    enabled,
-  });
-}

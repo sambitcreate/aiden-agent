@@ -199,7 +199,7 @@ export const botsApi = {
   getBotAccess: (id: string) => invoke<BotAccessState | null>("bots:getBotAccess", id),
   updateBotAccess: (input: { botId: string; expectedRevision: string; access: BotAccessUpdate }) =>
     invoke<BotAccessView>("bots:updateBotAccess", input),
-  /** Permanently erases the Bot: chat, memory, routines, files, photo, Telegram link. */
+  /** Permanently erases the Bot: chat, memory, routines, files, photo. */
   delete: (botId: string) => invoke<void>("bots:delete", botId),
   sessionState: (botId: string) => invoke<BotSessionState>("bots:sessionState", botId),
   /** Send to the Bot's one conversation. `requestId` is a fresh UUID per send, so a retry never doubles it. */
@@ -612,12 +612,4 @@ export const botsApi = {
       action: import("../shared/bot-issues").BotIssueAction;
     }) => invoke<{ result: "done" | "not_open" }>("bots:issues:act", input),
   },
-  getTelegramBinding: (id: string) =>
-    invoke<import("../shared/bots").TelegramBotBindingView | null>("bots:getTelegramBinding", id),
-  listTelegramTargets: () =>
-    invoke<import("../shared/bots").TelegramBotTargetOption[]>("bots:listTelegramTargets"),
-  bindTelegram: (input: { botId: string; profile: string; threadId?: number }) =>
-    invoke<import("../shared/bots").TelegramBotBindingView>("bots:bindTelegram", input),
-  unbindTelegram: (id: string) =>
-    invoke<import("../shared/bots").TelegramBotBindingView>("bots:unbindTelegram", id),
 };

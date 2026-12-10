@@ -36,6 +36,7 @@ export const DIAGNOSTIC_AREAS = [
   "shortcuts",
   "skills",
   "subagents",
+  // Recorded by earlier versions; an export still reads those records.
   "telegram",
   "terminal",
   "updater",

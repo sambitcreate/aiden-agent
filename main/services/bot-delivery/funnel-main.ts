@@ -1,5 +1,5 @@
 // Main-process wiring for the one Bot delivery funnel: the real per-Bot
-// delivery log, the interruption gate, the Mac banner and Telegram.
+// delivery log, the interruption gate and the Mac banner.
 //
 // `main/services` may import electron only from `*-main.ts` modules (the CLI
 // bundles the others), so this file owns the `app`, `Notification` and
@@ -9,13 +9,8 @@
 import { Notification, app, logger } from "../../platform.js";
 import { isAidenAppWindowFocused } from "../../windows/bot-bubbles-overlay-registry.js";
 import { requestAppPath } from "../app-navigation.js";
-import { BOT_ROUTINE_FAILED_PREVIEW } from "../scheduled-bot-routines.js";
 import { showScheduledNotification } from "../schedule-notification.js";
-import {
-  BOT_DELIVERY_REQUEST_PREFIX,
-  createBotDeliveryFunnel,
-  type BotDeliveryFunnel,
-} from "./funnel.js";
+import { createBotDeliveryFunnel, type BotDeliveryFunnel } from "./funnel.js";
 import { countedToday, createBotDeliveryGate } from "./gate.js";
 import { botStore } from "../bot-store.js";
 import { resolveBotInterruptions } from "../../../renderer/shared/bots.js";
@@ -98,21 +93,6 @@ export function botDeliveryFunnel(): BotDeliveryFunnel {
           await requestAppPath(`/bots/${encodeURIComponent(botId)}/chat`);
         },
         onError: (stage) => logger.warn("bots", `Bot delivery notification ${stage} failed.`),
-      });
-    },
-    telegram: async (input) => {
-      const { telegramService } = await import("../telegram/telegram-service.js");
-      await input.publication?.assertCurrent();
-      await telegramService.deliverBotRoutineResult({
-        ...(input.publication
-          ? { botIncarnation: input.publication.incarnation, publication: input.publication }
-          : {}),
-        botId: input.botId,
-        requestId: input.requestId ?? `${BOT_DELIVERY_REQUEST_PREFIX}${input.dedupeKey}`,
-        routineName: input.title,
-        // A failure keeps its detail on the Mac and in the run record; outside
-        // the Mac it is the fixed line, as it always was.
-        text: input.status === "failed" ? BOT_ROUTINE_FAILED_PREVIEW : input.body,
       });
     },
     now: Date.now,

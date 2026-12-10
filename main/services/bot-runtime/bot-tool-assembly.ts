@@ -15,12 +15,12 @@ import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calend
 //   ruled = max(baseline, strictest matching rule). A rule-made ask creates or
 //   prefixes the approval ("Rule · Make a purchase or booking — …"); a hand-off
 //   rule hands the call to the person instead of running it. On a turn nobody
-//   is watching (routine, Telegram) neither waits: the call is blocked with
+//   is watching (a routine) neither waits: the call is blocked with
 //   what the person needs to do.
 // - Routines go ahead (Settings → Approvals → Advanced, off by default): on a run made only of
 //   routine inputs, an approval (today's or a rule's Ask first) is granted
 //   without a card. Hand-offs, the locked rules, Computer Use on the person's
-//   Mac and every turn a person or Telegram joined are unchanged.
+//   Mac and every turn a person joined are unchanged.
 // - Remembered Bot entries follow plan coverage and skip only baseline, no-rule approvals.
 // - Effect: each offered tool re-admits and revalidates immediately before it
 //   runs, and its signal follows the admission, as `protectAdmittedBotTool`
@@ -727,7 +727,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
           freshFacts,
           {
             botMessage: turns.some((t) => t.botMessage),
-            telegram: turns.some((t) => t.telegram),
+            retiredIngress: turns.some((t) => t.retiredIngress),
             routine: turns.some((t) => t.routine),
             peer: turns.some((t) => t.peer),
           },
@@ -788,7 +788,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
         facts,
         {
           botMessage: turns.some((t) => t.botMessage),
-          telegram: turns.some((t) => t.telegram),
+          retiredIngress: turns.some((t) => t.retiredIngress),
           routine: turns.some((t) => t.routine),
           peer: turns.some((t) => t.peer),
         },
@@ -1028,7 +1028,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
         facts,
         {
           botMessage: turns.some((turn) => turn.botMessage),
-          telegram: turns.some((turn) => turn.telegram),
+          retiredIngress: turns.some((turn) => turn.retiredIngress),
           routine: turns.some((turn) => turn.routine),
           peer: turns.some((turn) => turn.peer),
         },
@@ -1066,12 +1066,13 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
                 rule: ruleRef,
               };
       const routineOnly =
-        turns.length > 0 && turns.every((turn) => turn.routine && !turn.telegram && !turn.peer);
+        turns.length > 0 &&
+        turns.every((turn) => turn.routine && !turn.retiredIngress && !turn.peer);
       const attendance: GateAttendance = turns.some((turn) => turn.peer)
         ? "peer"
         : routineOnly
           ? "routine"
-          : turns.some((turn) => turn.routine || turn.telegram)
+          : turns.some((turn) => turn.routine || turn.retiredIngress)
             ? "unattended"
             : turns.some((turn) => turn.botMessage)
               ? "bot-message"
@@ -1089,12 +1090,14 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
       const mode = (await ports.approvalMode?.().catch(() => "ask" as const)) ?? "ask";
       const run = botJudgeRun(botId, call);
       // Only a run the person (or a routine they accepted) started is judged:
-      // a Bot message, Telegram, a peer or a self-intro carries words nobody
+      // a Bot message, a peer or a self-intro carries words nobody
       // here wrote. A run whose conversation already read outside content, in
       // an earlier turn, in this process or before a restart, is never judged.
       const ownerStarted =
         turns.length > 0 &&
-        turns.every((turn) => !turn.botMessage && !turn.telegram && !turn.peer && !turn.intro);
+        turns.every(
+          (turn) => !turn.botMessage && !turn.retiredIngress && !turn.peer && !turn.intro,
+        );
       const judging =
         mode === "auto" &&
         ports.judge !== undefined &&
@@ -1445,7 +1448,7 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
         for (const candidate of set.tools) {
           // The offer depends on the Bot's access alone, never on this turn's
           // ingress, so every turn of a chat declares the same tools and the
-          // provider's cached prefix survives a routine or Telegram turn.
+          // provider's cached prefix survives a routine turn.
           // The calling run's ingress is checked on every call instead
           // (`checkPolicy`, and `turnAllows` in the Bot extension), and a
           // refused call never runs.

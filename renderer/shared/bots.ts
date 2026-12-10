@@ -283,30 +283,6 @@ export interface BotUpdateInput extends BotCreateInput {
   thinkingLevel?: BotRoutineThinkingLevel;
 }
 
-export interface TelegramBotBindingView {
-  botId: string;
-  profile: string;
-  chatId: number;
-  threadId?: number;
-  ownerUserId: number;
-  backingChatId: string;
-  createdAt: number;
-  updatedAt: number;
-  enabled: boolean;
-}
-
-export interface TelegramBotTargetOption {
-  profile: string;
-  label: string;
-  paired: boolean;
-  hasToken: boolean;
-  enabled: boolean;
-  chatId?: number;
-  threadId?: number;
-  workspaceId?: string;
-  workspaceName?: string;
-}
-
 function includes<const Values extends readonly string[]>(
   values: Values,
   value: unknown,

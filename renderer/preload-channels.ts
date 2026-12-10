@@ -40,7 +40,6 @@ export const INVOKE_PREFIXES = [
   "shortcut:",
   "skills:",
   "storage:",
-  "telegram:",
   "subagents:",
   "terminal:",
   "titleProviders:",
@@ -218,7 +217,6 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "terminal:activity",
   "terminal:data",
   "terminal:exit",
-  "telegram:model-selection-changed",
   "tts:event",
   /** Settings → Storage's background scan started or finished: `{ kind }`. */
   "storage:changed",

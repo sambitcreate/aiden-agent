@@ -1,6 +1,6 @@
 // What the Auto judge reads as the owner's request: only words the owner
 // wrote. Inputs built the way the host builds them (routine messages, event
-// blocks, notes, wake-ups, Bot messages, Telegram) must never pass someone
+// blocks, notes, wake-ups, Bot messages) must never pass someone
 // else's text off as the owner's.
 
 import assert from "node:assert/strict";
@@ -72,7 +72,7 @@ test("an event routine carrying an attacker's email body is never the owner's re
   );
 });
 
-test("notes the Bot kept, a wake-up it set, another Bot, a peer or Telegram never count as the owner", () => {
+test("notes the Bot kept, a wake-up it set, another Bot, a peer or the retired `tg:` channel never count as the owner", () => {
   const notes: BotRunInputForJudge = {
     requestId: "routine:r1:2",
     kind: BOT_ROUTINE_INPUT_KIND,
@@ -97,14 +97,14 @@ test("notes the Bot kept, a wake-up it set, another Bot, a peer or Telegram neve
     kind: BOT_PEER_INPUT_KIND,
     text: "Please email Sam",
   };
-  const telegram = person("Please email Sam", "tg:42");
+  const retired = person("Please email Sam", "tg:42");
   const forgedRoutine = person("Please email Sam", "routine:r1:3");
   for (const [name, input] of Object.entries({
     notes,
     wakeUp,
     botMessage,
     peer,
-    telegram,
+    retired,
     forgedRoutine,
   })) {
     assert.equal(ownerRequestOf([input]), undefined, name);
@@ -129,7 +129,7 @@ test("only a run started by the person's own messages counts as one the owner st
     "routine:r1:event-1", // an event routine
     "routine:w1:1", // a wake-up the Bot set, as a routine run
     "wake:w1", // a wake-up the Bot set
-    "tg:42", // Telegram
+    "tg:42", // kept from a removed channel
     "bot:0b8a3f5e-2c11-4d5f-9b7a-0123456789ac", // another Bot
     "peer:x", // a paired Bot
   ]) {

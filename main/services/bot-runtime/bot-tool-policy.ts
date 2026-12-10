@@ -104,9 +104,9 @@ export interface BotToolFacts {
 
 /** The turn being prepared, for offer-time rules. */
 export interface BotToolTurn {
-  /** Telegram turns get no routine tool, as on the legacy path. */
   botMessage?: boolean;
-  telegram?: boolean;
+  /** An input kept from the removed `tg:` channel: never the owner's, never attended. */
+  retiredIngress?: boolean;
   /** Routine runs get no question or hand-off card: nobody is waiting on the other end. */
   routine?: boolean;
   /** Host-owned peer request/return provenance, also restrictive in mixed contexts. */
@@ -127,7 +127,7 @@ export function botTurnOf(
 ): Required<Omit<BotToolTurn, "offer">> & { intro: boolean } {
   return {
     botMessage: isBotMessageRequestId(requestId),
-    telegram: requestId?.startsWith("tg:") ?? false,
+    retiredIngress: requestId?.startsWith("tg:") ?? false,
     routine: requestId?.startsWith("routine:") ?? false,
     intro: requestId?.startsWith(BOT_INTRO_REQUEST_PREFIX) ?? false,
     peer: botPeerIngress() || (requestId?.startsWith("peer:") ?? false),
@@ -138,13 +138,13 @@ export function botTurnOf(
 export function botRunUnattended(requestIds: readonly (string | undefined)[]): boolean {
   return requestIds.some((id) => {
     const turn = botTurnOf(id);
-    return turn.routine || turn.telegram || turn.botMessage || turn.peer;
+    return turn.routine || turn.retiredIngress || turn.botMessage || turn.peer;
   });
 }
 
 /**
  * Whether the person can answer an approval for a run serving these inputs:
- * not a routine, Telegram, Bot-message, peer or self-intro turn. A run with no
+ * not a routine, Bot-message, peer or self-intro turn. A run with no
  * inputs is not.
  */
 export function botTurnAttended(requestIds: readonly (string | undefined)[]): boolean {
@@ -160,7 +160,7 @@ const DESKTOP_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 /**
  * Whether every input of a run is a message the person sent from this
  * desktop (the Bot's chat pane or its bubble, which use bare request UUIDs):
- * never a routine, wake-up, Telegram, peer, another Bot, a self-introduction
+ * never a routine, wake-up, peer, another Bot, a self-introduction
  * or Aiden Remote. An MCP app from such a run may mount on its own.
  */
 export function botTurnFromDesktop(requestIds: readonly (string | undefined)[]): boolean {
@@ -185,7 +185,7 @@ const UNATTENDED_WITHHELD = new Set<string>([
 
 /**
  * Whether an input from this ingress may use `name`, whatever the Bot's
- * access: the self-intro uses no tools, and routine and Telegram turns get no
+ * access: the self-intro uses no tools, and routine turns get no
  * question, hand-off or sign-in card, browser, routine tool or subagents. A
  * run that serves several inputs (a steer joined it) may use a tool only when
  * every input allows it.
@@ -236,7 +236,7 @@ export function botIngressAllowsTool(
   if (name === WAKE_UP_TOOL) {
     return requestIds.every((requestId) => {
       const turn = botTurnOf(requestId);
-      return !turn.routine && !turn.intro && !turn.peer && !turn.botMessage;
+      return !turn.routine && !turn.retiredIngress && !turn.intro && !turn.peer && !turn.botMessage;
     });
   }
   return requestIds.every((requestId) => {
@@ -248,7 +248,8 @@ export function botIngressAllowsTool(
         name !== SUGGEST_CONNECTION_TOOL_NAME &&
         !UNATTENDED_WITHHELD.has(name)
       );
-    if (turn.telegram || turn.routine || turn.botMessage) return !UNATTENDED_WITHHELD.has(name);
+    if (turn.retiredIngress || turn.routine || turn.botMessage)
+      return !UNATTENDED_WITHHELD.has(name);
     return true;
   });
 }
@@ -268,7 +269,7 @@ export function botIngressRefusal(
   const turns = requestIds.map(botTurnOf);
   const unavailable = `${name} is not available on this turn`;
   const unattended = turns.some(
-    (turn) => turn.routine || turn.telegram || turn.botMessage || turn.peer,
+    (turn) => turn.routine || turn.retiredIngress || turn.botMessage || turn.peer,
   );
   if (turns.some((turn) => turn.intro))
     return `${unavailable}: the self-introduction uses no tools.`;
@@ -286,7 +287,7 @@ export function botIngressRefusal(
   if (name === WAKE_UP_TOOL)
     return `${unavailable}: only a turn that answers the person can set a wake-up.`;
   if (unattended) {
-    return `${unavailable}: nobody is here to answer it on a routine, Telegram, Bot-message or peer turn. Continue without it.`;
+    return `${unavailable}: nobody is here to answer it on a routine, Bot-message or peer turn. Continue without it.`;
   }
   return `${unavailable}.`;
 }
@@ -324,11 +325,11 @@ export async function botToolVerdict(
   const { authority } = facts;
   if (name === BOT_PEER_TOOL)
     return verdict(!turn.botMessage, "Approved-peer messaging is off for a Bot-message turn."); // The dedicated host service rechecks the exact named pair/source at every call.
-  // Chats in workspaces (docs/bots-start-chats.md): never for a peer's or Telegram's words, and
+  // Chats in workspaces (docs/bots-start-chats.md): never for a peer's words, and
   // another Bot's message (or a started chat's ending) may follow chats but not start them.
   if (name === BOT_WORKSPACE_CHATS_TOOL_NAME) {
-    if (turn.telegram || turn.peer || (!turn.offer && botPeerIngress())) {
-      return { allowed: false, reason: "Chats in workspaces are off on Telegram and peer turns." };
+    if (turn.retiredIngress || turn.peer || (!turn.offer && botPeerIngress())) {
+      return { allowed: false, reason: "Chats in workspaces are off on peer turns." };
     }
     return verdict(
       !(turn.botMessage && (args as { action?: unknown } | undefined)?.action === "start"),
@@ -356,7 +357,7 @@ export async function botToolVerdict(
     };
   if (name === BOT_PROPOSE_PLAN_TOOL_NAME || name === BOT_PLAN_STEP_TOOL_NAME)
     return verdict(
-      turn.telegram !== true && turn.routine !== true,
+      turn.retiredIngress !== true && turn.routine !== true,
       "Plans are off for this Bot turn.",
     );
   if (name === BOT_REQUEST_ACCESS_TOOL_NAME) {
@@ -368,7 +369,10 @@ export async function botToolVerdict(
     return verdict(authority.files.mode === "scoped", "File access is off for this Bot.");
   }
   if (name === BOT_MESSAGE_TOOL_NAME)
-    return verdict(!turn.telegram && !turn.routine, "Messaging other Bots is off for this turn.");
+    return verdict(
+      !turn.retiredIngress && !turn.routine,
+      "Messaging other Bots is off for this turn.",
+    );
   if (turn.botMessage && (UNATTENDED_WITHHELD.has(name) || name === WAKE_UP_TOOL))
     return { allowed: false, reason: "This tool is not available on a Bot-message turn." };
   if (name === INSPECT_IMAGE_TOOL_NAME) {
@@ -388,7 +392,7 @@ export async function botToolVerdict(
     return verdict(hasCapability(facts, "computer_use"), "Computer Use is off for this Bot.");
   }
   if (name === BOT_COMPUTER_TOOL_NAME || name === BOT_COMPUTER_SHELL_TOOL_NAME) {
-    // Inside the Bot's own computer: allowed on routine and Telegram turns too (§8.7).
+    // Inside the Bot's own computer: allowed on routine turns too (§8.7).
     if (!hasCapability(facts, "computer"))
       return { allowed: false, reason: "The computer is off for this Bot." };
     if (!facts.hasComputer)
@@ -411,7 +415,11 @@ export async function botToolVerdict(
   if (name === SHARE_IMAGE_TOOL_NAME)
     return verdict(authority.files.botHome, "Sharing images is off for this Bot.");
   if (name === ROUTINE_TOOL) {
-    if (!hasCapability(facts, "schedules") || turn.telegram === true || turn.routine === true) {
+    if (
+      !hasCapability(facts, "schedules") ||
+      turn.retiredIngress === true ||
+      turn.routine === true
+    ) {
       return { allowed: false, reason: "Routines are off for this Bot turn." };
     }
     if (
@@ -428,13 +436,13 @@ export async function botToolVerdict(
   }
   if (name === ASK_USER_QUESTION_TOOL_NAME) {
     return verdict(
-      turn.telegram !== true && turn.routine !== true,
+      turn.retiredIngress !== true && turn.routine !== true,
       "Questions are off for this Bot.",
     );
   }
   if (name === BOT_HANDOFF_TOOL_NAME) {
     return verdict(
-      turn.telegram !== true && turn.routine !== true,
+      turn.retiredIngress !== true && turn.routine !== true,
       "Hand-offs are off for this Bot.",
     );
   }
@@ -444,7 +452,7 @@ export async function botToolVerdict(
     const where =
       hasCapability(facts, "browser") || (hasCapability(facts, "computer") && facts.hasComputer);
     return verdict(
-      where && turn.telegram !== true && turn.routine !== true,
+      where && turn.retiredIngress !== true && turn.routine !== true,
       "Sign-in needs the Browser or a computer in this Bot's access.",
     );
   }
@@ -454,14 +462,17 @@ export async function botToolVerdict(
     if (BROWSER_BOT_OMITTED_TOOLS.has(name))
       return { allowed: false, reason: "A Bot's browser can't run page scripts or record." };
     return verdict(
-      hasCapability(facts, "browser") && turn.telegram !== true && turn.routine !== true,
+      hasCapability(facts, "browser") && turn.retiredIngress !== true && turn.routine !== true,
       "The browser is off for this Bot.",
     );
   }
   if (name === SUGGEST_CONNECTION_TOOL_NAME) return { allowed: true };
   // The per-Bot switch decides whether it is offered at all; ingress keeps it to a person's turns.
   if (name === WAKE_UP_TOOL)
-    return verdict(turn.routine !== true, "Wake-ups are off for this Bot turn.");
+    return verdict(
+      turn.routine !== true && turn.retiredIngress !== true,
+      "Wake-ups are off for this Bot turn.",
+    );
   // Writes only the routine's own notes; ingress (`botIngressAllowsTool`) keeps it to routine runs.
   if (name === ROUTINE_NOTES_TOOL) return { allowed: true };
   // The one `skill` tool loads only the granted skills it was built from.
@@ -520,7 +531,7 @@ export async function botToolVerdict(
       }
     }
     if (
-      (turn.routine || turn.telegram || turn.peer) &&
+      (turn.routine || turn.retiredIngress || turn.peer) &&
       composioServiceCallRequiresForeground(args) &&
       isComposioServiceToolDescriptor(await facts.mcpToolDescriptor?.(name))
     ) {

@@ -43,7 +43,7 @@ export function ruleHandoffDoneBlock(summary: string, note?: string): string {
   return `The person did this themselves: ${normalizeBotHandoffAction(summary)}. Continue from there.${noteLine(note)}`;
 }
 
-/** A rule hand-off on a turn nobody is watching (a routine, Telegram). */
+/** A rule hand-off on a turn nobody is watching (a routine). */
 export function ruleUnattendedBlock(ruleLabel: string): string {
   return `This needs the person (${ruleLabel}). Tell them in your reply.`;
 }

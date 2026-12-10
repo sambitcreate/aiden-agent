@@ -1576,9 +1576,9 @@ test("source inventory resolves channel tables and renderer invoke call sites", 
 });
 
 test("Bot IPC handlers and renderer Bot invokes match exactly", () => {
-  // Every Bot surface (access notices, editor access, photos, Telegram binding,
-  // live, memory, files, routines) is registered by main and reachable from the
-  // renderer client; neither side can carry a channel the other lacks.
+  // Every Bot surface (access notices, editor access, photos, live, memory,
+  // files, routines) is registered by main and reachable from the renderer
+  // client; neither side can carry a channel the other lacks.
   const botHandlers = rendererHandlers.filter((channel) => channel.startsWith("bots:"));
   const botInvokes = [...rendererInvokes].filter((channel) => channel.startsWith("bots:"));
   assert.ok(botHandlers.length > 20, "IPC source scan found too few Bot handlers");
@@ -1852,7 +1852,6 @@ test("every Bot bubble overlay preload channel exists in live main inventory", (
 test("handler inventory registers every deferred subsystem surface", () => {
   for (const requiredPrefix of [
     "subagents:",
-    "telegram:",
     "browser:",
     "devices:",
     "designCanvas:",

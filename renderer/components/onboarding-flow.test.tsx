@@ -1613,7 +1613,6 @@ test("the capability bento gallery renders grouped shipped capabilities with alw
     "Private Usage Profile",
     "Permissioned by Default",
     "Themes & Accessibility",
-    "Aiden in Telegram",
     "Aiden On The Go",
   ]) {
     assert.match(featurePresentation, new RegExp(title, "u"));

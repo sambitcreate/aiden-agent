@@ -230,6 +230,16 @@ test("serializes concurrent writes and never persists extra content fields", asy
   assert.doesNotMatch(serialized, /private prompt|workspacePath|\/private\//u);
 });
 
+test("usage recorded by the retired Telegram bridge still counts", async () => {
+  const persistence = memoryPersistence();
+  await createUsageStore(persistence, () => NOW).record(
+    record({ source: "telegram", providerId: "openai", modelId: "gpt-test" }),
+  );
+  assert.equal(persistence.read().buckets[0]?.source, "telegram");
+  const reloaded = createUsageStore(persistence, () => NOW);
+  assert.equal((await reloaded.summary("1y")).totals.requests, 1);
+});
+
 test("persists scheduled model calls as a separate privacy-safe usage source", async () => {
   const persistence = memoryPersistence();
   const store = createUsageStore(persistence, () => NOW);

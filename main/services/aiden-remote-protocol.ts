@@ -1277,7 +1277,7 @@ export const AIDEN_REMOTE_RUN_STREAMS_FEATURE = "run-streams-v1" as const;
 export const AIDEN_REMOTE_RUN_CONTROL_FEATURE = "run-control-v1" as const;
 /**
  * Server feature token for phone observation and control of runs started
- * elsewhere (desktop, Telegram, scheduler), contract revision 24. Advertised
+ * elsewhere (desktop, scheduler), contract revision 24. Advertised
  * to phones only, and only while the host run registry is wired; it gates the
  * phone-scoped `runs:observe`/`runs:control` negotiation.
  */

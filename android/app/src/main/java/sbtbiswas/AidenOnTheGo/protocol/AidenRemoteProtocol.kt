@@ -66,7 +66,7 @@ object AidenRemoteProtocol {
     const val MAX_FORK_SUMMARY_FOCUS_LENGTH = 1_000
     const val MAX_FORK_PREFILL_ATTACHMENTS = 10
     /** Contract revision 24: phones may observe and control runs started on
-     * the Mac, in Telegram or by the scheduler. */
+     * the Mac or by the scheduler. */
     const val PHONE_RUN_CONTROL_FEATURE = "phone-run-control-v1"
     /** Contract revision 25: Bots rework. */
     const val BOT_DELETE_FEATURE = "bot-delete-v1"

@@ -71,16 +71,13 @@ test("surface binding fixture freezes canonical Bot sharing and isolated ordinar
     scope: string;
   }>;
   const bySurface = new Map(bindings.map((binding) => [binding.surface, binding]));
-  assert.deepEqual(bySurface.get("telegram-bot"), {
+  assert.deepEqual(bySurface.get("bot-remote"), {
     ...bySurface.get("bot-mac"),
-    surface: "telegram-bot",
+    surface: "bot-remote",
   });
-  assert.notEqual(
-    bySurface.get("telegram-ordinary")?.chatId,
-    bySurface.get("telegram-bot")?.chatId,
-  );
+  assert.notEqual(bySurface.get("workspace")?.chatId, bySurface.get("bot-remote")?.chatId);
   assert.notEqual(bySurface.get("child")?.scope, bySurface.get("workspace")?.scope);
-  assert.equal(bySurface.get("telegram-bot")?.model, "claude-bot");
+  assert.equal(bySurface.get("bot-remote")?.model, "claude-bot");
 });
 
 test("golden image context remains model-neutral and projects only at request time", async () => {
