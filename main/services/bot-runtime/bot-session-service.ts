@@ -382,6 +382,13 @@ export interface BotSessionServiceDeps {
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
+  ): Promise<void>;
+  /** Surface a settled provider error (e.g. 401/403/429) to the person. */
+  executionProviderError?(
+    botId: string,
+    claim: BotExecutionClaim,
+    message: AssistantMessage,
   ): Promise<void>;
   leaseHelperPath?: string;
   profileDir: string;
@@ -529,6 +536,12 @@ export async function createBotSessionService(
       if (!deps.execution) return registry;
       const execution = createBotExecutionRegistry(botId, registry, deps.execution, {
         onBlocked: executionBlocked,
+        ...(deps.executionProviderError
+          ? {
+              onProviderError: (claim, message) =>
+                deps.executionProviderError!(botId, claim, message),
+            }
+          : {}),
         prepareRegistry: async () => {
           const owned = registry.fork();
           await owned.refresh();
@@ -564,9 +577,10 @@ export async function createBotSessionService(
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
   ): Promise<void> {
     const botId = claim.botId;
-    await deps.executionBlocked?.(botId, claim, message, kind);
+    await deps.executionBlocked?.(botId, claim, message, kind, details);
     if (executionSuspends.has(botId)) return;
     executionSuspends.add(botId);
     // Do not join close from the invocation close must join. Let this phase

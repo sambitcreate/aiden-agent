@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BotIssue, BotIssueAction } from "../../shared/bot-issues";
-import { BotIssueCard } from "./bot-issue-card";
+import { BOT_DISMISSED_UNKNOWN_COST_HINT, BotIssueCard } from "./bot-issue-card";
 
 afterEach(() => cleanup());
 
@@ -99,4 +99,36 @@ test("an access issue has a Not now exit that sends only dismissal", async () =>
   assert.equal(document.activeElement, dismiss);
   fireEvent.click(dismiss);
   await waitFor(() => assert.deepEqual(actions, [{ kind: "dismiss_access" }]));
+});
+
+test("in-chat execution-cost cards replace the no-op Open chat button with Resume when interrupted or a hint when dismissed", async () => {
+  const costIssue: BotIssue = {
+    ...ISSUE,
+    kind: "preflight_failed",
+    dedupeKey: "execution-cost:dispatch-1",
+    title: "Review this run before resuming",
+    body: "500: Connection error — The prior provider request may have incurred charges, but its cost is unknown.",
+    actions: [{ kind: "open_chat" }],
+  };
+
+  let resumed = 0;
+  const { rerender } = render(
+    <BotIssueCard
+      issue={costIssue}
+      inChat
+      onResumeRun={() => {
+        resumed += 1;
+      }}
+      onAct={() => undefined}
+    />,
+  );
+  assert.equal(screen.queryByRole("button", { name: "Open chat" }), null);
+  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await waitFor(() => assert.equal(resumed, 1));
+
+  // After the interrupted turn is dismissed, no dead button remains and the hint explains how to confirm.
+  rerender(<BotIssueCard issue={costIssue} inChat onAct={() => undefined} />);
+  assert.equal(screen.queryByRole("button", { name: "Open chat" }), null);
+  assert.equal(screen.queryByRole("button", { name: "Resume" }), null);
+  screen.getByText(BOT_DISMISSED_UNKNOWN_COST_HINT);
 });
