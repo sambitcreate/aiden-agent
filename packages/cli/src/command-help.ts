@@ -22,7 +22,6 @@ export const CLI_COMMAND_HELP = `Aiden commands:
   bots list|get|catalog|notice|acknowledge|create|update|access|chat|chat-access|pause|unpause <id>
   bots enable-durable                       Back up legacy Bot history; restart daemon to switch
   bots session|send|resume|dismiss|stop|delete|approvals|approve
-  telegram status|connect|configure <file>|disable|disconnect
   speech status|download|select|delete <id>|transcribe <pcm16-file> <model-id>
   app help|status|get <topic>|set <control> <value> <revision> [operation-id]
   catalog refresh|models-dev fetch|models-dev status

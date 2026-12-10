@@ -3,6 +3,7 @@
 // measured-pace file. Nothing reads these any more. The cleanup makes no
 // network request, never recreates anything, can run any number of times, and
 // never throws: one failed deletion is reported and the rest still run.
+// The retired Telegram bridge's token and state files are removed the same way.
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -75,4 +76,35 @@ export async function removeRetiredModelScoringData(
     ),
   ]);
   return { failed };
+}
+
+/**
+ * What the Telegram bridge kept in userData: polling offsets, topic threads and
+ * Bot bindings (one file per profile, plus each store's rescue copies), and its
+ * lease, reply-outbox and received-file folders. Chats live elsewhere and stay.
+ */
+const RETIRED_TELEGRAM_STATE =
+  /^(?:\.?telegram-(?:runtime|threads|bot-bindings)(?:-[a-z0-9]{1,32})?\.json(?:\..+)?|telegram-(?:owners|bot-outbox|inbox))$/u;
+
+export interface RetiredTelegramCleanupDependencies {
+  /** The userData directory. */
+  directory: string;
+  /** Delete the bot token of every profile. */
+  deleteTokens(): Promise<void>;
+  onFailure?(item: string, error: unknown): void;
+}
+
+/** Remove the Telegram bridge's tokens and state; resolves with what failed, never rejects. */
+export async function removeRetiredTelegramData(
+  dependencies: RetiredTelegramCleanupDependencies,
+): Promise<RetiredModelScoringCleanupResult> {
+  const names = await fs.readdir(dependencies.directory).catch(() => []);
+  return removeRetiredModelScoringData({
+    directory: dependencies.directory,
+    files: names.filter((name) => RETIRED_TELEGRAM_STATE.test(name)),
+    credentialIds: ["telegram"],
+    credentials: { has: async () => true, delete: () => dependencies.deleteTokens() },
+    removeFile: (filePath) => fs.rm(filePath, { recursive: true, force: true }),
+    ...(dependencies.onFailure ? { onFailure: dependencies.onFailure } : {}),
+  });
 }

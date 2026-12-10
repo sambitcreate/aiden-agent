@@ -259,10 +259,10 @@ test("chat:start rejects renderer history and every unknown authority field", ()
 });
 
 test("chat creation and generation envelopes refuse renderer-supplied Bot identity", () => {
-  // Bot identity, instructions and delivery surface are resolved in main from
+  // Bot identity and instructions are resolved in main from
   // the persisted chat; the ordinary chat envelopes can never carry them.
   const create = { workspaceId: "workspace-1", providerId: "p", model: "m" };
-  for (const field of ["botId", "instructions", "systemPrompt", "interactionSurface"]) {
+  for (const field of ["botId", "instructions", "systemPrompt"]) {
     assert.throws(
       () => parseParams({ ...base, [field]: "forged" }),
       /Invalid generation field/u,

@@ -544,7 +544,7 @@ export function applyRemoteBotSessionEvent(
 
 /**
  * The host serves its Bots' one durable conversation to this Mac: the same
- * transcript its own app, phones and Telegram show. Older hosts only offer
+ * transcript its own app and phones show. Older hosts only offer
  * Bot chats through the workspace chat routes.
  */
 export function hostSharesBotSessions(

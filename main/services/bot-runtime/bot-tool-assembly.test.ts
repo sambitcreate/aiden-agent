@@ -249,7 +249,6 @@ test("a scheduled Bot turn declares the same tools but cannot call its own routi
     person,
     "a routine run declares the same tool list",
   );
-  assert.deepEqual(await names("tg:one"), person, "a Telegram run declares the same tool list");
   const call = { callId: "call", args: {}, signal: undefined };
   assert.equal(
     (await deps.checkPolicy("bot-1", "routines", { ...call, requestIds: ["person:one"] })).allowed,
@@ -1349,7 +1348,7 @@ test("the person's own rule hands off in their words", async () => {
   assert.equal(card.action, "Book a flight");
 });
 
-test("on a routine or Telegram turn a rule never waits: it blocks with what the person needs to do", async () => {
+test("on an unattended turn a rule never waits: it blocks with what the person needs to do", async () => {
   for (const [requestId, behavior, baseline, expected] of [
     ["routine:daily", "hand_off", true, ruleUnattendedBlock(PURCHASE_LABEL)],
     ["tg:42", "hand_off", true, ruleUnattendedBlock(PURCHASE_LABEL)],
@@ -1432,7 +1431,7 @@ test("with routines going ahead, a routine runs an Ask first step without a card
   }
 });
 
-test("routines going ahead never lowers a hand-off, Computer Use on the person's Mac, a chat or a Telegram turn", async () => {
+test("routines going ahead never lowers a hand-off, Computer Use on the person's Mac, a chat or a retired-channel input", async () => {
   // A Hand off to me rule still blocks with what the person needs to do.
   const handOff = await goAheadTurn(
     {
@@ -1488,8 +1487,8 @@ test("routines going ahead never lowers a hand-off, Computer Use on the person's
     [`Rule · ${PURCHASE_LABEL} — ${BOT_COMPUTER_TOOL_NAME}`],
   );
 
-  // Telegram is a chat, not a routine: still blocked.
-  const telegram = await goAheadTurn(
+  // An input kept from a removed channel is not a routine: still blocked.
+  const retired = await goAheadTurn(
     {
       rules: () => rulesWith("ask"),
       baseline: false,
@@ -1498,8 +1497,8 @@ test("routines going ahead never lowers a hand-off, Computer Use on the person's
     },
     "tg:42",
   );
-  assert.equal(telegram.turn.computer.executions.length, 0);
-  assert.ok(resultText(telegram.results[0]).includes(ruleAskUnattendedBlock(PURCHASE_LABEL)));
+  assert.equal(retired.turn.computer.executions.length, 0);
+  assert.ok(resultText(retired.results[0]).includes(ruleAskUnattendedBlock(PURCHASE_LABEL)));
 
   // Off (the default), a routine's Ask first step is skipped as before.
   const off = await goAheadTurn(

@@ -93,7 +93,6 @@ export const BOT_SETTINGS_PERSON_ONLY = new Set([
   "hooks",
   "spending",
   "spendingLimit",
-  "telegram",
   "routines",
   "delete",
   "pause",
