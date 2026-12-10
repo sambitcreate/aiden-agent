@@ -7,6 +7,7 @@ import {
   parseAidenRemoteChatContextPressure,
   projectAidenRemoteContextPressure,
 } from "./aiden-remote-protocol.js";
+import { BASE_PRIVATE_WIRE_KEYS } from "../shared/private-wire-keys.js";
 import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_COLOR_HEX,
@@ -1285,6 +1286,7 @@ test("Bot OpenAPI freezes bounded DTOs, conjunctive grants, and privacy-safe rou
     "stdout",
     "stderr",
   ]);
+  assert.deepEqual([...BASE_PRIVATE_WIRE_KEYS], privateResponseFields.forbiddenNormalizedNames);
 
   const conjunctiveCapabilities = new Map<string, readonly AidenRemoteCapability[]>([
     ["get /bots", ["bot:read"]],

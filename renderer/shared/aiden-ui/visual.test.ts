@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { isWireSafeKey, parseChatUiVisualV1, parseChatUiVisuals } from "./visual.js";
 import { AIDEN_UI_LIMITS, type ChatUiVisualV1 } from "./types.js";
+import { BASE_PRIVATE_WIRE_KEYS } from "../../../main/shared/private-wire-keys.js";
 
 function visual(overrides: Partial<ChatUiVisualV1> = {}): ChatUiVisualV1 {
   return {
@@ -53,11 +54,20 @@ test("one malformed visual is dropped while its neighbours survive", () => {
 });
 
 test("wire-unsafe key names are recognised after normalisation", () => {
+  for (const key of BASE_PRIVATE_WIRE_KEYS) {
+    assert.equal(isWireSafeKey(key), false, key);
+    const separated = `${key.slice(0, 2)}_${key.slice(2)}`.toUpperCase();
+    assert.equal(isWireSafeKey(separated), false, separated);
+  }
   for (const name of [
     "Path",
     "tool_args",
+    "child",
     "children",
+    "child_id",
+    "subagent",
     "subAgents",
+    "sub-agent-run",
     "refresh-token",
     "Results",
     "prompt",

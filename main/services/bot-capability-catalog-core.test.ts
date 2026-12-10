@@ -10,6 +10,7 @@ import {
   type BotCapabilityOpaqueIdMint,
 } from "./bot-capability-catalog-core.js";
 import { createBotCapabilityOpaqueIdMint } from "./bot-capability-bindings.js";
+import { BASE_PRIVATE_WIRE_KEYS } from "../shared/private-wire-keys.js";
 
 function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -386,10 +387,21 @@ test("public catalog enforces its aggregate UTF-8 byte ceiling", () => {
 });
 
 test("projection guard rejects a private key before serialization", () => {
-  const catalog = structuredClone(snapshot().catalog) as unknown as Record<string, unknown>;
-  (catalog.skills as Array<Record<string, unknown>>)[0]!.providerFingerprint = digest("leak");
+  const baseCatalog = snapshot().catalog;
+  for (const key of [...BASE_PRIVATE_WIRE_KEYS, "accessIdentity", "fingerprint"]) {
+    const catalog = structuredClone(baseCatalog) as unknown as Record<string, unknown>;
+    (catalog.skills as Array<Record<string, unknown>>)[0]![key] = digest("leak");
+    assert.throws(
+      () => assertSafeBotCapabilityCatalogProjection(catalog),
+      /private main-process data/u,
+      `expected rejection for key ${key}`,
+    );
+  }
+  const normalizedCatalog = structuredClone(baseCatalog) as unknown as Record<string, unknown>;
+  (normalizedCatalog.skills as Array<Record<string, unknown>>)[0]!.providerFingerprint =
+    digest("leak");
   assert.throws(
-    () => assertSafeBotCapabilityCatalogProjection(catalog),
+    () => assertSafeBotCapabilityCatalogProjection(normalizedCatalog),
     /private main-process data/u,
   );
 });
