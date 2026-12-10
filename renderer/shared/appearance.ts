@@ -21,6 +21,8 @@ export type ReduceMotionPreference = "system" | "on" | "off";
 export type DiffMarkerPreference = "color" | "symbols";
 export type DockIconPreference = "aiden" | "monochrome";
 export type ChatWidthPreference = "narrow" | "default" | "wide" | "full";
+/** Classic continuous transcript scroll (default) or opt-in magnetic turn-by-turn card deck. */
+export type ChatViewStyle = "cards" | "classic";
 /** Whether the agent may draw inline visuals: on its own, only on /visualize, or never. */
 export type InlineVisualsMode = "automatic" | "on_request" | "off";
 export type WorkDetailsMode = "compact" | "standard" | "detailed" | "verbose";
@@ -41,6 +43,14 @@ export const BUSY_SEND_LABELS: Record<BusySendPreference, string> = {
   queue: "Queue",
   steer: "Steer",
 };
+export const CHAT_VIEW_STYLE_LABELS: Record<ChatViewStyle, string> = {
+  cards: "Magnetic cards",
+  classic: "Classic scroll",
+};
+
+export function isChatViewStyle(value: unknown): value is ChatViewStyle {
+  return value === "cards" || value === "classic";
+}
 
 export function isWorkDetailsMode(value: unknown): value is WorkDetailsMode {
   return value === "compact" || value === "standard" || value === "detailed" || value === "verbose";
@@ -81,6 +91,8 @@ export interface AppearanceConfig {
   fontSmoothing: boolean;
   /** Maximum width of the shared transcript/composer column. */
   chatWidth: ChatWidthPreference;
+  /** Magnetic turn-card view or classic continuous scroll. */
+  chatViewStyle: ChatViewStyle;
   /** When the agent may draw inline visuals in desktop chats. */
   inlineVisuals: InlineVisualsMode;
   workDetails: WorkDetailsMode;
@@ -458,6 +470,7 @@ const DEFAULT_APPEARANCE: AppearanceConfig = {
   diffMarkers: "symbols",
   fontSmoothing: true,
   chatWidth: "default",
+  chatViewStyle: "classic",
   inlineVisuals: "automatic",
   workDetails: "standard",
   workDetailsCollapseTiming: "completion",
@@ -579,6 +592,9 @@ export function normalizeAppearanceConfig(value: unknown): AppearanceConfig {
     fontSmoothing:
       typeof value.fontSmoothing === "boolean" ? value.fontSmoothing : fallback.fontSmoothing,
     chatWidth: isChatWidthPreference(value.chatWidth) ? value.chatWidth : fallback.chatWidth,
+    chatViewStyle: isChatViewStyle(value.chatViewStyle)
+      ? value.chatViewStyle
+      : fallback.chatViewStyle,
     inlineVisuals: isInlineVisualsMode(value.inlineVisuals)
       ? value.inlineVisuals
       : fallback.inlineVisuals,
@@ -621,6 +637,9 @@ export function parseAppearanceConfig(value: unknown): AppearanceConfig {
     throw new Error("Appearance settings are incomplete.");
   }
   const normalized = normalizeAppearanceConfig(value);
+  if (value.chatViewStyle !== undefined && !isChatViewStyle(value.chatViewStyle)) {
+    throw new Error("Chat layout style is unsupported.");
+  }
   if (value.workDetails !== undefined && !isWorkDetailsMode(value.workDetails)) {
     throw new Error("Work details mode is unsupported.");
   }

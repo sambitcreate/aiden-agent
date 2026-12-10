@@ -2,7 +2,7 @@
 // read-aloud speaker for the latest eligible response. Selection stays
 // reply-wide group-hover/focus-within based so the row never shifts height.
 
-import type * as React from "react";
+import * as React from "react";
 import { CopyButton } from "./copy-button";
 import { ForkMessageButton, type MessageForkAction } from "./fork-message-button";
 import { ReadAloudButton, type ReadAloudActionProps } from "./read-aloud-button";
@@ -18,9 +18,18 @@ interface MessageActionsProps {
   footer?: React.ReactNode;
   /** Present on settled replies that can start a fork. */
   fork?: MessageForkAction;
+  /** Optional extra action placed right next to Fork (e.g. Inspect work). */
+  extraActions?: React.ReactNode;
 }
 
-export function MessageActions({ copyText, readAloud, hidden, footer, fork }: MessageActionsProps) {
+export const MessageActions = React.memo(function MessageActions({
+  copyText,
+  readAloud,
+  hidden,
+  footer,
+  fork,
+  extraActions,
+}: MessageActionsProps) {
   return (
     <div
       data-message-actions
@@ -41,6 +50,7 @@ export function MessageActions({ copyText, readAloud, hidden, footer, fork }: Me
           className="opacity-0 transition-opacity group-hover/reply:opacity-100 group-focus-within/reply:opacity-100 focus-visible:opacity-100"
         />
       ) : null}
+      {extraActions}
       {readAloud ? (
         <ReadAloudButton
           {...readAloud}
@@ -50,4 +60,4 @@ export function MessageActions({ copyText, readAloud, hidden, footer, fork }: Me
       {footer ? <div className="ml-auto flex min-w-0 justify-end pl-3">{footer}</div> : null}
     </div>
   );
-}
+});

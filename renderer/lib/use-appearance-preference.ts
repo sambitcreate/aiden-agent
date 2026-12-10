@@ -6,7 +6,12 @@ const defaults = createDefaultAppearanceConfig();
 
 /** Subscribe to one primitive, including live previews when browser storage is unavailable. */
 export function useAppearancePreference<
-  Key extends "workDetails" | "workDetailsCollapseTiming" | "busySendBehavior" | "showToolActivity",
+  Key extends
+    | "chatViewStyle"
+    | "workDetails"
+    | "workDetailsCollapseTiming"
+    | "busySendBehavior"
+    | "showToolActivity",
 >(key: Key): AppearanceConfig[Key] {
   const [value, setValue] = useState(() => readCurrentAppearance()?.[key] ?? defaults[key]);
   useEffect(() => {

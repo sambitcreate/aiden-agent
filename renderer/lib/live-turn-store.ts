@@ -70,6 +70,7 @@ export interface LiveTurnListLayoutSnapshot {
   readonly liveImageArtifactIdsKey: string;
   readonly liveUiVisualIdsKey: string;
   readonly hasUiDrafts: boolean;
+  readonly hasVisualDrafts: boolean;
   readonly liveSubagentRunIdsKey: string;
 }
 
@@ -162,6 +163,7 @@ function computeListLayoutSnapshot(state: LiveTurnState): LiveTurnListLayoutSnap
     liveImageArtifactIdsKey: imageIds.join("\0"),
     liveUiVisualIdsKey: uiIds.join("\0"),
     hasUiDrafts: state.uiDrafts.size > 0,
+    hasVisualDrafts: state.visualDrafts.size > 0,
     liveSubagentRunIdsKey: subagentIds.join("\0"),
   };
 }
@@ -178,6 +180,7 @@ function listLayoutSnapshotsEqual(
     a.liveImageArtifactIdsKey === b.liveImageArtifactIdsKey &&
     a.liveUiVisualIdsKey === b.liveUiVisualIdsKey &&
     a.hasUiDrafts === b.hasUiDrafts &&
+    a.hasVisualDrafts === b.hasVisualDrafts &&
     a.liveSubagentRunIdsKey === b.liveSubagentRunIdsKey
   );
 }
@@ -254,13 +257,40 @@ export class LiveTurnStore {
     const next: LiveTurnState = { ...prev, ...partial };
     this.state = next;
 
-    const nextPhase = computePhaseSnapshot(next);
-    const phaseChanged = !phaseSnapshotsEqual(this.phaseSnapshot, nextPhase);
-    if (phaseChanged) this.phaseSnapshot = nextPhase;
+    // Fast path: pure streamingText / streamingReasoning / textStreaming growth
+    // (when non-empty -> non-empty) never alters phase or list-layout snapshots;
+    // skip 4 array + string-join allocations on every 60Hz token tick.
+    const phaseInputsChanged =
+      (prev.streamingText !== null) !== (next.streamingText !== null) ||
+      prev.hasUnpersistedResponse !== next.hasUnpersistedResponse ||
+      prev.isStartingGeneration !== next.isStartingGeneration ||
+      prev.isStoppingGeneration !== next.isStoppingGeneration ||
+      prev.canStopGeneration !== next.canStopGeneration ||
+      prev.generationTimeline !== next.generationTimeline;
+    let phaseChanged = false;
+    if (phaseInputsChanged) {
+      const nextPhase = computePhaseSnapshot(next);
+      phaseChanged = !phaseSnapshotsEqual(this.phaseSnapshot, nextPhase);
+      if (phaseChanged) this.phaseSnapshot = nextPhase;
+    }
 
-    const nextListLayout = computeListLayoutSnapshot(next);
-    const listLayoutChanged = !listLayoutSnapshotsEqual(this.listLayoutSnapshot, nextListLayout);
-    if (listLayoutChanged) this.listLayoutSnapshot = nextListLayout;
+    const listLayoutInputsChanged =
+      (prev.streamingText !== null) !== (next.streamingText !== null) ||
+      Boolean(prev.streamingText) !== Boolean(next.streamingText) ||
+      Boolean(prev.streamingReasoning) !== Boolean(next.streamingReasoning) ||
+      prev.generationTimeline !== next.generationTimeline ||
+      prev.liveSubagents !== next.liveSubagents ||
+      prev.persistedHandoffMessageId !== next.persistedHandoffMessageId ||
+      prev.streamingArtifacts !== next.streamingArtifacts ||
+      prev.streamingUiVisuals !== next.streamingUiVisuals ||
+      prev.uiDrafts !== next.uiDrafts ||
+      prev.visualDrafts !== next.visualDrafts;
+    let listLayoutChanged = false;
+    if (listLayoutInputsChanged) {
+      const nextListLayout = computeListLayoutSnapshot(next);
+      listLayoutChanged = !listLayoutSnapshotsEqual(this.listLayoutSnapshot, nextListLayout);
+      if (listLayoutChanged) this.listLayoutSnapshot = nextListLayout;
+    }
 
     const subagentsChanged =
       prev.liveSubagents !== next.liveSubagents ||

@@ -65,6 +65,18 @@ test("the breakdown announces each label as the term and its token count as the 
   for (const [, value] of pairs) assert.match(value, /\d/u);
 });
 
+test("quietWhenHealthy hides the meter below 80% and surfaces it when pressure approaches or compacts", () => {
+  assert.equal(renderToStaticMarkup(<ContextMeter pressure={pressure()} quietWhenHealthy />), "");
+  const approaching = renderToStaticMarkup(
+    <ContextMeter pressure={pressure({ percentOfUsableInput: 82 })} quietWhenHealthy />,
+  );
+  assert.match(approaching, />82%</u);
+  const compacting = renderToStaticMarkup(
+    <ContextMeter pressure={pressure()} compacting quietWhenHealthy />,
+  );
+  assert.match(compacting, />42%</u);
+});
+
 test("the trigger reports usable-input pressure without clamping", () => {
   const healthy = renderToStaticMarkup(<ContextMeter pressure={pressure()} />);
   assert.match(healthy, /aria-label="Context usage, 42 percent"/u);

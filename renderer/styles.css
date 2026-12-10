@@ -62,7 +62,7 @@
   --radius-dialog: 16px;
   --radius-popover: 12px;
   --radius-sheet: 24px;
-  --radius-composer: 40px;
+  --radius-composer: 32px;
   --radius-pill: 9999px;
   --shadow-control: var(--elevation-control);
   --shadow-control-hover: var(--elevation-control-hover);
@@ -342,7 +342,7 @@
   --radius-dialog: 16px;
   --radius-popover: 12px;
   --radius-sheet: 24px;
-  --radius-composer: 40px;
+  --radius-composer: 32px;
   --radius-pill: 9999px;
   --text-heading1: calc(var(--ui-font-size) + 10px);
   --text-heading1--line-height: calc(var(--ui-font-size) + 18px);
@@ -844,6 +844,29 @@ textarea {
   scroll-margin-top: calc(var(--scroll-area-sticky-top, 0px) + 0.75rem);
 }
 
+/* Magnetic turn card entrance: compositor-only translateY + opacity, disabled under Reduce Motion. */
+@keyframes turn-card-enter-down {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+}
+
+@keyframes turn-card-enter-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0);
+  }
+}
+
+:root[data-reduce-motion="false"] .turn-card-enter-down {
+  animation: turn-card-enter-down var(--motion-fast-duration) var(--motion-easing) both;
+}
+
+:root[data-reduce-motion="false"] .turn-card-enter-up {
+  animation: turn-card-enter-up var(--motion-fast-duration) var(--motion-easing) both;
+}
+
 /* Promote the same live artifact iframe into Chromium's top layer. Keeping the
    node mounted preserves interactive state while escaping transcript masks. */
 .aiden-html-artifact-popover:not(:popover-open) {
@@ -1009,9 +1032,10 @@ textarea {
   --transcript-sticky-state: var(--surface-list-selection);
 }
 
-/* The side panel's helper chat sits on the popover surface, so its stuck step
-   headers use that base instead of the main pane's background. */
-[data-subagent-helper-chat]:not([data-subagent-helper-expanded]) .transcript-sticky-header {
+/* The side panel's helper chat and Work Trace popover sit on the popover surface,
+   so their stuck step headers use that base instead of the main pane's background. */
+[data-subagent-helper-chat]:not([data-subagent-helper-expanded]) .transcript-sticky-header,
+[data-turn-work-trace] .transcript-sticky-header {
   background:
     linear-gradient(var(--transcript-sticky-state), var(--transcript-sticky-state)),
     linear-gradient(var(--transcript-sticky-surface), var(--transcript-sticky-surface)),

@@ -15,6 +15,12 @@ import {
 } from "../lib/chat-find";
 import { isEscapeKey } from "../lib/dismiss-key";
 import { returnFocus } from "../lib/focus-return";
+import { findTurnCardMatches, type TurnCard } from "../lib/turn-deck";
+
+export interface TurnDeckFindAdapter {
+  getCards: () => readonly TurnCard[];
+  onSelectTurnIndex: (index: number) => void;
+}
 
 const REFRESH_DELAY_MS = 120;
 export const CHAT_TRANSCRIPT_FLUSH_EVENT = "aiden:transcript-flush";
@@ -61,7 +67,15 @@ function revealMatch(range: Range | undefined, scrollport: HTMLElement | null): 
   }
 }
 
-export function ChatFindBar({ request, onClose }: { request: number; onClose(): void }) {
+export function ChatFindBar({
+  request,
+  onClose,
+  turnDeck,
+}: {
+  request: number;
+  onClose(): void;
+  turnDeck?: TurnDeckFindAdapter;
+}) {
   const barRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   // Esc gives focus back to whatever had it when ⌘F opened the bar.
@@ -69,6 +83,18 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
   const [query, setQuery] = React.useState("");
   const [matches, setMatches] = React.useState<Range[]>([]);
   const [current, setCurrent] = React.useState(0);
+  const [turnCurrent, setTurnCurrent] = React.useState(0);
+  const turnDeckRef = React.useRef(turnDeck);
+  turnDeckRef.current = turnDeck;
+
+  const isTurnDeck = Boolean(turnDeck);
+  const turnMatches = React.useMemo(
+    () => (turnDeck && query.trim() ? findTurnCardMatches(turnDeck.getCards(), query) : []),
+    [query, turnDeck],
+  );
+  const clampedTurnCurrent =
+    turnMatches.length > 0 ? Math.min(turnCurrent, turnMatches.length - 1) : 0;
+  const activeTurnMatch = turnMatches[clampedTurnCurrent];
 
   React.useLayoutEffect(() => {
     const active = document.activeElement;
@@ -79,14 +105,40 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
     transcriptOf(barRef.current)?.dispatchEvent(new CustomEvent(CHAT_TRANSCRIPT_FLUSH_EVENT));
   }, [request]);
 
+  const pendingRevealRef = React.useRef(false);
+
+  // In TurnDeck mode, jump to the first matching turn card when the query changes.
+  React.useEffect(() => {
+    if (!isTurnDeck) return;
+    setTurnCurrent(0);
+    const first = turnMatches[0];
+    if (first) {
+      pendingRevealRef.current = true;
+      turnDeckRef.current?.onSelectTurnIndex(first.cardIndex);
+    }
+  }, [isTurnDeck, query]);
+
   // Search now, and again whenever the transcript changes under the query.
   React.useEffect(() => {
     const transcript = transcriptOf(barRef.current);
     if (!transcript) return;
+    pendingRevealRef.current = true;
     const search = (reveal: boolean) => {
       const found = findChatMatches(transcript, query);
       setMatches(found);
+      if (isTurnDeck) {
+        const localIdx = activeTurnMatch
+          ? Math.min(activeTurnMatch.localIndex, Math.max(found.length - 1, 0))
+          : 0;
+        setCurrent(localIdx);
+        if ((reveal || pendingRevealRef.current) && found[localIdx]) {
+          pendingRevealRef.current = false;
+          revealMatch(found[localIdx], scrollportOf(transcript));
+        }
+        return;
+      }
       if (reveal) {
+        pendingRevealRef.current = false;
         setCurrent(0);
         revealMatch(found[0], scrollportOf(transcript));
       } else {
@@ -109,12 +161,24 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
       clearTimeout(timer);
       observer.disconnect();
     };
-  }, [query]);
+  }, [activeTurnMatch, isTurnDeck, query]);
 
   React.useEffect(() => paintChatMatches(matches, current), [current, matches]);
   React.useEffect(() => clearChatMatches, []);
 
+  const usingTurnMatches = isTurnDeck && turnMatches.length > 0;
+  const totalMatches = usingTurnMatches ? turnMatches.length : matches.length;
+  const activeMatchIndex = usingTurnMatches ? clampedTurnCurrent : current;
+
   const step = (direction: 1 | -1) => {
+    if (usingTurnMatches) {
+      const next = (clampedTurnCurrent + direction + turnMatches.length) % turnMatches.length;
+      setTurnCurrent(next);
+      pendingRevealRef.current = true;
+      const target = turnMatches[next]!;
+      turnDeckRef.current?.onSelectTurnIndex(target.cardIndex);
+      return;
+    }
     if (matches.length === 0) return;
     const next = (current + direction + matches.length) % matches.length;
     setCurrent(next);
@@ -170,7 +234,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
         aria-live="polite"
         className="min-w-16 px-1 text-center text-small tabular-nums text-secondary"
       >
-        {query.trim() ? chatFindStatus(matches.length, current) : ""}
+        {query.trim() ? chatFindStatus(totalMatches, activeMatchIndex) : ""}
       </span>
       <Button
         iconOnly
@@ -178,7 +242,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
         size="small"
         aria-label="Previous match"
         aria-keyshortcuts="Shift+Enter"
-        disabled={matches.length === 0}
+        disabled={totalMatches === 0}
         onClick={() => step(-1)}
       >
         <ChevronUp />
@@ -189,7 +253,7 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
         size="small"
         aria-label="Next match"
         aria-keyshortcuts="Enter"
-        disabled={matches.length === 0}
+        disabled={totalMatches === 0}
         onClick={() => step(1)}
       >
         <ChevronDown />
@@ -212,7 +276,11 @@ export function ChatFindBar({ request, onClose }: { request: number; onClose(): 
  * ⌘F for the conversation on screen. Returns the bar to pass as the
  * transcript ScrollArea's `overlay`; `scopeKey` (the chat) closes it on change.
  */
-export function useChatFind(scopeKey: string, enabled = true): React.ReactNode {
+export function useChatFind(
+  scopeKey: string,
+  enabled = true,
+  turnDeck?: TurnDeckFindAdapter,
+): React.ReactNode {
   const [state, setState] = React.useState<{ scope: string; request: number } | null>(null);
   useCommandHandler(
     "chat.find",
@@ -222,5 +290,5 @@ export function useChatFind(scopeKey: string, enabled = true): React.ReactNode {
   // Leaving the chat forgets the bar, so coming back doesn't reopen it.
   if (state && state.scope !== scopeKey) setState(null);
   if (!enabled || state?.scope !== scopeKey) return null;
-  return <ChatFindBar request={state.request} onClose={() => setState(null)} />;
+  return <ChatFindBar request={state.request} onClose={() => setState(null)} turnDeck={turnDeck} />;
 }

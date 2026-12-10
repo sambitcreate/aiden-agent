@@ -29,9 +29,11 @@ import {
   MessageCircle,
   Webhook,
   Users,
+  FlaskConical,
 } from "lucide-react";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
+import { ExperimentsSettings } from "../components/settings/experiments-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
@@ -115,6 +117,7 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   appearance: <Palette className="size-5" />,
   shortcut: <Keyboard className="size-5" />,
   storage: <HardDrive className="size-5" />,
+  experiments: <FlaskConical className="size-5" />,
   about: <Info className="size-5" />,
 };
 
@@ -160,6 +163,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   shortcut: ShortcutSettings,
   appearance: AppearanceSettings,
   storage: StorageSettingsPage,
+  experiments: ExperimentsSettings,
   about: AboutSettings,
 };
 
@@ -195,6 +199,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "subagentWatchdog",
   "hooks",
   "storage",
+  "experiments",
 ]);
 
 // Live may flip switches only where they change how Aiden looks; every other
@@ -259,6 +264,7 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   appearance:
     "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
   storage: `See how much disk Aiden uses on this ${computer}, and clear out what you no longer need.`,
+  experiments: "Opt-in early features you can turn on and test.",
   about: "App information, updates, and diagnostics.",
 });
 

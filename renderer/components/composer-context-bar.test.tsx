@@ -210,19 +210,17 @@ test("after the first message a plain folder hides the bar", async () => {
   );
 });
 
-test("visible composer context bar uses the opaque sidebar-canvas surface without backdrop blur", async () => {
-  const surfaceClass =
-    ".bg-\\[color-mix\\(in_srgb\\,var\\(--theme-sidebar\\)_80\\%\\,var\\(--theme-canvas\\)\\)\\]";
+test("visible composer context bar floats as a borderless eyebrow without backdrop blur", async () => {
   const fullView = await mount({ chat: DRAFT, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "full");
   assert.equal(bar().querySelector(".backdrop-blur-md"), null);
-  assert.ok(bar().querySelector(surfaceClass) !== null);
+  assert.ok(bar().querySelector("[data-composer-eyebrow]") !== null);
   fullView.unmount();
 
   await mount({ chat: STARTED, gitStatus: CLEAN_REPO });
   assert.equal(bar().getAttribute("data-mode"), "summary");
   assert.equal(bar().querySelector(".backdrop-blur-md"), null);
-  assert.ok(bar().querySelector(surfaceClass) !== null);
+  assert.ok(bar().querySelector("[data-composer-eyebrow]") !== null);
 });
 
 test("focus on a chip that leaves with the first message returns to the composer input", async () => {

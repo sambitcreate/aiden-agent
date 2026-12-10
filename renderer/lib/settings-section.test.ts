@@ -225,6 +225,7 @@ test("accepts known settings deep links and rejects arbitrary search values", ()
   assert.equal(parseSettingsSection("assistant"), undefined);
   assert.equal(parseSettingsSection("remoteAccess"), "remoteAccess");
   assert.equal(parseSettingsSection("memory"), "memory");
+  assert.equal(parseSettingsSection("experiments"), "experiments");
   assert.equal(parseSettingsSection("about"), "about");
   assert.equal(parseSettingsSection("unknown"), undefined);
   assert.equal(parseSettingsSection(["agentSlider"]), undefined);
@@ -510,10 +511,29 @@ test("Bots → Bubbles is its own page under Autonomy & Devices, found by bubble
   assert.equal(page?.title, "Bots");
   assert.equal(page?.group, "Autonomy & Devices");
   assert.deepEqual(page?.tabs, ["botBubbles"]);
-  for (const term of ["bubbles", "chat heads", "float over apps"]) {
+  assert.ok(
+    searchSidebar("bubbles", LINUX).some(
+      (row) => row.page === "botBubbles" && row.target === "botBubbles",
+    ),
+    "bubbles finds Bots",
+  );
+  for (const term of ["chat heads", "float over apps"]) {
     assert.deepEqual(
       searchSidebar(term, LINUX),
       [{ page: "botBubbles", target: "botBubbles" }],
+      term,
+    );
+  }
+  assert.ok(
+    searchSidebar("chat bubbles", LINUX).some(
+      (row) => row.page === "experiments" && row.target === "experiments",
+    ),
+    "chat bubbles finds Experiments",
+  );
+  for (const term of ["experimental", "turn cards"]) {
+    assert.deepEqual(
+      searchSidebar(term, LINUX),
+      [{ page: "experiments", target: "experiments" }],
       term,
     );
   }

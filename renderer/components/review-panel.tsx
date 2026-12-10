@@ -23,12 +23,14 @@ import { gitApi } from "../lib/ipc";
 import { errorMessage } from "../lib/ipc-error";
 import { useGitBranches, useGitComparison, useGitReview } from "../lib/queries";
 import { cn } from "../lib/ui-utils";
+import { normalizeWorkspaceRelativePath } from "../lib/turn-outcomes";
 import type { GitComparison, GitFileDiff, GitReviewFile, Workspace } from "../lib/types";
-import type { EnvironmentReviewMode } from "./environment-panel";
+import type { EnvironmentReviewMode, EnvironmentReviewRequest } from "./environment-panel";
 import { ChatPullRequestReviewFooter } from "./chat-pull-requests";
 
 const DIFF_CHUNK_SIZE = 50;
 const DIFF_LINE_HEIGHT_PX = 18;
+const EMPTY_REVIEW_FILES: GitReviewFile[] = [];
 
 const STATUS_LABEL: Record<GitReviewFile["status"], string> = {
   added: "A",
@@ -271,35 +273,105 @@ function ReviewFileContent({
   workspaceId,
   active,
   files,
+  fetching = false,
+  awaitingRefetch = false,
   snapshotKey,
   expectedReviewSnapshot,
   comparison,
+  reviewRequest,
   onOpenFile,
 }: {
   workspaceId: string;
   active: boolean;
   files: GitReviewFile[];
+  fetching?: boolean;
+  awaitingRefetch?: boolean;
   snapshotKey: string;
   expectedReviewSnapshot?: string;
   comparison?: GitComparison;
+  reviewRequest?: Pick<EnvironmentReviewRequest, "id" | "focusPath" | "highlightPaths"> | null;
   onOpenFile: (path: string) => void;
 }) {
   const [selectedPath, setSelectedPath] = React.useState<string | null>(null);
-  const selectedFile = files.find((file) => file.path === selectedPath) ?? null;
+  const [dismissedFilterId, setDismissedFilterId] = React.useState<number | null>(null);
+  const handledRequestIdRef = React.useRef<number | null>(null);
+
+  const highlightSet = React.useMemo(() => {
+    const normalized = (reviewRequest?.highlightPaths ?? [])
+      .map((path) => normalizeWorkspaceRelativePath(path))
+      .filter((path): path is string => Boolean(path));
+    return normalized.length > 0 ? new Set(normalized) : null;
+  }, [reviewRequest?.highlightPaths]);
+  const normalizedFocusPath = React.useMemo(
+    () => normalizeWorkspaceRelativePath(reviewRequest?.focusPath),
+    [reviewRequest?.focusPath],
+  );
+  const fallbackOpenPath = normalizedFocusPath ?? reviewRequest?.highlightPaths?.[0];
+  const filterActive = Boolean(
+    highlightSet && reviewRequest && dismissedFilterId !== reviewRequest.id,
+  );
+  const matchingFiles = React.useMemo(
+    () =>
+      filterActive && highlightSet
+        ? files.filter((file) => {
+            const normalized = normalizeWorkspaceRelativePath(file.path) ?? file.path;
+            return highlightSet.has(normalized);
+          })
+        : files,
+    [files, filterActive, highlightSet],
+  );
+  const visibleFiles = matchingFiles.length > 0 ? matchingFiles : files;
+  const selectedFile = visibleFiles.find((file) => file.path === selectedPath) ?? null;
 
   React.useEffect(() => {
     setSelectedPath(null);
+    handledRequestIdRef.current = null;
   }, [comparison?.targetRef, workspaceId]);
 
+  // Single merged reconciliation effect so a new reviewRequest's focusPath is never
+  // overwritten by fallback selection in the same commit flush, and stale cached
+  // git:review snapshots wait until a refetch settles before giving up on a match.
   React.useEffect(() => {
-    if (files.length === 0) {
+    if (visibleFiles.length === 0) {
       setSelectedPath(null);
       return;
     }
-    if (!selectedPath || !files.some((file) => file.path === selectedPath)) {
-      setSelectedPath(files[0].path);
+
+    if (reviewRequest && handledRequestIdRef.current !== reviewRequest.id) {
+      const requested =
+        (normalizedFocusPath
+          ? visibleFiles.find(
+              (file) =>
+                (normalizeWorkspaceRelativePath(file.path) ?? file.path) === normalizedFocusPath,
+            )
+          : undefined) ??
+        (highlightSet
+          ? visibleFiles.find((file) =>
+              highlightSet.has(normalizeWorkspaceRelativePath(file.path) ?? file.path),
+            )
+          : undefined);
+      if (requested) {
+        handledRequestIdRef.current = reviewRequest.id;
+        setSelectedPath(requested.path);
+        return;
+      }
+      if (!fetching && !awaitingRefetch) {
+        handledRequestIdRef.current = reviewRequest.id;
+      }
     }
-  }, [files, selectedPath]);
+
+    if (!selectedPath || !visibleFiles.some((file) => file.path === selectedPath)) {
+      setSelectedPath(visibleFiles[0].path);
+    }
+  }, [
+    awaitingRefetch,
+    fetching,
+    highlightSet,
+    normalizedFocusPath,
+    reviewRequest,
+    selectedPath,
+    visibleFiles,
+  ]);
 
   const diff = useFileDiff(
     workspaceId,
@@ -310,10 +382,43 @@ function ReviewFileContent({
     comparison,
   );
 
+  const filterBannerText =
+    matchingFiles.length > 0
+      ? `From this reply (${matchingFiles.length})`
+      : "Changes from this reply are no longer in the working tree";
+
   return (
     <>
+      {filterActive && reviewRequest ? (
+        <div
+          data-review-reply-filter=""
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-separator bg-status-accent-surface px-3 py-1.5 text-small"
+        >
+          <span className="min-w-0 truncate text-status-accent" title={filterBannerText}>
+            {filterBannerText}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            {matchingFiles.length === 0 && fallbackOpenPath ? (
+              <Button
+                variant="transparent"
+                size="small"
+                onClick={() => onOpenFile(fallbackOpenPath)}
+              >
+                Open file
+              </Button>
+            ) : null}
+            <Button
+              variant="transparent"
+              size="small"
+              onClick={() => setDismissedFilterId(reviewRequest.id)}
+            >
+              Show all
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <div className="max-h-48 shrink-0 overflow-y-auto border-b border-separator p-1.5">
-        {files.map((file) => {
+        {visibleFiles.map((file) => {
           const selected = selectedFile?.path === file.path;
           const stagedState = comparison
             ? "branch comparison"
@@ -430,21 +535,54 @@ function ReviewFileContent({
 function WorkingChangesPanel({
   workspace,
   active,
+  reviewRequest,
   onOpenFile,
 }: {
   workspace: Workspace | undefined;
   active: boolean;
+  reviewRequest?: Pick<EnvironmentReviewRequest, "id" | "focusPath" | "highlightPaths"> | null;
   onOpenFile: (path: string) => void;
 }) {
   const review = useGitReview(
     workspace?.id,
     active && Boolean(workspace?.folderPath) && workspace?.permission !== "none",
   );
-  const files = review.data?.files ?? [];
+  const files = review.data?.files ?? EMPTY_REVIEW_FILES;
   const reviewSnapshotKey = review.data?.commit.snapshot ?? `review:${review.dataUpdatedAt}`;
   const refresh = React.useCallback(() => {
     void review.refetch();
   }, [review.refetch]);
+  const [refetchedRequestId, setRefetchedRequestId] = React.useState<number | null>(null);
+  const fallbackOpenPath =
+    normalizeWorkspaceRelativePath(reviewRequest?.focusPath) ??
+    normalizeWorkspaceRelativePath(reviewRequest?.highlightPaths?.[0]);
+
+  const hasMissingRequestedPath = React.useMemo(() => {
+    if (!active || !reviewRequest || !review.data?.isRepo) return false;
+    const requestedPaths = [
+      ...(reviewRequest.focusPath ? [reviewRequest.focusPath] : []),
+      ...(reviewRequest.highlightPaths ?? []),
+    ]
+      .map((path) => normalizeWorkspaceRelativePath(path))
+      .filter((path): path is string => Boolean(path));
+    if (requestedPaths.length === 0) return false;
+    const present = new Set(
+      files.map((file) => normalizeWorkspaceRelativePath(file.path) ?? file.path),
+    );
+    return requestedPaths.some((path) => !present.has(path));
+  }, [active, files, review.data?.isRepo, reviewRequest]);
+
+  const awaitingRefetch = Boolean(
+    reviewRequest && refetchedRequestId !== reviewRequest.id && hasMissingRequestedPath,
+  );
+
+  // If a new reply diff request references paths missing from a cached git:review
+  // snapshot, refetch once so newly edited files appear and get focused.
+  React.useEffect(() => {
+    if (!awaitingRefetch || !reviewRequest) return;
+    setRefetchedRequestId(reviewRequest.id);
+    void review.refetch();
+  }, [awaitingRefetch, review.refetch, reviewRequest]);
   const reviewError = review.error
     ? errorMessage(review.error, "Aiden could not load workspace changes.")
     : null;
@@ -510,13 +648,22 @@ function WorkingChangesPanel({
             Try again
           </Button>
         </div>
-      ) : review.data && !review.data.isRepo ? (
+      ) : !review.data ? (
+        <ReviewSkeleton />
+      ) : !review.data.isRepo ? (
         <EmptyState
           className="h-full"
           title="Not a Git workspace"
           description="Review shows working-tree changes when the selected folder belongs to a Git repository. Files is still available."
+          action={
+            fallbackOpenPath ? (
+              <Button size="small" onClick={() => onOpenFile(fallbackOpenPath)}>
+                Open file
+              </Button>
+            ) : undefined
+          }
         />
-      ) : review.data && files.length === 0 ? (
+      ) : files.length === 0 ? (
         <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
           <span className="grid size-9 place-items-center rounded-pill bg-status-green-surface text-status-green">
             <Check className="size-4.5" />
@@ -525,8 +672,15 @@ function WorkingChangesPanel({
             Working tree is clean
           </Text>
           <Text variant="small" color="secondary" as="p" className="max-w-sm">
-            New edits will appear here without moving you away from the conversation.
+            {fallbackOpenPath
+              ? "Changes from this reply have already been committed or cleared."
+              : "New edits will appear here without moving you away from the conversation."}
           </Text>
+          {fallbackOpenPath ? (
+            <Button size="small" className="mt-1" onClick={() => onOpenFile(fallbackOpenPath)}>
+              Open {fileName(fallbackOpenPath)}
+            </Button>
+          ) : null}
         </div>
       ) : (
         <>
@@ -539,8 +693,11 @@ function WorkingChangesPanel({
             workspaceId={workspace.id}
             active={active}
             files={files}
+            fetching={review.isFetching}
+            awaitingRefetch={awaitingRefetch}
             snapshotKey={reviewSnapshotKey}
             expectedReviewSnapshot={review.data?.commit.snapshot}
+            reviewRequest={reviewRequest}
             onOpenFile={onOpenFile}
           />
         </>
@@ -785,6 +942,7 @@ export function ReviewPanel({
   chatId,
   active,
   mode,
+  reviewRequest,
   onModeChange,
   onOpenFile,
 }: {
@@ -793,6 +951,7 @@ export function ReviewPanel({
   chatId?: string;
   active: boolean;
   mode: EnvironmentReviewMode;
+  reviewRequest?: Pick<EnvironmentReviewRequest, "id" | "focusPath" | "highlightPaths"> | null;
   onModeChange: (mode: EnvironmentReviewMode) => void;
   onOpenFile: (path: string) => void;
 }) {
@@ -850,7 +1009,12 @@ export function ReviewPanel({
         aria-labelledby={`environment-review-${mode}-tab`}
       >
         {mode === "changes" ? (
-          <WorkingChangesPanel workspace={workspace} active={active} onOpenFile={onOpenFile} />
+          <WorkingChangesPanel
+            workspace={workspace}
+            active={active}
+            reviewRequest={reviewRequest}
+            onOpenFile={onOpenFile}
+          />
         ) : (
           <CompareBranchPanel workspace={workspace} active={active} onOpenFile={onOpenFile} />
         )}
