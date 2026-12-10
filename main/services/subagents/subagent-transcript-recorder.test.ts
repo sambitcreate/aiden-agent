@@ -917,3 +917,406 @@ test("incremental streaming sanitization across multi-paragraph 256+ lines and t
   assert.equal(lastTrustedJson, JSON.stringify(finalSaved));
   assert.equal(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS, 500);
 });
+
+test("incremental sanitize cache hits, advances, and preserves exact whitespace for indented and single-newline text", async () => {
+  const { sanitizeSubagentWorkText } = await import("./subagent-work-text-filter.js");
+
+  // Case 1: Indented paragraphs with trailing spaces before \n\n and leading spaces after \n\n.
+  {
+    const clock = fakeClock();
+    const memory = memorySink();
+    const recorder = new SubagentTranscriptRecorder({
+      runId: "run-indented",
+      task: "Stream indented paragraphs.",
+      now: clock.now,
+      intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+      sink: memory.sink,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+    await settle();
+    recorder.messageStarted();
+
+    let expectedRaw = "";
+    let maxBaseLen = 0;
+    let cacheAdvances = 0;
+    let sawWhitespaceSeparator = false;
+
+    for (let index = 0; index < 80; index += 1) {
+      const chunk =
+        `  Section ${index}: inspected main/services/subagents/module-${index}.ts for boundary handling.   \n` +
+        `    Verified trailing and leading indentation preservation in batch ${index}.  \n\n`;
+      expectedRaw += chunk;
+      recorder.textDelta(chunk);
+      if (index % 4 === 0) {
+        clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+        await settle();
+        const internal = (
+          recorder as unknown as {
+            messages: Array<{ sanitizeCache?: { baseRaw: string; separator: string } }>;
+          }
+        ).messages[0]!;
+        if (internal.sanitizeCache) {
+          if (internal.sanitizeCache.baseRaw.length > maxBaseLen) {
+            if (maxBaseLen > 0) cacheAdvances += 1;
+            maxBaseLen = internal.sanitizeCache.baseRaw.length;
+          }
+          if (
+            internal.sanitizeCache.separator.includes("  \n\n") &&
+            internal.sanitizeCache.separator.endsWith("  ")
+          ) {
+            sawWhitespaceSeparator = true;
+          }
+        }
+      }
+    }
+
+    recorder.messageEnded(expectedRaw);
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+    await recorder.finish("completed");
+
+    assert.ok(maxBaseLen > 0, "expected sanitizeCache to populate for indented paragraphs");
+    assert.ok(cacheAdvances >= 1, "expected sanitizeCache to advance as output grows");
+    assert.equal(sawWhitespaceSeparator, true, "expected separator to preserve boundary spaces");
+    const finalMsg = messages(memory.saved[memory.saved.length - 1]!.transcript)[0]!;
+    assert.equal(finalMsg.text, sanitizeSubagentWorkText(expectedRaw));
+  }
+
+  // Case 2: Dense single-newline log output with no \n\n anywhere.
+  {
+    const clock = fakeClock();
+    const memory = memorySink();
+    const recorder = new SubagentTranscriptRecorder({
+      runId: "run-dense-logs",
+      task: "Stream dense single-newline logs.",
+      now: clock.now,
+      intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+      sink: memory.sink,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+    await settle();
+    recorder.messageStarted();
+
+    let expectedRaw = "";
+    let maxBaseLen = 0;
+    let cacheAdvances = 0;
+
+    for (let index = 0; index < 140; index += 1) {
+      const line = `[info] worker-${index}: compiled src/components/panel-${index}.tsx in 14ms without warnings.\n`;
+      expectedRaw += line;
+      recorder.textDelta(line);
+      if (index % 7 === 0) {
+        clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+        await settle();
+        const internal = (
+          recorder as unknown as {
+            messages: Array<{ sanitizeCache?: { baseRaw: string } }>;
+          }
+        ).messages[0]!;
+        if (internal.sanitizeCache && internal.sanitizeCache.baseRaw.length > maxBaseLen) {
+          if (maxBaseLen > 0) cacheAdvances += 1;
+          maxBaseLen = internal.sanitizeCache.baseRaw.length;
+        }
+      }
+    }
+
+    recorder.messageEnded(expectedRaw);
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+    await recorder.finish("completed");
+
+    assert.ok(maxBaseLen > 0, "expected single-newline fallback to populate sanitizeCache");
+    assert.ok(cacheAdvances >= 1, "expected single-newline fallback to advance sanitizeCache");
+    const finalMsg = messages(memory.saved[memory.saved.length - 1]!.transcript)[0]!;
+    assert.equal(finalMsg.text, sanitizeSubagentWorkText(expectedRaw));
+  }
+});
+
+test("incremental sanitize cache fails closed on split-secret redaction and gates retries on uncacheable text", async () => {
+  const { sanitizeSubagentWorkText } = await import("./subagent-work-text-filter.js");
+
+  // Case 1: Split secret arriving after cache is populated invalidates cache and redacts.
+  {
+    const clock = fakeClock();
+    const memory = memorySink();
+    const recorder = new SubagentTranscriptRecorder({
+      runId: "run-split-secret",
+      task: "Check fail-closed redaction.",
+      now: clock.now,
+      intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+      sink: memory.sink,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+    await settle();
+    recorder.messageStarted();
+
+    let expectedRaw = "";
+    for (let index = 0; index < 45; index += 1) {
+      const chunk =
+        `Note ${index}: reviewed main/services/subagents/file-${index}.ts and confirmed clean output.\n` +
+        `No credentials present in summary block ${index}.\n\n`;
+      expectedRaw += chunk;
+      recorder.textDelta(chunk);
+    }
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+
+    const internal = (
+      recorder as unknown as {
+        messages: Array<{ sanitizeCache?: unknown }>;
+      }
+    ).messages[0]!;
+    assert.ok(internal.sanitizeCache, "expected cache to be populated before secret arrives");
+
+    const splitFirst = `${FAKE_KEY.slice(0, 18)}\n`;
+    const splitSecond = `${FAKE_KEY.slice(18)}\n\n`;
+    expectedRaw += splitFirst;
+    recorder.textDelta(splitFirst);
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+
+    expectedRaw += splitSecond;
+    recorder.textDelta(splitSecond);
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+
+    assert.equal(
+      internal.sanitizeCache,
+      undefined,
+      "expected cache to clear after split-secret redaction",
+    );
+
+    recorder.messageEnded(expectedRaw);
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+    await recorder.finish("completed");
+
+    const finalMsg = messages(memory.saved[memory.saved.length - 1]!.transcript)[0]!;
+    assert.equal(finalMsg.text.includes(FAKE_KEY), false);
+    assert.equal(finalMsg.text, sanitizeSubagentWorkText(expectedRaw));
+  }
+
+  // Case 2: Uncacheable input (no newlines) gates cache initialization retries by 512 chars.
+  {
+    const clock = fakeClock();
+    const memory = memorySink();
+    const recorder = new SubagentTranscriptRecorder({
+      runId: "run-retry-gate",
+      task: "Check retry gating.",
+      now: clock.now,
+      intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+      sink: memory.sink,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+    await settle();
+    recorder.messageStarted();
+
+    recorder.textDelta("uncacheable-single-line-entry. ".repeat(150));
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+
+    const internal = (
+      recorder as unknown as {
+        messages: Array<{ sanitizeCache?: unknown; sanitizeCacheRetryAtLength: number }>;
+      }
+    ).messages[0]!;
+    assert.equal(internal.sanitizeCache, undefined);
+    const firstRetryAt = internal.sanitizeCacheRetryAtLength;
+    assert.ok(firstRetryAt > 4_500, "expected retry threshold to be scheduled past current length");
+
+    // Small growth below 512 chars keeps the same retry threshold (no redundant retry).
+    recorder.textDelta("uncacheable-single-line-entry. ".repeat(4));
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+    assert.equal(internal.sanitizeCacheRetryAtLength, firstRetryAt);
+
+    // Growth past the threshold re-attempts and advances the retry threshold.
+    recorder.textDelta("uncacheable-single-line-entry. ".repeat(20));
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+    assert.ok(internal.sanitizeCacheRetryAtLength > firstRetryAt);
+
+    await recorder.finish("completed");
+  }
+});
+
+test("step displayOffset reuses sanitizeCache, retains offsets on trimmed settlement, and evicts oldest key only", async () => {
+  const { sanitizeSubagentWorkText } = await import("./subagent-work-text-filter.js");
+  const clock = fakeClock();
+  const memory = memorySink();
+  const recorder = new SubagentTranscriptRecorder({
+    runId: "run-offsets",
+    task: "Verify step offset caching and retention.",
+    now: clock.now,
+    intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+    sink: memory.sink,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  await settle();
+  recorder.messageStarted();
+
+  let expectedRaw = "";
+  const toolOffsets: number[] = [];
+
+  for (let index = 0; index < 60; index += 1) {
+    const chunk =
+      `Phase ${index}: inspected main/services/subagents/worker-${index}.ts and verified invariants.\n` +
+      `Recorded progress checkpoint ${index} before running the next tool.\n\n`;
+    expectedRaw += chunk;
+    recorder.textDelta(chunk);
+    if (index % 3 === 0) {
+      toolOffsets.push(expectedRaw.length);
+      recorder.toolStarted(`call-${index}`, "read_file", {
+        path: `main/services/subagents/worker-${index}.ts`,
+      });
+      recorder.toolFinished(`call-${index}`, "completed");
+    }
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+  }
+
+  const internal = (
+    recorder as unknown as {
+      messages: Array<{
+        offsets: Map<number, number>;
+        sanitizeCache?: { baseRaw: string; separator: string; overlapRaw: string };
+      }>;
+    }
+  ).messages[0]!;
+  assert.ok(internal.sanitizeCache, "expected sanitizeCache to be active");
+  const cachedOffsetsBeforeEnd = internal.offsets.size;
+  assert.ok(cachedOffsetsBeforeEnd > 10, "expected step offsets to be cached before settlement");
+
+  // Settle with trailing whitespace trimmed (not starting with message.raw).
+  const settled = expectedRaw.trimEnd();
+  assert.equal(settled.startsWith(expectedRaw), false);
+  recorder.messageEnded(settled);
+
+  // Offsets within the common prefix must survive trimmed settlement.
+  assert.ok(
+    internal.offsets.size >= cachedOffsetsBeforeEnd - 1,
+    "expected valid prefix offsets to be retained on trimmed settlement",
+  );
+
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+  await recorder.finish("completed");
+
+  const finalMsg = messages(memory.saved[memory.saved.length - 1]!.transcript)[0]!;
+  assert.equal(finalMsg.text, sanitizeSubagentWorkText(settled));
+  for (let index = 0; index < finalMsg.steps.length; index += 1) {
+    const rawOffset = Math.min(toolOffsets[index]!, settled.length);
+    const expectedOffset = sanitizeSubagentWorkText(settled.slice(0, rawOffset)).length;
+    assert.equal(finalMsg.steps[index]!.contentOffset, expectedOffset);
+  }
+
+  // Verify oldest-key eviction at MAX_CACHED_OFFSETS (256) instead of clearing the whole map.
+  const evictClock = fakeClock();
+  const evictMemory = memorySink();
+  const evictRecorder = new SubagentTranscriptRecorder({
+    runId: "run-evict",
+    task: "Verify oldest-key offset eviction.",
+    now: evictClock.now,
+    intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+    sink: evictMemory.sink,
+    sanitize: (text) => text,
+    setTimer: evictClock.setTimer,
+    clearTimer: evictClock.clearTimer,
+  });
+  await settle();
+  evictRecorder.messageStarted();
+
+  const firstOffset = "step-0 ".length;
+  for (let index = 0; index < 200; index += 1) {
+    evictRecorder.textDelta(`step-${index} `);
+    evictRecorder.toolStarted(`t-${index}`, "read_file", { path: `src/f-${index}.ts` });
+    evictRecorder.toolFinished(`t-${index}`, "completed");
+  }
+  evictRecorder.textDelta("mid ");
+  evictClock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+
+  for (let index = 200; index < 260; index += 1) {
+    evictRecorder.textDelta(`step-${index} `);
+    evictRecorder.toolStarted(`t-${index}`, "read_file", { path: `src/f-${index}.ts` });
+    evictRecorder.toolFinished(`t-${index}`, "completed");
+  }
+  evictRecorder.textDelta("done ");
+  evictClock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+
+  const evictOffsets = (
+    evictRecorder as unknown as { messages: Array<{ offsets: Map<number, number> }> }
+  ).messages[0]!.offsets;
+  assert.equal(
+    evictOffsets.size,
+    256,
+    "expected offsets map to stay at 256 via oldest-key eviction rather than clearing",
+  );
+  assert.equal(evictOffsets.has(firstOffset), false, "expected oldest offset key to be evicted");
+  await evictRecorder.finish("completed");
+});
+
+test("incremental streaming scales linearly across 120 flushes with cache hits", async () => {
+  const { sanitizeSubagentWorkText } = await import("./subagent-work-text-filter.js");
+  const clock = fakeClock();
+  const memory = memorySink();
+  const recorder = new SubagentTranscriptRecorder({
+    runId: "run-linear-scale",
+    task: "Stream 120 flushes with tool steps.",
+    now: clock.now,
+    intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+    sink: memory.sink,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  await settle();
+  recorder.messageStarted();
+
+  let expectedRaw = "";
+  let cacheHits = 0;
+  let midTotalMs = 0;
+  let lateTotalMs = 0;
+
+  for (let flush = 0; flush < 120; flush += 1) {
+    const chunk =
+      `Step ${flush}: Reviewed main/services/subagents/module-${flush}.ts and verified the handler behavior.\n` +
+      `Checked edge cases for streaming updates, offset mapping, and persistence ordering in batch ${flush}.\n\n`;
+    expectedRaw += chunk;
+    recorder.textDelta(chunk);
+    if (flush % 4 === 0) {
+      recorder.toolStarted(`tool-${flush}`, "read_file", {
+        path: `main/services/subagents/module-${flush}.ts`,
+      });
+      recorder.toolFinished(`tool-${flush}`, "completed");
+    }
+    const t0 = performance.now();
+    clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+    await settle();
+    const dt = performance.now() - t0;
+    if (flush >= 30 && flush < 60) midTotalMs += dt;
+    if (flush >= 90 && flush < 120) lateTotalMs += dt;
+    const internal = (recorder as unknown as { messages: Array<{ sanitizeCache?: unknown }> })
+      .messages[0]!;
+    if (internal.sanitizeCache) cacheHits += 1;
+  }
+
+  recorder.messageEnded(expectedRaw.trimEnd());
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+  await recorder.finish("completed");
+
+  assert.ok(cacheHits >= 80, `expected >= 80 cache hits across 120 flushes, got ${cacheHits}`);
+  // Late flushes (17KB-22KB) should not scale quadratically compared to mid flushes (5.7KB-11.3KB).
+  assert.ok(
+    lateTotalMs < Math.max(midTotalMs * 3, 2_500),
+    `expected near-constant per-flush cost (mid=${midTotalMs.toFixed(1)}ms, late=${lateTotalMs.toFixed(1)}ms)`,
+  );
+  const finalMsg = messages(memory.saved[memory.saved.length - 1]!.transcript)[0]!;
+  assert.equal(finalMsg.text, sanitizeSubagentWorkText(expectedRaw.trimEnd()));
+});
