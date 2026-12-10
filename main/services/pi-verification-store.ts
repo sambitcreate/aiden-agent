@@ -139,6 +139,7 @@ export class PiVerificationStore {
     this.data = new DataStore("pi-verification-receipts.json", [], root, {
       fileMode: 0o600,
       maxBytes: 1024 * 1024,
+      compact: true,
       normalize: (value) => (validDatabase(value) ? value : []),
       isSafe: validDatabase,
       rejectCorruptWrite: true,
