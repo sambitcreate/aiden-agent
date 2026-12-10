@@ -27,7 +27,13 @@ export { resolveTailscaleBinary } from "../../../main/services/aiden-remote-tail
 export * from "./usage-ledger.ts";
 export * from "./extensions/artifacts.ts";
 export { PI_DEFAULT_MODEL_PER_PROVIDER } from "../../../main/services/pi-default-models.js";
-export { ModelRegistry, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+export {
+  ModelRegistry,
+  SessionManager,
+  SettingsManager,
+  getAgentDir as getPiAgentDir,
+} from "@earendil-works/pi-coding-agent";
+export { getCliAgentDir } from "./agent-dir.ts";
 export { liveMessages, resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
 
 export {

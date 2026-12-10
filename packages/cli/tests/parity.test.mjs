@@ -9373,3 +9373,30 @@ test("Aiden's copy of Pi's per-provider default models matches the pinned pi-cod
     { ...resolver.defaultModelPerProvider },
   );
 });
+
+test("local getCliAgentDir matches pi-coding-agent getAgentDir across default and overridden paths", () => {
+  const previous = process.env.AIDEN_CODING_AGENT_DIR;
+  try {
+    const cases = [
+      undefined,
+      "",
+      "/tmp/aiden-custom-agent",
+      "relative/aiden-agent",
+      "~",
+      "~/custom-aiden-agent",
+      pathToFileURL("/tmp/aiden-file-url-agent").href,
+    ];
+    for (const value of cases) {
+      if (value === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+      else process.env.AIDEN_CODING_AGENT_DIR = value;
+      assert.equal(
+        api.getCliAgentDir(),
+        api.getPiAgentDir(),
+        `mismatch for AIDEN_CODING_AGENT_DIR=${JSON.stringify(value)}`,
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+    else process.env.AIDEN_CODING_AGENT_DIR = previous;
+  }
+});

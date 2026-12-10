@@ -257,7 +257,10 @@ export async function serveCommand(agentDir: string, args: string[]): Promise<vo
     reportServerRejection(reason);
   };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  for (const name of signals) process.once(name, stop);
+  // Use `on` (removed in `finally`) rather than `once`: a `once` listener detaches
+  // before later listeners run, causing `proper-lockfile`'s `signal-exit` hook to
+  // think it is the sole listener and immediately re-raise the signal before drain.
+  for (const name of signals) process.on(name, stop);
   process.on("unhandledRejection", rejected);
   let pairing: Promise<unknown> | undefined;
   const onReady = () => {
