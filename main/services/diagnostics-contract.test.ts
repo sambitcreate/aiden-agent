@@ -509,3 +509,41 @@ test("MCP failure fields admit only hostnames, error codes and fixed vocabularie
     "mcp-recovered",
   );
 });
+
+test("peer-host connection failure diagnostics keep closed fields and reject untrusted values", () => {
+  const event = createDiagnosticEvent(
+    {
+      level: "warn",
+      area: "remote",
+      event: "peer-host-connection-failed",
+      outcome: "degraded",
+      code: "contract-rejected",
+      fields: {
+        failurePhase: "peer-connect",
+        peerFailure: "invalid_response",
+        peerRoute: "tailscale",
+        attempt: 1,
+        errorType: "PeerTransportError",
+        httpStatus: 502,
+      },
+    },
+    sessionId,
+  );
+  assert.equal(event.event, "peer-host-connection-failed");
+  assert.deepEqual(event.fields, {
+    failurePhase: "peer-connect",
+    peerFailure: "invalid_response",
+    peerRoute: "tailscale",
+    attempt: 1,
+    errorType: "PeerTransportError",
+    httpStatus: 502,
+  });
+  assert.equal(
+    normalizeDiagnosticFields({
+      peerFailure: "https://secret.ts.net",
+      peerRoute: "100.69.58.101",
+      failurePhase: "arbitrary-phase",
+    }),
+    undefined,
+  );
+});
