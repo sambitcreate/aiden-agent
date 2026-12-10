@@ -28,6 +28,8 @@ import {
   memoryApprovalRuleStore,
 } from "./store.js";
 import { fileApprovalRuleStore } from "./file-store.js";
+import { resolveWorktreeSourceWorkspaceId } from "./source-workspace.js";
+import type { Workspace } from "../types.js";
 import { temporaryDirectory } from "../../shared/temp-dir-test-support.js";
 
 const MAC: ApprovalRuleOwner = { kind: "mac" };
@@ -534,4 +536,161 @@ test("gate: a rules file that can't be read asks once in every mode, and an unat
     { ...READ, pageRule: "unreadable" },
   );
   assert.equal(routine.outcome, "block");
+});
+
+test("a managed worktree inherits its source workspace rules and a worktree Allow never overrides a source Block or Ask", () => {
+  const sourceBlock = rule({ kind: "tool", tool: "run_command" }, "block", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  const sourceAsk = rule({ kind: "tool", tool: "read_file" }, "ask", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  const worktreeAllowCmd = rule({ kind: "tool", tool: "run_command" }, "allow", {
+    kind: "workspace",
+    workspaceId: "ws-wt",
+  });
+  const worktreeAllowRead = rule({ kind: "tool", tool: "read_file" }, "allow", {
+    kind: "workspace",
+    workspaceId: "ws-wt",
+  });
+
+  // Source Block beats worktree Allow.
+  assert.equal(
+    resolveApprovalRule([sourceBlock, worktreeAllowCmd], {
+      tool: "run_command",
+      workspaceId: "ws-wt",
+      sourceWorkspaceId: "ws-source",
+    })?.decision,
+    "block",
+  );
+
+  // Source Ask beats worktree Allow at equal specificity.
+  assert.equal(
+    resolveApprovalRule([sourceAsk, worktreeAllowRead], {
+      tool: "read_file",
+      workspaceId: "ws-wt",
+      sourceWorkspaceId: "ws-source",
+    })?.decision,
+    "ask",
+  );
+
+  // Source Ask beats a more specific worktree Allow (e.g. site Allow vs tool Ask).
+  const sourceBrowserAsk = rule({ kind: "tool", tool: "browser_click" }, "ask", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  const worktreeSiteAllow = rule({ kind: "site", host: "example.com" }, "allow", {
+    kind: "workspace",
+    workspaceId: "ws-wt",
+  });
+  assert.equal(
+    resolveApprovalRule([sourceBrowserAsk, worktreeSiteAllow], {
+      tool: "browser_click",
+      host: "www.example.com",
+      workspaceId: "ws-wt",
+      sourceWorkspaceId: "ws-source",
+    })?.decision,
+    "ask",
+  );
+
+  // Source's own more specific Allow still beats source's less specific Ask.
+  const sourceSiteAllow = rule({ kind: "site", host: "example.com" }, "allow", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  assert.equal(
+    resolveApprovalRule([sourceBrowserAsk, sourceSiteAllow], {
+      tool: "browser_click",
+      host: "www.example.com",
+      workspaceId: "ws-wt",
+      sourceWorkspaceId: "ws-source",
+    })?.decision,
+    "allow",
+  );
+
+  // Worktree Ask still applies over source Allow.
+  const sourceAllowRead = rule({ kind: "tool", tool: "read_file" }, "allow", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  const worktreeAskRead = rule({ kind: "tool", tool: "read_file" }, "ask", {
+    kind: "workspace",
+    workspaceId: "ws-wt",
+  });
+  assert.equal(
+    resolveApprovalRule([sourceAllowRead, worktreeAskRead], {
+      tool: "read_file",
+      workspaceId: "ws-wt",
+      sourceWorkspaceId: "ws-source",
+    })?.decision,
+    "ask",
+  );
+
+  // Source Allow beats Mac Ask at equal specificity.
+  const macAskRead = rule({ kind: "tool", tool: "read_file" }, "ask", MAC);
+  assert.equal(
+    resolveApprovalRule([macAskRead, sourceAllowRead], {
+      tool: "read_file",
+      workspaceId: "ws-wt",
+      sourceWorkspaceId: "ws-source",
+    })?.decision,
+    "allow",
+  );
+});
+
+test("resolveWorktreeSourceWorkspaceId uses persisted sourceWorkspaceId and falls back to repositoryPath for legacy records", async () => {
+  const source: Workspace = {
+    id: "ws-source",
+    name: "Source",
+    folderPath: "/repos/project",
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const linkedWorktree: Workspace = {
+    id: "ws-wt-linked",
+    name: "Source · feat/a",
+    folderPath: "/worktrees/a",
+    permission: "ask",
+    managedWorktree: {
+      sourceWorkspaceId: "ws-source",
+      repositoryPath: "/repos/project",
+      worktreePath: "/worktrees/a",
+      branch: "feat/a",
+      createdFromHead: "a".repeat(40),
+    },
+    createdAt: 2,
+    updatedAt: 2,
+  };
+  const legacyWorktree: Workspace = {
+    id: "ws-wt-legacy",
+    name: "Source · feat/legacy",
+    folderPath: "/worktrees/legacy",
+    permission: "ask",
+    managedWorktree: {
+      repositoryPath: "/repos/project/",
+      worktreePath: "/worktrees/legacy",
+      branch: "feat/legacy",
+      createdFromHead: "b".repeat(40),
+    },
+    createdAt: 3,
+    updatedAt: 3,
+  };
+  const all = [source, linkedWorktree, legacyWorktree];
+  let listCalls = 0;
+  const lookup = {
+    getWorkspace: async (id: string) => all.find((w) => w.id === id),
+    listWorkspaces: async () => {
+      listCalls += 1;
+      return all;
+    },
+  };
+
+  assert.equal(await resolveWorktreeSourceWorkspaceId("ws-source", lookup), undefined);
+  assert.equal(await resolveWorktreeSourceWorkspaceId("ws-wt-linked", lookup), "ws-source");
+  assert.equal(listCalls, 0, "persisted sourceWorkspaceId avoids listing all workspaces");
+  assert.equal(await resolveWorktreeSourceWorkspaceId("ws-wt-legacy", lookup), "ws-source");
+  assert.equal(listCalls, 1, "legacy record falls back to repositoryPath matching");
 });

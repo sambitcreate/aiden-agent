@@ -368,6 +368,8 @@ export function createWorkspaceWorktreeApplicationService(
       ...workspaceCapabilityFields(resolved.workspace),
       ...workspaceApprovalFields(resolved.workspace),
       managedWorktree: {
+        sourceWorkspaceId:
+          resolved.workspace.managedWorktree?.sourceWorkspaceId ?? sourceWorkspaceId,
         repositoryPath: worktree.repositoryPath,
         worktreePath: worktree.path,
         branch,

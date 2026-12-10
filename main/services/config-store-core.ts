@@ -299,6 +299,10 @@ function normalizeWorkspace(workspace: Workspace): Workspace {
         (typeof w.managedWorktree.worktreeGitDir === "string" &&
           path.isAbsolute(w.managedWorktree.worktreeGitDir)))
         ? {
+            ...(typeof w.managedWorktree.sourceWorkspaceId === "string" &&
+            w.managedWorktree.sourceWorkspaceId.trim().length > 0
+              ? { sourceWorkspaceId: w.managedWorktree.sourceWorkspaceId }
+              : {}),
             repositoryPath: w.managedWorktree.repositoryPath,
             worktreePath: w.managedWorktree.worktreePath,
             branch: w.managedWorktree.branch,

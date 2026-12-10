@@ -401,6 +401,40 @@ test("a lead in a worktree stacks its started chat's worktree on its own branch,
   );
 });
 
+test("stacking a worktree prefers managedWorktree.sourceWorkspaceId over repositoryPath matching", async () => {
+  const subdirRoot: Workspace = {
+    id: "site-subdir",
+    name: "Site Subdir",
+    folderPath: "/Users/sam/projects/site/packages/web",
+    permission: "ask",
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const linkedWorktree: Workspace = {
+    ...siteWorktree,
+    id: "site-wt-linked",
+    managedWorktree: {
+      ...siteWorktree.managedWorktree!,
+      sourceWorkspaceId: "site-subdir",
+    },
+  };
+  const { service, requests } = harness({
+    workspace: linkedWorktree,
+    workspaces: [site, subdirRoot, linkedWorktree],
+    branches: { ...repository, branches: [...repository.branches, "aiden/release-prep"] },
+  });
+  await service.create("chat:lead-1", "site-wt-linked", "Follow-up", "chat-10", {
+    key: "k-linked",
+    stackOnWorktree: true,
+  });
+  assert.deepEqual(requests[0]!.request, {
+    sourceWorkspaceId: "site-subdir",
+    baseRef: "aiden/release-prep",
+    fromOrigin: false,
+    idempotencyKey: "k-linked",
+  });
+});
+
 test("a started chat's worktree request that can't be met is refused with a fixed sentence before anything is made", async () => {
   const cases: Array<
     [
