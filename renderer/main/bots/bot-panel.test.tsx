@@ -1245,6 +1245,148 @@ test("Activity offers Suggested Create a routine when empty and Hide dismisses i
   await waitFor(() => assert.equal(botPanel().contains(document.activeElement), true));
 });
 
+test("Activity shows an error when routines fail to load and recovers on Try again", async () => {
+  let attempts = 0;
+  const sample = {
+    id: "task-1",
+    botId: "bot-1",
+    name: "Weekly meal prep",
+    prompt: "Plan this week's meals.",
+    schedule: { kind: "weekly" as const, days: [0], time: "08:41" },
+    timezone: "UTC",
+    label: "Every Sunday at 8:41 AM",
+    enabled: true,
+    pendingFireCount: 0,
+    updatedAt: 10,
+  };
+  await mountBotChat({
+    "bots:routines:list": () => {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject(new Error("offline")) : [sample];
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const alert = await within(botPanel()).findByRole("alert");
+  assert.ok(within(alert).getByText("Couldn’t load routines."));
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  assert.ok(await within(botPanel()).findByText("Every Sunday at 8:41 AM"));
+});
+
+test("Activity rolls back a failed inline routine toggle to its saved state", async () => {
+  let updateAttempts = 0;
+  const sample = {
+    id: "task-1",
+    botId: "bot-1",
+    name: "Weekly meal prep",
+    prompt: "Plan this week's meals.",
+    schedule: { kind: "weekly" as const, days: [0], time: "08:41" },
+    timezone: "UTC",
+    label: "Every Sunday at 8:41 AM",
+    enabled: true,
+    pendingFireCount: 0,
+    updatedAt: 10,
+  };
+  await mountBotChat({
+    "bots:routines:list": () => [sample],
+    "bots:routines:update": () => {
+      updateAttempts += 1;
+      return Promise.reject(new Error("Host busy"));
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const toggle = await within(botPanel()).findByRole("switch", { name: "Enable Weekly meal prep" });
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(updateAttempts, 1));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "true"));
+});
+
+test("Activity hides Cancel on mid-fire wake-ups and returns focus to Add routine when cancelling", async () => {
+  let rows = [
+    {
+      id: "wake-off",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Turned off early.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: false,
+      pendingFireCount: 0,
+      wakeUp: { setAt: 1 },
+      updatedAt: 1,
+    },
+    {
+      id: "wake-firing",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Firing now.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: false,
+      pendingFireCount: 1,
+      wakeUp: { setAt: 2 },
+      updatedAt: 2,
+    },
+  ];
+  const deleted: unknown[] = [];
+  await mountBotChat({
+    "bots:routines:list": () => rows,
+    "bots:routines:delete": (input) => {
+      deleted.push(input);
+      rows = rows.filter((row) => row.id !== (input as { id: string }).id);
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const list = await within(botPanel()).findByRole("list", { name: "Routines" });
+  assert.ok(within(list).getByText("Firing now."));
+  const cancels = within(list).getAllByRole("button", { name: "Cancel" });
+  assert.equal(cancels.length, 1);
+  cancels[0]!.focus();
+  fireEvent.click(cancels[0]!);
+  await waitFor(() => assert.deepEqual(deleted, [{ botId: "bot-1", id: "wake-off" }]));
+  await waitFor(() => assert.equal(within(list).queryByText("Turned off early."), null));
+  await waitFor(() =>
+    assert.equal(
+      document.activeElement,
+      within(botPanel()).getByRole("button", { name: "Add routine" }),
+    ),
+  );
+});
+
+test("Activity falls back focus inside the panel when cancelling the last wake-up unmounts Add routine", async () => {
+  let rows = [
+    {
+      id: "wake-only",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Check flight status.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: true,
+      pendingFireCount: 0,
+      wakeUp: { setAt: 1 },
+      updatedAt: 1,
+    },
+  ];
+  await mountBotChat({
+    "bots:routines:list": () => rows,
+    "bots:routines:delete": (input) => {
+      rows = rows.filter((row) => row.id !== (input as { id: string }).id);
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const list = await within(botPanel()).findByRole("list", { name: "Routines" });
+  const cancelBtn = within(list).getByRole("button", { name: "Cancel" });
+  cancelBtn.focus();
+  fireEvent.click(cancelBtn);
+  await within(botPanel()).findByRole("button", { name: "Create a routine" });
+  assert.equal(within(botPanel()).queryByRole("button", { name: "Add routine" }), null);
+  await waitFor(() => assert.equal(botPanel().contains(document.activeElement), true));
+});
+
 test("BotPanelHeader keeps one persistent <header> node across Hero and Sub-view transitions", async () => {
   await mountBotChat();
   fireEvent.click(screen.getByRole("button", { name: "Show panel" }));

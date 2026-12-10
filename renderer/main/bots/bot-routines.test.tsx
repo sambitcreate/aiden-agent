@@ -397,3 +397,82 @@ test("a failed inline routine toggle rolls back to its saved state", async () =>
   fireEvent.click(toggle);
   await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "true"));
 });
+
+test("failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight", async () => {
+  let resolveSend!: () => void;
+  const sends: Array<Record<string, unknown>> = [];
+  installBotTestIpc({
+    "bots:routines:list": () => [
+      routine({
+        id: "task-err",
+        name: "Weekly meal prep",
+        lastResult: "error",
+        lastError: "Calendar token expired",
+      }),
+      routine({
+        id: "wake-err",
+        name: "Wake-up",
+        prompt: "Check booking.",
+        wakeUp: { setAt: 1 },
+        pendingFireCount: 0,
+        lastResult: "error",
+        lastError: "Webhook timed out",
+      }),
+    ],
+    "bots:send": (input) => {
+      sends.push(input as Record<string, unknown>);
+      return new Promise<void>((resolve) => {
+        resolveSend = resolve;
+      });
+    },
+  });
+  await mountWithBotRouter(<BotRoutines bot={bot} />, { initialPath: "/bots/bot-1" });
+  assert.ok(await screen.findByText("Calendar token expired"));
+  assert.ok(screen.getByText("Webhook timed out"));
+
+  const fixBtn = screen.getByRole("button", { name: "Fix Weekly meal prep with Aiden" });
+  fireEvent.click(fixBtn);
+  fireEvent.click(fixBtn);
+  await waitFor(() => assert.equal(sends.length, 1));
+  assert.equal(sends[0]!.botId, "bot-1");
+  assert.equal(typeof sends[0]!.requestId, "string");
+  assert.match(String(sends[0]!.text), /task-err/u);
+  assert.match(String(sends[0]!.text), /Weekly meal prep/u);
+  assert.match(String(sends[0]!.text), /Calendar token expired/u);
+  assert.equal((fixBtn as HTMLButtonElement).disabled, true);
+
+  resolveSend();
+  await waitFor(() => assert.equal((fixBtn as HTMLButtonElement).disabled, false));
+});
+
+test("Fix with Aiden uses a custom onFixWithAiden callback instead of bots:send", async () => {
+  const received: Array<{ prompt: string; routineId: string }> = [];
+  const calls = installBotTestIpc({
+    "bots:routines:list": () => [
+      routine({
+        id: "task-custom",
+        name: "Morning brief",
+        lastResult: "error",
+        lastError: "Missing RSS feed",
+      }),
+    ],
+  });
+  await mountWithBotRouter(
+    <BotRoutines
+      bot={bot}
+      onFixWithAiden={(prompt, item) => {
+        received.push({ prompt, routineId: item.id });
+      }}
+    />,
+    { initialPath: "/bots/bot-1" },
+  );
+  const fixBtn = await screen.findByRole("button", { name: "Fix Morning brief with Aiden" });
+  fireEvent.click(fixBtn);
+  await waitFor(() => assert.equal(received.length, 1));
+  assert.equal(received[0]!.routineId, "task-custom");
+  assert.match(received[0]!.prompt, /Missing RSS feed/u);
+  assert.equal(
+    calls.some((call) => call.channel === "bots:send"),
+    false,
+  );
+});
