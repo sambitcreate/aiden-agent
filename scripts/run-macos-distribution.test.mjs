@@ -196,7 +196,6 @@ test("release artifact configuration uses stable GitHub-safe names", async () =>
   for (const helper of [
     "Aiden Foundation Models Helper.app",
     "aiden-worktree-remover",
-    "aiden-bot-inbox-writer",
     "aiden-imcp-launcher",
     "aiden-lease-flock",
     "aiden-subagent-run-store",

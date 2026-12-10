@@ -14,7 +14,6 @@ import {
   type BotExtensionDeps,
   type BotToolEntry,
 } from "../bot-runtime/bot-extension.js";
-import { createBotSessionService } from "../bot-runtime/bot-session-service.js";
 import { botIngressAllowsTool } from "../bot-runtime/bot-tool-policy.js";
 import { fakeMemoryAuthority, recordingDeps } from "../bot-runtime/test-support/fixtures.js";
 import { openBotHarness } from "../bot-runtime/test-support/harness.js";
@@ -22,7 +21,6 @@ import { BOT_NOTICE_ENTRY_KIND } from "../bot-runtime/bot-session-service.js";
 import {
   createFauxModels,
   FAUX_MODEL,
-  FAUX_MODEL_REF,
   FAUX_PROVIDER,
   type FauxModels,
 } from "../bot-runtime/test-support/faux.js";
@@ -482,48 +480,6 @@ test("access revoked during the flush stops its save and the steered summary", a
     assert.equal(authority.counts.releases, 1, "the admission is released");
   } finally {
     await harness.close(ctx);
-  }
-});
-
-test("a manual compaction from the session asks for the Bot's focus", async () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), "aiden-bot-compaction-"));
-  roots.push(root);
-  const seen: BotCompaction[] = [];
-  const fauxModels = createFauxModels([
-    fauxAssistantMessage(LONG_REPLY),
-    fauxAssistantMessage("Sure."),
-  ]);
-  const service = await createBotSessionService({
-    profileDir: root,
-    models: fauxModels.models,
-    // Only the manual compaction runs: the threshold stays at its default.
-    settings: { compaction: { keepRecentTokens: 100, backgroundTokens: 0 } },
-    compactionInstructions: BOT_COMPACTION_FOCUS,
-    extension: {
-      ...recordingDeps(),
-      beforeCompact: async (_botId, compaction) => {
-        seen.push(compaction);
-        return { kind: "summary", summary: "Kept." };
-      },
-    },
-    resolveModel: async () => FAUX_MODEL_REF,
-    knownBotIds: async () => new Set(["bot:a"]),
-  });
-  try {
-    for (const [index, text] of [LONG_INTRO, "ok"].entries()) {
-      const sent = await service.send("bot:a", { text, requestId: `desk-${index}` });
-      await service.awaitReply("bot:a", sent.submissionId, new AbortController().signal);
-    }
-    assert.equal(seen.length, 0);
-    await service.compact("bot:a");
-    for (let attempt = 0; attempt < 100 && seen.length === 0; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0]!.reason, "manual");
-    assert.equal(seen[0]!.instructions, BOT_COMPACTION_FOCUS);
-  } finally {
-    await service.shutdown();
   }
 });
 

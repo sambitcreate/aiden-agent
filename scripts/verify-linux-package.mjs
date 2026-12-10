@@ -35,7 +35,6 @@ export const REQUIRED_HELPERS = Object.freeze([
   "aiden-global-shortcuts-portal",
   "aiden-secret-service-authority",
   "aiden-worktree-remover",
-  "aiden-bot-inbox-writer",
   "aiden-lease-flock",
   "aiden-subagent-run-store",
   "aiden-subagent-file-mutator",

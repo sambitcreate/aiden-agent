@@ -8674,6 +8674,109 @@ test("a fully wired host tells every device type at most the server feature budg
   }
 });
 
+test("a fully wired host keeps desktop serverCapabilities within the shipped 64-entry budget while phones keep their opt-ins", async () => {
+  const { advertisedServerCapabilities } = await import("./aiden-remote-router.js");
+  const { AIDEN_REMOTE_CAPABILITIES, AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES } =
+    await import("./aiden-remote-protocol.js");
+  const { PEER_MAX_CAPABILITIES } = await import("./peer-pairing.js");
+  // Every optional surface wired (including future flags) so any newly added capability appears here too.
+  const everything: import("./aiden-remote-router.js").AidenRemoteRouterDependencies = new Proxy(
+    () => true,
+    {
+      get(_target, prop) {
+        if (prop === "supportsQuestionPrompts") return () => true;
+        if (typeof prop === "string" && prop.startsWith("supports")) return true;
+        return everything;
+      },
+    },
+  ) as unknown as import("./aiden-remote-router.js").AidenRemoteRouterDependencies;
+
+  const desktopNeeded = [
+    "server:read",
+    "chat:read",
+    "chat:write",
+    "bot:read",
+    "bot:write",
+    "tasks:read",
+    "agents:read",
+    "questions:respond",
+    "skills:invoke",
+    "host:events",
+    "runs:observe",
+    "runs:control",
+    "simulators:control",
+    "bot:activity",
+    "bot:handoffs",
+    "bot:handoff-notes",
+    "bot:handoff-on-mac",
+    "bot:images",
+    "bot:cards",
+    "bot:access-requests",
+    "bot:plans",
+    "attachments:raw",
+  ];
+  for (const type of ["mac", "linux"] as const) {
+    const offered = advertisedServerCapabilities(
+      { type, acceptsBotCapabilities: true, acceptsProgressCapabilities: true },
+      everything,
+    );
+    assert.ok(
+      offered.length <= AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES,
+      `${type} hears ${offered.length} serverCapabilities; shipped <=0.73.0 desktops refuse more than ${AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES}`,
+    );
+    assert.ok(offered.length <= PEER_MAX_CAPABILITIES, type);
+    assert.equal(new Set(offered).size, offered.length, type);
+    for (const grant of desktopNeeded) {
+      assert.equal(offered.includes(grant as AidenRemoteCapability), true, `${type}:${grant}`);
+    }
+    assert.equal(offered.includes("agents:worktrees"), false, type);
+    assert.equal(offered.includes("agents:workflow-resume-v1"), false, type);
+    assert.equal(offered.includes("live:voice"), false, type);
+    assert.equal(offered.includes("inbox:events"), false, type);
+  }
+  const desktopOnlyCapabilities = new Set(["simulators:control", "host:events"]);
+  for (const type of ["iphone", "ipad", "android"] as const) {
+    const offered = advertisedServerCapabilities(
+      { type, acceptsBotCapabilities: true, acceptsProgressCapabilities: true },
+      everything,
+    );
+    assert.equal(new Set(offered).size, offered.length, type);
+    // Confirms the proxy wired every non-desktop-only capability in the protocol.
+    assert.equal(
+      offered.length,
+      AIDEN_REMOTE_CAPABILITIES.length - desktopOnlyCapabilities.size,
+      type,
+    );
+    assert.equal(offered.includes("agents:worktrees"), true, type);
+    assert.equal(offered.includes("agents:workflow-resume-v1"), true, type);
+    assert.equal(offered.includes("live:voice"), true, type);
+    assert.equal(offered.includes("inbox:events"), true, type);
+    assert.equal(offered.includes("runs:prompt-snapshot"), true, type);
+  }
+
+  // Desktop negotiation of phone-only revision-73 agent opt-ins is refused so grants stay within serverCapabilities.
+  const desktopHost = await fixture({
+    deviceType: "mac",
+    acceptsProgressCapabilities: true,
+    capabilities: ["server:read", "chat:read", "agents:read"],
+  });
+  try {
+    const res = await fetch(`${desktopHost.base}/device/capabilities`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${"a".repeat(43)}`,
+        "aiden-protocol-version": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ accepts: ["agents:worktrees"] }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error.code, "capability_denied");
+  } finally {
+    await desktopHost.close();
+  }
+});
+
 test("a paired desktop's host feed carries paused Bot rows only when it holds bot:handoffs on a host that serves them", async () => {
   const cases: Array<[grants: AidenRemoteCapability[], wired: boolean, expected: boolean]> = [
     [[...HOST_GRANTS, "bot:read", "bot:handoffs"], true, true],

@@ -25,7 +25,6 @@ import type { SideCallPrefix } from "./side-call-prefix.js";
 
 export type ContextLifecycleAudience =
   | { kind: "desktop"; ownerId: string }
-  | { kind: "telegram"; profile: string; ownerId: string }
   | { kind: "remote"; ownerId: string };
 
 export type ContextLifecycleSource = "operator" | "automatic-recovery";
@@ -78,11 +77,7 @@ export interface ContextLifecycleServiceDeps {
     signal?: AbortSignal,
     conversationId?: string,
   ): Promise<ResolvedModelRuntime>;
-  resolveThinkingLevel(
-    chat: Chat,
-    audience: ContextLifecycleAudience,
-    runtime: ResolvedModelRuntime,
-  ): Promise<ThinkingLevel>;
+  resolveThinkingLevel(chat: Chat, runtime: ResolvedModelRuntime): Promise<ThinkingLevel>;
   recordUsage?(
     message: AssistantMessage,
     runtime: ResolvedModelRuntime,
@@ -95,7 +90,7 @@ export interface ContextLifecycleServiceDeps {
    */
   preCompact?(
     chat: Chat,
-    input: { audience: ContextLifecycleAudience; trigger: "manual" | "auto"; signal: AbortSignal },
+    input: { trigger: "manual" | "auto"; signal: AbortSignal },
   ): Promise<string | undefined>;
   /** A compaction of `chat` finished and was saved. */
   compacted?(chat: Chat, audience: ContextLifecycleAudience): void;
@@ -236,9 +231,7 @@ export class ContextLifecycleService {
             )
           : createModels(),
         model,
-        thinkingLevel: runtime
-          ? await this.deps.resolveThinkingLevel(chat, audience, runtime)
-          : "off",
+        thinkingLevel: runtime ? await this.deps.resolveThinkingLevel(chat, runtime) : "off",
         signal: operationAbort.signal,
         ...(runtime && cachedPrefix && !skillsProjected
           ? { cachedPrefix: () => cachedPrefix(chat.id) }
@@ -247,7 +240,6 @@ export class ContextLifecycleService {
           ? {
               summaryInstructions: (_reason: unknown, signal: AbortSignal) =>
                 this.deps.preCompact!(chat, {
-                  audience,
                   trigger: source === "operator" ? "manual" : "auto",
                   signal,
                 }),

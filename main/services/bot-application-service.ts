@@ -211,7 +211,6 @@ export interface BotApplicationDependencies {
     /** Remove the chat's private Pi JSONL journal. */
     clearChatJournal(chatId: string): Promise<void>;
   };
-  assertChatDeletionAllowed?: (botId: string, chatId: string) => Promise<void>;
   onBotCreated?: (bot: BotDefinition) => void;
   mintBotId?(): string;
   mintChatId?(): string;
@@ -1102,14 +1101,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
         const chats = await deps.chatStore.listByBot(bot.id);
         const canonicalId = selectCanonicalBotChat(chats)?.id;
         for (const chat of chats) {
-          let removable = chat.id !== canonicalId;
-          if (removable && deps.assertChatDeletionAllowed) {
-            removable = await deps.assertChatDeletionAllowed(bot.id, chat.id).then(
-              () => true,
-              () => false,
-            );
-          }
-          if (removable) {
+          if (chat.id !== canonicalId) {
             await finishDeleteChat(
               await beginPending({
                 operationId: mintOperationId(),
@@ -2235,11 +2227,6 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
       const authority = await deps.capabilityStore.getBotVisionModelAuthority?.(botId);
       void audienceId;
       return authority ? { ...authority.selection } : undefined;
-    },
-
-    async getChatAccess(chatId: string) {
-      await ensureOperational();
-      return deps.capabilityStore.getChatPolicy(chatId);
     },
 
     async updateChatAccess(input: {

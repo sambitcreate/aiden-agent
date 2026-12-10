@@ -53,10 +53,10 @@ test("production memory surface matrix preserves scope, attendance, replay, and 
 
   // Two surfaces on one workspace share its scope; Bots keep their own memory files instead.
   const macChat = chat("mac-chat", "shared-workspace");
-  const sharedTelegramChat = chat("telegram-shared-chat", "shared-workspace");
-  const ordinaryTelegramChat = chat("telegram-workspace-chat", "telegram-workspace");
-  assert.deepEqual(memoryScopeForChat(macChat), memoryScopeForChat(sharedTelegramChat));
-  assert.notDeepEqual(memoryScopeForChat(macChat), memoryScopeForChat(ordinaryTelegramChat));
+  const sharedWorkspaceChat = chat("shared-chat", "shared-workspace");
+  const otherWorkspaceChat = chat("other-chat", "other-workspace");
+  assert.deepEqual(memoryScopeForChat(macChat), memoryScopeForChat(sharedWorkspaceChat));
+  assert.notDeepEqual(memoryScopeForChat(macChat), memoryScopeForChat(otherWorkspaceChat));
 
   const sharedScope = memoryScopeForChat(macChat);
   await store.put({
@@ -68,7 +68,7 @@ test("production memory surface matrix preserves scope, attendance, replay, and 
   });
   await store.put({
     id: "workspace-launch-policy",
-    scope: memoryScopeForChat(ordinaryTelegramChat),
+    scope: memoryScopeForChat(otherWorkspaceChat),
     text: "The workspace launch window is Friday.",
     provenance: { kind: "user_edit", sourceId: "memory-editor" },
   });
@@ -76,7 +76,7 @@ test("production memory surface matrix preserves scope, attendance, replay, and 
   const attendedProvenance = memoryProvenanceForGeneration(macChat, "turn-mac", true);
   assert.ok(attendedProvenance);
   assert.equal(
-    memoryProvenanceForGeneration(sharedTelegramChat, "turn-telegram", false),
+    memoryProvenanceForGeneration(sharedWorkspaceChat, "turn-unattended", false),
     undefined,
   );
   assert.deepEqual(prepareMemoryApproval({ fact: "Never commit headlessly." }, undefined), {
@@ -94,13 +94,13 @@ test("production memory surface matrix preserves scope, attendance, replay, and 
     scope: sharedScope,
     provenance: attendedProvenance,
   });
-  const boundTelegramExtension = await createMemoryExtension({
+  const sharedExtension = await createMemoryExtension({
     store,
-    scope: memoryScopeForChat(sharedTelegramChat),
+    scope: memoryScopeForChat(sharedWorkspaceChat),
   });
-  const ordinaryTelegramExtension = await createMemoryExtension({
+  const otherExtension = await createMemoryExtension({
     store,
-    scope: memoryScopeForChat(ordinaryTelegramChat),
+    scope: memoryScopeForChat(otherWorkspaceChat),
   });
 
   assert.deepEqual(
@@ -108,11 +108,11 @@ test("production memory surface matrix preserves scope, attendance, replay, and 
     [RECALL_MEMORY_TOOL_NAME, REMEMBER_MEMORY_TOOL_NAME, FORGET_MEMORY_TOOL_NAME],
   );
   assert.deepEqual(
-    boundTelegramExtension.tools?.map(({ name }) => name),
+    sharedExtension.tools?.map(({ name }) => name),
     [RECALL_MEMORY_TOOL_NAME],
   );
   assert.deepEqual(
-    ordinaryTelegramExtension.tools?.map(({ name }) => name),
+    otherExtension.tools?.map(({ name }) => name),
     [RECALL_MEMORY_TOOL_NAME],
   );
   assert.equal(
@@ -218,12 +218,8 @@ test("production memory surface matrix preserves scope, attendance, replay, and 
     );
   }
 
-  const boundRecall = boundTelegramExtension.tools?.find(
-    ({ name }) => name === RECALL_MEMORY_TOOL_NAME,
-  );
-  const ordinaryRecall = ordinaryTelegramExtension.tools?.find(
-    ({ name }) => name === RECALL_MEMORY_TOOL_NAME,
-  );
+  const boundRecall = sharedExtension.tools?.find(({ name }) => name === RECALL_MEMORY_TOOL_NAME);
+  const ordinaryRecall = otherExtension.tools?.find(({ name }) => name === RECALL_MEMORY_TOOL_NAME);
   assert.ok(boundRecall);
   assert.ok(ordinaryRecall);
   const sharedResult = await boundRecall.execute("recall", { query: "launch window" });

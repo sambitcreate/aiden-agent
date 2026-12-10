@@ -502,7 +502,6 @@ test("empty, reply, unattended, malformed Bot and missing delivery-port ingress 
   for (const ids of [
     [],
     ["routine:r"],
-    ["tg:1"],
     ["intro:ada"],
     [`botreply:${randomUUID()}`],
     ["bot:j:1:bad"],

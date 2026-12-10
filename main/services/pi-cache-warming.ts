@@ -47,7 +47,6 @@ export function canWarmForegroundChat(options: {
   bot: boolean;
   owner: Pick<ChatGenerationOwner, "id" | "kind" | "isDestroyed">;
   usageSource?: UsageRequestSource;
-  interactionSurface?: "telegram";
   mode?: ChatStartParams["mode"];
 }): boolean {
   return (
@@ -58,7 +57,6 @@ export function canWarmForegroundChat(options: {
     options.owner.kind !== "remote" &&
     !options.owner.isDestroyed() &&
     (options.usageSource === undefined || options.usageSource === "chat") &&
-    options.interactionSurface === undefined &&
     options.mode !== "assistant-automation"
   );
 }

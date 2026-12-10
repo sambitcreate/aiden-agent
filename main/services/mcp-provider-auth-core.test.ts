@@ -189,8 +189,6 @@ test("provider-backed MCP stays out of Bot, scheduled, remote and child scopes e
     { rendererOwner: false },
     { workspace: false },
     { usageSource: "scheduled" },
-    { interactionSurface: "telegram" },
-    { interactionSurface: "remote" },
   ])
     assert.equal(canUseProviderAuthenticatedMcp({ ...desktop, ...scope }), false);
   const regular = { ...server, id: "ordinary", authProvider: undefined };

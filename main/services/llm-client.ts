@@ -433,7 +433,6 @@ import { startLocalModelLoadMonitor, type LocalModelLoadMonitor } from "./local-
 import { isLocalProviderDeployment } from "../../renderer/shared/provider-deployment.js";
 import {
   buildAssistantSystemPrompt,
-  withTelegramAgentContract,
   withUnattendedAssistantContract,
 } from "./assistant/system-prompt.js";
 import { assistantMcpServerInventory } from "./assistant/mcp-tool.js";
@@ -896,8 +895,6 @@ export interface TurnSettingsSnapshot {
 }
 
 export interface GenerationExecutionOptions {
-  /** Main-owned Telegram queue provenance, resolved freshly at generation. */
-  telegramSkillInvocation?: import("./telegram/telegram-queue.js").TelegramSkillInvocation;
   /** Internal-only execution policy. Renderer chat starts always use the workspace permission. */
   permission?: GenerationPermission;
   /** Scheduled and other background runs can withhold tools that would recurse or mutate. */
@@ -926,8 +923,6 @@ export interface GenerationExecutionOptions {
    * Settings edit.
    */
   onTurnSettings?: (snapshot: TurnSettingsSnapshot) => void;
-  /** Main-owned interactive delivery surface; renderer starts cannot set this. */
-  interactionSurface?: "telegram";
   /** Main-owned: a paired device sent this turn and sees visuals as snapshots. */
   visualAudience?: "remote";
   /** Main-owned stable principal used for the versioned Bot Full Access notice. */
@@ -1789,7 +1784,6 @@ async function prepareGeneration(
     window: rendererOwner,
     remote: initialOwner.kind === "remote",
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     assistantMode,
     botBound,
   };
@@ -1800,7 +1794,6 @@ async function prepareGeneration(
   /** ask_user_question is offered this turn; the DESIGN.md draft offer asks with it. */
   const askOffered = shouldEnableAskUserQuestionExtension({
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     assistantMode,
     botBound,
     rendererOwner: declaresWindow,
@@ -2054,7 +2047,6 @@ async function prepareGeneration(
     localRenderer: declaresWindow && initialOwner.kind !== "remote",
     ...(botContext ? { botId: botContext.admission.authority.botId } : {}),
     assistant: assistantMode,
-    telegram: options.interactionSurface === "telegram",
     hasWorkspaceFolder: Boolean(folderPath) && permission !== "none",
   };
   const designCanvasOffered =
@@ -2079,7 +2071,6 @@ async function prepareGeneration(
     !assistantMode &&
     Boolean(workspace) &&
     options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
     permission !== "read-only" &&
     !options.excludeToolNames?.has(WORKSPACE_ARTIFACT_TOOL_NAME);
   // The agent's hooks tool and its skill: where workspace chat hooks run. Its
@@ -2087,7 +2078,6 @@ async function prepareGeneration(
   // paired-Mac-driven turn refuses its calls before anything runs.
   const chatToolSurface: ChatToolSurface = {
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     bot: Boolean(botContext),
     assistant: assistantMode,
     harnessProvider: isAcpHarnessProvider(runtime.provider.id),
@@ -2142,19 +2132,16 @@ async function prepareGeneration(
     permission !== "none" &&
     permission !== "read-only" &&
     options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
     hostPlatformCapabilities().backgroundJobs;
   const webFetchEligible =
     !botContext &&
     !assistantMode &&
     options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
     !options.excludeToolNames?.has(WEB_FETCH_TOOL_NAME);
   // Image generation also runs in folderless conversations (image tools only);
   // workspace chats need a file permission and also get classify and display_image.
   const modelOperationsScope = {
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     assistantMode,
     workspaceRoot: folderPath,
     permission,
@@ -2169,7 +2156,6 @@ async function prepareGeneration(
     !botContext &&
     shouldEnableGenerativeUiExtension({
       usageSource: options.usageSource,
-      interactionSurface: options.interactionSurface,
       assistantMode,
       workspaceRoot: folderPath,
       permission,
@@ -2456,7 +2442,6 @@ async function prepareGeneration(
   // runChat); Bots wire their own.
   const subagentRunsChatHooks = runsWorkspaceChatHooks({
     usageSource: options.usageSource,
-    interactionSurface: options.interactionSurface,
     bot: botBound,
     assistant: assistantMode,
     harnessProvider: isAcpHarnessProvider(runtime.provider.id),
@@ -3206,8 +3191,8 @@ async function prepareGeneration(
   // Assistant modes use positive allowlists: the dock gets safe metadata plus
   // scheduling, while an approved automation gets only its project tools and
   // exact MCP identities. Computer Use, skills, and delegation stay out.
-  // Desktop-only: the Artifacts tab is a Mac and Linux surface, so phone,
-  // Telegram and Bot turns get neither the tool nor its skill.
+  // Desktop-only: the Artifacts tab is a Mac and Linux surface, so phone
+  // and Bot turns get neither the tool nor its skill.
   // Design mode: the canvas tools and the aiden-design skill go together.
   /**
    * The canvas page this turn works on, one resolver for the whole turn: the
@@ -3253,7 +3238,6 @@ async function prepareGeneration(
   const schedulingAllowed =
     (!assistantMode || attendedAssistant) &&
     !options.excludeToolNames?.has(SCHEDULE_TOOL_NAME) &&
-    (!botContext || options.interactionSurface !== "telegram") &&
     (!botContext || botHasOrdinaryCapability(botContext, "schedules"));
   // A Temporary chat (Floating Quick Chat, not yet saved or attached) keeps no
   // lasting state of its own: its window shows only the live reply and an
@@ -3458,7 +3442,6 @@ async function prepareGeneration(
         assistant: assistantMode,
         bot: Boolean(botContext),
         usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
       }),
       workspaceId: workspace?.id,
       workspaceRoot: folderPath,
@@ -3485,10 +3468,6 @@ async function prepareGeneration(
         : assistantAutomationMode
           ? "assistant-automation"
           : undefined,
-      interactionSurface: options.interactionSurface,
-      allowTelegramDirect:
-        !botBound &&
-        (!assistantMode || attendedAssistant || options.interactionSurface === "telegram"),
       assistantModelSelection: schedulingAllowed ? assistantModelSelection : undefined,
       createSubagentTool: subagentSupervisor
         ? () =>
@@ -3565,8 +3544,8 @@ async function prepareGeneration(
     })
   ).filter((tool) => !options.excludeToolNames?.has(tool.name));
   // Reading web pages follows the Web Search switch in attended chats on the
-  // desktop and paired phones. Bots, schedules, helper agents, the Assistant
-  // and Telegram do not get it yet.
+  // desktop and paired phones. Bots, schedules, helper agents and
+  // the Assistant do not get it yet.
   if (webFetchTool) tools.push(webFetchTool);
   if (followThroughAvailable && params.chatId && workspace && folderPath) {
     const { createFollowThroughTools } =
@@ -3593,7 +3572,6 @@ async function prepareGeneration(
     params.chatId &&
     workspace?.folderPath &&
     options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
     hostPlatformCapabilities().chatCheckBacks &&
     !options.excludeToolNames?.has(CHECK_BACK_TOOL_NAME)
   ) {
@@ -3618,7 +3596,6 @@ async function prepareGeneration(
     !temporaryChat &&
     params.chatId &&
     options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram" &&
     !isAcpHarnessProvider(runtime.provider.id) &&
     goalLoopEnabled() &&
     !options.excludeToolNames?.has(PROPOSE_GOAL_TOOL_NAME)
@@ -4061,11 +4038,7 @@ async function prepareGeneration(
   // MCP Apps render below the MCP tool call that declared one, in desktop
   // chats only. The extension adds no tools or prompt, so the prefix holds.
   const mcpAppsExtension =
-    !botContext &&
-    !assistantMode &&
-    rendererOwner &&
-    options.usageSource === "chat" &&
-    options.interactionSurface !== "telegram"
+    !botContext && !assistantMode && rendererOwner && options.usageSource === "chat"
       ? createChatMcpAppsExtension({ chatId: params.chatId, generationId: streamId, signal })
       : undefined;
   if (mcpAppsExtension) generationExtensions.push(mcpAppsExtension);
@@ -5166,31 +5139,6 @@ export const llmClient = {
           authoritativeMode,
         );
       }
-      if (options.telegramSkillInvocation) {
-        const selection = options.telegramSkillInvocation;
-        const currentUser = [...authoritativeChat.messages]
-          .reverse()
-          .find((message) => message.role === "user");
-        if (
-          options.interactionSurface !== "telegram" ||
-          selection.workspaceId !== authoritativeWorkspaceId ||
-          !currentUser
-        ) {
-          throw new Error("The queued Telegram skill no longer matches this conversation.");
-        }
-        const skill = await skillRegistry.resolveFresh(
-          selection.workspaceId,
-          selection.invocationId,
-        );
-        const prepared = formatPreparedSkillInvocation(
-          skill,
-          currentUser.content,
-          selection.workspaceId,
-          currentUser.id,
-        );
-        initialization.skillInvocation = prepared;
-        initialization.skillPrompt = prepared.formattedPrompt;
-      }
       if (workspaceMutationGate.isChanging(authoritativeWorkspaceId)) {
         throw new Error("The workspace is changing. Try again in a moment.");
       }
@@ -5324,7 +5272,7 @@ export const llmClient = {
     const harnessProvider = isAcpHarnessProvider(runtime.provider.id);
     // Aiden hooks run for ordinary desktop chats only. Bot chats (policy-owned
     // hooks arrive with Bots), Design Studio runs, the attended Assistant,
-    // routines, Telegram and side questions (their usage source is not
+    // routines and side questions (their usage source is not
     // "chat") and ACP harness providers (the agent runs its own tools) start
     // none; title generation, probes, catalogs and subagents never come
     // through here.
@@ -5858,13 +5806,11 @@ export const llmClient = {
         window: owner.id !== 0,
         remote: owner.kind === "remote",
         usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
         assistantMode: authoritativeMode !== undefined,
         botBound: preparedBotContext !== undefined,
       });
       const todoEnabled = shouldEnableTodoExtension({
         usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
         assistantMode: authoritativeMode !== undefined,
         botBound: preparedBotContext !== undefined,
         rendererOwner: declaresWindow,
@@ -6039,7 +5985,6 @@ export const llmClient = {
       const advisorChooser: Pick<AdvisorExtensionInput, "requestQuestionnaire"> =
         shouldEnableAskUserQuestionExtension({
           usageSource: options.usageSource,
-          interactionSurface: options.interactionSurface,
           assistantMode: authoritativeMode !== undefined,
           botBound: preparedBotContext !== undefined,
           rendererOwner: owner.id !== 0,
@@ -6075,7 +6020,6 @@ export const llmClient = {
       const advisorExtension = await advisorRuntime.extensionForGeneration({
         scope: {
           usageSource: options.usageSource,
-          interactionSurface: options.interactionSurface,
           mode: authoritativeMode,
           bot: preparedBotContext !== undefined,
           child: false,
@@ -6145,7 +6089,6 @@ export const llmClient = {
         tools,
         runtimeExtensions,
       ).tools;
-      const telegramInteractive = options.interactionSurface === "telegram";
       const skillsEnabledForTurn = turnSettings.skillsEnabled !== false;
       // The branch, permission mode, memory and canvas system states are the
       // chat head's, journaled with it; a change since goes to the model as a
@@ -6205,18 +6148,12 @@ export const llmClient = {
               mcpServerTotal: assistantMcpInventory.totalEnabledServers,
               mcpInventoryTruncated: assistantMcpInventory.truncated,
               mcpOmittedInvalidIdentities: assistantMcpInventory.omittedInvalidIdentities,
-              unattended: authoritativeMode === "assistant-unattended" && !telegramInteractive,
-              surface: telegramInteractive ? "telegram" : "desktop",
+              unattended: authoritativeMode === "assistant-unattended",
             })
           : authoritativeMode === "assistant-automation"
-            ? telegramInteractive
-              ? withTelegramAgentContract(
-                  await buildSystemPrompt(folderPath, headBranch, headPermission, false, false),
-                  { workspaceBound: Boolean(folderPath) },
-                )
-              : withUnattendedAssistantContract(
-                  await buildSystemPrompt(folderPath, headBranch, headPermission, false, false),
-                )
+            ? withUnattendedAssistantContract(
+                await buildSystemPrompt(folderPath, headBranch, headPermission, false, false),
+              )
             : await buildWorkspaceChatBasePrompt({
                 folderPath,
                 branch: headBranch,
@@ -6415,7 +6352,6 @@ export const llmClient = {
                     bot: Boolean(preparedBotContext),
                     owner,
                     usageSource: options.usageSource,
-                    interactionSurface: options.interactionSurface,
                     mode: authoritativeMode,
                   }) &&
                   (await precomputeWithinSpendingLimit(spending, spendingOwner, () =>
@@ -6770,7 +6706,6 @@ export const llmClient = {
           bot: Boolean(preparedBotContext),
           owner,
           usageSource: options.usageSource,
-          interactionSurface: options.interactionSurface,
           mode: authoritativeMode,
         })
       ) {
@@ -8605,13 +8540,12 @@ export const llmClient = {
     initialization.loadMonitor = undefined;
     loadHost = activeGeneration;
     // Only an ordinary chat run owes its chat a turn for input it never read.
-    // Bots, Assistant modes, routines, Telegram and side runs deliver input
+    // Bots, Assistant modes, routines and side runs deliver input
     // their own way, and a chat another feature owns runs its own turns.
     const owesItsChatTurns =
       (options.usageSource === undefined || options.usageSource === "chat") &&
       authoritativeMode === undefined &&
       preparedBotContext === undefined &&
-      options.interactionSurface === undefined &&
       !generationChat.botId &&
       generationChat.owner === undefined;
     // The outcome the run records (a Stop, or not), once it has one.
@@ -8765,7 +8699,6 @@ export const llmClient = {
         bot: preparedBotContext !== undefined,
         assistant: authoritativeMode !== undefined,
         usageSource: options.usageSource,
-        interactionSurface: options.interactionSurface,
       })
         ? acpHosts.register(
             createAcpGenerationHost({

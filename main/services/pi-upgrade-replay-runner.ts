@@ -34,7 +34,6 @@ import { migratePiSessionJournal } from "./pi-session-migration.js";
 import type { ResolvedModelRuntime } from "./model-runtime-core.js";
 import { SubagentRuntimeRegistry } from "./subagents/child-agent-runtime.js";
 import { ContextLifecycleService } from "./context-lifecycle-service.js";
-import { createTelegramLifecycleAdapter } from "./context-lifecycle-adapters.js";
 import type { Chat } from "./types.js";
 
 const options: GenerationContextOptions = {
@@ -173,13 +172,13 @@ function baseExecutableCase(caseId: PiUpgradeReplayCaseId): ExecutableCase {
           projectNextContextUsage(candidate, options).usageAnchorIndex === null,
       };
     }
-    case "bot_mac_telegram_alternation":
+    case "bot_mac_remote_alternation":
       return {
         messages: [
           ...historicalTurns("bot", 10),
           user("Mac retained shared Bot identifier BOT-314"),
           assistantText("Mac acknowledged BOT-314"),
-          user("Telegram continues canonical Bot chat with BOT-314"),
+          user("Phone continues canonical Bot chat with BOT-314"),
         ],
         markers: ["BOT-314"],
       };
@@ -289,7 +288,7 @@ async function childSurfaceReplay(): Promise<boolean> {
   return outcome.kind === "completed" && summaryCalls > 0 && providerContext.includes("CHILD-909");
 }
 
-async function botTelegramSurfaceReplay(): Promise<boolean> {
+async function botRemoteSurfaceReplay(): Promise<boolean> {
   const core = createFauxCore({
     provider: "aiden-phase7-bot-surface",
     models: [{ id: "phase7-bot", contextWindow: 8_000, maxTokens: 200 }],
@@ -322,7 +321,7 @@ async function botTelegramSurfaceReplay(): Promise<boolean> {
       {
         id: `a-${index}`,
         role: "assistant",
-        content: `Telegram ${index} BOT-314`,
+        content: `Phone ${index} BOT-314`,
         createdAt: index * 2 + 2,
       },
     ]).flat(),
@@ -333,7 +332,7 @@ async function botTelegramSurfaceReplay(): Promise<boolean> {
     beginChatTurn: () => ({
       chatId: chat.id,
       turnId: "phase7",
-      ownerId: "telegram:phase7",
+      ownerId: "remote-device",
       isActive: () => true,
       reserveAppendPayload: () => undefined,
       reserveSkillPreparation: () => undefined,
@@ -346,7 +345,11 @@ async function botTelegramSurfaceReplay(): Promise<boolean> {
     resolveRuntime: async () => runtime,
     resolveThinkingLevel: async () => "off",
   });
-  const result = await createTelegramLifecycleAdapter(service, "phase7").compactChat(chat.id);
+  const result = await service.compactChat(
+    chat.id,
+    { kind: "remote", ownerId: "remote-device" },
+    "operator",
+  );
   return (
     result.compacted &&
     core.state.callCount > 0 &&
@@ -545,8 +548,8 @@ async function semanticReplay(
   const surfaceCorrect =
     caseId === "child_initial_fork"
       ? await childSurfaceReplay()
-      : caseId === "bot_mac_telegram_alternation"
-        ? await botTelegramSurfaceReplay()
+      : caseId === "bot_mac_remote_alternation"
+        ? await botRemoteSurfaceReplay()
         : true;
   return {
     caseId,

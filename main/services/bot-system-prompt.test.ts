@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { createBotRoutinesTool } from "./schedule-tool.js";
 import {
   botRoutineGuidance,
@@ -220,9 +219,4 @@ test("managed-home rules describe scoped, home-disabled, and file-off authority 
       /unsafe approved file root/u,
     );
   }
-});
-
-test("bot-bound generations cannot use cross-target Telegram delivery tools", () => {
-  const llmClient = readFileSync(new URL("./llm-client.ts", import.meta.url), "utf8");
-  assert.match(llmClient, /allowTelegramDirect:\s*!botBound\s*&&/u);
 });

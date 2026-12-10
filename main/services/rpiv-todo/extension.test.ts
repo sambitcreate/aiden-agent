@@ -7,7 +7,6 @@ import { createTodoExtensionRuntime, shouldEnableTodoExtension } from "./extensi
 test("todo requires an attended desktop or authenticated Remote origin and explicit Bot capability", () => {
   const base = {
     usageSource: "chat",
-    interactionSurface: "desktop",
     assistantMode: false,
     botBound: false,
     rendererOwner: true,
@@ -15,7 +14,6 @@ test("todo requires an attended desktop or authenticated Remote origin and expli
   };
   assert.equal(shouldEnableTodoExtension(base), true);
   assert.equal(shouldEnableTodoExtension({ ...base, rendererOwner: false }), false);
-  assert.equal(shouldEnableTodoExtension({ ...base, interactionSurface: "telegram" }), false);
   assert.equal(shouldEnableTodoExtension({ ...base, assistantMode: true }), false);
   assert.equal(shouldEnableTodoExtension({ ...base, botBound: true }), false);
   assert.equal(shouldEnableTodoExtension({ ...base, excluded: true }), false);
@@ -49,7 +47,6 @@ test("todo requires an attended desktop or authenticated Remote origin and expli
     true,
   );
   for (const excludedScope of [
-    { interactionSurface: "telegram" },
     { assistantMode: true },
     { excluded: true },
     { usageSource: "scheduled" },

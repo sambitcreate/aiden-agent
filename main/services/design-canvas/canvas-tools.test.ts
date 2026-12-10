@@ -1047,7 +1047,6 @@ test("only an attended desktop chat with design mode on and a folder gets the ca
     designMode: true,
     localRenderer: true,
     assistant: false,
-    telegram: false,
     hasWorkspaceFolder: true,
   };
   assert.equal(designCanvasToolsAllowed(base), true);
@@ -1060,7 +1059,6 @@ test("only an attended desktop chat with design mode on and a folder gets the ca
   );
   assert.equal(designCanvasToolsAllowed({ ...base, botId: "bot-1" }), false);
   assert.equal(designCanvasToolsAllowed({ ...base, assistant: true }), false);
-  assert.equal(designCanvasToolsAllowed({ ...base, telegram: true }), false);
   assert.equal(designCanvasToolsAllowed({ ...base, hasWorkspaceFolder: false }), false);
 });
 

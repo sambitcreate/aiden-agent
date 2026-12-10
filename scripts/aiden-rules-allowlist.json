@@ -152,11 +152,6 @@
   },
   {
     "rule": "no-source-grep-test",
-    "file": "main/services/bot-system-prompt.test.ts",
-    "reason": "legacy; replace with behavioral test"
-  },
-  {
-    "rule": "no-source-grep-test",
     "file": "main/services/chat-activity-core.test.ts",
     "reason": "legacy; replace with behavioral test"
   },
@@ -298,16 +293,6 @@
   {
     "rule": "no-source-grep-test",
     "file": "main/services/superseding-task-core.test.ts",
-    "reason": "legacy; replace with behavioral test"
-  },
-  {
-    "rule": "no-source-grep-test",
-    "file": "main/services/telegram/telegram-bot-binding-platform.test.ts",
-    "reason": "legacy; replace with behavioral test"
-  },
-  {
-    "rule": "no-source-grep-test",
-    "file": "main/services/telegram/telegram-session.test.ts",
     "reason": "legacy; replace with behavioral test"
   },
   {
