@@ -59,7 +59,7 @@ export async function serve(
   try {
     await serveOwned(agentDir, signal, options);
   } finally {
-    stopRecording();
+    await stopRecording();
     release();
   }
 }

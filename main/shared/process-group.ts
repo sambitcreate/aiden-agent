@@ -5,6 +5,7 @@
 
 import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { readdir, readFile, readlink } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 
 const POLL_MS = 25;
@@ -40,40 +41,74 @@ interface LinuxProcStat {
   startId: string;
 }
 
+function parseLinuxProcStat(stat: string): LinuxProcStat | undefined {
+  const closeParen = stat.lastIndexOf(")");
+  if (closeParen < 0) return undefined;
+  // Field 3 (state) is index 0 after `) `; field 4 (ppid) is 1; field 5 (pgrp) is 2; field 22 (starttime) is 19.
+  const fields = stat
+    .slice(closeParen + 2)
+    .trim()
+    .split(" ");
+  const state = fields[0];
+  const ppid = Number(fields[1]);
+  const pgid = Number(fields[2]);
+  const starttime = fields[19];
+  if (
+    !state ||
+    !Number.isSafeInteger(ppid) ||
+    !Number.isSafeInteger(pgid) ||
+    pgid <= 0 ||
+    !starttime ||
+    !/^\d+$/u.test(starttime)
+  ) {
+    return undefined;
+  }
+  return {
+    zombie: state === "Z",
+    ppid,
+    pgid,
+    startId: `proc:${starttime}`,
+  };
+}
+
 function readLinuxProcStat(pid: number): LinuxProcStat | undefined {
   if (process.platform !== "linux" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const closeParen = stat.lastIndexOf(")");
-    if (closeParen < 0) return undefined;
-    // Field 3 (state) is index 0 after `) `; field 4 (ppid) is 1; field 5 (pgrp) is 2; field 22 (starttime) is 19.
-    const fields = stat
-      .slice(closeParen + 2)
-      .trim()
-      .split(" ");
-    const state = fields[0];
-    const ppid = Number(fields[1]);
-    const pgid = Number(fields[2]);
-    const starttime = fields[19];
-    if (
-      !state ||
-      !Number.isSafeInteger(ppid) ||
-      !Number.isSafeInteger(pgid) ||
-      pgid <= 0 ||
-      !starttime ||
-      !/^\d+$/u.test(starttime)
-    ) {
-      return undefined;
-    }
-    return {
-      zombie: state === "Z",
-      ppid,
-      pgid,
-      startId: `proc:${starttime}`,
-    };
+    return parseLinuxProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
   } catch {
     return undefined;
   }
+}
+
+async function readLinuxProcStatAsync(pid: number): Promise<LinuxProcStat | undefined> {
+  if (process.platform !== "linux" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  try {
+    return parseLinuxProcStat(await readFile(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function execFileAsync(
+  file: string,
+  args: readonly string[],
+  options: { env?: NodeJS.ProcessEnv; timeout?: number; maxBuffer?: number },
+): Promise<{ error: Error | null; stdout: string }> {
+  return new Promise((resolve) => {
+    try {
+      execFile(file, args, { encoding: "utf8", ...options }, (error, stdout) => {
+        resolve({
+          error: error ?? null,
+          stdout: typeof stdout === "string" ? stdout : "",
+        });
+      });
+    } catch (error) {
+      resolve({
+        error: error instanceof Error ? error : new Error(String(error)),
+        stdout: "",
+      });
+    }
+  });
 }
 
 function readLinuxProcStartId(pid: number): string | undefined {
@@ -104,6 +139,23 @@ export function readProcessStartId(pid: number): string | undefined {
   }
 }
 
+/**
+ * Asynchronous counterpart of `readProcessStartId`: reads `/proc/<pid>/stat`
+ * via `fs/promises` on Linux and falls back to async `ps` on macOS/other POSIX.
+ */
+export async function readProcessStartIdAsync(pid: number): Promise<string | undefined> {
+  if (process.platform === "win32" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
+  const linuxStat = await readLinuxProcStatAsync(pid);
+  if (linuxStat?.startId) return linuxStat.startId;
+  const out = await execFileAsync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    env: deterministicPsEnv(),
+    timeout: 2_000,
+  });
+  if (out.error) return undefined;
+  const trimmed = out.stdout.trim().replace(/\s+/gu, " ");
+  return trimmed ? `lstart:${trimmed}` : undefined;
+}
+
 /** Whether `candidateStartId` is at least as recent as `leaderStartId`. */
 export function startIdNotOlderThan(
   candidateStartId: string | undefined,
@@ -127,6 +179,39 @@ export function startIdNotOlderThan(
   return true;
 }
 
+function parseObservedProcessesOutput(stdout: string): ObservedProcessEntry[] {
+  const processes: ObservedProcessEntry[] = [];
+  for (const line of stdout.split("\n")) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/u);
+    if (!match) continue;
+    const procPid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const pgid = Number(match[3]);
+    const uid = Number(match[4]);
+    const stat = match[5] ?? "";
+    const lstart = (match[6] ?? "").trim().replace(/\s+/gu, " ");
+    if (
+      !Number.isSafeInteger(procPid) ||
+      procPid <= 0 ||
+      !Number.isSafeInteger(ppid) ||
+      !Number.isSafeInteger(pgid) ||
+      pgid <= 0
+    ) {
+      continue;
+    }
+    const startId = lstart ? `lstart:${lstart}` : undefined;
+    processes.push({
+      pid: procPid,
+      ppid,
+      pgid,
+      ...(Number.isSafeInteger(uid) ? { uid } : {}),
+      zombie: stat.startsWith("Z"),
+      ...(startId ? { startId } : {}),
+    });
+  }
+  return processes;
+}
+
 /**
  * Lists live and zombie POSIX processes with their start identifiers. On Linux,
  * processes in `exactStartIdForPgids` use monotonic `/proc/<pid>/stat` ticks so
@@ -144,45 +229,120 @@ export function listObservedProcesses(
       maxBuffer: 4 * 1024 * 1024,
     });
     if (out.status !== 0) return undefined;
-    const processes: ObservedProcessEntry[] = [];
-    for (const line of out.stdout.split("\n")) {
-      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/u);
-      if (!match) continue;
-      const procPid = Number(match[1]);
-      const ppid = Number(match[2]);
-      const pgid = Number(match[3]);
-      const uid = Number(match[4]);
-      const stat = match[5] ?? "";
-      const lstart = (match[6] ?? "").trim().replace(/\s+/gu, " ");
-      if (
-        !Number.isSafeInteger(procPid) ||
-        procPid <= 0 ||
-        !Number.isSafeInteger(ppid) ||
-        !Number.isSafeInteger(pgid) ||
-        pgid <= 0
-      ) {
-        continue;
-      }
-      const lstartId = lstart ? `lstart:${lstart}` : undefined;
-      let startId = lstartId;
-      if (options.exactStartIdForPgids?.has(pgid) && process.platform === "linux") {
-        const procStat = readLinuxProcStat(procPid);
+    const processes = parseObservedProcessesOutput(out.stdout);
+    if (process.platform === "linux" && options.exactStartIdForPgids?.size) {
+      for (const proc of processes) {
+        if (!options.exactStartIdForPgids.has(proc.pgid)) continue;
+        const procStat = readLinuxProcStat(proc.pid);
         // If `/proc/<pid>/stat` now belongs to a different group, the `ps` row is stale (PID reused).
-        startId = procStat && procStat.pgid === pgid ? procStat.startId : undefined;
+        if (procStat && procStat.pgid === proc.pgid) {
+          proc.startId = procStat.startId;
+        } else {
+          delete proc.startId;
+        }
       }
-      processes.push({
-        pid: procPid,
-        ppid,
-        pgid,
-        ...(Number.isSafeInteger(uid) ? { uid } : {}),
-        zombie: stat.startsWith("Z"),
-        ...(startId ? { startId } : {}),
-      });
     }
     return processes;
   } catch {
     return undefined;
   }
+}
+
+interface PendingObservedProcessesBatch {
+  exactStartIdForPgids: Set<number>;
+  promise: Promise<ObservedProcessEntry[] | undefined>;
+  resolve: (value: ObservedProcessEntry[] | undefined) => void;
+  scheduled: boolean;
+}
+
+let observedProcessesInFlight = false;
+let pendingObservedProcessesBatch: PendingObservedProcessesBatch | undefined;
+
+async function runSingleObservedProcessesScan(
+  exactStartIdForPgids: ReadonlySet<number>,
+): Promise<ObservedProcessEntry[] | undefined> {
+  const out = await execFileAsync("ps", ["-A", "-o", "pid=,ppid=,pgid=,uid=,stat=,lstart="], {
+    env: deterministicPsEnv(),
+    timeout: 2_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  if (out.error) return undefined;
+  const processes = parseObservedProcessesOutput(out.stdout);
+  if (process.platform === "linux" && exactStartIdForPgids.size > 0) {
+    const targets = processes.filter((proc) => exactStartIdForPgids.has(proc.pgid));
+    await Promise.all(
+      targets.map(async (proc) => {
+        const procStat = await readLinuxProcStatAsync(proc.pid);
+        // If `/proc/<pid>/stat` now belongs to a different group, the `ps` row is stale (PID reused).
+        if (procStat && procStat.pgid === proc.pgid) {
+          proc.startId = procStat.startId;
+        } else {
+          delete proc.startId;
+        }
+      }),
+    );
+  }
+  return processes;
+}
+
+function scheduleObservedProcessesFlush(): void {
+  const batch = pendingObservedProcessesBatch;
+  if (!batch || batch.scheduled || observedProcessesInFlight) return;
+  batch.scheduled = true;
+  queueMicrotask(() => {
+    void runObservedProcessesBatch();
+  });
+}
+
+async function runObservedProcessesBatch(): Promise<void> {
+  if (observedProcessesInFlight) return;
+  const batch = pendingObservedProcessesBatch;
+  if (!batch) return;
+  pendingObservedProcessesBatch = undefined;
+  observedProcessesInFlight = true;
+  let result: ObservedProcessEntry[] | undefined;
+  try {
+    result = await runSingleObservedProcessesScan(batch.exactStartIdForPgids);
+  } catch {
+    result = undefined;
+  } finally {
+    observedProcessesInFlight = false;
+    batch.resolve(result);
+    scheduleObservedProcessesFlush();
+  }
+}
+
+/**
+ * Asynchronous, microtask-batched counterpart of `listObservedProcesses`.
+ * Concurrent callers arriving within one microtask turn share a single `ps -A`
+ * subprocess with merged `exactStartIdForPgids`. Callers arriving after `ps -A`
+ * has spawned are queued into one follow-up batch to preserve causal snapshots.
+ */
+export function listObservedProcessesAsync(
+  options: { exactStartIdForPgids?: ReadonlySet<number> } = {},
+): Promise<ObservedProcessEntry[] | undefined> {
+  if (process.platform === "win32") return Promise.resolve(undefined);
+  let batch = pendingObservedProcessesBatch;
+  if (!batch) {
+    let resolveBatch!: (value: ObservedProcessEntry[] | undefined) => void;
+    const promise = new Promise<ObservedProcessEntry[] | undefined>((resolve) => {
+      resolveBatch = resolve;
+    });
+    batch = {
+      exactStartIdForPgids: new Set<number>(),
+      promise,
+      resolve: resolveBatch,
+      scheduled: false,
+    };
+    pendingObservedProcessesBatch = batch;
+  }
+  if (options.exactStartIdForPgids) {
+    for (const pgid of options.exactStartIdForPgids) {
+      batch.exactStartIdForPgids.add(pgid);
+    }
+  }
+  scheduleObservedProcessesFlush();
+  return batch.promise;
 }
 
 export interface VerifyProcessGroupSurvivorsInput {
@@ -631,6 +791,163 @@ function findTransportPipeVerifiedPids(
   return verified;
 }
 
+async function findTransportPipeVerifiedPidsAsync(
+  candidates: readonly ObservedProcessEntry[],
+  pgid: number,
+  transportFds: readonly number[],
+  isTransportFdStillOpen?: (fd: number) => boolean,
+  selfPid: number = process.pid,
+): Promise<Set<number>> {
+  const verified = new Set<number>();
+  const validFds = [...new Set(transportFds.filter((fd) => Number.isSafeInteger(fd) && fd >= 0))];
+  if (candidates.length === 0 || validFds.length === 0) return verified;
+
+  if (process.platform === "linux") {
+    const fdTargetByFd = new Map<number, string>();
+    const expectedTargetToSourceFd = new Map<string, number>();
+    const localSocketInodeToFd = new Map<string, number>();
+    for (const fd of validFds) {
+      if (isTransportFdStillOpen && !isTransportFdStillOpen(fd)) continue;
+      let target: string;
+      try {
+        target = await readlink(`/proc/self/fd/${fd}`);
+      } catch {
+        continue;
+      }
+      fdTargetByFd.set(fd, target);
+      if (/^pipe:\[\d+\]$/u.test(target)) {
+        expectedTargetToSourceFd.set(target, fd);
+      } else {
+        const sockMatch = target.match(/^socket:\[(\d+)\]$/u);
+        if (sockMatch?.[1]) {
+          localSocketInodeToFd.set(sockMatch[1], fd);
+        }
+      }
+    }
+    if (localSocketInodeToFd.size > 0) {
+      const localInodes = new Set(localSocketInodeToFd.keys());
+      let peerMap: Map<string, string> | undefined;
+      const ssOut = await execFileAsync("ss", ["-xH"], {
+        timeout: 2_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      if (!ssOut.error && ssOut.stdout) {
+        peerMap = parseSsUnixPeerInodes(ssOut.stdout, localInodes);
+      }
+      if (!peerMap) {
+        const lsofOut = await execFileAsync(
+          "lsof",
+          ["+E", "-nP", "-a", "-p", String(selfPid), "-F", "pftin"],
+          {
+            timeout: 2_000,
+            maxBuffer: 4 * 1024 * 1024,
+          },
+        );
+        if (!lsofOut.error && lsofOut.stdout) {
+          peerMap = parseLinuxLsofUnixPeerInodes(
+            lsofOut.stdout,
+            selfPid,
+            new Set(localSocketInodeToFd.values()),
+            localInodes,
+          );
+        }
+      }
+      if (peerMap) {
+        for (const [localInode, peerInode] of peerMap) {
+          const sourceFd = localSocketInodeToFd.get(localInode);
+          if (sourceFd === undefined) continue;
+          // Re-verify the local transport FD right after async `ss`/`lsof` to close FD-reuse TOCTOU.
+          if (isTransportFdStillOpen && !isTransportFdStillOpen(sourceFd)) continue;
+          try {
+            if ((await readlink(`/proc/self/fd/${sourceFd}`)) !== fdTargetByFd.get(sourceFd)) {
+              continue;
+            }
+          } catch {
+            continue;
+          }
+          expectedTargetToSourceFd.set(`socket:[${peerInode}]`, sourceFd);
+        }
+      }
+    }
+    if (expectedTargetToSourceFd.size === 0) return verified;
+
+    for (const cand of candidates) {
+      if (!cand.startId) continue;
+      let entries: string[];
+      try {
+        entries = await readdir(`/proc/${cand.pid}/fd`);
+      } catch {
+        continue;
+      }
+      let matchedSourceFd: number | undefined;
+      for (const entry of entries) {
+        try {
+          const link = await readlink(`/proc/${cand.pid}/fd/${entry}`);
+          const sourceFd = expectedTargetToSourceFd.get(link);
+          if (sourceFd !== undefined) {
+            matchedSourceFd = sourceFd;
+            break;
+          }
+        } catch {
+          // FD closed mid-scan; keep checking remaining FDs.
+        }
+      }
+      if (matchedSourceFd === undefined) continue;
+      // Re-verify both ends after FD inspection to close PID-reuse / FD-reuse TOCTOU.
+      if (isTransportFdStillOpen && !isTransportFdStillOpen(matchedSourceFd)) continue;
+      try {
+        if (
+          (await readlink(`/proc/self/fd/${matchedSourceFd}`)) !== fdTargetByFd.get(matchedSourceFd)
+        ) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      const postStat = await readLinuxProcStatAsync(cand.pid);
+      if (postStat && postStat.pgid === pgid && postStat.startId === cand.startId) {
+        verified.add(cand.pid);
+      }
+    }
+    return verified;
+  }
+
+  if (process.platform === "darwin") {
+    const openFds = validFds.filter((fd) => !isTransportFdStillOpen || isTransportFdStillOpen(fd));
+    if (openFds.length === 0) return verified;
+    const candidateByPid = new Map<number, ObservedProcessEntry>();
+    for (const cand of candidates) {
+      if (cand.startId) candidateByPid.set(cand.pid, cand);
+    }
+    if (candidateByPid.size === 0) return verified;
+    const pids = [selfPid, ...candidateByPid.keys()].join(",");
+    const out = await execFileAsync("lsof", ["-nP", "-p", pids, "-F", "pftdDn"], {
+      timeout: 2_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (out.error || !out.stdout) return verified;
+    const matched = parseDarwinLsofSharedPipeMatches(
+      out.stdout,
+      selfPid,
+      new Set(openFds),
+      new Set(candidateByPid.keys()),
+    );
+    for (const [pid, matchedFds] of matched) {
+      const cand = candidateByPid.get(pid);
+      if (!cand?.startId) continue;
+      if (![...matchedFds].some((fd) => !isTransportFdStillOpen || isTransportFdStillOpen(fd))) {
+        continue;
+      }
+      if ((await readProcessStartIdAsync(cand.pid)) === cand.startId) {
+        verified.add(cand.pid);
+      }
+    }
+    return verified;
+  }
+
+  return verified;
+}
+
 /**
  * Pure incarnation-proof selector for post-exit survivor capture.
  *
@@ -724,6 +1041,33 @@ export function selectVerifiedProcessGroupSurvivors(
   return survivors;
 }
 
+function extractPreExitProcessGroupMembers(
+  processes: readonly ObservedProcessEntry[],
+  pgid: number,
+  leaderStartId: string,
+  parentPid: number,
+): ProcessIncarnationSurvivor[] {
+  const leader = processes.find((proc) => proc.pid === pgid);
+  if (
+    !leader ||
+    leader.zombie ||
+    leader.pgid !== pgid ||
+    leader.ppid !== parentPid ||
+    leader.startId !== leaderStartId
+  ) {
+    return [];
+  }
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const observed: ProcessIncarnationSurvivor[] = [];
+  for (const proc of processes) {
+    if (proc.pgid !== pgid || proc.pid === pgid || proc.zombie) continue;
+    if (currentUid !== undefined && proc.uid !== currentUid) continue;
+    if (!proc.startId || !startIdNotOlderThan(proc.startId, leaderStartId)) continue;
+    observed.push({ pid: proc.pid, startId: proc.startId });
+  }
+  return observed;
+}
+
 /**
  * Observes non-zombie same-UID members of `pgid` while our verified live group
  * leader (`pid === pgid`, `ppid === parentPid`, `startId === leaderStartId`,
@@ -746,25 +1090,31 @@ export function observePreExitProcessGroupMembers(
   const parentPid = options.parentPid ?? process.pid;
   const processes = listObservedProcesses({ exactStartIdForPgids: new Set([pgid]) });
   if (!processes) return [];
-  const leader = processes.find((proc) => proc.pid === pgid);
+  return extractPreExitProcessGroupMembers(processes, pgid, leaderStartId, parentPid);
+}
+
+/**
+ * Asynchronous counterpart of `observePreExitProcessGroupMembers` using
+ * microtask-batched `listObservedProcessesAsync`.
+ */
+export async function observePreExitProcessGroupMembersAsync(
+  pgid: number,
+  leaderStartId: string | undefined,
+  options: { parentPid?: number } = {},
+): Promise<ProcessIncarnationSurvivor[]> {
   if (
-    !leader ||
-    leader.zombie ||
-    leader.pgid !== pgid ||
-    leader.ppid !== parentPid ||
-    leader.startId !== leaderStartId
+    process.platform === "win32" ||
+    !Number.isSafeInteger(pgid) ||
+    pgid <= 0 ||
+    !leaderStartId ||
+    !processGroupExists(pgid)
   ) {
     return [];
   }
-  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
-  const observed: ProcessIncarnationSurvivor[] = [];
-  for (const proc of processes) {
-    if (proc.pgid !== pgid || proc.pid === pgid || proc.zombie) continue;
-    if (currentUid !== undefined && proc.uid !== currentUid) continue;
-    if (!proc.startId || !startIdNotOlderThan(proc.startId, leaderStartId)) continue;
-    observed.push({ pid: proc.pid, startId: proc.startId });
-  }
-  return observed;
+  const parentPid = options.parentPid ?? process.pid;
+  const processes = await listObservedProcessesAsync({ exactStartIdForPgids: new Set([pgid]) });
+  if (!processes) return [];
+  return extractPreExitProcessGroupMembers(processes, pgid, leaderStartId, parentPid);
 }
 
 /**
@@ -827,6 +1177,84 @@ export function captureProcessGroupSurvivors(
     );
     if (unverifiedCandidates.length > 0) {
       pipeVerifiedPids = findTransportPipeVerifiedPids(
+        unverifiedCandidates,
+        pgid,
+        options.transportFds,
+        options.isTransportFdStillOpen,
+        parentPid,
+      );
+    }
+  }
+
+  return selectVerifiedProcessGroupSurvivors({
+    pgid,
+    processes,
+    leaderStartId: options.leaderStartId,
+    parentPid,
+    currentUid,
+    preExitMembers: options.preExitMembers,
+    pipeVerifiedPids,
+  });
+}
+
+/**
+ * Asynchronous counterpart of `captureProcessGroupSurvivors` using
+ * microtask-batched `listObservedProcessesAsync` and async pipe/socketpair
+ * verification.
+ */
+export async function captureProcessGroupSurvivorsAsync(
+  pgid: number,
+  options: CaptureProcessGroupSurvivorsOptions = {},
+): Promise<ProcessIncarnationSurvivor[]> {
+  if (
+    process.platform === "win32" ||
+    !Number.isSafeInteger(pgid) ||
+    pgid <= 0 ||
+    !processGroupExists(pgid)
+  ) {
+    return [];
+  }
+  const processes = await listObservedProcessesAsync({ exactStartIdForPgids: new Set([pgid]) });
+  if (!processes) return [];
+  const parentPid = options.parentPid ?? process.pid;
+  const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const leader = processes.find((proc) => proc.pid === pgid);
+  if (leader) {
+    const isOwnUnreapedLeader =
+      leader.ppid === parentPid &&
+      Boolean(options.leaderStartId) &&
+      leader.startId === options.leaderStartId;
+    if (!isOwnUnreapedLeader) return [];
+  }
+  const eligibleCandidates = processes.filter(
+    (proc) =>
+      proc.pgid === pgid &&
+      proc.pid !== pgid &&
+      !proc.zombie &&
+      (currentUid === undefined || proc.uid === currentUid) &&
+      Boolean(proc.startId) &&
+      startIdNotOlderThan(proc.startId, options.leaderStartId),
+  );
+  if (eligibleCandidates.length === 0) return [];
+
+  // Only invoke pipe/socketpair inspection when there are transport FDs and at least one
+  // candidate is not already verified by pre-exit observation or parentPid ancestry.
+  let pipeVerifiedPids: Set<number> | undefined;
+  if (parentPid === process.pid && options.transportFds && options.transportFds.length > 0) {
+    const alreadyVerified = selectVerifiedProcessGroupSurvivors({
+      pgid,
+      processes,
+      leaderStartId: options.leaderStartId,
+      parentPid,
+      currentUid,
+      preExitMembers: options.preExitMembers,
+    });
+    const alreadyVerifiedPids = new Set(alreadyVerified.map((s) => s.pid));
+    const unverifiedCandidates = eligibleCandidates.filter(
+      (cand) => !alreadyVerifiedPids.has(cand.pid),
+    );
+    if (unverifiedCandidates.length > 0) {
+      pipeVerifiedPids = await findTransportPipeVerifiedPidsAsync(
         unverifiedCandidates,
         pgid,
         options.transportFds,

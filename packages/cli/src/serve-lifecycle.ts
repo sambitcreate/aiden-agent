@@ -15,13 +15,18 @@ import {
   hardenPrivateFile,
 } from "../../../main/services/private-storage.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { open, readFile, rename, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { assertDaemonSocketPathFits, daemonSocket } from "./daemon-control.ts";
-import { acquireLease, atomicJson, cliLeaseHelperPath, leaseGuardPath, readJson } from "./state.ts";
+import { acquireLease, cliLeaseHelperPath, leaseGuardPath, readJson } from "./state.ts";
 import { tryAcquireProcessLifetimeLock } from "../../../main/services/process-lifetime-lock.ts";
-import { watchMcpProcessGroupRecords } from "../../../main/services/mcp-stdio-transport.js";
+import {
+  watchMcpProcessGroupRecords,
+  type McpProcessGroupRecord,
+} from "../../../main/services/mcp-stdio-transport.js";
 import { listObservedProcesses } from "../../../main/shared/process-group.js";
 import {
   decideServeStopDeadline,
@@ -83,33 +88,117 @@ export interface RecordedMcpGroup {
   survivors?: readonly RecordedMcpGroupSurvivor[];
 }
 
+async function readServeOwnerAsync(lock: string): Promise<ServeOwner | undefined> {
+  try {
+    return JSON.parse(await readFile(join(lock, "owner.json"), "utf8")) as ServeOwner;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Publishes the serving process's live stdio MCP process groups beside its lease
  * owner, including kernel start-ID incarnation proof for any survivors captured
  * when a wrapper leader exited. Each server leads its own group, outside the
  * daemon's, and a SIGKILL skips the daemon's own cleanup, so a forced `serve stop`
- * ends them from here. Stop recording before releasing the lease.
+ * ends them from here. Await the returned stop function before releasing the lease.
  */
-export function recordServeMcpGroups(agentDir: string): () => void {
+export function recordServeMcpGroups(agentDir: string): () => Promise<void> {
   const lock = join(agentDir, SERVE_LOCK);
-  return watchMcpProcessGroupRecords((records) => {
-    // Never recreate a lease directory that was already released.
-    if (!existsSync(lock)) return;
-    const owner = serveOwner(agentDir);
+  const target = join(lock, MCP_GROUPS);
+  let stopped = false;
+  let scheduled = false;
+  let pendingRecords: readonly McpProcessGroupRecord[] | undefined;
+  let activeFlush: Promise<void> | undefined;
+
+  const writeSnapshot = async (records: readonly McpProcessGroupRecord[]): Promise<void> => {
+    if (stopped) return;
+    const owner = await readServeOwnerAsync(lock);
+    if (stopped) return;
     const token =
       owner?.pid === process.pid && typeof owner.token === "string" ? owner.token : undefined;
     const groups = records.map((record) => record.pgid);
-    try {
-      atomicJson(join(lock, MCP_GROUPS), {
+    const payload = `${JSON.stringify(
+      {
         pid: process.pid,
         ...(token ? { token } : {}),
         groups,
         groupRecords: records,
-      });
+      },
+      null,
+      2,
+    )}\n`;
+    const temporary = `${target}.${randomUUID()}.tmp`;
+    let createdTemporary = false;
+    try {
+      // Never mkdir `lock`: opening directly fails closed if the lease directory was released.
+      const handle = await open(temporary, "wx", 0o600);
+      createdTemporary = true;
+      try {
+        await handle.writeFile(payload, "utf8");
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      if (stopped) return;
+      await rename(temporary, target);
+      createdTemporary = false;
+      try {
+        const parent = await open(lock, "r");
+        try {
+          await parent.sync();
+        } finally {
+          await parent.close();
+        }
+      } catch {
+        /* best effort directory sync */
+      }
     } catch {
       /* best effort */
+    } finally {
+      if (createdTemporary) {
+        await rm(temporary, { force: true }).catch(() => undefined);
+      }
+    }
+  };
+
+  const drain = (): void => {
+    if (activeFlush || stopped || pendingRecords === undefined) return;
+    const run = (async () => {
+      try {
+        while (!stopped && pendingRecords !== undefined) {
+          const next = pendingRecords;
+          pendingRecords = undefined;
+          await writeSnapshot(next);
+        }
+      } finally {
+        activeFlush = undefined;
+        if (!stopped && pendingRecords !== undefined) {
+          drain();
+        }
+      }
+    })();
+    activeFlush = run;
+  };
+
+  const unsubscribe = watchMcpProcessGroupRecords((records) => {
+    if (stopped) return;
+    pendingRecords = records;
+    if (!activeFlush && !scheduled) {
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        drain();
+      });
     }
   });
+
+  return () => {
+    stopped = true;
+    pendingRecords = undefined;
+    unsubscribe();
+    return activeFlush ?? Promise.resolve();
+  };
 }
 
 function isDescendantOfAny(
