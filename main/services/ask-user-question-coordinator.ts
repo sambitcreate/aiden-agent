@@ -117,6 +117,7 @@ export class AskUserQuestionCoordinator {
           // Withdrawal is advisory row-state bookkeeping; the prompt still settles.
         }
       };
+      const entryRef: { current?: PendingQuestionnaire } = {};
       const finish = (
         response: AskUserQuestionResponseV1,
         by: AskUserQuestionSettledBy = "host",
@@ -127,7 +128,12 @@ export class AskUserQuestionCoordinator {
         if (timer) clearTimeout(timer);
         this.pending.delete(prompt.promptId);
         signal?.removeEventListener("abort", aborted);
-        if (response.timedOut) this.rememberExpired(prompt.promptId, ownerDocumentId);
+        if (response.timedOut) {
+          this.rememberExpired(
+            prompt.promptId,
+            entryRef.current?.ownerDocumentId ?? ownerDocumentId,
+          );
+        }
         if (priorPhase === "published") withdrawPrompt(response, by);
         if (priorPhase === "publishing") settledWhilePublishing = { response, by };
         resolve(response);
@@ -138,6 +144,7 @@ export class AskUserQuestionCoordinator {
         ...(deadline !== undefined ? { deadline } : {}),
         settle: finish,
       };
+      entryRef.current = entry;
       this.pending.set(prompt.promptId, entry);
       signal?.addEventListener("abort", aborted, { once: true });
       if (signal?.aborted) {
