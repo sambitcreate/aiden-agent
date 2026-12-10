@@ -30,6 +30,18 @@ const releaseJson = () => JSON.stringify({
 });
 
 if (args[0] === "release" && args[1] === "view") {
+  const isLatestLookup = !args[2] || args[2].startsWith("--");
+  if (isLatestLookup) {
+    state.latestViewCalls += 1;
+    if (state.transientLatestLookups > 0) {
+      state.transientLatestLookups -= 1;
+      fail("gh: service unavailable (HTTP 503)");
+    }
+    if (!state.latestTag) fail("release not found");
+    save();
+    process.stdout.write(JSON.stringify({ tagName: state.latestTag }));
+    process.exit(0);
+  }
   state.viewCalls += 1;
   if (state.transientLookups > 0) {
     state.transientLookups -= 1;
@@ -62,7 +74,11 @@ if (args[0] === "release" && args[1] === "upload") {
 
 if (args[0] === "release" && args[1] === "edit") {
   state.editCalls += 1;
+  state.latestFlag = args.find((arg) => arg === "--latest" || arg.startsWith("--latest=")) ?? null;
   state.draft = false;
+  if (state.latestFlag === "--latest") {
+    state.latestTag = process.env.RELEASE_TAG;
+  }
   if (state.edit503) {
     state.edit503 = false;
     fail("gh: service unavailable after publish (HTTP 503)");
@@ -74,7 +90,7 @@ if (args[0] === "release" && args[1] === "edit") {
 fail("unexpected fake gh invocation: " + args.join(" "));
 `;
 
-async function fixture(initialState) {
+async function fixture(initialState, version = "0.30.1") {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-release-publish-"));
   const bin = path.join(root, "bin");
   const distribution = path.join(root, "distribution");
@@ -82,18 +98,18 @@ async function fixture(initialState) {
   const releaseNotes = path.join(root, "release-notes");
   await Promise.all([mkdir(bin), mkdir(distribution), mkdir(runnerTemp), mkdir(releaseNotes)]);
   await Promise.all([
-    writeFile(path.join(distribution, "Aiden-Agent-Beta-0.30.1-arm64.dmg"), "dmg"),
-    writeFile(path.join(distribution, "Aiden-Agent-0.30.1-arm64-mac.zip"), "zip"),
-    writeFile(path.join(distribution, "Aiden-Agent-0.30.1-x86_64-linux.AppImage"), "appimage"),
-    writeFile(path.join(distribution, "Aiden-Agent-0.30.1-arm64-linux.AppImage"), "appimage"),
-    writeFile(path.join(distribution, "Aiden-Agent-0.30.1-amd64-linux.deb"), "deb"),
-    writeFile(path.join(distribution, "Aiden-Agent-0.30.1-arm64-linux.deb"), "deb"),
-    writeFile(path.join(distribution, "Aiden-Agent-0.30.1-x86_64-linux.rpm"), "rpm"),
-    writeFile(path.join(distribution, "Aiden-Agent-0.30.1-aarch64-linux.rpm"), "rpm"),
-    writeFile(path.join(distribution, "latest-mac.yml"), "version: 0.30.1\n"),
+    writeFile(path.join(distribution, `Aiden-Agent-Beta-${version}-arm64.dmg`), "dmg"),
+    writeFile(path.join(distribution, `Aiden-Agent-${version}-arm64-mac.zip`), "zip"),
+    writeFile(path.join(distribution, `Aiden-Agent-${version}-x86_64-linux.AppImage`), "appimage"),
+    writeFile(path.join(distribution, `Aiden-Agent-${version}-arm64-linux.AppImage`), "appimage"),
+    writeFile(path.join(distribution, `Aiden-Agent-${version}-amd64-linux.deb`), "deb"),
+    writeFile(path.join(distribution, `Aiden-Agent-${version}-arm64-linux.deb`), "deb"),
+    writeFile(path.join(distribution, `Aiden-Agent-${version}-x86_64-linux.rpm`), "rpm"),
+    writeFile(path.join(distribution, `Aiden-Agent-${version}-aarch64-linux.rpm`), "rpm"),
+    writeFile(path.join(distribution, "latest-mac.yml"), `version: ${version}\n`),
   ]);
-  await prepareLinuxUpdateFeed(distribution, "x64", "0.30.1");
-  await prepareLinuxUpdateFeed(distribution, "arm64", "0.30.1");
+  await prepareLinuxUpdateFeed(distribution, "x64", version);
+  await prepareLinuxUpdateFeed(distribution, "arm64", version);
   const ghPath = path.join(bin, "gh");
   const statePath = path.join(root, "state.json");
   await writeFile(ghPath, fakeGhSource, "utf8");
@@ -102,10 +118,12 @@ async function fixture(initialState) {
     statePath,
     JSON.stringify({
       viewCalls: 0,
+      latestViewCalls: 0,
       createCalls: 0,
       uploadCalls: 0,
       editCalls: 0,
       transientLookups: 0,
+      transientLatestLookups: 0,
       exists: false,
       draft: true,
       target: "",
@@ -113,6 +131,8 @@ async function fixture(initialState) {
       createDraft: true,
       assets: [],
       edit503: false,
+      latestTag: "",
+      latestFlag: null,
       ...initialState,
     }),
   );
@@ -129,8 +149,8 @@ async function fixture(initialState) {
       GH_TOKEN: "test-token",
       GITHUB_REPOSITORY: "owner/repo",
       GITHUB_SHA: "0123456789abcdef",
-      RELEASE_TAG: "v0.30.1",
-      RELEASE_VERSION: "0.30.1",
+      RELEASE_TAG: `v${version}`,
+      RELEASE_VERSION: version,
       RUNNER_TEMP: runnerTemp,
       AIDEN_RELEASE_RETRY_BASE_SECONDS: "0",
       AIDEN_RELEASE_NOTES_DIR: releaseNotes,
@@ -392,4 +412,156 @@ test("--prepare rejects corrupted website DMG copies and --publish rejects unver
     /createCalls|FAILED|shasum/iu,
   );
   assert.equal(JSON.parse(await readFile(tamperedInstaller.statePath, "utf8")).createCalls, 0);
+});
+
+test("split --prepare and --publish recover an owned same-commit draft without calling gh release create", async () => {
+  const setup = await fixture({
+    exists: true,
+    draft: true,
+    target: "0123456789abcdef",
+    assets: [{ name: "stale-partial.asset", size: 1 }],
+  });
+
+  await execFileAsync("bash", [publisher.pathname, setup.distribution, "--prepare"], {
+    env: setup.env,
+  });
+  const preparedState = JSON.parse(await readFile(setup.statePath, "utf8"));
+  assert.equal(preparedState.createCalls, 0);
+  assert.equal(preparedState.uploadCalls, 0);
+  assert.equal(preparedState.editCalls, 0);
+
+  await execFileAsync("bash", [publisher.pathname, setup.distribution, "--publish"], {
+    env: setup.env,
+  });
+  const publishedState = JSON.parse(await readFile(setup.statePath, "utf8"));
+  assert.equal(publishedState.exists, true);
+  assert.equal(publishedState.draft, false);
+  assert.equal(publishedState.createCalls, 0);
+  assert.equal(publishedState.uploadCalls, 1);
+  assert.equal(publishedState.editCalls, 1);
+  assert.equal(publishedState.latestFlag, "--latest");
+  assert.deepEqual(
+    publishedState.assets.map((asset) => asset.name).toSorted(),
+    expectedReleaseAssetNames,
+  );
+});
+
+test("rejects a foreign draft and an already-published release in both --prepare and --publish", async () => {
+  const foreignDraft = await fixture({
+    exists: true,
+    draft: true,
+    target: "other-commit-sha",
+    assets: [{ name: "foreign.asset", size: 1 }],
+  });
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, foreignDraft.distribution, "--prepare"], {
+      env: foreignDraft.env,
+    }),
+    /already exists/u,
+  );
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, foreignDraft.distribution, "--publish"], {
+      env: foreignDraft.env,
+    }),
+    /already exists/u,
+  );
+
+  const publishedRelease = await fixture({
+    exists: true,
+    draft: false,
+    target: "0123456789abcdef",
+    assets: [{ name: "published.asset", size: 1 }],
+  });
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, publishedRelease.distribution, "--prepare"], {
+      env: publishedRelease.env,
+    }),
+    /already exists/u,
+  );
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, publishedRelease.distribution, "--publish"], {
+      env: publishedRelease.env,
+    }),
+    /already exists/u,
+  );
+});
+
+test("guards --latest by SemVer so maintenance releases pass --latest=false and newer or equal releases pass --latest", async () => {
+  const maintenance = await fixture({
+    latestTag: "v0.71.0",
+    transientLatestLookups: 1,
+  });
+  await execFileAsync("bash", [publisher.pathname, maintenance.distribution], {
+    env: maintenance.env,
+  });
+  const maintenanceState = JSON.parse(await readFile(maintenance.statePath, "utf8"));
+  assert.equal(maintenanceState.latestFlag, "--latest=false");
+  assert.equal(maintenanceState.latestTag, "v0.71.0");
+  assert.equal(maintenanceState.latestViewCalls, 2);
+
+  const equalRetry = await fixture({
+    latestTag: "v0.30.1",
+  });
+  await execFileAsync("bash", [publisher.pathname, equalRetry.distribution], {
+    env: equalRetry.env,
+  });
+  const equalState = JSON.parse(await readFile(equalRetry.statePath, "utf8"));
+  assert.equal(equalState.latestFlag, "--latest");
+
+  const newer = await fixture({
+    latestTag: "v0.30.0",
+  });
+  await execFileAsync("bash", [publisher.pathname, newer.distribution], {
+    env: newer.env,
+  });
+  const newerState = JSON.parse(await readFile(newer.statePath, "utf8"));
+  assert.equal(newerState.latestFlag, "--latest");
+  assert.equal(newerState.latestTag, "v0.30.1");
+
+  const stableOverPrerelease = await fixture({ latestTag: "v0.30.1-rc.1" });
+  await execFileAsync("bash", [publisher.pathname, stableOverPrerelease.distribution], {
+    env: stableOverPrerelease.env,
+  });
+  const stableOverPrereleaseState = JSON.parse(
+    await readFile(stableOverPrerelease.statePath, "utf8"),
+  );
+  assert.equal(stableOverPrereleaseState.latestFlag, "--latest");
+
+  const olderThanPrerelease = await fixture({ latestTag: "v0.30.2-rc.1" });
+  await execFileAsync("bash", [publisher.pathname, olderThanPrerelease.distribution], {
+    env: olderThanPrerelease.env,
+  });
+  const olderThanPrereleaseState = JSON.parse(
+    await readFile(olderThanPrerelease.statePath, "utf8"),
+  );
+  assert.equal(olderThanPrereleaseState.latestFlag, "--latest=false");
+  assert.equal(olderThanPrereleaseState.latestTag, "v0.30.2-rc.1");
+  // Verify invalid SemVer latest tag fails closed before calling gh release edit.
+  const invalidLatest = await fixture({
+    latestTag: "not-a-semver",
+  });
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, invalidLatest.distribution], {
+      env: invalidLatest.env,
+    }),
+    /Unable to compare release version/u,
+  );
+  const invalidState = JSON.parse(await readFile(invalidLatest.statePath, "utf8"));
+  assert.equal(invalidState.editCalls, 0);
+
+  const unavailableLatest = await fixture({
+    transientLatestLookups: 10,
+  });
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, unavailableLatest.distribution], {
+      env: {
+        ...unavailableLatest.env,
+        AIDEN_RELEASE_RETRY_ATTEMPTS: "2",
+      },
+    }),
+    /latest release lookup did not settle after 2 attempts/iu,
+  );
+  const unavailableState = JSON.parse(await readFile(unavailableLatest.statePath, "utf8"));
+  assert.equal(unavailableState.latestViewCalls, 2);
+  assert.equal(unavailableState.editCalls, 0);
 });

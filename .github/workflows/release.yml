@@ -8,7 +8,6 @@ on:
       - "**/*.md"
       - "docs/**"
       - "marketing/**"
-      - ".github/workflows/release.yml"
       # models.dev refresh bot commits change only the bundled catalog.
       - "resources/model-capabilities.json"
   workflow_dispatch:
@@ -44,6 +43,8 @@ jobs:
       - name: Resolve the declared release version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
@@ -52,7 +53,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          node scripts/prepare-ci-release.mjs "$base_tag_exists" --github-output --announce-existing
+          node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release --github-output --announce-existing
 
   # Build macOS production bundles and native helpers once to feed the sharded E2E jobs,
   # and run static, consumer, diagnostics, and branding verification in the same job.
@@ -399,6 +400,8 @@ jobs:
       - name: Resolve the declared release version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
@@ -407,7 +410,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          node scripts/prepare-ci-release.mjs "$base_tag_exists" --github-output --announce-existing
+          node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release --github-output --announce-existing
 
       - name: Require the analytics project key
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -564,6 +567,8 @@ jobs:
       - name: Resolve the declared release version
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           base_version="$(node -p "require('./package.json').version")"
@@ -572,7 +577,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          node scripts/prepare-ci-release.mjs "$base_tag_exists" --github-output
+          node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release --github-output
 
       - name: Require the analytics project key
         if: ${{ steps.version.outputs.publish == 'true' }}
@@ -744,6 +749,7 @@ jobs:
         id: version
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           MACOS_ARTIFACT: ${{ needs.release.outputs.artifact-name }}
         run: |
           set -euo pipefail
@@ -753,7 +759,7 @@ jobs:
           if [[ -n "$base_tag_match" ]]; then
             base_tag_exists=true
           fi
-          selection="$(node scripts/prepare-ci-release.mjs "$base_tag_exists")"
+          selection="$(node scripts/prepare-ci-release.mjs "$base_tag_exists" --check-github-release)"
           release_version="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$selection")"
           release_tag="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).tag)' "$selection")"
           should_publish="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).publish))' "$selection")"
