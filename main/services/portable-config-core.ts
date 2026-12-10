@@ -598,9 +598,25 @@ type ModelPreferenceFields = {
  * Settings keys of retired features. Pre-1.0 nothing migrates them: they are
  * dropped whenever settings.json is read, so the next save leaves them out.
  * `modelPadPlacements` and `modelPadMetric` belonged to the Model Pad, which
- * the Agent Slider replaced.
+ * the Agent Slider replaced; the `telegram*` keys to the Telegram bridge.
  */
-const RETIRED_SETTINGS_KEYS = ["modelPadPlacements", "modelPadMetric"] as const;
+const RETIRED_SETTINGS_KEYS = [
+  "modelPadPlacements",
+  "modelPadMetric",
+  "telegramEnabled",
+  "telegramAllowedUserId",
+  "telegramProviderId",
+  "telegramModel",
+  "telegramThinkingLevel",
+  "telegramDraftPreviews",
+  "telegramActivity",
+  "telegramRendering",
+  "telegramVoiceMode",
+  "telegramWorkspaceId",
+  "telegramProfiles",
+  "telegramActiveProfile",
+  "telegramThreadedMode",
+] as const;
 
 /**
  * Model-list pins and recent models: invalid entries are dropped, wrong
