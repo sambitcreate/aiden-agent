@@ -277,9 +277,10 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   enabled and APK publication only on main. `android/app/build.gradle.kts`
   enforces `allWarningsAsErrors = true` for Kotlin compilation and
   `abortOnError = true`, `warningsAsErrors = true`, and `checkDependencies = true`
-  for Android Lint (keeping remote dependency version checks
-  `AndroidGradlePluginVersion`, `GradleDependency`, and `NewerVersionAvailable`
-  informational for offline determinism), guarded by `npm run test:ci-policy`.
+  for Android Lint (keeping environment-dependent SDK and remote dependency
+  version checks `AndroidGradlePluginVersion`, `GradleDependency`,
+  `NewerVersionAvailable`, and `OldTargetApi` informational for offline and
+  runner-image determinism), guarded by `npm run test:ci-policy`.
   Hosted iOS compilation is not physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph

@@ -320,24 +320,35 @@ function extractBraceBlock(source, headerRegex, label) {
   assert.fail(`Unterminated ${label} block in android/app/build.gradle.kts`);
 }
 
+function assertEffectiveBooleanSetting(block, propertyName, message) {
+  const assignments = [
+    ...block.matchAll(new RegExp(`\\b${propertyName}\\s*=\\s*([^\\n;]+)`, "gu")),
+  ];
+  assert.ok(assignments.length > 0, message);
+  assert.ok(
+    assignments.every((match) => match[1].trim() === "true"),
+    message,
+  );
+}
+
 function assertAndroidFatalWarningGates(gradleSource) {
   const cleaned = stripKotlinComments(gradleSource);
   const androidBlock = extractBraceBlock(cleaned, /\bandroid\s*\{/u, "android");
   const lintBlock = extractBraceBlock(androidBlock, /\blint\s*\{/u, "android.lint");
 
-  assert.match(
+  assertEffectiveBooleanSetting(
     lintBlock,
-    /\babortOnError\s*=\s*true\b/u,
+    "abortOnError",
     "android/app/build.gradle.kts lint block must set abortOnError = true",
   );
-  assert.match(
+  assertEffectiveBooleanSetting(
     lintBlock,
-    /\bwarningsAsErrors\s*=\s*true\b/u,
+    "warningsAsErrors",
     "android/app/build.gradle.kts lint block must set warningsAsErrors = true",
   );
-  assert.match(
+  assertEffectiveBooleanSetting(
     lintBlock,
-    /\bcheckDependencies\s*=\s*true\b/u,
+    "checkDependencies",
     "android/app/build.gradle.kts lint block must set checkDependencies = true",
   );
   assert.doesNotMatch(
@@ -352,9 +363,14 @@ function assertAndroidFatalWarningGates(gradleSource) {
     /\bcompilerOptions\s*\{/u,
     "kotlin.compilerOptions",
   );
-  assert.match(
-    compilerOptionsBlock,
-    /\ballWarningsAsErrors(?:\.set\(\s*true\s*\)|\s*=\s*true\b)/u,
+  const kotlinWarningAssignments = [
+    ...compilerOptionsBlock.matchAll(
+      /\ballWarningsAsErrors(?:\.set\(\s*([^)]+)\s*\)|\s*=\s*([^\n;]+))/gu,
+    ),
+  ];
+  assert.ok(
+    kotlinWarningAssignments.length > 0 &&
+      kotlinWarningAssignments.every((match) => (match[1] ?? match[2]).trim() === "true"),
     "android/app/build.gradle.kts kotlin.compilerOptions must enable allWarningsAsErrors",
   );
 }
@@ -382,8 +398,26 @@ test("Android build enforces fatal Lint and Kotlin compiler warnings without a l
       /abortOnError = true/u,
     ],
     [
+      "overridden abortOnError",
+      replaceOnce(
+        gradleSource,
+        "abortOnError = true",
+        "abortOnError = true\n      abortOnError = false",
+      ),
+      /abortOnError = true/u,
+    ],
+    [
       "disabled warningsAsErrors",
       replaceOnce(gradleSource, "warningsAsErrors = true", "warningsAsErrors = false"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "overridden warningsAsErrors",
+      replaceOnce(
+        gradleSource,
+        "warningsAsErrors = true",
+        "warningsAsErrors = true\n      warningsAsErrors = false",
+      ),
       /warningsAsErrors = true/u,
     ],
     [
@@ -394,6 +428,15 @@ test("Android build enforces fatal Lint and Kotlin compiler warnings without a l
     [
       "disabled checkDependencies",
       replaceOnce(gradleSource, "checkDependencies = true", "checkDependencies = false"),
+      /checkDependencies = true/u,
+    ],
+    [
+      "overridden checkDependencies",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        "checkDependencies = true\n      checkDependencies = false",
+      ),
       /checkDependencies = true/u,
     ],
     [
@@ -408,6 +451,24 @@ test("Android build enforces fatal Lint and Kotlin compiler warnings without a l
     [
       "disabled Kotlin allWarningsAsErrors",
       replaceOnce(gradleSource, "allWarningsAsErrors.set(true)", "allWarningsAsErrors.set(false)"),
+      /allWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via set(false)",
+      replaceOnce(
+        gradleSource,
+        "allWarningsAsErrors.set(true)",
+        "allWarningsAsErrors.set(true)\n        allWarningsAsErrors.set(false)",
+      ),
+      /allWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via = false",
+      replaceOnce(
+        gradleSource,
+        "allWarningsAsErrors.set(true)",
+        "allWarningsAsErrors.set(true)\n        allWarningsAsErrors = false",
+      ),
       /allWarningsAsErrors/u,
     ],
   ]) {

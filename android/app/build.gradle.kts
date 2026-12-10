@@ -71,11 +71,13 @@ android {
       abortOnError = true
       warningsAsErrors = true
       checkDependencies = true
-      // Keep remote dependency version checks informational so offline/CI builds stay deterministic.
+      // Keep environment-dependent SDK and remote dependency version checks informational
+      // so offline and CI builds stay deterministic across runner images.
       informational += setOf(
         "AndroidGradlePluginVersion",
         "GradleDependency",
-        "NewerVersionAvailable"
+        "NewerVersionAvailable",
+        "OldTargetApi"
       )
     }
 }
