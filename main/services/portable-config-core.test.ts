@@ -1459,6 +1459,41 @@ test("leftover Model Pad keys in settings.json load cleanly and are gone after t
   assert.deepEqual(saved.settings.pinnedModels, ["openai::gpt"]);
 });
 
+test("leftover Telegram settings load cleanly, never reach the app and are gone after the next save", async (t) => {
+  const r = await roots(t);
+  const telegram = {
+    telegramEnabled: true,
+    telegramAllowedUserId: 42,
+    telegramProviderId: "openai",
+    telegramModel: "gpt",
+    telegramThinkingLevel: "high",
+    telegramDraftPreviews: true,
+    telegramActivity: "tools",
+    telegramRendering: "rich",
+    telegramVoiceMode: "mirror",
+    telegramWorkspaceId: "workspace",
+    telegramProfiles: { work: { enabled: true, allowedUserId: 7 } },
+    telegramActiveProfile: "work",
+    telegramThreadedMode: true,
+  };
+  const leftovers = (value: object) => Object.keys(value).filter((key) => /telegram/iu.test(key));
+  await fs.writeFile(
+    r.settingsFile,
+    JSON.stringify({ settings: { profileName: "Before", ...telegram } }),
+    "utf-8",
+  );
+
+  const bundle = stores(r);
+  assert.deepEqual((await bundle.settings.load()).settings, { profileName: "Before" });
+  assert.deepEqual(leftovers(runtimeSettingsFrom(telegram as never)), []);
+
+  await bundle.settings.update((document) => {
+    document.settings.profileName = "After";
+  });
+  const saved = await readJson<{ settings: Record<string, unknown> }>(r.settingsFile);
+  assert.deepEqual(saved.settings, { profileName: "After" });
+});
+
 test("settings.json keeps a known new-chat level and drops an unknown one and any stray Agent Slider", async (t) => {
   const r = await roots(t);
   const slider = {

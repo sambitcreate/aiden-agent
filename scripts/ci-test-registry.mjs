@@ -873,9 +873,7 @@ function collectDirectTestFiles(segment, scriptName) {
       "node scripts/build-subagent-shell-runner.mjs",
       "node scripts/build-subagent-shell-runner.mjs --test",
       "node scripts/build-workflow-script-host.mjs",
-      "node scripts/build-bot-inbox-writer.mjs",
       "node scripts/build-lease-flock.mjs",
-      "node scripts/build-bot-inbox-writer.mjs --test",
       // Linux-only helpers built by test:linux-native, which a workflow runs.
       "node scripts/build-global-shortcuts-portal.mjs",
       "node scripts/build-secret-service-authority.mjs",
@@ -2921,11 +2919,6 @@ export function validateRegistry({
     if (!TEST_FILE_PATTERN.test(file) || !existsSync(path.join(root, file))) {
       throw new Error(`CI registry references a missing or unsupported test file: ${file}`);
     }
-  }
-  const telegram = packageManifest.scripts?.["test:telegram"];
-  if (typeof telegram !== "string") throw new Error("test:telegram must remain registered");
-  if (!source.files.has("main/services/telegram/telegram-profile-mutation-fence.test.ts")) {
-    throw new Error("test:telegram files are not reachable from the serial test graph");
   }
 
   // The serial graph only proves the files it reaches; a test file that no

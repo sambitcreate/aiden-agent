@@ -605,7 +605,7 @@ test("the Bot's own routine ideas share the daily suggestion budget with skills 
 
 test("a Bot's claim that the person asked counts for nothing in a turn the owner's message didn't start", async () => {
   const { clock, budget } = budgetAt(Date.UTC(2026, 9, 9, 12));
-  // A routine, Telegram, another Bot or a wake-up started this turn.
+  // A routine, another Bot or a wake-up started this turn.
   const h = harness({ suggestionBudget: budget, ownerAsked: false });
   h.clock.at = clock.at;
   for (const kind of ["skill", "lesson", "skill"] as const)

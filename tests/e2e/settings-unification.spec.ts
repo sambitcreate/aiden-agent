@@ -493,9 +493,7 @@ test("text fields rest on a fill and deepen it on focus without an accent edge",
   expect(focused.shadow).toBe(rest.shadow);
 });
 
-test("all Settings pages fit narrow and wide windows; Telegram toggles stay on the right", async ({
-  aiden,
-}) => {
+test("all Settings pages fit narrow and wide windows", async ({ aiden }) => {
   test.setTimeout(180_000);
   const { page, app } = aiden;
   await finishLmStudioOnboarding(page);
@@ -534,9 +532,6 @@ test("all Settings pages fit narrow and wide windows; Telegram toggles stay on t
     for (const tab of tabs.length > 0 ? tabs : [destination.trim()]) {
       await resizeWindow(1280, 800);
       if (tabs.length > 0) await page.getByRole("tab", { name: tab, exact: true }).click();
-      if (tab === "Telegram") {
-        await page.getByRole("button", { name: "Advanced Telegram settings", exact: true }).click();
-      }
       for (const width of [1280, 600, 390]) {
         await resizeWindow(width, 650);
         await expect
@@ -553,19 +548,6 @@ test("all Settings pages fit narrow and wide windows; Telegram toggles stay on t
             { message: `${destination} / ${tab} at ${width}px` },
           )
           .toBeLessThanOrEqual(2);
-        if (tab === "Telegram") {
-          for (const name of ["Live answer drafts", "Private-chat threads"]) {
-            const toggle = page.getByRole("switch", { name, exact: true });
-            await toggle.scrollIntoViewIfNeeded();
-            expect(
-              await toggle.evaluate((element) => {
-                const row = element.closest('[role="group"]')!;
-                const label = row.firstElementChild!;
-                return element.getBoundingClientRect().left >= label.getBoundingClientRect().right;
-              }),
-            ).toBe(true);
-          }
-        }
       }
     }
   }

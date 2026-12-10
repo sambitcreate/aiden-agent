@@ -1,5 +1,5 @@
 // `/host/$hostId/bots/$botId/chat`: a Bot that lives on a paired host, in the
-// same one durable conversation the host's own app, its phones and Telegram
+// same one durable conversation the host's own app and its phones
 // show. The host runs every turn; this Mac reads the session, follows its live
 // stream and sends through the host's Bot session routes.
 

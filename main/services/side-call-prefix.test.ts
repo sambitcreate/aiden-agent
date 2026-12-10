@@ -504,7 +504,6 @@ async function advisorTurn(input: {
   const extension = await advisor.extensionForGeneration({
     scope: {
       usageSource: "chat",
-      interactionSurface: "desktop",
       bot: false,
       child: false,
       rendererOwner: true,

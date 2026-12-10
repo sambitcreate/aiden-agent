@@ -1066,7 +1066,7 @@ describe("prompt prefix stability: tool list identical across turns", () => {
     );
   });
 
-  test("a Bot chat: a routine turn, a person's turn and a Telegram turn", async () => {
+  test("a Bot chat: a routine turn, a person's turn and a paired device's turn", async () => {
     // The routine notepad is for routine runs alone; the other turns refuse its call.
     const routineNotes = textTool(ROUTINE_NOTES_TOOL, "Read and update this routine's notes.");
     const chat = await botChat({
@@ -1080,13 +1080,13 @@ describe("prompt prefix stability: tool list identical across turns", () => {
         "routine:task-1:1000",
       );
       const [person] = await chat.turn("What is open?", reply("Nothing."));
-      const [telegram] = await chat.turn("Anything new?", reply("No."), "tg:chat-1:1");
+      const [remote] = await chat.turn("Anything new?", reply("No."), "remote:phone:k1");
       assert.ok(
         person!.carries("Read and update this routine's notes."),
         "the notepad stays declared",
       );
       assert.deepEqual(comparePromptRequests(lastOf(routine), person!), {});
-      assert.deepEqual(toolsOf(telegram!), toolsOf(person!));
+      assert.deepEqual(toolsOf(remote!), toolsOf(person!));
     } finally {
       await chat.close();
     }
@@ -1259,7 +1259,6 @@ describe("prompt prefix stability: tool list identical across turns", () => {
       assistantMode: scope.assistantMode,
       bot: scope.botBound,
     };
-    const telegram = scope.interactionSurface === "telegram";
     return [
       ...(canUseBrowserTools(owner) ? [browserTool] : []),
       ...(canUseDeviceTools({ ...owner, enabled: true, agentAccess: true }) ? [deviceTool] : []),
@@ -1274,7 +1273,6 @@ describe("prompt prefix stability: tool list identical across turns", () => {
         flagEnabled: true,
         localRenderer: declares && !scope.remote,
         assistant: scope.assistantMode,
-        telegram,
         hasWorkspaceFolder: true,
         designMode: true,
       })

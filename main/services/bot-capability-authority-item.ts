@@ -8,9 +8,6 @@ import type {
 import { BotCapabilityUnavailableError } from "./bot-capability-store-core.js";
 export const ROLLBACK_SERVICE = "com.aiden.bot-capability.rollback-authority.v1";
 export const BOOTSTRAP_SERVICE = "com.aiden.bot-capability.bootstrap-consumed.v1";
-export const TELEGRAM_BINDING_SERVICE = "com.aiden.telegram-bot-binding.rollback-authority.v1";
-export const TELEGRAM_BINDING_BOOTSTRAP_SERVICE =
-  "com.aiden.telegram-bot-binding.bootstrap-consumed.v1";
 export const MAX_VALUE_BYTES = 1_024;
 const ACCOUNT_PREFIX = "user-data:";
 const MARKER_PATTERN = /^(pending|consumed):([a-f0-9]{64})$/u;
