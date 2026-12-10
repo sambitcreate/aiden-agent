@@ -1,10 +1,8 @@
-import type { Api, Model, Models, ProviderStreams } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import {
   GOOGLE_PROVIDER_ID,
-  LEGACY_GEMINI_PROVIDER_ID,
   isSelectableGoogleCatalogModel,
-  migrateLegacyGoogleProviderId,
 } from "../../renderer/shared/google-provider.js";
 import {
   googleThinkingCanDisable,
@@ -12,9 +10,9 @@ import {
   isGoogleThinkingLevel,
   type GoogleThinkingLevel,
 } from "../../renderer/shared/google-thinking.js";
-import type { AppSettings, ProviderModelMetadata, StoredProvider } from "./types.js";
+import type { ProviderModelMetadata, StoredProvider } from "./types.js";
 
-export { GOOGLE_PROVIDER_ID, LEGACY_GEMINI_PROVIDER_ID, migrateLegacyGoogleProviderId };
+export { GOOGLE_PROVIDER_ID };
 
 export const GOOGLE_PROVIDER_LABEL = "Google Gemini";
 export const GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
@@ -96,65 +94,5 @@ export function canonicalGoogleProvider(existing?: StoredProvider): StoredProvid
     needsKey: true,
     deployment: "hosted",
     isPreset: true,
-  };
-}
-
-interface GoogleProviderConfig {
-  providers: StoredProvider[];
-  settings: AppSettings;
-}
-
-/** Idempotently replace the legacy compatibility preset with Pi's native provider. */
-export function migrateGoogleProviderConfig(config: GoogleProviderConfig): boolean {
-  const legacyIndex = config.providers.findIndex(
-    (provider) => provider.id === LEGACY_GEMINI_PROVIDER_ID,
-  );
-  const googleIndex = config.providers.findIndex((provider) => provider.id === GOOGLE_PROVIDER_ID);
-  const existing =
-    googleIndex >= 0
-      ? config.providers[googleIndex]
-      : legacyIndex >= 0
-        ? config.providers[legacyIndex]
-        : undefined;
-  const insertionIndex =
-    googleIndex >= 0 ? googleIndex : legacyIndex >= 0 ? legacyIndex : config.providers.length;
-  const withoutGoogle = config.providers.filter(
-    (provider) => provider.id !== GOOGLE_PROVIDER_ID && provider.id !== LEGACY_GEMINI_PROVIDER_ID,
-  );
-  withoutGoogle.splice(
-    Math.min(insertionIndex, withoutGoogle.length),
-    0,
-    canonicalGoogleProvider(existing),
-  );
-
-  const previousProviders = JSON.stringify(config.providers);
-  config.providers = withoutGoogle;
-  const migratedProviderId = migrateLegacyGoogleProviderId(config.settings.lastProviderId);
-  const settingsChanged = migratedProviderId !== config.settings.lastProviderId;
-  if (settingsChanged) config.settings.lastProviderId = migratedProviderId;
-  return settingsChanged || JSON.stringify(config.providers) !== previousProviders;
-}
-
-/** Move an encrypted legacy entry without ever decrypting it into JavaScript text. */
-export function migrateGoogleProviderKeyMap(map: Record<string, string>): boolean {
-  const legacy = map[LEGACY_GEMINI_PROVIDER_ID];
-  if (!legacy) return false;
-  if (!map[GOOGLE_PROVIDER_ID]) map[GOOGLE_PROVIDER_ID] = legacy;
-  delete map[LEGACY_GEMINI_PROVIDER_ID];
-  return true;
-}
-
-export class GoogleProviderService {
-  constructor(private readonly models: Models) {}
-
-  getModel(modelId: string): Model<Api> | undefined {
-    const model = this.models.getModel(GOOGLE_PROVIDER_ID, modelId);
-    return model?.api === "google-generative-ai" ? model : undefined;
-  }
-
-  streamSimple: ProviderStreams["streamSimple"] = (model, context, options) => {
-    const provider = this.models.getProvider(GOOGLE_PROVIDER_ID);
-    if (!provider) throw new Error("Pi's built-in Google provider is unavailable.");
-    return provider.streamSimple(model, context, options);
   };
 }

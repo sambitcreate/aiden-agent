@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  createChatModelProviders,
   createModelEntries,
-  decodeSelection,
   encodeSelection,
   modelInfoByValue,
   orderModelEntries,
   parseModel,
   recentModelsForList,
   visibleModelEntries,
-  resolveExplicitModelSelection,
   alsoViaLabel,
   alsoViaProviders,
   modelIdentityKey,
@@ -215,11 +212,7 @@ function entry(value: string, model = value): ModelEntry {
 }
 
 test("selection encoding preserves model ids and format parsing isolates quantization", () => {
-  const encoded = encodeSelection("local", "org/model::variant");
-  assert.deepEqual(decodeSelection(encoded), {
-    providerId: "local",
-    model: "org/model::variant",
-  });
+  assert.equal(encodeSelection("local", "org/model::variant"), "local::org/model::variant");
   assert.deepEqual(parseModel("qwen2.5-coder-32b Q4_K_M"), {
     label: "qwen2.5-coder-32b",
     format: "Q4_K_M",
@@ -348,7 +341,7 @@ test("known embedding families stay out without excluding harmless similar chat 
     ],
   });
   assert.deepEqual(
-    createChatModelProviders([local]).flatMap(({ models }) => models),
+    createModelEntries([local]).map((entry) => entry.model),
     ["acme/bgeography-e5x-chat"],
   );
 });
@@ -386,7 +379,7 @@ test("rerank-only models stay out while authoritative chat classifications overr
     },
   };
   assert.deepEqual(
-    createChatModelProviders([local], catalogInfo).flatMap(({ models }) => models),
+    createModelEntries([local], modelInfoByValue([local], catalogInfo)).map((entry) => entry.model),
     ["rerank-discussion-chat", "ordinary-chat"],
   );
 });
@@ -450,7 +443,7 @@ test("offline catalog types close embedding ids that have no reliable name marke
     },
   };
   assert.deepEqual(
-    createChatModelProviders([local], catalogInfo).flatMap(({ models }) => models),
+    createModelEntries([local], modelInfoByValue([local], catalogInfo)).map((entry) => entry.model),
     ["ordinary-chat"],
   );
 });
@@ -517,45 +510,8 @@ test("authoritative LLM types override heuristics while any non-chat type fails 
     },
   };
   assert.deepEqual(
-    createChatModelProviders([local], catalogInfo).flatMap(({ models }) => models),
+    createModelEntries([local], modelInfoByValue([local], catalogInfo)).map((entry) => entry.model),
     ["ordinary-embedding-discussion-chat", "acme/gte-chat"],
-  );
-});
-
-test("face-generation selection excludes embeddings and never reroutes stale providers", () => {
-  const local = provider({
-    id: "local",
-    label: "Local",
-    models: ["chat", "text-embedding-private"],
-    defaultModel: "text-embedding-private",
-    modelMetadata: {
-      chat: { source: "provider", type: "llm" },
-      "text-embedding-private": { source: "provider", type: "embedding" },
-    },
-  });
-  const hosted = provider({ id: "hosted", label: "Hosted", models: ["cloud-chat"] });
-  const choices = createChatModelProviders([local, hosted]);
-  assert.deepEqual(
-    choices.map(({ provider: item, models }) => ({ id: item.id, models })),
-    [
-      { id: "local", models: ["chat"] },
-      { id: "hosted", models: ["cloud-chat"] },
-    ],
-  );
-  assert.deepEqual(resolveExplicitModelSelection({ providerId: "", model: "" }, choices), {
-    providerId: "local",
-    model: "chat",
-  });
-  assert.deepEqual(
-    resolveExplicitModelSelection({ providerId: "removed-local", model: "private-chat" }, choices),
-    { providerId: "", model: "" },
-  );
-  assert.deepEqual(
-    resolveExplicitModelSelection(
-      { providerId: "local", model: "text-embedding-private" },
-      choices,
-    ),
-    { providerId: "local", model: "" },
   );
 });
 
