@@ -144,6 +144,10 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   removeWorkspace: async (workspaceId) => {
     await configStore.removeWorkspace(workspaceId);
     await removeWorkspaceArtifacts(workspaceId);
+    const { approvalRules } = await import("./approval-rules/store-main.js");
+    await approvalRules.forgetOwner({ kind: "workspace", workspaceId }).catch((error: unknown) => {
+      logger.error("workspace", "Could not remove the worktree's approval rules.", error);
+    });
     await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
       removeDesignCanvasWorkspace(workspaceId),
     );

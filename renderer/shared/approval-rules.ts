@@ -341,6 +341,8 @@ export interface ApprovalRuleSubject {
   host?: string;
   /** Who is acting: the rules owned by this workspace or Bot also answer. */
   workspaceId?: string;
+  /** Root project workspace id when acting in a managed worktree; its rules also answer. */
+  sourceWorkspaceId?: string;
   botId?: string;
 }
 
@@ -354,11 +356,14 @@ const SPECIFICITY: Readonly<Record<Exclude<ApprovalRuleTargetKind, "text">, numb
 /** Whether a rule's owner answers for this subject: the whole Mac, or its own workspace or Bot. */
 export function approvalRuleOwnerAnswers(
   owner: ApprovalRuleOwner,
-  subject: Pick<ApprovalRuleSubject, "workspaceId" | "botId">,
+  subject: Pick<ApprovalRuleSubject, "workspaceId" | "sourceWorkspaceId" | "botId">,
 ): boolean {
   if (owner.kind === "mac") return true;
   if (owner.kind === "workspace")
-    return subject.workspaceId !== undefined && owner.workspaceId === subject.workspaceId;
+    return (
+      (subject.workspaceId !== undefined && owner.workspaceId === subject.workspaceId) ||
+      (subject.sourceWorkspaceId !== undefined && owner.workspaceId === subject.sourceWorkspaceId)
+    );
   return subject.botId !== undefined && owner.botId === subject.botId;
 }
 
@@ -398,7 +403,8 @@ export interface ApprovalRuleResolution {
  * The rule that decides this action, if any: Block wins; else the most
  * specific rule (site > tool > connector); at equal specificity a rule owned
  * by the workspace or Bot beats one for the whole Mac, then the stricter one.
- * Natural-language rules are not considered here.
+ * A worktree's Allow rule never overrides a Block or Ask rule on its source
+ * workspace. Natural-language rules are not considered here.
  */
 export function resolveApprovalRule(
   rules: readonly ApprovalRule[],
@@ -406,6 +412,9 @@ export function resolveApprovalRule(
 ): ApprovalRuleResolution | undefined {
   let best: ApprovalRule | undefined;
   let block: ApprovalRule | undefined;
+  let sourceAsk: ApprovalRule | undefined;
+  const hasDistinctSource =
+    subject.sourceWorkspaceId !== undefined && subject.sourceWorkspaceId !== subject.workspaceId;
   const rank = (rule: ApprovalRule) => [
     SPECIFICITY[rule.target.kind as Exclude<ApprovalRuleTargetKind, "text">],
     rule.owner.kind === "mac" ? 0 : 1,
@@ -427,9 +436,28 @@ export function resolveApprovalRule(
     )
       continue;
     if (rule.decision === "block" && (block === undefined || better(rule, block))) block = rule;
+    if (
+      hasDistinctSource &&
+      rule.decision === "ask" &&
+      rule.owner.kind === "workspace" &&
+      rule.owner.workspaceId === subject.sourceWorkspaceId &&
+      (sourceAsk === undefined || better(rule, sourceAsk))
+    ) {
+      sourceAsk = rule;
+    }
     if (best === undefined || better(rule, best)) best = rule;
   }
   if (block) return { decision: "block", rule: block };
+  if (
+    hasDistinctSource &&
+    sourceAsk &&
+    best &&
+    best.decision === "allow" &&
+    best.owner.kind === "workspace" &&
+    best.owner.workspaceId === subject.workspaceId
+  ) {
+    return { decision: "ask", rule: sourceAsk };
+  }
   return best ? { decision: best.decision, rule: best } : undefined;
 }
 

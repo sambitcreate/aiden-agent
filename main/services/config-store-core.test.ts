@@ -4258,3 +4258,57 @@ test("a workspace keeps only a valid approval mode and Mac grants across saves a
   assert.equal("approvalMode" in (cleared ?? {}), false);
   assert.equal("macGrants" in (cleared ?? {}), false);
 });
+
+test("managedWorktree preserves sourceWorkspaceId and parses legacy records without it", async (t) => {
+  const h = await harness(t);
+  const base = { permission: "ask" as const, createdAt: 1, updatedAt: 1 };
+  await h.store.saveWorkspace({
+    ...base,
+    id: "wt-linked",
+    name: "Linked",
+    folderPath: "/worktrees/linked",
+    managedWorktree: {
+      sourceWorkspaceId: "ws-source",
+      repositoryPath: "/repos/project",
+      worktreePath: "/worktrees/linked",
+      branch: "feat/linked",
+      createdFromHead: "a".repeat(40),
+    },
+  });
+  await h.store.saveWorkspace({
+    ...base,
+    id: "wt-legacy",
+    name: "Legacy",
+    folderPath: "/worktrees/legacy",
+    managedWorktree: {
+      repositoryPath: "/repos/project",
+      worktreePath: "/worktrees/legacy",
+      branch: "feat/legacy",
+      createdFromHead: "b".repeat(40),
+    },
+  });
+  await h.store.saveWorkspace({
+    ...base,
+    id: "wt-blank",
+    name: "Blank",
+    folderPath: "/worktrees/blank",
+    managedWorktree: {
+      sourceWorkspaceId: "   ",
+      repositoryPath: "/repos/project",
+      worktreePath: "/worktrees/blank",
+      branch: "feat/blank",
+      createdFromHead: "c".repeat(40),
+    },
+  });
+
+  const reloaded = restartStore(h);
+  const linked = await reloaded.getWorkspace("wt-linked");
+  assert.equal(linked?.managedWorktree?.sourceWorkspaceId, "ws-source");
+
+  const legacy = await reloaded.getWorkspace("wt-legacy");
+  assert.equal(legacy?.managedWorktree?.repositoryPath, "/repos/project");
+  assert.equal("sourceWorkspaceId" in (legacy?.managedWorktree ?? {}), false);
+
+  const blank = await reloaded.getWorkspace("wt-blank");
+  assert.equal("sourceWorkspaceId" in (blank?.managedWorktree ?? {}), false);
+});

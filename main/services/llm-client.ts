@@ -177,7 +177,7 @@ import {
   workspaceRuleHost,
   workspaceToolApproval,
 } from "./approval-gate/workspace-tool-approval.js";
-import { pageRuleFor } from "./approval-rules/resolve-main.js";
+import { pageRuleFor, sourceWorkspaceIdFor } from "./approval-rules/resolve-main.js";
 import {
   ApprovalAnalytics,
   approvalAnalyticsMode,
@@ -7422,8 +7422,12 @@ export const llmClient = {
                   : undefined;
               },
             );
+            const sourceWorkspaceId = workspaceId
+              ? await sourceWorkspaceIdFor(workspaceId).catch(() => undefined)
+              : undefined;
             const pageRuleOwner = {
               ...(workspaceId ? { workspaceId } : {}),
+              ...(sourceWorkspaceId ? { sourceWorkspaceId } : {}),
               ...(preparedBotContext
                 ? { botId: preparedBotContext.admission.authority.botId }
                 : {}),

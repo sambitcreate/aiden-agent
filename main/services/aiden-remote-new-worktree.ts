@@ -131,10 +131,19 @@ export function createAidenRemoteNewWorktrees(dependencies: AidenRemoteNewWorktr
       if (workspace?.managedWorktree && options.stackOnWorktree) {
         // A worktree stacks from the workspace it came from, starting at its own branch.
         const managed = workspace.managedWorktree;
-        const source = (await dependencies.listWorkspaces?.())?.find(
-          (candidate) =>
-            !candidate.managedWorktree && candidate.folderPath === managed.repositoryPath,
-        );
+        const allWorkspaces = await dependencies.listWorkspaces?.();
+        const byId = managed.sourceWorkspaceId
+          ? (allWorkspaces?.find(
+              (candidate) =>
+                !candidate.managedWorktree && candidate.id === managed.sourceWorkspaceId,
+            ) ?? (await dependencies.getWorkspace(managed.sourceWorkspaceId)))
+          : undefined;
+        const source =
+          (byId && !byId.managedWorktree ? byId : undefined) ??
+          allWorkspaces?.find(
+            (candidate) =>
+              !candidate.managedWorktree && candidate.folderPath === managed.repositoryPath,
+          );
         if (!source) {
           throw refusal(
             "Aiden couldn't find the workspace this worktree came from, so it can't make another worktree from it.",

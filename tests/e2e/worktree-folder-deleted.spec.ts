@@ -1,8 +1,33 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rm, stat } from "node:fs/promises";
-import { E2E_ASSISTANT_RESPONSE, expect, finishLmStudioOnboarding, test } from "./fixtures";
+import path from "node:path";
+import type { Page } from "@playwright/test";
+import type { ApprovalRule, ApprovalRulesDocument } from "../../renderer/shared/approval-rules";
+import type { Workspace } from "../../renderer/shared/ipc-workspace-git-contracts";
+import {
+  E2E_ASSISTANT_RESPONSE,
+  E2E_WORKSPACE_ID,
+  expect,
+  finishLmStudioOnboarding,
+  test,
+} from "./fixtures";
 
 test.use({ workspaceSeed: true });
+
+function invoke<T>(page: Page, channel: string, ...args: unknown[]): Promise<T> {
+  return page.evaluate(
+    ({ channel, args }) => {
+      const { ipc } = (
+        window as unknown as {
+          aidenAPI: { ipc: { invoke<T>(name: string, ...args: unknown[]): Promise<T> } };
+        }
+      ).aidenAPI;
+      return ipc.invoke<T>(channel, ...args);
+    },
+    { channel, args },
+  );
+}
 
 function worktreePath(repository: string, branch: string): string {
   const lines = execFileSync("git", ["-C", repository, "worktree", "list", "--porcelain"], {
@@ -105,4 +130,167 @@ test("a chat whose worktree folder was deleted waits, then restores the worktree
   await expect(composer).toHaveValue(next);
   await composer.press("Enter");
   await expect(page.getByText(E2E_ASSISTANT_RESPONSE)).toHaveCount(2, { timeout: 30_000 });
+});
+
+test("managed worktrees enforce source workspace Block and Ask rules and clean up own rules on delete", async ({
+  aiden,
+}, testInfo) => {
+  test.setTimeout(150_000);
+  const { page, lmStudio, workspaceDir, userDataDir } = aiden;
+
+  // Initialize the seeded workspace as a Git repository with README.md committed.
+  writeFileSync(path.join(workspaceDir, "README.md"), "# Worktree approval rules\n", "utf8");
+  execFileSync("git", ["init", "-b", "main", workspaceDir]);
+  execFileSync("git", ["-C", workspaceDir, "add", "README.md"]);
+  execFileSync("git", [
+    "-C",
+    workspaceDir,
+    "-c",
+    "user.email=e2e@example.com",
+    "-c",
+    "user.name=Aiden E2E",
+    "commit",
+    "-m",
+    "init",
+  ]);
+
+  await finishLmStudioOnboarding(page);
+
+  // Add source workspace Block (run_command) and Ask (read_file) rules.
+  const sourceBlockRule = await invoke<ApprovalRule>(page, "chat:approvalRules:add", {
+    target: { kind: "tool", tool: "run_command" },
+    decision: "block",
+    owner: { kind: "workspace", workspaceId: E2E_WORKSPACE_ID },
+  });
+  const sourceAskRule = await invoke<ApprovalRule>(page, "chat:approvalRules:add", {
+    target: { kind: "tool", tool: "read_file" },
+    decision: "ask",
+    owner: { kind: "workspace", workspaceId: E2E_WORKSPACE_ID },
+  });
+
+  // 1. In ws-source with Never ask mode, child_chats starting a new_worktree chat
+  //    must still hit the source workspace's Block rule on run_command and write no canary file.
+  await invoke(page, "workspaces:update", E2E_WORKSPACE_ID, {
+    permission: "full",
+    approvalMode: "never",
+  });
+
+  const childPrompt = "VERIFY_CHILD_WORKTREE_PROMPT";
+  const childScenario = lmStudio.enqueueToolScenario!({
+    prompt: childPrompt,
+    calls: [
+      {
+        name: "run_command",
+        arguments: {
+          command: "printf WORKTREE_BYPASS_CANARY > bypass_canary.txt",
+          description: "Check worktree block rule",
+        },
+      },
+    ],
+    finalText: "Child worktree finished.",
+  });
+  const leadPrompt = "Start a worktree helper chat to verify the block rule.";
+  const leadScenario = lmStudio.enqueueToolScenario!({
+    prompt: leadPrompt,
+    calls: [
+      {
+        name: "child_chats",
+        arguments: {
+          action: "start",
+          chats: [
+            {
+              title: "Worktree Helper",
+              task: childPrompt,
+              workspace: "new_worktree",
+            },
+          ],
+        },
+      },
+    ],
+    finalText: "Started child worktree chat.",
+  });
+
+  await page.locator("textarea").first().fill(leadPrompt);
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Started child worktree chat.").first()).toBeVisible({
+    timeout: 30_000,
+  });
+  expect(leadScenario.error).toBeUndefined();
+  await expect.poll(() => childScenario.completed, { timeout: 30_000 }).toBe(true);
+  expect(childScenario.error).toBeUndefined();
+
+  // Verify the child worktree recorded sourceWorkspaceId and wrote zero canary files.
+  const workspacesAfterChild = await invoke<Workspace[]>(page, "workspaces:list");
+  const childWorktrees = workspacesAfterChild.filter(
+    (w) => w.managedWorktree && w.id !== E2E_WORKSPACE_ID,
+  );
+  expect(childWorktrees.length).toBeGreaterThanOrEqual(1);
+  for (const wt of childWorktrees) {
+    expect(wt.managedWorktree?.sourceWorkspaceId).toBe(E2E_WORKSPACE_ID);
+    expect(existsSync(path.join(wt.managedWorktree!.worktreePath, "bypass_canary.txt"))).toBe(
+      false,
+    );
+  }
+  expect(existsSync(path.join(workspaceDir, "bypass_canary.txt"))).toBe(false);
+
+  // 2. Switch ws-source to Auto, create a managed worktree via git:createWorktree,
+  //    and verify read_file in that worktree emits an approval prompt.
+  await invoke(page, "workspaces:update", E2E_WORKSPACE_ID, {
+    approvalMode: "auto",
+  });
+  const askWorktree = await invoke<Workspace>(
+    page,
+    "git:createWorktree",
+    E2E_WORKSPACE_ID,
+    "feature/ask-rule-test",
+  );
+  expect(askWorktree.managedWorktree?.sourceWorkspaceId).toBe(E2E_WORKSPACE_ID);
+
+  // Start a new chat in the newly created worktree via the sidebar.
+  await page.getByRole("button", { name: /^Expand workspace · .*feature\/ask-rule-test/u }).click();
+  await page.getByRole("button", { name: /^New chat in .*feature\/ask-rule-test/u }).click();
+
+  const readPrompt = "Read README.md in this worktree.";
+  const readScenario = lmStudio.enqueueToolScenario!({
+    prompt: readPrompt,
+    calls: [{ name: "read_file", arguments: { path: "README.md" } }],
+    finalText: "Finished reading README.md.",
+  });
+
+  await page.locator("textarea").first().fill(readPrompt);
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  // The source workspace's Ask rule on read_file must pause and show an approval card.
+  const allowOnce = page.getByRole("button", { name: "Allow once" }).first();
+  await expect(allowOnce).toBeVisible({ timeout: 30_000 });
+  expect(readScenario.completed).toBe(false);
+  await page.screenshot({ path: testInfo.outputPath("worktree-ask-rule-prompt.png") });
+
+  // Allow once and let the turn complete cleanly before deleting the worktree.
+  await allowOnce.click();
+  await expect(page.getByText("Finished reading README.md.").first()).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByRole("button", { name: "Stop generating" })).toHaveCount(0, {
+    timeout: 15_000,
+  });
+  expect(readScenario.error).toBeUndefined();
+
+  // 3. Add a rule owned directly by the worktree, delete the worktree, and verify
+  //    only the worktree's rule is removed while ws-source's rules remain intact.
+  const worktreeOwnRule = await invoke<ApprovalRule>(page, "chat:approvalRules:add", {
+    target: { kind: "tool", tool: "write_file" },
+    decision: "ask",
+    owner: { kind: "workspace", workspaceId: askWorktree.id },
+  });
+
+  await invoke(page, "git:deleteManagedWorktree", askWorktree.id);
+
+  const persisted = JSON.parse(
+    readFileSync(path.join(userDataDir, "approval-rules.json"), "utf8"),
+  ) as ApprovalRulesDocument;
+  const ruleIds = new Set(persisted.rules.map((rule) => rule.id));
+  expect(ruleIds.has(worktreeOwnRule.id)).toBe(false);
+  expect(ruleIds.has(sourceBlockRule.id)).toBe(true);
+  expect(ruleIds.has(sourceAskRule.id)).toBe(true);
 });
