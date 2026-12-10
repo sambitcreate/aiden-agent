@@ -773,15 +773,14 @@ export class AidenRemoteStateRegistry {
       .digest("base64url");
     const existing = this.inFlightDerivations.get(key);
     if (existing) return existing;
-    const pending = Promise.resolve().then(() =>
-      this.dependencies.deriveCredentialDigest(credential, salt),
-    );
+    const pending = Promise.resolve()
+      .then(() => this.dependencies.deriveCredentialDigest(credential, salt))
+      .finally(() => {
+        if (this.inFlightDerivations.get(key) === pending) {
+          this.inFlightDerivations.delete(key);
+        }
+      });
     this.inFlightDerivations.set(key, pending);
-    void pending.finally(() => {
-      if (this.inFlightDerivations.get(key) === pending) {
-        this.inFlightDerivations.delete(key);
-      }
-    });
     return pending;
   }
 

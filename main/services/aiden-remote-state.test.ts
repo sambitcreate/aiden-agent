@@ -1590,3 +1590,49 @@ test("narrow device and hostIdentity projections avoid structuredClone and isola
     globalThis.structuredClone = originalStructuredClone;
   }
 });
+
+test("a handled deriveCredentialDigest failure clears in-flight state without unhandledRejection", async () => {
+  let stored = createDefaultAidenRemoteState(() => Buffer.alloc(24, 5));
+  let randomCounter = 1;
+  let failDerive = false;
+  const registry = new AidenRemoteStateRegistry(
+    {
+      load: async () => structuredClone(stored),
+      save: async (document) => {
+        stored = structuredClone(document);
+      },
+    },
+    {
+      now: () => 1_700_000_000_000,
+      randomBytes: (size) => Buffer.alloc(size, ++randomCounter),
+      deriveCredentialDigest: (credential, salt) => {
+        if (failDerive) return Promise.reject(new Error("scrypt failed"));
+        return Promise.resolve(createHash("sha256").update(salt).update(credential).digest());
+      },
+    },
+  );
+  await registry.initialize();
+  const issued = await registry.issueDevice({
+    name: "Phone",
+    type: "iphone",
+    clientVersion: "1",
+  });
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    failDerive = true;
+    await assert.rejects(() => registry.authenticate(issued.credential), /scrypt failed/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+
+    failDerive = false;
+    const authenticated = await registry.authenticate(issued.credential);
+    assert.equal(authenticated?.id, issued.device.id);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
