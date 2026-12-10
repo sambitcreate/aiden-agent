@@ -811,3 +811,185 @@ test("structured-only read tools return their structured content to children, re
   assert.ok(Buffer.byteLength(large, "utf8") <= 4096);
   assert.match(large, /truncated/u);
 });
+
+test("read scope assembly validates all scopes synchronously before opening any network session", async () => {
+  const alpha = harness();
+  alpha.setServer(configuredServer({ id: "alpha", url: "https://alpha.example.test/mcp" }));
+  const alphaScope = await approvedScope(alpha);
+  let resolveCalls = 0;
+  let clientCalls = 0;
+  const host: SubagentMcpReadHost = {
+    resolveServer: async () => {
+      resolveCalls += 1;
+      return alpha.getServer();
+    },
+    withClient: async () => {
+      clientCalls += 1;
+      throw new Error("unexpected network session");
+    },
+  };
+  assert.equal(
+    await rejectionCode(
+      createReadOnlySubagentMcpTools({
+        scopes: [
+          alphaScope,
+          {
+            serverId: "beta",
+            connectionFingerprint: "not-a-valid-hash",
+            tools: [{ toolName: "lookup", schemaHash: "b".repeat(64), effect: "read" }],
+          },
+        ],
+        host,
+        consumeNetworkOperation: () => undefined,
+      }),
+    ),
+    "invalid_binding",
+  );
+  assert.equal(resolveCalls, 0);
+  assert.equal(clientCalls, 0);
+});
+
+test("read scope assembly inspects distinct servers concurrently in deterministic order and aborts siblings on error", async () => {
+  const servers = new Map<string, McpServer>([
+    ["alpha", configuredServer({ id: "alpha", url: "https://alpha.example.test/mcp" })],
+    ["beta", configuredServer({ id: "beta", url: "https://beta.example.test/mcp" })],
+    ["gamma", configuredServer({ id: "gamma", url: "https://gamma.example.test/mcp" })],
+  ]);
+  const remoteByServer = new Map<string, SubagentMcpRemoteTool[]>([
+    ["alpha", [readTool({ name: "get_alpha" })]],
+    ["beta", [readTool({ name: "get_beta" })]],
+    ["gamma", [readTool({ name: "get_gamma" })]],
+  ]);
+  const baseHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) =>
+      op({
+        credentialRevision: "c".repeat(64),
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => remoteByServer.get(srv.id) ?? [],
+        callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+      }),
+  };
+  const scopes = await Promise.all(
+    ["alpha", "beta", "gamma"].map(async (id) => {
+      const inspected = await inspectSubagentMcpServer({
+        server: servers.get(id)!,
+        withClient: baseHost.withClient,
+        signal: new AbortController().signal,
+      });
+      return {
+        serverId: inspected.serverId,
+        connectionFingerprint: inspected.connectionFingerprint,
+        tools: inspected.tools.map((t) => ({ ...t, effect: "read" as const })),
+      };
+    }),
+  );
+
+  // Concurrent barrier: all 3 servers must enter withClient concurrently before releasing in reverse order.
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let totalSessions = 0;
+  const resolvers = new Map<string, () => void>();
+  let releaseBarrier!: () => void;
+  const allEntered = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+  const concurrentHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) => {
+      totalSessions += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await op({
+          credentialRevision: "c".repeat(64),
+          credentialRevisionIsCurrent: async () => true,
+          redactCredentialText: (text) => text,
+          listTools: async () => {
+            await new Promise<void>((resolve) => {
+              resolvers.set(srv.id, resolve);
+              if (resolvers.size === 3) releaseBarrier();
+            });
+            return remoteByServer.get(srv.id) ?? [];
+          },
+          callTool: async () => {
+            throw new Error("unexpected tools/call during assembly");
+          },
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+  const assemblyPromise = createReadOnlySubagentMcpTools({
+    scopes,
+    host: concurrentHost,
+    consumeNetworkOperation: () => undefined,
+  });
+  await allEntered;
+  // Resolve in reverse order: gamma -> beta -> alpha
+  resolvers.get("gamma")!();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  resolvers.get("beta")!();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  resolvers.get("alpha")!();
+  const tools = await assemblyPromise;
+  assert.equal(totalSessions, 3);
+  assert.equal(maxInFlight, 3);
+  assert.deepEqual(
+    tools.map((tool) => tool.label),
+    ["get_alpha", "get_beta", "get_gamma"],
+  );
+
+  // Sibling abort: beta fails with drift; alpha and gamma receive abort signal and settle before rejection.
+  const abortedSiblings: string[] = [];
+  const settledSiblings: string[] = [];
+  const abortHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) => {
+      try {
+        return await op({
+          credentialRevision: "c".repeat(64),
+          credentialRevisionIsCurrent: async () => true,
+          redactCredentialText: (text) => text,
+          listTools: async (listSignal) => {
+            if (srv.id === "beta") {
+              return [
+                readTool({
+                  name: "get_beta",
+                  inputSchema: { type: "object", properties: { drifted: { type: "string" } } },
+                }),
+              ];
+            }
+            return await new Promise<SubagentMcpRemoteTool[]>((_resolve, reject) => {
+              const onAbort = () => {
+                abortedSiblings.push(srv.id);
+                reject(listSignal.reason ?? new Error("aborted"));
+              };
+              if (listSignal.aborted) onAbort();
+              else listSignal.addEventListener("abort", onAbort, { once: true });
+            });
+          },
+          callTool: async () => {
+            throw new Error("unexpected tools/call");
+          },
+        });
+      } finally {
+        if (srv.id !== "beta") settledSiblings.push(srv.id);
+      }
+    },
+  };
+  assert.equal(
+    await rejectionCode(
+      createReadOnlySubagentMcpTools({
+        scopes,
+        host: abortHost,
+        consumeNetworkOperation: () => undefined,
+      }),
+    ),
+    "authority_drift",
+  );
+  assert.deepEqual(abortedSiblings.sort(), ["alpha", "gamma"]);
+  assert.deepEqual(settledSiblings.sort(), ["alpha", "gamma"]);
+});

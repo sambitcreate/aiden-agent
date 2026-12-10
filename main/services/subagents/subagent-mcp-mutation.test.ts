@@ -9,12 +9,15 @@ import {
 } from "./authority-v2.js";
 import {
   createSubagentMcpMutationBrokerV2,
+  createSubagentMcpMutationToolsV2,
   type SubagentMcpMutationBindingV2,
+  type SubagentMcpMutationHostV2,
   type SubagentMcpMutationInspectionV2,
   type SubagentMcpMutationJournalV2,
   type SubagentMcpMutationRemoteSessionV2,
 } from "./subagent-mcp-mutation.js";
 import { createSubagentMcpMutationHost } from "./subagent-mcp-mutation-host-core.js";
+import { inspectSubagentMcpServer, type SubagentMcpReadHost } from "./subagent-mcp-read.js";
 
 const profileFacts = {
   classification: "declared_mutating" as const,
@@ -547,4 +550,316 @@ test("the production mutation host refuses a tool hidden after approval before c
     /mutation binding changed/u,
   );
   assert.equal(connections, 0);
+});
+
+test("mutation tool assembly validates all bindings synchronously before opening any session", async () => {
+  let openCalls = 0;
+  let inspectServerCalls = 0;
+  const host: SubagentMcpMutationHostV2 = {
+    openFreshSession: async () => {
+      openCalls += 1;
+      throw new Error("unexpected openFreshSession");
+    },
+    inspectServerBindings: async () => {
+      inspectServerCalls += 1;
+      throw new Error("unexpected inspectServerBindings");
+    },
+  };
+  await assert.rejects(
+    createSubagentMcpMutationToolsV2({
+      bindings: [
+        binding,
+        {
+          ...binding,
+          childAgentToolName: "mcp_docs_delete",
+          tool: { ...binding.tool, toolName: "delete", schemaHash: "not-hex" },
+        },
+      ],
+      host,
+      signal: new AbortController().signal,
+    }),
+    /binding was invalid/u,
+  );
+  assert.equal(openCalls, 0);
+  assert.equal(inspectServerCalls, 0);
+});
+
+test("createSubagentMcpMutationHost.inspectServerBindings batches per server concurrently and refuses hidden tools pre-connect", async () => {
+  const servers = new Map([
+    [
+      "alpha",
+      {
+        id: "alpha",
+        name: "Alpha",
+        enabled: true,
+        transport: "http" as const,
+        url: "https://alpha.example.test/mcp",
+      },
+    ],
+    [
+      "beta",
+      {
+        id: "beta",
+        name: "Beta",
+        enabled: true,
+        transport: "http" as const,
+        url: "https://beta.example.test/mcp",
+      },
+    ],
+  ]);
+  const toolsByServer = new Map([
+    [
+      "alpha",
+      [
+        {
+          name: "alpha_create",
+          inputSchema: { type: "object", properties: { a: { type: "string" } } },
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
+        {
+          name: "alpha_update",
+          inputSchema: { type: "object", properties: { b: { type: "string" } } },
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
+      ],
+    ],
+    [
+      "beta",
+      [
+        {
+          name: "beta_publish",
+          inputSchema: { type: "object", properties: { c: { type: "string" } } },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+        {
+          name: "beta_archive",
+          inputSchema: { type: "object", properties: { d: { type: "string" } } },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+      ],
+    ],
+  ]);
+
+  const baseReadHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) =>
+      op({
+        credentialRevision: "d".repeat(64),
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => toolsByServer.get(srv.id) ?? [],
+        callTool: async () => {
+          throw new Error("unexpected callTool");
+        },
+      }),
+  };
+
+  const bindings: SubagentMcpMutationBindingV2[] = [];
+  for (const id of ["alpha", "beta"]) {
+    const inspected = await inspectSubagentMcpServer({
+      server: servers.get(id)!,
+      withClient: baseReadHost.withClient,
+      signal: new AbortController().signal,
+    });
+    for (const tool of inspected.tools) {
+      assert.equal(tool.effect, "mutating");
+      bindings.push({
+        childAgentToolName: `${id}__${tool.toolName}`,
+        serverId: id,
+        connectionFingerprint: inspected.connectionFingerprint,
+        tool,
+      });
+    }
+  }
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let totalSessions = 0;
+  let listToolsCalls = 0;
+  const resolvers = new Map<string, () => void>();
+  let releaseBoth!: () => void;
+  const bothEntered = new Promise<void>((resolve) => {
+    releaseBoth = resolve;
+  });
+  const concurrentMutationHost = createSubagentMcpMutationHost({
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) => {
+      totalSessions += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await op({
+          credentialRevision: "d".repeat(64),
+          credentialRevisionIsCurrent: async () => true,
+          redactCredentialText: (text) => text,
+          listTools: async () => {
+            listToolsCalls += 1;
+            await new Promise<void>((resolve) => {
+              resolvers.set(srv.id, resolve);
+              if (resolvers.size === 2) releaseBoth();
+            });
+            return toolsByServer.get(srv.id) ?? [];
+          },
+          callTool: async () => {
+            throw new Error("unexpected callTool");
+          },
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+
+  const assemblyPromise = createSubagentMcpMutationToolsV2({
+    bindings,
+    host: concurrentMutationHost,
+    signal: new AbortController().signal,
+  });
+  await bothEntered;
+  // Finish beta before alpha to verify deterministic output order.
+  resolvers.get("beta")!();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  resolvers.get("alpha")!();
+  const assembled = await assemblyPromise;
+  assert.equal(totalSessions, 2);
+  assert.equal(listToolsCalls, 2);
+  assert.equal(maxInFlight, 2);
+  assert.deepEqual(
+    assembled.map((tool) => tool.name),
+    ["alpha__alpha_create", "alpha__alpha_update", "beta__beta_publish", "beta__beta_archive"],
+  );
+
+  // Pre-connect hidden tool refusal in inspectServerBindings.
+  let hiddenConnections = 0;
+  const hiddenHost = createSubagentMcpMutationHost({
+    resolveServer: async (id) => ({
+      ...servers.get(id)!,
+      hiddenTools: id === "beta" ? ["beta_archive"] : [],
+    }),
+    withClient: async (srv) => {
+      if (srv.id === "beta") hiddenConnections += 1;
+      throw new Error("should not connect for hidden tool");
+    },
+  });
+  await assert.rejects(
+    hiddenHost.inspectServerBindings!(
+      "beta",
+      bindings.filter((item) => item.serverId === "beta"),
+      new AbortController().signal,
+    ),
+    /mutation binding changed/u,
+  );
+  assert.equal(hiddenConnections, 0);
+});
+
+test("mutation tool assembly falls back to concurrent openFreshSession and closes siblings on error", async () => {
+  const b1: SubagentMcpMutationBindingV2 = {
+    ...binding,
+    childAgentToolName: "docs__one",
+    tool: { ...binding.tool, toolName: "one" },
+  };
+  const b2: SubagentMcpMutationBindingV2 = {
+    ...binding,
+    childAgentToolName: "docs__two",
+    tool: { ...binding.tool, toolName: "two" },
+  };
+  const b3: SubagentMcpMutationBindingV2 = {
+    ...binding,
+    childAgentToolName: "docs__three",
+    tool: { ...binding.tool, toolName: "three" },
+  };
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const resolvers = new Map<string, () => void>();
+  let releaseAll!: () => void;
+  const allEntered = new Promise<void>((resolve) => {
+    releaseAll = resolve;
+  });
+  const fallbackHost: SubagentMcpMutationHostV2 = {
+    async openFreshSession(current) {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return {
+        async inspect() {
+          await new Promise<void>((resolve) => {
+            resolvers.set(current.tool.toolName, resolve);
+            if (resolvers.size === 3) releaseAll();
+          });
+          return {
+            ...inspection(),
+            toolName: current.tool.toolName,
+          };
+        },
+        dispatchRaw() {
+          throw new Error("assembly must not dispatch");
+        },
+        redactCredentialText: (text) => text,
+        async close() {
+          inFlight -= 1;
+        },
+      };
+    },
+  };
+
+  const promise = createSubagentMcpMutationToolsV2({
+    bindings: [b1, b2, b3],
+    host: fallbackHost,
+    signal: new AbortController().signal,
+  });
+  await allEntered;
+  resolvers.get("three")!();
+  resolvers.get("two")!();
+  resolvers.get("one")!();
+  const tools = await promise;
+  assert.equal(maxInFlight, 3);
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ["docs__one", "docs__two", "docs__three"],
+  );
+
+  // Sibling abort & closeBounded drain on error.
+  const closed: string[] = [];
+  const aborted: string[] = [];
+  const failingFallbackHost: SubagentMcpMutationHostV2 = {
+    async openFreshSession(current) {
+      return {
+        async inspect(signal) {
+          if (current.tool.toolName === "two") {
+            return {
+              ...inspection(),
+              toolName: "two",
+              schemaHash: "f".repeat(64),
+            };
+          }
+          return await new Promise<SubagentMcpMutationInspectionV2>((_resolve, reject) => {
+            const onAbort = () => {
+              aborted.push(current.tool.toolName);
+              reject(signal.reason ?? new Error("aborted"));
+            };
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, { once: true });
+          });
+        },
+        dispatchRaw() {
+          throw new Error("assembly must not dispatch");
+        },
+        redactCredentialText: (text) => text,
+        async close() {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          closed.push(current.tool.toolName);
+        },
+      };
+    },
+  };
+  await assert.rejects(
+    createSubagentMcpMutationToolsV2({
+      bindings: [b1, b2, b3],
+      host: failingFallbackHost,
+      signal: new AbortController().signal,
+    }),
+    /binding changed during tool assembly/u,
+  );
+  assert.deepEqual(aborted.sort(), ["one", "three"]);
+  assert.deepEqual(closed.sort(), ["one", "three", "two"]);
 });

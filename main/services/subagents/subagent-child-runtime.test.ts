@@ -3,6 +3,7 @@ import test from "node:test";
 import type { McpServer } from "../types.js";
 import { createSubagentAuthorityV2 } from "./authority-v2.js";
 import type { SubagentMcpMutationHostV2 } from "./subagent-mcp-mutation.js";
+import { createSubagentMcpMutationHost } from "./subagent-mcp-mutation-host-core.js";
 import { buildProductionSubagentChildTools } from "./subagent-tool-assembly.js";
 import {
   inspectSubagentMcpServer,
@@ -438,4 +439,308 @@ test("production child assembly exposes exact run_command only behind positive s
   );
   assert.deepEqual(assembly.shellApprovalBindings, [{ toolName: "run_command" }]);
   await assert.rejects(build(false), /shell tool assembly is unavailable/u);
+});
+
+test("buildProductionSubagentChildTools inspects 3 mixed servers concurrently in 1 session per server and preserves deterministic order", async () => {
+  const serverIds = ["alpha", "beta", "gamma"] as const;
+  const servers = new Map<string, McpServer>(
+    serverIds.map((id) => [
+      id,
+      {
+        id,
+        name: id,
+        transport: "http",
+        url: `https://${id}.example.test/mcp`,
+        enabled: true,
+      },
+    ]),
+  );
+  const toolsByServer = new Map<string, SubagentMcpRemoteTool[]>(
+    serverIds.map((id) => [
+      id,
+      [
+        {
+          name: `${id}_read_a`,
+          inputSchema: { type: "object", properties: { q: { type: "string" } } },
+          annotations: { readOnlyHint: true, destructiveHint: false },
+        },
+        {
+          name: `${id}_read_b`,
+          inputSchema: { type: "object", properties: { q: { type: "string" } } },
+          annotations: { readOnlyHint: true, destructiveHint: false },
+        },
+        {
+          name: `${id}_mut_a`,
+          inputSchema: { type: "object", properties: { x: { type: "string" } } },
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
+        {
+          name: `${id}_mut_b`,
+          inputSchema: { type: "object", properties: { y: { type: "string" } } },
+          annotations: { readOnlyHint: false, destructiveHint: true },
+        },
+        {
+          name: `${id}_mut_c`,
+          inputSchema: { type: "object", properties: { z: { type: "string" } } },
+          annotations: { readOnlyHint: false, destructiveHint: false },
+        },
+      ],
+    ]),
+  );
+
+  const bootstrapHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) =>
+      op({
+        credentialRevision: "e".repeat(64),
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => toolsByServer.get(srv.id) ?? [],
+        callTool: async () => {
+          throw new Error("unexpected callTool");
+        },
+      }),
+  };
+
+  const inspectedScopes = await Promise.all(
+    serverIds.map((id) =>
+      inspectSubagentMcpServer({
+        server: servers.get(id)!,
+        withClient: bootstrapHost.withClient,
+        signal: new AbortController().signal,
+      }),
+    ),
+  );
+
+  const authority = createSubagentAuthorityV2({
+    grantId: "grant-mixed-3",
+    treeRootId: "tree-mixed-3",
+    runId: "run-mixed-3",
+    depth: 1,
+    authorityRevision: 1,
+    generationId: "generation-mixed-3",
+    chatId: "chat-mixed-3",
+    workspaceId: "workspace-mixed-3",
+    workspaceRevision: "workspace-revision",
+    ownerDocumentId: "document-mixed-3",
+    providerFingerprint: "provider-mixed-3",
+    modelFingerprint: "model-mixed-3",
+    contextRevision: "context-mixed-3",
+    execution: "foreground",
+    context: "fresh",
+    thinkingLevel: "medium",
+    capabilities: {
+      workspaceRead: true,
+      workspaceWrite: true,
+      shell: true,
+      web: true,
+      delegation: false,
+      mcp: inspectedScopes.map((inspected) => ({
+        serverId: inspected.serverId,
+        connectionFingerprint: inspected.connectionFingerprint,
+        tools: [...inspected.tools],
+      })),
+    },
+    budgets: {
+      deadlineMs: 60_000,
+      maxTurns: 4,
+      maxToolCalls: 8,
+      maxOutputChars: 4_000,
+      maxTokens: 4_000,
+      maxLaunches: 1,
+      maxDepth: 1,
+      maxActive: 1,
+      maxQueued: 1,
+      maxNetworkOperations: 10,
+    },
+    expiresAt: 60_000,
+  });
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let totalSessions = 0;
+  let listToolsCalls = 0;
+  let toolCallCount = 0;
+  const resolvers = new Map<string, () => void>();
+  let releaseAll!: () => void;
+  const allEntered = new Promise<void>((resolve) => {
+    releaseAll = resolve;
+  });
+
+  const readHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) => {
+      totalSessions += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        return await op({
+          credentialRevision: "e".repeat(64),
+          credentialRevisionIsCurrent: async () => true,
+          redactCredentialText: (text) => text,
+          listTools: async () => {
+            listToolsCalls += 1;
+            await new Promise<void>((resolve) => {
+              resolvers.set(srv.id, resolve);
+              if (resolvers.size === 3) releaseAll();
+            });
+            return toolsByServer.get(srv.id) ?? [];
+          },
+          callTool: async () => {
+            toolCallCount += 1;
+            throw new Error("assembly must not dispatch tools/call");
+          },
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+  const sharedMutationHost = createSubagentMcpMutationHost(readHost);
+  const webHost = new SubagentWebProxyHost({
+    search: async () => ({ providerId: "exa", results: [], untrusted: true }),
+    webSearchAvailability: async () => ({
+      ready: true,
+      route: [{ providerId: "exa", ready: true, configurationStatus: "configured" }],
+    }),
+    now: () => 1_000,
+    scheduleTimeout: () => () => undefined,
+  });
+
+  const assemblyPromise = buildProductionSubagentChildTools(
+    {
+      workspaceRoot: "/tmp",
+      permission: "ask",
+      role: "implementer",
+      inheritedCeiling: ["read_file"],
+      authority,
+      currentAuthority: () => authority,
+      consumeNetworkOperation: () => true,
+      mcpMutationsEnabled: true,
+      shellEnabled: true,
+      now: () => 1_000,
+      signal: new AbortController().signal,
+    },
+    { webHost, mcpHost: readHost, mcpMutationHost: sharedMutationHost },
+  );
+
+  await allEntered;
+  // Finish in reverse order (gamma -> beta -> alpha) to verify deterministic order.
+  resolvers.get("gamma")!();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  resolvers.get("beta")!();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  resolvers.get("alpha")!();
+
+  const assembly = await assemblyPromise;
+  assert.equal(totalSessions, 3);
+  assert.equal(maxInFlight, 3);
+  assert.equal(listToolsCalls, 3);
+  assert.equal(toolCallCount, 0);
+  assert.deepEqual(
+    assembly.tools.map((tool) => tool.name),
+    [
+      "read_file",
+      "web_search",
+      "alpha__alpha_read_a",
+      "alpha__alpha_read_b",
+      "beta__beta_read_a",
+      "beta__beta_read_b",
+      "gamma__gamma_read_a",
+      "gamma__gamma_read_b",
+      "alpha__alpha_mut_a",
+      "alpha__alpha_mut_b",
+      "alpha__alpha_mut_c",
+      "beta__beta_mut_a",
+      "beta__beta_mut_b",
+      "beta__beta_mut_c",
+      "gamma__gamma_mut_a",
+      "gamma__gamma_mut_b",
+      "gamma__gamma_mut_c",
+      "write_file",
+      "edit_file",
+      "run_command",
+    ],
+  );
+  assert.deepEqual(
+    assembly.outboundApprovalBindings.map((binding) => binding.toolName),
+    [
+      "web_search",
+      "alpha__alpha_read_a",
+      "alpha__alpha_read_b",
+      "beta__beta_read_a",
+      "beta__beta_read_b",
+      "gamma__gamma_read_a",
+      "gamma__gamma_read_b",
+    ],
+  );
+  assert.deepEqual(
+    assembly.mcpMutationApprovalBindings.map((binding) => binding.childAgentToolName),
+    [
+      "alpha__alpha_mut_a",
+      "alpha__alpha_mut_b",
+      "alpha__alpha_mut_c",
+      "beta__beta_mut_a",
+      "beta__beta_mut_b",
+      "beta__beta_mut_c",
+      "gamma__gamma_mut_a",
+      "gamma__gamma_mut_b",
+      "gamma__gamma_mut_c",
+    ],
+  );
+
+  // Hidden mutating tool on beta fails closed before beta connects and aborts sibling inspections.
+  let betaConnections = 0;
+  const abortedSiblings: string[] = [];
+  const hiddenReadHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => ({
+      ...servers.get(id)!,
+      hiddenTools: id === "beta" ? ["beta_mut_b"] : [],
+    }),
+    withClient: async (srv, _signal, op) => {
+      if (srv.id === "beta") betaConnections += 1;
+      return op({
+        credentialRevision: "e".repeat(64),
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async (signal) =>
+          await new Promise<SubagentMcpRemoteTool[]>((_resolve, reject) => {
+            const onAbort = () => {
+              abortedSiblings.push(srv.id);
+              reject(signal.reason ?? new Error("aborted"));
+            };
+            if (signal.aborted) onAbort();
+            else signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        callTool: async () => {
+          throw new Error("unexpected callTool");
+        },
+      });
+    },
+  };
+  await assert.rejects(
+    buildProductionSubagentChildTools(
+      {
+        workspaceRoot: "/tmp",
+        permission: "ask",
+        role: "implementer",
+        inheritedCeiling: [],
+        authority,
+        currentAuthority: () => authority,
+        consumeNetworkOperation: () => true,
+        mcpMutationsEnabled: true,
+        shellEnabled: true,
+        now: () => 1_000,
+        signal: new AbortController().signal,
+      },
+      {
+        webHost,
+        mcpHost: hiddenReadHost,
+        mcpMutationHost: createSubagentMcpMutationHost(hiddenReadHost),
+      },
+    ),
+    /mutation binding changed|read failed/u,
+  );
+  assert.equal(betaConnections, 0);
+  assert.deepEqual(abortedSiblings.sort(), ["alpha", "gamma"]);
 });
