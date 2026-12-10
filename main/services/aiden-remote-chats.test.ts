@@ -37,6 +37,7 @@ import { ChatForkError, ForkSummaryStateError } from "./chat-fork-error.js";
 import { createChatForkService, type ChatForkRequest } from "./chat-fork-service.js";
 import { createChatImageStore, imageSha256 } from "./chat-image-store.js";
 import { createChatStore } from "./chat-store-core.js";
+import { newChatSummaryRevision } from "./chat-summary-revision.js";
 import type { RegisteredSkill } from "./skill-registry.js";
 import type { VisualViewerAppearance, VisualViewerSource } from "./visual-viewer-document.js";
 import { HostRunRegistry } from "./host-run-registry.js";
@@ -5599,4 +5600,230 @@ test("chat cache handles >64-chat LRU eviction, in-place mutations, summary row 
     feedAfterTitlePending.summaries.find((row) => row.id === "lru-chat-3"),
     feedFirst.summaries.find((row) => row.id === "lru-chat-3"),
   );
+});
+
+test("persisted chats validate projection cache in O(1) via summaryRevision, share it with requireRevision, and evict on remove", async () => {
+  let earlierMessageContentReads = 0;
+  let earlierContent = "Earlier persisted prompt";
+  const makeEarlierMessage = (): ChatMessage => {
+    const msg: ChatMessage = {
+      id: "msg-0",
+      role: "user",
+      content: earlierContent,
+      createdAt: 1_000,
+    };
+    Object.defineProperty(msg, "content", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        earlierMessageContentReads += 1;
+        return earlierContent;
+      },
+      set(next: string) {
+        earlierContent = next;
+      },
+    });
+    return msg;
+  };
+
+  let currentSummaryRevision: string | undefined = newChatSummaryRevision();
+  let currentTitle = "Persisted chat";
+  let currentMessages: ChatMessage[] = [
+    makeEarlierMessage(),
+    { id: "msg-1", role: "assistant", content: "Reply 1", createdAt: 1_001 },
+    { id: "msg-2", role: "user", content: "Prompt 2", createdAt: 1_002 },
+    { id: "msg-3", role: "assistant", content: "Reply 2", createdAt: 1_003 },
+  ];
+  let removed = false;
+
+  const snapshotChat = (): Chat => ({
+    id: "persisted-1",
+    workspaceId: "workspace-1",
+    title: currentTitle,
+    providerId: "openai",
+    model: "gpt-4o",
+    createdAt: 1_000,
+    updatedAt: 1_003,
+    ...(currentSummaryRevision !== undefined ? { summaryRevision: currentSummaryRevision } : {}),
+    messages: currentMessages,
+  });
+
+  const snapshotMeta = (): ChatMeta[] =>
+    removed
+      ? []
+      : [
+          {
+            id: "persisted-1",
+            workspaceId: "workspace-1",
+            title: currentTitle,
+            providerId: "openai",
+            model: "gpt-4o",
+            createdAt: 1_000,
+            updatedAt: 1_003,
+            ...(currentSummaryRevision !== undefined
+              ? { summaryRevision: currentSummaryRevision }
+              : {}),
+          },
+        ];
+
+  const service = new AidenRemoteChatService({
+    application: {
+      list: async () => snapshotMeta(),
+      listRegular: async () => snapshotMeta(),
+      listSummaryMetadata: async () => snapshotMeta(),
+      get: async (id) => ({
+        chat: id === "persisted-1" && !removed ? snapshotChat() : null,
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      }),
+      create: async () => {
+        throw new Error("unused");
+      },
+      rename: async (_id, title, opts) => {
+        const current = snapshotChat();
+        opts?.assertCurrent?.(current);
+        currentTitle = title;
+        currentSummaryRevision = newChatSummaryRevision();
+        return snapshotChat();
+      },
+      moveEmptyToWorkspace: async () => {
+        throw new Error("unused");
+      },
+      remove: async (_id, opts) => {
+        const current = snapshotChat();
+        opts?.assertCurrent?.(current);
+        removed = true;
+      },
+    },
+    chatStore: {
+      get: async (id) => (id === "persisted-1" && !removed ? snapshotChat() : null),
+      appendMessage: async () => {
+        throw new Error("unused");
+      },
+    },
+    generation: {
+      beginChatTurn: () => {
+        throw new Error("unused");
+      },
+      start: async () => false,
+    },
+    streams: new AidenRemoteStreamService({
+      now: () => 10_000,
+      cancel: () => true,
+      approve: () => true,
+    }),
+    models: {
+      resolve: async () => ({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        thinkingLevels: [],
+        supportsImages: true,
+      }),
+    },
+    bots: { get: async () => null },
+    botMutations: new BotMutationGate(),
+    now: () => 10_000,
+    notifyChanged: () => undefined,
+  });
+
+  // Cold read projects and caches the persisted chat.
+  const firstWindow = await service.messagesWindow("persisted-1", { limit: 2 });
+  assert.ok(earlierMessageContentReads > 0, "cold projection should read message history");
+  assert.deepEqual(
+    firstWindow.messages.map((m) => m.id),
+    ["msg-2", "msg-3"],
+  );
+
+  // Warm messagesWindow and conditional 304 hit in O(1) without scanning earlier messages.
+  earlierMessageContentReads = 0;
+  const secondWindow = await service.messagesWindow("persisted-1", {
+    before: "msg-2",
+    limit: 2,
+  });
+  assert.equal(earlierMessageContentReads, 0);
+  assert.equal(secondWindow.revision, firstWindow.revision);
+  assert.deepEqual(
+    secondWindow.messages.map((m) => m.id),
+    ["msg-0", "msg-1"],
+  );
+
+  const condFirst = await service.messagesWindowConditional(
+    "persisted-1",
+    { limit: 2 },
+    { appControls: false },
+  );
+  assert.equal(condFirst.notModified, false);
+  assert.equal(earlierMessageContentReads, 0);
+
+  const condHit = await service.messagesWindowConditional(
+    "persisted-1",
+    { limit: 2 },
+    { ifNoneMatch: condFirst.etag, appControls: false },
+  );
+  assert.equal(condHit.notModified, true);
+  assert.equal(condHit.etag, condFirst.etag);
+  assert.equal(earlierMessageContentReads, 0);
+
+  // requireRevision reuses cachedProjection on conflict without rescanning history.
+  await assert.rejects(
+    service.rename("persisted-1", "rev_0000000000000000000000000000000000000000000", {
+      title: "Conflict title",
+    }),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError &&
+      error.code === "revision_conflict" &&
+      error.status === 409 &&
+      error.details?.currentRevision === firstWindow.revision,
+  );
+  assert.equal(earlierMessageContentReads, 0);
+
+  // Rotating summaryRevision invalidates the cached projection and ETag.
+  earlierContent = "Earlier persisted prompt (updated)";
+  currentSummaryRevision = newChatSummaryRevision();
+  const afterRotation = await service.messagesWindowConditional(
+    "persisted-1",
+    { before: "msg-2", limit: 2 },
+    { ifNoneMatch: condFirst.etag, appControls: false },
+  );
+  assert.equal(afterRotation.notModified, false);
+  assert.notEqual(afterRotation.etag, condFirst.etag);
+  assert.equal(afterRotation.value.messages[0]!.text, "Earlier persisted prompt (updated)");
+  assert.ok(earlierMessageContentReads > 0, "summaryRevision rotation must re-project");
+
+  // remove reuses cachedProjection for If-Match and evicts the chatCache entry on success.
+  earlierMessageContentReads = 0;
+  const savedRevisionBeforeRemove = currentSummaryRevision;
+  await service.remove("persisted-1", afterRotation.value.revision);
+  assert.equal(earlierMessageContentReads, 0);
+
+  // Re-reading a chat with the same id & summaryRevision after remove must miss cache and re-project.
+  removed = false;
+  currentSummaryRevision = savedRevisionBeforeRemove;
+  await service.messagesWindow("persisted-1", { limit: 2 });
+  assert.ok(earlierMessageContentReads > 0, "remove must evict the cached projection");
+
+  // Missing or invalid summaryRevision falls back to full fingerprint and catches in-place edits.
+  for (const invalidSummaryRevision of [undefined, "not-a-valid-summary-revision"]) {
+    currentSummaryRevision = invalidSummaryRevision;
+    const baseline = await service.messagesWindowConditional(
+      "persisted-1",
+      { before: "msg-2", limit: 2 },
+      { appControls: false },
+    );
+    assert.equal(baseline.notModified, false);
+
+    earlierContent = `In-place edit (${String(invalidSummaryRevision)})`;
+    const afterInPlaceEdit = await service.messagesWindowConditional(
+      "persisted-1",
+      { before: "msg-2", limit: 2 },
+      { ifNoneMatch: baseline.etag, appControls: false },
+    );
+    assert.equal(afterInPlaceEdit.notModified, false);
+    assert.notEqual(afterInPlaceEdit.etag, baseline.etag);
+    assert.equal(
+      afterInPlaceEdit.value.messages[0]!.text,
+      `In-place edit (${String(invalidSummaryRevision)})`,
+    );
+  }
 });
