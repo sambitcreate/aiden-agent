@@ -28,7 +28,8 @@ class FakeGuest extends EventEmitter {
         reject(Object.assign(new Error(`ERR_FAILED (-2) loading '${url}'`), { errno: -2 })),
       );
     });
-    if (startsNavigation) this.emit("did-start-navigation", {}, url, false, true);
+    if (startsNavigation)
+      this.emit("did-start-navigation", { url, isSameDocument: false, isMainFrame: true });
     return native;
   }
   stopLoading() {
@@ -92,7 +93,7 @@ test("a still-loading document that finishes or fails before a deferred start ca
     const { guest, load } = deferredLoad();
     replacedCompletes(guest, completion);
     assert.equal(await outcome(load), "pending", completion);
-    guest.emit("did-start-navigation", {}, NEW, false, true);
+    guest.emit("did-start-navigation", { url: NEW, isSameDocument: false, isMainFrame: true });
     guest.commit();
     guest.finish();
     assert.equal(await outcome(load), "loaded", completion);
@@ -103,7 +104,7 @@ test("a replaced same-URL load that fails before the deferred start does not rej
   const { guest, load } = deferredLoad();
   guest.fail(-2, "ERR_FAILED", NEW); // the replaced document was loading NEW too
   assert.equal(await outcome(load), "pending");
-  guest.emit("did-start-navigation", {}, NEW, false, true);
+  guest.emit("did-start-navigation", { url: NEW, isSameDocument: false, isMainFrame: true });
   guest.commit();
   guest.finish();
   assert.equal(await outcome(load), "loaded");
@@ -153,9 +154,17 @@ test("a newer navigation supersedes the load, and subframe failures do not", asy
   const guest = new FakeGuest();
   const load = loadBrowserUrl(guest, NEW);
   guest.fail(-3, "", "http://127.0.0.1:4000/frame", false);
-  guest.emit("did-start-navigation", {}, "http://127.0.0.1:4000/start#again", true, true);
+  guest.emit("did-start-navigation", {
+    url: "http://127.0.0.1:4000/start#again",
+    isSameDocument: true,
+    isMainFrame: true,
+  });
   assert.equal(await outcome(load), "pending");
-  guest.emit("did-start-navigation", {}, "http://127.0.0.1:4000/newer", false, true);
+  guest.emit("did-start-navigation", {
+    url: "http://127.0.0.1:4000/newer",
+    isSameDocument: false,
+    isMainFrame: true,
+  });
   assert.equal(
     await outcome(load),
     "Error: ERR_ABORTED (-3) loading 'http://127.0.0.1:4000/newer'",
@@ -168,7 +177,7 @@ test("a same-document load finishes on its in-page commit", async () => {
     const original = guest.loadURL.bind(guest);
     guest.loadURL = (url: string) => {
       const native = original(url, false);
-      guest.emit("did-start-navigation", {}, url, true, true);
+      guest.emit("did-start-navigation", { url, isSameDocument: true, isMainFrame: true });
       return native;
     };
     loadBrowserUrl(guest, `${OLD}#section`).then(resolve, reject);

@@ -30,8 +30,6 @@ import {
 import { createDesignFrameNavigationGuard } from "../services/design-canvas/frame-navigation.js";
 import { mcpAppFrameLeavesDocument } from "../../renderer/shared/mcp-apps.js";
 
-type Listener = (...args: never[]) => void;
-
 /** -3 is an aborted load; -27 and -30 are framing refusals, which 3a's guard owns (N2). */
 const NOT_LOAD_FAILURES = new Set([-3, -27, -30]);
 
@@ -44,6 +42,52 @@ function originOf(url: string): string | null {
   }
 }
 
+type WillNavigateEvent = {
+  url: string;
+  preventDefault(): void;
+};
+
+type WillFrameNavigateEvent = {
+  url: string;
+  isMainFrame: boolean;
+  frame: FrameLike | null;
+  initiator?: { frameTreeNodeId: number } | null;
+  preventDefault(): void;
+};
+
+type WillRedirectEvent = {
+  url: string;
+  isMainFrame?: boolean;
+  frame?: FrameLike | null;
+  preventDefault(): void;
+};
+
+type DidFailProvisionalLoadListener = (
+  event: unknown,
+  errorCode: number,
+  errorDescription: string,
+  validatedUrl: string,
+  isMainFrame: boolean,
+  processId: number,
+  routingId: number,
+) => void;
+
+type DidFrameNavigateListener = (
+  event: unknown,
+  url: string,
+  httpResponseCode: number,
+  httpStatusText: string,
+  isMainFrame: boolean,
+  processId: number,
+  routingId: number,
+) => void;
+
+type SelectBluetoothDeviceListener = (
+  event: { preventDefault(): void },
+  devices: unknown,
+  callback: (id: string) => void,
+) => void;
+
 /** The parts of a main window's `webContents` these rules use. */
 export type NavigationContents = {
   getURL(): string;
@@ -51,8 +95,29 @@ export type NavigationContents = {
   setWindowOpenHandler(
     handler: (details: { url: string }) => { action: "deny" } | { action: "allow" },
   ): void;
-  on(event: string, listener: Listener): unknown;
-  removeListener(event: string, listener: Listener): unknown;
+  on(event: "will-navigate", listener: (event: WillNavigateEvent) => void): unknown;
+  on(event: "will-redirect", listener: (event: WillRedirectEvent) => void): unknown;
+  on(event: "did-fail-provisional-load", listener: DidFailProvisionalLoadListener): unknown;
+  on(event: "did-frame-navigate", listener: DidFrameNavigateListener): unknown;
+  on(event: "did-navigate", listener: () => void): unknown;
+  on(event: "will-frame-navigate", listener: (event: WillFrameNavigateEvent) => void): unknown;
+  on(event: "select-bluetooth-device", listener: SelectBluetoothDeviceListener): unknown;
+  removeListener(event: "will-navigate", listener: (event: WillNavigateEvent) => void): unknown;
+  removeListener(event: "will-redirect", listener: (event: WillRedirectEvent) => void): unknown;
+  removeListener(
+    event: "did-fail-provisional-load",
+    listener: DidFailProvisionalLoadListener,
+  ): unknown;
+  removeListener(event: "did-frame-navigate", listener: DidFrameNavigateListener): unknown;
+  removeListener(event: "did-navigate", listener: () => void): unknown;
+  removeListener(
+    event: "will-frame-navigate",
+    listener: (event: WillFrameNavigateEvent) => void,
+  ): unknown;
+  removeListener(
+    event: "select-bluetooth-device",
+    listener: SelectBluetoothDeviceListener,
+  ): unknown;
 };
 
 export type MainWindowNavigationDeps = {
@@ -67,31 +132,12 @@ export type MainWindowNavigationDeps = {
   frameFromId?(processId: number, routingId: number): FrameLike | null;
 };
 
-type WillFrameNavigateEvent = {
-  url: string;
-  isMainFrame: boolean;
-  frame: FrameLike | null;
-  initiator?: { frameTreeNodeId: number } | null;
-  preventDefault(): void;
-};
-
-type WillRedirectEvent = {
-  url?: string;
-  isMainFrame?: boolean;
-  frame?: FrameLike | null;
-  preventDefault(): void;
-};
-
 export function installMainWindowNavigation(
   contents: NavigationContents,
   deps: MainWindowNavigationDeps,
 ): () => void {
   const designFrames = createDesignFrameNavigationGuard();
   const cleanups: Array<() => void> = [];
-  const on = (event: string, listener: Listener) => {
-    contents.on(event, listener);
-    cleanups.push(() => contents.removeListener(event, listener));
-  };
 
   const guardContext = (): GuardContext => {
     const registry = deps.designLive ? deps.registry() : null;
@@ -111,15 +157,17 @@ export function installMainWindowNavigation(
     return { action: "deny" };
   });
 
-  on("will-navigate", ((event: { preventDefault(): void }, url: string) => {
+  const onWillNavigate = (event: WillNavigateEvent) => {
     const current = contents.getURL();
-    if (url === current) return;
+    if (event.url === current) return;
     event.preventDefault();
-    deps.openExternal(url);
-  }) as Listener);
+    deps.openExternal(event.url);
+  };
+  contents.on("will-navigate", onWillNavigate);
+  cleanups.push(() => contents.removeListener("will-navigate", onWillNavigate));
 
-  on("will-redirect", ((event: WillRedirectEvent, legacyUrl?: string) => {
-    const url = typeof event.url === "string" ? event.url : (legacyUrl ?? "");
+  const onWillRedirect = (event: WillRedirectEvent) => {
+    const url = event.url;
     const context = guardContext();
     if (!deps.designLive) {
       event.preventDefault();
@@ -139,7 +187,9 @@ export function installMainWindowNavigation(
       return;
     }
     report(context, frame, verdict);
-  }) as Listener);
+  };
+  contents.on("will-redirect", onWillRedirect);
+  cleanups.push(() => contents.removeListener("will-redirect", onWillRedirect));
 
   const report = (
     context: GuardContext,
@@ -196,14 +246,14 @@ export function installMainWindowNavigation(
   // S1, D1: the window's frame-src refuses an app frame's way out before the
   // handlers above see it, and Chromium shows its blocked page in the frame.
   // Answer it as the guard would have, and have the renderer put the frame back.
-  on("did-fail-provisional-load", ((
-    _event: unknown,
-    errorCode: number,
-    _description: string,
-    validatedUrl: string,
-    isMainFrame: boolean,
-    processId: number,
-    routingId: number,
+  const onDidFailProvisionalLoad: DidFailProvisionalLoadListener = (
+    _event,
+    errorCode,
+    _description,
+    validatedUrl,
+    isMainFrame,
+    processId,
+    routingId,
   ) => {
     if (!deps.designLive || isMainFrame || !deps.frameFromId) return;
     const context = guardContext();
@@ -237,17 +287,21 @@ export function installMainWindowNavigation(
     } catch {
       // A destroyed frame has nothing to put back.
     }
-  }) as Listener);
+  };
+  contents.on("did-fail-provisional-load", onDidFailProvisionalLoad);
+  cleanups.push(() =>
+    contents.removeListener("did-fail-provisional-load", onDidFailProvisionalLoad),
+  );
 
   // S159, S169: a document that answered 400–599.
-  on("did-frame-navigate", ((
-    _event: unknown,
-    url: string,
-    httpResponseCode: number,
-    _httpStatusText: string,
-    isMainFrame: boolean,
-    processId: number,
-    routingId: number,
+  const onDidFrameNavigate: DidFrameNavigateListener = (
+    _event,
+    url,
+    httpResponseCode,
+    _httpStatusText,
+    isMainFrame,
+    processId,
+    routingId,
   ) => {
     if (!deps.designLive || isMainFrame || !deps.frameFromId) return;
     if (!Number.isInteger(httpResponseCode) || httpResponseCode < 400 || httpResponseCode > 599)
@@ -267,12 +321,17 @@ export function installMainWindowNavigation(
         reason: "http",
         status: httpResponseCode,
       });
-  }) as Listener);
+  };
+  contents.on("did-frame-navigate", onDidFrameNavigate);
+  cleanups.push(() => contents.removeListener("did-frame-navigate", onDidFrameNavigate));
 
   // A design canvas frame runs a workspace page's own scripts; it must never leave its
   // aiden-design: host for the web or a blank page that keeps the frame's window.
-  on("did-navigate", (() => designFrames.reset()) as Listener);
-  on("will-frame-navigate", ((event: WillFrameNavigateEvent) => {
+  const onDidNavigate = () => designFrames.reset();
+  contents.on("did-navigate", onDidNavigate);
+  cleanups.push(() => contents.removeListener("did-navigate", onDidNavigate));
+
+  const onWillFrameNavigate = (event: WillFrameNavigateEvent) => {
     const context = guardContext();
     const mainId = mainFrameIdOf(contents);
     const frame = event.frame ? appFrameRef(event.frame, mainId) : null;
@@ -304,18 +363,20 @@ export function installMainWindowNavigation(
     event.preventDefault();
     report(context, frame, verdict);
     deps.warn("Blocked a design canvas frame from leaving its workspace page");
-  }) as Listener);
+  };
+  contents.on("will-frame-navigate", onWillFrameNavigate);
+  cleanups.push(() => contents.removeListener("will-frame-navigate", onWillFrameNavigate));
 
   if (deps.designLive) {
     // Electron otherwise picks the first device for a Web Bluetooth request.
-    on("select-bluetooth-device", ((
-      event: { preventDefault(): void },
-      _devices: unknown,
-      callback: (id: string) => void,
-    ) => {
+    const onSelectBluetoothDevice: SelectBluetoothDeviceListener = (event, _devices, callback) => {
       event.preventDefault();
       callback("");
-    }) as Listener);
+    };
+    contents.on("select-bluetooth-device", onSelectBluetoothDevice);
+    cleanups.push(() =>
+      contents.removeListener("select-bluetooth-device", onSelectBluetoothDevice),
+    );
   }
 
   return () => {

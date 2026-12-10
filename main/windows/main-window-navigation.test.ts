@@ -88,11 +88,12 @@ class FakeContents extends EventEmitter {
   }
   redirect(frame: FakeFrame | null, url: string, isMainFrame = false): boolean {
     let prevented = false;
-    this.emit(
-      "will-redirect",
-      { url, isMainFrame, frame, preventDefault: () => (prevented = true) },
+    this.emit("will-redirect", {
       url,
-    );
+      isMainFrame,
+      frame,
+      preventDefault: () => (prevented = true),
+    });
     return prevented;
   }
 }
@@ -153,15 +154,17 @@ test("flag off: window.open opens externally and is denied", () => {
 test("flag off: a main-frame navigation elsewhere is prevented and opened externally; the same URL is allowed", () => {
   const s = setup({ designLive: false });
   let prevented = false;
-  s.contents.emit(
-    "will-navigate",
-    { preventDefault: () => (prevented = true) },
-    "https://example.com/",
-  );
+  s.contents.emit("will-navigate", {
+    url: "https://example.com/",
+    preventDefault: () => (prevented = true),
+  });
   assert.equal(prevented, true);
   assert.deepEqual(s.opened, ["https://example.com/"]);
   prevented = false;
-  s.contents.emit("will-navigate", { preventDefault: () => (prevented = true) }, s.contents.url);
+  s.contents.emit("will-navigate", {
+    url: s.contents.url,
+    preventDefault: () => (prevented = true),
+  });
   assert.equal(prevented, false);
 });
 
