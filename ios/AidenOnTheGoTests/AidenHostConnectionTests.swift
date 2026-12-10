@@ -103,7 +103,7 @@ final class AidenHostConnectionTests: XCTestCase {
         }
     }
 
-    private final class SharedETagURLProtocol: URLProtocol {
+    fileprivate final class SharedETagURLProtocol: URLProtocol {
         nonisolated(unsafe) static var handler: ((URLRequest) -> (HTTPURLResponse, Data))?
 
         override class func canInit(with request: URLRequest) -> Bool { true }
@@ -651,5 +651,120 @@ final class AidenHostConnectionLifecycleTests: XCTestCase {
         XCTAssertFalse(raceLifecycle.isRevalidating)
         XCTAssertTrue(raceLifecycle.recordNonRevocationFailure(isServerError: true, fromConnectAttempt: true, issue: sampleIssue))
         XCTAssertEqual(raceLifecycle.connectionState, .offline(message: sampleIssue.message))
+    }
+
+    @MainActor
+    private final class NegotiationCaptureDelegate: AidenHostConnectionDelegate {
+        var installation: AidenInstallation
+        var failedErrors: [Error] = []
+        var failDidNegotiateWith: Error?
+
+        init(installation: AidenInstallation) {
+            self.installation = installation
+        }
+
+        func hostConnectionIsSelected(_ connection: AidenHostConnection) -> Bool { true }
+        func hostConnectionSavedInstallation(_ connection: AidenHostConnection) -> AidenInstallation? { installation }
+        func hostConnectionSavedWorkspaces(_ connection: AidenHostConnection) async -> [AidenWorkspace]? { nil }
+        func hostConnectionWillConnect(_ connection: AidenHostConnection) {}
+        func hostConnection(_ connection: AidenHostConnection, didReceive server: AidenServer) throws {
+            let refreshed = Set(server.capabilities)
+            installation.deviceCapabilities.removeAll { !refreshed.contains($0) }
+            installation.serverCapabilities = server.serverCapabilities
+            installation.serverFeatures = server.features
+        }
+        func hostConnection(
+            _ connection: AidenHostConnection,
+            didNegotiate capabilities: [AidenRemoteCapability],
+            confirmedBy server: AidenServer
+        ) throws {
+            if let error = failDidNegotiateWith {
+                throw error
+            }
+            installation.deviceCapabilities = capabilities
+            installation.serverCapabilities = server.serverCapabilities
+            installation.serverFeatures = server.features
+        }
+        func hostConnectionDidApplyWorkspaceSnapshot(_ connection: AidenHostConnection) {}
+        func hostConnection(_ connection: AidenHostConnection, didFailWith error: Error) {
+            failedErrors.append(error)
+        }
+        func hostConnectionWasRevoked(_ connection: AidenHostConnection, over route: AidenHostConnection.ConnectRoute) async {}
+        func hostConnectionWasRevokedInBackground(_ connection: AidenHostConnection) async {}
+        func hostConnectionNeedsPairing(_ connection: AidenHostConnection) {}
+    }
+
+    @MainActor
+    func testNegotiateAdvertisedCapabilitiesSurfacesLocalValidationErrorAndUpdatesServer() async throws {
+        let captureLock = NSLock()
+        var postCount = 0
+        var granted: [String] = ["server:read", "chat:read", "workspace:read"]
+        let advertised: [String] = ["server:read", "chat:read", "workspace:read", "inbox:events", "runs:prompt-snapshot"]
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AidenHostConnectionTests.SharedETagURLProtocol.self]
+        let session = URLSession(configuration: config)
+        AidenHostConnectionTests.SharedETagURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "POST", path.hasSuffix("/device/capabilities") {
+                captureLock.withLock {
+                    postCount += 1
+                    granted = advertised
+                }
+                let capsJSON = advertised.map { "\"\($0)\"" }.joined(separator: ",")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (response, Data("{\"capabilities\":[\(capsJSON)]}".utf8))
+            }
+            if request.httpMethod == "GET", path.hasSuffix("/server") {
+                let currentGranted = captureLock.withLock { granted }
+                let capsJSON = currentGranted.map { "\"\($0)\"" }.joined(separator: ",")
+                let advJSON = advertised.map { "\"\($0)\"" }.joined(separator: ",")
+                let serverJSON = """
+                {"protocolVersion":1,"instanceId":"studio","name":"Studio Refreshed","appVersion":"0.73.0","capabilities":[\(capsJSON)],"serverCapabilities":[\(advJSON)],"connectionMode":"lan","serverTime":"2026-12-09T20:00:00Z","features":[]}
+                """
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (response, Data(serverJSON.utf8))
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (response, Data("{\"workspaces\":[]}".utf8))
+        }
+        defer { AidenHostConnectionTests.SharedETagURLProtocol.handler = nil }
+
+        var baseInstallation = AidenDemoHosts.installation(instanceId: "studio", name: "studio")
+        baseInstallation.deviceCapabilities = [.serverRead, .chatRead, .workspaceRead]
+        baseInstallation.serverCapabilities = [.serverRead, .chatRead, .workspaceRead]
+        let delegate = NegotiationCaptureDelegate(installation: baseInstallation)
+        delegate.failDidNegotiateWith = AidenRemoteClientError.invalidResponse
+
+        let connection = AidenHostConnection(
+            installation: baseInstallation,
+            credential: { "demo-test-credential" },
+            clientFactory: { installation, credential in
+                AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+            }
+        )
+        connection.delegate = delegate
+
+        await connection.connect()
+
+        XCTAssertEqual(captureLock.withLock { postCount }, 1)
+        XCTAssertEqual(connection.server?.name, "Studio Refreshed")
+        XCTAssertEqual(delegate.failedErrors.count, 1)
+        if case AidenRemoteClientError.invalidResponse = delegate.failedErrors[0] {
+            // Expected local validation error surfaced instead of silently ignored.
+        } else {
+            XCTFail("Expected AidenRemoteClientError.invalidResponse, got \(delegate.failedErrors[0])")
+        }
+
+        // Now allow persistence and verify subsequent reconnect issues 0 POST /device/capabilities calls.
+        delegate.failDidNegotiateWith = nil
+        delegate.failedErrors.removeAll()
+        await connection.connect()
+        XCTAssertTrue(delegate.installation.hasNegotiatedAccess(to: .inboxEvents))
+        XCTAssertTrue(delegate.installation.hasNegotiatedAccess(to: .runsPromptSnapshot))
+
+        captureLock.withLock { postCount = 0 }
+        await connection.connect()
+        XCTAssertEqual(captureLock.withLock { postCount }, 0, "Foreground reconnect must send 0 POST /device/capabilities requests")
     }
 }

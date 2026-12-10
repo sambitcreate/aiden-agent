@@ -907,6 +907,43 @@ data class AidenRemoteCapability(val rawValue: String) {
             PHONE_STREAM_SNAPSHOT_REASONS + PHONE_BOT_NEEDS_YOU + PHONE_BOT_MESSAGING +
             listOf(BOT_WATCHES, BOT_OPEN_WORK, BOT_ROUTINE_MODELS, BOT_PEERS, BOT_ACCESS_REQUESTS, BOT_PLANS, BOT_ALLOWED) +
             BOT_UX + PHONE_APPROVAL_PLAIN_WORDS + PHONE_REVISION_71 + PHONE_AGENTS_WORKTREES + PHONE_AGENTS_BACKGROUND_V1 + PHONE_AGENTS_CONTROL_V1 + PHONE_AGENTS_QUESTIONS_V1 + PHONE_AGENTS_ACCEPTANCE_V1 + PHONE_AGENTS_CUSTOM_V1 + PHONE_AGENTS_USAGE_V1 + PHONE_AGENTS_WATCHDOG_V1 + PHONE_AGENTS_WORKFLOWS_V1 + PHONE_AGENTS_WORKFLOW_RESUME_V1 + PHONE_SEAMLESS_SYNC
+
+        /**
+         * Maximum serialized UTF-8 byte length for a single `POST /device/capabilities`
+         * request body, leaving headroom below the server's 1,024-byte cap.
+         */
+        const val MAX_NEGOTIATION_BATCH_BYTES = 960
+
+        /**
+         * Splits [capabilities] into chunks whose serialized `{"accepts":[...]}` UTF-8
+         * byte length does not exceed [maxBytes].
+         */
+        fun chunkForDeviceCapabilitiesRequest(
+            capabilities: List<AidenRemoteCapability>,
+            maxBytes: Int = MAX_NEGOTIATION_BATCH_BYTES
+        ): List<List<AidenRemoteCapability>> {
+            if (capabilities.isEmpty()) return emptyList()
+            val baseOverhead = 14 // {"accepts":[]}
+            val chunks = mutableListOf<List<AidenRemoteCapability>>()
+            var current = mutableListOf<AidenRemoteCapability>()
+            var currentBytes = baseOverhead
+            for (cap in capabilities) {
+                val rawBytes = cap.rawValue.toByteArray(Charsets.UTF_8).size
+                val itemBytes = rawBytes + 2 + if (current.isEmpty()) 0 else 1
+                if (current.isNotEmpty() && currentBytes + itemBytes > maxBytes) {
+                    chunks.add(current)
+                    current = mutableListOf(cap)
+                    currentBytes = baseOverhead + rawBytes + 2
+                } else {
+                    current.add(cap)
+                    currentBytes += itemBytes
+                }
+            }
+            if (current.isNotEmpty()) {
+                chunks.add(current)
+            }
+            return chunks
+        }
     }
 }
 

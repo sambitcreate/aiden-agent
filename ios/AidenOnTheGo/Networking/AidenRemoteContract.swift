@@ -657,6 +657,13 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let appControlsRespond = Self(rawValue: "app-controls:respond")
     static let skillsInvoke = Self(rawValue: "skills:invoke")
 
+    static let pairingBound: Set<Self> = [
+        .serverRead, .chatRead, .chatWrite, .approvalRespond,
+        .workspaceRead, .workspaceBrowse, .workspaceManage,
+        .filesRead, .filesWrite, .gitRead, .gitWrite,
+        .scheduleRead, .scheduleWrite, .botRead, .botWrite,
+    ]
+
     static let v1Known: [Self] = [
         .serverRead, .chatRead, .chatWrite, .approvalRespond,
         .workspaceRead, .workspaceBrowse, .workspaceManage,
@@ -729,6 +736,44 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "inbox:events"),
         Self(rawValue: "runs:prompt-snapshot"),
     ] + botUX
+
+    /// Every capability that `POST /api/aiden/v1/device/capabilities` may add
+    /// after pairing: derived from `phoneNegotiable` minus the 15 pairing-bound
+    /// grants so adding a negotiable capability never drifts out of sync.
+    static let negotiable: Set<Self> = Set(phoneNegotiable).subtracting(pairingBound)
+
+    /// Maximum serialized UTF-8 byte length for a single
+    /// `POST /api/aiden/v1/device/capabilities` request body, leaving headroom
+    /// below the server's 1,024-byte cap.
+    static let maxNegotiationBatchBytes = 960
+
+    /// Splits a capability list into chunks whose serialized `{"accepts":[...]}`
+    /// UTF-8 byte length does not exceed `maxBytes`.
+    static func chunkForDeviceCapabilitiesRequest(
+        _ capabilities: [Self],
+        maxBytes: Int = maxNegotiationBatchBytes
+    ) -> [[Self]] {
+        guard !capabilities.isEmpty else { return [] }
+        let baseOverhead = 14 // {"accepts":[]}
+        var chunks: [[Self]] = []
+        var current: [Self] = []
+        var currentBytes = baseOverhead
+        for cap in capabilities {
+            let itemBytes = cap.rawValue.utf8.count + 2 + (current.isEmpty ? 0 : 1)
+            if !current.isEmpty && currentBytes + itemBytes > maxBytes {
+                chunks.append(current)
+                current = [cap]
+                currentBytes = baseOverhead + cap.rawValue.utf8.count + 2
+            } else {
+                current.append(cap)
+                currentBytes += itemBytes
+            }
+        }
+        if !current.isEmpty {
+            chunks.append(current)
+        }
+        return chunks
+    }
 
     /// Revision 74: phone-only lightweight invalidation hint stream (`GET /inbox/events`).
     static let inboxEvents = Self(rawValue: "inbox:events")

@@ -1504,6 +1504,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         let clientVersion: String
         let acceptsDisplayName: Bool?
         let acceptsBotCapabilities: Bool?
+        let acceptsProgressCapabilities: Bool?
     }
 
     private struct DeviceCapabilitiesUpdateRequest: Encodable {
@@ -1719,6 +1720,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         deviceType: AidenDeviceType,
         clientVersion: String,
         acceptsBotCapabilities: Bool = AppConfig.botFirstMobileEnabled,
+        acceptsProgressCapabilities: Bool = true,
         session injectedSession: URLSession? = nil,
         now: Date = Date()
     ) async throws -> AidenRemotePairing.PairingExchange {
@@ -1744,7 +1746,8 @@ final class AidenRemoteClient: @unchecked Sendable {
             deviceType: deviceType,
             clientVersion: clientVersion,
             acceptsDisplayName: true,
-            acceptsBotCapabilities: acceptsBotCapabilities
+            acceptsBotCapabilities: acceptsBotCapabilities,
+            acceptsProgressCapabilities: acceptsProgressCapabilities
         )
         let exchange: AidenRemotePairing.PairingExchange
         do {
@@ -1768,7 +1771,8 @@ final class AidenRemoteClient: @unchecked Sendable {
                     deviceType: deviceType,
                     clientVersion: clientVersion,
                     acceptsDisplayName: nil,
-                    acceptsBotCapabilities: nil
+                    acceptsBotCapabilities: nil,
+                    acceptsProgressCapabilities: nil
                 ),
                 authenticated: false,
                 acceptedStatus: [200]
@@ -1784,6 +1788,7 @@ final class AidenRemoteClient: @unchecked Sendable {
         deviceType: AidenDeviceType,
         clientVersion: String,
         acceptsBotCapabilities: Bool = AppConfig.botFirstMobileEnabled,
+        acceptsProgressCapabilities: Bool = true,
         bootstrapSession injectedBootstrapSession: URLSession? = nil,
         pairingSession injectedPairingSession: URLSession? = nil,
         now: Date = Date()
@@ -1800,6 +1805,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             deviceType: deviceType,
             clientVersion: clientVersion,
             acceptsBotCapabilities: acceptsBotCapabilities,
+            acceptsProgressCapabilities: acceptsProgressCapabilities,
             session: injectedPairingSession,
             now: now
         )
@@ -1926,19 +1932,7 @@ final class AidenRemoteClient: @unchecked Sendable {
     func updateDeviceCapabilities(
         accepts: [AidenRemoteCapability]
     ) async throws -> [AidenRemoteCapability] {
-        let allowed = Set([
-            AidenRemoteCapability.tasksRead, .agentsRead, .questionsRespond, .skillsInvoke,
-            .runsObserve, .runsControl, .simulatorsMobile, .botCards, .botActivity, .botHandoffs,
-            .botHandoffNotes, .botHandoffOnMac, .botImages, .botIssues,
-            .botWatches, .botOpenWork, .botRoutineModels, .botPeers,
-            .botMessaging, .botAccessRequests, .botPlans, .botAllowed,
-            .appControlsRead, .appControlsRespond, .scheduleCards, .chatJobs, .attachmentsRaw, .chatNewWorktree,
-            .chatContinueInNewChat, .streamSnapshotReasons, .botNeedsYou, .approvalPlainWords, .chatAgentSlider,
-            .botLastActive, .botMemoryText,
-            .liveVoice,
-            .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1, .agentsAcceptanceV1, .agentsCustomV1, .agentsUsageV1, .agentsWatchdogV1, .agentsWorkflowsV1,
-            .inboxEvents, .runsPromptSnapshot,
-        ]).union(AidenRemoteCapability.botUX)
+        let allowed = AidenRemoteCapability.negotiable
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
               Set(accepts).isSubset(of: allowed) else {

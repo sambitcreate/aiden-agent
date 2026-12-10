@@ -1,8 +1,12 @@
 package sbtbiswas.AidenOnTheGo.persistence
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -12,6 +16,9 @@ import sbtbiswas.AidenOnTheGo.models.AidenPairingExchange
 import sbtbiswas.AidenOnTheGo.models.AidenPairingTrust
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Instant
 
 @Serializable
@@ -22,10 +29,13 @@ private data class InstallationsPersistenceModel(
 
 class AidenInstallationStore(
     private val storageDir: File,
-    val secureStore: AidenSecureStore
+    val secureStore: AidenSecureStore,
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val persistenceDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
 ) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val storeFile = File(storageDir, "installations.json")
+    private val diskWriteLock = Any()
 
     private val _installations = MutableStateFlow<List<AidenInstallation>>(emptyList())
     val installations: StateFlow<List<AidenInstallation>> = _installations.asStateFlow()
@@ -53,14 +63,49 @@ class AidenInstallationStore(
         }
     }
 
+    private fun latestSnapshot(): InstallationsPersistenceModel =
+        InstallationsPersistenceModel(_installations.value, _activeInstallationId.value)
+
+    private fun writeSnapshotToDisk(model: InstallationsPersistenceModel) {
+        synchronized(diskWriteLock) {
+            try {
+                storageDir.mkdirs()
+                val content = json.encodeToString(model)
+                val tempFile = File.createTempFile("installations.", ".tmp", storageDir)
+                try {
+                    tempFile.writeText(content, Charsets.UTF_8)
+                    try {
+                        Files.move(
+                            tempFile.toPath(),
+                            storeFile.toPath(),
+                            StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING
+                        )
+                    } catch (_: AtomicMoveNotSupportedException) {
+                        Files.move(
+                            tempFile.toPath(),
+                            storeFile.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING
+                        )
+                    }
+                } finally {
+                    if (tempFile.exists()) {
+                        tempFile.delete()
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     @Synchronized
     private fun save() {
-        try {
-            storageDir.mkdirs()
-            val model = InstallationsPersistenceModel(_installations.value, _activeInstallationId.value)
-            val content = json.encodeToString(model)
-            storeFile.writeText(content, Charsets.UTF_8)
-        } catch (_: Exception) {}
+        writeSnapshotToDisk(latestSnapshot())
+    }
+
+    private suspend fun persistOnIoLane() {
+        withContext(persistenceDispatcher) {
+            writeSnapshotToDisk(latestSnapshot())
+        }
     }
 
     fun addInstallation(
@@ -117,6 +162,35 @@ class AidenInstallationStore(
         save()
     }
 
+    private fun applyServerCapabilitiesInMemory(
+        instanceId: String,
+        serverCapabilities: List<AidenRemoteCapability>,
+        serverName: String?,
+        deviceCapabilities: List<AidenRemoteCapability>,
+        serverFeatures: List<String>?
+    ): Boolean {
+        val list = _installations.value.toMutableList()
+        val index = list.indexOfFirst { it.instanceId == instanceId }
+        if (index == -1) return false
+        val item = list[index]
+        // /server's capabilities is the device's exact grant list and may
+        // narrow. Drops are narrowing-only here; grants are added solely by
+        // the negotiation path below. Narrowing first keeps the stored
+        // model's serverCapabilities superset invariant valid when the
+        // server withdraws a grant.
+        val refreshedDeviceGrants = deviceCapabilities.toSet()
+        val updated = item.copy(
+            deviceCapabilities = item.deviceCapabilities.filter { refreshedDeviceGrants.contains(it) },
+            serverCapabilities = serverCapabilities,
+            name = serverName ?: item.name,
+            lastConnectedAt = Instant.now(),
+            serverFeatures = serverFeatures ?: item.serverFeatures
+        )
+        list[index] = updated
+        _installations.value = list
+        return true
+    }
+
     fun updateServerCapabilities(
         instanceId: String,
         serverCapabilities: List<AidenRemoteCapability>,
@@ -125,27 +199,67 @@ class AidenInstallationStore(
         /** The features `/server` announced; null keeps the ones stored. */
         serverFeatures: List<String>? = null
     ) {
-        val list = _installations.value.toMutableList()
-        val index = list.indexOfFirst { it.instanceId == instanceId }
-        if (index != -1) {
-            val item = list[index]
-            // /server's capabilities is the device's exact grant list and may
-            // narrow. Drops are narrowing-only here; grants are added solely by
-            // the negotiation path below. Narrowing first keeps the stored
-            // model's serverCapabilities superset invariant valid when the
-            // server withdraws a grant.
-            val refreshedDeviceGrants = deviceCapabilities.toSet()
-            val updated = item.copy(
-                deviceCapabilities = item.deviceCapabilities.filter { refreshedDeviceGrants.contains(it) },
-                serverCapabilities = serverCapabilities,
-                name = serverName ?: item.name,
-                lastConnectedAt = Instant.now(),
-                serverFeatures = serverFeatures ?: item.serverFeatures
-            )
-            list[index] = updated
-            _installations.value = list
+        if (applyServerCapabilitiesInMemory(instanceId, serverCapabilities, serverName, deviceCapabilities, serverFeatures)) {
             save()
         }
+    }
+
+    /**
+     * Updates `_installations.value` once in memory on the caller's thread,
+     * then persists `installations.json` on the serialized `Dispatchers.IO` lane.
+     */
+    suspend fun updateServerCapabilitiesAsync(
+        instanceId: String,
+        serverCapabilities: List<AidenRemoteCapability>,
+        serverName: String?,
+        deviceCapabilities: List<AidenRemoteCapability>,
+        serverFeatures: List<String>? = null
+    ) {
+        if (applyServerCapabilitiesInMemory(instanceId, serverCapabilities, serverName, deviceCapabilities, serverFeatures)) {
+            persistOnIoLane()
+        }
+    }
+
+    /**
+     * Atomically updates both `/server` metadata and negotiated device
+     * capabilities in a single `_installations.value` memory assignment, then
+     * persists `installations.json` on the serialized `Dispatchers.IO` lane via
+     * temporary file write and atomic rename.
+     */
+    suspend fun updateNegotiatedCapabilities(
+        instanceId: String,
+        serverCapabilities: List<AidenRemoteCapability>,
+        serverName: String?,
+        deviceCapabilities: List<AidenRemoteCapability>,
+        negotiatedCapabilities: List<AidenRemoteCapability>,
+        serverFeatures: List<String>? = null
+    ): Boolean {
+        val list = _installations.value.toMutableList()
+        val index = list.indexOfFirst { it.instanceId == instanceId }
+        if (index == -1) return false
+        val item = list[index]
+        val refreshedDeviceGrants = deviceCapabilities.toSet()
+        val narrowedDeviceCapabilities = item.deviceCapabilities.filter { refreshedDeviceGrants.contains(it) }
+        val negotiable = AidenRemoteCapability.NEGOTIABLE.toSet()
+        val negotiatedValid =
+            negotiatedCapabilities.toSet().size == negotiatedCapabilities.size &&
+                serverCapabilities.containsAll(negotiatedCapabilities) &&
+                refreshedDeviceGrants.containsAll(negotiatedCapabilities) &&
+                (!negotiatedCapabilities.contains(AidenRemoteCapability.BOT_WRITE) ||
+                    negotiatedCapabilities.contains(AidenRemoteCapability.BOT_READ)) &&
+                (narrowedDeviceCapabilities.toSet() - negotiable == negotiatedCapabilities.toSet() - negotiable)
+
+        val updated = item.copy(
+            deviceCapabilities = if (negotiatedValid) negotiatedCapabilities else narrowedDeviceCapabilities,
+            serverCapabilities = serverCapabilities,
+            name = serverName ?: item.name,
+            lastConnectedAt = Instant.now(),
+            serverFeatures = serverFeatures ?: item.serverFeatures
+        )
+        list[index] = updated
+        _installations.value = list
+        persistOnIoLane()
+        return negotiatedValid
     }
 
     fun updateDeviceCapabilities(

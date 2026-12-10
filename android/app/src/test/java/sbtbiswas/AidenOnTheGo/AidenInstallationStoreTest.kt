@@ -1,5 +1,6 @@
 package sbtbiswas.AidenOnTheGo
 
+import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -240,5 +241,89 @@ class AidenInstallationStoreTest {
         val reloaded = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
         val persisted = reloaded.installations.value.single { it.instanceId == installation.instanceId }
         assertTrue(persisted.hasNegotiatedAccess(AidenRemoteCapability.SKILLS_INVOKE))
+    }
+
+    @Test
+    fun testUpdateNegotiatedCapabilitiesUpdatesAtomicallyAndPersistsOffCallerThread() = kotlinx.coroutines.runBlocking {
+        val callerThreadName = Thread.currentThread().name
+        val persistenceThreadNames = mutableListOf<String>()
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "test-installation-store-io")
+        }
+        val ioDispatcher = executor.asCoroutineDispatcher()
+        try {
+            val secureStore = InMemoryAidenSecureStore()
+            val store = AidenInstallationStore(
+                storageDir = tempFolder.root,
+                secureStore = secureStore,
+                persistenceDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+                    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                        ioDispatcher.dispatch(context) {
+                            persistenceThreadNames.add(Thread.currentThread().name)
+                            block.run()
+                        }
+                    }
+                }
+            )
+            val base = listOf(AidenRemoteCapability.SERVER_READ, AidenRemoteCapability.CHAT_READ, AidenRemoteCapability.BOT_READ)
+            val installation = store.addInstallation(
+                AidenPairingExchange(
+                    instanceId = "inst_atomic",
+                    deviceId = "dev_atomic",
+                    endpoint = "https://aiden.test/api/aiden/v1",
+                    serverSpkiSha256 = "sha256/atomic",
+                    credential = "secret_atomic",
+                    capabilities = base,
+                    displayName = "Atomic Mac"
+                ),
+                null
+            )
+            val negotiated = base + listOf(
+                AidenRemoteCapability.TASKS_READ,
+                AidenRemoteCapability.AGENTS_WORKTREES,
+                AidenRemoteCapability.INBOX_EVENTS,
+                AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT
+            )
+
+            val saved = store.updateNegotiatedCapabilities(
+                instanceId = installation.instanceId,
+                serverCapabilities = negotiated,
+                serverName = "Atomic Mac Updated",
+                deviceCapabilities = negotiated,
+                negotiatedCapabilities = negotiated,
+                serverFeatures = listOf("chat-tasks-v1")
+            )
+            assertTrue(saved)
+            assertEquals(1, persistenceThreadNames.size)
+            assertNotEquals(callerThreadName, persistenceThreadNames.single())
+            assertEquals("test-installation-store-io", persistenceThreadNames.single())
+
+            val updated = store.installations.value.single { it.instanceId == installation.instanceId }
+            assertEquals("Atomic Mac Updated", updated.name)
+            assertEquals(negotiated, updated.deviceCapabilities)
+            assertEquals(negotiated, updated.serverCapabilities)
+            assertTrue(updated.hasNegotiatedAccess(AidenRemoteCapability.INBOX_EVENTS))
+            assertTrue(updated.hasNegotiatedAccess(AidenRemoteCapability.RUNS_PROMPT_SNAPSHOT))
+
+            // Reload from disk verifies atomic rename wrote valid JSON with no leftover .tmp files.
+            val reloaded = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+            val persisted = reloaded.installations.value.single { it.instanceId == installation.instanceId }
+            assertEquals(negotiated, persisted.deviceCapabilities)
+            assertTrue(tempFolder.root.listFiles()?.none { it.name.endsWith(".tmp") } == true)
+
+            // Rejects widening non-negotiable capability (bot:write) while still applying narrowing-only metadata.
+            val rejected = store.updateNegotiatedCapabilities(
+                instanceId = installation.instanceId,
+                serverCapabilities = negotiated + AidenRemoteCapability.BOT_WRITE,
+                serverName = "Atomic Mac Updated",
+                deviceCapabilities = negotiated + AidenRemoteCapability.BOT_WRITE,
+                negotiatedCapabilities = negotiated + AidenRemoteCapability.BOT_WRITE
+            )
+            assertFalse(rejected)
+            val afterReject = store.installations.value.single { it.instanceId == installation.instanceId }
+            assertFalse(afterReject.deviceCapabilities.contains(AidenRemoteCapability.BOT_WRITE))
+        } finally {
+            ioDispatcher.close()
+        }
     }
 }

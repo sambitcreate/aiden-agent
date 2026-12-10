@@ -523,23 +523,43 @@ final class AidenHostConnection {
                 || installation.serverCapabilities?.contains($0) != true
         }
         guard !missing.isEmpty else { return true }
-        do {
-            let negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: missing)
-            guard isCurrent(attempt: attempt) else { return true }
-            let refreshedServer = try await client.server()
-            guard isCurrent(attempt: attempt) else { return true }
+        let chunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(missing)
+        for chunk in chunks {
+            let negotiatedCapabilities: [AidenRemoteCapability]
+            let refreshedServer: AidenServer
+            do {
+                negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: chunk)
+                guard isCurrent(attempt: attempt) else { return true }
+                refreshedServer = try await client.server()
+                guard isCurrent(attempt: attempt) else { return true }
+            } catch let error where aidenIsCancellation(error) {
+                return true
+            } catch let error as AidenRemoteClientError where error.isCredentialRevoked {
+                await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+                return false
+            } catch let error as AidenRemoteClientError {
+                if case .invalidResponse = error {
+                    delegate?.hostConnection(self, didFailWith: error)
+                    return false
+                }
+                // Feature discovery and the device-capability update are additive;
+                // older Macs remain connected with the existing feature set.
+                return true
+            } catch {
+                await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+                return true
+            }
             guard refreshedServer.instanceId == instanceId else {
                 await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
                 return false
             }
-            try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             self.server = refreshedServer
-        } catch let error where aidenIsCancellation(error) {
-            return true
-        } catch {
-            // Feature discovery and the device-capability update are additive;
-            // older Macs remain connected with the existing feature set.
-            await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+            do {
+                try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
+            } catch {
+                delegate?.hostConnection(self, didFailWith: error)
+                return false
+            }
         }
         return true
     }
@@ -834,13 +854,15 @@ final class AidenHostConnection {
 
     /// Intersects `capabilitiesAskedForAlone` against `server.serverCapabilities`
     /// and negotiates all missing advertised opt-ins in a single batched
-    /// `POST /device/capabilities` + `GET /server` confirmation. If a host
-    /// refuses the batch with a non-revocation server error, falls back to
-    /// per-group calls so one rejected name never costs any other grant.
-    private func negotiateAdvertisedCapabilitiesIfNeeded(
+    /// `POST /device/capabilities` + `GET /server` confirmation (splitting only
+    /// if the serialized payload would exceed 960 UTF-8 bytes). If a host
+    /// refuses a batch with a non-revocation HTTP 400, 403, or 404, falls back
+    /// to per-group calls so one rejected name never costs any other grant.
+    @discardableResult
+    func negotiateAdvertisedCapabilitiesIfNeeded(
         client: AidenRemoteClient,
         attempt: Int,
-        over route: ConnectRoute
+        over route: ConnectRoute = .interactive
     ) async -> Bool {
         guard isCurrent(attempt: attempt),
               let server = self.server, server.instanceId == instanceId,
@@ -848,54 +870,80 @@ final class AidenHostConnection {
               let installation = savedInstallation else {
             return true
         }
-        var eligibleGroups: [[AidenRemoteCapability]] = []
+        var eligibleGroups: [(group: [AidenRemoteCapability], missing: [AidenRemoteCapability])] = []
         var seen = Set<AidenRemoteCapability>()
         var batchedMissing: [AidenRemoteCapability] = []
         for group in Self.capabilitiesAskedForAlone {
             guard let first = group.first, serverCaps.contains(first) else { continue }
             let missing = group.filter { serverCaps.contains($0) && !installation.hasNegotiatedAccess(to: $0) }
             guard !missing.isEmpty else { continue }
-            eligibleGroups.append(group)
+            var uniqueMissing: [AidenRemoteCapability] = []
             for cap in missing where seen.insert(cap).inserted {
+                uniqueMissing.append(cap)
                 batchedMissing.append(cap)
+            }
+            if !uniqueMissing.isEmpty {
+                eligibleGroups.append((group: group, missing: uniqueMissing))
             }
         }
         guard !batchedMissing.isEmpty else { return true }
         if eligibleGroups.count == 1 {
-            return await negotiateCapabilityAloneIfNeeded(eligibleGroups[0], client: client, attempt: attempt, over: route)
+            return await negotiateCapabilityAloneIfNeeded(eligibleGroups[0].group, client: client, attempt: attempt, over: route)
         }
-        do {
-            let negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: batchedMissing)
-            guard isCurrent(attempt: attempt) else { return true }
-            let refreshedServer = try await client.server()
-            guard isCurrent(attempt: attempt) else { return true }
+        let chunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(batchedMissing)
+        for chunk in chunks {
+            let chunkSet = Set(chunk)
+            let chunkGroups = eligibleGroups
+                .filter { $0.missing.contains(where: chunkSet.contains) }
+                .map(\.group)
+            let negotiatedCapabilities: [AidenRemoteCapability]
+            let refreshedServer: AidenServer
+            do {
+                negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: chunk)
+                guard isCurrent(attempt: attempt) else { return true }
+                refreshedServer = try await client.server()
+                guard isCurrent(attempt: attempt) else { return true }
+            } catch let error where aidenIsCancellation(error) {
+                return true
+            } catch let error as AidenRemoteClientError where error.isCredentialRevoked {
+                await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+                return false
+            } catch let error as AidenRemoteClientError {
+                if case .server(let statusCode, _) = error,
+                   statusCode == 400 || statusCode == 403 || statusCode == 404 {
+                    // A host refused the batch (e.g. unknown or individually rejected
+                    // opt-in); fall back per-group so every other advertised
+                    // capability still lands.
+                    for group in chunkGroups {
+                        guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                            return false
+                        }
+                    }
+                    continue
+                }
+                if case .invalidResponse = error {
+                    delegate?.hostConnection(self, didFailWith: error)
+                    return false
+                }
+                return true
+            } catch {
+                await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+                return true
+            }
+
             guard refreshedServer.instanceId == instanceId else {
                 await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
                 return false
             }
-            try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             self.server = refreshedServer
-            return true
-        } catch let error where aidenIsCancellation(error) {
-            return true
-        } catch let error as AidenRemoteClientError where !error.isCredentialRevoked {
-            if case .server = error {
-                // A host refused the batch (e.g. unknown or individually rejected
-                // opt-in); fall back per-group so every other advertised
-                // capability still lands.
-                for group in eligibleGroups {
-                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
-                        return false
-                    }
-                }
-                return true
+            do {
+                try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
+            } catch {
+                delegate?.hostConnection(self, didFailWith: error)
+                return false
             }
-            await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
-            return true
-        } catch {
-            await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
-            return true
         }
+        return true
     }
 
     /// Negotiates a single opt-in group when it is the only missing advertised
@@ -919,25 +967,42 @@ final class AidenHostConnection {
             server.serverCapabilities?.contains($0) == true && !installation.hasNegotiatedAccess(to: $0)
         }
         guard !missing.isEmpty else { return true }
+        let negotiatedCapabilities: [AidenRemoteCapability]
+        let refreshedServer: AidenServer
         do {
-            let negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: missing)
+            negotiatedCapabilities = try await client.updateDeviceCapabilities(accepts: missing)
             guard isCurrent(attempt: attempt) else { return true }
-            let refreshedServer = try await client.server()
+            refreshedServer = try await client.server()
             guard isCurrent(attempt: attempt) else { return true }
-            guard refreshedServer.instanceId == instanceId else {
-                // Another instance answered: stop, as the first check does.
-                await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
-                return false
-            }
-            try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
-            self.server = refreshedServer
         } catch let error where aidenIsCancellation(error) {
             return true
-        } catch {
-            // A Mac without the route, or a refusal (400 or 404), keeps the
+        } catch let error as AidenRemoteClientError where error.isCredentialRevoked {
+            await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+            return false
+        } catch let error as AidenRemoteClientError {
+            if case .invalidResponse = error {
+                delegate?.hostConnection(self, didFailWith: error)
+                return false
+            }
+            // A Mac without the route, or a refusal (400, 403, or 404), keeps the
             // grants the device already has: hand-offs stay on the Mac, and
             // scheduled-task approvals keep the summary card.
+            return true
+        } catch {
             await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
+            return true
+        }
+        guard refreshedServer.instanceId == instanceId else {
+            // Another instance answered: stop, as the first check does.
+            await record(AidenRemoteContractError.invalidPairingExchange, over: route, fromConnectAttempt: true)
+            return false
+        }
+        self.server = refreshedServer
+        do {
+            try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
+        } catch {
+            delegate?.hostConnection(self, didFailWith: error)
+            return false
         }
         return true
     }

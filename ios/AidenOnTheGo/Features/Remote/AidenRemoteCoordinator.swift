@@ -442,11 +442,17 @@ final class AidenRemoteCoordinator {
         applyWorkspaceSnapshot(validatedWorkspaces, instanceId: installation.id)
         connectionIssue = nil
         connectionState = .connected
-        await connection?.negotiateProgressCapabilitiesIfNeeded(
-            server: validatedServer,
-            client: stagedClient,
-            attempt: connectionGeneration
-        )
+        if let connection,
+           await connection.negotiateProgressCapabilitiesIfNeeded(
+               server: validatedServer,
+               client: stagedClient,
+               attempt: connectionGeneration
+           ) {
+            await connection.negotiateAdvertisedCapabilitiesIfNeeded(
+                client: stagedClient,
+                attempt: connectionGeneration
+            )
+        }
     }
 
     static var capabilitiesAskedForAlone: [[AidenRemoteCapability]] {
