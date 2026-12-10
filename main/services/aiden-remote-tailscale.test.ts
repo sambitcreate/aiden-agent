@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createSocket } from "node:dgram";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import test from "node:test";
 import {
@@ -1194,4 +1195,55 @@ test("a busy route lock closes every socket whose bind failed", async () => {
     await new Promise<void>((resolve) => holder.close(() => resolve()));
   }
   assert.deepEqual(attempts, [{ closed: true }, { closed: true }, { closed: true }]);
+});
+
+test("loopback health probe treats a truncated response as stale without waiting for timeout", async (t) => {
+  const healthServer = createHttpServer((_request, response) => {
+    response.writeHead(200, {
+      "content-type": "application/json",
+      "content-length": "64",
+    });
+    response.write('{"ok":true', () => {
+      response.socket?.destroy();
+    });
+  });
+  await new Promise<void>((resolve) => healthServer.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        healthServer.close(() => resolve());
+        healthServer.closeAllConnections();
+      }),
+  );
+  const address = healthServer.address();
+  assert.ok(address && typeof address !== "string");
+  const incumbent = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+  const runner: AidenTailscaleCommandRunner = {
+    run: async (args) => {
+      if (args[0] === "status") {
+        return JSON.stringify({
+          BackendState: "Running",
+          Self: { DNSName: "aiden.tailnet.ts.net.", Online: true },
+          CertDomains: ["aiden.tailnet.ts.net"],
+        });
+      }
+      if (args[0] === "serve" && args[1] === "status") {
+        return JSON.stringify({
+          TCP: { "443": { HTTPS: true } },
+          Web: {
+            "aiden.tailnet.ts.net:443": {
+              Handlers: {
+                "/api/aiden/v1": { Proxy: incumbent },
+              },
+            },
+          },
+        });
+      }
+      return "";
+    },
+  };
+  const controller = new IsolatedTailscaleController(runner);
+  const started = Date.now();
+  assert.deepEqual(await controller.assessRoute(target), { state: "other_aiden_stale" });
+  assert.ok(Date.now() - started < 1_000);
 });

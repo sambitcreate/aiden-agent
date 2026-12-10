@@ -771,3 +771,87 @@ test("transport diagnoses fixed OS codes without forwarding error text", () => {
   }
   assert.equal(peerConnectionFailure(new Error("ECONNREFUSED private")), "unreachable");
 });
+
+test("truncated error, JSON, and SSE responses settle immediately with transport errors", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-truncated-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
+  const server = https.createServer(
+    { key: identity.privateKey, cert: identity.certificateChain },
+    (request, response) => {
+      if (request.url?.endsWith("/truncated-error")) {
+        response.writeHead(503, {
+          "content-type": "application/json",
+          "content-length": "100",
+        });
+        response.write('{"error":{"code":"busy"', () => {
+          response.socket?.destroy();
+        });
+        return;
+      }
+      if (request.url?.endsWith("/truncated-json")) {
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "content-length": "100",
+        });
+        response.write('{"ok":true', () => {
+          response.socket?.destroy();
+        });
+        return;
+      }
+      if (request.url?.endsWith("/truncated-sse")) {
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+        });
+        response.write("data: partial\n\n", () => {
+          response.socket?.destroy();
+        });
+        return;
+      }
+      response.writeHead(404).end();
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const client = new PeerTransport({
+    endpoint: `https://127.0.0.1:${address.port}/api/aiden/v1`,
+    serverSpkiSha256: identity.serverSpkiSha256,
+    caCertificateDerBase64: new X509Certificate(identity.caCertificate).raw.toString("base64"),
+  });
+  await assert.rejects(
+    client.json({ path: "/truncated-error", timeoutMs: 5_000 }),
+    (error: unknown) => {
+      assert.ok(error instanceof PeerTransportError);
+      assert.equal(error.code, "request_failed");
+      assert.equal(error.status, 503);
+      assert.equal(error.remote, undefined);
+      return true;
+    },
+  );
+  await assert.rejects(
+    client.json({ path: "/truncated-json", timeoutMs: 5_000 }),
+    (error: unknown) => {
+      assert.ok(error instanceof PeerTransportError);
+      assert.equal(error.code, "unavailable");
+      return true;
+    },
+  );
+  const frames: string[] = [];
+  await assert.rejects(
+    client.events({ path: "/truncated-sse", timeoutMs: 5_000 }, (frame) => frames.push(frame)),
+    (error: unknown) => {
+      assert.ok(error instanceof PeerTransportError);
+      assert.equal(error.code, "unavailable");
+      return true;
+    },
+  );
+  assert.deepEqual(frames, ["data: partial"]);
+});
