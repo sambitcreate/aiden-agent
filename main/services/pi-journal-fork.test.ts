@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fsPromises, { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 import { fauxProvider, type Api, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -271,4 +273,105 @@ test("a branch imports only into an empty journal as one root-to-tip path", asyn
   await assert.rejects(empty.importBranch([...branch].reverse()), /root-to-tip/u);
   await empty.importBranch(branch);
   assert.deepEqual(texts((await empty.buildContext()).messages), ["one", "two"]);
+});
+
+test("warm forkChat updates dirIndex and persisted dirCache in place so next open skips unrelated sessions", async (t) => {
+  const { root, store } = await storeFixture(t);
+  const subdir = path.join(root, "sessions");
+  await mkdir(subdir, { recursive: true });
+  const unrelatedPaths = new Map<string, string>();
+  for (let i = 0; i < 40; i++) {
+    const id = `unrelated-fork-bg-${String(i).padStart(2, "0")}`;
+    const filePath = path.join(subdir, `${id}.jsonl`);
+    const header = JSON.stringify({
+      v: 4,
+      kind: "header",
+      id,
+      storageVersion: 1,
+      createdAt: 1_000 + i,
+      cwd: root,
+    });
+    const metadata = JSON.stringify({
+      kind: "value",
+      op: "set",
+      seq: 1,
+      namespace: "aiden",
+      key: "session-metadata",
+      value: { kind: "aiden-chat-compaction-v1", chatId: id },
+    });
+    const lane = JSON.stringify({
+      kind: "value",
+      op: "set",
+      seq: 2,
+      namespace: "pi.branch.tip",
+      key: "main",
+      value: null,
+    });
+    await writeFile(filePath, `${header}\n${metadata}\n${lane}\n`, { mode: 0o600 });
+    unrelatedPaths.set(id, path.resolve(filePath));
+  }
+
+  await sourceWithTurns(store);
+  const sourceMeta = await (await store.openChat("source")).getMetadata();
+  const sourceAbs = path.resolve(sourceMeta.path);
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  const forked = await store.forkChat({
+    sourceChatId: "source",
+    targetChatId: "forked-warm",
+    targetCreatedAt: Date.now(),
+    messages: ["u0", "a0", "u1", "a1"].map((sourceId) => ({ sourceId, id: `fw-${sourceId}` })),
+  });
+  assert.equal(forked, true);
+  const forkedMeta = await (await store.openChat("forked-warm")).getMetadata();
+  const forkedAbs = path.resolve(forkedMeta.path);
+
+  // forkChat must not open any unrelated .jsonl files.
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== sourceAbs && p !== forkedAbs),
+    [],
+  );
+
+  // Persisted dirCache must remain populated with the new forked file.
+  const savedIndex = JSON.parse(
+    await readFile(path.join(root, "aiden-journal-index.json"), "utf8"),
+  ) as {
+    version: number;
+    dirCache?: {
+      signature: string;
+      files: Record<string, { stamp: string; historyHeaderValid?: boolean }>;
+    };
+  };
+  assert.equal(savedIndex.version, 1);
+  assert.ok(savedIndex.dirCache);
+  const forkedRel = path.relative(root, forkedAbs).split(path.sep).join("/");
+  assert.equal(savedIndex.dirCache.files[forkedRel]?.historyHeaderValid, true);
+  assert.equal(Object.keys(savedIndex.dirCache.files).length, 42);
+
+  // Next openChatIfEligible on the same store and a restarted store must skip all unrelated sessions.
+  openedJsonlPaths.length = 0;
+  const targetBgPath = unrelatedPaths.get("unrelated-fork-bg-10")!;
+  const openedSame = await store.openChatIfEligible("unrelated-fork-bg-10");
+  assert.ok(openedSame.session);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== targetBgPath),
+    [],
+  );
+
+  openedJsonlPaths.length = 0;
+  const restarted = new PiCompactionSessionStore({ root: async () => root });
+  const targetBgPath2 = unrelatedPaths.get("unrelated-fork-bg-11")!;
+  const openedRestarted = await restarted.openChatIfEligible("unrelated-fork-bg-11");
+  assert.ok(openedRestarted.session);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== targetBgPath2),
+    [],
+  );
 });
