@@ -57,6 +57,7 @@ for required_name in GH_TOKEN GITHUB_REPOSITORY GITHUB_SHA RELEASE_TAG RELEASE_V
     exit 1
   fi
 done
+export RELEASE_TAG
 
 sleep_before_retry() {
   local attempt="$1"
@@ -141,9 +142,125 @@ if (
 NODE
 }
 
+LATEST_LOOKUP_OUTPUT=""
+
+lookup_latest_release() {
+  local status
+  set +e
+  LATEST_LOOKUP_OUTPUT="$(
+    gh release view \
+      --repo "$GITHUB_REPOSITORY" \
+      --json tagName \
+      2>&1
+  )"
+  status=$?
+  set -e
+
+  if (( status == 0 )); then
+    return 0
+  fi
+  if grep -Eq 'HTTP (404|[0-9.]+ 404)|404 Not Found|^release not found$' <<<"$LATEST_LOOKUP_OUTPUT"; then
+    return 1
+  fi
+  return 2
+}
+
+lookup_latest_release_with_retry() {
+  local attempt status
+  for ((attempt = 1; attempt <= retry_attempts; attempt += 1)); do
+    if lookup_latest_release; then
+      return 0
+    else
+      status=$?
+    fi
+    if (( status == 1 )); then
+      return 1
+    fi
+    if (( attempt == retry_attempts )); then
+      echo "GitHub latest release lookup did not settle after $retry_attempts attempts." >&2
+      return 2
+    fi
+    sleep_before_retry "$attempt"
+  done
+}
+
+resolve_latest_flag() {
+  local latest_lookup_status
+  if lookup_latest_release_with_retry; then
+    LATEST_JSON="$LATEST_LOOKUP_OUTPUT" RELEASE_VERSION="$RELEASE_VERSION" node <<'NODE'
+const parseSemver = (raw) => {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.startsWith("v") ? raw.slice(1) : raw;
+  const match =
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.exec(
+      normalized,
+    );
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".") : [],
+  };
+};
+const compareSemver = (left, right) => {
+  for (const key of ["major", "minor", "patch"]) {
+    if (left[key] !== right[key]) return left[key] - right[key];
+  }
+  const leftPre = left.prerelease;
+  const rightPre = right.prerelease;
+  if (leftPre.length === 0 && rightPre.length === 0) return 0;
+  if (leftPre.length === 0) return 1;
+  if (rightPre.length === 0) return -1;
+  const maxLength = Math.max(leftPre.length, rightPre.length);
+  for (let index = 0; index < maxLength; index += 1) {
+    if (index >= leftPre.length) return -1;
+    if (index >= rightPre.length) return 1;
+    const leftNumeric = /^(?:0|[1-9]\d*)$/u.test(leftPre[index]);
+    const rightNumeric = /^(?:0|[1-9]\d*)$/u.test(rightPre[index]);
+    if (leftNumeric && rightNumeric) {
+      const diff = Number(leftPre[index]) - Number(rightPre[index]);
+      if (diff !== 0) return diff;
+    } else if (leftNumeric !== rightNumeric) {
+      return leftNumeric ? -1 : 1;
+    } else if (leftPre[index] !== rightPre[index]) {
+      return leftPre[index] < rightPre[index] ? -1 : 1;
+    }
+  }
+  return 0;
+};
+const latest = JSON.parse(process.env.LATEST_JSON ?? "null");
+const latestVersion = parseSemver(latest?.tagName);
+const candidateVersion = parseSemver(process.env.RELEASE_VERSION);
+if (!latestVersion || !candidateVersion) {
+  process.stderr.write(
+    `Unable to compare release version '${process.env.RELEASE_VERSION}' against latest tag '${latest?.tagName ?? ""}'.\n`,
+  );
+  process.exit(1);
+}
+process.stdout.write(
+  compareSemver(candidateVersion, latestVersion) >= 0 ? "--latest" : "--latest=false",
+);
+NODE
+    return 0
+  else
+    latest_lookup_status=$?
+    if (( latest_lookup_status == 1 )); then
+      printf '%s' "--latest"
+      return 0
+    fi
+    return 1
+  fi
+}
+
+existing_owned_draft=false
 if lookup_release_with_retry; then
-  echo "Release or draft $RELEASE_TAG already exists; refusing to replace update assets." >&2
-  exit 1
+  if release_matches_identity true; then
+    existing_owned_draft=true
+  else
+    echo "Release or draft $RELEASE_TAG already exists; refusing to replace update assets." >&2
+    exit 1
+  fi
 else
   lookup_status=$?
   if (( lookup_status != 1 )); then
@@ -310,23 +427,7 @@ release_notes+="Changes since the previous release:"
 
 draft_ready=false
 for ((attempt = 1; attempt <= retry_attempts; attempt += 1)); do
-  if gh release create "$RELEASE_TAG" \
-    --repo "$GITHUB_REPOSITORY" \
-    --target "$GITHUB_SHA" \
-    --title "Aiden Agent $RELEASE_VERSION" \
-    --notes "$release_notes" \
-    --generate-notes \
-    --draft \
-    -- "${release_assets[@]}"; then
-    draft_ready=true
-    break
-  fi
-
-  if lookup_release_with_retry; then
-    if ! release_matches_identity true; then
-      echo "Release creation collided with a release not owned by this workflow." >&2
-      exit 1
-    fi
+  if [[ "$existing_owned_draft" == true ]]; then
     if gh release upload "$RELEASE_TAG" \
       --repo "$GITHUB_REPOSITORY" \
       --clobber \
@@ -334,10 +435,50 @@ for ((attempt = 1; attempt <= retry_attempts; attempt += 1)); do
       draft_ready=true
       break
     fi
+
+    if lookup_release_with_retry; then
+      if ! release_matches_identity true; then
+        echo "Release creation collided with a release not owned by this workflow." >&2
+        exit 1
+      fi
+    else
+      lookup_status=$?
+      if (( lookup_status != 1 )); then
+        exit 1
+      fi
+      existing_owned_draft=false
+    fi
   else
-    lookup_status=$?
-    if (( lookup_status != 1 )); then
-      exit 1
+    if gh release create "$RELEASE_TAG" \
+      --repo "$GITHUB_REPOSITORY" \
+      --target "$GITHUB_SHA" \
+      --title "Aiden Agent $RELEASE_VERSION" \
+      --notes "$release_notes" \
+      --generate-notes \
+      --draft \
+      -- "${release_assets[@]}"; then
+      draft_ready=true
+      break
+    fi
+
+    if lookup_release_with_retry; then
+      if ! release_matches_identity true; then
+        echo "Release creation collided with a release not owned by this workflow." >&2
+        exit 1
+      fi
+      existing_owned_draft=true
+      if gh release upload "$RELEASE_TAG" \
+        --repo "$GITHUB_REPOSITORY" \
+        --clobber \
+        -- "${release_assets[@]}"; then
+        draft_ready=true
+        break
+      fi
+    else
+      lookup_status=$?
+      if (( lookup_status != 1 )); then
+        exit 1
+      fi
     fi
   fi
 
@@ -357,12 +498,14 @@ if ! release_matches_identity true || ! release_has_expected_assets; then
   exit 1
 fi
 
+latest_flag="$(resolve_latest_flag)"
+
 published=false
 for ((attempt = 1; attempt <= retry_attempts; attempt += 1)); do
   if gh release edit "$RELEASE_TAG" \
     --repo "$GITHUB_REPOSITORY" \
     --draft=false \
-    --latest; then
+    "$latest_flag"; then
     published=true
     break
   fi

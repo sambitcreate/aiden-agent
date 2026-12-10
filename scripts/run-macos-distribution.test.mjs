@@ -263,8 +263,10 @@ test("release assets stay draft-only until the complete update set is uploaded",
   assert.doesNotMatch(upload, /--latest/u);
 
   const publish = publisher.slice(publishDraft);
-  assert.match(publish, /--draft=false\s+\\\s+--latest/u);
+  assert.match(publish, /--draft=false\s+\\\s+"\$latest_flag"/u);
   assert.match(publish, /release_matches_identity false/u);
+  assert.match(publisher, /resolve_latest_flag\(\)/u);
+  assert.match(publisher, /--latest=false/u);
 });
 
 test("release publication checks deployed consumers before building", async () => {
@@ -279,7 +281,10 @@ test("release publication checks deployed consumers before building", async () =
 
   assert.match(workflow, /git ls-remote --tags origin/u);
   assert.doesNotMatch(workflow, /GITHUB_RUN_NUMBER|--allow-same-version/u);
-  assert.match(workflow, /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists"/u);
+  assert.match(
+    workflow,
+    /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+  );
   assert.match(workflow, /steps\.version\.outputs\.publish == 'true'/u);
   assert.ok(versionResolution >= 0 && versionResolution < dependencyInstall);
   for (const stepName of [

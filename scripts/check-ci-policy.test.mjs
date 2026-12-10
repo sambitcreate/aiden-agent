@@ -1294,7 +1294,27 @@ test("Pullfrog uses immutable action source and frozen local runtime with OIDC",
 });
 
 test("every release build and publisher requires main even on manual dispatch", async () => {
-  const { jobs } = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const parsedRelease = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const { jobs } = parsedRelease;
+  const pathsIgnore = parsedRelease.on?.push?.["paths-ignore"] ?? [];
+  assert.ok(
+    !pathsIgnore.includes(".github/workflows/release.yml"),
+    "release.yml must not ignore pushes to .github/workflows/release.yml",
+  );
+  for (const jobName of ["prepare", "release", "linux-release", "publish"]) {
+    const versionStep = jobs[jobName].steps.find((step) => step.id === "version");
+    assert.ok(versionStep, `release.yml:${jobName} must declare a version preflight step`);
+    assert.equal(
+      versionStep.env?.GH_TOKEN,
+      "${{ github.token }}",
+      `release.yml:${jobName} preflight must pass GH_TOKEN for draft identity checks`,
+    );
+    assert.match(
+      String(versionStep.run ?? ""),
+      /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+      `release.yml:${jobName} preflight must check GitHub release drafts`,
+    );
+  }
   const mainEnabled = "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}";
   const mainPublish =
     "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}";

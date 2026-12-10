@@ -92,13 +92,21 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
   retry, and ready states. A two-minute no-progress stall is cancelled and retried with bounded
   backoff. Installation starts only after the package and macOS updater handoff are ready, and
   never interrupts an open workspace or bypasses the existing quit barriers.
-- A failed or rerun job refuses to overwrite an existing tag. Staged workflow artifacts
+- A failed or rerun job refuses to overwrite an existing published tag or a draft targeting
+  another commit. Preflight checks both Git tags and GitHub Release drafts before spending builder
+  runners: a published tag completes as a green no-op, a draft targeting another commit fails
+  preflight immediately, and an unpublished draft owned by the same commit is recovered
+  automatically on rerun (`--prepare` and `--publish` reuse the draft and re-upload verified assets
+  with `--clobber` without manual draft deletion). Staged workflow artifacts
   (`release-macos-<run_id>-<run_attempt>` and `release-linux-<arch>-<run_id>-<run_attempt>`) and
   symbol maps are scoped to the workflow run and attempt, and `publish` binds the macOS producer's
   `artifact-name` output and stages each Linux architecture's newest attempt so partial and full
-  reruns never collide on immutable v4 artifact names. If no tag or draft was created, rerun
-  the same declared version. If a partial draft exists, inspect and remove only that exact failed
-  draft before retrying. Never manufacture a version from a workflow run number.
+  reruns never collide on immutable v4 artifact names. Publication promotes a release to GitHub's
+  `latest` pointer only when no prior release exists or its SemVer is greater than or equal to the
+  current `latest` release; older maintenance releases publish with `--latest=false` so
+  `releases/latest` is not downgraded. Pushing workflow hotfixes to `.github/workflows/release.yml`
+  on `main` triggers the release workflow (staying a green no-op when the declared tag already
+  exists). Never manufacture a version from a workflow run number.
 
 Local `npm run dist` builds do not embed a feed or perform automatic update checks. The release
 workflow opts in with `AIDEN_ENABLE_AUTO_UPDATES=1`.
