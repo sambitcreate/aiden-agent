@@ -9,11 +9,8 @@
  * unknown word gets an unknown-command line.
  */
 
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { CLI_COMMANDS, dispatchCommand } from "./commands.ts";
+import { CLI_COMMANDS } from "./command-help.ts";
 import { exitAfterFlush } from "./exit-after-flush.ts";
-import { migrateCliAzureConfig } from "./azure-config-migration.ts";
-import { migrateAidenMcpConfigOnce } from "./mcp.ts";
 
 /** The one line printed when the CLI starts in a folder that was deleted. */
 export const DELETED_WORKING_DIRECTORY_MESSAGE =
@@ -95,19 +92,38 @@ function currentDirectory(): string | undefined {
 export async function runCli(argv: string[], _appDir: string): Promise<void> {
   // Everything below reads the current folder (settings, migrations), so a
   // deleted one gets one plain line instead of `uv_cwd`.
-  if (currentDirectory() === undefined) {
+  const cwd = currentDirectory();
+  if (cwd === undefined) {
     console.error(DELETED_WORKING_DIRECTORY_MESSAGE);
     await exitAfterFlush(1);
   }
-  // Unknown words fail before any migration touches the agent directory.
+  // Unknown words fail before any migration or command module is imported.
   if (!CLI_COMMANDS.includes(argv[0] ?? "")) {
     console.error(unknownCommandMessage(argv[0]));
     await exitAfterFlush(1);
   }
   try {
-    migrateCliAzureConfig(getAgentDir());
+    const [
+      { getCliAgentDir },
+      { hasLegacyAzureConfig },
+      { probeLegacyMcpConfig },
+      { dispatchCommand },
+    ] = await Promise.all([
+      import("./agent-dir.ts"),
+      import("./azure-migration-probe.ts"),
+      import("./mcp-migration-probe.ts"),
+      import("./commands.ts"),
+    ]);
+    const agentDir = getCliAgentDir();
+    if (hasLegacyAzureConfig(agentDir, cwd!)) {
+      const { migrateCliAzureConfig } = await import("./azure-config-migration.ts");
+      migrateCliAzureConfig(agentDir, cwd!);
+    }
     try {
-      migrateAidenMcpConfigOnce(getAgentDir());
+      if (probeLegacyMcpConfig(agentDir)) {
+        const { migrateAidenMcpConfigOnce } = await import("./mcp-config-migration.ts");
+        migrateAidenMcpConfigOnce(agentDir);
+      }
     } catch (error) {
       // A pending legacy migration must not keep `aiden` from starting;
       // `aiden mcp` commands retry it and report the same error.
@@ -115,7 +131,7 @@ export async function runCli(argv: string[], _appDir: string): Promise<void> {
         `aiden: MCP migration deferred (${error instanceof Error ? error.message : String(error)})\n`,
       );
     }
-    if (await dispatchCommand(getAgentDir(), process.cwd(), argv))
+    if (await dispatchCommand(agentDir, cwd!, argv))
       await exitAfterFlush(Number(process.exitCode ?? 0));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

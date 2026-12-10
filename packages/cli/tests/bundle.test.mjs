@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { accessSync, constants, existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -104,6 +104,68 @@ test("the bundle ships no part of Pi's interactive, print or RPC CLI", () => {
   // Nor Pi's terminal themes or HTML export templates.
   assert.equal(existsSync(join(appDir, "src")), false);
   assert.equal(existsSync(join(appDir, "themes")), false);
+});
+
+test("cli-runtime and daemon-control closures exclude SDK, HTTP client, schema, TUI, and scheduler bundles", () => {
+  const chunksDir = join(appDir, "chunks");
+  const chunkFiles = readdirSync(chunksDir);
+  const findChunk = (prefix) => {
+    const match = chunkFiles.find((name) => name.startsWith(prefix) && name.endsWith(".js"));
+    assert.ok(match, `expected ${prefix}*.js in dist/app/chunks`);
+    return join(chunksDir, match);
+  };
+  const collectStaticClosure = (entryFile) => {
+    const visited = new Set();
+    const stack = [entryFile];
+    while (stack.length > 0) {
+      const file = stack.pop();
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const source = readFileSync(file, "utf-8");
+      for (const match of source.matchAll(
+        /(?:import|export)\s*(?:[^"'`]*?\s+from\s*)?["'](\.[^"']+)["']/g,
+      )) {
+        const target = resolve(dirname(file), match[1]);
+        if (target.endsWith(".js")) stack.push(target);
+      }
+    }
+    return [...visited];
+  };
+
+  const schedulesChunk = findChunk("schedules-");
+  const forbiddenMarkers = [
+    ["pi-ai", /@earendil-works\/pi-ai|pi-ai\/dist/u],
+    ["undici", /undici/u],
+    ["typebox", /@sinclair\/typebox|Kind\s*=\s*Symbol\.for\(["']TypeBox/u],
+    ["pi-tui", /@earendil-works\/pi-tui|pi-tui/u],
+    ["schedules.ts", /function\s+scheduleCommand\b|scheduled-codemode/u],
+  ];
+
+  for (const prefix of ["cli-runtime-", "daemon-control-"]) {
+    const entry = findChunk(prefix);
+    const closure = collectStaticClosure(entry);
+    assert.equal(
+      closure.includes(schedulesChunk),
+      false,
+      `${prefix} static closure must not include schedules chunk`,
+    );
+    let totalBytes = 0;
+    for (const file of closure) {
+      const source = readFileSync(file, "utf-8");
+      totalBytes += Buffer.byteLength(source, "utf-8");
+      for (const [label, pattern] of forbiddenMarkers) {
+        assert.doesNotMatch(
+          source,
+          pattern,
+          `${prefix} closure file ${file} must not include ${label}`,
+        );
+      }
+    }
+    assert.ok(
+      totalBytes < 100 * 1024,
+      `${prefix} static closure should stay under 100 KiB, got ${totalBytes} bytes`,
+    );
+  }
 });
 
 test("the speech worker ships beside the Silero VAD model it trims silence with", () => {
