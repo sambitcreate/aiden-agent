@@ -185,6 +185,7 @@ export {
 export {
   addProtectedAgentConfigRoots,
   isProtectedAgentConfigPath,
+  PROTECTED_AGENT_CONFIG_WRITE_MESSAGE,
   setProtectedAgentConfigRoots,
 } from "../../../main/services/protected-agent-config-paths.js";
 export { BOT_SUBAGENT_LIMIT_REACHED_RESULT } from "../../../main/services/subagents/subagent-supervisor-core.js";
@@ -342,7 +343,13 @@ export {
   tailscaleReady,
   waitForTailscaleAddress,
 } from "./reachability.ts";
-export { hooksCommand, hooksAdminCommand, startCliHooks, stopCliHooks } from "./hooks.ts";
+export {
+  cliHooksRoot,
+  hooksCommand,
+  hooksAdminCommand,
+  startCliHooks,
+  stopCliHooks,
+} from "./hooks.ts";
 export { createCliChatForks } from "./daemon-forks.ts";
 export {
   AIDEN_REMOTE_LEGACY_CAPABILITIES,
