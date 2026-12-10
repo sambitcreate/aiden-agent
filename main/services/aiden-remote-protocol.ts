@@ -2,6 +2,11 @@ import { parseChatInputSource } from "../../renderer/shared/chat-input-source.js
 import { sanitizeSubagentSnapshotText } from "../../renderer/shared/subagent-safe-text.js";
 import { normalizeSubagentModelText } from "./subagents/model-text.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
+import {
+  AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS,
+  normalizePrivateWireKey,
+  REMOTE_PRIVATE_BOT_WIRE_KEYS,
+} from "../shared/private-wire-keys.js";
 import { BOT_STARTER_INSTRUCTIONS } from "../../renderer/shared/bot-presets.js";
 import {
   parseAidenRemoteLiveVoiceEvent,
@@ -3241,98 +3246,7 @@ export interface AidenRemoteHostFeedFixtureEvent {
   payload: Record<string, unknown>;
 }
 
-export const AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS = new Set([
-  "authorization",
-  "credentialDigest",
-  "providerFingerprint",
-  "mcpServerBindings",
-  "folderPath",
-  "repositoryPath",
-  "worktreePath",
-  "worktreeGitDir",
-  "ownershipToken",
-  "worktreeDevice",
-  "worktreeInode",
-  "createdFromHead",
-  "canonicalPath",
-  "absolutePath",
-  "scriptPath",
-  "managedHomePath",
-  "managedWorkspacePath",
-  "workspacePath",
-  "botHomePath",
-  "systemPrompt",
-  "skillContent",
-  "skillContents",
-  "skillPath",
-  "skillPaths",
-  "providerCredential",
-  "mcpCredential",
-  "connectionCredential",
-  "authorizationHeader",
-  "providerHeaders",
-  "mcpHeaders",
-  "connectionHeaders",
-  "providerApiKey",
-  "mcpApiKey",
-  "connectionApiKey",
-  "credentialMaterial",
-  "assetFilename",
-  "avatarAssetFilename",
-  "temporaryAssetURL",
-  "temporaryURL",
-  "environment",
-  "stdout",
-  "stderr",
-  "modelResponseAliases",
-  "modelScope",
-  "watchdogGuidance",
-  "watchdogFindings",
-  "watchdogDigest",
-  "watchdogPrompt",
-  "watchdogReason",
-  "skipReason",
-  "stageHandoff",
-  "handoffText",
-  "workflowHandoff",
-  "replaySummary",
-  "replayStructuredOutputJson",
-  "definitionDigest",
-  "worktreeHeadSha",
-  "activeClaim",
-  "sanitizedPayloadJson",
-  "reusableAuthority",
-]);
-
-const AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS = new Set([
-  "credential",
-  "credentials",
-  "secret",
-  "secrets",
-  "apikey",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "header",
-  "headers",
-  "endpoint",
-  "path",
-  "prompt",
-  "instructions",
-  "openinggreeting",
-  "argument",
-  "arguments",
-  "args",
-  "toolargument",
-  "toolarguments",
-  "toolargs",
-  "result",
-  "results",
-  "toolresult",
-  "toolresults",
-  "reasoning",
-  "reasoningcontent",
-]);
+export { AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS };
 
 const AIDEN_REMOTE_PRIVATE_CHILD_PROJECTION_BASES = [
   "children",
@@ -3471,22 +3385,12 @@ const AIDEN_REMOTE_PRIVATE_BOT_FIXTURE_ROOTS = new Set([
   "botIssues",
 ]);
 
-function normalizedPrivateWireKey(key: string): string {
-  return key.replace(/[-_.\s]/gu, "").toLocaleLowerCase("en-US");
-}
-
 function isPrivateBotWireKey(key: string): boolean {
-  const normalized = normalizedPrivateWireKey(key);
-  return (
-    AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS.has(normalized) ||
-    [...AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS].some(
-      (forbidden) => normalizedPrivateWireKey(forbidden) === normalized,
-    )
-  );
+  return REMOTE_PRIVATE_BOT_WIRE_KEYS.has(normalizePrivateWireKey(key));
 }
 
 function isPrivateChildProjectionKey(key: string): boolean {
-  const normalized = normalizedPrivateWireKey(key);
+  const normalized = normalizePrivateWireKey(key);
   // A subagent run is never a public mobile resource. Reject all of its
   // obvious flattened variants without turning generic "agent" substrings
   // into a privacy signal.
@@ -3598,7 +3502,7 @@ const AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS = new Set([
 function assertNoPrivateSummaryProjectionFields(value: unknown, label: string): void {
   walkJsonEntries(value, (key, childPath) => {
     if (
-      AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS.has(normalizedPrivateWireKey(key)) ||
+      AIDEN_REMOTE_PRIVATE_CHAT_SUMMARY_KEYS.has(normalizePrivateWireKey(key)) ||
       isPrivateBotWireKey(key) ||
       isPrivateChildProjectionKey(key)
     ) {

@@ -1,4 +1,8 @@
 import { isRecord } from "../../../main/shared/guards.js";
+import {
+  BASE_PRIVATE_WIRE_KEYS,
+  normalizePrivateWireKey,
+} from "../../../main/shared/private-wire-keys.js";
 import { isHtmlArtifactTitle } from "../generative-ui.js";
 import {
   AIDEN_UI_CATALOG_VERSION,
@@ -7,84 +11,6 @@ import {
   type ChatUiVisualV1,
 } from "./types.js";
 
-/**
- * Keys the shipped Aiden Remote clients treat as private anywhere in a chat
- * response (iOS `normalizedPrivateKeys` and `forbiddenWireKeys`, Android's
- * private response validator, desktop's child-projection guard). A visual
- * carrying one would make an older phone reject the whole chat.
- */
-const PRIVATE_KEYS = new Set([
-  "credential",
-  "credentials",
-  "secret",
-  "secrets",
-  "apikey",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "header",
-  "headers",
-  "endpoint",
-  "path",
-  "prompt",
-  "instructions",
-  "openinggreeting",
-  "argument",
-  "arguments",
-  "args",
-  "toolargument",
-  "toolarguments",
-  "toolargs",
-  "result",
-  "results",
-  "toolresult",
-  "toolresults",
-  "reasoning",
-  "reasoningcontent",
-  "authorization",
-  "credentialdigest",
-  "providerfingerprint",
-  "mcpserverbindings",
-  "folderpath",
-  "repositorypath",
-  "worktreepath",
-  "worktreegitdir",
-  "ownershiptoken",
-  "worktreedevice",
-  "worktreeinode",
-  "createdfromhead",
-  "canonicalpath",
-  "absolutepath",
-  "scriptpath",
-  "environment",
-  "stdout",
-  "stderr",
-  "managedhomepath",
-  "managedworkspacepath",
-  "workspacepath",
-  "bothomepath",
-  "systemprompt",
-  "skillcontent",
-  "skillcontents",
-  "skillpath",
-  "skillpaths",
-  "providercredential",
-  "mcpcredential",
-  "connectioncredential",
-  "authorizationheader",
-  "providerheaders",
-  "mcpheaders",
-  "connectionheaders",
-  "providerapikey",
-  "mcpapikey",
-  "connectionapikey",
-  "credentialmaterial",
-  "assetfilename",
-  "avatarassetfilename",
-  "temporaryasseturl",
-  "temporaryurl",
-]);
-
 /** Any `child…`/`subagent…` compound is reserved for subagent projections. */
 const PRIVATE_PREFIXES = ["child", "subagent"];
 
@@ -92,8 +18,8 @@ const VISUAL_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
 const TOOL_CALL_ID = /^call-\d{1,9}$/u;
 
 export function isWireSafeKey(name: string): boolean {
-  const normalized = name.replace(/[-_.\s]/gu, "").toLowerCase();
-  if (PRIVATE_KEYS.has(normalized)) return false;
+  const normalized = normalizePrivateWireKey(name);
+  if (BASE_PRIVATE_WIRE_KEYS.has(normalized)) return false;
   return !PRIVATE_PREFIXES.some((prefix) => normalized.startsWith(prefix));
 }
 

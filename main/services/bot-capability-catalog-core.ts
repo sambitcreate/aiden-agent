@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { types as utilTypes } from "node:util";
 import { hasExactKeys } from "../shared/guards.js";
 import { isUnproxiedPlainObject, snapshotPlainRecord } from "../shared/plain-record.js";
+import { BASE_PRIVATE_WIRE_KEYS, normalizePrivateWireKey } from "../shared/private-wire-keys.js";
 import {
   botConnectionCapabilityIdentity,
   parseBotConnectionAccessIdentity,
@@ -44,79 +45,7 @@ export const BOT_ORDINARY_CAPABILITY_KINDS = [
 export type BotOrdinaryCapabilityKind = (typeof BOT_ORDINARY_CAPABILITY_KINDS)[number];
 
 const EXACT_SHA256 = /^[a-f0-9]{64}$/u;
-const PRIVATE_PUBLIC_KEYS = new Set([
-  "credential",
-  "credentials",
-  "secret",
-  "secrets",
-  "apikey",
-  "token",
-  "accesstoken",
-  "refreshtoken",
-  "header",
-  "headers",
-  "endpoint",
-  "path",
-  "prompt",
-  "instructions",
-  "openinggreeting",
-  "argument",
-  "arguments",
-  "args",
-  "toolargument",
-  "toolarguments",
-  "toolargs",
-  "result",
-  "results",
-  "toolresult",
-  "toolresults",
-  "reasoning",
-  "reasoningcontent",
-  "authorization",
-  "credentialdigest",
-  "providerfingerprint",
-  "mcpserverbindings",
-  "folderpath",
-  "repositorypath",
-  "worktreepath",
-  "worktreegitdir",
-  "ownershiptoken",
-  "worktreedevice",
-  "worktreeinode",
-  "createdfromhead",
-  "canonicalpath",
-  "absolutepath",
-  "scriptpath",
-  "managedhomepath",
-  "managedworkspacepath",
-  "workspacepath",
-  "bothomepath",
-  "systemprompt",
-  "skillcontent",
-  "skillcontents",
-  "skillpath",
-  "skillpaths",
-  "providercredential",
-  "mcpcredential",
-  "connectioncredential",
-  "authorizationheader",
-  "accessidentity",
-  "providerheaders",
-  "mcpheaders",
-  "connectionheaders",
-  "providerapikey",
-  "mcpapikey",
-  "connectionapikey",
-  "credentialmaterial",
-  "assetfilename",
-  "avatarassetfilename",
-  "temporaryasseturl",
-  "temporaryurl",
-  "environment",
-  "stdout",
-  "stderr",
-  "fingerprint",
-]);
+const PRIVATE_PUBLIC_KEYS = new Set([...BASE_PRIVATE_WIRE_KEYS, "accessidentity", "fingerprint"]);
 
 const UNSAFE_PUBLIC_TEXT = [
   /(?:^|[\s('"`])(?:~\/|\/(?:Users|Volumes|private|var|tmp|home|etc)\/)/u,
@@ -295,10 +224,6 @@ export interface BotCapabilityCatalogSnapshot {
   catalog: BotCapabilityCatalog;
   /** Main-only exact facts. This object must never cross IPC or Remote API. */
   resources: BotCapabilityCatalogResources;
-}
-
-function normalizeKey(value: string): string {
-  return value.replace(/[-_.\s]/gu, "").toLocaleLowerCase("en-US");
 }
 
 function assertPlainRecord(
@@ -1041,7 +966,7 @@ export function assertSafeBotCapabilityCatalogProjection(
     }
     if (!candidate || typeof candidate !== "object") return;
     for (const [key, child] of Object.entries(candidate as Record<string, unknown>)) {
-      if (PRIVATE_PUBLIC_KEYS.has(normalizeKey(key))) {
+      if (PRIVATE_PUBLIC_KEYS.has(normalizePrivateWireKey(key))) {
         throw new Error("Bot capability catalog contains private main-process data.");
       }
       visit(child);
