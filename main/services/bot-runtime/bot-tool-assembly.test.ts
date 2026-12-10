@@ -254,7 +254,7 @@ test("a scheduled Bot turn declares the same tools but cannot call its own routi
     (await deps.checkPolicy("bot-1", "routines", { ...call, requestIds: ["person:one"] })).allowed,
     true,
   );
-  for (const requestId of ["routine:task-1:fire-1"]) {
+  for (const requestId of ["routine:task-1:fire-1", "tg:one"]) {
     const decision = await deps.checkPolicy("bot-1", "routines", {
       ...call,
       requestIds: [requestId],
@@ -1351,6 +1351,7 @@ test("the person's own rule hands off in their words", async () => {
 test("on an unattended turn a rule never waits: it blocks with what the person needs to do", async () => {
   for (const [requestId, behavior, baseline, expected] of [
     ["routine:daily", "hand_off", true, ruleUnattendedBlock(PURCHASE_LABEL)],
+    ["tg:42", "hand_off", true, ruleUnattendedBlock(PURCHASE_LABEL)],
     ["routine:daily", "ask", false, ruleAskUnattendedBlock(PURCHASE_LABEL)],
   ] as const) {
     let handoffAsked = false;
@@ -1430,7 +1431,7 @@ test("with routines going ahead, a routine runs an Ask first step without a card
   }
 });
 
-test("routines going ahead never lowers a hand-off, Computer Use on the person's Mac or a chat", async () => {
+test("routines going ahead never lowers a hand-off, Computer Use on the person's Mac, a chat or a retired-channel input", async () => {
   // A Hand off to me rule still blocks with what the person needs to do.
   const handOff = await goAheadTurn(
     {
@@ -1485,6 +1486,19 @@ test("routines going ahead never lowers a hand-off, Computer Use on the person's
     chat.turn.deps.approvals.map((request) => request.summary),
     [`Rule · ${PURCHASE_LABEL} — ${BOT_COMPUTER_TOOL_NAME}`],
   );
+
+  // An input kept from a removed channel is not a routine: still blocked.
+  const retired = await goAheadTurn(
+    {
+      rules: () => rulesWith("ask"),
+      baseline: false,
+      toolName: BOT_COMPUTER_TOOL_NAME,
+      routinesGoAhead: () => true,
+    },
+    "tg:42",
+  );
+  assert.equal(retired.turn.computer.executions.length, 0);
+  assert.ok(resultText(retired.results[0]).includes(ruleAskUnattendedBlock(PURCHASE_LABEL)));
 
   // Off (the default), a routine's Ask first step is skipped as before.
   const off = await goAheadTurn(
@@ -1883,7 +1897,7 @@ test("message_bot is offered only for a person or an eligible hop-1 turn", async
     );
   }
   // Declared on every turn so the tool list holds; the call is refused where the turn can't send.
-  for (const id of [`bot:J:2:${d}`, `botreply:${d}`, "routine:x:1"]) {
+  for (const id of [`bot:J:2:${d}`, `botreply:${d}`, "routine:x:1", "tg:x"]) {
     assert.ok(
       (await deps.currentTools({ id: "bot-1" } as never, { requestId: id })).some(
         (e) => e.tool.name === "message_bot",

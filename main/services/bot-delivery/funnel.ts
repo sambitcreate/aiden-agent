@@ -35,7 +35,7 @@ export interface BotDeliveryInput {
   /** Host-derived notification preference from the accepted originating task. */
   quiet?: boolean;
   /** Host-only original identity fence; never persisted in a delivery row. */
-  publication?: { incarnation?: string; assertCurrent(): Promise<void> };
+  publication?: { assertCurrent(): Promise<void> };
 }
 
 export interface BotDeliveryGate {
@@ -82,7 +82,7 @@ export function createBotDeliveryFunnel(deps: {
   peerPublication?(
     botId: string,
     rootId: string,
-  ): Promise<{ incarnation?: string; assertCurrent(): Promise<void> } | undefined>;
+  ): Promise<{ assertCurrent(): Promise<void> } | undefined>;
   peerSettled?(botId: string, rootId: string): Promise<void>;
   peerPending?(botId: string, rootId: string): Promise<void>;
   /** The Bot's name for a digest's title; falls back to "Your Bot". */
@@ -127,11 +127,9 @@ export function createBotDeliveryFunnel(deps: {
       const original = input.publication,
         first = await deps.peerPublication!(row.botId, rowRoots(row)[0]!);
       if (!first) throw new Error("This peer result belongs to a retired Bot.");
-      const incarnation = original?.incarnation ?? first.incarnation;
       input = {
         ...input,
         publication: {
-          ...(incarnation ? { incarnation } : {}),
           assertCurrent: async () => {
             await original?.assertCurrent();
             await storedPublication.assertCurrent();

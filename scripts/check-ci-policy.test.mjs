@@ -3712,7 +3712,7 @@ test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF help
       assert.deepEqual(
         loggedTargets,
         expectedBinaries.map((target) => target.replace("/opt/Aiden Agent", installRoot)),
-        `${label}: must check main binary and all 8 ELF helpers`,
+        `${label}: must check main binary and every ELF helper`,
       );
 
       for (const missingTarget of ["aiden-agent", "Helpers/aiden-subagent-shell-runner"]) {
