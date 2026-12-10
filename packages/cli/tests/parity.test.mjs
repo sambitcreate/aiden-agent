@@ -168,6 +168,108 @@ test("CLI new-protocol metadata with a recycled live pid is reclaimable", (t) =>
   release();
 });
 
+test("acquireLeaseAsync enforces cross-process and same-process exclusivity and reclaims stale flock-v1 metadata", async (t) => {
+  const dir = temporary(t),
+    file = join(dir, "async-held.json"),
+    lock = `${file}.lock`,
+    result = join(dir, "result");
+  mkdirSync(lock);
+  api.atomicJson(join(lock, "owner.json"), { pid: process.pid, startedAt: 1 });
+  await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+  api.atomicJson(join(lock, "owner.json"), {
+    protocol: "flock-v1",
+    pid: process.pid,
+    startedAt: 1,
+  });
+  const release = await api.acquireLeaseAsync(file);
+  const child = spawn(
+    process.execPath,
+    [join(pkg, "tests", "fixtures", "lease-child.mjs"), "plain", file, "", "", result],
+    { stdio: "ignore" },
+  );
+  try {
+    assert.equal(statSync(api.leaseGuardPath(file)).mode & 0o777, 0o600);
+    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
+    await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+    const deadline = Date.now() + 20_000;
+    let outcome = "";
+    while (!outcome) {
+      if (existsSync(result)) outcome = readFileSync(result, "utf8");
+      if (Date.now() > deadline)
+        throw new Error("The competing process did not finish acquisition");
+      if (!outcome) await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    }
+    assert.match(outcome, /^contended:/);
+  } finally {
+    await release();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
+  }
+  const reacquired = await api.acquireLeaseAsync(file);
+  await reacquired();
+});
+
+test("JsonStore writes compact JSON for machine ledgers and indented JSON for user configs", async (t) => {
+  const dir = temporary(t);
+  const configFile = join(dir, "config.json");
+  const ledgerFile = join(dir, "ledger.json");
+  const configStore = new api.JsonStore(configFile, {});
+  const ledgerStore = new api.JsonStore(ledgerFile, {}, { compact: true });
+  await configStore.save({ enabled: true, nested: { count: 2 } });
+  await ledgerStore.save({ enabled: true, nested: { count: 2 } });
+  const configText = readFileSync(configFile, "utf8");
+  const ledgerText = readFileSync(ledgerFile, "utf8");
+  assert.equal(configText.includes("\n  "), true);
+  assert.equal(configText.endsWith("\n"), true);
+  assert.equal(ledgerText.includes("\n"), false);
+  assert.deepEqual(JSON.parse(ledgerText), { enabled: true, nested: { count: 2 } });
+  assert.equal(statSync(configFile).mode & 0o777, 0o600);
+  assert.equal(statSync(ledgerFile).mode & 0o777, 0o600);
+
+  await api.recordUsage(dir, "chat", {
+    role: "assistant",
+    provider: "test",
+    model: "m1",
+    timestamp: Date.UTC(2026, 10, 2, 12),
+    stopReason: "stop",
+    content: [],
+    usage: {
+      input: 5,
+      output: 3,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 8,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+    },
+  });
+  const usageText = readFileSync(join(dir, "usage.json"), "utf8");
+  assert.equal(usageText.includes("\n"), false);
+  assert.equal(statSync(join(dir, "usage.json")).mode & 0o777, 0o600);
+});
+
+test("accessForAsync and accessForWorkspaceAsync revalidate live disk grants and folder moves", async (t) => {
+  const dir = temporary(t);
+  const folder = join(dir, "project");
+  const moved = join(dir, "project-moved");
+  mkdirSync(folder);
+  const id = api.workspaceId(folder);
+  await api.workspaceStore(dir).save([{ id, name: "project", folderPath: folder, access: "full" }]);
+  assert.equal(await api.accessForAsync(dir, folder), "full");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "full");
+
+  await api.workspaceStore(dir).save([{ id, name: "project", folderPath: folder, access: "none" }]);
+  assert.equal(await api.accessForAsync(dir, folder), "none");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
+
+  await api.workspaceStore(dir).save([{ id, name: "project", folderPath: folder, access: "full" }]);
+  renameSync(folder, moved);
+  assert.equal(await api.accessForAsync(dir, folder), "none");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
+});
+
 test("CLI lease reclaims null owner metadata under a free guard", (t) => {
   const dir = temporary(t),
     file = join(dir, "writer.json"),
@@ -1624,11 +1726,12 @@ test("a turn's usage recorded as one batch leaves the same ledger as recording e
 });
 
 test("a turn's usage batch survives a transient ledger failure without losing or doubling records", async (t) => {
-  const nodeFs = createRequire(import.meta.url)("node:fs");
-  const { readFileSync: originalRead, openSync: originalOpen } = nodeFs;
+  const nodeFsPromises = createRequire(import.meta.url)("node:fs/promises");
+  const { readFile: originalRead, open: originalOpen, rm: originalRemove } = nodeFsPromises;
   t.after(() => {
-    nodeFs.readFileSync = originalRead;
-    nodeFs.openSync = originalOpen;
+    nodeFsPromises.readFile = originalRead;
+    nodeFsPromises.open = originalOpen;
+    nodeFsPromises.rm = originalRemove;
     syncBuiltinESMExports();
   });
   const message = (model) => ({
@@ -1650,19 +1753,19 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   const turn = [message("one"), message("two"), message("three")];
   const expected = temporary(t);
   await api.recordUsages(expected, "chat", turn);
-  const ledger = (dir) => JSON.parse(originalRead(join(dir, "usage.json"), "utf8"));
+  const ledger = (dir) => JSON.parse(readFileSync(join(dir, "usage.json"), "utf8"));
 
   // The batch's read fails once; every message is still recorded.
   const readFails = temporary(t);
   let reads = 0;
-  nodeFs.readFileSync = (path, ...rest) => {
+  nodeFsPromises.readFile = async (path, ...rest) => {
     if (String(path) === join(readFails, "usage.json") && ++reads === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalRead(path, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(readFails, "chat", turn);
-  nodeFs.readFileSync = originalRead;
+  nodeFsPromises.readFile = originalRead;
   syncBuiltinESMExports();
   assert.equal(reads > 1, true, "the records were retried after the failed read");
   assert.deepEqual(ledger(readFails), ledger(expected));
@@ -1670,14 +1773,14 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   // The write fails after its rename (the directory fsync); the turn is not counted twice.
   const syncFails = temporary(t);
   let syncs = 0;
-  nodeFs.openSync = (path, flags, ...rest) => {
+  nodeFsPromises.open = async (path, flags, ...rest) => {
     if (String(path) === syncFails && flags === "r" && ++syncs === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalOpen(path, flags, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(syncFails, "chat", turn);
-  nodeFs.openSync = originalOpen;
+  nodeFsPromises.open = originalOpen;
   syncBuiltinESMExports();
   assert.equal(syncs, 1);
   assert.deepEqual(ledger(syncFails), ledger(expected));
@@ -1688,20 +1791,20 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   const unverifiable = temporary(t);
   let unverifiableSyncs = 0,
     unverifiableReads = 0;
-  nodeFs.openSync = (path, flags, ...rest) => {
+  nodeFsPromises.open = async (path, flags, ...rest) => {
     if (String(path) === unverifiable && flags === "r" && ++unverifiableSyncs === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalOpen(path, flags, ...rest);
   };
-  nodeFs.readFileSync = (path, ...rest) => {
+  nodeFsPromises.readFile = async (path, ...rest) => {
     if (String(path) === join(unverifiable, "usage.json") && ++unverifiableReads === 2)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalRead(path, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(unverifiable, "chat", turn);
-  nodeFs.openSync = originalOpen;
-  nodeFs.readFileSync = originalRead;
+  nodeFsPromises.open = originalOpen;
+  nodeFsPromises.readFile = originalRead;
   syncBuiltinESMExports();
   assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
   assert.deepEqual(ledger(unverifiable), ledger(expected));
@@ -1709,10 +1812,9 @@ test("a turn's usage batch survives a transient ledger failure without losing or
 
   // Releasing the lease fails after a successful write; the turn is not counted twice.
   const releaseFails = temporary(t);
-  const originalRemove = nodeFs.rmSync;
   let removals = 0;
-  nodeFs.rmSync = (target, ...rest) => {
-    const result = originalRemove(target, ...rest);
+  nodeFsPromises.rm = async (target, ...rest) => {
+    const result = await originalRemove(target, ...rest);
     if (String(target) === join(releaseFails, "usage-writer.lock") && ++removals === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return result;
@@ -1721,7 +1823,7 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   try {
     await api.recordUsages(releaseFails, "chat", turn);
   } finally {
-    nodeFs.rmSync = originalRemove;
+    nodeFsPromises.rm = originalRemove;
     syncBuiltinESMExports();
   }
   assert.equal(removals, 1, "no record was retried after the batch was written");

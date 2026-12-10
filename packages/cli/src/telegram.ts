@@ -14,7 +14,7 @@ import { createTelegramOwnershipLease } from "../../../main/services/telegram/te
 import { JsonStore, acquireLease } from "./state.ts";
 import { insightCredentials } from "./credentials.ts";
 import { createCliModelRuntime } from "./providers.ts";
-import { workspaceStore, accessFor } from "./workspaces.ts";
+import { workspaceStore, accessFor, accessForAsync } from "./workspaces.ts";
 import { createDaemonChats } from "./daemon-chats.ts";
 
 const settingsStore = (root: string) => new JsonStore<AppSettings>(join(root, "telegram.json"), {});
@@ -29,7 +29,11 @@ export function createCliTelegram(
   apiOverride?: TelegramBotApi,
 ) {
   const settings = settingsStore(agentDir),
-    offsets = new JsonStore<{ lastUpdateId?: number }>(join(agentDir, "telegram-runtime.json"), {});
+    offsets = new JsonStore<{ lastUpdateId?: number }>(
+      join(agentDir, "telegram-runtime.json"),
+      {},
+      { compact: true },
+    );
   const getToken = tokenFor(agentDir);
   const config: TelegramConfig = {
     getSettings: () => settings.load(),
@@ -84,10 +88,15 @@ export function createCliTelegram(
     info: () => {},
     acquireOwnership: () => ownership.acquire(),
     releaseOwnership: () => ownership.release(),
-    listWorkspaces: async () =>
-      (await workspaceStore(agentDir).load()).filter(
-        (item) => accessFor(agentDir, item.folderPath) === "full",
-      ),
+    listWorkspaces: async () => {
+      const workspaces = await workspaceStore(agentDir).load();
+      const allowed = await Promise.all(
+        workspaces.map(async (item) =>
+          (await accessForAsync(agentDir, item.folderPath)) === "full" ? item : null,
+        ),
+      );
+      return allowed.filter((item): item is NonNullable<typeof item> => item !== null);
+    },
     listModels: async () =>
       (await createCliModelRuntime(agentDir)).getAvailableSnapshot().map((model) => ({
         providerId: model.provider,
@@ -104,7 +113,7 @@ export function createCliTelegram(
       resolveThinkingLevel: async () => (await settings.load()).telegramThinkingLevel,
       resolveWorkspace: async (id) => {
         const item = (await workspaceStore(agentDir).load()).find((item) => item.id === id);
-        return item && accessFor(agentDir, item.folderPath) === "full"
+        return item && (await accessForAsync(agentDir, item.folderPath)) === "full"
           ? { kind: "project", workspaceId: item.id }
           : { kind: "stale" };
       },

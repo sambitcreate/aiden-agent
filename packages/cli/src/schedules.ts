@@ -47,9 +47,9 @@ import { remoteDaemonCommand } from "./daemon-control.ts";
 import { createCliMcpPool, storeFor } from "./mcp.ts";
 import { createCliModelRuntime } from "./providers.ts";
 import { runScheduledInference } from "./scheduled-inference.ts";
-import { JsonStore, acquireLease, readJson } from "./state.ts";
+import { JsonStore, acquireLease, readJsonAsync } from "./state.ts";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
-import { accessFor, assertCliWorkspaceFolderPresent, workspaceStore } from "./workspaces.ts";
+import { accessForAsync, assertCliWorkspaceFolderPresent, workspaceStore } from "./workspaces.ts";
 
 export interface CodemodeStateEntry {
   state?: unknown;
@@ -346,7 +346,7 @@ async function withCodemodeTools<T>(
         throw new Error("Register and select a workspace before running a schedule.");
       }
       await assertCliWorkspaceFolderPresent(workspace, "scheduled");
-      const currentAccess = accessFor(agentDir, workspace.folderPath);
+      const currentAccess = await accessForAsync(agentDir, workspace.folderPath);
       if (options.strictLive) {
         if (workspace.access !== "full" || currentAccess !== "full") {
           throw new Error("Unattended work requires the workspace's explicit full access tier.");
@@ -552,7 +552,7 @@ export function createCliScheduler(agentDir: string) {
   baseService = createScheduleServiceCore({
     store,
     globallyEnabled: async () =>
-      readJson<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {})
+      (await readJsonAsync<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {}))
         .scheduledTasksEnabled !== false,
     broadcast: () => {},
     warn: (message) => process.stderr.write(message + "\n"),
@@ -595,8 +595,11 @@ export function createCliScheduler(agentDir: string) {
             throw new Error("Register and select a workspace before running a schedule.");
           await assertCliWorkspaceFolderPresent(workspace, "scheduled");
           // The presence check skips No Access workspaces, so refuse a persisted tier other than full before
-          // `accessFor` resolves a folder that may be gone and would surface its path in a raw ENOENT.
-          if (workspace.access !== "full" || accessFor(agentDir, workspace.folderPath) !== "full")
+          // `accessForAsync` resolves a folder that may be gone and would surface its path in a raw ENOENT.
+          if (
+            workspace.access !== "full" ||
+            (await accessForAsync(agentDir, workspace.folderPath)) !== "full"
+          )
             throw new Error("Unattended work requires the workspace's explicit full access tier.");
           if (task.mode === "script") {
             if (task.permission !== "full")
@@ -699,7 +702,7 @@ export function createCliScheduler(agentDir: string) {
                 );
                 if (
                   current?.folderPath !== workspace.folderPath ||
-                  accessFor(agentDir, workspace.folderPath) !== "full" ||
+                  (await accessForAsync(agentDir, workspace.folderPath)) !== "full" ||
                   (await providerFingerprint(agentDir, task.providerId, task.model)) !==
                     task.providerFingerprint
                 )
@@ -1077,7 +1080,7 @@ export function createCliScheduler(agentDir: string) {
       if (
         !workspace ||
         workspace.access !== "full" ||
-        accessFor(agentDir, workspace.folderPath) !== "full"
+        (await accessForAsync(agentDir, workspace.folderPath)) !== "full"
       ) {
         throw new Error("Script tasks require a registered workspace with Full access.");
       }

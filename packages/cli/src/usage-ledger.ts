@@ -9,13 +9,13 @@ import {
 } from "../../../main/services/usage-store-core.js";
 import { reportedTokens } from "../../../main/services/usage-accounting.js";
 import { MAX_ADVISOR_ATTEMPTS } from "../../../main/services/advisor-attempt-store.js";
-import { acquireLease, atomicJson, readJson } from "./state.ts";
+import { acquireLeaseAsync, atomicJsonAsync, readJsonAsync } from "./state.ts";
 
 function ledger(agentDir: string) {
   const file = join(agentDir, "usage.json");
   return createUsageStore({
-    load: async () => readJson(file, createEmptyUsageDatabase()),
-    save: async (value) => atomicJson(file, value),
+    load: () => readJsonAsync(file, createEmptyUsageDatabase()),
+    save: (value) => atomicJsonAsync(file, value, { compact: true }),
   });
 }
 const tails = new Map<string, Promise<unknown>>();
@@ -121,10 +121,10 @@ function applyUsageRecords(
   const operation = (tails.get(agentDir) ?? Promise.resolve())
     .catch(() => undefined)
     .then(async () => {
-      const release = acquireLease(join(agentDir, "usage-writer"));
+      const release = await acquireLeaseAsync(join(agentDir, "usage-writer"));
       try {
         const file = join(agentDir, "usage.json");
-        const database = await readJson(file, {
+        const database = await readJsonAsync(file, {
           ...createEmptyUsageDatabase(),
           accountedAttempts: [] as string[],
         });
@@ -160,26 +160,28 @@ function applyUsageRecords(
         };
         write.mayHaveLanded = true;
         try {
-          atomicJson(file, next);
+          await atomicJsonAsync(file, next, { compact: true });
         } catch (error) {
           // A failure after the rename (the directory fsync) leaves the new
           // ledger in place; only a read-back showing the old ledger proves the
           // write did not land and a retry is safe.
-          const landed = writeLanded(file, next);
+          const landed = await writeLanded(file, next);
           if (landed === "landed") return;
           if (landed === "absent") write.mayHaveLanded = false;
           throw error;
         }
       } finally {
-        release();
+        await release();
       }
     });
   tails.set(agentDir, operation);
   return operation;
 }
-function writeLanded(file: string, value: unknown): "landed" | "absent" | "unknown" {
+async function writeLanded(file: string, value: unknown): Promise<"landed" | "absent" | "unknown"> {
   try {
-    return JSON.stringify(readJson(file, null)) === JSON.stringify(value) ? "landed" : "absent";
+    return JSON.stringify(await readJsonAsync(file, null)) === JSON.stringify(value)
+      ? "landed"
+      : "absent";
   } catch {
     return "unknown";
   }
