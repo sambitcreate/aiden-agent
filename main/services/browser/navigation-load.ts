@@ -34,10 +34,41 @@
 const ERR_ABORTED = -3;
 const ERR_FAILED = -2;
 
+type DidStartNavigationDetails = {
+  url: string;
+  isSameDocument: boolean;
+  isMainFrame: boolean;
+};
+
+type DidFailLoadListener = (
+  event: unknown,
+  errorCode: number,
+  errorDescription: string,
+  validatedUrl: string,
+  isMainFrame: boolean,
+) => void;
+
+type BrowserLoadSimpleEvent =
+  | "did-navigate"
+  | "did-navigate-in-page"
+  | "did-finish-load"
+  | "did-stop-loading"
+  | "destroyed";
+
 /** The Electron `WebContents` surface this waiter uses. */
 export interface BrowserLoadTarget {
-  on(event: string, listener: (...args: any[]) => void): unknown;
-  removeListener(event: string, listener: (...args: any[]) => void): unknown;
+  on(
+    event: "did-start-navigation",
+    listener: (details: DidStartNavigationDetails) => void,
+  ): unknown;
+  on(event: "did-fail-load", listener: DidFailLoadListener): unknown;
+  on(event: BrowserLoadSimpleEvent, listener: () => void): unknown;
+  removeListener(
+    event: "did-start-navigation",
+    listener: (details: DidStartNavigationDetails) => void,
+  ): unknown;
+  removeListener(event: "did-fail-load", listener: DidFailLoadListener): unknown;
+  removeListener(event: BrowserLoadSimpleEvent, listener: () => void): unknown;
   loadURL(url: string): Promise<void>;
   isLoadingMainFrame(): boolean;
 }
@@ -69,77 +100,79 @@ export function loadBrowserUrl(contents: BrowserLoadTarget, url: string): Promis
     let heldFailure: LoadFailure | undefined;
     let heldNative: unknown;
     const holding = () => replacedLoading && !started;
-    const listeners: Array<[string, (...args: any[]) => void]> = [];
-    const listen = (event: string, listener: (...args: any[]) => void) => {
-      listeners.push([event, listener]);
-      contents.on(event, listener);
-    };
+    const cleanups: Array<() => void> = [];
     const settle = (error?: unknown) => {
       if (settled) return;
       settled = true;
-      for (const [event, listener] of listeners) contents.removeListener(event, listener);
+      for (const cleanup of cleanups.splice(0)) cleanup();
       if (error) reject(error);
       else resolve();
     };
     const finish = () => settle(failure ? loadError(failure) : undefined);
-    listen(
-      "did-start-navigation",
-      (_event, startedUrl: string, isSameDocument: boolean, isMainFrame: boolean) => {
-        if (!isMainFrame) return;
-        if (!started) {
-          // This call's own navigation is the first main-frame start after it.
-          started = true;
-          sameDocument = isSameDocument;
-          // Whatever failed before this start was the replaced document's.
-          heldFailure = undefined;
-          heldNative = undefined;
-        } else if (!isSameDocument) {
-          settle(
-            loadError({ errorCode: ERR_ABORTED, errorDescription: "ERR_ABORTED", url: startedUrl }),
-          );
-        }
-      },
-    );
-    listen("did-navigate", () => {
+    const onDidStartNavigation = (details: DidStartNavigationDetails) => {
+      if (!details.isMainFrame) return;
+      if (!started) {
+        // This call's own navigation is the first main-frame start after it.
+        started = true;
+        sameDocument = details.isSameDocument;
+        // Whatever failed before this start was the replaced document's.
+        heldFailure = undefined;
+        heldNative = undefined;
+      } else if (!details.isSameDocument) {
+        settle(
+          loadError({ errorCode: ERR_ABORTED, errorDescription: "ERR_ABORTED", url: details.url }),
+        );
+      }
+    };
+    contents.on("did-start-navigation", onDidStartNavigation);
+    cleanups.push(() => contents.removeListener("did-start-navigation", onDidStartNavigation));
+    const onDidNavigate = () => {
       if (started && !sameDocument) committed = true;
-    });
-    listen("did-navigate-in-page", () => {
+    };
+    contents.on("did-navigate", onDidNavigate);
+    cleanups.push(() => contents.removeListener("did-navigate", onDidNavigate));
+    const onDidNavigateInPage = () => {
       if (started && sameDocument) finish();
-    });
-    listen(
-      "did-fail-load",
-      (
-        _event,
-        errorCode: number,
-        errorDescription: string,
-        validatedUrl: string,
-        isMainFrame: boolean,
-      ) => {
-        if (!isMainFrame) return;
-        if (holding()) {
-          heldFailure ??= { errorCode, errorDescription, url: validatedUrl };
-          return;
-        }
-        // The replaced document's load abort, delivered after this navigation began.
-        if (started && !sameDocument && !committed && errorCode === ERR_ABORTED) return;
-        failure ??= { errorCode, errorDescription, url: validatedUrl };
-        if (!started) finish();
-      },
-    );
-    listen("did-finish-load", () => {
+    };
+    contents.on("did-navigate-in-page", onDidNavigateInPage);
+    cleanups.push(() => contents.removeListener("did-navigate-in-page", onDidNavigateInPage));
+    const onDidFailLoad: DidFailLoadListener = (
+      _event,
+      errorCode,
+      errorDescription,
+      validatedUrl,
+      isMainFrame,
+    ) => {
+      if (!isMainFrame) return;
+      if (holding()) {
+        heldFailure ??= { errorCode, errorDescription, url: validatedUrl };
+        return;
+      }
+      // The replaced document's load abort, delivered after this navigation began.
+      if (started && !sameDocument && !committed && errorCode === ERR_ABORTED) return;
+      failure ??= { errorCode, errorDescription, url: validatedUrl };
+      if (!started) finish();
+    };
+    contents.on("did-fail-load", onDidFailLoad);
+    cleanups.push(() => contents.removeListener("did-fail-load", onDidFailLoad));
+    const onDidFinishLoad = () => {
       if (holding()) return;
       // Before this navigation commits, a finished load is the replaced document's.
       if (started && !sameDocument && !committed && !failure) return;
       finish();
-    });
+    };
+    contents.on("did-finish-load", onDidFinishLoad);
+    cleanups.push(() => contents.removeListener("did-finish-load", onDidFinishLoad));
     const stopped = () => {
       if (holding() && !heldFailure && heldNative) return settle(heldNative);
       if (holding()) failure ??= heldFailure;
       failure ??= { errorCode: ERR_FAILED, errorDescription: "ERR_FAILED", url };
       finish();
     };
-    listen("did-stop-loading", stopped);
-    listen("destroyed", stopped);
+    contents.on("did-stop-loading", stopped);
+    cleanups.push(() => contents.removeListener("did-stop-loading", stopped));
+    contents.on("destroyed", stopped);
+    cleanups.push(() => contents.removeListener("destroyed", stopped));
     try {
       // Electron's own promise carries only failures that precede any navigation
       // (for example, a rejected URL); after one starts, the listeners above decide.

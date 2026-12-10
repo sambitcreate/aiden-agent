@@ -617,13 +617,8 @@ void app
     let fieldNavigation = 0,
       readyFieldNavigation = -1;
     let inspectedNavigation: number | undefined;
-    const fieldNavigationStarted = (
-      _event: unknown,
-      _url: string,
-      inPlace: boolean,
-      isMainFrame: boolean,
-    ) => {
-      if (isMainFrame && !inPlace) fieldNavigation += 1;
+    const fieldNavigationStarted = (details: { isSameDocument: boolean; isMainFrame: boolean }) => {
+      if (details.isMainFrame && !details.isSameDocument) fieldNavigation += 1;
     };
     botContents.on("did-start-navigation", fieldNavigationStarted);
     let beforeNextReadReturns: (() => Promise<void>) | undefined;

@@ -162,8 +162,8 @@ async function createQuickChatWindow(): Promise<BrowserWindow> {
   const url = getWindowUrl("quick-chat.html");
   quickChatUrl = url;
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  window.webContents.on("will-navigate", (event, destination) => {
-    if (destination !== quickChatUrl) event.preventDefault();
+  window.webContents.on("will-navigate", (event) => {
+    if (event.url !== quickChatUrl) event.preventDefault();
   });
   logger.info("quick-chat", "Loading floating chat starter window", { url });
   void window.loadURL(url);

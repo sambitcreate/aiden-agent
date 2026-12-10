@@ -406,15 +406,15 @@ function createOverlay(display: OverlayDisplay): Overlay {
     mainWindowAccess?.openExternal(url);
     return { action: "deny" };
   });
-  window.webContents.on("will-navigate", (event, destination) => {
-    if (destination === overlayUrl) return;
+  window.webContents.on("will-navigate", (event) => {
+    if (event.url === overlayUrl) return;
     // An in-page link stays an in-page link; never hand the overlay's own page to the browser.
-    if (withoutFragment(destination) === withoutFragment(overlayUrl)) {
+    if (withoutFragment(event.url) === withoutFragment(overlayUrl)) {
       event.preventDefault();
       return;
     }
     event.preventDefault();
-    mainWindowAccess?.openExternal(destination);
+    mainWindowAccess?.openExternal(event.url);
   });
   window.webContents.on("will-redirect", (event) => event.preventDefault());
   void window.loadURL(overlayUrl);
