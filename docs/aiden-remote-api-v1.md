@@ -848,7 +848,7 @@ A host announces `chat-visual-viewer-v1` when it ships the viewer bundle (`npm r
 
 ## Bot hand-offs and pause, revision 37 (`bot:handoffs`)
 
-The host keeps the revision in one constant (`AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION`). Revision 40 (provisional; re-claimed at merge after whatever `main` holds then, in `AIDEN_REMOTE_BOT_HANDOFF_NOTE_CONTRACT_REVISION`) adds `takesNote` to the card, below, behind its own opt-in, `bot:handoff-notes`. Revision 37 shipped in v0.61.0, whose closed card decoder refuses a key it does not know, so the host sends `takesNote` only to a device that holds both `bot:handoffs` and `bot:handoff-notes`; every other holder gets the revision 37 card, and the password-or-code rule still refuses a note sent with its answer. A host lists `bot:handoff-notes` in `serverCapabilities` exactly when it lists `bot:handoffs`, and changing what a device holds changes its session streams only when they next open. Revision 43 (provisional, in `AIDEN_REMOTE_BOT_HANDOFF_ON_MAC_CONTRACT_REVISION`) adds `onMac` the same way, behind `bot:handoff-on-mac`: a Bot may hand over a step in its own browser or on its own computer (the `hand_off` tool's `where`, or a rule that stopped its browser or computer tool), and such a card never carries `open` for any device, because the page is the Bot's, not the person's.
+The host keeps the revision in one constant (`AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION`). Revision 40 adds `takesNote` to the card, below, behind its own opt-in, `bot:handoff-notes`. Revision 37 shipped in v0.61.0, whose closed card decoder refuses a key it does not know, so the host sends `takesNote` only to a device that holds both `bot:handoffs` and `bot:handoff-notes`; every other holder gets the revision 37 card, and the password-or-code rule still refuses a note sent with its answer. A host lists `bot:handoff-notes` in `serverCapabilities` exactly when it lists `bot:handoffs`, and changing what a device holds changes its session streams only when they next open. Revision 43 adds `onMac` the same way, behind `bot:handoff-on-mac`: a Bot may hand over a step in its own browser or on its own computer (the `hand_off` tool's `where`, or a rule that stopped its browser or computer tool), and such a card never carries `open` for any device, because the page is the Bot's, not the person's.
 
 A Bot can hand a step back to the person ("Your turn: Enter the 2FA code your bank sent you"), and the person can pause a Bot. Phones that opt in answer hand-offs and pause or unpause a Bot; other devices keep their revision-35 view.
 
@@ -885,8 +885,6 @@ A Bot can hand a step back to the person ("Your turn: Enter the 2FA code your ba
 
 ## Image placement, revision 44
 
-The host keeps the revision in one constant (`AIDEN_REMOTE_IMAGE_PLACEMENT_CONTRACT_REVISION`). Revision 44 is provisional: it is re-claimed as the next free revision when the change merges.
-
 An assistant message's image attachment may carry `toolCallId`, the public `call-N` id (`^call-[1-9][0-9]*$`) of the timeline tool step that produced it: `display_image`, `share_image` or `generate_image`. It is display-only and needs no capability. User attachments and text attachments never carry it.
 
 - The host sends the placement it stored with the reply. For a reply saved before every image recorded its call, it pairs unplaced images with their completed calls in order, per source: `shared_` ids with `share_image` calls and other images with `display_image` calls. A source pairs only when its images and calls match one for one, and shown images are not paired while any `generate_image` call has no placed image; an unpaired image gets no `toolCallId`.
@@ -895,8 +893,6 @@ An assistant message's image attachment may carry `toolCallId`, the public `call
 **Clients.** The desktop transcript draws each placed image after the activity row that holds its step. Aiden On The Go for iOS and Android split a run of same-offset steps there instead, as they already do for visuals, so the image sits right beneath its own step line. Every client keeps only unplaced images in the strip after the reply. A malformed `toolCallId`, or one of the wrong type, is dropped without dropping the image. Older clients ignore the key. Images still reach phones only when the reply is saved, not while it streams; while it streams, the phones draw a running `generate_image` call's placeholder beneath its step, split the same way, so the image takes the placeholder's spot. With revision 44 the phones' arrival reveal plays on the image a `generate_image` call produced, found by its `toolCallId`.
 
 ## Web page extract recap, revision 38
-
-The host keeps the revision in one constant (`AIDEN_REMOTE_WEB_EXTRACT_CONTRACT_REVISION`).
 
 When the agent reads a page with `web_fetch` in extract mode, the completed step on a version 3 timeline may carry `extraction`, so every client can show each value next to the page line it came from. It is display-only. It never holds the page, the request, a credential or the model's raw answer, and it grants nothing.
 
@@ -959,9 +955,9 @@ Every text value is trimmed, non-empty and free of control and bidirectional-ove
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `scheduleCards`: the capability, a stream approval with a card, phone run events where only the scheduled-task approval carries a card, valid cards (project read-only, full access with connectors, scheduling off, a paused edit, a shortened prompt) and rejected cards. The desktop parser reads the section only when `contractRevision` is 39 or newer.
 
-## Composer context pressure, revision 41 (`chat-context-pressure-v1`, provisional)
+## Composer context pressure, revision 41 (`chat-context-pressure-v1`)
 
-The host keeps the revision in one constant (`AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_CONTRACT_REVISION`); it is provisional and is re-claimed at merge after whatever `main` holds then. A Mac viewing a chat that runs on a paired Mac shows the same composer context meter a local chat shows, from the host's own next-request projection (the one behind its `chats:contextPressure` meter, which also decides when the host compacts). Nothing is re-estimated on the viewing Mac.
+A Mac viewing a chat that runs on a paired Mac shows the same composer context meter a local chat shows, from the host's own next-request projection (the one behind its `chats:contextPressure` meter, which also decides when the host compacts). Nothing is re-estimated on the viewing Mac.
 
 - `GET /chats/{chatId}/context` prices the next request with the chat's own model. `GET /chats/{chatId}/context?providerId=...&modelId=...` prices it with a model the device picked but has not sent with yet; the pair must be one the host has configured (as `GET /models` lists it), or the answer is `400 invalid_request`. Either id alone, a repeated or unknown key, or an id over 256 characters is also `400 invalid_request`. An id may hold only letters, digits and `._~:@/!$()*,;-`, sent literally or percent-encoded (see "Request query encoding" below); clients do not send a pair outside that set and show no meter for it.
 - Requires `chat:read`. A Bot chat needs `bot:read` and passes the retained Bot-chat check like every other chat read, and is then refused with `404 not_found`: Bot chats have no composer meter on a paired Mac. A host without the projection wired answers `404 not_found` and does not announce the feature.
@@ -1121,9 +1117,9 @@ Revision 49 is provisional and is re-claimed at merge, after whatever `main` hol
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `backgroundJobs`: a chat's list (a dev server, a server a command left running, a failed test run), the stop request and response, and the unknown-job error. The desktop parser reads the section only when `contractRevision` is 49 or newer.
 
-## Chats without a workspace on phones, revision 51 (provisional)
+## Chats without a workspace on phones, revision 51
 
-Revision 51 is provisional and is re-claimed at merge, after whatever `main` holds then. The host keeps it in one constant (`AIDEN_REMOTE_NO_WORKSPACE_CONTRACT_REVISION`). It lets phones list and start chats without a workspace the way the desktop does. See [Chats without a workspace](no-workspace-chats.md) for the feature itself.
+Revision 51 lets phones list and start chats without a workspace the way the desktop does. See [Chats without a workspace](no-workspace-chats.md) for the feature itself.
 
 **Discovery.** There is no new capability or `/server` feature token. A `Workspace` and a `HostFeedWorkspace` carry `noWorkspace: true` when the record is one of the hidden per-chat folders behind a No workspace chat, and omit the key otherwise. A desktop host lists at least one such record once it has a No workspace chat or home: on first start an install whose `default` workspace has no folder turns it into the No workspace home, and an install whose `default` already had a folder gets its first hidden record when someone starts a No workspace chat on the desktop. A phone that sees one knows the host supports the feature; until then it offers no No Workspace choice. The CLI host lists none, so phones offer nothing new there. Older phones ignore the unknown key and keep listing each hidden record by its name, "No workspace".
 
@@ -1137,7 +1133,7 @@ Revision 51 is provisional and is re-claimed at merge, after whatever `main` hol
 
 ## Inbox signals, revision 52 (`inbox-signals-v1`)
 
-Revision 52 (`AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION`) carries what a paired desktop's Inbox sidebar needs to sort, describe and triage a host's chats and Bots the way it does its own.
+Revision 52 carries what a paired desktop's Inbox sidebar needs to sort, describe and triage a host's chats and Bots the way it does its own.
 
 **Negotiation.** The host lists `inbox-signals-v1` in `/server` `features` for paired desktops (`mac`, `linux`) while it serves Chat Summaries. Phones are not offered it and need no new grant: every field below is optional, and phones read the bucket pair without the token.
 
@@ -1583,7 +1579,7 @@ Revision 68 was claimed at merge on 2026-11-25 and lives in one constant (`AIDEN
 
 ## Plain-words command approvals, revision 69 (`approval:plain-words`)
 
-Revision 69 was claimed at merge on 2026-11-25, after 66, 67 and 68 (`bot:needs-you`) merged. The host keeps it in one constant (`AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CONTRACT_REVISION`).
+Revision 69 was claimed at merge on 2026-11-25, after 66, 67 and 68 (`bot:needs-you`) merged.
 
 **What it is.** `run_command` now requires a `description`: one plain-language sentence, written by the model in the same tool call, saying what the command will do. The approval card opens on that sentence (`explanation`) and keeps the exact command in `body`, one flip away. Beside it the host adds its own `tags`, read from the command text by `renderer/shared/command-reading.ts` without any model: risky steps (`tone: "risk"`: can't read all of the command, runs a script from the internet, deletes files, needs admin rights, uses files outside this project, uses the internet, stops programs, shuts down or restarts the computer) first, then calm ones (`tone: "calm"`: makes a folder, creates, edits or writes a named file, moves, copies, changes permissions, runs a named script). The explanation is display text only: remembered rules still match the exact command, and the tags let the person spot words that don't match what the command does.
 

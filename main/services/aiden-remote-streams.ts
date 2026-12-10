@@ -1651,10 +1651,6 @@ export class AidenRemoteStreamService {
     return null;
   }
 
-  questionChatId(deviceId: string, promptId: string): string {
-    return this.requireQuestion(deviceId, promptId).chatId;
-  }
-
   supportsQuestionPrompts(): boolean {
     return this.options.respondQuestion !== undefined;
   }

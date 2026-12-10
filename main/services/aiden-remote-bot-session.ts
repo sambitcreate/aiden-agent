@@ -915,13 +915,6 @@ function projectBotSessionEntriesDetailed(
   return { entries: output, sharedImages };
 }
 
-export function projectBotSessionEntries(
-  entries: readonly EntryRecord[],
-  submissions: ReadonlyMap<string, string> = new Map(),
-): AidenRemoteBotSessionEntry[] {
-  return projectBotSessionEntriesDetailed(entries, submissions).entries;
-}
-
 /** The wire view of a shared image, or null when a phone could not show it (a type or size outside the contract). */
 function sharedImageWireOf(image: {
   name: string;

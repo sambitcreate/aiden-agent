@@ -248,12 +248,6 @@ export function classifyAidenTailscaleRoute(
   return { kind: "unrelated_conflict" };
 }
 
-export function aidenTailscaleCanonicalLoopbackPort(
-  status: AidenTailscaleStatus,
-): number | undefined {
-  return aidenTailscaleCanonicalLoopbackTargets(status)[0]?.port;
-}
-
 export function aidenTailscaleCanonicalLoopbackTargets(
   status: AidenTailscaleStatus,
 ): Array<{ target: string; port: number }> {
