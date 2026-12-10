@@ -1,6 +1,6 @@
 import { InMemorySessionRepo } from "./pi-session-repository-port.js";
 import assert from "node:assert/strict";
-import {
+import fsPromises, {
   appendFile,
   chmod,
   mkdtemp,
@@ -4344,4 +4344,314 @@ test("dirCache invalidates per-file metadata when ctime changes with identical i
   const fourth = new PiCompactionSessionStore({ root: async () => root });
   const reopened = await fourth.openChat("chat-legacy-stamp");
   assert.equal((await reopened.buildContext()).messages.length, 1);
+});
+
+async function seedV4SessionFile(root: string, chatId: string, createdAt: number): Promise<string> {
+  const subdir = path.join(root, "sessions");
+  await mkdir(subdir, { recursive: true });
+  const filePath = path.join(subdir, `${chatId}.jsonl`);
+  const header = JSON.stringify({
+    v: 4,
+    kind: "header",
+    id: chatId,
+    storageVersion: 1,
+    createdAt,
+    cwd: root,
+  });
+  const metadata = JSON.stringify({
+    kind: "value",
+    op: "set",
+    seq: 1,
+    namespace: "aiden",
+    key: "session-metadata",
+    value: { kind: "aiden-chat-compaction-v1", chatId },
+  });
+  const lane = JSON.stringify({
+    kind: "value",
+    op: "set",
+    seq: 2,
+    namespace: "pi.branch.tip",
+    key: "main",
+    value: null,
+  });
+  await writeFile(filePath, `${header}\n${metadata}\n${lane}\n`, { mode: 0o600 });
+  return filePath;
+}
+
+test("warm deleteChat and reconcileChats open zero unrelated .jsonl files across hundreds of sessions and preserve dirCache for next openChatIfEligible", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-warm-delete-");
+  const totalSessions = 200;
+  const sessionPaths = new Map<string, string>();
+  for (let i = 0; i < totalSessions; i++) {
+    const id = `bulk-chat-${String(i).padStart(3, "0")}`;
+    sessionPaths.set(id, await seedV4SessionFile(root, id, 1_000 + i));
+  }
+
+  // Warm dirIndex and persisted dirCache via a single chat open.
+  const store = new PiCompactionSessionStore({ root: async () => root });
+  const opened0 = await store.openChatIfEligible("bulk-chat-000");
+  assert.ok(opened0.session);
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  // Warm deleteChat must open zero unrelated .jsonl files and keep dirCache persisted.
+  await store.deleteChat("bulk-chat-001");
+  const unrelatedDeleteOpens = openedJsonlPaths.filter(
+    (p) => p !== path.resolve(sessionPaths.get("bulk-chat-001")!),
+  );
+  assert.deepEqual(unrelatedDeleteOpens, []);
+  await assert.rejects(() => stat(sessionPaths.get("bulk-chat-001")!), { code: "ENOENT" });
+
+  const indexAfterDelete = JSON.parse(
+    await readFile(path.join(root, "aiden-journal-index.json"), "utf8"),
+  ) as {
+    version: number;
+    dirCache?: {
+      signature: string;
+      files: Record<string, { stamp: string; historyHeaderValid?: boolean }>;
+    };
+  };
+  assert.equal(indexAfterDelete.version, 1);
+  assert.ok(indexAfterDelete.dirCache);
+  assert.equal(Object.keys(indexAfterDelete.dirCache.files).length, totalSessions - 1);
+
+  // Next openChatIfEligible on the same store must not trigger a cold re-index.
+  openedJsonlPaths.length = 0;
+  const opened2 = await store.openChatIfEligible("bulk-chat-002");
+  assert.ok(opened2.session);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== path.resolve(sessionPaths.get("bulk-chat-002")!)),
+    [],
+  );
+
+  // Next openChatIfEligible on a restarted store reading persisted dirCache must also skip unrelated files.
+  openedJsonlPaths.length = 0;
+  const restarted = new PiCompactionSessionStore({ root: async () => root });
+  const opened3 = await restarted.openChatIfEligible("bulk-chat-003");
+  assert.ok(opened3.session);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== path.resolve(sessionPaths.get("bulk-chat-003")!)),
+    [],
+  );
+
+  // Sequential deletions via reconcileChats must perform O(1) opens per deleted chat (0 unrelated opens).
+  openedJsonlPaths.length = 0;
+  const deletedByReconcile = new Set([
+    "bulk-chat-004",
+    "bulk-chat-005",
+    "bulk-chat-006",
+    "bulk-chat-007",
+    "bulk-chat-008",
+  ]);
+  const validChatIds = new Set(
+    [...sessionPaths.keys()].filter((id) => !deletedByReconcile.has(id)),
+  );
+  await restarted.reconcileChats(validChatIds);
+  const deletedAbsPaths = new Set(
+    [...deletedByReconcile].map((id) => path.resolve(sessionPaths.get(id)!)),
+  );
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => !deletedAbsPaths.has(p)),
+    [],
+  );
+  for (const id of deletedByReconcile) {
+    await assert.rejects(() => stat(sessionPaths.get(id)!), { code: "ENOENT" });
+  }
+});
+
+test("warm hasChatHistory opens zero .jsonl files for unindexed or empty chats while staying read-only and failing closed", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-pi-warm-history-");
+  const sessionPaths = new Map<string, string>();
+  for (let i = 0; i < 40; i++) {
+    const id = `hist-chat-${String(i).padStart(2, "0")}`;
+    sessionPaths.set(id, await seedV4SessionFile(root, id, 2_000 + i));
+  }
+
+  // Add auxiliary files (.jsonl.v3-backup, .jsonl.migration-v1.json, .jsonl.pi084-backup, .jsonl.corrupt-*) for other chats.
+  const migratedPath = path.join(root, "sessions", "migrated-other.jsonl");
+  const legacyHeader = JSON.stringify({
+    type: "session",
+    version: 3,
+    id: "migrated-other",
+    timestamp: "2026-08-31T12:00:00.000Z",
+    cwd: root,
+    metadata: { kind: "aiden-chat-compaction-v1", chatId: "migrated-other" },
+  });
+  await writeFile(migratedPath, `${legacyHeader}\n`, { mode: 0o600 });
+  const migration = await migratePiSessionJournal(migratedPath, "migrated-other");
+
+  const oldV4Path = path.join(root, "sessions", "old-v4-other.jsonl");
+  const oldV4Header = JSON.stringify({
+    kind: "header",
+    version: 4,
+    id: "old-v4-other",
+    createdAt: 1,
+    cwd: root,
+    metadata: { kind: "aiden-chat-compaction-v1", chatId: "old-v4-other" },
+  });
+  await writeFile(oldV4Path, `${oldV4Header}\n`, { mode: 0o600 });
+  await upgradeOldPiV4File(oldV4Path);
+
+  const corruptOwnedPath = path.join(root, "sessions", "quarantined-other.jsonl.corrupt-1");
+  await writeFile(
+    corruptOwnedPath,
+    `${JSON.stringify({
+      kind: "header",
+      version: 4,
+      id: "quarantined-other",
+      metadata: { kind: "aiden-chat-compaction-v1", chatId: "quarantined-other" },
+    })}\n{"partial":true}\n`,
+    { mode: 0o600 },
+  );
+
+  // Warm persisted dirCache via a writer store.
+  const writer = new PiCompactionSessionStore({ root: async () => root });
+  await writer.openChat("hist-chat-00");
+  const indexBefore = await readFile(path.join(root, "aiden-journal-index.json"), "utf8");
+
+  // Create a strictly read-only store that forbids repository initialization.
+  const readOnlyStore = new PiCompactionSessionStore({
+    root: async () => {
+      throw new Error("hasChatHistory must not initialize repository");
+    },
+    readOnlyRoot: async () => root,
+  });
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  // Unindexed empty chat opens zero .jsonl files.
+  assert.equal(await readOnlyStore.hasChatHistory("unindexed-empty"), false);
+  assert.deepEqual(openedJsonlPaths, []);
+  // Index file was never modified.
+  assert.equal(await readFile(path.join(root, "aiden-journal-index.json"), "utf8"), indexBefore);
+
+  // Header-only indexed chat opens only its own file, zero unrelated files.
+  openedJsonlPaths.length = 0;
+  assert.equal(await readOnlyStore.hasChatHistory("hist-chat-00"), false);
+  assert.deepEqual(
+    openedJsonlPaths.filter((p) => p !== path.resolve(sessionPaths.get("hist-chat-00")!)),
+    [],
+  );
+
+  // Legacy version: 1 dirCache record missing historyHeaderValid cleanly re-inspects that file only.
+  const parsedIndex = JSON.parse(indexBefore) as {
+    version: number;
+    chats: Record<string, string[]>;
+    dirCache: { signature: string; files: Record<string, Record<string, unknown>> };
+  };
+  const targetRel = "sessions/hist-chat-05.jsonl";
+  delete parsedIndex.dirCache.files[targetRel]!.historyHeaderValid;
+  await writeFile(path.join(root, "aiden-journal-index.json"), JSON.stringify(parsedIndex));
+  openedJsonlPaths.length = 0;
+  assert.equal(await readOnlyStore.hasChatHistory("unindexed-empty"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(sessionPaths.get("hist-chat-05")!)]);
+
+  // Restore warm index and verify fail-closed checks:
+  await writeFile(path.join(root, "aiden-journal-index.json"), indexBefore);
+
+  // 1) Symlink anywhere in root rejects immediately.
+  const linkPath = path.join(root, "sessions", "evil.jsonl");
+  await symlink(path.join(root, "nonexistent"), linkPath);
+  await assert.rejects(readOnlyStore.hasChatHistory("unindexed-empty"), /symbolic link/u);
+  await unlink(linkPath);
+
+  // 2) Corrupt header in any file rejects immediately (and only opens the modified file).
+  const corruptTarget = sessionPaths.get("hist-chat-10")!;
+  const savedTargetBytes = await readFile(corruptTarget);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(corruptTarget, "{corrupt header\n");
+  openedJsonlPaths.length = 0;
+  await assert.rejects(readOnlyStore.hasChatHistory("unindexed-empty"));
+  assert.deepEqual(openedJsonlPaths, [path.resolve(corruptTarget)]);
+  await writeFile(corruptTarget, savedTargetBytes);
+
+  // 3) Malformed migration receipt rejects immediately.
+  const savedReceipt = await readFile(migration.receiptPath);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(migration.receiptPath, "{broken receipt");
+  await assert.rejects(readOnlyStore.hasChatHistory("unindexed-empty"));
+  await writeFile(migration.receiptPath, savedReceipt);
+});
+
+test("modifying a file's ctime, mtime, or size invalidates only that file's cached record in deleteChat and hasChatHistory", async (t) => {
+  const { utimes } = await import("node:fs/promises");
+  const root = await temporaryDirectory(t, "aiden-pi-stamp-invalidation-");
+  const sessionPaths = new Map<string, string>();
+  for (let i = 0; i < 25; i++) {
+    const id = `stamp-chat-${String(i).padStart(2, "0")}`;
+    sessionPaths.set(id, await seedV4SessionFile(root, id, 3_000 + i));
+  }
+
+  // Warm dirCache.
+  const writer = new PiCompactionSessionStore({ root: async () => root });
+  await writer.openChat("stamp-chat-00");
+
+  const openedJsonlPaths: string[] = [];
+  const originalOpen = fsPromises.open.bind(fsPromises);
+  t.mock.method(fsPromises, "open", (filePath: unknown, ...rest: unknown[]) => {
+    const p = String(filePath);
+    if (p.includes(".jsonl")) openedJsonlPaths.push(path.resolve(p));
+    return (originalOpen as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  });
+
+  const reader = new PiCompactionSessionStore({
+    root: async () => {
+      throw new Error("must stay read-only");
+    },
+    readOnlyRoot: async () => root,
+  });
+
+  // 1) Size change on stamp-chat-05 invalidates only stamp-chat-05 in hasChatHistory.
+  const sizeTarget = sessionPaths.get("stamp-chat-05")!;
+  await appendFile(sizeTarget, " \n");
+  openedJsonlPaths.length = 0;
+  assert.equal(await reader.hasChatHistory("unrelated-probe"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(sizeTarget)]);
+
+  // Re-warm cache so stamp-chat-05 is clean again.
+  await writer.openChat("stamp-chat-01");
+
+  // 2) mtime change on stamp-chat-06 invalidates only stamp-chat-06 in hasChatHistory.
+  const mtimeTarget = sessionPaths.get("stamp-chat-06")!;
+  const st6 = await stat(mtimeTarget);
+  await utimes(mtimeTarget, st6.atime, new Date(st6.mtimeMs + 2_000));
+  openedJsonlPaths.length = 0;
+  assert.equal(await reader.hasChatHistory("unrelated-probe"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(mtimeTarget)]);
+
+  // Re-warm cache so stamp-chat-06 is clean again.
+  await writer.openChat("stamp-chat-02");
+
+  // 3) ctime-only change (identical ino/size/mtime) rewriting owner stamp-chat-07 -> stamp-chat-99
+  // invalidates only stamp-chat-07 in both hasChatHistory and deleteChat.
+  const ctimeTarget = sessionPaths.get("stamp-chat-07")!;
+  const st7 = await stat(ctimeTarget);
+  const original7 = await readFile(ctimeTarget, "utf8");
+  const rewritten7 = original7.replace(/stamp-chat-07/gu, "stamp-chat-99");
+  assert.equal(Buffer.byteLength(rewritten7), Buffer.byteLength(original7));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  await writeFile(ctimeTarget, rewritten7, "utf8");
+  await utimes(ctimeTarget, st7.atime, st7.mtime);
+
+  openedJsonlPaths.length = 0;
+  assert.equal(await reader.hasChatHistory("stamp-chat-99"), false);
+  assert.deepEqual(openedJsonlPaths, [path.resolve(ctimeTarget)]);
+
+  openedJsonlPaths.length = 0;
+  const deleter = new PiCompactionSessionStore({ root: async () => root });
+  await deleter.deleteChat("stamp-chat-99");
+  assert.deepEqual(openedJsonlPaths, [path.resolve(ctimeTarget)]);
+  await assert.rejects(() => stat(ctimeTarget), { code: "ENOENT" });
 });
