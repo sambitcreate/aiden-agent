@@ -558,3 +558,49 @@ test("design mode sources skip only the unification rules; older rules and other
     "renderer/designer/panel.tsx:3 literal-motion",
   ]);
 });
+
+test("no-local-bounded-body flags direct getReader calls in main/ outside main/shared/bounded-body.ts and respects ratcheting max budgets", () => {
+  const problems = check({
+    "main/services/example.ts": [
+      "export async function read(res: Response) {",
+      "  const a = res.body.getReader();",
+      "  const b = res.body?.getReader();",
+      '  const c = res.body["getReader"]();',
+      "  return [a, b, c];",
+      "}",
+    ].join("\n"),
+    "main/shared/bounded-body.ts": "export const r = (b: ReadableStream) => b.getReader();",
+    "main/services/example.test.ts": "export const r = (b: ReadableStream) => b.getReader();",
+    "renderer/lib/stream.ts": "export const r = (b: ReadableStream) => b.getReader();",
+  });
+  assert.deepEqual(summary(problems), [
+    "main/services/example.ts:2 no-local-bounded-body",
+    "main/services/example.ts:3 no-local-bounded-body",
+    "main/services/example.ts:4 no-local-bounded-body",
+  ]);
+
+  const streaming = {
+    "main/services/download.ts": "export const r = (b: ReadableStream) => b.getReader();",
+  };
+  assert.deepEqual(
+    check(streaming, [
+      {
+        rule: "no-local-bounded-body",
+        file: "main/services/download.ts",
+        reason: "Streams download chunks directly to disk.",
+        max: 1,
+      },
+    ]),
+    [],
+  );
+  const loose = check(streaming, [
+    {
+      rule: "no-local-bounded-body",
+      file: "main/services/download.ts",
+      reason: "Streams download chunks directly to disk.",
+      max: 2,
+    },
+  ]);
+  assert.deepEqual(summary(loose), ["scripts/aiden-rules-allowlist.json:2 allowlist"]);
+  assert.match(loose[0].message, /lower max to 1/u);
+});

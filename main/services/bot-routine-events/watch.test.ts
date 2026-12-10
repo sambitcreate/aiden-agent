@@ -1128,6 +1128,91 @@ test("a URL check reads the exact bytes, sends no cookies and follows no redirec
   );
 });
 
+test("URL watch cancels redirected, non-OK, oversized, and stalled bodies without awaiting cleanup", async () => {
+  const pendingCancels: Array<() => void> = [];
+  const makePendingStream = (enqueue?: Uint8Array) => {
+    let cancelCalls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (enqueue) controller.enqueue(enqueue);
+      },
+      pull: () => new Promise(() => undefined),
+      cancel() {
+        cancelCalls += 1;
+        return new Promise<void>((resolve) => {
+          pendingCancels.push(resolve);
+        });
+      },
+    });
+    return { stream, cancelCalls: () => cancelCalls };
+  };
+
+  try {
+    const redirected = makePendingStream();
+    const redirectResult = await fetchBotWatchUrl("https://status.example.com/moved", {
+      fetch: async () =>
+        new Response(redirected.stream, { status: 302, headers: { location: "/next" } }),
+    });
+    assert.deepEqual(redirectResult, {
+      ok: false,
+      error: "The address redirects. Use the address it ends up at.",
+    });
+    assert.equal(redirected.cancelCalls(), 1);
+    assert.equal(redirected.stream.locked, false);
+
+    const notFound = makePendingStream();
+    const notFoundResult = await fetchBotWatchUrl("https://status.example.com/missing", {
+      fetch: async () => new Response(notFound.stream, { status: 404 }),
+    });
+    assert.deepEqual(notFoundResult, {
+      ok: false,
+      error: "status.example.com answered 404.",
+    });
+    assert.equal(notFound.cancelCalls(), 1);
+    assert.equal(notFound.stream.locked, false);
+
+    const oversized = makePendingStream(new Uint8Array(2048));
+    const oversizedResult = await fetchBotWatchUrl("https://status.example.com/big", {
+      maxBytes: 1024,
+      fetch: async () => new Response(oversized.stream, { status: 200 }),
+    });
+    assert.deepEqual(oversizedResult, {
+      ok: false,
+      error: "The answer is larger than 1 KB.",
+    });
+    assert.equal(oversized.cancelCalls(), 1);
+    assert.equal(oversized.stream.locked, false);
+
+    const stalledTimeout = makePendingStream();
+    const timeoutResult = await fetchBotWatchUrl("https://status.example.com/slow", {
+      timeoutMs: 25,
+      fetch: async () => new Response(stalledTimeout.stream, { status: 200 }),
+    });
+    assert.deepEqual(timeoutResult, {
+      ok: false,
+      error: "The check timed out after 30 seconds.",
+    });
+    assert.equal(stalledTimeout.cancelCalls(), 1);
+    assert.equal(stalledTimeout.stream.locked, false);
+
+    const stalledAbort = makePendingStream();
+    const controller = new AbortController();
+    const abortPending = fetchBotWatchUrl("https://status.example.com/cutoff", {
+      signal: controller.signal,
+      fetch: async () => new Response(stalledAbort.stream, { status: 200 }),
+    });
+    setTimeout(() => controller.abort(), 5);
+    assert.deepEqual(await abortPending, {
+      ok: false,
+      error: "The answer from status.example.com was cut off.",
+    });
+    assert.equal(stalledAbort.cancelCalls(), 1);
+    assert.equal(stalledAbort.stream.locked, false);
+  } finally {
+    for (const release of pendingCancels) release();
+  }
+});
+
 test("agentProposed is accepted only as true on URL watches, fails closed against disk tampering, and is cleared only by authenticated owner source writes", async () => {
   const { createPublicOnlyFetch } = await import("../public-only-fetch.js");
   const { createBotUrlWatchAuthority } = await import("./url-watch-authority.js");

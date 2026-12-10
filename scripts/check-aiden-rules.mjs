@@ -658,6 +658,43 @@ function noLocalStructuralGuard(file, text) {
   return hits;
 }
 
+// no-local-bounded-body — read buffered HTTP response bodies through main/shared/bounded-body.ts
+// (`readBoundedBody`, `readBoundedText`, `cancelResponseBody`) instead of writing local `.getReader()`
+// loops in `main/`. Streaming/pass-through and disk-download readers go on the allowlist with a
+// ratcheting `max` budget.
+const BOUNDED_BODY_OWNER = "main/shared/bounded-body.ts";
+
+function noLocalBoundedBody(file, text) {
+  if (
+    !/^main\/.*\.(?:[cm]?ts|tsx)$/u.test(file) ||
+    file.endsWith(".d.ts") ||
+    isTest(file) ||
+    file === BOUNDED_BODY_OWNER ||
+    !text.includes("getReader")
+  ) {
+    return [];
+  }
+  const sourceFile = parse(file, text);
+  const hits = [];
+  walk(sourceFile, (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const callee = node.expression;
+    const isDirectGetReader =
+      (ts.isPropertyAccessExpression(callee) && callee.name.text === "getReader") ||
+      (ts.isElementAccessExpression(callee) &&
+        ts.isStringLiteral(callee.argumentExpression) &&
+        callee.argumentExpression.text === "getReader");
+    if (isDirectGetReader) {
+      hits.push({
+        line: lineOf(sourceFile, node),
+        message:
+          'calls ".getReader()" directly; use readBoundedBody or readBoundedText from main/shared/bounded-body.ts (or allowlist streaming/disk readers with a reason)',
+      });
+    }
+  });
+  return hits;
+}
+
 // loopback-listen-registered — design mode v2 Phase 3a (D5, S72): live app frames may reach any
 // loopback port except Aiden's own, so every `.listen(` in main/ sits in a module that registers
 // its port with main/services/loopback-ports.ts (`aidenLoopbackPorts.add`, `registerListeningPort`
@@ -1087,6 +1124,7 @@ export const RULES = {
   "default-session-owner": defaultSessionOwner,
   "loopback-listen-registered": loopbackListenRegistered,
   "no-local-structural-guard": noLocalStructuralGuard,
+  "no-local-bounded-body": noLocalBoundedBody,
   "shared-ipc-contracts": sharedIpcContracts,
   "no-decorative-status-border": noDecorativeStatusBorder,
   "no-stacked-focus-ring": noStackedFocusRing,
