@@ -1188,13 +1188,6 @@ export class AidenRemoteStateRegistry {
     }
   }
 
-  async setTailscaleOwnership(ownership: AidenTailscaleOwnership | undefined): Promise<void> {
-    await this.mutate((draft) => {
-      if (ownership) draft.tailscaleOwnership = ownership;
-      else delete draft.tailscaleOwnership;
-    });
-  }
-
   async beginTailscalePendingOutcome(outcome: AidenTailscalePendingRouteOutcome): Promise<void> {
     const validated = parsePendingOutcome(outcome);
     if (!validated) throw new Error("Invalid pending Tailscale outcome.");

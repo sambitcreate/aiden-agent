@@ -1577,20 +1577,14 @@ test("Tailscale connect removes only a persisted origin-only route before canoni
   const app = await fixture("both");
   const legacyTarget = `http://127.0.0.1:${app.persisted().lanPort + 1}`;
   try {
-    await app.state.setTailscaleOwnership({ path: "/api/aiden/v1", target: legacyTarget });
-    let legacyOwnershipWrites = 0;
-    const legacySetter = app.state.setTailscaleOwnership.bind(app.state);
-    app.state.setTailscaleOwnership = async (ownership) => {
-      legacyOwnershipWrites += 1;
-      return legacySetter(ownership);
-    };
+    await app.state.commitTailscaleOutcome({ path: "/api/aiden/v1", target: legacyTarget });
     await app.service.initialize();
     await app.service.setEnabled(true);
     await app.service.connectTailscale();
     assert.deepEqual(app.tailscale.disconnectTargets, [legacyTarget]);
     assert.deepEqual(app.tailscale.targets, [`${legacyTarget}/api/aiden/v1`]);
     assert.equal(app.persisted().tailscaleOwnership?.target, `${legacyTarget}/api/aiden/v1`);
-    assert.equal(legacyOwnershipWrites, 0);
+    assert.equal(app.persisted().tailscalePendingOutcome, undefined);
   } finally {
     await app.cleanup();
   }
@@ -2982,7 +2976,7 @@ for (const stalledStage of ["inspection", "pin"] as const) {
         generation,
         "follow-up discovery preserves the live LAN generation, including after cache expiry",
       );
-      await app.state.setTailscaleOwnership(undefined);
+      await app.state.commitTailscaleOutcome(undefined);
       assert.equal(
         (await within(readLan())).body.peerRoutes.length,
         1,
