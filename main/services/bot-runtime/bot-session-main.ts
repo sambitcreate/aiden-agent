@@ -704,6 +704,18 @@ const executionIssues = createBotExecutionIssues(botIssues, spending, {
     timer.unref?.();
     return { cancel: () => clearTimeout(timer) };
   },
+  deliverError: async (input) => {
+    const { botDeliveryFunnel } = await import("../bot-delivery/funnel-main.js");
+    await botDeliveryFunnel().deliver({
+      botId: input.botId,
+      class: "issue",
+      dedupeKey: input.dedupeKey,
+      title: input.title,
+      body: input.body,
+      status: "failed",
+    });
+  },
+  botName: async (botId) => (await botStore.get(botId))?.name,
   onError: (botId, error) => logger.warn("bots", `Bot ${botId} quiet retry failed.`, error),
 });
 async function buildBotExecutionRuntime(
@@ -770,10 +782,12 @@ async function buildBotExecutionRuntime(
         throw error;
       }
     },
-    afterDispatch: async (id, message) => {
+    afterDispatch: async (id, message, meta) => {
       try {
-        await spending.afterDispatch(dispatch(id), botExecutionAccountableResponse(message));
-        await executionIssues.settled(botId, claim);
+        await spending.afterDispatch(dispatch(id), botExecutionAccountableResponse(message, meta));
+        if (message.stopReason !== "error" && message.stopReason !== "aborted") {
+          await executionIssues.settled(botId, claim);
+        }
       } finally {
         releaseDispatch(id);
       }
@@ -1776,8 +1790,10 @@ export async function dismissBotConnection(botId: string, pluginId: string): Pro
 export function botSessionRuntime(): Promise<BotSessionRuntime> {
   runtime ??= createBotSessionService({
     execution,
-    executionBlocked: (botId, claim, message, kind) =>
-      executionIssues.blocked(botId, claim, message, kind),
+    executionBlocked: (botId, claim, message, kind, details) =>
+      executionIssues.blocked(botId, claim, message, kind, details),
+    executionProviderError: (botId, claim, message) =>
+      executionIssues.providerError(botId, claim, message),
     profileDir: profileDir(),
     models: runtimeModels.modelsFor,
     extension,

@@ -160,3 +160,128 @@ test("a blocked routine run still alerts the person: nobody is in its chat to se
     "an ask, not a quiet heads-up",
   );
 });
+
+test("providerError surfaces auth/model failures as actionable issues and notifies other errors", async () => {
+  const raised: Array<{
+    dedupeKey: string;
+    title: string;
+    body: string;
+    actions: unknown[];
+    quiet?: boolean;
+  }> = [];
+  const resolved: [string, string][] = [];
+  const delivered: Array<{ botId: string; dedupeKey: string; title: string; body: string }> = [];
+  const issues = createBotExecutionIssues(
+    {
+      raise: async (input) => {
+        raised.push({
+          dedupeKey: input.dedupeKey,
+          title: input.title,
+          body: input.body,
+          actions: input.actions,
+          ...(input.quiet ? { quiet: true } : {}),
+        });
+        return input as never;
+      },
+      resolve: async (_botId, key, resolution) => {
+        resolved.push([key, resolution]);
+        return true;
+      },
+    },
+    { pendingDispatch: async () => undefined },
+    {
+      botName: async () => "Meal Planner",
+      deliverError: async (input) => {
+        delivered.push(input);
+      },
+    },
+  );
+
+  await issues.providerError("bot-1", claim, {
+    role: "assistant",
+    content: [],
+    api: "openai-completions",
+    provider: "deepseek",
+    model: "deepseek-flash",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "error",
+    errorMessage:
+      '401: {"message":"Authentication Fails, Your api key: ****d974 is invalid","type":"authentication_error"}',
+    timestamp: 1,
+  });
+
+  assert.deepEqual(raised, [
+    {
+      dedupeKey: "execution-error:providers",
+      title: "Provider sign-in or API key failed",
+      body: "401: Authentication Fails, Your api key: ****d974 is invalid",
+      actions: [{ kind: "open_settings", section: "providers" }],
+    },
+  ]);
+  assert.deepEqual(delivered, []);
+
+  // A non-settings error (e.g. 429 rate limit) notifies through deliverError with the formatted message.
+  await issues.providerError("bot-1", claim, {
+    role: "assistant",
+    content: [],
+    api: "openai-completions",
+    provider: "deepseek",
+    model: "deepseek-flash",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "error",
+    errorMessage: "429: Too many requests, try again later",
+    timestamp: 2,
+  });
+  assert.deepEqual(delivered, [
+    {
+      botId: "bot-1",
+      dedupeKey: "provider-error:req-1",
+      title: "Meal Planner: Provider rate limit reached",
+      body: "429: Too many requests, try again later",
+    },
+  ]);
+
+  // Routine runs skip duplicate chat-turn providerError cards (bot-routine-recovery owns them).
+  const routine = { ...claim, id: "claim-r", routineId: "routine-1" } as BotExecutionClaim;
+  await issues.providerError("bot-1", routine, {
+    role: "assistant",
+    content: [],
+    api: "openai-completions",
+    provider: "deepseek",
+    model: "deepseek-flash",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "error",
+    errorMessage: "401: Invalid API key",
+    timestamp: 3,
+  });
+  assert.equal(raised.length, 1);
+
+  // Settling a later reply clears any open provider/model error issues.
+  await issues.settled("bot-1", claim);
+  assert.deepEqual(resolved, [
+    ["execution:claim-1", "fixed"],
+    ["execution-error:providers", "fixed"],
+    ["execution-error:model", "fixed"],
+  ]);
+});

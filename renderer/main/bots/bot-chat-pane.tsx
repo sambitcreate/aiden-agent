@@ -1779,6 +1779,8 @@ export function BotChatPane({ botId }: { botId: string }) {
         <BotIssueCard
           key={issue.id}
           issue={issue}
+          inChat
+          onResumeRun={state?.kind === "interrupted" ? resume : undefined}
           onAct={(action) => actOnIssue(issue.id, action)}
         />
       ),
