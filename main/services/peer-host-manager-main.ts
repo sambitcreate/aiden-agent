@@ -1,9 +1,30 @@
 import os from "node:os";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
 import { app, ipcMain, powerMonitor } from "../platform.js";
-import { PeerHostManager, peerNetworkFingerprint } from "./peer-host-manager.js";
+import type { DiagnosticCode } from "./diagnostics-contract.js";
+import { writeDiagnosticEvent } from "./diagnostic-journal.js";
+import {
+  PeerHostManager,
+  peerNetworkFingerprint,
+  type PeerHostFailureDiagnostic,
+} from "./peer-host-manager.js";
 import { peekPeerHostManager, setActivePeerHostManager } from "./peer-host-manager-peek.js";
 import { getPeerHostRegistry } from "./peer-host-service-main.js";
+
+function peerFailureDiagnosticCode(info: PeerHostFailureDiagnostic): DiagnosticCode {
+  switch (info.failure) {
+    case "auth":
+      return "authentication-failed";
+    case "invalid_response":
+    case "identity_changed":
+    case "protocol":
+      return "contract-rejected";
+    case "timeout":
+      return "timed-out";
+    default:
+      return "network-failed";
+  }
+}
 
 let manager: PeerHostManager | undefined;
 
@@ -47,6 +68,23 @@ export function getPeerHostManager(): PeerHostManager {
     registry: getPeerHostRegistry(),
     broadcast: (channel, payload) => ipcMain.broadcast(channel as NotificationChannel, payload),
     onSupervisingChange: syncWatcher,
+    // No host name, ID, address or key leaves the supervisor in diagnostics.
+    onConnectionFailure: (info) =>
+      void writeDiagnosticEvent({
+        level: "warn",
+        area: "remote",
+        event: "peer-host-connection-failed",
+        outcome: info.blocked ? "rejected" : "degraded",
+        code: peerFailureDiagnosticCode(info),
+        fields: {
+          failurePhase: info.phase,
+          peerFailure: info.failure,
+          peerRoute: info.route,
+          attempt: info.attempt,
+          errorType: info.errorType,
+          ...(info.httpStatus === undefined ? {} : { httpStatus: info.httpStatus }),
+        },
+      }),
   });
   currentRef = current;
   manager = current;

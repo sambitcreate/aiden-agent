@@ -659,6 +659,12 @@ export const AIDEN_REMOTE_ATTENTION_SUMMARY_MAX = 200;
 export const AIDEN_REMOTE_MAX_SERVER_FEATURES = 32;
 export const AIDEN_REMOTE_MAX_SERVER_FEATURE_LENGTH = 64;
 /**
+ * Shipped `<= 0.73.0` desktop controllers parse `/server.serverCapabilities`
+ * with a 64-entry ceiling (`peerStrings` default). Keep desktop advertisements
+ * within this budget so older desktop builds can still connect to newer hosts.
+ */
+export const AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES = 64;
+/**
  * Bots rework feature tokens (contract revision 25). `bot-delete-v1` marks
  * `DELETE /bots/{botId}` as a permanent erase; the others gate the durable
  * Bot session, routines, connection requests and starter presets.
