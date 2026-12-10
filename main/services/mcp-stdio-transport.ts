@@ -8,18 +8,19 @@
 import type { ChildProcess } from "node:child_process";
 import process from "node:process";
 import {
-  captureProcessGroupSurvivors,
+  captureProcessGroupSurvivorsAsync,
   groupStoppedWithin,
-  listObservedProcesses,
-  observePreExitProcessGroupMembers,
+  listObservedProcessesAsync,
+  observePreExitProcessGroupMembersAsync,
   processGroupExists,
   processGroupStillRuns,
-  readProcessStartId,
+  readProcessStartIdAsync,
   type ObservedProcessEntry,
   type ProcessIncarnationSurvivor,
 } from "../shared/process-group.js";
 import {
   StdioTransport,
+  type JsonRpcMessage,
   type McpTransport,
   type StdioTransportOptions,
 } from "@earendil-works/pi-mcp";
@@ -260,6 +261,10 @@ class AidenStdioTransport extends StdioTransport {
   private trackedChild?: ChildProcess;
   private readonly customGroupProbe: boolean;
   private readonly groupStillRuns: (pid: number) => Promise<boolean>;
+  /** Pending pre-exit observation started on startup, first stdout chunk, or close. */
+  private preExitObservation?: Promise<void>;
+  /** Pending post-exit survivor capture started when the leader exits. */
+  private exitCapture?: Promise<void>;
   /** The process group's teardown, which runs exactly once. */
   private reaping?: Promise<void>;
 
@@ -283,16 +288,28 @@ class AidenStdioTransport extends StdioTransport {
     });
   }
 
-  private observePreExitMembers(): void {
+  private observePreExitMembersAsync(): Promise<void> {
     const pid = this.groupPid;
     const record = this.groupRecord;
     const child = this.trackedChild;
-    if (pid === undefined || record === undefined || record.leaderExited || !record.leaderStartId)
-      return;
-    if (liveGroups.get(pid) !== record) return;
-    if (child && (child.exitCode !== null || child.signalCode !== null)) return;
-    const observed = observePreExitProcessGroupMembers(pid, record.leaderStartId);
-    if (observed.length > 0) mergePreExitMembers(record, observed);
+    if (pid === undefined || record === undefined || record.leaderExited || !record.leaderStartId) {
+      return Promise.resolve();
+    }
+    if (liveGroups.get(pid) !== record) return Promise.resolve();
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      return Promise.resolve();
+    }
+    const leaderStartId = record.leaderStartId;
+    const run = observePreExitProcessGroupMembersAsync(pid, leaderStartId)
+      .then((observed) => {
+        if (observed.length > 0 && liveGroups.get(pid) === record) {
+          mergePreExitMembers(record, observed);
+        }
+      })
+      .catch(() => undefined);
+    const tracked = this.preExitObservation ? this.preExitObservation.then(() => run) : run;
+    this.preExitObservation = tracked;
+    return run;
   }
 
   override async start(): Promise<void> {
@@ -303,7 +320,7 @@ class AidenStdioTransport extends StdioTransport {
     installExitHook();
     const child = (this as unknown as { child?: ChildProcess }).child;
     this.trackedChild = child;
-    const leaderStartId = readProcessStartId(pid);
+    const leaderStartId = await readProcessStartIdAsync(pid);
     const record: TrackedMcpGroupRecord = {
       pgid: pid,
       ...(leaderStartId ? { leaderStartId } : {}),
@@ -317,29 +334,49 @@ class AidenStdioTransport extends StdioTransport {
       if (liveGroups.get(pid) !== record || record.leaderExited) return;
       record.leaderExited = true;
       const transportFds = openTransportStdioFds(child);
-      const survivors = captureProcessGroupSurvivors(pid, {
-        leaderStartId: record.leaderStartId,
-        preExitMembers: record.preExitMembers,
-        transportFds,
-        isTransportFdStillOpen: (fd) => isTransportStdioFdOpen(child, fd),
-      });
-      if (survivors.length > 0) {
-        record.survivors = survivors;
-        groupsChanged();
-      } else if (!this.customGroupProbe) {
-        this.removeRecord(pid, record);
-      }
+      const capture = (async () => {
+        if (this.preExitObservation) {
+          await this.preExitObservation.catch(() => undefined);
+        }
+        const survivors = await captureProcessGroupSurvivorsAsync(pid, {
+          leaderStartId: record.leaderStartId,
+          preExitMembers: record.preExitMembers,
+          transportFds,
+          isTransportFdStillOpen: (fd) => isTransportStdioFdOpen(child, fd),
+        });
+        if (liveGroups.get(pid) !== record) return;
+        if (survivors.length > 0) {
+          record.survivors = survivors;
+          groupsChanged();
+        } else if (!this.customGroupProbe) {
+          this.removeRecord(pid, record);
+        }
+      })();
+      this.exitCapture = capture;
     };
     if (child) {
       if (child.exitCode !== null || child.signalCode !== null) {
         captureLeaderExit();
       } else {
-        this.observePreExitMembers();
-        child.stdout?.prependOnceListener("data", () => this.observePreExitMembers());
+        child.stdout?.prependOnceListener("data", () => {
+          void this.observePreExitMembersAsync();
+        });
         child.once("exit", captureLeaderExit);
+        await this.observePreExitMembersAsync();
       }
     }
     if (liveGroups.get(pid) === record) groupsChanged();
+  }
+
+  override async send(message: JsonRpcMessage): Promise<void> {
+    if (
+      "method" in message &&
+      message.method === "notifications/initialized" &&
+      this.preExitObservation
+    ) {
+      await this.preExitObservation;
+    }
+    await super.send(message);
   }
 
   /**
@@ -349,9 +386,10 @@ class AidenStdioTransport extends StdioTransport {
    */
   override async close(): Promise<void> {
     // Capture any non-pipe descendants while our verified leader is still live.
-    this.observePreExitMembers();
+    await this.observePreExitMembersAsync();
     const closing = super.close();
     if (!(await settlesWithin(closing, 2 * this.graceMs))) {
+      await this.exitCapture;
       // Pi keeps the child private; only its pipes and process are touched.
       const child = (this as unknown as { child?: ChildProcess }).child;
       child?.stdin?.destroy();
@@ -368,6 +406,7 @@ class AidenStdioTransport extends StdioTransport {
       }
       await settlesWithin(closing, this.graceMs);
     }
+    await this.exitCapture;
     // A wrapper that already exited while its server holds the pipes never
     // reports a pipe close; the group is still reaped here.
     await this.reapGroup();
@@ -376,7 +415,7 @@ class AidenStdioTransport extends StdioTransport {
   private async incarnationStillRuns(pid: number, record: TrackedMcpGroupRecord): Promise<boolean> {
     if (this.customGroupProbe) return this.groupStillRuns(pid);
     if (!processGroupExists(pid)) return false;
-    const processes = listObservedProcesses({ exactStartIdForPgids: new Set([pid]) });
+    const processes = await listObservedProcessesAsync({ exactStartIdForPgids: new Set([pid]) });
     if (!processes) return this.groupStillRuns(pid);
     const members = processes.filter((proc) => proc.pgid === pid);
     if (members.length === 0) return false;
@@ -434,6 +473,7 @@ class AidenStdioTransport extends StdioTransport {
     const record = this.groupRecord;
     if (pid === undefined || record === undefined) return Promise.resolve();
     this.reaping ??= (async () => {
+      await this.exitCapture;
       if (!this.customGroupProbe && !(await this.incarnationStillRuns(pid, record))) {
         this.removeRecord(pid, record);
         return;

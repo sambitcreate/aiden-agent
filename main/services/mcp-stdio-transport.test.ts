@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import test from "node:test";
-import { existsSync, readFileSync } from "node:fs";
+import fs, { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { McpClient } from "@earendil-works/pi-mcp";
 import {
@@ -497,5 +500,160 @@ test(
       /closed/iu,
     );
     assert.ok(Date.now() - started < 5_000, "the call failed when the oversized reply arrived");
+  },
+);
+
+test(
+  "5 concurrent wrapper servers run connect, tools/list, and close with zero spawnSync/fsyncSync calls and batched ps -A scans",
+  {
+    skip: process.platform === "win32" ? "POSIX process groups" : false,
+    timeout: 20_000,
+  },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "aiden-mcp-stdio-batch-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+
+    const wrapperToolServer = `
+const { spawn } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+writeFileSync(process.env.REPORT_FILE, JSON.stringify({ grandchild: grandchild.pid }));
+let buffer = "";
+const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let index;
+  while ((index = buffer.indexOf("\\n")) >= 0) {
+    const message = JSON.parse(buffer.slice(0, index));
+    buffer = buffer.slice(index + 1);
+    if (message.method === "initialize") reply(message.id, {
+      protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "batch-wrapper", version: "1" },
+    });
+    if (message.method === "tools/list") reply(message.id, { tools: [{
+      name: "echo", inputSchema: { type: "object", properties: { text: { type: "string" } } },
+    }] });
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+    const origSpawnSync = childProcess.spawnSync;
+    const origExecFile = childProcess.execFile;
+    const origFsyncSync = fs.fsyncSync;
+    let spawnSyncCalls = 0;
+    let fsyncSyncCalls = 0;
+    let psAllCalls = 0;
+
+    childProcess.spawnSync = ((...args: Parameters<typeof origSpawnSync>) => {
+      spawnSyncCalls += 1;
+      return origSpawnSync(...args);
+    }) as typeof origSpawnSync;
+    childProcess.execFile = ((file: string, args: readonly string[], ...rest: unknown[]) => {
+      if (file === "ps" && Array.isArray(args) && args[0] === "-A") {
+        psAllCalls += 1;
+      }
+      return (origExecFile as (...params: unknown[]) => unknown)(file, args, ...rest);
+    }) as typeof origExecFile;
+    fs.fsyncSync = ((...args: Parameters<typeof origFsyncSync>) => {
+      fsyncSyncCalls += 1;
+      return origFsyncSync(...args);
+    }) as typeof origFsyncSync;
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.spawnSync = origSpawnSync;
+      childProcess.execFile = origExecFile;
+      fs.fsyncSync = origFsyncSync;
+      syncBuiltinESMExports();
+    });
+
+    const { listMcpToolInventory, listMcpToolPage } = await import("./mcp-tool-inventory.js");
+    const count = 5;
+    const reportFiles = Array.from({ length: count }, (_, i) =>
+      join(directory, `report-${i}.json`),
+    );
+    const clients = Array.from(
+      { length: count },
+      (_, i) => new McpClient({ name: `stdio-batch-${i}`, version: "1" }),
+    );
+    const transports = reportFiles.map((reportFile) =>
+      createMcpStdioTransport({
+        command: process.execPath,
+        args: ["-e", wrapperToolServer],
+        env: { REPORT_FILE: reportFile },
+        closeGraceMs: 500,
+        stderr: "pipe",
+      }),
+    );
+    const grandchildren: number[] = [];
+    t.after(async () => {
+      await Promise.all(clients.map((client) => client.close().catch(() => undefined)));
+      for (const pid of grandchildren) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      }
+    });
+
+    const eld = monitorEventLoopDelay({ resolution: 10 });
+    eld.enable();
+    t.after(() => eld.disable());
+
+    await Promise.all(clients.map((client, i) => client.connect(transports[i]!)));
+    const reports = await Promise.all(
+      reportFiles.map(
+        async (file) => JSON.parse(await readFile(file, "utf8")) as { grandchild: number },
+      ),
+    );
+    for (const report of reports) {
+      grandchildren.push(report.grandchild);
+      assert.equal(alive(report.grandchild), true, "grandchild should be live after connect");
+    }
+
+    const inventories = await Promise.all(
+      clients.map((client) =>
+        listMcpToolInventory({
+          assertCurrent() {},
+          listPage: (cursor, signal) => listMcpToolPage(client, cursor, { signal }),
+        }),
+      ),
+    );
+    for (const tools of inventories) {
+      assert.deepEqual(
+        tools.map(({ name }) => name),
+        ["echo"],
+      );
+    }
+
+    const psCallsBeforeClose = psAllCalls;
+    await Promise.all(clients.map((client) => client.close()));
+    const psCallsDuringClose = psAllCalls - psCallsBeforeClose;
+
+    eld.disable();
+
+    for (const pid of grandchildren) {
+      for (let attempt = 0; attempt < 100 && alive(pid); attempt += 1) await delay(20);
+      assert.equal(alive(pid), false, `grandchild ${pid} must be terminated after close`);
+    }
+
+    assert.equal(
+      spawnSyncCalls,
+      0,
+      "AidenStdioTransport lifecycle must execute zero spawnSync calls",
+    );
+    assert.equal(
+      fsyncSyncCalls,
+      0,
+      "AidenStdioTransport lifecycle must execute zero fsyncSync calls",
+    );
+    assert.ok(
+      psAllCalls < 20,
+      `expected batched ps -A scans across 5 concurrent wrapper servers (unbatched is ~30), got ${psAllCalls}`,
+    );
+    assert.ok(
+      psCallsDuringClose <= 10,
+      `expected batched ps -A scans during concurrent close of 5 servers, got ${psCallsDuringClose}`,
+    );
   },
 );

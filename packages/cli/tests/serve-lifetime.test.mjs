@@ -1,8 +1,8 @@
 // Behavioral oracles for the `aiden serve` process (cli-native C03, C04): real
 // daemon processes, their control socket and the artifacts they leave behind.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import {
+import childProcess, { spawn, spawnSync } from "node:child_process";
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -1084,5 +1084,104 @@ setInterval(() => {}, 1e9);`,
       "unrelated same-UID leaderless group without survivor proof must be spared",
     );
     assert.equal(existsSync(box.lock), false);
+  },
+);
+
+test(
+  "recordServeMcpGroups coalesces async writes with zero fsyncSync/spawnSync calls and stopRecording fences late writes",
+  posix,
+  async (t) => {
+    const box = sandbox(t);
+    mkdirSync(box.lock, { mode: 0o700, recursive: true });
+    writeFileSync(
+      join(box.lock, "owner.json"),
+      JSON.stringify({ pid: process.pid, token: "coalesce-token" }),
+    );
+
+    const origFsyncSync = fs.fsyncSync;
+    const origSpawnSync = childProcess.spawnSync;
+    let fsyncSyncCalls = 0;
+    let spawnSyncCalls = 0;
+    fs.fsyncSync = (...args) => {
+      fsyncSyncCalls += 1;
+      return origFsyncSync(...args);
+    };
+    childProcess.spawnSync = (...args) => {
+      spawnSyncCalls += 1;
+      return origSpawnSync(...args);
+    };
+    syncBuiltinESMExports();
+    t.after(() => {
+      fs.fsyncSync = origFsyncSync;
+      childProcess.spawnSync = origSpawnSync;
+      syncBuiltinESMExports();
+    });
+
+    const stopRecording = api.recordServeMcpGroups(box.agentDir);
+    const transports = Array.from({ length: 5 }, () =>
+      api.createMcpStdioTransport({
+        command: process.execPath,
+        args: ["-e", "process.stdin.resume(); process.stdin.on('end', () => process.exit(0));"],
+        closeGraceMs: 300,
+        stderr: "pipe",
+      }),
+    );
+    t.after(async () => {
+      await stopRecording();
+      await Promise.all(transports.map((transport) => transport.close().catch(() => undefined)));
+    });
+
+    await Promise.all(transports.map((transport) => transport.start()));
+    const expectedPgids = transports.map((transport) => transport.pid).sort((a, b) => a - b);
+
+    const mcpGroupsFile = join(box.lock, "mcp-groups.json");
+    const deadline = Date.now() + 5_000;
+    let recorded;
+    while (Date.now() < deadline) {
+      if (existsSync(mcpGroupsFile)) {
+        try {
+          const parsed = JSON.parse(readFileSync(mcpGroupsFile, "utf8"));
+          if (Array.isArray(parsed.groups) && parsed.groups.length === 5) {
+            recorded = parsed;
+            break;
+          }
+        } catch {
+          /* wait for atomic rename */
+        }
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.ok(recorded, "mcp-groups.json should record all 5 concurrent stdio transports");
+    assert.equal(recorded.pid, process.pid);
+    assert.equal(recorded.token, "coalesce-token");
+    assert.deepEqual(
+      [...recorded.groups].sort((a, b) => a - b),
+      expectedPgids,
+    );
+    assert.equal(fsyncSyncCalls, 0, "recordServeMcpGroups must not call fsyncSync");
+    assert.equal(
+      spawnSyncCalls,
+      0,
+      "recordServeMcpGroups + transport start must not call spawnSync",
+    );
+
+    // Fence flushes on stopRecording(), remove serve.lock, then close transports:
+    // late lifecycle updates must never recreate serve.lock.
+    await stopRecording();
+    rmSync(box.lock, { recursive: true, force: true });
+    await Promise.all(transports.map((transport) => transport.close()));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(
+      existsSync(box.lock),
+      false,
+      "stopRecording must fence writes and never recreate a released serve.lock directory",
+    );
+    assert.equal(
+      fsyncSyncCalls,
+      0,
+      "closing transports after stopRecording must not call fsyncSync",
+    );
+    assert.equal(spawnSyncCalls, 0, "closing transports must not call spawnSync");
   },
 );
