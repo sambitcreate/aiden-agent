@@ -34,7 +34,8 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
-  AgentSideConnection,
+  agent,
+  methods,
   ndJsonStream,
   PROTOCOL_VERSION,
   RequestError,
@@ -131,488 +132,490 @@ function newSessionState(id, cwd, mcpServers) {
 }
 
 const stream = ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
-const connection = new AgentSideConnection(
-  () => ({
-    async initialize(params) {
-      log({
-        method: "initialize",
-        fs: params.clientCapabilities?.fs,
-        terminal: params.clientCapabilities?.terminal,
+agent()
+  .onRequest(methods.agent.initialize, async ({ params }) => {
+    log({
+      method: "initialize",
+      fs: params.clientCapabilities?.fs,
+      terminal: params.clientCapabilities?.terminal,
+    });
+    return {
+      protocolVersion: PROTOCOL_VERSION,
+      agentCapabilities: {
+        loadSession: true,
+        promptCapabilities: { image: true, embeddedContext: true },
+        mcpCapabilities: { http: true },
+        sessionCapabilities: { resume: {} },
+        auth: { logout: {} },
+      },
+      authMethods: [{ id: "oauth-personal", name: "Log in with Google" }],
+      agentInfo: {
+        name: process.env.FAKE_AGENT_NAME ?? "fake-acp",
+        title: "Fake",
+        version: process.env.FAKE_AGENT_VERSION ?? "9.9.9",
+      },
+    };
+  })
+  .onRequest(methods.agent.authenticate, async ({ params }) => {
+    log({ method: "authenticate", methodId: params.methodId });
+    if (!process.env.BROWSER || !process.env.GEMINI_HOME) return {};
+    // Behave like Antigravity: listen on loopback, hand BROWSER a Google URL,
+    // finish when the redirect arrives, and store a token in GEMINI_HOME.
+    const state = Math.random().toString(16).slice(2);
+    await new Promise((resolve, reject) => {
+      const server = createServer((request, response) => {
+        const url = new URL(request.url, "http://127.0.0.1");
+        response.end("ok");
+        server.close();
+        if (url.searchParams.get("state") !== state) reject(new Error("state mismatch"));
+        else if (url.searchParams.get("error")) {
+          reject(
+            new RequestError(-32000, `Google sign-in failed: ${url.searchParams.get("error")}`),
+          );
+        } else {
+          const dir = path.join(process.env.GEMINI_HOME, "antigravity-acp");
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(
+            path.join(dir, "acp_token.json"),
+            JSON.stringify({ refresh_token: "1//fake" }),
+          );
+          resolve();
+        }
       });
-      return {
-        protocolVersion: PROTOCOL_VERSION,
-        agentCapabilities: {
-          loadSession: true,
-          promptCapabilities: { image: true, embeddedContext: true },
-          mcpCapabilities: { http: true },
-          sessionCapabilities: { resume: {} },
-          auth: { logout: {} },
-        },
-        authMethods: [{ id: "oauth-personal", name: "Log in with Google" }],
-        agentInfo: {
-          name: process.env.FAKE_AGENT_NAME ?? "fake-acp",
-          title: "Fake",
-          version: process.env.FAKE_AGENT_VERSION ?? "9.9.9",
-        },
-      };
-    },
-    async authenticate(params) {
-      log({ method: "authenticate", methodId: params.methodId });
-      if (!process.env.BROWSER || !process.env.GEMINI_HOME) return {};
-      // Behave like Antigravity: listen on loopback, hand BROWSER a Google URL,
-      // finish when the redirect arrives, and store a token in GEMINI_HOME.
-      const state = Math.random().toString(16).slice(2);
-      await new Promise((resolve, reject) => {
-        const server = createServer((request, response) => {
-          const url = new URL(request.url, "http://127.0.0.1");
-          response.end("ok");
-          server.close();
-          if (url.searchParams.get("state") !== state) reject(new Error("state mismatch"));
-          else if (url.searchParams.get("error")) {
-            reject(
-              new RequestError(-32000, `Google sign-in failed: ${url.searchParams.get("error")}`),
-            );
-          } else {
-            const dir = path.join(process.env.GEMINI_HOME, "antigravity-acp");
-            mkdirSync(dir, { recursive: true });
-            writeFileSync(
-              path.join(dir, "acp_token.json"),
-              JSON.stringify({ refresh_token: "1//fake" }),
-            );
-            resolve();
-          }
-        });
-        server.listen(0, "127.0.0.1", () => {
-          const port = server.address().port;
-          const target = `https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=${state}&redirect_uri=${encodeURIComponent(`http://127.0.0.1:${port}/`)}`;
-          // Like Python's webbrowser: the browser command inherits stderr.
-          spawn(process.env.BROWSER, [target], { stdio: ["ignore", "ignore", "inherit"] });
-        });
+      server.listen(0, "127.0.0.1", () => {
+        const port = server.address().port;
+        const target = `https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=${state}&redirect_uri=${encodeURIComponent(`http://127.0.0.1:${port}/`)}`;
+        // Like Python's webbrowser: the browser command inherits stderr.
+        spawn(process.env.BROWSER, [target], { stdio: ["ignore", "ignore", "inherit"] });
       });
-      return {};
-    },
-    async newSession(params) {
-      const id = `s-${Math.random().toString(16).slice(2)}`;
-      const session = newSessionState(id, params.cwd, params.mcpServers);
-      sessions.set(id, session);
-      const state = loadState();
-      state[id] = { cwd: params.cwd, prompts: 0 };
-      saveState(state);
-      log({
-        method: "newSession",
-        sessionId: id,
-        cwd: params.cwd,
-        mcpServers: params.mcpServers.length,
-      });
-      await discoverTools(session);
-      return { sessionId: id, configOptions: configOptions(session) };
-    },
-    async resumeSession(params) {
-      const saved = loadState()[params.sessionId];
-      log({ method: "resumeSession", sessionId: params.sessionId, known: !!saved });
-      if (!saved) throw Object.assign(new Error("Unknown session"), { code: -32602 });
-      const session = newSessionState(params.sessionId, params.cwd, params.mcpServers);
-      session.prompts = saved.prompts;
-      sessions.set(params.sessionId, session);
-      await discoverTools(session);
-      return { configOptions: configOptions(session) };
-    },
-    async setSessionConfigOption(params) {
-      const session = sessions.get(params.sessionId);
-      log({ method: "setConfigOption", configId: params.configId, value: params.value });
-      if (params.configId === "model") session.model = params.value;
-      if (params.configId === "mode") session.mode = params.value;
-      return { configOptions: configOptions(session) };
-    },
-    async logout() {
-      log({ method: "logout" });
-      return {};
-    },
-    async cancel(params) {
-      log({ method: "cancel", sessionId: params.sessionId });
-      const session = sessions.get(params.sessionId);
-      if (session) {
-        session.cancelled = true;
-        session.wake?.();
-      }
-    },
-    async prompt(params) {
-      const session = sessions.get(params.sessionId);
-      session.cancelled = false;
-      session.prompts += 1;
-      const state = loadState();
-      state[session.id] = { cwd: session.cwd, prompts: session.prompts };
-      saveState(state);
-      const text =
-        params.prompt
-          .filter((block) => block.type === "text")
-          .map((block) => block.text)
-          .at(-1) ?? "";
-      log({
-        method: "prompt",
+    });
+    return {};
+  })
+  .onRequest(methods.agent.session.new, async ({ params }) => {
+    const id = `s-${Math.random().toString(16).slice(2)}`;
+    const session = newSessionState(id, params.cwd, params.mcpServers);
+    sessions.set(id, session);
+    const state = loadState();
+    state[id] = { cwd: params.cwd, prompts: 0 };
+    saveState(state);
+    log({
+      method: "newSession",
+      sessionId: id,
+      cwd: params.cwd,
+      mcpServers: params.mcpServers.length,
+    });
+    await discoverTools(session);
+    return { sessionId: id, configOptions: configOptions(session) };
+  })
+  .onRequest(methods.agent.session.resume, async ({ params }) => {
+    const saved = loadState()[params.sessionId];
+    log({ method: "resumeSession", sessionId: params.sessionId, known: !!saved });
+    if (!saved) throw Object.assign(new Error("Unknown session"), { code: -32602 });
+    const session = newSessionState(params.sessionId, params.cwd, params.mcpServers);
+    session.prompts = saved.prompts;
+    sessions.set(params.sessionId, session);
+    await discoverTools(session);
+    return { configOptions: configOptions(session) };
+  })
+  .onRequest(methods.agent.session.setConfigOption, async ({ params }) => {
+    const session = sessions.get(params.sessionId);
+    log({ method: "setConfigOption", configId: params.configId, value: params.value });
+    if (params.configId === "model") session.model = params.value;
+    if (params.configId === "mode") session.mode = params.value;
+    return { configOptions: configOptions(session) };
+  })
+  .onRequest(methods.agent.logout, async () => {
+    log({ method: "logout" });
+    return {};
+  })
+  .onNotification(methods.agent.session.cancel, async ({ params }) => {
+    log({ method: "cancel", sessionId: params.sessionId });
+    const session = sessions.get(params.sessionId);
+    if (session) {
+      session.cancelled = true;
+      session.wake?.();
+    }
+  })
+  .onRequest(methods.agent.session.prompt, async ({ params, client }) => {
+    const session = sessions.get(params.sessionId);
+    session.cancelled = false;
+    session.prompts += 1;
+    const state = loadState();
+    state[session.id] = { cwd: session.cwd, prompts: session.prompts };
+    saveState(state);
+    const text =
+      params.prompt
+        .filter((block) => block.type === "text")
+        .map((block) => block.text)
+        .at(-1) ?? "";
+    log({
+      method: "prompt",
+      sessionId: session.id,
+      model: session.model,
+      mode: session.mode,
+      blocks: params.prompt.map((b) => b.type),
+      contextText: params.prompt[0]?.resource?.text,
+      text,
+    });
+    const say = (value) =>
+      client.notify(methods.client.session.update, {
         sessionId: session.id,
-        model: session.model,
-        mode: session.mode,
-        blocks: params.prompt.map((b) => b.type),
-        contextText: params.prompt[0]?.resource?.text,
-        text,
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } },
       });
-      const say = (value) =>
-        connection.sessionUpdate({
+    const [command, ...rest] = text.split(":");
+    const argument = rest.join(":");
+    switch (command) {
+      case "stream-diff": {
+        const file = path.join(session.cwd, "streamed.txt");
+        const content = (count) => [
+          {
+            type: "diff",
+            path: file,
+            oldText: "old line\n",
+            newText: Array.from(
+              { length: argument === "unchanged" ? 300 : count },
+              (_, i) => `new ${i}\n`,
+            ).join(""),
+          },
+        ];
+        await client.notify(methods.client.session.update, {
           sessionId: session.id,
-          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } },
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "stream-1",
+            title: "Edit streamed.txt",
+            kind: "edit",
+            status: "in_progress",
+            content: content(0),
+          },
         });
-      const [command, ...rest] = text.split(":");
-      const argument = rest.join(":");
-      switch (command) {
-        case "stream-diff": {
-          const file = path.join(session.cwd, "streamed.txt");
-          const content = (count) => [
-            {
-              type: "diff",
-              path: file,
-              oldText: "old line\n",
-              newText: Array.from(
-                { length: argument === "unchanged" ? 300 : count },
-                (_, i) => `new ${i}\n`,
-              ).join(""),
-            },
-          ];
-          await connection.sessionUpdate({
-            sessionId: session.id,
-            update: {
-              sessionUpdate: "tool_call",
-              toolCallId: "stream-1",
-              title: "Edit streamed.txt",
-              kind: "edit",
-              status: "in_progress",
-              content: content(0),
-            },
-          });
-          for (let count = 1; count <= 300; count += 1) {
-            await connection.sessionUpdate({
-              sessionId: session.id,
-              update: {
-                sessionUpdate: "tool_call_update",
-                toolCallId: "stream-1",
-                title: "Edit streamed.txt",
-                kind: "edit",
-                status: "in_progress",
-                content: content(count),
-                rawInput: { text: `chunk ${count}` },
-              },
-            });
-          }
-          // Completion may carry no content. The last streamed diff must survive.
-          await connection.sessionUpdate({
+        for (let count = 1; count <= 300; count += 1) {
+          await client.notify(methods.client.session.update, {
             sessionId: session.id,
             update: {
               sessionUpdate: "tool_call_update",
               toolCallId: "stream-1",
-              status: "completed",
+              title: "Edit streamed.txt",
+              kind: "edit",
+              status: "in_progress",
+              content: content(count),
+              rawInput: { text: `chunk ${count}` },
             },
           });
-          break;
         }
-        case "tool-updates": {
-          for (const entry of JSON.parse(argument)) {
-            if (entry.permission) {
-              const decision = await connection.requestPermission({
+        // Completion may carry no content. The last streamed diff must survive.
+        await client.notify(methods.client.session.update, {
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "stream-1",
+            status: "completed",
+          },
+        });
+        break;
+      }
+      case "tool-updates": {
+        for (const entry of JSON.parse(argument)) {
+          if (entry.permission) {
+            const decision = await client.request(methods.client.session.requestPermission, {
+              sessionId: session.id,
+              toolCall: entry.permission,
+              options: [
+                { optionId: "allow", name: "Allow once", kind: "allow_once" },
+                { optionId: "deny", name: "Deny", kind: "reject_once" },
+              ],
+            });
+            log({ method: "permissionResult", outcome: decision.outcome });
+          } else if (entry.write) {
+            await client.request(methods.client.fs.writeTextFile, {
+              sessionId: session.id,
+              path: entry.write.path,
+              content: entry.write.content,
+            });
+          } else {
+            await client.notify(methods.client.session.update, {
+              sessionId: session.id,
+              update: entry,
+            });
+          }
+        }
+        break;
+      }
+      case "echo":
+        await say(argument);
+        break;
+      case "think":
+        await client.notify(methods.client.session.update, {
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "pondering" },
+          },
+        });
+        await say(argument);
+        break;
+      case "edit": {
+        const toolCallId = "edit-1";
+        await client.notify(methods.client.session.update, {
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId,
+            title: `Edit ${argument}`,
+            kind: "edit",
+            status: "pending",
+            locations: [{ path: argument }],
+          },
+        });
+        if (session.mode !== "yolo") {
+          const decision = await client.request(methods.client.session.requestPermission, {
+            sessionId: session.id,
+            toolCall: {
+              toolCallId,
+              title: `Edit ${argument}`,
+              kind: "edit",
+              locations: [{ path: argument }],
+            },
+            options: [
+              { optionId: "allow", name: "Allow once", kind: "allow_once" },
+              {
+                optionId: "always",
+                name: "Allow for this chat",
+                kind: "allow_always",
+                _meta: {
+                  "agy.security.warning": { title: "Careful", message: "Prompt injection risk" },
+                },
+              },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          });
+          log({ method: "permissionResult", outcome: decision.outcome });
+          if (decision.outcome.outcome !== "selected" || decision.outcome.optionId === "deny") {
+            await client.notify(methods.client.session.update, {
+              sessionId: session.id,
+              update: { sessionUpdate: "tool_call_update", toolCallId, status: "failed" },
+            });
+            await say("edit denied");
+            break;
+          }
+        }
+        let written = "write failed";
+        try {
+          await client.request(methods.client.fs.writeTextFile, {
+            sessionId: session.id,
+            path: argument,
+            content: "new line\n",
+          });
+          written = "edit applied";
+        } catch (error) {
+          written = `write refused: ${error.message}`;
+        }
+        await client.notify(methods.client.session.update, {
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId,
+            status: written === "edit applied" ? "completed" : "failed",
+            content: [
+              { type: "diff", path: argument, oldText: "old line\n", newText: "new line\n" },
+            ],
+          },
+        });
+        await say(written);
+        break;
+      }
+      case "read": {
+        try {
+          const result = await client.request(methods.client.fs.readTextFile, {
+            sessionId: session.id,
+            path: argument,
+          });
+          await say(`read:${result.content}`);
+        } catch (error) {
+          await say(`read refused: ${error.message}`);
+        }
+        break;
+      }
+      case "exec": {
+        const toolCallId = "exec-1";
+        await client.notify(methods.client.session.update, {
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId,
+            title: "rm -rf build",
+            kind: "execute",
+            status: "pending",
+          },
+        });
+        const decision =
+          session.mode === "yolo"
+            ? { outcome: { outcome: "selected", optionId: "allow" } }
+            : await client.request(methods.client.session.requestPermission, {
                 sessionId: session.id,
-                toolCall: entry.permission,
+                toolCall: { toolCallId, title: "rm -rf build", kind: "execute" },
                 options: [
                   { optionId: "allow", name: "Allow once", kind: "allow_once" },
                   { optionId: "deny", name: "Deny", kind: "reject_once" },
                 ],
               });
-              log({ method: "permissionResult", outcome: decision.outcome });
-            } else if (entry.write) {
-              await connection.writeTextFile({
-                sessionId: session.id,
-                path: entry.write.path,
-                content: entry.write.content,
-              });
-            } else {
-              await connection.sessionUpdate({ sessionId: session.id, update: entry });
-            }
-          }
-          break;
-        }
-        case "echo":
-          await say(argument);
-          break;
-        case "think":
-          await connection.sessionUpdate({
-            sessionId: session.id,
-            update: {
-              sessionUpdate: "agent_thought_chunk",
-              content: { type: "text", text: "pondering" },
-            },
-          });
-          await say(argument);
-          break;
-        case "edit": {
-          const toolCallId = "edit-1";
-          await connection.sessionUpdate({
-            sessionId: session.id,
-            update: {
-              sessionUpdate: "tool_call",
-              toolCallId,
-              title: `Edit ${argument}`,
-              kind: "edit",
-              status: "pending",
-              locations: [{ path: argument }],
-            },
-          });
-          if (session.mode !== "yolo") {
-            const decision = await connection.requestPermission({
-              sessionId: session.id,
-              toolCall: {
-                toolCallId,
-                title: `Edit ${argument}`,
-                kind: "edit",
-                locations: [{ path: argument }],
-              },
-              options: [
-                { optionId: "allow", name: "Allow once", kind: "allow_once" },
-                {
-                  optionId: "always",
-                  name: "Allow for this chat",
-                  kind: "allow_always",
-                  _meta: {
-                    "agy.security.warning": { title: "Careful", message: "Prompt injection risk" },
-                  },
-                },
-                { optionId: "deny", name: "Deny", kind: "reject_once" },
-              ],
-            });
-            log({ method: "permissionResult", outcome: decision.outcome });
-            if (decision.outcome.outcome !== "selected" || decision.outcome.optionId === "deny") {
-              await connection.sessionUpdate({
-                sessionId: session.id,
-                update: { sessionUpdate: "tool_call_update", toolCallId, status: "failed" },
-              });
-              await say("edit denied");
-              break;
-            }
-          }
-          let written = "write failed";
-          try {
-            await connection.writeTextFile({
-              sessionId: session.id,
-              path: argument,
-              content: "new line\n",
-            });
-            written = "edit applied";
-          } catch (error) {
-            written = `write refused: ${error.message}`;
-          }
-          await connection.sessionUpdate({
-            sessionId: session.id,
-            update: {
-              sessionUpdate: "tool_call_update",
-              toolCallId,
-              status: written === "edit applied" ? "completed" : "failed",
-              content: [
-                { type: "diff", path: argument, oldText: "old line\n", newText: "new line\n" },
-              ],
-            },
-          });
-          await say(written);
-          break;
-        }
-        case "read": {
-          try {
-            const result = await connection.readTextFile({ sessionId: session.id, path: argument });
-            await say(`read:${result.content}`);
-          } catch (error) {
-            await say(`read refused: ${error.message}`);
-          }
-          break;
-        }
-        case "exec": {
-          const toolCallId = "exec-1";
-          await connection.sessionUpdate({
-            sessionId: session.id,
-            update: {
-              sessionUpdate: "tool_call",
-              toolCallId,
-              title: "rm -rf build",
-              kind: "execute",
-              status: "pending",
-            },
-          });
-          const decision =
-            session.mode === "yolo"
-              ? { outcome: { outcome: "selected", optionId: "allow" } }
-              : await connection.requestPermission({
-                  sessionId: session.id,
-                  toolCall: { toolCallId, title: "rm -rf build", kind: "execute" },
-                  options: [
-                    { optionId: "allow", name: "Allow once", kind: "allow_once" },
-                    { optionId: "deny", name: "Deny", kind: "reject_once" },
-                  ],
-                });
-          const allowed =
-            decision.outcome.outcome === "selected" && decision.outcome.optionId === "allow";
-          await connection.sessionUpdate({
-            sessionId: session.id,
-            update: {
-              sessionUpdate: "tool_call_update",
-              toolCallId,
-              status: allowed ? "completed" : "failed",
-            },
-          });
-          await say(allowed ? "command ran" : "command denied");
-          break;
-        }
-        case "question": {
-          const decision = await connection.requestPermission({
-            sessionId: session.id,
-            toolCall: { toolCallId: "interaction_42", title: "Which color?", kind: "other" },
-            options: [
-              { optionId: "red", name: "Red", kind: "allow_once" },
-              { optionId: "blue", name: "Blue", kind: "allow_once" },
-            ],
-          });
-          await say(
-            `answer:${decision.outcome.outcome === "selected" ? decision.outcome.optionId : "none"}`,
-          );
-          break;
-        }
-        case "bridge": {
-          const server = session.mcpServers.find((candidate) => candidate.type === "http");
-          if (!server) {
-            await say("no bridge");
-            break;
-          }
-          const headers = Object.fromEntries(
-            server.headers.map((header) => [header.name, header.value]),
-          );
-          const client = new Client({ name: "fake-agent", version: "1.0.0" });
-          await client.connect(
-            new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers } }),
-          );
-          const tools = await client.listTools();
-          log({ method: "bridgeTools", names: tools.tools.map((tool) => tool.name) });
-          await connection.sessionUpdate({
-            sessionId: session.id,
-            update: {
-              sessionUpdate: "tool_call",
-              toolCallId: "mcp-1",
-              title: `aiden/${argument}`,
-              kind: "other",
-              status: "in_progress",
-              _meta: { is_mcp_tool_call: true },
-            },
-          });
-          const result = await client.callTool({ name: argument, arguments: { value: "hello" } });
-          await client.close();
-          const resultText = result.content.map((item) => item.text ?? "").join("");
-          await say(`bridge:${resultText}`);
-          break;
-        }
-        case "bridge-call": {
-          const { name, arguments: args } = JSON.parse(argument);
-          if (session.discovered && !session.discovered.some((tool) => tool.name === name)) {
-            await say(`unknown tool ${name}`);
-            break;
-          }
-          const client = await connectBridge(session);
-          if (!client) {
-            await say("no bridge");
-            break;
-          }
-          const result = await client.callTool({ name, arguments: args });
-          await client.close();
-          log({ method: "bridgeResult", name, content: result.content });
-          const resultText = result.content.map((item) => item.text ?? "").join("");
-          await say(`${result.isError ? "error" : "ok"}:${resultText}`);
-          break;
-        }
-        case "bridge-late":
-        case "bridge-abandon": {
-          const server = session.mcpServers.find((candidate) => candidate.type === "http");
-          const headers = Object.fromEntries(
-            server.headers.map((header) => [header.name, header.value]),
-          );
-          const client = new Client({ name: "fake-agent", version: "1.0.0" });
-          await client.connect(
-            new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers } }),
-          );
-          const call = (value) =>
-            client
-              .callTool(
-                { name: argument, arguments: { value } },
-                undefined,
-                command === "bridge-abandon" ? { timeout: 300 } : undefined,
-              )
-              .then((result) => result.content.map((item) => item.text ?? "").join(""))
-              .catch(() => "gave-up");
-          const results =
-            command === "bridge-late"
-              ? await Promise.all([
-                  call("first"),
-                  new Promise((resolve) => setTimeout(resolve, 400)).then(() => call("second")),
-                ])
-              : [await call("only")];
-          await client.close().catch(() => {});
-          await say(`${command}:${results.join(",")}`);
-          break;
-        }
-        case "read-later": {
-          setTimeout(() => {
-            connection
-              .readTextFile({ sessionId: session.id, path: argument })
-              .then(() => log({ method: "lateRead", ok: true }))
-              .catch(() => log({ method: "lateRead", ok: false }));
-          }, 300);
-          await say("scheduled");
-          break;
-        }
-        case "write": {
-          try {
-            await connection.writeTextFile({
-              sessionId: session.id,
-              path: argument,
-              content: "unasked\n",
-            });
-            await say("wrote");
-          } catch (error) {
-            await say(`write refused: ${error.message}`);
-          }
-          break;
-        }
-        case "slow":
-          await say("working");
-          await new Promise((resolve) => {
-            session.wake = resolve;
-            if (session.cancelled) resolve();
-          });
-          // Real agents often stream a little more before honouring cancel.
-          await say(" late chunk after cancel");
-          return { stopReason: "cancelled" };
-        case "crash":
-          await say("about to crash");
-          setTimeout(() => process.exit(3), 20);
-          await new Promise(() => {});
-          break;
-        case "history":
-          await say(`prompts:${session.prompts}`);
-          break;
-        case "prompt-dump":
-          await say(JSON.stringify(params.prompt));
-          break;
-        default:
-          await say(`unknown:${text}`);
+        const allowed =
+          decision.outcome.outcome === "selected" && decision.outcome.optionId === "allow";
+        await client.notify(methods.client.session.update, {
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId,
+            status: allowed ? "completed" : "failed",
+          },
+        });
+        await say(allowed ? "command ran" : "command denied");
+        break;
       }
-      if (session.cancelled) return { stopReason: "cancelled" };
-      return {
-        stopReason: "end_turn",
-        usage: { totalTokens: 15, inputTokens: 10, outputTokens: 5 },
-      };
-    },
-  }),
-  stream,
-);
-void connection;
+      case "question": {
+        const decision = await client.request(methods.client.session.requestPermission, {
+          sessionId: session.id,
+          toolCall: { toolCallId: "interaction_42", title: "Which color?", kind: "other" },
+          options: [
+            { optionId: "red", name: "Red", kind: "allow_once" },
+            { optionId: "blue", name: "Blue", kind: "allow_once" },
+          ],
+        });
+        await say(
+          `answer:${decision.outcome.outcome === "selected" ? decision.outcome.optionId : "none"}`,
+        );
+        break;
+      }
+      case "bridge": {
+        const server = session.mcpServers.find((candidate) => candidate.type === "http");
+        if (!server) {
+          await say("no bridge");
+          break;
+        }
+        const headers = Object.fromEntries(
+          server.headers.map((header) => [header.name, header.value]),
+        );
+        const mcpClient = new Client({ name: "fake-agent", version: "1.0.0" });
+        await mcpClient.connect(
+          new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers } }),
+        );
+        const tools = await mcpClient.listTools();
+        log({ method: "bridgeTools", names: tools.tools.map((tool) => tool.name) });
+        await client.notify(methods.client.session.update, {
+          sessionId: session.id,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "mcp-1",
+            title: `aiden/${argument}`,
+            kind: "other",
+            status: "in_progress",
+            _meta: { is_mcp_tool_call: true },
+          },
+        });
+        const result = await mcpClient.callTool({ name: argument, arguments: { value: "hello" } });
+        await mcpClient.close();
+        const resultText = result.content.map((item) => item.text ?? "").join("");
+        await say(`bridge:${resultText}`);
+        break;
+      }
+      case "bridge-call": {
+        const { name, arguments: args } = JSON.parse(argument);
+        if (session.discovered && !session.discovered.some((tool) => tool.name === name)) {
+          await say(`unknown tool ${name}`);
+          break;
+        }
+        const mcpClient = await connectBridge(session);
+        if (!mcpClient) {
+          await say("no bridge");
+          break;
+        }
+        const result = await mcpClient.callTool({ name, arguments: args });
+        await mcpClient.close();
+        log({ method: "bridgeResult", name, content: result.content });
+        const resultText = result.content.map((item) => item.text ?? "").join("");
+        await say(`${result.isError ? "error" : "ok"}:${resultText}`);
+        break;
+      }
+      case "bridge-late":
+      case "bridge-abandon": {
+        const server = session.mcpServers.find((candidate) => candidate.type === "http");
+        const headers = Object.fromEntries(
+          server.headers.map((header) => [header.name, header.value]),
+        );
+        const mcpClient = new Client({ name: "fake-agent", version: "1.0.0" });
+        await mcpClient.connect(
+          new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers } }),
+        );
+        const call = (value) =>
+          mcpClient
+            .callTool(
+              { name: argument, arguments: { value } },
+              undefined,
+              command === "bridge-abandon" ? { timeout: 300 } : undefined,
+            )
+            .then((result) => result.content.map((item) => item.text ?? "").join(""))
+            .catch(() => "gave-up");
+        const results =
+          command === "bridge-late"
+            ? await Promise.all([
+                call("first"),
+                new Promise((resolve) => setTimeout(resolve, 400)).then(() => call("second")),
+              ])
+            : [await call("only")];
+        await mcpClient.close().catch(() => {});
+        await say(`${command}:${results.join(",")}`);
+        break;
+      }
+      case "read-later": {
+        setTimeout(() => {
+          client
+            .request(methods.client.fs.readTextFile, { sessionId: session.id, path: argument })
+            .then(() => log({ method: "lateRead", ok: true }))
+            .catch(() => log({ method: "lateRead", ok: false }));
+        }, 300);
+        await say("scheduled");
+        break;
+      }
+      case "write": {
+        try {
+          await client.request(methods.client.fs.writeTextFile, {
+            sessionId: session.id,
+            path: argument,
+            content: "unasked\n",
+          });
+          await say("wrote");
+        } catch (error) {
+          await say(`write refused: ${error.message}`);
+        }
+        break;
+      }
+      case "slow":
+        await say("working");
+        await new Promise((resolve) => {
+          session.wake = resolve;
+          if (session.cancelled) resolve();
+        });
+        // Real agents often stream a little more before honouring cancel.
+        await say(" late chunk after cancel");
+        return { stopReason: "cancelled" };
+      case "crash":
+        await say("about to crash");
+        setTimeout(() => process.exit(3), 20);
+        await new Promise(() => {});
+        break;
+      case "history":
+        await say(`prompts:${session.prompts}`);
+        break;
+      case "prompt-dump":
+        await say(JSON.stringify(params.prompt));
+        break;
+      default:
+        await say(`unknown:${text}`);
+    }
+    if (session.cancelled) return { stopReason: "cancelled" };
+    return {
+      stopReason: "end_turn",
+      usage: { totalTokens: 15, inputTokens: 10, outputTokens: 5 },
+    };
+  })
+  .connect(stream);
