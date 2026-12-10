@@ -218,6 +218,7 @@ object AidenWebExtractRecapSerializer : KSerializer<AidenWebExtractRecap?> {
         return AidenWebExtractRecap.fromJson(json.decodeJsonElement())
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: AidenWebExtractRecap?) {
         val json = encoder as? JsonEncoder ?: throw SerializationException("extract recaps encode to JSON only")
         if (value == null) json.encodeNull() else json.encodeJsonElement(value.toJson())

@@ -464,6 +464,7 @@ class AidenBotProfileBehaviorTest {
         assertTrue(aidenBotMessagingControlsEnabled(AidenBotMessagingSettings(true), true, false))
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun messagingGlobalSaveShowsOptimismRollsBackAndAcceptsLostAnswer() = runTest {
         val response = CompletableDeferred<AidenBotMessagingSettings>()
@@ -488,6 +489,7 @@ class AidenBotProfileBehaviorTest {
         assertFalse(landed.state.value.failed)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun messagingStaleListAndSwitchedPairingCannotOverwriteNewState() = runTest {
         val oldRead = CompletableDeferred<AidenBotMessagingSettings?>()

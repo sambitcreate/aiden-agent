@@ -24,6 +24,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -430,25 +431,25 @@ internal fun AidenVisualWebView(
     AndroidView(
         factory = { context ->
             createAidenVisualWebView(context, inline, relay) { currentOnRendererGone() }.also { webView ->
-                if (!aidenVisualViewerSupported()) {
+                if (aidenVisualViewerSupported() && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    if (inline && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                        WebViewCompat.addDocumentStartJavaScript(webView, INLINE_LAYOUT_SCRIPT, setOf("*"))
+                    }
+                    WebViewCompat.addWebMessageListener(
+                        webView,
+                        AIDEN_VISUAL_BRIDGE_NAME,
+                        // The page has an opaque origin; the listener itself drops subframes.
+                        setOf("*")
+                    ) { _, message, _, isMainFrame, _ ->
+                        if (!isMainFrame) return@addWebMessageListener
+                        val parsed = message.data?.let(AidenVisualBridgeMessage::parse) ?: return@addWebMessageListener
+                        relay.receive(parsed)
+                    }
+                    // No base URL: the page gets an opaque origin and nothing to resolve against.
+                    webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                } else {
                     webView.post { currentOnRendererGone() }
-                    return@also
                 }
-                if (inline && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                    WebViewCompat.addDocumentStartJavaScript(webView, INLINE_LAYOUT_SCRIPT, setOf("*"))
-                }
-                WebViewCompat.addWebMessageListener(
-                    webView,
-                    AIDEN_VISUAL_BRIDGE_NAME,
-                    // The page has an opaque origin; the listener itself drops subframes.
-                    setOf("*")
-                ) { _, message, _, isMainFrame, _ ->
-                    if (!isMainFrame) return@addWebMessageListener
-                    val parsed = message.data?.let(AidenVisualBridgeMessage::parse) ?: return@addWebMessageListener
-                    relay.receive(parsed)
-                }
-                // No base URL: the page gets an opaque origin and nothing to resolve against.
-                webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
             }
         },
         modifier = modifier,
@@ -756,7 +757,7 @@ internal fun openAidenVisualLink(context: Context, url: String) {
     if (!AidenVisualBridgeMessage.isOpenableUrl(url)) return
     try {
         context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+            Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
         )
     } catch (_: Exception) {
         // No browser; the link stays unopened.

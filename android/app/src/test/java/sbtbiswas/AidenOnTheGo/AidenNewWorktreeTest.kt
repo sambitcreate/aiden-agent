@@ -294,7 +294,7 @@ class AidenNewWorktreeTest {
 
     @Test
     fun theSharedGitReviewExampleLandsOnItsTypedField() {
-        val review = Json { ignoreUnknownKeys = true }.decodeFromJsonElement(AidenGitResultWire, fixture.getValue("git"))
+        val review = wire.decodeFromJsonElement(AidenGitResultWire, fixture.getValue("git"))
         assertEquals("feature/mobile", review.review?.branch)
         assertNull(review.result)
         assertNull(AidenNewWorktreeAvailability.hasCommits(review))

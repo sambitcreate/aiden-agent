@@ -184,8 +184,11 @@ class AidenRemoteClient(
                 AidenServerTrustPolicy.System
             }
 
+            @android.annotation.SuppressLint("CustomX509TrustManager")
             val trustManager = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    throw CertificateException("Client certificates are not used")
+                }
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     if (chain.isNullOrEmpty()) throw CertificateException("Empty certificate chain")
                     if (expectedHost.isNullOrEmpty()) throw CertificateException("The paired address has no host")

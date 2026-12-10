@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,7 +26,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -59,7 +59,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -1031,7 +1033,7 @@ fun AidenChatDetailScreen(
         val onOpenMessageUrl = remember(uriHandler, isBotChat) {
             { url: String ->
                 if (!isBotChat && AidenWorkspaceFileLink.path(url) != null) workspaceFileReference = url
-                else if (android.net.Uri.parse(url).scheme?.lowercase() in listOf("https", "http", "mailto")) {
+                else if (url.toUri().scheme?.lowercase() in listOf("https", "http", "mailto")) {
                     try { uriHandler.openUri(url) } catch (_: Exception) {}
                 }
             }
@@ -1209,7 +1211,7 @@ fun AidenChatDetailScreen(
                             )
                         }
                         // The summary stands where the copied conversation ends.
-                        if (forkSummaryAnchored && forkSummary?.afterMessageId == message.id) {
+                        if (forkSummaryAnchored && forkSummary.afterMessageId == message.id) {
                             forkSummaryCard()
                         }
                         }
@@ -2691,14 +2693,30 @@ private fun RichProseText(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    ClickableText(
-        text = formatted,
-        style = aidenMessageBodyStyle(palette),
-        modifier = modifier,
-        onClick = { offset ->
-            formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = offset, end = offset)
-                .firstOrNull()?.let { onOpenUrl(it.item) }
+    val linked = remember(formatted, onOpenUrl) {
+        val linkAnnotations = formatted.getStringAnnotations(tag = AidenAnnotationTag.LINK.name, start = 0, end = formatted.length)
+        if (linkAnnotations.isEmpty()) {
+            formatted
+        } else {
+            buildAnnotatedString {
+                append(formatted)
+                for (annotation in linkAnnotations) {
+                    addLink(
+                        clickable = LinkAnnotation.Clickable(
+                            tag = annotation.tag,
+                            linkInteractionListener = { onOpenUrl(annotation.item) }
+                        ),
+                        start = annotation.start,
+                        end = annotation.end
+                    )
+                }
+            }
         }
+    }
+    Text(
+        text = linked,
+        style = aidenMessageBodyStyle(palette),
+        modifier = modifier
     )
 }
 

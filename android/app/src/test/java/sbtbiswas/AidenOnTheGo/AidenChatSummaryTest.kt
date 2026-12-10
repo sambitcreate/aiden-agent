@@ -800,7 +800,7 @@ class AidenChatSummaryTest {
         if (bean != null && bean.isThreadAllocatedMemorySupported && !bean.isThreadAllocatedMemoryEnabled) {
             bean.isThreadAllocatedMemoryEnabled = true
         }
-        val threadId = Thread.currentThread().id
+        val threadId = Thread.currentThread().threadId()
         return (0 until iterations).map {
             val before = bean?.takeIf { it.isThreadAllocatedMemoryEnabled }?.getThreadAllocatedBytes(threadId) ?: -1
             val elapsed = measureNanoTime(block)

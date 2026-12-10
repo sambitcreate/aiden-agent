@@ -40,7 +40,7 @@ ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}" \
   --tests '*AidenBotAccessRequestsContractTest'
 ```
 
-`./gradlew --offline :app:lintDebug :app:compileDebugAndroidTestKotlin` checks lint and instrumented-test compilation without claiming an emulator UI run.
+`./gradlew --offline :app:lintDebug :app:compileDebugAndroidTestKotlin` checks lint and instrumented-test compilation without claiming an emulator UI run. Kotlin compilation (`allWarningsAsErrors = true`) and Android Lint (`abortOnError = true`, `warningsAsErrors = true`, `checkDependencies = true`) treat warnings as build-failing errors; only environment-dependent SDK and remote dependency version checks (`AndroidGradlePluginVersion`, `GradleDependency`, `NewerVersionAvailable`, `OldTargetApi`) remain informational so offline and CI runs stay deterministic across runner images.
 
 Bot notification polls retain the fetch's original negotiated visibility through system permission and notification posting. Losing Bot/chat read, messaging, issue, access-request or peer visibility keeps the cursor and delivered IDs unchanged until a fresh authorized poll; issue rows do not expose their private subtype. Host support alone never grants visibility. Older hosts without a separate support inventory retain the existing Bot/chat read baseline for routine notifications only. A system banner already accepted before access changed cannot be withdrawn by this notifier.
 
