@@ -567,8 +567,6 @@ interface HarnessOptions {
   acquireOwnership?: import("./telegram-service-core.js").TelegramServiceDeps["acquireOwnership"];
   admitRunInput?: import("./telegram-service-core.js").TelegramServiceDeps["admitRunInput"];
   mediaGroupDebounceMs?: number;
-  handleExtensionUpdate?: import("./telegram-service-core.js").TelegramServiceDeps["handleExtensionUpdate"];
-  synthesizeVoice?: import("./telegram-service-core.js").TelegramServiceDeps["synthesizeVoice"];
   delayAfterFirstBatch?: boolean;
   existingChats?: MockTurnOptions["existingChats"];
   storeInboundFile?: import("./telegram-service-core.js").TelegramServiceDeps["storeInboundFile"];
@@ -643,8 +641,6 @@ function harness(o: HarnessOptions = {}) {
     resolveThreadWorkspace: o.resolveThreadWorkspace,
     clearThreadTargets: o.clearThreadTargets,
     mediaGroupDebounceMs: o.mediaGroupDebounceMs,
-    handleExtensionUpdate: o.handleExtensionUpdate,
-    synthesizeVoice: o.synthesizeVoice,
     storeInboundFile: o.storeInboundFile,
     botIngress: o.botIngress,
     botSession: o.botSession,
@@ -1270,31 +1266,14 @@ test("a text message from the owner is dispatched as a headless turn and replied
   assert.equal(reply?.disablePreview, true, "link preview disabled");
 });
 
-test("always voice mode intercepts automatic text and falls back only when synthesis fails", async () => {
+test("always voice mode falls back to text delivery without a registered voice provider", async () => {
   const owner = person(42);
-  const voiced = harness({
-    enabled: true,
-    allowedUserId: 42,
-    telegramRendering: "rich",
-    telegramVoiceMode: "always",
-    batches: [[makeUpdate(1, makeMessage(10, owner, "Speak"))]],
-    synthesizeVoice: async () => ({
-      bytes: new Uint8Array([1]),
-      name: "voice.ogg",
-      mimeType: "audio/ogg",
-    }),
-  });
-  await voiced.service.start();
-  await waitFor(() => voiced.api.voiceMessages.length === 1);
-  assert.equal(voiced.api.richMessages.length, 0);
-
   const fallback = harness({
     enabled: true,
     allowedUserId: 42,
     telegramRendering: "rich",
     telegramVoiceMode: "always",
     batches: [[makeUpdate(1, makeMessage(10, owner, "Speak"))]],
-    synthesizeVoice: async () => undefined,
   });
   await fallback.service.start();
   await waitFor(() => fallback.api.richMessages.length === 1);
@@ -2063,36 +2042,6 @@ test("thread provisioning reports the BotFather capability prerequisite", async 
   );
 });
 
-test("reaction updates are offered to registered extension routing first", async () => {
-  const owner = person(42);
-  let extensionCalls = 0;
-  const { service } = harness({
-    enabled: true,
-    allowedUserId: 42,
-    batches: [
-      [
-        {
-          update_id: 1,
-          message_reaction: {
-            chat: { id: 100, type: "private" },
-            message_id: 10,
-            user: owner,
-            old_reaction: [],
-            new_reaction: [{ type: "emoji", emoji: "👍" }],
-            date: 0,
-          },
-        },
-      ],
-    ],
-    handleExtensionUpdate: async () => {
-      extensionCalls += 1;
-      return true;
-    },
-  });
-  await service.start();
-  await waitFor(() => extensionCalls === 1);
-});
-
 test("thread messages capture their durable workspace and replies stay in the thread", async () => {
   const owner = person(42);
   const message = makeMessage(10, owner, "inspect");
@@ -2407,7 +2356,7 @@ test("a skill queued before global disable is rejected at dispatch and command r
   h.service.stop();
 });
 
-test("unchanged final HTML draft still delivers remaining chunks and voice actions once", async () => {
+test("unchanged final HTML draft still delivers remaining chunks and voice warning once", async () => {
   const reply = "a".repeat(5_000);
   const h = harness({
     enabled: true,
@@ -2416,11 +2365,6 @@ test("unchanged final HTML draft still delivers remaining chunks and voice actio
     draft: reply,
     reply: `${reply}\n<!-- telegram_voice {"text":"Done"} -->`,
     batches: [[makeUpdate(1, makeMessage(10, person(42), "hello"))]],
-    synthesizeVoice: async () => ({
-      bytes: new Uint8Array([1]),
-      name: "voice.ogg",
-      mimeType: "audio/ogg",
-    }),
   });
   h.api.editMessageText = async (params) => {
     h.api.editedMessages.push(params);
@@ -2441,11 +2385,22 @@ test("unchanged final HTML draft still delivers remaining chunks and voice actio
     assert.equal(h.api.editedMessages.length, 1);
     assert.equal(
       h.api.sentMessages.length,
-      2,
-      "preview and remaining chunk without a duplicate first chunk",
+      3,
+      "preview, remaining chunk, and missing-provider warning without a duplicate first chunk",
     );
-    assert.equal(h.api.sentMessages.map(({ text }) => text).join(""), reply);
-    assert.equal(h.api.voiceMessages.length, 1, "final delivery continues to outbound actions");
+    assert.equal(
+      h.api.sentMessages
+        .slice(0, 2)
+        .map(({ text }) => text)
+        .join(""),
+      reply,
+    );
+    assert.equal(
+      h.api.sentMessages[2]?.text,
+      "⚠️ No Telegram voice synthesis provider is registered.",
+      "final delivery continues to outbound voice warning",
+    );
+    assert.equal(h.api.voiceMessages.length, 0);
   } finally {
     h.service.stop();
   }
@@ -3245,7 +3200,6 @@ test("Bot-bound /queue, /continue, expanded prompt templates, and tgbtn: callbac
   buttonStore.bindMessage([buttonA, buttonB], 50);
 
   const admitted: import("./bot-reply-outbox.js").TelegramBotMessage[] = [];
-  let extensionDirectCalls = 0;
   const replyMessage: TelegramMessage = {
     ...makeMessage(50, BOT, "Choose next step:", durableBinding.chatId),
     reply_markup: {
@@ -3271,14 +3225,6 @@ test("Bot-bound /queue, /continue, expanded prompt templates, and tgbtn: callbac
         description: "Summarize topic",
         expand: (arg) => `Summarize concisely: ${arg}`,
       },
-      {
-        command: "pingext",
-        description: "Direct extension command",
-        handle: async (arg) => {
-          extensionDirectCalls += 1;
-          return `pong:${arg}`;
-        },
-      },
     ],
     batches: [
       [
@@ -3286,13 +3232,12 @@ test("Bot-bound /queue, /continue, expanded prompt templates, and tgbtn: callbac
         makeUpdate(2, makeMessage(12, owner, "/continue")),
         makeUpdate(3, makeMessage(13, owner, "/continue check step 2")),
         makeUpdate(4, makeMessage(14, owner, "/summarize Q4 notes")),
-        makeUpdate(5, makeMessage(15, owner, "/pingext ok")),
         {
-          update_id: 6,
+          update_id: 5,
           callback_query: { id: "cb-approve", from: owner, message: replyMessage, data: buttonA },
         },
         {
-          update_id: 7,
+          update_id: 6,
           callback_query: { id: "cb-revise", from: owner, message: replyMessage, data: buttonB },
         },
       ],
@@ -3307,13 +3252,11 @@ test("Bot-bound /queue, /continue, expanded prompt templates, and tgbtn: callbac
   });
 
   await h.service.start();
-  await waitFor(() => h.config.persistOffsetCalls() === 7);
+  await waitFor(() => h.config.persistOffsetCalls() === 6);
 
   assert.equal(h.turnMock.startCalls(), 0, "legacy dispatchTurn never runs");
   assert.equal(h.turnMock.appendCalls(), 0, "legacy transcript never receives messages");
   assert.equal(h.service.queueSize, 0, "legacy queue stays empty");
-  assert.equal(extensionDirectCalls, 1, "direct extension handlers remain direct");
-  assert.ok(h.api.sentMessages.some(({ text }) => text === "pong:ok"));
 
   assert.deepEqual(
     admitted.map((item) => ({

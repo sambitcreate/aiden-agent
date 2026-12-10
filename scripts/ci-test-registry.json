@@ -1167,7 +1167,6 @@
         "main/services/telegram/telegram-bot-binding-validation.test.ts",
         "main/services/telegram/telegram-bot-chat-lifecycle.test.ts",
         "main/services/telegram/telegram-controls.test.ts",
-        "main/services/telegram/telegram-extension-registry.test.ts",
         "main/services/telegram/telegram-inbound.test.ts",
         "main/services/telegram/telegram-markdown.test.ts",
         "main/services/telegram/telegram-outbound.test.ts",

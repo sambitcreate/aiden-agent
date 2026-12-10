@@ -79,8 +79,6 @@ export interface TelegramControlStatus {
   activeSubmissionId?: string;
   workspaceLabel: string;
   lastError?: string;
-  extensionRows?: readonly string[];
-  extensionSections?: readonly { label: string; callbackData: string }[];
 }
 
 export interface TelegramWorkspaceChoice {
@@ -120,7 +118,6 @@ export function buildStatusText(status: TelegramControlStatus): string {
     `<b>Queue:</b> ${escapeHtml(queueSummary)}`,
     `<b>Workspace:</b> ${escapeHtml(status.workspaceLabel)}`,
     ...(status.lastError ? [`<b>Last error:</b> ${escapeHtml(status.lastError)}`] : []),
-    ...(status.extensionRows ?? []).map((row) => escapeHtml(row)),
   ].join("\n");
 }
 
@@ -150,12 +147,6 @@ export function buildMainMenu(status: TelegramControlStatus): TelegramInlineKeyb
         ...(status.active
           ? [[{ text: "🛑 Stop (withdraws follow-ups)", callback_data: stopCallback }]]
           : []),
-        ...(status.extensionSections ?? []).map((section) => [
-          {
-            text: section.label,
-            callback_data: section.callbackData,
-          },
-        ]),
       ],
     };
   }
@@ -194,12 +185,6 @@ export function buildMainMenu(status: TelegramControlStatus): TelegramInlineKeyb
             ],
           ]
         : []),
-      ...(status.extensionSections ?? []).map((section) => [
-        {
-          text: section.label,
-          callback_data: section.callbackData,
-        },
-      ]),
     ],
   };
 }

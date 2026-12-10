@@ -197,38 +197,6 @@ export interface TelegramServiceDeps {
   }>;
   applyModelSelection?(choice: TelegramModelChoice): Promise<void>;
   mediaGroupDebounceMs?: number;
-  synthesizeVoice?(
-    text: string,
-    options: {
-      lang?: string;
-      rate?: string;
-      chatId: number;
-      threadId?: number;
-      ownerUserId: number;
-      workspaceId?: string;
-    },
-  ): Promise<
-    | { bytes: Uint8Array; name?: string; mimeType?: "audio/ogg" | "audio/opus"; caption?: string }
-    | undefined
-  >;
-  extensionStatus?(): Promise<{
-    rows: readonly string[];
-    sections: readonly { label: string; callbackData: string }[];
-  }>;
-  handleExtensionCallback?(
-    data: string,
-    context: TelegramExtensionRuntimeContext,
-  ): Promise<string | void>;
-  handleExtensionUpdate?(
-    update: TelegramUpdate,
-    context: TelegramExtensionRuntimeContext,
-  ): Promise<boolean>;
-  transformInbound?(
-    content: Awaited<ReturnType<typeof normalizeTelegramInbound>>,
-    message: TelegramMessage,
-    context: TelegramExtensionRuntimeContext,
-  ): Promise<Awaited<ReturnType<typeof normalizeTelegramInbound>>>;
-  transformOutbound?(markdown: string, context: TelegramExtensionRuntimeContext): Promise<string>;
   resolveThreadWorkspace?(threadId: number): Promise<string | undefined>;
   ensureThreadTargets?(chatId: number): Promise<void>;
   clearThreadTargets?(): Promise<void>;
@@ -249,13 +217,6 @@ export type TelegramBotBindingValidation =
   | string
   | { valid: boolean; reason?: string };
 
-interface TelegramExtensionRuntimeContext {
-  chatId: number;
-  threadId?: number;
-  ownerUserId: number;
-  workspaceId?: string;
-}
-
 interface TelegramSelectableWorkspace {
   id: string;
   name: string;
@@ -267,11 +228,6 @@ interface TelegramPromptCommand {
   description: string;
   expand?(argument: string): string;
   skillInvocation?: QueuedTelegramTurn["skillInvocation"];
-  handle?(
-    argument: string,
-    message: TelegramMessage,
-    context: TelegramExtensionRuntimeContext,
-  ): Promise<string | void>;
 }
 
 const TELEGRAM_HELP_TEXT = [
@@ -861,16 +817,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
     const selectedWorkspaceId =
       binding?.backingWorkspaceId ?? threadWorkspaceId ?? settings.telegramWorkspaceId;
 
-    if (deps.handleExtensionUpdate) {
-      const handled = await deps.handleExtensionUpdate(update, {
-        chatId: message.chat.id,
-        threadId: message.message_thread_id,
-        ownerUserId: from.id,
-        workspaceId: selectedWorkspaceId,
-      });
-      if (handled) return;
-    }
-
     if (update.callback_query) {
       await handleCallback(update.callback_query, binding);
       return;
@@ -946,7 +892,7 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
       });
       return;
     }
-    let inbound = await normalizeTelegramInbound(
+    const inbound = await normalizeTelegramInbound(
       {
         api: deps.api,
         transcribeAudio: deps.transcribeAudio,
@@ -961,14 +907,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
       },
       message,
     );
-    if (deps.transformInbound) {
-      inbound = await deps.transformInbound(inbound, message, {
-        chatId: message.chat.id,
-        threadId: message.message_thread_id,
-        ownerUserId: from.id,
-        workspaceId: selectedWorkspaceId,
-      });
-    }
     for (const notice of inbound.notices) {
       await deps.api.sendMessage({
         chatId: message.chat.id,
@@ -1257,27 +1195,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
       );
       return;
     }
-    if (deps.handleExtensionUpdate) {
-      const settings = await deps.config.getSettings();
-      const reactionThreadId = (
-        reaction as TelegramMessageReactionUpdated & { message_thread_id?: number }
-      ).message_thread_id;
-      const threadWorkspaceId =
-        reactionThreadId === undefined
-          ? undefined
-          : await deps.resolveThreadWorkspace?.(reactionThreadId);
-      const handled = await deps.handleExtensionUpdate(
-        { update_id: 0, message_reaction: reaction },
-        {
-          chatId: reaction.chat.id,
-          threadId: reactionThreadId,
-          ownerUserId: from.id,
-          workspaceId:
-            binding?.backingWorkspaceId ?? threadWorkspaceId ?? settings.telegramWorkspaceId,
-        },
-      );
-      if (handled) return;
-    }
     const added = reaction.new_reaction
       .map((candidate) => candidate.emoji.replace(/[\uFE0E\uFE0F]/gu, ""))
       .filter(
@@ -1389,11 +1306,10 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
     message?: TelegramMessage,
   ): Promise<TelegramControlStatus> {
     const durableBot = Boolean(binding && isDurableBotRoute(binding));
-    const [settings, models, workspaces, extension, botState] = await Promise.all([
+    const [settings, models, workspaces, botState] = await Promise.all([
       deps.config.getSettings(),
       deps.listModels?.() ?? Promise.resolve([]),
       deps.listWorkspaces(),
-      deps.extensionStatus?.() ?? Promise.resolve({ rows: [], sections: [] }),
       durableBot && binding && deps.botSession
         ? deps.botSession.state(binding.botId).catch(() => undefined)
         : Promise.resolve(undefined),
@@ -1429,8 +1345,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
         : {}),
       workspaceLabel: workspace?.name ?? (effectiveWorkspaceId ? "Unavailable" : "Assistant only"),
       lastError,
-      extensionRows: extension.rows,
-      extensionSections: extension.sections,
     };
   }
 
@@ -2126,25 +2040,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
           });
           await openMainMenu(message, true, binding);
         }
-      } else if (data.startsWith("ext:") && deps.handleExtensionCallback) {
-        const settings = await deps.config.getSettings();
-        const threadWorkspaceId =
-          message.message_thread_id !== undefined
-            ? await deps.resolveThreadWorkspace?.(message.message_thread_id)
-            : undefined;
-        const reply = await deps.handleExtensionCallback(data, {
-          chatId: message.chat.id,
-          threadId: message.message_thread_id,
-          ownerUserId: callback.from.id,
-          workspaceId:
-            binding?.backingWorkspaceId ?? threadWorkspaceId ?? settings.telegramWorkspaceId,
-        });
-        if (reply)
-          await deps.api.sendMessage({
-            chatId: message.chat.id,
-            threadId: message.message_thread_id,
-            text: reply,
-          });
       } else {
         await deps.api.answerCallbackQuery(callback.id, "This control is no longer available.");
         return;
@@ -2542,17 +2437,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
     const templates = (await deps.listPromptCommands?.(effectiveWorkspaceId)) ?? [];
     const template = templates.find((candidate) => `/${candidate.command}` === cmd);
     if (template) {
-      if (template.handle) {
-        const reply = await template.handle(commandArgument(command), message, {
-          chatId,
-          threadId: message.message_thread_id,
-          ownerUserId: message.from?.id ?? chatId,
-          workspaceId: effectiveWorkspaceId,
-        });
-        if (reply)
-          await deps.api.sendMessage({ chatId, threadId: message.message_thread_id, text: reply });
-        return;
-      }
       if (!template.expand && !template.skillInvocation)
         throw new Error(`Telegram command /${template.command} has no handler.`);
       if (isEdited) {
@@ -2760,8 +2644,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
         turn.threadId,
         settings.telegramRendering ?? "rich",
         turn.ownerUserId,
-        turn.hasVoiceInput ?? false,
-        settings.telegramVoiceMode ?? "hidden",
         turn.binding,
       );
     } catch (cause) {
@@ -2824,8 +2706,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
     threadId?: number,
     rendering: "rich" | "html" = "rich",
     ownerUserId: number = chatId,
-    hasVoiceInput = false,
-    voiceMode: "hidden" | "mirror" | "always" = "hidden",
     binding?: TelegramBotBindingSnapshot,
   ): Promise<void> {
     if (!result.ok) {
@@ -2837,12 +2717,8 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
       return;
     }
 
-    const outboundContext = { chatId, threadId, ownerUserId, workspaceId };
-    const outbound = deps.transformOutbound
-      ? await deps.transformOutbound(result.content, outboundContext)
-      : result.content;
     const registeredButtonIds: string[] = [];
-    const plan = planTelegramReply(outbound, (action) => {
+    const plan = planTelegramReply(result.content, (action) => {
       const id = buttonStore.register(action, {
         profile: deps.profile ?? "default",
         chatId,
@@ -2858,22 +2734,8 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
         buttonStore.bindMessage(registeredButtonIds, messageId);
       }
     };
-    const automaticVoice =
-      Boolean(plan.markdown) &&
-      plan.voices.length === 0 &&
-      (voiceMode === "always" || (voiceMode === "mirror" && hasVoiceInput));
-    const automaticVoiceDelivered = automaticVoice
-      ? await deliverVoiceRequests(
-          chatId,
-          threadId,
-          workspaceId,
-          ownerUserId,
-          [{ text: plan.markdown }],
-          false,
-        )
-      : false;
     let deliveredText = false;
-    if (!automaticVoiceDelivered && rendering === "rich" && plan.markdown) {
+    if (rendering === "rich" && plan.markdown) {
       const richChunks = chunkRichMarkdown(plan.markdown);
       for (let index = 0; index < richChunks.length; index += 1) {
         try {
@@ -2903,7 +2765,7 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
           break;
         }
       }
-    } else if (!automaticVoiceDelivered && plan.markdown) {
+    } else if (plan.markdown) {
       await deliverHtmlReply(
         chatId,
         threadId,
@@ -2932,7 +2794,11 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
     }
     await deliverAttachments(chatId, workspaceId, plan.attachments, threadId);
     if (plan.voices.length > 0) {
-      await deliverVoiceRequests(chatId, threadId, workspaceId, ownerUserId, plan.voices, true);
+      await deps.api.sendMessage({
+        chatId,
+        threadId,
+        text: "⚠️ No Telegram voice synthesis provider is registered.",
+      });
     }
   }
 
@@ -2984,68 +2850,6 @@ export function createTelegramServiceCore(deps: TelegramServiceDeps) {
       });
       if (isLast && replyMarkup) onReplyMarkupMessageId?.(sent.message_id);
     }
-  }
-
-  async function deliverVoiceRequests(
-    chatId: number,
-    threadId: number | undefined,
-    workspaceId: string | undefined,
-    ownerUserId: number,
-    requests: readonly { text: string; lang?: string; rate?: string }[],
-    explicit: boolean,
-  ): Promise<boolean> {
-    if (requests.length === 0) return false;
-    if (!deps.synthesizeVoice) {
-      if (explicit)
-        await deps.api.sendMessage({
-          chatId,
-          threadId,
-          text: "⚠️ No Telegram voice synthesis provider is registered.",
-        });
-      return false;
-    }
-    let delivered = false;
-    for (const request of requests) {
-      try {
-        const voice = await deps.synthesizeVoice(request.text, {
-          lang: request.lang,
-          rate: request.rate,
-          chatId,
-          threadId,
-          ownerUserId,
-          workspaceId,
-        });
-        if (!voice) {
-          if (explicit)
-            await deps.api.sendMessage({
-              chatId,
-              threadId,
-              text: "⚠️ Telegram voice synthesis was unavailable.",
-            });
-          continue;
-        }
-        await deps.api.sendVoice({
-          chatId,
-          threadId,
-          bytes: voice.bytes,
-          name: voice.name,
-          mimeType: voice.mimeType,
-          caption: voice.caption,
-        });
-        delivered = true;
-      } catch (cause) {
-        deps.warn(
-          `Telegram voice delivery failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-        );
-        if (explicit)
-          await deps.api.sendMessage({
-            chatId,
-            threadId,
-            text: "⚠️ Telegram voice synthesis failed.",
-          });
-      }
-    }
-    return delivered;
   }
 
   async function deliverAttachments(

@@ -43,7 +43,6 @@ import {
   visibleTelegramModelChoices,
   telegramModelChoice,
 } from "./telegram-controls.js";
-import { getTelegramExtensions } from "./telegram-extension-registry.js";
 import {
   DEFAULT_TELEGRAM_PROFILE,
   listTelegramProfileNames,
@@ -262,27 +261,6 @@ async function readWorkspaceAttachment(workspaceId: string | undefined, requeste
     name: path.basename(resolved),
     mimeType,
   };
-}
-
-function validateVoiceResult(
-  voice: import("./telegram-extension-registry.js").TelegramVoiceSynthesisResult,
-) {
-  if (!(voice.bytes instanceof Uint8Array) || voice.bytes.byteLength === 0) {
-    throw new Error("Telegram voice providers must return non-empty audio bytes.");
-  }
-  if (voice.bytes.byteLength > 20 * 1024 * 1024) {
-    throw new Error("Telegram voice messages are limited to 20 MB.");
-  }
-  const name = voice.name ?? "aiden-voice.ogg";
-  if (
-    !/\.(?:ogg|opus)$/iu.test(name) ||
-    (voice.mimeType !== undefined &&
-      voice.mimeType !== "audio/ogg" &&
-      voice.mimeType !== "audio/opus")
-  ) {
-    throw new Error("Telegram-native voice providers must return OGG/Opus audio.");
-  }
-  return { ...voice, name };
 }
 
 function broadcastMetadata(chat: {
@@ -632,114 +610,9 @@ export function createTelegramService(profileName = DEFAULT_TELEGRAM_PROFILE) {
       await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
       return destination;
     },
-    synthesizeVoice: async (text, options) => {
-      for (const extension of getTelegramExtensions()) {
-        if (!extension.synthesizeVoice) continue;
-        try {
-          const result = await extension.synthesizeVoice(text, {
-            lang: options.lang,
-            rate: options.rate,
-            context: {
-              profile,
-              chatId: options.chatId,
-              threadId: options.threadId,
-              ownerUserId: options.ownerUserId,
-              workspaceId: options.workspaceId,
-            },
-          });
-          if (result) return validateVoiceResult(result);
-        } catch (cause) {
-          logger.warn(
-            "telegram",
-            `[${profile}] Voice provider ${extension.id} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-          );
-        }
-      }
-      return undefined;
-    },
-    extensionStatus: async () => {
-      const rows: string[] = [];
-      const sections: Array<{ label: string; callbackData: string }> = [];
-      for (const extension of getTelegramExtensions()) {
-        if (extension.statusRows) rows.push(...(await extension.statusRows()));
-        for (const section of extension.sections ?? []) {
-          sections.push({
-            label: section.label,
-            callbackData: section.callbackData,
-          });
-        }
-      }
-      return { rows, sections };
-    },
-    handleExtensionCallback: async (data, context) => {
-      const match = /^ext:([a-z][a-z0-9_-]{0,31}):/u.exec(data);
-      const extension = match
-        ? getTelegramExtensions().find(({ id }) => id === match[1])
-        : undefined;
-      if (!extension?.handleCallback)
-        throw new Error("This extension control is no longer available.");
-      return extension.handleCallback(data, { profile, ...context });
-    },
-    handleExtensionUpdate: async (update, context) => {
-      for (const extension of getTelegramExtensions()) {
-        if (
-          extension.handleUpdate &&
-          (await extension.handleUpdate(update, { profile, ...context }))
-        ) {
-          return true;
-        }
-      }
-      return false;
-    },
-    transformInbound: async (content, message, context) => {
-      let transformed = content;
-      for (const extension of getTelegramExtensions()) {
-        if (extension.transformInbound) {
-          transformed = await extension.transformInbound(transformed, message, {
-            profile,
-            ...context,
-          });
-        }
-      }
-      return transformed;
-    },
-    transformOutbound: async (markdown, context) => {
-      let transformed = markdown;
-      for (const extension of getTelegramExtensions()) {
-        if (extension.transformOutbound) {
-          transformed = await extension.transformOutbound(transformed, {
-            profile,
-            ...context,
-          });
-        }
-      }
-      return transformed;
-    },
     listPromptCommands: async (workspaceId) => {
+      if (!workspaceId) return [];
       const used = new Set<string>(TELEGRAM_COMMANDS.map(({ command }) => command));
-      const extensionCommands = getTelegramExtensions().flatMap((extension) =>
-        (extension.commands ?? []).flatMap((command) => {
-          if (used.has(command.name)) return [];
-          used.add(command.name);
-          return [
-            {
-              command: command.name,
-              description: command.description.replace(/\s+/gu, " ").slice(0, 256),
-              handle: (
-                argument: string,
-                message: Parameters<typeof command.handler>[0]["message"],
-                context: Omit<Parameters<typeof command.handler>[0]["context"], "profile">,
-              ) =>
-                command.handler({
-                  argument,
-                  message,
-                  context: { profile, ...context },
-                }),
-            },
-          ];
-        }),
-      );
-      if (!workspaceId) return extensionCommands;
       // Telegram turns never get workspace_artifact, hooks or the design canvas, so their skills are not commands here.
       const snapshot = withoutSkills(
         await skillRegistry.snapshot(workspaceId),
@@ -764,7 +637,7 @@ export function createTelegramService(profileName = DEFAULT_TELEGRAM_PROFILE) {
           },
         ];
       });
-      return [...extensionCommands, ...skillCommands];
+      return skillCommands;
     },
     validateSkillInvocation: async ({ workspaceId, invocationId }) => {
       await skillRegistry.resolveFresh(workspaceId, invocationId);
@@ -899,33 +772,7 @@ export function createTelegramService(profileName = DEFAULT_TELEGRAM_PROFILE) {
       rate?: string;
       thread?: string | number;
     }) {
-      const target = await resolveDirectTarget(input.thread);
-      for (const extension of getTelegramExtensions()) {
-        try {
-          const voice = await extension.synthesizeVoice?.(input.text, {
-            lang: input.lang,
-            rate: input.rate,
-            context: {
-              profile,
-              chatId: target.chatId,
-              threadId: target.threadId,
-              ownerUserId: target.chatId,
-              workspaceId: target.workspaceId,
-            },
-          });
-          if (voice)
-            return api.sendVoice({
-              chatId: target.chatId,
-              threadId: target.threadId,
-              ...validateVoiceResult(voice),
-            });
-        } catch (cause) {
-          logger.warn(
-            "telegram",
-            `[${profile}] Voice provider ${extension.id} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-          );
-        }
-      }
+      await resolveDirectTarget(input.thread);
       throw new Error("No Telegram voice synthesis provider is registered.");
     },
   });
