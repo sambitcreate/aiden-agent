@@ -77,7 +77,6 @@ const HTML_EXTENSIONS = new Set([".html", ".htm"]);
 
 export interface GenerativeUiExtensionScope {
   usageSource?: string;
-  interactionSurface?: string;
   assistantMode: boolean;
   /** Only needed for `path` rendering; inline HTML works in every chat. */
   workspaceRoot?: string;
@@ -96,12 +95,7 @@ export interface GenerativeUiExtensionScope {
 export function shouldEnableGenerativeUiExtension(scope: GenerativeUiExtensionScope): boolean {
   const mode = scope.inlineVisuals ?? "automatic";
   if (mode === "off") return false;
-  return (
-    scope.usageSource === "chat" &&
-    scope.interactionSurface !== "telegram" &&
-    !scope.assistantMode &&
-    !scope.excluded
-  );
+  return scope.usageSource === "chat" && !scope.assistantMode && !scope.excluded;
 }
 
 /** Refused in an On request turn without /visualize; such a turn draws nothing to preview. */

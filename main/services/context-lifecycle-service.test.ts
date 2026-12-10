@@ -139,7 +139,7 @@ test("manual compaction resolves the exact provider and model saved on the chat"
   });
   const result = await new ContextLifecycleService(value).compactChat(
     baseChat.id,
-    { kind: "telegram", profile: "work", ownerId: "telegram:work" },
+    { kind: "remote", ownerId: "remote-device" },
     "operator",
   );
   assert.deepEqual(resolved, ["saved-provider", "saved-model"]);
@@ -182,7 +182,7 @@ test("a Design project's hidden chat is never compacted from a chat surface", as
   });
   const audiences = [
     { kind: "desktop", ownerId: "renderer:1" },
-    { kind: "telegram", profile: "phone", ownerId: "telegram:phone" },
+    { kind: "remote", ownerId: "remote-device" },
   ] as const;
   for (const audience of audiences) {
     assert.deepEqual(
@@ -439,8 +439,8 @@ test("PreCompact hook context steers an operator compaction and a finished one i
     getChat: async () => chat,
     openSession: async () => session,
     resolveRuntime: async () => runtime,
-    preCompact: async (target, { audience, trigger, signal }) => {
-      asked.push({ chatId: target.id, audience: audience.kind, trigger, aborted: signal.aborted });
+    preCompact: async (target, { trigger, signal }) => {
+      asked.push({ chatId: target.id, trigger, aborted: signal.aborted });
       return "KEEP_THE_RELEASE_CHECKLIST";
     },
     compacted: (target) => compacted.push(target.id),
@@ -453,9 +453,7 @@ test("PreCompact hook context steers an operator compaction and a finished one i
   );
 
   assert.equal(result.compacted, true, JSON.stringify(result));
-  assert.deepEqual(asked, [
-    { chatId: chat.id, audience: "desktop", trigger: "manual", aborted: false },
-  ]);
+  assert.deepEqual(asked, [{ chatId: chat.id, trigger: "manual", aborted: false }]);
   assert.match(providerPayloads.join("\n"), /Additional focus: KEEP_THE_RELEASE_CHECKLIST/u);
   assert.deepEqual(compacted, [chat.id]);
 });

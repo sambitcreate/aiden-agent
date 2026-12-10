@@ -1886,7 +1886,7 @@ export class AidenRemoteChatService {
        * True while this host serves Bots' durable sessions. Their workspace
        * chat rows are then kept only for history, and a turn sent to one is
        * refused: it would run outside the Bot's one conversation, where the
-       * host's app, phones and Telegram never show it.
+       * host's app and phones never show it.
        */
       durableBotSessions?: () => boolean;
       botTurnAuthorityPreflight?: AidenRemoteBotTurnAuthorityPreflight;

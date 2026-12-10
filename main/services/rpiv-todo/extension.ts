@@ -20,7 +20,6 @@ import { applyTodo } from "./reducer.js";
 
 export interface TodoExtensionScope {
   usageSource?: string;
-  interactionSurface?: string;
   assistantMode: boolean;
   botBound: boolean;
   rendererOwner: boolean;
@@ -32,7 +31,6 @@ export interface TodoExtensionScope {
 export function shouldEnableTodoExtension(scope: TodoExtensionScope): boolean {
   return (
     scope.usageSource === "chat" &&
-    scope.interactionSurface !== "telegram" &&
     !scope.assistantMode &&
     (!scope.botBound || scope.botTaskTrackingAllowed === true) &&
     (scope.rendererOwner || scope.remoteOwner === true) &&

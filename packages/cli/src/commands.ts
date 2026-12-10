@@ -6,7 +6,7 @@ import { CLI_COMMANDS, CLI_COMMAND_HELP } from "./command-help.ts";
 export { CLI_COMMANDS };
 
 // Each command loads its own module on demand, so an administration command
-// does not evaluate the daemon, Telegram, speech, or pairing code it is not
+// does not evaluate the daemon, speech, or pairing code it is not
 // going to run.
 /** Where each `bots` subcommand takes a JSON file. */
 const BOTS_FILE_ARGUMENT: Readonly<Record<string, number>> = {
@@ -118,9 +118,6 @@ export async function dispatchCommand(
       break;
     case "schedule":
       result = await (await import("./schedules.ts")).scheduleCommand(agentDir, rest);
-      break;
-    case "telegram":
-      result = await (await import("./telegram.ts")).telegramCommand(agentDir, rest);
       break;
     case "speech":
       result = await (await import("./speech.ts")).speechCommand(agentDir, rest);

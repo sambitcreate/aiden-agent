@@ -57,7 +57,6 @@ function turn(
     hasComputer: true,
     supportsImages: true,
     routine: false,
-    telegram: false,
     state: (control) => createBotComputerToolState(control),
     botName: async () => "Ada",
     ...overrides,
@@ -121,11 +120,6 @@ test("the computer is declared with the same guidance on attended and unattended
     await declared({ routine: true }),
     attended,
     "a routine turn declares the same bytes",
-  );
-  assert.deepEqual(
-    await declared({ telegram: true }),
-    attended,
-    "a Telegram turn declares the same bytes",
   );
   const guidance = attended.find((tool) => tool.name === "computer")?.description ?? "";
   assert.match(guidance, /hand_off/u, "a person's turn is told to hand secrets to the person");
@@ -204,10 +198,9 @@ async function within<T>(call: Promise<T>, ms: number): Promise<T | "still waiti
 const resultText = (result: AgentToolResult<unknown>) =>
   result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 
-test("the run a call serves decides how long it waits for Give back, and a routine or Telegram run waits once across both tools", async () => {
+test("the run a call serves decides how long it waits for Give back, and an unattended run waits once across both tools", async () => {
   for (const requestId of [
     "routine:task-1:2026-10-07T09:00:00.000Z",
-    "tg:bot:1:0:5",
     "bot:J:1:00112233-4455-4677-8899-aabbccddeeff",
     "botreply:00112233-4455-4677-8899-aabbccddeeff",
   ]) {

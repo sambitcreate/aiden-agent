@@ -25,8 +25,6 @@ export const queryKeys = {
   botRoutines: (id: string) => ["bot-routines", id] as const,
   botCapabilityCatalog: ["bot-capability-catalog"] as const,
   botAccess: (id: string | undefined) => ["bot-access", id ?? "none"] as const,
-  botTelegramBinding: (id: string | undefined) => ["bot-telegram-binding", id ?? "none"] as const,
-  botTelegramTargets: ["bot-telegram-targets"] as const,
   chatsIn: (workspaceId: string | undefined) => ["chats", workspaceId ?? "all"] as const,
   chat: (id: string) => ["chat", id] as const,
   workspaceFolderPresence: (workspaceId: string) =>
@@ -54,7 +52,6 @@ export const queryKeys = {
     ["mcpToolList", serverId, toolsRevision ?? null] as const,
   webSearch: ["webSearch"] as const,
   webFetch: ["webFetch"] as const,
-  telegram: ["telegram"] as const,
   aidenRemote: ["aidenRemote"] as const,
   aidenRemotePairingRequests: ["aidenRemotePairingRequests"] as const,
   aidenRemoteRuntimeLoaded: ["aidenRemoteRuntimeLoaded"] as const,

@@ -265,9 +265,9 @@ export async function serveCommand(agentDir: string, args: string[]): Promise<vo
   let pairing: Promise<unknown> | undefined;
   const onReady = () => {
     analytics.ready();
-    // Delete-only, local and never awaited: the retired `aiden insights` leftovers.
+    // Delete-only, local and never awaited: what retired features left behind.
     void import("./credentials.ts")
-      .then(({ cleanUpRetiredInsights }) => cleanUpRetiredInsights(agentDir))
+      .then(({ cleanUpRetiredData }) => cleanUpRetiredData(agentDir))
       .catch(() => undefined);
     if (!flags.remote || flags.pair === "off") return;
     // The QR and manual code carry a single-use secret: show them only to a

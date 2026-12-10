@@ -59,7 +59,7 @@ export interface BotToolCall {
   /**
    * Request ids of the inputs the calling run serves (one per input; `undefined` for one without),
    * when the registry reads them. Preparation may precede this run, so a tool that acts
-   * differently on routine or Telegram runs asks here.
+   * differently on routine runs asks here.
    */
   runRequestIds?(): Promise<readonly (string | undefined)[]>;
 }

@@ -36,7 +36,6 @@ import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
 import { ImageGenerationSettings } from "../components/settings/image-generation-settings";
-import { TelegramSettings } from "../components/settings/telegram-settings";
 import { VoiceSettings } from "../components/settings/voice-settings";
 import { TtsSettings } from "../components/settings/tts-settings";
 import { ShortcutSettings } from "../components/settings/shortcut-settings";
@@ -138,7 +137,6 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   subagents: SubagentAgentsSettings,
   subagentWatchdog: SubagentWatchdogSettings,
   skills: SkillsSettings,
-  telegram: TelegramSettings,
   remoteAccess: RemoteAccessSettings,
   peerHosts: PeerHostsSettingsPage,
   otherApps: AidenMcpSettings,
@@ -186,7 +184,6 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "remoteAccess",
   "peerHosts",
   "otherApps",
-  "telegram",
   "bots",
   "botComputers",
   "simulator",
@@ -238,7 +235,6 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   mcp: "Connect tools and services to extend what Aiden can do.",
   hooks:
     "Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it.",
-  telegram: "Connect your Telegram bots and choose how they respond.",
   remoteAccess: `Use Aiden on this ${computer} from your phone or another computer.`,
   peerHosts: "Pair the other computers you control from here, and manage them.",
   otherApps:

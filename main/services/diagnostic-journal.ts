@@ -808,7 +808,6 @@ const LEGACY_AREA_MAP: Readonly<Record<string, DiagnosticArea>> = {
   "scheduled-tasks": "schedules",
   shortcut: "shortcuts",
   subagents: "subagents",
-  telegram: "telegram",
   terminal: "terminal",
   updater: "updater",
   usage: "usage",
