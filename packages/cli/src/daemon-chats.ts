@@ -119,6 +119,13 @@ import {
 } from "../../../main/services/protected-agent-config-paths.js";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
 import { createGenerationWatchdog } from "./generation-watchdog.ts";
+import {
+  FORGET_MEMORY_TOOL_NAME,
+  REMEMBER_MEMORY_TOOL_NAME,
+  authorizeMemoryProposal,
+  authorizeMemoryRemoval,
+  memoryProvenanceForGeneration,
+} from "../../../main/services/memory-context.js";
 
 /**
  * The approval summary a paired phone shows. A call with only a command or path reads
@@ -757,6 +764,7 @@ export function createDaemonChats(agentDir: string) {
       // warns and continues without memory).
       const toldFacts = memoryFactsTold.get(chat.id) ?? new Set<string>();
       if (!botAdmission && hasWorkspaceAccess) memoryFactsTold.set(chat.id, toldFacts);
+      const memoryProvenance = memoryProvenanceForGeneration(chat, streamId, attended);
       const memory =
         botAdmission || !hasWorkspaceAccess
           ? undefined
@@ -764,6 +772,7 @@ export function createDaemonChats(agentDir: string) {
               agentDir,
               workspaceRoot: cwd,
               readOnly: unattended,
+              provenance: memoryProvenance,
               toldFacts,
             }).catch((error: unknown) => {
               process.stderr.write(
@@ -915,6 +924,69 @@ export function createDaemonChats(agentDir: string) {
                       block: true,
                       reason: `${hookBlockText(hooked)} No one is here to approve it on this turn.`,
                     };
+                  if (
+                    event.toolName === REMEMBER_MEMORY_TOOL_NAME ||
+                    event.toolName === FORGET_MEMORY_TOOL_NAME
+                  ) {
+                    const original = JSON.stringify(event.input);
+                    const memoryContext =
+                      memory && "approvalContext" in memory ? memory.approvalContext : undefined;
+                    const resolveFact =
+                      memory && "resolveFact" in memory && memory.resolveFact
+                        ? memory.resolveFact
+                        : async () => undefined;
+                    const hookAskNote = hookAsks
+                      ? hookAskText(hooked).slice(0, HOOK_ASK_SUMMARY_CHARS)
+                      : undefined;
+                    const requestMemoryApproval = (summary: string, signal?: AbortSignal) => {
+                      timeline.toolAwaitingApproval(event.toolCallId);
+                      return approvals.request(
+                        {
+                          streamId,
+                          toolCallId: event.toolCallId,
+                          toolName: event.toolName,
+                          summary: hookAskNote ? `${summary}\n\n${hookAskNote}` : summary,
+                        },
+                        signal ?? entry.abort.signal,
+                        owner.documentId,
+                        ({ approvalId, toolCallId, toolName, summary: shown }) =>
+                          send("chat:approval", {
+                            streamId,
+                            approvalId,
+                            toolCallId,
+                            toolName,
+                            summary: shown,
+                          }),
+                      );
+                    };
+                    const decision =
+                      event.toolName === FORGET_MEMORY_TOOL_NAME
+                        ? await authorizeMemoryRemoval(
+                            event.input,
+                            memoryContext,
+                            resolveFact,
+                            requestMemoryApproval,
+                            entry.abort.signal,
+                          )
+                        : await authorizeMemoryProposal(
+                            event.input,
+                            memoryContext,
+                            requestMemoryApproval,
+                            entry.abort.signal,
+                          );
+                    await assertAuthority();
+                    if (!decision.allowed) return { block: true, reason: decision.reason };
+                    if (
+                      JSON.stringify(event.input) !== original ||
+                      accessForWorkspace(agentDir, workspace.id) === "none" ||
+                      accessFor(agentDir, cwd) === "none"
+                    )
+                      return {
+                        block: true,
+                        reason: "The tool request was denied, changed or expired.",
+                      };
+                    return;
+                  }
                   if (tier === "full" && !hookAsks) return;
                   const original = JSON.stringify(event.input);
                   if (Buffer.byteLength(original) > 1_700)

@@ -371,3 +371,7 @@ export {
   createCliChatSessionInstructions,
 } from "./cli-agents-instructions.ts";
 export { compactWithoutMemoryFacts } from "./daemon-compaction-memory.ts";
+export { MemoryStore } from "../../../main/services/memory-store.js";
+export { sharedMemoryRoot } from "../../../main/services/memory-shared.js";
+export { createWorkspaceMemoryFacts } from "../../../main/services/workspace-memory-facts.js";
+export { workspaceScopeId } from "./extensions/memory-scope.ts";
