@@ -11,37 +11,27 @@
 
 import * as React from "react";
 import { useNavigate } from "@tanstack/react-router";
-import {
-  AlarmClock,
-  ChevronRight,
-  Clock,
-  FileText,
-  Globe,
-  ListTodo,
-  Plus,
-  RotateCcw,
-} from "lucide-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, Clock, FileText, Globe, ListTodo, Plus, RotateCcw } from "lucide-react";
 import { AidenActivityMark } from "../../components/aiden-activity-mark";
 import { AvatarFace } from "../../components/bot-avatar";
 import { LiveGuard } from "../../components/live-guard";
 import { MemoryCardIcon } from "../../components/memory-card-icon";
-import { Button, Switch, Text, toast } from "../../components/ui";
+import { Button, Text } from "../../components/ui";
 import { returnFocus } from "../../lib/focus-return";
-import { botsApi } from "../../lib/ipc-bots";
-import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { cn } from "../../lib/ui-utils";
 import { useBotLive } from "../../lib/use-bot-live";
-import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import type { BotComputerStatus } from "../../shared/bot-computers";
 import type { BotTranscriptEntry } from "../../shared/bot-live";
-import { BOT_DAILY_CHECKIN_SUGGESTION } from "../../shared/bot-routine-proposals";
-import { botWakeUpWhen } from "../../shared/bot-wake-ups";
 import type { BotDefinition } from "../../shared/bots";
 import { BotPanelActivity } from "./bot-panel-activity";
 import type { BotAdvancedSection } from "./bot-panel-context";
-import { BotRoutineEditor } from "./bot-routine-editor";
-import { botRoutinesKey } from "./bot-routines";
+import {
+  BotRoutineEnableSwitch,
+  BotRoutineRowSummary,
+  BotWakeUpRow,
+  ScheduledBotRoutineEditor,
+  useScheduledBotRoutines,
+} from "./bot-routines";
 import { botMemoryCount, botMemoryCountLabel, useBotMemory } from "./use-bot-memory";
 import { useBotOpenWork } from "./use-bot-open-work";
 
@@ -148,8 +138,6 @@ function ComputerPreviewTile({
   );
 }
 
-type EditingRoutine = BotRoutine | "new" | "suggestion" | null;
-
 function RoutinesOverviewSection({
   bot,
   onOpenAllRoutines,
@@ -159,29 +147,28 @@ function RoutinesOverviewSection({
   onOpenAllRoutines(): void;
   fallbackFocus(): HTMLElement | null;
 }) {
-  const qc = useQueryClient();
-  const key = botRoutinesKey(bot.id);
-  const routines = useQuery({
-    queryKey: key,
-    queryFn: () => botsApi.routines.list(bot.id),
-  });
   const [suggestedHidden, setSuggestedHidden] = React.useState(() => readSuggestedHidden(bot.id));
-  const [editing, setEditingState] = React.useState<EditingRoutine>(null);
-  const [editorSession, setEditorSession] = React.useState(0);
-  const [togglingIds, setTogglingIds] = React.useState<ReadonlySet<string>>(() => new Set());
-  const [cancellingIds, setCancellingIds] = React.useState<ReadonlySet<string>>(() => new Set());
-  const togglingRef = React.useRef<Set<string>>(new Set());
-  const cancellingRef = React.useRef<Set<string>>(new Set());
   const addButtonRef = React.useRef<HTMLButtonElement>(null);
+  const {
+    routines,
+    list,
+    editing,
+    editorSession,
+    setEditing,
+    togglingIds,
+    cancellingIds,
+    placeSaved,
+    dropDeleted,
+    toggleEnabled,
+    cancelWakeUp,
+  } = useScheduledBotRoutines({
+    bot,
+    cancelFocusTargets: [() => addButtonRef.current, fallbackFocus],
+  });
 
   React.useEffect(() => {
     setSuggestedHidden(readSuggestedHidden(bot.id));
   }, [bot.id]);
-
-  const openEditor = (next: EditingRoutine) => {
-    if (next !== null) setEditorSession((value) => value + 1);
-    setEditingState(next);
-  };
 
   const hideSuggested = () => {
     setSuggestedHidden(true);
@@ -189,82 +176,6 @@ function RoutinesOverviewSection({
     requestAnimationFrame(() => returnFocus([fallbackFocus], { region: null }));
   };
 
-  const placeSaved = (saved: BotRoutine) => {
-    void qc.cancelQueries({ queryKey: key });
-    qc.setQueryData<BotRoutine[]>(key, (current) => {
-      const rows = current ?? [];
-      return rows.some((row) => row.id === saved.id)
-        ? rows.map((row) => (row.id === saved.id ? saved : row))
-        : [...rows, saved];
-    });
-    void qc.invalidateQueries({ queryKey: key });
-  };
-
-  const dropDeleted = (id: string) => {
-    void qc.cancelQueries({ queryKey: key });
-    qc.setQueryData<BotRoutine[]>(key, (current) => current?.filter((row) => row.id !== id));
-    void qc.invalidateQueries({ queryKey: key });
-  };
-
-  const toggleEnabled = async (routine: BotRoutine, enabled: boolean) => {
-    if (togglingRef.current.has(routine.id)) return;
-    togglingRef.current.add(routine.id);
-    setTogglingIds(new Set(togglingRef.current));
-    await qc.cancelQueries({ queryKey: key });
-    qc.setQueryData<BotRoutine[]>(key, (current) =>
-      current?.map((row) => (row.id === routine.id ? { ...row, enabled } : row)),
-    );
-    try {
-      const saved = await botsApi.routines.update({
-        botId: bot.id,
-        id: routine.id,
-        expectedUpdatedAt: routine.updatedAt,
-        enabled,
-      });
-      placeSaved(saved);
-    } catch (error) {
-      qc.setQueryData<BotRoutine[]>(key, (current) =>
-        current?.map((row) =>
-          row.id === routine.id && row.updatedAt === routine.updatedAt
-            ? { ...row, enabled: routine.enabled }
-            : row,
-        ),
-      );
-      toast.error(userFacingErrorMessage(error, `Aiden couldn’t update ${routine.name}.`));
-    } finally {
-      togglingRef.current.delete(routine.id);
-      setTogglingIds(new Set(togglingRef.current));
-      void qc.invalidateQueries({ queryKey: key });
-    }
-  };
-
-  const cancelWakeUp = async (routine: BotRoutine) => {
-    if (cancellingRef.current.has(routine.id)) return;
-    cancellingRef.current.add(routine.id);
-    setCancellingIds(new Set(cancellingRef.current));
-    await qc.cancelQueries({ queryKey: key });
-    qc.setQueryData<BotRoutine[]>(key, (current) =>
-      current?.filter((row) => row.id !== routine.id),
-    );
-    requestAnimationFrame(() =>
-      returnFocus([() => addButtonRef.current, fallbackFocus], { region: null }),
-    );
-    try {
-      await botsApi.routines.delete({ botId: bot.id, id: routine.id });
-    } catch (error) {
-      qc.setQueryData<BotRoutine[]>(key, (current) => {
-        const rows = current ?? [];
-        return rows.some((row) => row.id === routine.id) ? rows : [...rows, routine];
-      });
-      toast.error(userFacingErrorMessage(error, "Aiden couldn’t cancel that wake-up."));
-    } finally {
-      cancellingRef.current.delete(routine.id);
-      setCancellingIds(new Set(cancellingRef.current));
-      void qc.invalidateQueries({ queryKey: key });
-    }
-  };
-
-  const list = routines.data ?? [];
   const headingId = React.useId();
 
   let content: React.ReactNode = null;
@@ -329,7 +240,7 @@ function RoutinesOverviewSection({
             <button
               type="button"
               className={ROW_BUTTON_CLASS}
-              onClick={() => openEditor("suggestion")}
+              onClick={() => setEditing("suggestion")}
             >
               <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
               <span className="min-w-0 flex-1 truncate text-regular text-primary">
@@ -364,7 +275,7 @@ function RoutinesOverviewSection({
                 iconOnly
                 aria-label="Add routine"
                 title="Add routine"
-                onClick={() => openEditor("new")}
+                onClick={() => setEditing("new")}
               >
                 <Plus className="size-3.5" />
               </Button>
@@ -376,66 +287,28 @@ function RoutinesOverviewSection({
             {list.map((routine) => (
               <li key={routine.id} className={cn(CARD_ROW_SEPARATOR, "flex min-w-0 items-center")}>
                 {routine.wakeUp ? (
-                  <div className="flex w-full min-w-0 items-center gap-3 px-3.5 py-3">
-                    <AlarmClock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-regular font-medium text-primary">
-                        {routine.name}
-                        {routine.nextRunAt !== undefined ? (
-                          <span className="font-normal text-secondary">
-                            {" "}
-                            {botWakeUpWhen(routine.nextRunAt, Date.now())}
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="mt-0.5 block truncate text-small text-secondary">
-                        {routine.prompt}
-                      </span>
-                    </span>
-                    {routine.enabled || routine.pendingFireCount === 0 ? (
-                      <Button
-                        size="small"
-                        variant="filled"
-                        disabled={cancellingIds.has(routine.id)}
-                        onClick={() => void cancelWakeUp(routine)}
-                      >
-                        Cancel
-                      </Button>
-                    ) : null}
-                  </div>
+                  <BotWakeUpRow
+                    routine={routine}
+                    cancelling={cancellingIds.has(routine.id)}
+                    onCancel={(item) => void cancelWakeUp(item)}
+                    className="flex w-full min-w-0 items-center gap-3 px-3.5 py-3"
+                    titleClassName="text-regular"
+                  />
                 ) : (
                   <>
                     <button
                       type="button"
                       disabled={togglingIds.has(routine.id)}
                       className="bot-panel-row flex min-w-0 flex-1 items-center gap-3 py-3 pl-3.5 pr-2 text-left outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover focus-visible:bg-list-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-70 motion-reduce:transition-none"
-                      onClick={() => openEditor(routine)}
+                      onClick={() => setEditing(routine)}
                     >
-                      <Clock aria-hidden="true" className="size-4 shrink-0 text-secondary" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-regular font-medium text-primary">
-                          {routine.name}
-                        </span>
-                        <span className="mt-0.5 block truncate text-small text-secondary">
-                          {routine.label}
-                        </span>
-                        {routine.pendingFireCount > 0 ? (
-                          <span className="mt-0.5 block text-small text-status-warning">
-                            Finishing an earlier run
-                          </span>
-                        ) : routine.overdueSince !== undefined ? (
-                          <span className="mt-0.5 block text-small text-status-warning">
-                            Overdue since {new Date(routine.overdueSince).toLocaleString()}
-                          </span>
-                        ) : null}
-                      </span>
+                      <BotRoutineRowSummary routine={routine} titleClassName="text-regular" />
                     </button>
                     <div className="shrink-0 pr-3.5">
-                      <Switch
-                        checked={routine.enabled}
+                      <BotRoutineEnableSwitch
+                        routine={routine}
                         disabled={togglingIds.has(routine.id)}
-                        aria-label={`Enable ${routine.name}`}
-                        onCheckedChange={(next) => void toggleEnabled(routine, next)}
+                        onToggle={(item, next) => void toggleEnabled(item, next)}
                       />
                     </div>
                   </>
@@ -451,23 +324,11 @@ function RoutinesOverviewSection({
   return (
     <LiveGuard guard="you">
       {content}
-      <BotRoutineEditor
-        key={editorSession}
+      <ScheduledBotRoutineEditor
         bot={bot}
-        {...(editing && typeof editing === "object" ? { routine: editing } : {})}
-        {...(editing === "suggestion"
-          ? {
-              draft: {
-                name: BOT_DAILY_CHECKIN_SUGGESTION.name,
-                prompt: BOT_DAILY_CHECKIN_SUGGESTION.prompt,
-                schedule: BOT_DAILY_CHECKIN_SUGGESTION.schedule,
-              },
-            }
-          : {})}
-        open={editing !== null}
-        onOpenChange={(open) => {
-          if (!open) openEditor(null);
-        }}
+        editing={editing}
+        editorSession={editorSession}
+        onClose={() => setEditing(null)}
         onSaved={placeSaved}
         onDeleted={dropDeleted}
         returnFocus={() => addButtonRef.current ?? fallbackFocus()}
