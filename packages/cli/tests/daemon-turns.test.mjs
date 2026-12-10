@@ -1866,7 +1866,6 @@ test("aiden serve asks for the hour-long cache only on an attended chat whose pr
     "an hour-long cache is not kept warm as well",
   );
   assert.deepEqual(await ttlsOf("scheduled", "scheduled"), ["default"]);
-  assert.deepEqual(await ttlsOf("telegram", "telegram"), ["default"]);
 });
 
 /**

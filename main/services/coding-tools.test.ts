@@ -2433,7 +2433,7 @@ test("run_command withholds Aiden's own credentials but keeps tooling variables"
   if (process.platform === "win32") return;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-run-command-env-"));
   const names = [
-    "AIDEN_TELEGRAM_TOKEN",
+    "AIDEN_SAMPLE_TOKEN",
     "AIDEN_IMAGE_FAL_KEY",
     "aiden_image_replicate_api_token",
     "AIDEN_CONFIG_DIR",
@@ -2441,7 +2441,7 @@ test("run_command withholds Aiden's own credentials but keeps tooling variables"
   ] as const;
   const previous = new Map(names.map((name) => [name, process.env[name]]));
   try {
-    process.env.AIDEN_TELEGRAM_TOKEN = "telegram-bot-secret";
+    process.env.AIDEN_SAMPLE_TOKEN = "sample-secret";
     process.env.AIDEN_IMAGE_FAL_KEY = "fal-image-secret";
     process.env.aiden_image_replicate_api_token = "replicate-image-secret";
     process.env.AIDEN_CONFIG_DIR = "/tmp/aiden-config";
@@ -2461,7 +2461,7 @@ test("run_command withholds Aiden's own credentials but keeps tooling variables"
       "/tmp/aiden-config",
       "gh-tooling-token",
     ]);
-    assert.equal(process.env.AIDEN_TELEGRAM_TOKEN, "telegram-bot-secret");
+    assert.equal(process.env.AIDEN_SAMPLE_TOKEN, "sample-secret");
   } finally {
     for (const [name, value] of previous) {
       if (value === undefined) delete process.env[name];

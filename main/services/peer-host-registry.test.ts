@@ -1479,3 +1479,100 @@ test("route-aware recovery fails over on paired .local TLS collisions but keeps 
     await fixture.close();
   }
 });
+
+test("verification accepts hosts advertising more than 64 serverCapabilities and classifies malformed /server payloads as invalid_response", async () => {
+  const { AIDEN_REMOTE_CAPABILITIES } = await import("./aiden-remote-protocol.js");
+  const { PEER_MAX_CAPABILITIES } = await import("./peer-host-registry.js");
+  assert.ok(
+    PEER_MAX_CAPABILITIES > AIDEN_REMOTE_CAPABILITIES.length,
+    `client cap (${PEER_MAX_CAPABILITIES}) must exceed total capability vocabulary (${AIDEN_REMOTE_CAPABILITIES.length})`,
+  );
+
+  // Reproduces the v0.73.0 regression: a host advertising >64 serverCapabilities must connect and negotiate cleanly.
+  const fullVocabulary = [...AIDEN_REMOTE_CAPABILITIES];
+  assert.ok(fullVocabulary.length > 64);
+  const { store, requests, stored } = scripted(
+    {
+      capabilities: ["server:read", "chat:read"],
+      features: ["host-events-v1"],
+      serverCapabilities: fullVocabulary,
+    },
+    (input) =>
+      input.path === "/device/capabilities"
+        ? { capabilities: ["server:read", "chat:read", "host:events"] }
+        : { ok: true },
+  );
+  const view = await store.connect("host_a");
+  assert.equal(view.id, "host_a");
+  assert.ok(stored()[0]!.capabilities.includes("host:events"));
+  assert.deepEqual(
+    requests
+      .filter((request) => request.path === "/device/capabilities")
+      .map((request) => request.body),
+    [{ accepts: ["host:events"] }, { accepts: ["attachments:raw"] }],
+  );
+  store.close();
+
+  // Malformed /server responses surface as PeerTransportError("invalid_response"), not a generic Error that UIs blame on Tailscale.
+  for (const malformed of [
+    {
+      capabilities: ["server:read"],
+      serverCapabilities: Array.from(
+        { length: PEER_MAX_CAPABILITIES + 1 },
+        (_, index) => `cap:${index}`,
+      ),
+    },
+    { capabilities: "not-an-array" },
+  ]) {
+    const broken = scripted(malformed, () => ({ ok: true }));
+    await assert.rejects(broken.store.connect("host_a"), (error: unknown) => {
+      assert.ok(error instanceof PeerTransportError);
+      assert.equal(error.code, "invalid_response");
+      return true;
+    });
+    broken.store.close();
+  }
+
+  // probe() on an already-connected host also classifies malformed /server payloads as invalid_response.
+  let corruptProbe = false;
+  let hosts: StoredPeerHost[] = [
+    {
+      id: "host_a",
+      name: "Work",
+      deviceId: "device_1",
+      credential: "c".repeat(43),
+      enabled: true,
+      endpoint: "https://work.example/api/aiden/v1",
+      serverSpkiSha256: `sha256/${"A".repeat(43)}=`,
+      capabilities: ["server:read"],
+      features: [],
+    },
+  ];
+  const probeRegistry = new PeerHostRegistry({
+    storage: {
+      load: async () => hosts,
+      save: async (next) => {
+        hosts = next;
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: () => ({
+      json: async () =>
+        corruptProbe
+          ? { protocolVersion: 1, instanceId: "host_a", capabilities: "bad" }
+          : { protocolVersion: 1, instanceId: "host_a", capabilities: ["server:read"] },
+      events: async () => ({ reason: "eof" as const }),
+    }),
+  });
+  await probeRegistry.connect("host_a");
+  corruptProbe = true;
+  await assert.rejects(probeRegistry.probe("host_a"), (error: unknown) => {
+    assert.ok(error instanceof PeerTransportError);
+    assert.equal(error.code, "invalid_response");
+    return true;
+  });
+  probeRegistry.close();
+});

@@ -2,7 +2,7 @@
 // words the owner wrote. A person's own message counts, and so does the
 // prompt of a routine they accepted. Anything else in a run's inputs (an
 // event's payload, notes the Bot kept from earlier runs, a wake-up the Bot set
-// itself, another Bot's message, Telegram or a peer) could carry someone
+// itself, another Bot's message or a peer) could carry someone
 // else's instructions, so a run that has any of it is never judged.
 
 import { BOT_ROUTINE_NOTES_HEADER } from "../bot-routine-notes.js";
@@ -28,12 +28,12 @@ export interface BotRunInputForJudge {
 /** A routine's event block, as `eventTriggerBlock` writes it. */
 const EVENT_BLOCK = EVENT_TRIGGER_BLOCK_PATTERN;
 
-/** Whether a request id can carry the owner's words: not another Bot, Telegram, a peer, a self-introduction or a wake-up the Bot set. */
+/** Whether a request id can carry the owner's words: not another Bot, a peer, a self-introduction or a wake-up the Bot set. */
 function ownerRequestId(requestId: string | undefined): boolean {
   const turn = botTurnOf(requestId);
   return !(
     turn.botMessage ||
-    turn.telegram ||
+    turn.retiredIngress ||
     turn.peer ||
     turn.intro ||
     requestId?.startsWith("wake:")
@@ -43,7 +43,7 @@ function ownerRequestId(requestId: string | undefined): boolean {
 /**
  * Whether a run was started only by the owner's own messages: every input is
  * one the person sent, never a routine (even one they accepted), an event,
- * another Bot, Telegram, a peer, a self-introduction or a wake-up. A run with
+ * another Bot, a peer, a self-introduction or a wake-up. A run with
  * no known inputs is not. A Bot's claim that "the person asked" for something
  * counts only in such a run.
  */

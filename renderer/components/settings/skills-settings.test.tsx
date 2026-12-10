@@ -156,9 +156,6 @@ test("the settings boundary revokes cached skill authority before publishing the
     revokeBotSkills: () => {
       events.push("revoke");
     },
-    refreshCommands: async () => {
-      events.push("refresh-commands");
-    },
     reconfigureIdleUnload: async () => {
       events.push("idle");
     },
@@ -185,10 +182,10 @@ test("the settings boundary revokes cached skill authority before publishing the
     },
   });
   await effects({ skillsEnabled: false }, { skillsEnabled: false });
-  assert.deepEqual(events, ["invalidate", "revoke", "refresh-commands", "publish"]);
+  assert.deepEqual(events, ["invalidate", "revoke", "publish"]);
   events.length = 0;
   await effects({ skillsEnabled: true }, { skillsEnabled: true });
-  assert.deepEqual(events, ["invalidate", "revoke", "refresh-commands", "publish"]);
+  assert.deepEqual(events, ["invalidate", "revoke", "publish"]);
   events.length = 0;
   await effects({ memoryEnabled: false }, { memoryEnabled: false });
   assert.deepEqual(events, ["publish"]);

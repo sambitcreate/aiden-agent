@@ -4253,8 +4253,8 @@ enum AidenQuietOpenChat {
 
 // MARK: - Contract revision 24: foreign runs
 
-/// How a prompt on a foreign run was resolved by another surface (the Mac,
-/// Telegram, or another device) before this phone answered it.
+/// How a prompt on a foreign run was resolved by another surface (the Mac
+/// or another device) before this phone answered it.
 struct AidenForeignRunResolution: Equatable, Sendable {
     enum Prompt: Equatable, Sendable {
         case approval(AidenApprovalDecision?)
@@ -4298,7 +4298,7 @@ struct AidenForeignRunResolution: Equatable, Sendable {
 }
 
 /// Contract revision 24: the phone's live projection of a run it did not
-/// start (on the Mac, in Telegram or from the scheduler). It is a pure reducer
+/// start (on the Mac or from the scheduler). It is a pure reducer
 /// over `AidenRemoteRunEvent`, so attaching mid-run, gap snapshots, and
 /// first-responder-wins resolutions are testable without a network.
 struct AidenForeignRunProjection: Equatable, Sendable {

@@ -51,7 +51,8 @@ import { createFauxModels, FAUX_MODEL_REF, waitFor, type FauxModels } from "./te
 const ctx = BACKGROUND_CONTEXT;
 const BOT = "bot-1";
 const ROUTINE = "routine:task-1:2026-10-07T09:00:00.000Z";
-const TELEGRAM = "tg:bot:1:0:5";
+const BOT_MESSAGE = "bot:J:1:00112233-4455-4677-8899-aabbccddeeff";
+const RETIRED = "tg:bot:1:0:5";
 
 const roots: string[] = [];
 after(() => {
@@ -98,11 +99,11 @@ test("the computer needs the Bot computer capability and the Bot's own computer,
     assert.deepEqual(await botToolVerdict(name, facts(["computer"], true), { routine: true }), {
       allowed: true,
     });
-    assert.deepEqual(await botToolVerdict(name, facts(["computer"], true), { telegram: true }), {
+    assert.deepEqual(await botToolVerdict(name, facts(["computer"], true), { botMessage: true }), {
       allowed: true,
     });
     assert.equal(botIngressAllowsTool(name, [ROUTINE]), true);
-    assert.equal(botIngressAllowsTool(name, [TELEGRAM]), true);
+    assert.equal(botIngressAllowsTool(name, [BOT_MESSAGE]), true);
     // The baseline inside its own computer never asks.
     assert.equal(
       await botToolApprovalSummary(
@@ -132,10 +133,10 @@ test("the computer's guidance is one text for every turn, and hand_off is refuse
   for (const [turn, requestId] of [
     [{}, "req-1"],
     [{ routine: true }, "routine:daily:1"],
-    [{ telegram: true }, "tg:42:1"],
+    [{ botMessage: true }, BOT_MESSAGE],
   ] as const) {
     const routine = "routine" in turn;
-    const unattended = routine || "telegram" in turn;
+    const unattended = routine || "botMessage" in turn;
     const tool = createBotComputerTool(
       BOT,
       {
@@ -928,7 +929,7 @@ test("Click Place order asks the person on an attended turn, and a routine block
   }
 });
 
-test("on a routine or Telegram run, a computer the person keeps is given up after one bounded wait, though the tools are built for an attended turn", async () => {
+test("on a routine or retired-channel run, a computer the person keeps is given up after one bounded wait, though the tools are built for an attended turn", async () => {
   const shell = fauxAssistantMessage(
     [
       fauxToolCall(
@@ -939,7 +940,7 @@ test("on a routine or Telegram run, a computer the person keeps is given up afte
     ],
     { stopReason: "toolUse" },
   );
-  for (const requestId of [ROUTINE, TELEGRAM, "desk-1"]) {
+  for (const requestId of [ROUTINE, RETIRED, "desk-1"]) {
     const computer = fakeComputer();
     // As production builds them: the registry holds the attended tool set (`refresh()` has no turn),
     // so the run the call serves decides.
@@ -948,7 +949,6 @@ test("on a routine or Telegram run, a computer the person keeps is given up afte
       hasComputer: true,
       supportsImages: true,
       routine: false,
-      telegram: false,
       computers: () => computer.services,
       state: () => computer.state,
       botName: async () => "Ada",

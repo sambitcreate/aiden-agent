@@ -1618,7 +1618,7 @@ final class AidenChatViewModel {
         if accepted, let turnId = snapshot.turnId {
             lastRosterTurnId = turnId
             // A new turn, live or in a snapshot read on (re)connect, may be a
-            // run started on the Mac, in Telegram or by the scheduler: attach
+            // run started on the Mac or by the scheduler: attach
             // to it now rather than when the chat is reopened. The first turn
             // this chat sees is looked up too, because its run may have
             // registered after the opening lookup was answered.
