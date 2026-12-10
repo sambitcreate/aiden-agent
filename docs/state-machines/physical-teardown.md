@@ -137,10 +137,10 @@ Traced end-to-end across `main/index.ts` (`requestApplicationQuit`, `runShutdown
    - `spending.flush()`, `usageLimits.flush()`, `usageStore.flush()` (1 s); `analyticsService().shutdown()` (2 s, `M166`); optional packaged-soak receipt finalization (exiting `1` on receipt failure).
    - `stopAidenRemoteServiceAndSettle()` (5 s, `P2`/`P3` `M056`/`M057`/`M178` + streams/idempotency) closes the Remote HTTP/SSE server, revokes/drains in-flight operations, and settles durable operation snapshots.
 3. **Synchronous cut (`cleanupApplication`, idempotent):**
-   - Disposes `appUpdateService`, global shortcuts, dictation (`M131`), quick chat, local speech (`M134`–`M137`), Foundation Models connection, `formFillRuntime`, `computerUseStatus` invalidation, `scheduleService.stop()` (`P6`), `stopScheduledTaskTriggers()`, `telegramService.stop()`, `llmClient.abortAll()`, `subagentRuntimeRegistry.abortAll()`, watchers, and triggers `mcpManager.closeAll({ final: true })`.
+   - Disposes `appUpdateService`, global shortcuts, dictation (`M131`), quick chat, local speech (`M134`–`M137`), Foundation Models connection, `formFillRuntime`, `computerUseStatus` invalidation, `scheduleService.stop()` (`P6`), `stopScheduledTaskTriggers()`, `llmClient.abortAll()`, `subagentRuntimeRegistry.abortAll()`, watchers, and triggers `mcpManager.closeAll({ final: true })`.
 4. **Parallel bounded teardown (P2, P4, P5, P6):**
    - Provider OAuth sign-in (`2 s`, `M078`); Computer Use host (`5.5 s`, `M116`–`M118`).
-   - Bot ingress stop (`scheduleService.stopAndSettle()` + `telegramService.stopAndSettle()`, `5.5 s`) is requested before `shutdownBotSessionRuntime()` (`5 s`, `M023`/`M024`), reducing the chance of late harness opens while harnesses close and release profile locks. This ordering is **not** a strict ingress settlement fence (see the late-send / 5 s timeout gap below).
+   - Bot ingress stop (`scheduleService.stopAndSettle()`, `5.5 s`) is requested before `shutdownBotSessionRuntime()` (`5 s`, `M023`/`M024`), reducing the chance of late harness opens while harnesses close and release profile locks. This ordering is **not** a strict ingress settlement fence (see the late-send / 5 s timeout gap below).
    - `subagentRunStore.flush()` + `close()` (`3 s`); `terminalService.flushHistory()` (`2 s`, `M130`).
    - `createImagesRuntime.shutdown("app-quit")` (`5 s`) **strictly before** `studioAssetStore.close()` (`2 s`).
    - `browserService.shutdown()` (`3 s`, `M125`); `shutdownBotComputers(4_000)` (`5 s`, `M121`/`M122`); `shutdownDevices()` (`8 s`, `M126`, calling `terminateDeviceHelperCommands()` on timeout); `settleFoundationModelsHelperStops(1_500)` (`2 s`); `mcpManager.closeAllWithin(2_000)` (`3 s`); `shutdownAntigravity()` (`4 s`, `M089`/`M090`).
@@ -161,7 +161,7 @@ All renderer invokes are held by `startup-ipc-admission.ts` until every recovery
 7. `migrateLegacyEmptyWorkspaceChats()` (throwing `EmptyChatMigrationSnapshotError` aborts startup rather than admitting writers after an uncertain snapshot), `reconcileChatScopedStores` (Pi effect & compaction stores against full unfiltered `chatStore.list()`), and `reconcilePendingManagedWorktreeDeletions()` (`P4` `git.ts`, blocking each pending workspace via `scheduleService.cancelWorkspace` + `backgroundJobs.stopWorkspace`).
 8. Credential reconciliation: `reconcilePendingProviderCredentialRotation()`, `reconcilePendingMcpCredentialCleanup()`, `cleanupRetiredMcpServerCredentials()`, `sealPlaintextMcpServerFields()`.
 9. Follow-through & goal restoration (`startFollowThrough()`, `startGoalLoop()` — active goals come back paused), `childChatCompletions.recoverOwed()`, `startKeepAwake()`, and `initializeAidenRemoteService()`.
-10. `openProcessStartupIpcAdmission()` — only now do renderer invokes, `scheduleService.start()` (with lock-screen catch-up deferral), `startScheduledTaskTriggers()`, `telegramService.start()`, and `appUpdateService.start()` activate, each guarded by `if (shutdownHasBegun()) return`.
+10. `openProcessStartupIpcAdmission()` — only now do renderer invokes, `scheduleService.start()` (with lock-screen catch-up deferral), `startScheduledTaskTriggers()`, and `appUpdateService.start()` activate, each guarded by `if (shutdownHasBegun()) return`.
 
 ### Cross-lane gaps noted (none silently hidden)
 

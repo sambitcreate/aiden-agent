@@ -4088,3 +4088,220 @@ test("a send whose model cannot be admitted is refused before anything is submit
   assert.equal(sent.deduped, false);
   await waitFor(async () => env.calls.length === 1);
 });
+
+test("fresh 401 invalid-key rejection settles at $0 and surfaces the real error instead of locking in unknown cost", async (t) => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "aiden-execution-401-unbilled-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const env = await environment(path.join(folder, "unused.sqlite"));
+  await env.harness.close(ctx);
+  let document = emptySpendingDocument();
+  const spending = new SpendingService({
+    persistence: {
+      load: async () => structuredClone(document),
+      save: async (next) => {
+        document = structuredClone(next);
+      },
+    },
+    settings: async () => ({ botMonthUsd: 5 }),
+    broadcast() {},
+  });
+  const raisedIssues: Array<{
+    dedupeKey: string;
+    title: string;
+    body: string;
+    actions: unknown[];
+  }> = [];
+  const issueLifecycle = createBotExecutionIssues(
+    {
+      raise: async (input) => {
+        raisedIssues.push({
+          dedupeKey: input.dedupeKey,
+          title: input.title,
+          body: input.body,
+          actions: input.actions,
+        });
+        return input as never;
+      },
+      resolve: async () => false,
+    },
+    spending,
+  );
+  const authError =
+    '401: {"message":"Authentication Fails, Your api key: ****d974 is invalid (request_id: 4616a3e2)","type":"authentication_error","param":null,"code":"invalid_request_error"}';
+  const base = env.port.resolve;
+  env.port.resolve = async (...args) => {
+    const source = await base(...args),
+      dispatch = (id: string) => ({
+        dispatchId: id,
+        owner: botExecutionSpendingOwner(args[1]),
+        providerId: "deepseek",
+        modelId: source.model.id,
+        counts: true,
+      });
+    const models = new Proxy(source.models, {
+      get(target, key) {
+        if (key === "streamSimple")
+          return (() => {
+            const response = fauxAssistantMessage("", {
+              stopReason: "error",
+              errorMessage: authError,
+            });
+            const events = createAssistantMessageEventStream();
+            queueMicrotask(() => {
+              events.push({ type: "error", reason: "error", error: response });
+              events.end(response);
+            });
+            return events;
+          }) as Models["streamSimple"];
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    return {
+      ...source,
+      models,
+      beforeDispatch: async (id) => {
+        await spending.beforeDispatch(dispatch(id));
+      },
+      afterDispatch: (id, message, meta) =>
+        spending.afterDispatch(dispatch(id), botExecutionAccountableResponse(message, meta)),
+    };
+  };
+  const service = await createBotSessionService({
+    profileDir: folder,
+    models: env.models,
+    execution: env.port,
+    extension: recordingDeps(),
+    resolveModel: async () => ({ provider: "proof", modelId: "D" }),
+    knownBotIds: async () => new Set(["bot:one"]),
+    settings: { compaction: { enabled: false }, retry: { enabled: false } },
+    executionBlocked: (...args) => issueLifecycle.blocked(...args),
+    executionProviderError: (...args) => issueLifecycle.providerError(...args),
+  });
+  t.after(() => service.shutdown());
+
+  const sent = await service.send("bot:one", { requestId: "A", text: "test" });
+  const outcome = await service.awaitReply(
+    "bot:one",
+    sent.submissionId,
+    new AbortController().signal,
+  );
+  assert.equal(outcome.kind, "failed");
+  if (outcome.kind === "failed") assert.equal(outcome.detail, authError);
+  assert.equal((await service.routineState("bot:one")).kind, "idle");
+  assert.equal(await spending.pendingDispatch({ kind: "bot", id: "bot:one" }), undefined);
+  const receipts = Object.values(document.dispatches ?? {});
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0]!.state, "recorded");
+  assert.equal(receipts[0]!.costUsd, 0);
+
+  await waitFor(async () => raisedIssues.length === 1);
+  assert.deepEqual(raisedIssues[0], {
+    dedupeKey: "execution-error:providers",
+    title: "Provider sign-in or API key failed",
+    body: "401: Authentication Fails, Your api key: ****d974 is invalid (request_id: 4616a3e2)",
+    actions: [{ kind: "open_settings", section: "providers" }],
+  });
+});
+
+test("ambiguous 500 provider error still blocks on unknown cost while surfacing the formatted provider error", async (t) => {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "aiden-execution-500-surfaced-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const env = await environment(path.join(folder, "unused.sqlite"));
+  await env.harness.close(ctx);
+  let document = emptySpendingDocument();
+  const spending = new SpendingService({
+    persistence: {
+      load: async () => structuredClone(document),
+      save: async (next) => {
+        document = structuredClone(next);
+      },
+    },
+    settings: async () => ({ botMonthUsd: 5 }),
+    broadcast() {},
+  });
+  const raisedIssues: Array<{ dedupeKey: string; title: string; body: string }> = [];
+  const issueLifecycle = createBotExecutionIssues(
+    {
+      raise: async (input) => {
+        raisedIssues.push({ dedupeKey: input.dedupeKey, title: input.title, body: input.body });
+        return input as never;
+      },
+      resolve: async () => false,
+    },
+    spending,
+  );
+  const base = env.port.resolve;
+  env.port.resolve = async (...args) => {
+    const source = await base(...args),
+      dispatch = (id: string) => ({
+        dispatchId: id,
+        owner: botExecutionSpendingOwner(args[1]),
+        providerId: "proof",
+        modelId: source.model.id,
+        counts: true,
+      });
+    const models = new Proxy(source.models, {
+      get(target, key) {
+        if (key === "streamSimple")
+          return (() => {
+            const response = fauxAssistantMessage("", {
+              stopReason: "error",
+              errorMessage:
+                '500: {"message":"litellm.InternalServerError: OpenAIException - Connection error."}',
+            });
+            const events = createAssistantMessageEventStream();
+            queueMicrotask(() => {
+              events.push({ type: "error", reason: "error", error: response });
+              events.end(response);
+            });
+            return events;
+          }) as Models["streamSimple"];
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    return {
+      ...source,
+      models,
+      beforeDispatch: async (id) => {
+        await spending.beforeDispatch(dispatch(id));
+      },
+      afterDispatch: (id, message, meta) =>
+        spending.afterDispatch(dispatch(id), botExecutionAccountableResponse(message, meta)),
+    };
+  };
+  env.port.hasUnknown = async (_bot, bound) =>
+    Boolean(await spending.pendingDispatch(botExecutionSpendingOwner(bound)));
+  env.port.unknownCostReceipt = (botId, saved, submissionId, scopeId) =>
+    botExecutionUnknownCostReceipt(spending, botId, saved, submissionId, scopeId);
+  const service = await createBotSessionService({
+    profileDir: folder,
+    models: env.models,
+    execution: env.port,
+    extension: recordingDeps(),
+    resolveModel: async () => ({ provider: "proof", modelId: "D" }),
+    knownBotIds: async () => new Set(["bot:one"]),
+    settings: { compaction: { enabled: false }, retry: { enabled: false } },
+    executionBlocked: (...args) => issueLifecycle.blocked(...args),
+  });
+  t.after(() => service.shutdown());
+
+  await service.send("bot:one", { requestId: "A", text: "test" });
+  await waitFor(async () => (await service.routineState("bot:one")).kind === "interrupted");
+  assert.equal(
+    (await service.executionResumeStatus("bot:one")).requiresUnknownCostAcknowledgement,
+    true,
+  );
+  assert.equal(raisedIssues.length, 1);
+  assert.ok(
+    raisedIssues[0]!.body.includes(
+      "500: litellm.InternalServerError: OpenAIException - Connection error.",
+    ),
+    "the review card surfaces the underlying provider error",
+  );
+  assert.ok(
+    raisedIssues[0]!.body.includes(SPENDING_UNKNOWN_RESUME_MESSAGE),
+    "the review card preserves the unconfirmed-cost warning",
+  );
+});

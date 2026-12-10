@@ -524,9 +524,7 @@ export function createDaemonChats(agentDir: string) {
       if (!workspace) throw new Error("The workspace is unavailable.");
       // A Bot's home is Aiden's own folder; any other chat's folder may have been moved or deleted.
       if (!botAdmission) await assertCliWorkspaceFolderPresent(workspace as CliWorkspace, "turn");
-      const unattended =
-        !botAdmission &&
-        (options.usageSource === "telegram" || options.usageSource === "scheduled");
+      const unattended = !botAdmission && options.usageSource === "scheduled";
       const declaredAccess = botAdmission ? "full" : (workspace as CliWorkspace).access;
       const pinnedWorkspaceRoot =
         !botAdmission && declaredAccess !== "none" && workspace.folderPath

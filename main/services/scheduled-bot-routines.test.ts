@@ -90,7 +90,7 @@ class FakeBotSession implements BotRoutinePorts {
 
   /**
    * What a visible routine result or failure handed to the delivery funnel;
-   * the harness stands in for the real log, Mac banner and Telegram.
+   * the harness stands in for the real log and Mac banner.
    */
   deliveries: BotDeliveryInput[] = [];
   failNextDelivery = false;
@@ -1912,7 +1912,7 @@ test("a visible reply or a failure reaches the Bot's other surfaces once; silenc
         body: "Rent is due Friday.",
         status: "succeeded",
       },
-      // The Mac banner keeps the failure's own text; Telegram and phones show
+      // The Mac banner keeps the failure's own text; phones show
       // the fixed line for a failed row.
       {
         botId: "bot-scout",

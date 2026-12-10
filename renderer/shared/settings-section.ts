@@ -10,7 +10,6 @@ export const SETTINGS_SECTIONS = [
   "hooks",
   "websearch",
   "imageGeneration",
-  "telegram",
   "remoteAccess",
   "peerHosts",
   "otherApps",
@@ -209,11 +208,6 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "seedream",
       "api keys",
     ],
-  },
-  {
-    id: "telegram",
-    title: "Telegram",
-    keywords: ["remote", "bot", "phone", "control"],
   },
   {
     id: "remoteAccess",
@@ -519,14 +513,14 @@ export type SettingsGroup =
   | "Models & Context"
   | "Capabilities"
   | "Autonomy & Devices"
-  | "Voice & Channels"
+  | "Voice & Connections"
   | "App";
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   "Models & Context",
   "Capabilities",
   "Autonomy & Devices",
-  "Voice & Channels",
+  "Voice & Connections",
   "App",
 ];
 
@@ -609,14 +603,14 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   {
     id: "voiceSpeech",
     title: "Voice & Speech",
-    group: "Voice & Channels",
+    group: "Voice & Connections",
     tabs: ["voice", "tts", "geminiLive"],
   },
   {
     id: "connections",
     title: "Connections",
-    group: "Voice & Channels",
-    tabs: ["remoteAccess", "peerHosts", "otherApps", "telegram"],
+    group: "Voice & Connections",
+    tabs: ["remoteAccess", "peerHosts", "otherApps"],
   },
   { id: "appearance", title: "Appearance", group: "App", tabs: ["appearance"], anchors: ["links"] },
   { id: "shortcut", title: "Keyboard shortcuts", group: "App", tabs: ["shortcut"] },

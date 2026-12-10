@@ -637,7 +637,6 @@ test("audited UI components retain semantic typography, radii, colors, and radio
     "components/ui-command.tsx",
     "components/ui-toast.tsx",
     "components/settings/provider-model-visibility.tsx",
-    "components/settings/telegram-settings.tsx",
   ].map(readRenderer);
   const radiusSources = [
     "components/ask-user-question-composer.tsx",

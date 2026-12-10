@@ -2,8 +2,8 @@ import Foundation
 
 // MARK: - Contract revision 24: foreign runs
 
-/// Observation and control of a run this phone did not start (on the Mac, in
-/// Telegram or from the scheduler). Lifecycle, probing, attach/reconnect, and
+/// Observation and control of a run this phone did not start (on the Mac or
+/// from the scheduler). Lifecycle, probing, attach/reconnect, and
 /// recovery live in `AidenForeignRunObserver`; this extension binds them to
 /// `AidenChatViewModel`'s published transcript, Live Activities, and control
 /// actions.

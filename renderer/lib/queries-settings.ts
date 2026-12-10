@@ -6,12 +6,10 @@ import {
   mcpApi,
   profileApi,
   skillsApi,
-  telegramApi,
   titleProvidersApi,
   usageApi,
   webFetchApi,
   webSearchApi,
-  type TelegramStatus,
 } from "./ipc-settings";
 import { localVoiceApi, voiceApi } from "./ipc-voice";
 import { queryKeys } from "./query-keys";
@@ -222,27 +220,6 @@ export function useWebSearch() {
 /** Reading web pages and extract mode; never holds a key. */
 export function useWebFetch() {
   return useQuery({ queryKey: queryKeys.webFetch, queryFn: webFetchApi.get });
-}
-
-const TELEGRAM_PAIRING_POLL_MS = 3_000;
-
-/**
- * Nothing announces a rejected token or a finished /start, so watch a running bridge until its bot
- * has answered and an owner has paired. A failed bridge has stopped, so there is nothing to wait for.
- */
-export function telegramStatusPollInterval(status: TelegramStatus | undefined): number | false {
-  if (!status?.enabled || !status.polling) return false;
-  return status.allowedUserId === undefined || !status.botUsername
-    ? TELEGRAM_PAIRING_POLL_MS
-    : false;
-}
-
-export function useTelegramSettings() {
-  return useQuery({
-    queryKey: queryKeys.telegram,
-    queryFn: telegramApi.get,
-    refetchInterval: (query) => telegramStatusPollInterval(query.state.data),
-  });
 }
 
 export function useEngineStatus(enabled = true) {

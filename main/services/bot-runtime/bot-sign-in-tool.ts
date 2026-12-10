@@ -15,7 +15,7 @@
 // - Stopped (Stop, Dismiss, delete): the wait rejects, so no answer is
 //   recorded, and the tab is released.
 // - Offered with the Browser in the Bot's access, or its own computer (Bot
-//   computers), and never on routine or Telegram turns (`bot-tool-policy.ts`):
+//   computers), and never on routine turns (`bot-tool-policy.ts`):
 //   nobody could sign in there.
 // - On the Bot's computer (`where: "computer"`, the default for a Bot with a
 //   computer and no browser): Open takes the computer over for the person

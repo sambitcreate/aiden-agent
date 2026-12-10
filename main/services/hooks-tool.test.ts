@@ -127,7 +127,6 @@ test("the tool is offered on attended workspace chats only", () => {
     ["a Bot chat", { ...attended, bot: true }],
     ["the Assistant", { ...attended, assistant: true }],
     ["an ACP harness", { ...attended, harnessProvider: true }],
-    ["Telegram", { ...attended, interactionSurface: "telegram" }],
     ["a routine run", { ...attended, usageSource: "scheduled" }],
     ["a side question", { ...attended, usageSource: "side-question" }],
     ["a turn that excludes it", { ...attended, excludedToolNames: new Set(["hooks"]) }],

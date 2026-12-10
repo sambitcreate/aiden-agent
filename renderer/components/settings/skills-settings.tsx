@@ -115,7 +115,7 @@ export function SkillsSettings() {
       <FieldSet>
         <Field
           label="Use skills globally"
-          description="Allow configured and discovered skills in chats, Bots, Telegram, and scheduled tasks. Turning this off stops active replies. Saved skills and individual choices are kept."
+          description="Allow configured and discovered skills in chats, Bots, and scheduled tasks. Turning this off stops active replies. Saved skills and individual choices are kept."
           orientation="horizontal"
         >
           <Switch

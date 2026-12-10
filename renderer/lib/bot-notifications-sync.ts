@@ -1,8 +1,8 @@
 import { forgetBotPendingChanges, pendingChangeBotIds } from "./bot-local-pending";
 // What the Bot notifications re-read. `bots:changed`: Main sends one on every Bot
 // session state change (`{ botId, session }`), so that common case re-reads
-// only that Bot's live summary: its definition, the list and its Telegram
-// binding can't have changed. Any other change naming a Bot (a photo, an edit
+// only that Bot's live summary: its definition and the list
+// can't have changed. Any other change naming a Bot (a photo, an edit
 // from a phone, a routine) re-reads that Bot and the list; one naming no Bot
 // re-reads everything, as before. A routine change (a Bot pausing one, a phone
 // accepting or editing one) also re-reads that Bot's Routines panel.
@@ -38,10 +38,6 @@ export async function invalidateForBotsChanged(
     queryClient.invalidateQueries({
       queryKey: botId ? queryKeys.botLiveSummary(botId) : queryKeys.botLiveSummaries,
     }),
-    queryClient.invalidateQueries({
-      queryKey: botId ? queryKeys.botTelegramBinding(botId) : ["bot-telegram-binding"],
-    }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.botTelegramTargets }),
     queryClient.invalidateQueries({
       queryKey: botId ? ["bot-routine-models", botId] : ["bot-routine-models"],
     }),

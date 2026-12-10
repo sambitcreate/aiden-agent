@@ -222,8 +222,8 @@ native subagents and [hooks](hooks.md) use the same contracts as macOS. Linux-sp
   plug or unplug events, so while one is due Aiden reads the power source
   again every 5 minutes.
 
-Bots use the same roster, definitions, access controls, conversations, schedules,
-and Telegram bindings as macOS. Their native authority helper requires an
+Bots use the same roster, definitions, access controls, conversations, and
+schedules as macOS. Their native authority helper requires an
 unlocked Secret Service collection (for example GNOME Keyring, or a KDE Wallet
 that exposes the Secret Service API). KWallet support for Electron credentials
 alone does not establish this requirement. Bot authority and rollback anchors

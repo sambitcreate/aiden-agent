@@ -1,6 +1,5 @@
 import {
   AlarmClock,
-  Bot,
   CalendarClock,
   Check,
   ChevronRight,
@@ -8,7 +7,6 @@ import {
   Ellipsis,
   Folder,
   Keyboard,
-  Link2,
   Lock,
   MessageSquare,
   Mic,
@@ -18,10 +16,8 @@ import {
   OctagonAlert,
   PanelRightOpen,
   PictureInPicture2,
-  Play,
   Repeat,
   Search,
-  Send,
   Settings,
   ShieldCheck,
   ShieldQuestion,
@@ -491,52 +487,6 @@ export function CommandPaletteArt({ platform }: ArtProps) {
             )}
           </div>
         ))}
-      </div>
-    </ArtWindow>
-  );
-}
-
-const VOICE_NOTE_BARS = [3, 6, 9, 5, 8, 11, 7, 4, 8, 6, 10, 5, 3, 6, 4];
-
-/** A paired messenger chat with Aiden, in Aiden's own tokens. */
-export function TelegramArt() {
-  return (
-    <ArtWindow className="oa-tg" style={{ left: 12, top: 10, width: 172, height: 250 }}>
-      <div className="oa-tg-head oa-separator-bottom">
-        <span className="oa-tg-avatar">
-          <ArtIcon icon={Bot} />
-        </span>
-        <span className="oa-strong">Aiden</span>
-        <span className="oa-grow" />
-        <ArtChip icon={Link2}>Paired</ArtChip>
-      </div>
-      <div className="oa-tg-body">
-        <div className="oa-tg-bubble">
-          <Bar width={96} tone="soft" />
-          <Bar width={62} tone="soft" />
-        </div>
-        <div
-          className="oa-tg-bubble oa-tg-voice oa-anim-pop"
-          data-out=""
-          style={{ animationDelay: "0.6s" }}
-        >
-          <span className="oa-tg-play">
-            <ArtIcon icon={Play} />
-          </span>
-          <svg aria-hidden="true" viewBox="0 0 60 12" width="60" height="12">
-            {VOICE_NOTE_BARS.map((height, index) => (
-              <rect key={index} x={index * 4} y={6 - height / 2} width="2" height={height} rx="1" />
-            ))}
-          </svg>
-          <span>0:07</span>
-        </div>
-        <div className="oa-tg-input">
-          <Bar width="58%" tone="soft" />
-          <span className="oa-grow" />
-          <span className="oa-send">
-            <ArtIcon icon={Send} />
-          </span>
-        </div>
       </div>
     </ArtWindow>
   );
