@@ -45,6 +45,8 @@ export interface StorageScanBudget {
   readonly truncated: boolean;
   /** True once the caller should stop walking (time or entry limit). */
   exhausted(): boolean;
+  /** Milliseconds left before `maxDurationMs` expires (0 once exhausted). */
+  remainingMs?(): number;
   spendEntries(count: number): void;
   /**
    * Whether this file's bytes still need counting. A hard-linked file (chat
@@ -76,6 +78,15 @@ export function createStorageScanBudget(
     exhausted() {
       if (!truncated && now() - startedAt >= limits.maxDurationMs) truncated = true;
       return truncated;
+    },
+    remainingMs() {
+      if (truncated) return 0;
+      const left = limits.maxDurationMs - (now() - startedAt);
+      if (left <= 0) {
+        truncated = true;
+        return 0;
+      }
+      return left;
     },
     spendEntries(count: number) {
       entries += count;
@@ -118,9 +129,54 @@ export interface MeasureOptions {
   /** Called with each counted file, so a caller can attribute bytes without a second walk. */
   onFile?: (filePath: string, bytes: number) => void;
   depthLimit?: number;
+  /** Maximum concurrent `readdir` calls across the directory frontier (default 16). */
+  directoryConcurrency?: number;
+  /** Maximum concurrent `lstat` calls for regular files (default 32). */
+  fileConcurrency?: number;
 }
 
+const DEFAULT_DIRECTORY_CONCURRENCY = 16;
+const DEFAULT_FILE_CONCURRENCY = 32;
 const ZERO_MEASUREMENT: MeasuredPath = { bytes: 0, files: 0, truncated: false };
+
+function clampConcurrency(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.floor(value));
+}
+
+function compareEntryNames(a: { name: string }, b: { name: string }): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+/**
+ * Run an async mapper over `items` with at most `concurrency` operations in
+ * flight, preserving input index order. When `shouldStop` returns true, workers
+ * stop picking up new items and leave unstarted slots `undefined`.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+  shouldStop?: () => boolean,
+): Promise<Array<R | undefined>> {
+  const results = new Array<R | undefined>(items.length);
+  if (items.length === 0) return results;
+  const limit = Math.min(clampConcurrency(concurrency, 1), items.length);
+  let nextIndex = 0;
+  async function runWorker(): Promise<void> {
+    while (true) {
+      if (shouldStop?.()) return;
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex = index + 1;
+      results[index] = await worker(items[index]!, index);
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
+type FileStatOutcome = { ok: true; stats: Stats } | { ok: false };
 
 /**
  * Disk space under `target`, counting regular files only, each hard-linked file
@@ -133,6 +189,11 @@ export async function measurePathBytes(
   options: MeasureOptions = {},
 ): Promise<MeasuredPath> {
   const depthLimit = options.depthLimit ?? 24;
+  const directoryConcurrency = clampConcurrency(
+    options.directoryConcurrency,
+    DEFAULT_DIRECTORY_CONCURRENCY,
+  );
+  const fileConcurrency = clampConcurrency(options.fileConcurrency, DEFAULT_FILE_CONCURRENCY);
   if (budget.exhausted()) return { ...ZERO_MEASUREMENT, truncated: true };
   let stats;
   try {
@@ -156,50 +217,107 @@ export async function measurePathBytes(
   // result partial; only a spent budget stops the walk.
   let truncated = false;
   let stopped = false;
-  const stack: Array<{ directory: string; depth: number }> = [{ directory: target, depth: 0 }];
-  while (stack.length > 0) {
-    if (budget.exhausted()) {
-      truncated = true;
-      break;
-    }
-    const next = stack.pop()!;
-    let entries;
-    try {
-      entries = await fs.readdir(next.directory, { withFileTypes: true });
-    } catch {
-      // An unreadable directory is a hole in the total, not a failure of the whole scan.
-      truncated = true;
-      continue;
-    }
-    budget.spendEntries(entries.length);
-    for (const entry of entries) {
+  let currentLevel: Array<{ directory: string; depth: number }> = [{ directory: target, depth: 0 }];
+
+  while (currentLevel.length > 0 && !stopped) {
+    const nextLevel: Array<{ directory: string; depth: number }> = [];
+    for (let offset = 0; offset < currentLevel.length; offset += directoryConcurrency) {
       if (budget.exhausted()) {
         truncated = true;
         stopped = true;
         break;
       }
-      const entryPath = path.join(next.directory, entry.name);
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        if (options.exclude?.has(entryPath)) continue;
-        if (next.depth < depthLimit) stack.push({ directory: entryPath, depth: next.depth + 1 });
-        else truncated = true;
-        continue;
+      const chunk = currentLevel.slice(offset, offset + directoryConcurrency);
+      const reads = await Promise.all(
+        chunk.map(async (item) => {
+          try {
+            return {
+              ok: true as const,
+              entries: await fs.readdir(item.directory, { withFileTypes: true }),
+            };
+          } catch {
+            // An unreadable directory is a hole in the total, not a failure of the whole scan.
+            return { ok: false as const };
+          }
+        }),
+      );
+
+      const filesToStat: string[] = [];
+      for (let index = 0; index < chunk.length; index += 1) {
+        if (budget.exhausted()) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        const dir = chunk[index]!;
+        const read = reads[index]!;
+        if (!read.ok) {
+          truncated = true;
+          continue;
+        }
+        const sortedEntries = [...read.entries].sort(compareEntryNames);
+        budget.spendEntries(sortedEntries.length);
+        if (budget.exhausted()) {
+          truncated = true;
+          stopped = true;
+          break;
+        }
+        for (const entry of sortedEntries) {
+          const entryPath = path.join(dir.directory, entry.name);
+          if (entry.isSymbolicLink()) continue;
+          if (entry.isDirectory()) {
+            if (options.exclude?.has(entryPath)) continue;
+            if (dir.depth < depthLimit) {
+              nextLevel.push({ directory: entryPath, depth: dir.depth + 1 });
+            } else {
+              truncated = true;
+            }
+            continue;
+          }
+          if (entry.isFile()) filesToStat.push(entryPath);
+        }
       }
-      if (!entry.isFile()) continue;
-      try {
-        const fileStats = await fs.lstat(entryPath);
-        if (!fileStats.isFile()) continue;
-        files += 1;
-        if (!budget.firstSighting(fileStats)) continue;
-        const fileBytes = diskBytes(fileStats);
-        bytes += fileBytes;
-        options.onFile?.(entryPath, fileBytes);
-      } catch {
-        truncated = true;
+
+      if (filesToStat.length > 0 && !stopped) {
+        const statResults = await mapWithConcurrency<string, FileStatOutcome>(
+          filesToStat,
+          fileConcurrency,
+          async (entryPath) => {
+            try {
+              return { ok: true, stats: await fs.lstat(entryPath) };
+            } catch {
+              return { ok: false };
+            }
+          },
+          () => budget.exhausted(),
+        );
+        for (let index = 0; index < filesToStat.length; index += 1) {
+          if (budget.exhausted()) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          const outcome = statResults[index];
+          if (!outcome) {
+            truncated = true;
+            stopped = true;
+            break;
+          }
+          if (!outcome.ok) {
+            truncated = true;
+            continue;
+          }
+          if (!outcome.stats.isFile()) continue;
+          files += 1;
+          if (!budget.firstSighting(outcome.stats)) continue;
+          const fileBytes = diskBytes(outcome.stats);
+          bytes += fileBytes;
+          options.onFile?.(filesToStat[index]!, fileBytes);
+        }
       }
+      if (stopped) break;
     }
-    if (stopped) break;
+    currentLevel = nextLevel;
   }
   return { bytes, files, truncated };
 }

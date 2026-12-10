@@ -242,9 +242,59 @@ test("the scan budget also expires on elapsed time", () => {
     now: () => clock,
   });
   assert.equal(budget.exhausted(), false);
+  assert.equal(budget.remainingMs?.(), 5);
   clock = 10;
   assert.equal(budget.exhausted(), true);
+  assert.equal(budget.remainingMs?.(), 0);
   assert.equal(budget.truncated, true);
+});
+
+test("measurePathBytes produces identical byte totals, hard-link attribution, and onFile order at concurrency 1 and bounded concurrency", async () => {
+  const root = await tempRoot();
+  try {
+    for (let dirIndex = 0; dirIndex < 20; dirIndex += 1) {
+      const dirName = `dir-${String(dirIndex).padStart(2, "0")}`;
+      for (let fileIndex = 0; fileIndex < 4; fileIndex += 1) {
+        await writeFileWithBytes(
+          path.join(root, dirName, `file-${fileIndex}.bin`),
+          1_024 + dirIndex * 64 + fileIndex * 16,
+        );
+      }
+    }
+    // Hard-linked files across directories: the lexicographically earlier directory must win.
+    const sharedSource = path.join(root, "dir-02", "shared.bin");
+    await writeFileWithBytes(sharedSource, 16_384);
+    await fs.link(sharedSource, path.join(root, "dir-15", "shared-copy.bin"));
+    await fs.link(sharedSource, path.join(root, "dir-00", "aaa-earliest-link.bin"));
+    // Symlink must never be counted in either mode.
+    await fs.symlink(sharedSource, path.join(root, "dir-01", "symlink.bin"));
+
+    const serialFiles: Array<[string, number]> = [];
+    const serialBudget = createStorageScanBudget();
+    const serial = await measurePathBytes(root, serialBudget, {
+      directoryConcurrency: 1,
+      fileConcurrency: 1,
+      onFile: (filePath, bytes) => serialFiles.push([path.relative(root, filePath), bytes]),
+    });
+
+    const boundedFiles: Array<[string, number]> = [];
+    const boundedBudget = createStorageScanBudget();
+    const bounded = await measurePathBytes(root, boundedBudget, {
+      directoryConcurrency: 16,
+      fileConcurrency: 32,
+      onFile: (filePath, bytes) => boundedFiles.push([path.relative(root, filePath), bytes]),
+    });
+
+    assert.deepEqual(bounded, serial);
+    assert.deepEqual(boundedFiles, serialFiles);
+    assert.equal(boundedBudget.entries, serialBudget.entries);
+    // Earliest link in dir-00 gets credited; later hard links in dir-02 and dir-15 do not.
+    assert.ok(boundedFiles.some(([rel]) => rel === path.join("dir-00", "aaa-earliest-link.bin")));
+    assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-02", "shared.bin")));
+    assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-15", "shared-copy.bin")));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test("category totals list every category once, adding up entries of the same category", () => {

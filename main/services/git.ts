@@ -72,6 +72,14 @@ const MANAGED_STATUS_ARGS = [
   "--untracked-files=all",
   "--ignored=matching",
 ] as const;
+const STORAGE_WORKTREE_STATUS_ARGS = [
+  "status",
+  "--porcelain=v2",
+  "--branch",
+  "-z",
+  "--untracked-files=all",
+] as const;
+const DEFAULT_WORKTREE_STATE_CONCURRENCY = 6;
 const WORKTREE_OWNER_MARKER = "aiden-owner";
 const WORKTREE_OWNER_TOKEN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -364,6 +372,19 @@ export interface ManagedWorktreeDirtyState {
   uncommitted: number;
   ignored: number;
   ignoredPaths: string[];
+}
+
+/** One worktree target for a batched Settings → Storage Git probe. */
+export interface ManagedWorktreeStateTarget {
+  repositoryPath: string;
+  worktreePath: string;
+  branch: string;
+}
+
+/** Uncommitted and unpushed counts for Settings → Storage protection checks. */
+export interface ManagedWorktreeState {
+  uncommitted: number;
+  unpushed: number;
 }
 
 /** A durable Git-side snapshot of a managed worktree. */
@@ -8646,11 +8667,11 @@ export class GitService {
     branch: string,
     signal?: AbortSignal,
   ): Promise<number> {
-    await this.requireRepository(await this.repository(cwd));
+    await this.requireRepository(await this.repository(cwd, signal));
     const branchRef = `refs/heads/${branch}`;
     const upstream = await this.run(
       cwd,
-      ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branchRef}@{upstream}`],
+      ["rev-parse", "--abbrev-ref", "--symbolic-full-name", `${branch}@{upstream}`],
       { allowExitCodes: [128], signal },
     ).catch(() => undefined);
     if (upstream && upstream.exitCode === 0) {
@@ -8681,6 +8702,179 @@ export class GitService {
     );
     const ahead = Number(count.stdout.trim());
     return Number.isSafeInteger(ahead) && ahead > 0 ? ahead : 0;
+  }
+
+  /**
+   * Batched uncommitted/unpushed probe for Settings → Storage. Groups targets
+   * by `repositoryPath` so repository discovery and `for-each-ref` run once per
+   * repository instead of per worktree, then probes worktrees at bounded
+   * concurrency. Any failed, missing-branch, or aborted target resolves to
+   * `null` so callers fail closed (`unknown-git-state`).
+   */
+  async managedWorktreeStates(
+    targets: readonly ManagedWorktreeStateTarget[],
+    options: { signal?: AbortSignal; concurrency?: number } = {},
+  ): Promise<Array<ManagedWorktreeState | null>> {
+    const results = new Array<ManagedWorktreeState | null>(targets.length).fill(null);
+    if (targets.length === 0 || options.signal?.aborted) return results;
+
+    const signal = options.signal;
+    const rawConcurrency = options.concurrency;
+    const concurrency =
+      typeof rawConcurrency === "number" && Number.isFinite(rawConcurrency)
+        ? Math.max(1, Math.floor(rawConcurrency))
+        : DEFAULT_WORKTREE_STATE_CONCURRENCY;
+
+    const groupsByRepo = new Map<
+      string,
+      Array<{ index: number; target: ManagedWorktreeStateTarget }>
+    >();
+    for (let index = 0; index < targets.length; index += 1) {
+      const target = targets[index]!;
+      const group = groupsByRepo.get(target.repositoryPath);
+      if (group) group.push({ index, target });
+      else groupsByRepo.set(target.repositoryPath, [{ index, target }]);
+    }
+
+    interface PreparedRepoGroup {
+      repoTopLevel: string;
+      refOids: Map<string, string>;
+      branchUpstreams: Map<string, string>;
+      remoteRefs: string[];
+      remoteOids: Set<string>;
+      items: Array<{ index: number; target: ManagedWorktreeStateTarget }>;
+    }
+
+    const repoEntries = [...groupsByRepo.entries()];
+    const preparedGroups: PreparedRepoGroup[] = [];
+    let nextRepoIndex = 0;
+    const repoLimit = Math.min(concurrency, repoEntries.length);
+
+    await Promise.all(
+      Array.from({ length: repoLimit }, async () => {
+        while (true) {
+          if (signal?.aborted) return;
+          const groupIndex = nextRepoIndex;
+          if (groupIndex >= repoEntries.length) return;
+          nextRepoIndex = groupIndex + 1;
+          const [repositoryPath, items] = repoEntries[groupIndex]!;
+          try {
+            const repo = await this.repository(repositoryPath, signal);
+            if (!repo || signal?.aborted) continue;
+            const refsResult = await this.run(
+              repo.topLevel,
+              [
+                "for-each-ref",
+                "--format=%(refname)%09%(upstream)%09%(objectname)",
+                "refs/heads",
+                "refs/remotes",
+              ],
+              { signal },
+            );
+            const refOids = new Map<string, string>();
+            const branchUpstreams = new Map<string, string>();
+            const remoteRefs: string[] = [];
+            const remoteOids = new Set<string>();
+            for (const line of refsResult.stdout.split("\n")) {
+              if (!line) continue;
+              const [refname, upstream, oid] = line.split("\t");
+              if (!refname || !oid) continue;
+              refOids.set(refname, oid);
+              if (refname.startsWith("refs/heads/")) {
+                if (upstream) branchUpstreams.set(refname, upstream);
+              } else if (refname.startsWith("refs/remotes/") && !refname.endsWith("/HEAD")) {
+                remoteRefs.push(refname);
+                remoteOids.add(oid);
+              }
+            }
+            preparedGroups.push({
+              repoTopLevel: repo.topLevel,
+              refOids,
+              branchUpstreams,
+              remoteRefs,
+              remoteOids,
+              items,
+            });
+          } catch {
+            // A failed or aborted repository probe leaves its targets as null (fail-closed).
+          }
+        }
+      }),
+    );
+
+    if (signal?.aborted || preparedGroups.length === 0) return results;
+
+    const workItems: Array<{
+      group: PreparedRepoGroup;
+      index: number;
+      target: ManagedWorktreeStateTarget;
+    }> = [];
+    for (const group of preparedGroups) {
+      for (const item of group.items) {
+        workItems.push({ group, index: item.index, target: item.target });
+      }
+    }
+
+    let nextWorkIndex = 0;
+    const workLimit = Math.min(concurrency, workItems.length);
+    await Promise.all(
+      Array.from({ length: workLimit }, async () => {
+        while (true) {
+          if (signal?.aborted) return;
+          const workIndex = nextWorkIndex;
+          if (workIndex >= workItems.length) return;
+          nextWorkIndex = workIndex + 1;
+          const { group, index, target } = workItems[workIndex]!;
+          const branchRef = `refs/heads/${target.branch}`;
+          const branchOid = group.refOids.get(branchRef);
+          if (!branchOid) continue;
+
+          const configuredUpstream = group.branchUpstreams.get(branchRef);
+          const resolvedUpstream =
+            configuredUpstream && group.refOids.has(configuredUpstream)
+              ? configuredUpstream
+              : undefined;
+
+          const unpushedPromise = (async (): Promise<number> => {
+            if (resolvedUpstream) {
+              if (group.refOids.get(resolvedUpstream) === branchOid) return 0;
+              const counts = await this.run(
+                group.repoTopLevel,
+                ["rev-list", "--count", `${resolvedUpstream}..${branchRef}`],
+                { signal },
+              );
+              const ahead = Number(counts.stdout.trim());
+              return Number.isSafeInteger(ahead) && ahead > 0 ? ahead : 0;
+            }
+            if (group.remoteOids.has(branchOid)) return 0;
+            const counts = await this.run(
+              group.repoTopLevel,
+              group.remoteRefs.length > 0
+                ? ["rev-list", "--count", branchRef, "--not", ...group.remoteRefs]
+                : ["rev-list", "--count", branchRef],
+              { signal },
+            );
+            const ahead = Number(counts.stdout.trim());
+            return Number.isSafeInteger(ahead) && ahead > 0 ? ahead : 0;
+          })();
+
+          const statusPromise = this.run(target.worktreePath, [...STORAGE_WORKTREE_STATUS_ARGS], {
+            signal,
+          });
+
+          try {
+            const [unpushed, status] = await Promise.all([unpushedPromise, statusPromise]);
+            if (signal?.aborted) continue;
+            const parsed = parseGitStatus(status.stdout);
+            results[index] = { uncommitted: parsed.uncommitted, unpushed };
+          } catch {
+            // Any failed or aborted worktree probe leaves results[index] = null.
+          }
+        }
+      }),
+    );
+
+    return results;
   }
 
   /**
@@ -9267,6 +9461,10 @@ export const gitManagedWorktreeUnpushedCommits = (
   branch: string,
   signal?: AbortSignal,
 ) => gitService.managedWorktreeUnpushedCommits(folderPath, branch, signal);
+export const gitManagedWorktreeStates = (
+  targets: readonly ManagedWorktreeStateTarget[],
+  options?: { signal?: AbortSignal; concurrency?: number },
+) => gitService.managedWorktreeStates(targets, options);
 export const gitCaptureManagedWorktreeSnapshot = (
   folderPath: string,
   worktreePath: string,

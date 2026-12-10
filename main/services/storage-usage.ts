@@ -16,6 +16,7 @@ import type { ChatMeta, Workspace } from "./types.js";
 import {
   createStorageScanBudget,
   diskBytes,
+  mapWithConcurrency,
   measurePathBytes,
   orderCategories,
   planStorageCleanup,
@@ -61,9 +62,18 @@ export const STORAGE_SCAN_STALE_MS = 60_000;
 
 /** Longest transcript read to attribute its images; larger files skip that step. */
 const MAX_TRANSCRIPT_ATTRIBUTION_BYTES = 4 * 1024 * 1024;
+const RESOLVES_INSIDE_CONCURRENCY = 16;
+const WORKTREE_GIT_FALLBACK_CONCURRENCY = 6;
+const THREAD_READ_CONCURRENCY = 16;
 
 const IMAGE_HASH = /"sha256"\s*:\s*"([0-9a-f]{64})"/gu;
 const IMAGE_FILE_NAME = /^[0-9a-f]{64}$/u;
+
+export interface WorktreeGitStateTarget {
+  repositoryPath: string;
+  worktreePath: string;
+  branch: string;
+}
 
 export interface WorktreeGitState {
   uncommitted: number;
@@ -120,11 +130,15 @@ export interface StorageServiceDependencies {
   /** Remove one chat and everything it owns, with the same `assertStillSafe` contract. */
   removeChat(chatId: string, assertStillSafe: () => void): Promise<void>;
   /** Read a worktree's Git status; throws when Git cannot be read. */
-  worktreeGitState(input: {
-    repositoryPath: string;
-    worktreePath: string;
-    branch: string;
-  }): Promise<WorktreeGitState>;
+  worktreeGitState(input: WorktreeGitStateTarget): Promise<WorktreeGitState>;
+  /**
+   * Optional batched Git status reader for background scans; returns one result
+   * per target in input order (`null` when unreadable or skipped on abort).
+   */
+  worktreeGitStates?(
+    targets: readonly WorktreeGitStateTarget[],
+    options?: { signal?: AbortSignal },
+  ): Promise<Array<WorktreeGitState | null>>;
   /** Read a transcript file's bytes, bounded; undefined when too large or unreadable. */
   readTranscript(filePath: string, maxBytes: number): Promise<Buffer | undefined>;
   /** Erase Aiden's logs and diagnostics through the diagnostics owner. */
@@ -214,16 +228,18 @@ export function createStorageUsageService(
       await fs.realpath(profileRoot).catch(() => profileRoot),
       "worktrees",
     );
-    const measurable: Workspace[] = [];
-    for (const workspace of managed) {
-      const worktreePath = workspace.managedWorktree!.worktreePath;
-      if (
-        isInside(worktreeRoot, worktreePath) &&
-        (await resolvesInside(realWorktreeRoot, worktreePath))
-      ) {
-        measurable.push(workspace);
-      }
-    }
+    const insideFlags = await mapWithConcurrency(
+      managed,
+      RESOLVES_INSIDE_CONCURRENCY,
+      async (workspace) => {
+        const worktreePath = workspace.managedWorktree!.worktreePath;
+        return (
+          isInside(worktreeRoot, worktreePath) &&
+          (await resolvesInside(realWorktreeRoot, worktreePath))
+        );
+      },
+    );
+    const measurable = managed.filter((_, index) => insideFlags[index] === true);
     const worktreeBytes = new Map<string, { bytes: number; complete: boolean }>();
     const imageSizes = new Map<string, number>();
     let browserCacheBytes = 0;
@@ -273,7 +289,7 @@ export function createStorageUsageService(
       }
     }
 
-    const worktrees = await describeWorktrees(managed, chats, worktreeBytes, routines);
+    const worktrees = await describeWorktrees(managed, chats, worktreeBytes, routines, budget);
     const threads = await describeThreads(profileRoot, chats, pins, imageSizes, budget);
 
     const scan: StorageScanState = {
@@ -329,6 +345,7 @@ export function createStorageUsageService(
     chats: readonly ChatMeta[],
     sizes: ReadonlyMap<string, { bytes: number; complete: boolean }>,
     routines: ReadonlyMap<string, number> | null,
+    budget: StorageScanBudget,
   ): Promise<StorageWorktreeView[]> {
     const lastChatAt = new Map<string, number>();
     for (const chat of chats) {
@@ -336,15 +353,20 @@ export function createStorageUsageService(
       const previous = lastChatAt.get(chat.workspaceId) ?? 0;
       if (chat.updatedAt > previous) lastChatAt.set(chat.workspaceId, chat.updatedAt);
     }
+
+    const gitStates = await readScanWorktreeGitStates(managed, budget);
+    const worktreeRoot = path.join(dependencies.profileRoot(), "worktrees");
+
     // Every worktree is listed even when the walk ran out of time, so it can
     // still be reviewed and removed; only its size is then a minimum.
     const views: StorageWorktreeView[] = [];
-    for (const workspace of managed) {
+    for (let index = 0; index < managed.length; index += 1) {
+      const workspace = managed[index]!;
       const tree = workspace.managedWorktree!;
-      const gitState = await readGitState(tree);
+      const gitState = gitStates[index] ?? null;
       const size = sizes.get(workspace.id) ?? {
         bytes: 0,
-        complete: !isInside(path.join(dependencies.profileRoot(), "worktrees"), tree.worktreePath),
+        complete: !isInside(worktreeRoot, tree.worktreePath),
       };
       const lastUsedAt =
         Math.max(
@@ -378,6 +400,63 @@ export function createStorageUsageService(
     return views;
   }
 
+  async function readScanWorktreeGitStates(
+    managed: readonly Workspace[],
+    budget: StorageScanBudget,
+  ): Promise<Array<WorktreeGitState | null>> {
+    if (managed.length === 0) return [];
+    if (budget.exhausted()) return managed.map(() => null);
+
+    const controller = new AbortController();
+    const remainingMs = budget.remainingMs?.();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (typeof remainingMs === "number" && Number.isFinite(remainingMs)) {
+      if (remainingMs <= 0) {
+        budget.exhausted();
+        return managed.map(() => null);
+      }
+      timer = setTimeout(() => {
+        budget.exhausted();
+        controller.abort();
+      }, remainingMs);
+      timer.unref?.();
+    }
+
+    try {
+      if (dependencies.worktreeGitStates) {
+        const targets: WorktreeGitStateTarget[] = managed.map((workspace) => {
+          const tree = workspace.managedWorktree!;
+          return {
+            repositoryPath: tree.repositoryPath,
+            worktreePath: tree.worktreePath,
+            branch: tree.branch,
+          };
+        });
+        try {
+          const batch = await dependencies.worktreeGitStates(targets, {
+            signal: controller.signal,
+          });
+          return managed.map((_, index) => batch[index] ?? null);
+        } catch {
+          return managed.map(() => null);
+        }
+      }
+
+      const fallback = await mapWithConcurrency(
+        managed,
+        WORKTREE_GIT_FALLBACK_CONCURRENCY,
+        async (workspace) => {
+          if (budget.exhausted() || controller.signal.aborted) return null;
+          return readGitState(workspace.managedWorktree!);
+        },
+        () => budget.exhausted() || controller.signal.aborted,
+      );
+      return fallback.map((state) => state ?? null);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   /**
    * A chat's size is what deleting it frees: its transcript plus the pictures
    * no other chat shows. A picture two chats share stays on disk after either
@@ -391,35 +470,48 @@ export function createStorageUsageService(
     budget: StorageScanBudget,
   ): Promise<StorageThreadView[]> {
     const chatsDir = path.join(profileRoot, "chats");
-    const facts: Array<{ chat: ChatMeta; transcriptBytes: number; hashes: Set<string> | null }> =
-      [];
-    const users = new Map<string, number>();
-    for (const chat of chats) {
-      const transcript = path.join(chatsDir, `${chat.id}.json`);
-      let transcriptBytes = 0;
-      let size = 0;
-      try {
-        const stats = await fs.lstat(transcript);
-        if (stats.isFile()) {
-          size = stats.size;
-          transcriptBytes = diskBytes(stats);
+    const rawFacts = await mapWithConcurrency(
+      chats,
+      THREAD_READ_CONCURRENCY,
+      async (chat) => {
+        if (budget.exhausted()) {
+          return { chat, transcriptBytes: 0, hashes: null as Set<string> | null };
         }
-      } catch {
-        // A chat whose file is gone holds no disk; it still lists at zero.
-      }
-      budget.spendEntries(1);
-      let hashes: Set<string> | null = new Set();
-      if (size > 0) {
-        const contents =
-          size <= MAX_TRANSCRIPT_ATTRIBUTION_BYTES && !budget.exhausted()
-            ? await dependencies
-                .readTranscript(transcript, MAX_TRANSCRIPT_ATTRIBUTION_BYTES)
-                .catch(() => undefined)
-            : undefined;
-        hashes = contents ? imageHashes(contents.toString("utf8")) : null;
-      }
+        const transcript = path.join(chatsDir, `${chat.id}.json`);
+        let transcriptBytes = 0;
+        let size = 0;
+        try {
+          const stats = await fs.lstat(transcript);
+          if (stats.isFile()) {
+            size = stats.size;
+            transcriptBytes = diskBytes(stats);
+          }
+        } catch {
+          // A chat whose file is gone holds no disk; it still lists at zero.
+        }
+        budget.spendEntries(1);
+        let hashes: Set<string> | null = new Set();
+        if (size > 0) {
+          const contents =
+            size <= MAX_TRANSCRIPT_ATTRIBUTION_BYTES && !budget.exhausted()
+              ? await dependencies
+                  .readTranscript(transcript, MAX_TRANSCRIPT_ATTRIBUTION_BYTES)
+                  .catch(() => undefined)
+              : undefined;
+          hashes = contents ? imageHashes(contents.toString("utf8")) : null;
+        }
+        return { chat, transcriptBytes, hashes };
+      },
+      () => budget.exhausted(),
+    );
+
+    const facts = chats.map(
+      (chat, index) =>
+        rawFacts[index] ?? { chat, transcriptBytes: 0, hashes: null as Set<string> | null },
+    );
+    const users = new Map<string, number>();
+    for (const { hashes } of facts) {
       for (const hash of hashes ?? []) users.set(hash, (users.get(hash) ?? 0) + 1);
-      facts.push({ chat, transcriptBytes, hashes });
     }
     return facts.map(({ chat, transcriptBytes, hashes }) => {
       let bytes = transcriptBytes;
