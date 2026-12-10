@@ -546,7 +546,7 @@ class AidenScheduleCardsContractTest {
                     val accepts = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
                         .getValue("accepts").jsonArray.map { it.jsonPrimitive.content }
                     asks += accepts
-                    if (accepts == listOf("schedule:cards") && refuseCards.get()) {
+                    if (accepts.contains("schedule:cards") && refuseCards.get()) {
                         refusal(400)
                     } else {
                         held += accepts.filterNot(held::contains)
@@ -574,7 +574,14 @@ class AidenScheduleCardsContractTest {
             )
             val coordinator = AidenRemoteCoordinator(installations, root, scope = CoroutineScope(Dispatchers.IO + job))
             val first = requireNotNull(withTimeout(5_000) { coordinator.serverInfo.first { it != null } })
-            assertEquals(listOf(listOf("bot:handoffs"), listOf("schedule:cards")), asks.toList())
+            assertEquals(
+                listOf(
+                    listOf("bot:handoffs", "schedule:cards"),
+                    listOf("bot:handoffs"),
+                    listOf("schedule:cards")
+                ),
+                asks.toList()
+            )
             // The Mac refused the card, and the hand-off grant asked for before it stays.
             assertTrue(first.supportsBotHandoffs)
             assertFalse(first.supportsScheduleCards)

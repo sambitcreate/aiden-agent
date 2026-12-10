@@ -172,4 +172,239 @@ class AidenRemoteCoordinatorClientTest {
         assertNull(coordinator.readSnapshotCache.load("one", key, serializer))
         assertEquals(second.id, installations.activeInstallation?.id)
     }
+
+    @Test
+    fun chunkForDeviceCapabilitiesRequestSplitsAbove960Utf8Bytes() {
+        val allNegotiable = AidenRemoteCapability.NEGOTIABLE
+        val defaultChunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(allNegotiable)
+        assertEquals("all Android negotiable capabilities fit in one <= 960 byte batch", 1, defaultChunks.size)
+        for (chunk in defaultChunks) {
+            val serialized = """{"accepts":[${chunk.joinToString(",") { "\"${it.rawValue}\"" }}]}"""
+            assertTrue(serialized.toByteArray(Charsets.UTF_8).size <= AidenRemoteCapability.MAX_NEGOTIATION_BATCH_BYTES)
+        }
+
+        // Adding synthetic extra capabilities forces clean splitting with every chunk <= 960 bytes.
+        val oversized = allNegotiable + (1..20).map { AidenRemoteCapability("synthetic:capability-name-$it") }
+        val splitChunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(oversized)
+        assertTrue("oversized list must split into multiple batches", splitChunks.size >= 2)
+        assertEquals(oversized, splitChunks.flatten())
+        for (chunk in splitChunks) {
+            val serialized = """{"accepts":[${chunk.joinToString(",") { "\"${it.rawValue}\"" }}]}"""
+            assertTrue(serialized.toByteArray(Charsets.UTF_8).size <= AidenRemoteCapability.MAX_NEGOTIATION_BATCH_BYTES)
+        }
+    }
+
+    @Test
+    fun refreshClientOverlapsServerAndWorkspacesAndBatchesCapabilitiesInOnePost() = kotlinx.coroutines.runBlocking {
+        val mockServer = okhttp3.mockwebserver.MockWebServer()
+        val bothArrived = java.util.concurrent.CountDownLatch(2)
+        val postBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val requestPaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val baseCaps = listOf("server:read", "chat:read", "chat:write", "workspace:read", "bot:read", "bot:write", "tasks:read", "agents:read", "questions:respond", "skills:invoke")
+        val allAdvertised = (baseCaps + AidenRemoteCapability.NEGOTIABLE.map { it.rawValue } +
+            listOf("chat:agent-slider", "live:voice", "agents:workflow-resume-v1")).distinct()
+        val granted = java.util.concurrent.CopyOnWriteArrayList(baseCaps)
+
+        mockServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                val path = request.path ?: ""
+                requestPaths.add("${request.method} $path")
+                return when {
+                    request.method == "GET" && path.endsWith("/server") -> {
+                        bothArrived.countDown()
+                        bothArrived.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                        val capsJson = granted.joinToString(",") { "\"$it\"" }
+                        val advertisedJson = allAdvertised.joinToString(",") { "\"$it\"" }
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "application/json")
+                            .setBody(
+                                """{"protocolVersion":1,"instanceId":"inst-batch","name":"Batch Mac","appVersion":"0.73.0","capabilities":[$capsJson],"serverCapabilities":[$advertisedJson],"connectionMode":"lan","serverTime":"2026-12-09T20:00:00Z","features":["chat-tasks-v1","chat-agents-v1","question-prompts-v1","chat-skills-v1","phone-run-control-v1","mobile-simulators-v1","bot-memory-v1","bot-activity-v1","chat-ui-panels-enabled-v1"]}"""
+                            )
+                    }
+                    request.method == "GET" && path.endsWith("/workspaces") -> {
+                        bothArrived.countDown()
+                        bothArrived.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "application/json")
+                            .setBody("""{"workspaces":[{"id":"w1","name":"Workspace","permission":"ask","revision":"r1"}]}""")
+                    }
+                    request.method == "POST" && path.endsWith("/device/capabilities") -> {
+                        val body = request.body.readUtf8()
+                        postBodies.add(body)
+                        val requested = Regex("\"([a-z0-9:_-]+)\"").findAll(body).map { it.groupValues[1] }.filter { it != "accepts" }.toList()
+                        for (cap in requested) {
+                            if (!granted.contains(cap)) granted.add(cap)
+                        }
+                        val capsJson = granted.joinToString(",") { "\"$it\"" }
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "application/json")
+                            .setBody("""{"capabilities":[$capsJson]}""")
+                    }
+                    else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        mockServer.start()
+        try {
+            val endpoint = mockServer.url("/api/aiden/v1").toString().trimEnd('/')
+            val installations = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+            installations.addInstallation(
+                AidenPairingExchange(
+                    instanceId = "inst-batch",
+                    deviceId = "dev-batch",
+                    endpoint = endpoint,
+                    serverSpkiSha256 = "sha256/batch",
+                    credential = "cred-batch",
+                    capabilities = baseCaps.map { AidenRemoteCapability(it) }
+                ),
+                null
+            )
+            val coordinatorJob = Job()
+            val coordinator = AidenRemoteCoordinator(
+                installationStore = installations,
+                storageDir = tempFolder.root,
+                scope = CoroutineScope(Dispatchers.Default + coordinatorJob),
+                httpClientProvider = { okhttp3.OkHttpClient.Builder().build() }
+            )
+            val deadline = System.currentTimeMillis() + 5_000
+            while ((coordinator.serverInfo.value == null || !coordinator.hasCompletedWorkspaceRefresh.value) &&
+                System.currentTimeMillis() < deadline
+            ) {
+                kotlinx.coroutines.delay(15)
+            }
+            assertEquals("GET /server and GET /workspaces overlapped concurrently", 0L, bothArrived.count)
+            assertEquals("Expected exactly 1 batched POST /device/capabilities", 1, postBodies.size)
+            assertFalse(postBodies.single().contains("chat:agent-slider"))
+            assertFalse(postBodies.single().contains("live:voice"))
+            assertFalse(postBodies.single().contains("agents:workflow-resume-v1"))
+            assertTrue(postBodies.single().contains("inbox:events"))
+            assertTrue(postBodies.single().contains("runs:prompt-snapshot"))
+            val saved = installations.activeInstallation!!
+            for (cap in AidenRemoteCapability.NEGOTIABLE) {
+                assertTrue("Expected $cap to be persisted", saved.hasNegotiatedAccess(cap))
+            }
+
+            // Subsequent reconnect must issue 0 POST /device/capabilities requests.
+            postBodies.clear()
+            coordinator.refreshClient()
+            val reconnectDeadline = System.currentTimeMillis() + 5_000
+            while ((coordinator.serverInfo.value == null || !coordinator.hasCompletedWorkspaceRefresh.value) &&
+                System.currentTimeMillis() < reconnectDeadline
+            ) {
+                kotlinx.coroutines.delay(15)
+            }
+            assertEquals("Reconnect should send 0 POST /device/capabilities", 0, postBodies.size)
+            coordinatorJob.cancel()
+        } finally {
+            mockServer.shutdown()
+        }
+    }
+
+    @Test
+    fun refreshClientFallsBackPerGroupOn400AndRunsAtMostOneFollowUpForUnlockedAgents() = kotlinx.coroutines.runBlocking {
+        val mockServer = okhttp3.mockwebserver.MockWebServer()
+        val postRequests = java.util.concurrent.CopyOnWriteArrayList<List<String>>()
+        val baseCaps = listOf("server:read", "chat:read", "workspace:read", "bot:read")
+        val granted = java.util.concurrent.CopyOnWriteArrayList(baseCaps)
+        val unlockedAgents = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        mockServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                val path = request.path ?: ""
+                return when {
+                    request.method == "GET" && path.endsWith("/server") -> {
+                        val advertised = buildList {
+                            addAll(baseCaps)
+                            add("tasks:read")
+                            add("agents:read")
+                            add("bot:images")
+                            add("schedule:cards")
+                            if (unlockedAgents.get()) {
+                                add("agents:worktrees")
+                            }
+                        }
+                        val capsJson = granted.joinToString(",") { "\"$it\"" }
+                        val advertisedJson = advertised.joinToString(",") { "\"$it\"" }
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "application/json")
+                            .setBody(
+                                """{"protocolVersion":1,"instanceId":"inst-fallback","name":"Fallback Mac","appVersion":"0.73.0","capabilities":[$capsJson],"serverCapabilities":[$advertisedJson],"connectionMode":"lan","serverTime":"2026-12-09T20:00:00Z","features":["chat-tasks-v1","chat-agents-v1"]}"""
+                            )
+                    }
+                    request.method == "GET" && path.endsWith("/workspaces") -> {
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "application/json")
+                            .setBody("""{"workspaces":[]}""")
+                    }
+                    request.method == "POST" && path.endsWith("/device/capabilities") -> {
+                        val body = request.body.readUtf8()
+                        val requested = Regex("\"([a-z0-9:_-]+)\"").findAll(body).map { it.groupValues[1] }.filter { it != "accepts" }.toList()
+                        postRequests.add(requested)
+                        // Reject any batch containing schedule:cards with HTTP 400 to force per-group fallback.
+                        if (requested.contains("schedule:cards")) {
+                            return okhttp3.mockwebserver.MockResponse()
+                                .setResponseCode(400)
+                                .addHeader("Content-Type", "application/json")
+                                .setBody("""{"error":{"code":"invalid_request","message":"Unsupported capability","requestId":"req-1","retryable":false}}""")
+                        }
+                        if (requested.contains("agents:read")) {
+                            unlockedAgents.set(true)
+                        }
+                        for (cap in requested) {
+                            if (!granted.contains(cap)) granted.add(cap)
+                        }
+                        val capsJson = granted.joinToString(",") { "\"$it\"" }
+                        okhttp3.mockwebserver.MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "application/json")
+                            .setBody("""{"capabilities":[$capsJson]}""")
+                    }
+                    else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        mockServer.start()
+        try {
+            val endpoint = mockServer.url("/api/aiden/v1").toString().trimEnd('/')
+            val installations = AidenInstallationStore(tempFolder.root, InMemoryAidenSecureStore())
+            installations.addInstallation(
+                AidenPairingExchange(
+                    instanceId = "inst-fallback",
+                    deviceId = "dev-fallback",
+                    endpoint = endpoint,
+                    serverSpkiSha256 = "sha256/fallback",
+                    credential = "cred-fallback",
+                    capabilities = baseCaps.map { AidenRemoteCapability(it) }
+                ),
+                null
+            )
+            val coordinatorJob = Job()
+            val coordinator = AidenRemoteCoordinator(
+                installationStore = installations,
+                storageDir = tempFolder.root,
+                scope = CoroutineScope(Dispatchers.Default + coordinatorJob),
+                httpClientProvider = { okhttp3.OkHttpClient.Builder().build() }
+            )
+            val deadline = System.currentTimeMillis() + 5_000
+            while ((coordinator.serverInfo.value == null || !coordinator.hasCompletedWorkspaceRefresh.value) &&
+                System.currentTimeMillis() < deadline
+            ) {
+                kotlinx.coroutines.delay(15)
+            }
+            val saved = installations.activeInstallation!!
+            assertTrue(saved.hasNegotiatedAccess(AidenRemoteCapability.TASKS_READ))
+            assertTrue(saved.hasNegotiatedAccess(AidenRemoteCapability.AGENTS_READ))
+            assertTrue(saved.hasNegotiatedAccess(AidenRemoteCapability.BOT_IMAGES))
+            assertTrue("Follow-up batch should persist unlocked agents:worktrees", saved.hasNegotiatedAccess(AidenRemoteCapability.AGENTS_WORKTREES))
+            assertFalse("Rejected schedule:cards must not be persisted", saved.hasNegotiatedAccess(AidenRemoteCapability.SCHEDULE_CARDS))
+            coordinatorJob.cancel()
+        } finally {
+            mockServer.shutdown()
+        }
+    }
 }

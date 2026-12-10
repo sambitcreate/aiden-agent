@@ -9306,4 +9306,133 @@ extension AidenRemoteClientTests {
         XCTAssertEqual(seenBotHeaders, [nil, "ep1:4"])
         XCTAssertEqual(seenBotQueries, [nil, nil], "Bot session resume must NEVER append ?after= query parameters.")
     }
+
+    @MainActor
+    func testDerivedNegotiableAllowSetPersistsAll67CapabilitiesAndChunksAbove960Bytes() throws {
+        XCTAssertEqual(AidenRemoteCapability.pairingBound.count, 15)
+        XCTAssertEqual(AidenRemoteCapability.negotiable.count, 52)
+        let allPhone = Set(AidenRemoteCapability.phoneNegotiable)
+        XCTAssertEqual(allPhone.count, 67)
+        XCTAssertEqual(allPhone, AidenRemoteCapability.pairingBound.union(AidenRemoteCapability.negotiable))
+        XCTAssertTrue(AidenRemoteCapability.pairingBound.isDisjoint(with: AidenRemoteCapability.negotiable))
+
+        let negotiableList = AidenRemoteCapability.phoneNegotiable.filter { AidenRemoteCapability.negotiable.contains($0) }
+        let singleBatch = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(negotiableList)
+        XCTAssertEqual(singleBatch.count, 1, "All 52 negotiable iOS capabilities must fit in one <= 960 byte batch")
+        let encodedSingle = try JSONEncoder().encode(["accepts": singleBatch[0].map(\.rawValue)])
+        XCTAssertLessThanOrEqual(encodedSingle.count, AidenRemoteCapability.maxNegotiationBatchBytes)
+
+        let oversized = negotiableList + (1...12).map { AidenRemoteCapability(rawValue: "synthetic:extra-capability-\($0)") }
+        let splitChunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(oversized)
+        XCTAssertGreaterThanOrEqual(splitChunks.count, 2)
+        XCTAssertEqual(splitChunks.flatMap { $0 }, oversized)
+        for chunk in splitChunks {
+            let encoded = try JSONEncoder().encode(["accepts": chunk.map(\.rawValue)])
+            XCTAssertLessThanOrEqual(encoded.count, AidenRemoteCapability.maxNegotiationBatchBytes)
+        }
+
+        let keychain = AidenRemoteMemoryKeychain()
+        let store = AidenInstallationStore(keychain: keychain)
+        let pairingExchange = AidenRemotePairing.PairingExchange(
+            instanceId: "instance-all-67",
+            deviceId: "device-all-67",
+            endpoint: URL(string: "https://aiden.test/api/aiden/v1")!,
+            serverSpkiSha256: "sha256/all67",
+            credential: "credential-all-67",
+            capabilities: Array(AidenRemoteCapability.pairingBound),
+            displayName: "Full Desktop"
+        )
+        _ = try store.savePairing(pairingExchange, trust: makeSystemTrust(), name: "Full Desktop")
+
+        let all67 = AidenRemoteCapability.phoneNegotiable
+        let confirmedServer = AidenServer(
+            protocolVersion: 1,
+            instanceId: "instance-all-67",
+            name: "Full Desktop",
+            appVersion: "0.73.0",
+            capabilities: all67,
+            serverCapabilities: all67,
+            connectionMode: .lan,
+            minimumClientVersion: nil,
+            serverTime: Date()
+        )
+        try store.updateNegotiatedDeviceCapabilities(all67, confirmedBy: confirmedServer)
+
+        let reloaded = try XCTUnwrap(AidenInstallationStore(keychain: keychain).activeInstallation)
+        XCTAssertEqual(Set(reloaded.deviceCapabilities).count, 67)
+        for expected in [
+            AidenRemoteCapability.inboxEvents,
+            .runsPromptSnapshot,
+            .liveVoice,
+            .botLastActive,
+            .botMemoryText,
+            .agentsWorktrees,
+            .agentsBackgroundV1,
+            .agentsControlV1,
+            .agentsQuestionsV1,
+            .agentsAcceptanceV1,
+            .agentsCustomV1,
+            .agentsUsageV1,
+            .agentsWatchdogV1,
+            .agentsWorkflowsV1,
+        ] {
+            XCTAssertTrue(reloaded.hasNegotiatedAccess(to: expected), "Expected \(expected.rawValue) to be persisted")
+        }
+    }
+
+    func testPairingSendsAcceptsProgressCapabilitiesTrueAndRetriesFourFieldShapeOn400() async throws {
+        var capturedBodies: [[String: Any]] = []
+        let now = Date(timeIntervalSince1970: 1_787_100_000)
+        let bootstrap = makeBootstrap(now: now)
+        let payload = AidenRemotePairing.PairingPayload(
+            protocolVersion: 1,
+            bootstrap: bootstrap,
+            trust: makeSystemTrust()
+        )
+        let session = makeSession()
+
+        AidenRemoteMockURLProtocol.handler = { request in
+            let bodyData = try Self.bodyData(request)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+            capturedBodies.append(body)
+            if capturedBodies.count == 1 {
+                return Self.response(
+                    for: request,
+                    status: 400,
+                    json: #"{"error":{"code":"invalid_request","message":"Unknown field","requestId":"req-1","retryable":false}}"#
+                )
+            }
+            return Self.response(
+                for: request,
+                status: 200,
+                json: """
+                {
+                  "protocolVersion": 1,
+                  "instanceId": "\(bootstrap.instanceId)",
+                  "deviceId": "dev-pair-progress",
+                  "endpoint": "\(bootstrap.endpoint.absoluteString)",
+                  "serverSpkiSha256": "\(bootstrap.serverSpkiSha256)",
+                  "credential": "\(String(repeating: "C", count: 43))",
+                  "capabilities": ["server:read", "chat:read"]
+                }
+                """
+            )
+        }
+        defer { AidenRemoteMockURLProtocol.handler = nil }
+
+        _ = try await AidenRemoteClient.pair(
+            payload: payload,
+            deviceName: "Test iPhone",
+            deviceType: .iphone,
+            clientVersion: "0.73.0",
+            session: session,
+            now: now
+        )
+
+        XCTAssertEqual(capturedBodies.count, 2)
+        XCTAssertEqual(capturedBodies[0]["acceptsProgressCapabilities"] as? Bool, true)
+        XCTAssertNil(capturedBodies[1]["acceptsProgressCapabilities"])
+        XCTAssertNil(capturedBodies[1]["acceptsDisplayName"])
+        XCTAssertNil(capturedBodies[1]["acceptsBotCapabilities"])
+    }
 }
