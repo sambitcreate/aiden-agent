@@ -1,23 +1,21 @@
 // Adapted from t3code apps/web/src/components/device/DevicePhoneViewport.tsx @ a6ec88f7 (MIT).
 import * as React from "react";
-import { devicesApi } from "../lib/ipc-devices";
 import type { DeviceScreenSize } from "../lib/device-stream";
-import {
-  createPhoneInteraction,
-  type PhoneInteraction,
-  type Point,
-} from "../lib/device-3d/interaction";
+import { createPhoneInteraction, type Point } from "../lib/device-3d/interaction";
 import type { DeviceModelId } from "../lib/device-3d/model-registry";
 import type { DeviceAssetModelId } from "../lib/device-3d/model-source";
 import type { PhoneViewer } from "../lib/device-3d/phone-viewer";
 import type { DeviceShapeProfile } from "../lib/device-3d/shape-profile";
-import { bindPhoneTrackpad, type PhoneTrackpad } from "../lib/device-3d/trackpad";
+import {
+  DeviceViewportCanvas,
+  useDeviceViewportHost,
+  type DeviceModelAssets,
+  type DeviceViewportMountContext,
+} from "./device-viewport-canvas";
 
 /** three.js loads only when a 3D view is first shown. */
 const loadPhoneViewer = () => import("../lib/device-3d/phone-viewer");
-/** The bundled model URLs; a module that cannot load leaves the procedural bodies. */
-const loadModelAssets = () => import("../lib/device-3d/device-model-assets").catch(() => null);
-type ModelAssets = Awaited<ReturnType<typeof loadModelAssets>>;
+type PhoneViewerModule = Awaited<ReturnType<typeof loadPhoneViewer>>;
 
 export interface DevicePhoneViewportProps {
   /** The hidden canvas the stream client decodes into. */
@@ -58,23 +56,74 @@ export function DevicePhoneViewport({
   touch,
   onUnavailable,
 }: DevicePhoneViewportProps) {
-  const hostRef = React.useRef<HTMLDivElement | null>(null);
-  const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-  const viewerRef = React.useRef<PhoneViewer | null>(null);
-  const interactionRef = React.useRef<PhoneInteraction | null>(null);
   const screenRef = React.useRef(screen);
   const profileRef = React.useRef(profile);
   const modelRef = React.useRef(model);
   const foldAngleRef = React.useRef(foldAngle);
   const assetRef = React.useRef({ asset, keyboardAttached });
-  const assetsRef = React.useRef<ModelAssets>(null);
+  const assetsRef = React.useRef<DeviceModelAssets>(null);
   const touchRef = React.useRef(touch);
   touchRef.current = touch;
+
+  const mount = React.useCallback(
+    ({
+      module: { createPhoneViewer },
+      assets,
+      canvas,
+      decoded,
+      onUnavailable: unavailable,
+    }: DeviceViewportMountContext<PhoneViewerModule>) => {
+      assetsRef.current = assets;
+      const wanted = assetRef.current;
+      const viewer = createPhoneViewer({
+        canvas,
+        source: decoded,
+        onUnavailable: unavailable,
+        profile: profileRef.current,
+        model: modelRef.current,
+        asset: assets?.deviceModelSource(wanted.asset) ?? null,
+        accessory: wanted.keyboardAttached
+          ? (assets?.deviceKeyboardSource(wanted.asset) ?? null)
+          : null,
+        // A model that cannot load keeps the procedural body; the 3D view stays up.
+        onModelError: (cause) => console.warn("Device 3D model could not load", cause),
+        foldAngle: foldAngleRef.current,
+      });
+      viewer.setScreen(screenRef.current, profileRef.current);
+      const interaction = createPhoneInteraction({
+        screenPoint: (point, captured) => viewer.screenPoint(point.x, point.y, captured),
+        touch: (phase, point) => touchRef.current(phase, point),
+        orbit: viewer.orbit,
+        zoomBy: viewer.zoomBy,
+        onInteractionActive: viewer.setInteractionActive,
+      });
+      return {
+        viewer,
+        interaction,
+        frameListener: viewer.frameUpdated,
+        onAfterResize: viewer.frameUpdated,
+      };
+    },
+    [],
+  );
+
+  const { hostRef, canvasRef, viewerRef, interactionRef } = useDeviceViewportHost<
+    PhoneViewerModule,
+    PhoneViewer
+  >({
+    source,
+    loadViewer: loadPhoneViewer,
+    mount,
+    onFrameListener,
+    onResetReady,
+    onCaptureReady,
+    onUnavailable,
+  });
 
   React.useEffect(() => {
     foldAngleRef.current = foldAngle;
     viewerRef.current?.setFoldAngle(foldAngle);
-  }, [foldAngle]);
+  }, [foldAngle, viewerRef]);
 
   React.useEffect(() => {
     assetRef.current = { asset, keyboardAttached };
@@ -82,7 +131,7 @@ export function DevicePhoneViewport({
     if (!assets) return;
     viewerRef.current?.setAsset(assets.deviceModelSource(asset));
     viewerRef.current?.setAccessory(keyboardAttached ? assets.deviceKeyboardSource(asset) : null);
-  }, [asset, keyboardAttached]);
+  }, [asset, keyboardAttached, viewerRef]);
 
   React.useEffect(() => {
     screenRef.current = screen;
@@ -92,127 +141,9 @@ export function DevicePhoneViewport({
     interactionRef.current?.end();
     viewerRef.current?.setModel(model);
     viewerRef.current?.setScreen(screen, profile);
-  }, [screen, profile, model]);
-
-  React.useEffect(() => {
-    const host = hostRef.current;
-    const canvas = canvasRef.current;
-    const decoded = source.current;
-    if (!host || !canvas || !decoded) return;
-    let disposed = false;
-    let trackpad: PhoneTrackpad | null = null;
-    let stopTrackpadEnd: (() => void) | undefined;
-    const resize = () => {
-      const { width, height } = host.getBoundingClientRect();
-      viewerRef.current?.resize(width, height, window.devicePixelRatio);
-    };
-    const observer = new ResizeObserver(resize);
-    observer.observe(host);
-    // Moving between Retina and standard displays changes the pixel ratio without a resize.
-    let ratioQuery: MediaQueryList | null = null;
-    const watchRatio = () => {
-      ratioQuery?.removeEventListener("change", ratioChanged);
-      ratioQuery = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`) ?? null;
-      ratioQuery?.addEventListener("change", ratioChanged);
-    };
-    function ratioChanged() {
-      resize();
-      watchRatio();
-    }
-    watchRatio();
-    const blur = () => {
-      interactionRef.current?.end();
-      trackpad?.cancel();
-    };
-    window.addEventListener("blur", blur);
-    void Promise.all([loadPhoneViewer(), loadModelAssets()])
-      .then(([{ createPhoneViewer }, assets]) => {
-        if (disposed) return;
-        assetsRef.current = assets;
-        const wanted = assetRef.current;
-        const viewer = createPhoneViewer({
-          canvas,
-          source: decoded,
-          onUnavailable,
-          profile: profileRef.current,
-          model: modelRef.current,
-          asset: assets?.deviceModelSource(wanted.asset) ?? null,
-          accessory: wanted.keyboardAttached
-            ? (assets?.deviceKeyboardSource(wanted.asset) ?? null)
-            : null,
-          // A model that cannot load keeps the procedural body; the 3D view stays up.
-          onModelError: (cause) => console.warn("Device 3D model could not load", cause),
-          foldAngle: foldAngleRef.current,
-        });
-        viewerRef.current = viewer;
-        viewer.setScreen(screenRef.current, profileRef.current);
-        interactionRef.current = createPhoneInteraction({
-          screenPoint: (point, captured) => viewer.screenPoint(point.x, point.y, captured),
-          touch: (phase, point) => touchRef.current(phase, point),
-          orbit: viewer.orbit,
-          zoomBy: viewer.zoomBy,
-          onInteractionActive: viewer.setInteractionActive,
-        });
-        trackpad = bindPhoneTrackpad(canvas, interactionRef.current);
-        stopTrackpadEnd = devicesApi.onTrackpadScrollEnd(() => trackpad?.endOrbit());
-        onResetReady(viewer.resetPose);
-        onCaptureReady?.(viewer.capture);
-        onFrameListener(viewer.frameUpdated);
-        resize();
-        viewer.frameUpdated();
-      })
-      .catch(() => {
-        if (!disposed) onUnavailable();
-      });
-    return () => {
-      disposed = true;
-      stopTrackpadEnd?.();
-      trackpad?.dispose();
-      interactionRef.current?.end();
-      interactionRef.current = null;
-      onResetReady(null);
-      onCaptureReady?.(null);
-      onFrameListener(null);
-      observer.disconnect();
-      ratioQuery?.removeEventListener("change", ratioChanged);
-      ratioQuery = null;
-      window.removeEventListener("blur", blur);
-      viewerRef.current?.dispose();
-      viewerRef.current = null;
-    };
-  }, [source, onFrameListener, onResetReady, onCaptureReady, onUnavailable]);
-
-  const point = (event: React.PointerEvent<HTMLCanvasElement>): Point => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return {
-      x: (event.clientX - rect.left) / Math.max(1, rect.width),
-      y: (event.clientY - rect.top) / Math.max(1, rect.height),
-    };
-  };
+  }, [screen, profile, model, interactionRef, viewerRef]);
 
   return (
-    <div ref={hostRef} className="device-phone-viewport">
-      <canvas
-        ref={canvasRef}
-        aria-hidden
-        onPointerDown={(event) => {
-          if (event.pointerType === "mouse" && event.button !== 0) return;
-          if (!interactionRef.current?.begin(event.pointerId, point(event), event.altKey)) return;
-          event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus({
-            preventScroll: true,
-          });
-        }}
-        onPointerMove={(event) => interactionRef.current?.move(event.pointerId, point(event))}
-        onPointerUp={(event) => {
-          interactionRef.current?.move(event.pointerId, point(event));
-          interactionRef.current?.end(event.pointerId);
-        }}
-        onPointerCancel={(event) => interactionRef.current?.end(event.pointerId)}
-        onLostPointerCapture={(event) => interactionRef.current?.end(event.pointerId)}
-        onContextMenu={(event) => event.preventDefault()}
-      />
-    </div>
+    <DeviceViewportCanvas hostRef={hostRef} canvasRef={canvasRef} interactionRef={interactionRef} />
   );
 }
