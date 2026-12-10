@@ -44,6 +44,12 @@ import { SpendingDispatchError } from "../spending-dispatch-ledger.js";
 import type { ResolvedModelRuntime } from "../model-runtime-core.js";
 import type { BotRoutineThinkingLevel } from "../../../renderer/shared/bot-routine-models.js";
 import { withImageReferences } from "./bot-images.js";
+import {
+  classifyBotProviderError,
+  composeBotBlockedMessage,
+  formatBotProviderError,
+  type BotProviderErrorSettingsSection,
+} from "./bot-error-summary.js";
 import { botExecutionAccountableResponse } from "./bot-execution-spending.js";
 import { BOT_PEER_INPUT_KIND } from "./bot-input-entry.js";
 import { parseBotPeerInputOrigin } from "../bot-peers/authority.js";
@@ -113,7 +119,11 @@ export interface BotExecutionRuntime {
   release(): void;
   /** Durable accounting hooks run for generation, compaction and summary helpers. */
   beforeDispatch?(dispatchId: string): Promise<void>;
-  afterDispatch?(dispatchId: string, message: AssistantMessage): Promise<void>;
+  afterDispatch?(
+    dispatchId: string,
+    message: AssistantMessage,
+    options?: { deferred?: boolean },
+  ): Promise<void>;
   /** Called only for a fresh transport observation, before writing a SQL hint. */
   sealResponse?(facts: BotProviderResponseFacts, reportedCostUsd?: number): Promise<void>;
   /** Reserves bounded protected publication capacity before any new I/O. */
@@ -306,7 +316,7 @@ export function createBotBackgroundExecutionModels(
       let recorded: Promise<AssistantMessage> | undefined;
       const finish = (message: AssistantMessage) =>
         (recorded ??= (async () => {
-          await execution.afterDispatch?.(dispatchId, message);
+          await execution.afterDispatch?.(dispatchId, message, { deferred: false });
           return message;
         })());
       return proxyBound(events, {
@@ -445,9 +455,10 @@ function executionModels<I, S, R, H extends object>(
   dispatchGeneration: number,
   responseScopeId: string,
   port: BotExecutionPort,
-  block: (error: unknown) => Promise<never>,
+  block: (error: unknown, cause?: { message?: AssistantMessage }) => Promise<never>,
   settledDeferredTerminal: () => void,
   verifyCostApproval: NonNullable<BotExecutionPort["verifyCostApproval"]>,
+  onProviderError?: (claim: BotExecutionClaim, message: AssistantMessage) => Promise<void>,
 ): Models {
   const exact = (model: Model<Api>) => {
     if (model.provider !== execution.model.provider || model.id !== execution.model.id)
@@ -539,7 +550,9 @@ function executionModels<I, S, R, H extends object>(
           .map(([name, value]) => ({ name, receipt: value as unknown as Receipt }))
           .sort((a, b) => b.receipt.generation - a.receipt.generation);
         for (const candidate of candidates) {
-          const known = botExecutionAccountableResponse(candidate.receipt.message),
+          const known = botExecutionAccountableResponse(candidate.receipt.message, {
+              deferred: false,
+            }),
             amount = known?.usage?.cost?.total;
           if (
             known &&
@@ -591,7 +604,9 @@ function executionModels<I, S, R, H extends object>(
             const reported =
               message.stopReason === "pending" || message.stopReason === "deferred"
                 ? undefined
-                : botExecutionAccountableResponse(message)?.usage?.cost?.total;
+                : botExecutionAccountableResponse(message, {
+                    deferred: Boolean(previousDispatch),
+                  })?.usage?.cost?.total;
             const amount =
               typeof reported === "number" && Number.isFinite(reported) && reported >= 0
                 ? reported
@@ -617,7 +632,7 @@ function executionModels<I, S, R, H extends object>(
         if (
           previousDispatch &&
           (stored.stopReason === "error" || stored.stopReason === "aborted") &&
-          !botExecutionAccountableResponse(stored)
+          !botExecutionAccountableResponse(stored, { deferred: true })
         ) {
           const decision = (await runtime.snapshot(BotExecutionDoc, runtime.taskId, context))
             ?.costDecision;
@@ -647,9 +662,16 @@ function executionModels<I, S, R, H extends object>(
         }
         if (stored.stopReason !== "deferred" && stored.stopReason !== "pending") {
           try {
-            await execution.afterDispatch?.(dispatchId, stored);
+            await execution.afterDispatch?.(dispatchId, stored, {
+              deferred: Boolean(previousDispatch),
+            });
           } catch (error) {
-            return block(error);
+            return block(error, { message: stored });
+          }
+          if (observed && stored.stopReason === "error" && stored.errorMessage && onProviderError) {
+            queueMicrotask(() => {
+              void onProviderError(claim, stored).catch(() => undefined);
+            });
           }
         }
         return stored;
@@ -834,7 +856,9 @@ export function createBotExecutionRegistry(
       claim: BotExecutionClaim,
       message: string,
       kind: "spending_unknown" | "unavailable",
+      details?: { settingsSection?: BotProviderErrorSettingsSection },
     ): Promise<void>;
+    onProviderError?(claim: BotExecutionClaim, message: AssistantMessage): Promise<void>;
   } = {},
 ) {
   let harness: Harness | undefined;
@@ -930,13 +954,26 @@ export function createBotExecutionRegistry(
         durable.sourceInputs = binding.sourceInputs ?? [];
         return undefined;
       }, context);
-      const block = async (error: unknown): Promise<never> => {
+      const block = async (
+        error: unknown,
+        cause?: { message?: AssistantMessage },
+      ): Promise<never> => {
         if (!options.onBlocked || runtime.signal.aborted) throw error;
         const unknown = error instanceof SpendingDispatchError && error.code === "uncertain";
-        const message =
-          error instanceof SpendingDispatchError || error instanceof BotExecutionImageError
+        const message = unknown
+          ? composeBotBlockedMessage(error.message, cause?.message?.errorMessage)
+          : error instanceof SpendingDispatchError || error instanceof BotExecutionImageError
             ? error.message
-            : "This run's saved model or access is unavailable. Review its settings before resuming.";
+            : error instanceof Error && error.message.trim()
+              ? formatBotProviderError(error.message, { maxChars: 240 })
+              : "This run's saved model or access is unavailable. Review its settings before resuming.";
+        const settingsSection = cause?.message
+          ? classifyBotProviderError(cause.message).settingsSection
+          : error instanceof BotRoutineModelUnavailableError
+            ? error.reason === "credentials_unavailable"
+              ? "providers"
+              : "model"
+            : undefined;
         await runtime.commit(async (tx) => {
           (await tx.doc(BotExecutionDoc, runtime.taskId)).blocked = {
             kind: unknown ? "spending_unknown" : "unavailable",
@@ -944,7 +981,12 @@ export function createBotExecutionRegistry(
           };
           return undefined;
         }, context);
-        await options.onBlocked(claim, message, unknown ? "spending_unknown" : "unavailable");
+        await options.onBlocked(
+          claim,
+          message,
+          unknown ? "spending_unknown" : "unavailable",
+          settingsSection ? { settingsSection } : undefined,
+        );
         await new Promise<void>((resolve) => {
           if (runtime.signal.aborted) resolve();
           else runtime.signal.addEventListener("abort", () => resolve(), { once: true });
@@ -1035,6 +1077,7 @@ export function createBotExecutionRegistry(
           settledTerminal = true;
         },
         verifyCostApproval,
+        options.onProviderError,
       );
       const restoreRuntime = overrideOwn(runtime, (base) => ({
         agent: async (at: Context) => ({
@@ -1133,6 +1176,7 @@ export function createBotExecutionRegistry(
               settledTerminal = true;
             },
             verifyCostApproval,
+            options.onProviderError,
           );
         },
       };
