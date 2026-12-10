@@ -3600,7 +3600,7 @@ test("workflows and repository shell scripts contain zero standalone ! commands 
   }
 });
 
-test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
+test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF helpers fail-closed", async () => {
   const [ciRaw, releaseRaw, installersRaw] = await Promise.all([
     readFile(workflowUrl, "utf8"),
     readFile(releaseWorkflowUrl, "utf8"),
@@ -3644,7 +3644,7 @@ test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF help
     "/opt/Aiden Agent/aiden-agent",
     ...REQUIRED_HELPERS.map((helper) => `/opt/Aiden Agent/Helpers/${helper}`),
   ];
-  assert.equal(expectedBinaries.length, 9);
+  assert.equal(expectedBinaries.length, 8);
 
   for (const [label, runScript] of targets) {
     assert.equal(typeof runScript, "string", `${label}: missing packaging verification step`);

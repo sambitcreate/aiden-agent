@@ -231,7 +231,6 @@ test("the Advanced tab's daily check-ins switch, on by default, turns the Bot's 
       },
       modelSelection: { providerId: "prov-text", modelId: "model-text" },
     }),
-    "bots:getTelegramBinding": () => null,
     "bots:routines:list": () => [],
   });
   await mountWithBotRouter(<BotsView />, { initialPath: "/bots/bot-1?page=advanced" });

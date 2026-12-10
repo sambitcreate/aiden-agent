@@ -1,6 +1,6 @@
 import SwiftUI
 
-// A chat's top bar after Telegram's: the conversation's name over one status
+// A chat's top bar: the conversation's name over one status
 // line on a glass capsule in the middle of the bar, and the other side's avatar
 // on the right. Workspace chats and Bot chats (durable and legacy) share it.
 
@@ -27,7 +27,7 @@ struct AidenChatTitleStatus: Equatable {
     }
 
     /// A new kind of status drops into place; text changing within one kind
-    /// (one tool step to the next) does not, as in Telegram.
+    /// (one tool step to the next) does not.
     var kind: String { "\(tone)-\(isActive)" }
 
     /// The dots already say "in progress", so a trailing ellipsis would say it twice.
@@ -74,7 +74,7 @@ struct AidenChatTitleStatus: Equatable {
     }
 
     /// A Bot chat: what it is doing while it works, why it can't answer when it
-    /// can't, and otherwise what it is for (Telegram shows "bot" here), after
+    /// can't, and otherwise what it is for, after
     /// the machine when several are paired.
     static func bot(
         state: AidenBotSessionStateKind?,
@@ -108,8 +108,8 @@ struct AidenChatTitleStatus: Equatable {
     }
 }
 
-/// Three dots that grow and brighten in a 0.7-second wave, Telegram's typing
-/// indicator. Reduce Motion holds them still.
+/// Three dots that grow and brighten in a 0.7-second wave while the other side
+/// works. Reduce Motion holds them still.
 struct AidenTypingDots: View {
     @Environment(\.aidenReduceMotion) private var reduceMotion
 
@@ -151,8 +151,7 @@ struct AidenTypingDots: View {
 }
 
 /// The title and its status line on a glass capsule, for a toolbar's principal
-/// slot. Tapping it opens the chat's details, as tapping a Telegram title opens
-/// the profile.
+/// slot. Tapping it opens the chat's details.
 struct AidenChatTitleCapsule: View {
     @Environment(\.aidenPalette) private var palette
     @Environment(\.aidenReduceMotion) private var reduceMotion
@@ -251,7 +250,7 @@ private struct AidenChatTitleGlass: ViewModifier {
 }
 
 /// A Bot's face in the middle of the bar, over its name capsule (which sits just
-/// under the bar), as a Telegram profile header stacks a photo over the name.
+/// under the bar).
 /// It opens what the capsule opens, so VoiceOver hears the capsule alone.
 struct AidenChatHeaderAvatar<Avatar: View>: View {
     static var size: CGFloat { 52 }
@@ -287,8 +286,7 @@ struct AidenChatStackedTitle: View {
     }
 }
 
-/// A workspace drawn as a chat avatar: its initials on the accent fill, like a
-/// Telegram chat without a photo.
+/// A workspace drawn as a chat avatar: its initials on the accent fill.
 struct AidenWorkspaceInitialsAvatar: View {
     @Environment(\.aidenPalette) private var palette
 

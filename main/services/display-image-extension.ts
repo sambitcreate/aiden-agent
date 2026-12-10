@@ -86,7 +86,6 @@ export interface ImageArtifactSource {
 
 export interface DisplayImageExtensionScope {
   usageSource?: string;
-  interactionSurface?: string;
   assistantMode: boolean;
   workspaceRoot?: string;
   permission: string;
@@ -110,7 +109,6 @@ export function shouldEnableImageGeneration(
 ): boolean {
   return (
     scope.usageSource === "chat" &&
-    scope.interactionSurface !== "telegram" &&
     !scope.assistantMode &&
     !scope.excluded &&
     !(scope.workspaceRoot && scope.permission === "none")

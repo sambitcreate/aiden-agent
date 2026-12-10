@@ -5,7 +5,7 @@ export interface OnboardingResetOperations {
    * The retired benchmark, Artificial Analysis and measured-pace leftovers.
    * Quiet by design: it never rejects, and a miss is retried next launch.
    */
-  clearRetiredModelScoring(): Promise<void>;
+  clearRetiredData(): Promise<void>;
   resetConfiguration(): Promise<void>;
   clearLegacySecrets(): Promise<void>;
   clearPiCredentials(): Promise<void>;
@@ -59,7 +59,7 @@ export async function performOnboardingReset(operations: OnboardingResetOperatio
   // catch-all Pi credential pass.
   await Promise.all([
     captureFailure(failures, operations.clearImageGeneration),
-    captureFailure(failures, operations.clearRetiredModelScoring),
+    captureFailure(failures, operations.clearRetiredData),
   ]);
 
   await Promise.all([

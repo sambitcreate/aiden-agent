@@ -20,7 +20,6 @@
 - **Retryable rollback errors:** `AidenOperationNotExecutedError` and `AidenOperationReplaySafeRetryError` delete the ledger entry and rethrow. If the post-receipt save fails, return 409 and keep disk admission.
 - **Ambiguity classification (`mutation-failure-ambiguity.json`):** On `cachedRejectionLedger` routes, `408`, `429`, `5xx`, and `409 idempotency_in_flight` are ambiguous: clients keep and reuse the exact idempotency key + request body (desktop retry window 23 h inside host's 24 h retention; never auto-resend). Other structured `4xx` (including `409 revision_conflict`, `409 internal_error`) settle the key.
 - **Closed state transitions:**
-  - Telegram outbox: mutate only via `advance()` / `BOT_REPLY_ROW_TRANSITIONS` (never direct `row.state =`).
   - Phone Bot outbox: `aidenBotOutboxFailureStep` (checked against `bot-outbox-delivery.json`).
   - Subagent file mutator (`native/subagent-file-mutator/main.c`): publication is the point of no return; edits to `main.c` require refreshed prebuilts for all three targets.
   - Worktree removal journal: `managedWorktreeRemovalPhaseAllowed` allows only one step forward, same-phase digest write, or `needs_review`; nothing leaves `needs_review`.

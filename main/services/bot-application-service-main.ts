@@ -15,12 +15,6 @@ import { botMutationGate } from "./bot-mutation-gate.js";
 import { botStore } from "./bot-store.js";
 import { chatStore } from "./chat-store.js";
 import { chatApplicationService } from "./chat-application-service-main.js";
-import {
-  telegramBotBindingAuthority,
-  telegramBotBindings,
-} from "./telegram/telegram-bot-bindings.js";
-import { reconcileTelegramBotBindings } from "./telegram/telegram-bot-binding-reconciliation.js";
-import { assertTelegramBackingChatMayBeDeleted } from "./telegram/telegram-bot-chat-lifecycle.js";
 import { botAvatarStore } from "./bot-avatar-store-main.js";
 import { createBotLegacyTranscriptWipeMarker } from "./bot-legacy-transcript-wipe.js";
 import { piCompactionSessionStore } from "./pi-compaction-session-store.js";
@@ -133,12 +127,6 @@ export const botApplicationService = createBotApplicationService({
     ...createBotLegacyTranscriptWipeMarker(() => app.getPath("userData")),
     clearChatJournal: (chatId) => piCompactionSessionStore.deleteChat(chatId),
   },
-  assertChatDeletionAllowed: (botId, chatId) =>
-    assertTelegramBackingChatMayBeDeleted({
-      botId,
-      chatId,
-      getBinding: (id) => telegramBotBindings.get(id),
-    }),
   onBotCreated: () => startBotSessionRuntimeInBackground(),
 });
 
@@ -148,13 +136,6 @@ export function initializeBotApplicationService(): Promise<void> {
   initialization ??= prepareBotServiceStorage()
     .then(async () => {
       await botApplicationService.initialize();
-      await reconcileTelegramBotBindings({
-        listBindings: () => telegramBotBindings.list(),
-        disableBinding: (botId) => telegramBotBindingAuthority.disableBot(botId),
-        withBotMutation: (botId, action) => botApplicationService.withBotMutation(botId, action),
-        getChat: (chatId) => chatStore.get(chatId),
-        getChatAccess: (chatId) => botApplicationService.getChatAccess(chatId),
-      });
       // The durable Bot runtime starts once Bot identity is restored: it sweeps
       // orphaned sessions and records interrupted turns, and never resumes one.
       // Zero-bot profiles without persisted Bot session state defer this until a

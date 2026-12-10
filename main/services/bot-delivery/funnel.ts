@@ -1,11 +1,11 @@
 // The one way a Bot message reaches the person. Every class of Bot delivery
 // (routine results today; issues, proposals and digests next) is written to
-// the per-Bot delivery log once, then sent to the Mac and Telegram. The phone
+// the per-Bot delivery log once, then sent to the Mac. The phone
 // feed reads the log, so a row and its phone notification can never disagree.
 //
 // Quiet hours and the daily cap enter here as the gate (Plan B). The gate is
 // checked on admission and again when a deferred group actually goes out.
-// A retry of a released row sends only the channels that are still owed.
+// A retry of a released row sends only what is still owed.
 //
 // A message that arrives while that Bot's chat is open in front of the person
 // is logged quiet: they are already looking at it, so nothing pings them.
@@ -68,19 +68,15 @@ export interface BotDeliveryFunnel {
 
 export const BOT_DELIVERY_LIMIT_NOTE = "More updates are in the chat.";
 
-/** The one Mac banner and Telegram line for rows quiet hours held back. */
+/** The one Mac banner line for rows quiet hours held back. */
 export function awayDigestBody(count: number): string {
   return `While you were away: ${count} update${count === 1 ? "" : "s"}.`;
 }
-
-/** Telegram needs its own request id for classes that have no routine fire. */
-export const BOT_DELIVERY_REQUEST_PREFIX = "bot-delivery:";
 
 export function createBotDeliveryFunnel(deps: {
   log: BotDeliveryLog;
   gate: BotDeliveryGate;
   mac(input: BotDeliveryInput): Promise<void>;
-  telegram(input: BotDeliveryInput): Promise<void>;
   now(): number;
   ownsPeerFinal?(botId: string, requestId: string): Promise<boolean>;
   peerPublication?(
@@ -94,11 +90,6 @@ export function createBotDeliveryFunnel(deps: {
   /** Whether that Bot's chat is open in a focused window while the person is at the Mac. */
   inFront?(botId: string): boolean;
 }): BotDeliveryFunnel {
-  /**
-   * Sends only the channels the row still owes, stamping each as it succeeds.
-   * `sentAt` is the row's "all channels done"; a row that has both stamps from
-   * an earlier attempt is finalized without contacting either port again.
-   */
   function rowRoots(row: Pick<BotDeliveryRow, "class" | "requestId" | "peerRootIds">): string[] {
     return row.peerRootIds ?? (row.class === "peer_result" && row.requestId ? [row.requestId] : []);
   }
@@ -129,6 +120,7 @@ export function createBotDeliveryFunnel(deps: {
       deps.now(),
     );
   }
+  /** Sends a row that is still owed, stamping it once it went out. */
   async function send(row: BotDeliveryRow, input: BotDeliveryInput, at: number) {
     const storedPublication = rootsPublication(row.botId, rowRoots(row));
     if (storedPublication) {
@@ -148,31 +140,14 @@ export function createBotDeliveryFunnel(deps: {
       };
     }
     await input.publication?.assertCurrent();
-    const sending: BotDeliveryInput =
-      row.class === "routine_result"
-        ? input
-        : { ...input, requestId: `${BOT_DELIVERY_REQUEST_PREFIX}${row.id}` };
     if (row.quiet === true) {
-      await deps.log.markSent(row.botId, row.id, at, input.publication);
       await settled(row);
       return "suppressed";
     }
-    let delivered = false;
-    if (row.macSentAt === undefined) {
-      await input.publication?.assertCurrent();
-      await deps.mac(sending);
-      await deps.log.markChannel(row.botId, row.id, "mac", at, input.publication);
-      delivered = true;
-    }
-    if (row.telegramSentAt === undefined) {
-      await input.publication?.assertCurrent();
-      await deps.telegram(sending);
-      await deps.log.markChannel(row.botId, row.id, "telegram", at, input.publication);
-      delivered = true;
-    }
+    await deps.mac(input);
     await deps.log.markSent(row.botId, row.id, at, input.publication);
     await settled(row);
-    return delivered ? "sent" : "duplicate";
+    return "sent";
   }
 
   /** A stored row as the input the ports send; held rows are sent from the log, not the caller. */
@@ -191,7 +166,7 @@ export function createBotDeliveryFunnel(deps: {
     };
   }
 
-  /** `peerRootIds` keeps the suppressed finals' roots protected until this note's channels settle. */
+  /** `peerRootIds` keeps the suppressed finals' roots protected until this note settles. */
   async function limitNote(
     botId: string,
     key: string | undefined,
@@ -308,7 +283,7 @@ export function createBotDeliveryFunnel(deps: {
     );
     let due = held.filter((row) => row.deliverAfter <= at);
     const later = held.filter((row) => row.deliverAfter > at).map((row) => row.deliverAfter);
-    // A digest whose channels didn't all go out last time: only the owed ones.
+    // A digest that didn't go out last time is still owed.
     const digests = rows.filter(
       (row) => row.class === "digest" && row.sentAt === undefined && row.suppressed !== true,
     );
@@ -318,15 +293,8 @@ export function createBotDeliveryFunnel(deps: {
       if (quietUntil !== undefined && row.dedupeKey.startsWith("digest:away:")) continue;
       await send(row, inputOf(row), at).catch(() => undefined);
     }
-    for (const row of rows.filter((row) => row.quiet === true && row.sentAt === undefined))
-      await deps.log.markSent(row.botId, row.id, at, rootsPublication(botId, rowRoots(row)));
     if (quietUntil !== undefined) return Math.min(quietUntil, ...later);
-    const unreleased = due.filter(
-      (row) =>
-        row.releasedAt === undefined &&
-        row.macSentAt === undefined &&
-        row.telegramSentAt === undefined,
-    );
+    const unreleased = due.filter((row) => row.releasedAt === undefined);
     const counted = unreleased.filter((row) => BOT_DELIVERY_COUNTED_CLASSES.has(row.class));
     const decision = counted.length
       ? await deps.gate.reviewHeld?.(inputOf(counted[0]!), at)
@@ -355,8 +323,7 @@ export function createBotDeliveryFunnel(deps: {
     if (others.length === 1) await send(others[0]!, inputOf(others[0]!), at).catch(() => undefined);
     else if (others.length > 1) {
       // The digest is a row of its own, keyed by the rows it covers: a crash
-      // or a failed channel resumes the same digest (same Telegram request
-      // id), and the Mac banner is stamped once it went out.
+      // or a failed send resumes the same digest.
       async function digest(group: BotDeliveryRow[]): Promise<void> {
         const ids = group.map((row) => row.id).sort(),
           peerRootIds = [...new Set(group.flatMap(rowRoots))],
@@ -432,7 +399,7 @@ export function createBotDeliveryFunnel(deps: {
         await settled(row);
         return "suppressed";
       }
-      // Only a row that went out on every channel is a duplicate.
+      // Only a row that went out is a duplicate.
       if (row.sentAt !== undefined) {
         await settled(row);
         return "duplicate";

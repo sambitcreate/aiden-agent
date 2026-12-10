@@ -42,7 +42,6 @@ test("a routine run's file writes are journaled even though the registry built t
 
     await write(candidates, ["routine:r1:event:e1"], "report.md");
     await write(candidates, ["chat:1"], "notes.md");
-    await write(candidates, ["tg:7"], "telegram.md");
 
     assert.equal(await fs.readFile(path.join(root, "report.md"), "utf8"), "out");
     // The journal holds the version the routine's write left, as the folder watch reads it.
@@ -52,7 +51,6 @@ test("a routine run's file writes are journaled even though the registry built t
       size: report.size,
     });
     assert.equal(journal.writtenSince(BOT, path.join(root, "notes.md"), since), undefined);
-    assert.equal(journal.writtenSince(BOT, path.join(root, "telegram.md"), since), undefined);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

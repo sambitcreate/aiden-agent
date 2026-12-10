@@ -10,7 +10,7 @@ export const BOT_COMPUTER_GIVE_BACK_NOTE =
   "The person used the computer; take a fresh capture first.";
 
 /**
- * How long a routine or Telegram turn waits, in all, for the person to give
+ * How long a routine turn waits, in all, for the person to give
  * the computer back. Nobody answers on those turns, so its calls give up
  * rather than holding the run open for as long as the person keeps the computer.
  */

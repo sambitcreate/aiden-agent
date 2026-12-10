@@ -44,7 +44,6 @@ const response: AssistantMessage = {
 
 const scope = {
   usageSource: "chat",
-  interactionSurface: "desktop",
   bot: false,
   child: false,
   rendererOwner: true,
@@ -122,9 +121,8 @@ function fixture() {
   };
 }
 
-test("advisor includes attended Assistant but excludes unattended, Telegram, Bot, and child", () => {
+test("advisor includes attended Assistant but excludes unattended, Bot, and child", () => {
   assert.equal(advisorAllowedForGeneration(scope), true);
-  assert.equal(advisorAllowedForGeneration({ ...scope, interactionSurface: "telegram" }), false);
   assert.equal(advisorAllowedForGeneration({ ...scope, mode: "assistant" }), true);
   assert.equal(advisorAllowedForGeneration({ ...scope, mode: "assistant-unattended" }), false);
   assert.equal(advisorAllowedForGeneration({ ...scope, mode: "assistant-automation" }), false);

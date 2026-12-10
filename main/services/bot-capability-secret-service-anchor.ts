@@ -7,19 +7,12 @@ import {
   createAuthorityBootstrapMarker,
   ROLLBACK_SERVICE,
   BOOTSTRAP_SERVICE,
-  TELEGRAM_BINDING_SERVICE,
-  TELEGRAM_BINDING_BOOTSTRAP_SERVICE,
   validateAccount,
   validateValue,
   type BotCapabilityAuthorityItemOptions,
 } from "./bot-capability-authority-item.js";
 
-const SERVICES = new Set([
-  ROLLBACK_SERVICE,
-  BOOTSTRAP_SERVICE,
-  TELEGRAM_BINDING_SERVICE,
-  TELEGRAM_BINDING_BOOTSTRAP_SERVICE,
-]);
+const SERVICES = new Set([ROLLBACK_SERVICE, BOOTSTRAP_SERVICE]);
 export interface AuthorityHelperRuntime {
   cwd: string;
   resourcesPath?: string;
@@ -184,7 +177,3 @@ export const createBotCapabilitySecretServiceAnchor = (options: Options) =>
   item(options, ROLLBACK_SERVICE, "Bot rollback authority");
 export const createBotCapabilitySecretServiceBootstrapMarker = (options: Options) =>
   createAuthorityBootstrapMarker(item(options, BOOTSTRAP_SERVICE, "Bot bootstrap marker"));
-export const createTelegramBotBindingSecretServiceAnchor = (options: Options) =>
-  item(options, TELEGRAM_BINDING_SERVICE, "Telegram Bot binding rollback authority");
-export const createTelegramBotBindingSecretServiceBootstrapMarker = (options: Options) =>
-  item(options, TELEGRAM_BINDING_BOOTSTRAP_SERVICE, "Telegram Bot binding bootstrap marker");

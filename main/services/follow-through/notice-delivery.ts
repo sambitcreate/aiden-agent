@@ -328,7 +328,7 @@ export interface NoticeRunCandidate {
   cancelRequested: boolean;
   /**
    * The chat's own turn: the person's, an owed turn, a follow-up or a goal
-   * round. A scheduled task, Telegram, a Bot or the Assistant run their own way.
+   * round. A scheduled task, a Bot or the Assistant run their own way.
    */
   chatTurn: boolean;
 }

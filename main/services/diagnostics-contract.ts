@@ -36,7 +36,6 @@ export const DIAGNOSTIC_AREAS = [
   "shortcuts",
   "skills",
   "subagents",
-  "telegram",
   "terminal",
   "updater",
   "usage",

@@ -30,7 +30,6 @@ import type { SubagentCapabilityRequest } from "./subagents/capability-profile.j
 import { createAssistantProjectTool } from "./assistant/project-tool.js";
 import { createAssistantMcpServerTool } from "./assistant/mcp-tool.js";
 import { createListMcpEventsTool, type ListMcpEventsToolDependencies } from "./mcp-push-events.js";
-import { buildTelegramAgentTools } from "./telegram/telegram-agent-tools.js";
 import { createShareImageTool } from "./share-image-tool.js";
 
 /** Context describing where and how much the agent may act. */
@@ -97,9 +96,6 @@ export interface ToolContext {
    * constructs only the resolved child capability intersection.
    */
   capabilityProfile?: SubagentCapabilityRequest | unknown;
-  interactionSurface?: "telegram";
-  /** Explicitly expose cross-target Telegram delivery to attended local agents. */
-  allowTelegramDirect?: boolean;
   /** Generation-scoped sink for assistant images that become durable with the final response. */
   shareImage?: (attachment: Attachment, toolCallId: string) => void;
   /** Main-owned Bot assembly supplies its own exact multi-root file tools. */
@@ -172,9 +168,6 @@ export async function assembleAgentTools(
             ...buildSchedulingTools(ctx),
           ];
     if (ctx.allowMcpTools === true) tools.push(...(await sources.configuredMcpTools(ctx)));
-    if (ctx.interactionSurface === "telegram" || ctx.allowTelegramDirect === true) {
-      tools.push(...buildTelegramAgentTools());
-    }
     return tools;
   }
 
@@ -185,17 +178,13 @@ export async function assembleAgentTools(
     if (ctx.allowMcpTools === true || (ctx.mcpServerIds?.length ?? 0) > 0) {
       throw new Error("Assistant project automations cannot use MCP connectors.");
     }
-    const tools =
-      ctx.workspaceRoot && ctx.permission !== "none" ? buildCodingTools(ctx.workspaceRoot) : [];
-    if (ctx.interactionSurface === "telegram" || ctx.allowTelegramDirect === true) {
-      tools.push(...buildTelegramAgentTools());
-    }
-    return tools;
+    return ctx.workspaceRoot && ctx.permission !== "none"
+      ? buildCodingTools(ctx.workspaceRoot)
+      : [];
   }
 
   const tools: AgentTool[] = [];
   if (ctx.imageInspectionTool) tools.push(ctx.imageInspectionTool);
-  if (ctx.allowTelegramDirect === true) tools.push(...buildTelegramAgentTools());
   if (ctx.computerUse) tools.push(createComputerUseAgentTool(ctx.computerUse));
   if (ctx.computerUse && ctx.formFill) tools.push(createFormFillAgentTool(ctx.formFill));
   if (ctx.permission !== "none" && ctx.browserTools) tools.push(...ctx.browserTools);
