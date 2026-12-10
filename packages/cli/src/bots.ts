@@ -433,12 +433,13 @@ export async function createCliBots(
       ],
     });
     const servers = await mcp.listServers();
-    const built: Awaited<ReturnType<typeof mcp.agentTools>> = [];
-    for (const server of servers.filter((item) =>
-      authority.connections.some((grant) => grant.sourceId === item.id),
-    )) {
-      built.push(...(await mcp.agentTools(server, admission.signal)));
-    }
+    const built = (
+      await Promise.all(
+        servers
+          .filter((item) => authority.connections.some((grant) => grant.sourceId === item.id))
+          .map((server) => mcp.agentTools(server, admission.signal)),
+      )
+    ).flat();
     // Joined by MCP identity, so the built tools' real names are what is granted.
     const names = exactBotMcpToolNames(authority, snapshot.resources.connections, built);
     // A same-identity tool is not enough: the live tool must carry the grant's exact schema and effect.

@@ -9,6 +9,7 @@ import type {
 } from "@earendil-works/pi-agent-core";
 import type { ToolApprovalPrompt } from "../tool-approval.js";
 import {
+  MAX_SUBAGENT_MCP_SCOPES,
   subagentAuthorityDigestV2,
   parseSubagentMcpMutationEffectProfileV2,
   type SubagentAuthorityV2,
@@ -93,6 +94,11 @@ export interface SubagentMcpMutationHostV2 {
     binding: SubagentMcpMutationBindingV2,
     signal: AbortSignal,
   ): Promise<SubagentMcpMutationRemoteSessionV2>;
+  inspectServerBindings?(
+    serverId: string,
+    bindings: readonly SubagentMcpMutationBindingV2[],
+    signal: AbortSignal,
+  ): Promise<ReadonlyMap<string, SubagentMcpMutationInspectionV2>>;
 }
 
 export interface SubagentMcpMutationJournalV2 {
@@ -354,6 +360,26 @@ async function closeBounded(session: SubagentMcpMutationRemoteSessionV2): Promis
   }
 }
 
+function mutationAbortReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error("MCP mutation cancelled.");
+}
+
+async function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) throw mutationAbortReason(signal);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(mutationAbortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void aborted.catch(() => undefined);
+  void promise.catch(() => undefined);
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 async function inspectFresh(
   host: SubagentMcpMutationHostV2,
   binding: SubagentMcpMutationBindingV2,
@@ -362,7 +388,18 @@ async function inspectFresh(
   inspection: SubagentMcpMutationInspectionV2;
   redactCredentialText: (text: string) => string;
 }> {
-  const session = await host.openFreshSession(binding, signal);
+  if (signal.aborted) throw mutationAbortReason(signal);
+  const opening = Promise.resolve().then(() => host.openFreshSession(binding, signal));
+  let session: SubagentMcpMutationRemoteSessionV2;
+  try {
+    session = await raceWithAbort(opening, signal);
+  } catch (error) {
+    void opening.then(
+      (lateSession) => void closeBounded(lateSession),
+      () => undefined,
+    );
+    throw error;
+  }
   let inspected:
     | {
         inspection: SubagentMcpMutationInspectionV2;
@@ -371,8 +408,12 @@ async function inspectFresh(
     | undefined;
   let inspectionError: unknown;
   try {
+    const inspection = await raceWithAbort(
+      Promise.resolve().then(() => session.inspect(signal)),
+      signal,
+    );
     inspected = {
-      inspection: await session.inspect(signal),
+      inspection,
       redactCredentialText: session.redactCredentialText,
     };
   } catch (error) {
@@ -821,15 +862,143 @@ export function subagentMcpMutationBindingsV2(
   );
 }
 
+function validateMutationBindingsSynchronously(
+  bindings: readonly SubagentMcpMutationBindingV2[],
+): void {
+  const serverIds = new Set<string>();
+  const childToolNames = new Set<string>();
+  const exactBindings = new Set<string>();
+  for (const binding of bindings) {
+    if (
+      !binding.childAgentToolName ||
+      !binding.serverId ||
+      !EXACT_HASH.test(binding.connectionFingerprint) ||
+      !binding.tool.toolName ||
+      !EXACT_HASH.test(binding.tool.schemaHash) ||
+      binding.tool.effect !== "mutating"
+    ) {
+      throw new Error("Subagent MCP mutation binding was invalid.");
+    }
+    parseSubagentMcpMutationEffectProfileV2(binding.tool.effectProfile);
+    if (childToolNames.has(binding.childAgentToolName)) {
+      throw new Error("Subagent MCP mutation child tool name was duplicated.");
+    }
+    childToolNames.add(binding.childAgentToolName);
+    const exactBinding = `${binding.serverId}\0${binding.tool.toolName}`;
+    if (exactBindings.has(exactBinding)) {
+      throw new Error("Subagent MCP mutation binding was duplicated.");
+    }
+    exactBindings.add(exactBinding);
+    serverIds.add(binding.serverId);
+    if (serverIds.size > MAX_SUBAGENT_MCP_SCOPES) {
+      throw new Error("Subagent MCP mutation scope exceeded its limit.");
+    }
+  }
+}
+
 export async function createSubagentMcpMutationToolsV2(input: {
   bindings: readonly SubagentMcpMutationBindingV2[];
   host: SubagentMcpMutationHostV2;
   signal: AbortSignal;
+  /** Optional pre-inspected mutation inventories keyed by serverId from unified assembly. */
+  preinspectedServers?: ReadonlyMap<string, ReadonlyMap<string, SubagentMcpMutationInspectionV2>>;
 }): Promise<AgentTool[]> {
+  validateMutationBindingsSynchronously(input.bindings);
+  if (input.bindings.length === 0) return [];
+  if (input.signal.aborted) throw mutationAbortReason(input.signal);
+
+  const inspectionsByKey = new Map<string, SubagentMcpMutationInspectionV2>();
+  const pendingByServer = new Map<string, SubagentMcpMutationBindingV2[]>();
+  for (const binding of input.bindings) {
+    const preinspected = input.preinspectedServers
+      ?.get(binding.serverId)
+      ?.get(binding.tool.toolName);
+    if (preinspected) {
+      if (!exactInspection(binding, preinspected)) {
+        throw new Error("Subagent MCP mutation binding changed during tool assembly.");
+      }
+      inspectionsByKey.set(`${binding.serverId}\0${binding.tool.toolName}`, preinspected);
+    } else {
+      const group = pendingByServer.get(binding.serverId);
+      if (group) group.push(binding);
+      else pendingByServer.set(binding.serverId, [binding]);
+    }
+  }
+
+  if (pendingByServer.size > 0) {
+    const waveController = new AbortController();
+    const relay = () => waveController.abort(mutationAbortReason(input.signal));
+    input.signal.addEventListener("abort", relay, { once: true });
+    let firstError: unknown;
+    let hasError = false;
+    const recordError = (error: unknown): never => {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+        waveController.abort(error);
+      }
+      throw error;
+    };
+    try {
+      const tasks: Promise<void>[] = [];
+      if (input.host.inspectServerBindings) {
+        const inspectServerBindings = input.host.inspectServerBindings.bind(input.host);
+        for (const [serverId, serverBindings] of pendingByServer.entries()) {
+          tasks.push(
+            (async () => {
+              try {
+                const serverInspections = await inspectServerBindings(
+                  serverId,
+                  serverBindings,
+                  waveController.signal,
+                );
+                for (const binding of serverBindings) {
+                  const inspection = serverInspections.get(binding.tool.toolName);
+                  if (!inspection || !exactInspection(binding, inspection)) {
+                    throw new Error("Subagent MCP mutation binding changed during tool assembly.");
+                  }
+                  inspectionsByKey.set(`${binding.serverId}\0${binding.tool.toolName}`, inspection);
+                }
+              } catch (error) {
+                recordError(error);
+              }
+            })(),
+          );
+        }
+      } else {
+        for (const serverBindings of pendingByServer.values()) {
+          for (const binding of serverBindings) {
+            tasks.push(
+              (async () => {
+                try {
+                  const inspected = await inspectFresh(input.host, binding, waveController.signal);
+                  if (!exactInspection(binding, inspected.inspection)) {
+                    throw new Error("Subagent MCP mutation binding changed during tool assembly.");
+                  }
+                  inspectionsByKey.set(
+                    `${binding.serverId}\0${binding.tool.toolName}`,
+                    inspected.inspection,
+                  );
+                } catch (error) {
+                  recordError(error);
+                }
+              })(),
+            );
+          }
+        }
+      }
+      await Promise.allSettled(tasks);
+      if (input.signal.aborted) throw mutationAbortReason(input.signal);
+      if (hasError) throw firstError;
+    } finally {
+      input.signal.removeEventListener("abort", relay);
+    }
+  }
+
   const tools: AgentTool[] = [];
   for (const binding of input.bindings) {
-    const inspected = await inspectFresh(input.host, binding, input.signal);
-    if (!exactInspection(binding, inspected.inspection)) {
+    const inspection = inspectionsByKey.get(`${binding.serverId}\0${binding.tool.toolName}`);
+    if (!inspection || !exactInspection(binding, inspection)) {
       throw new Error("Subagent MCP mutation binding changed during tool assembly.");
     }
     tools.push({
@@ -837,7 +1006,7 @@ export async function createSubagentMcpMutationToolsV2(input: {
       label: binding.tool.toolName,
       description:
         "Mutate data through one exact configured remote MCP tool after attended one-shot approval. The server controls the effect; rollback and automatic retry are unavailable.",
-      parameters: Type.Unsafe(inspected.inspection.inputSchema),
+      parameters: Type.Unsafe(inspection.inputSchema),
       executionMode: "sequential",
       execute: async () => {
         throw new Error("Subagent MCP mutation execution broker is unavailable.");
