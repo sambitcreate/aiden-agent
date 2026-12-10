@@ -184,23 +184,21 @@ export async function createCliRemoteChats(
     },
     // Revision 64: only a device that negotiated it hears why, and may continue elsewhere.
     deviceSupportsContinueInNewChat: async (deviceId) => {
-      const device = (await state.snapshot()).devices.find(
-        (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
+      const device = await state.getDevice(deviceId);
+      return (
+        device !== null &&
+        device.revokedAt === undefined &&
+        device.capabilities.includes("chat:continue-in-new-chat")
       );
-      return device?.capabilities.includes("chat:continue-in-new-chat") === true;
     },
     // Revision 70: `chat:agent-slider` is deliberately not wired. `aiden serve`
     // keeps no Agent Slider, so the capability is neither offered nor served.
     deviceIsPeer: async (deviceId) => {
-      const device = (await state.snapshot()).devices.find(
-        (candidate) => candidate.id === deviceId,
-      );
+      const device = await state.getDevice(deviceId);
       return device?.type === "mac" || device?.type === "linux";
     },
     // An outside MCP app's chats and turns are never product analytics.
-    deviceReportsAnalytics: async (deviceId) =>
-      (await state.snapshot()).devices.find((candidate) => candidate.id === deviceId)?.type !==
-      "agent",
+    deviceReportsAnalytics: async (deviceId) => (await state.getDevice(deviceId))?.type !== "agent",
     // Paired devices have no route to acknowledge the Bot access notice, so a
     // device's legacy Bot chat is admitted as the server's owner, whose notice
     // is acknowledged on the host (`aiden bots acknowledge`). With durable

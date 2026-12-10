@@ -831,19 +831,16 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           inlineVisuals: async () =>
             normalizeAppearanceConfig((await configStore.getSettings()).appearance).inlineVisuals,
           deviceSupportsQuestionPrompts: async (deviceId) => {
-            const device = (await state.snapshot()).devices.find(
-              (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
-            );
+            const device = await state.getDevice(deviceId);
             return (
-              device !== undefined &&
+              device !== null &&
+              device.revokedAt === undefined &&
               device.acceptsProgressCapabilities === true &&
               device.capabilities.includes("questions:respond")
             );
           },
           deviceIsOutsideApp: async (deviceId) =>
-            (await state.snapshot()).devices.some(
-              (candidate) => candidate.id === deviceId && candidate.type === "agent",
-            ),
+            (await state.getDevice(deviceId))?.type === "agent",
           botOfChat: async (chatId) => (await chatStore.getMeta(chatId))?.botId,
           workspaceFolderRefusal: async (workspaceId) => {
             const workspace = await configStore.getWorkspace(workspaceId);
@@ -851,17 +848,21 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           },
           // Revision 64: an opt-in, so it needs no progress-capability handshake.
           deviceSupportsContinueInNewChat: async (deviceId) => {
-            const device = (await state.snapshot()).devices.find(
-              (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
+            const device = await state.getDevice(deviceId);
+            return (
+              device !== null &&
+              device.revokedAt === undefined &&
+              device.capabilities.includes("chat:continue-in-new-chat")
             );
-            return device?.capabilities.includes("chat:continue-in-new-chat") === true;
           },
           // Revision 70: only a device that negotiated it keeps its turn's selection as the chat's own.
           deviceSupportsAgentSlider: async (deviceId) => {
-            const device = (await state.snapshot()).devices.find(
-              (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
+            const device = await state.getDevice(deviceId);
+            return (
+              device !== null &&
+              device.revokedAt === undefined &&
+              device.capabilities.includes("chat:agent-slider")
             );
-            return device?.capabilities.includes("chat:agent-slider") === true;
           },
           // A selection is saved only while the desktop keeps a readable slider.
           hostHasAgentSlider: async () =>
@@ -869,14 +870,14 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           isFolderWorkspace: async (workspaceId) =>
             analyticsWorkspaceKind(await configStore.getWorkspace(workspaceId)) !== "none",
           deviceIsPeer: async (deviceId) => {
-            const device = (await state.snapshot()).devices.find(
-              (candidate) => candidate.id === deviceId,
-            );
+            const device = await state.getDevice(deviceId);
             return device?.type === "mac" || device?.type === "linux";
           },
           // An outside MCP app's and a lead chat's started chats are never product analytics.
-          deviceReportsAnalytics: async (deviceId) =>
-            audienceReportsAnalytics(deviceId, (await state.snapshot()).devices),
+          deviceReportsAnalytics: async (deviceId) => {
+            const device = await state.getDevice(deviceId);
+            return audienceReportsAnalytics(deviceId, device ? [device] : []);
+          },
           noWorkspace: {
             // The desktop's sidebar lists a chat only once it knows the chat's workspace, so a
             // hidden record made or removed here is announced like any other workspace change.
@@ -896,11 +897,10 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
             },
           },
           deviceSupportsSkillInvocation: async (deviceId) => {
-            const device = (await state.snapshot()).devices.find(
-              (candidate) => candidate.id === deviceId && candidate.revokedAt === undefined,
-            );
+            const device = await state.getDevice(deviceId);
             return (
-              device !== undefined &&
+              device !== null &&
+              device.revokedAt === undefined &&
               device.acceptsProgressCapabilities === true &&
               device.capabilities.includes("skills:invoke")
             );
@@ -983,8 +983,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           authorize: createChatProgressAuthorizer({
             acquireDeviceAuthorization: (deviceId) =>
               state.acquireDeviceAuthorization(deviceId, false),
-            device: async (deviceId) =>
-              (await state.snapshot()).devices.find((entry) => entry.id === deviceId),
+            device: async (deviceId) => (await state.getDevice(deviceId)) ?? undefined,
             chatMetadata: () => chatStore.listSummaryMetadata(),
             readChat: async (chatId) =>
               (await chatStore.getWithImageReferences(chatId)) ?? undefined,
@@ -1860,7 +1859,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
   const mcpProvenance = aidenMcpProvenanceLog;
   const mcpTools = new AidenMcpToolRunner({
     services: async () => {
-      const api = await remoteWorkspaceApi?.((await state.snapshot()).instanceId);
+      const api = await remoteWorkspaceApi?.((await state.hostIdentity()).instanceId);
       if (!api) throw new Error("Aiden's chat services are unavailable.");
       return api;
     },
@@ -1868,7 +1867,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
       state.acquireDeviceAuthorization(appId, tracksMutationDrain),
     recordProvenance: (chatId, provenance) => mcpProvenance.record(chatId, provenance),
     appVersion: app.getVersion(),
-    hostName: async () => (await state.snapshot()).displayName,
+    hostName: async () => (await state.hostIdentity()).displayName,
   });
   const mcp = new AidenMcpHost({
     state,
@@ -1888,7 +1887,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
     mcp,
     mcpProvenance,
     chatServices: async () => {
-      const api = await remoteWorkspaceApi?.((await state.snapshot()).instanceId);
+      const api = await remoteWorkspaceApi?.((await state.hostIdentity()).instanceId);
       if (!api) throw new Error("Aiden's chat services are unavailable.");
       return api;
     },
@@ -1970,7 +1969,7 @@ export async function aidenChatOrchestrationServices() {
 
 /** This computer's name as the person sees it, for "approve in Aiden on …". */
 export async function aidenHostDisplayName(): Promise<string> {
-  return (await (await getAidenRemoteRuntime()).state.snapshot()).displayName;
+  return (await (await getAidenRemoteRuntime()).state.hostIdentity()).displayName;
 }
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";

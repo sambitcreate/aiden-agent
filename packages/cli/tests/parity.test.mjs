@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fsPromises from "node:fs/promises";
-import test from "node:test";
+import test, { after } from "node:test";
 import {
   mkdtempSync,
   mkdirSync,
@@ -30,9 +30,13 @@ import { request as httpsRequest } from "node:https";
 import * as api from "../dist/parity-test-api.js";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-function temporary(t) {
+const temporaryDirs = [];
+after(() => {
+  for (const dir of temporaryDirs) rmSync(dir, { recursive: true, force: true });
+});
+function temporary() {
   const dir = mkdtempSync(join(tmpdir(), "aiden-parity-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  temporaryDirs.push(dir);
   return dir;
 }
 function extension(extension) {
