@@ -7,6 +7,7 @@ import {
 import {
   assertPeerPairingExpiry,
   decryptPeerPairing,
+  PEER_MAX_CAPABILITIES,
   peerRecord,
   peerStrings,
   peerDisplayName,
@@ -179,6 +180,7 @@ const NEGOTIATED_GRANTS: ReadonlyArray<
  * announces a few more from making this Mac refuse the whole connection.
  */
 export const PEER_MAX_SERVER_FEATURES = 64;
+export { PEER_MAX_CAPABILITIES };
 export const PEER_UNARY_PER_HOST = 8;
 export const PEER_UNARY_TOTAL = 32;
 export const PEER_STREAMS_PER_HOST = 17;
@@ -239,7 +241,7 @@ export function parseStoredPeerHosts(value: unknown): StoredPeerHost[] {
       enabled: record.enabled,
       name: storedPeerName(record.name),
       deviceId: hostIdentifier(record.deviceId),
-      capabilities: peerStrings(record.capabilities),
+      capabilities: peerStrings(record.capabilities, PEER_MAX_CAPABILITIES),
       features: peerStrings(record.features, PEER_MAX_SERVER_FEATURES),
       ...(record.routes === undefined ? {} : { routes: parsePeerRoutes(record.routes) }),
       ...(record.suppressedRoutes === undefined
@@ -490,15 +492,19 @@ export class PeerHostRegistry {
     const verificationKey = `${host.id}:${host.endpoint}:${host.serverSpkiSha256}:${host.caCertificateDerBase64 ?? "system"}`;
     if (this.verified.has(verificationKey)) return;
     // Only completed verification is shared. Concurrent callers retain independent cancellation.
-    const server = peerRecord(
-      await client.json({
-        path: "/server",
-        credential: host.credential,
-        signal,
-        timeoutMs: 5_000,
-      }),
-    );
+    const rawServer = await client.json({
+      path: "/server",
+      credential: host.credential,
+      signal,
+      timeoutMs: 5_000,
+    });
     if (!current()) throw new Error("Device operation was superseded.");
+    let server: Record<string, unknown>;
+    try {
+      server = peerRecord(rawServer);
+    } catch {
+      throw new PeerTransportError("invalid_response");
+    }
     if (server.protocolVersion !== 1) throw new PeerTransportError("unsupported_protocol");
     if (server.instanceId !== host.id) {
       // The pinned key answered as another installation: never re-pin or retry this.
@@ -507,11 +513,18 @@ export class PeerHostRegistry {
         retryableIdentity: false,
       });
     }
-    const capabilities = peerStrings(server.capabilities);
-    const features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
-    const advertised = Array.isArray(server.serverCapabilities)
-      ? peerStrings(server.serverCapabilities)
-      : undefined;
+    let capabilities: string[];
+    let features: string[];
+    let advertised: string[] | undefined;
+    try {
+      capabilities = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
+      features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
+      advertised = Array.isArray(server.serverCapabilities)
+        ? peerStrings(server.serverCapabilities, PEER_MAX_CAPABILITIES)
+        : undefined;
+    } catch {
+      throw new PeerTransportError("invalid_response");
+    }
     await this.refreshGrants(host.id, capabilities, features, current);
     if (features.includes("peer-routes-v1") && server.peerRoutes !== undefined) {
       // Route hints are optional: a malformed one is ignored, never a reason to drop the host.
@@ -573,7 +586,12 @@ export class PeerHostRegistry {
         }),
       );
       if (current())
-        await this.refreshGrants(host.id, peerStrings(upgraded.capabilities), features, current);
+        await this.refreshGrants(
+          host.id,
+          peerStrings(upgraded.capabilities, PEER_MAX_CAPABILITIES),
+          features,
+          current,
+        );
     } catch (error) {
       // An older host without the route, or a refusal, leaves the existing grants in place.
       // A lost answer is tried again on the next reconnect.
@@ -719,7 +737,7 @@ export class PeerHostRegistry {
     attempt.assertCurrent();
     if (server.instanceId !== input.instanceId || server.protocolVersion !== 1)
       throw failed("The paired server identity changed.");
-    const serverGrants = peerStrings(server.capabilities);
+    const serverGrants = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
     const paired = parseStoredPeerHosts([
       {
         id: input.instanceId,
@@ -814,7 +832,7 @@ export class PeerHostRegistry {
           instanceId: pairing.instanceId,
           deviceId: exchange.deviceId,
           credential: peerText(exchange.credential, 43),
-          grants: peerStrings(exchange.capabilities),
+          grants: peerStrings(exchange.capabilities, PEER_MAX_CAPABILITIES),
         },
         attempt,
         options,
@@ -1087,9 +1105,15 @@ export class PeerHostRegistry {
   /** Bounded identity check that leaves healthy streams and their cursors intact. */
   async probe(id: string, signal?: AbortSignal): Promise<void> {
     const credentialIdentity = await this.credentialIdentity(id);
-    const server = peerRecord(
-      await this.request(id, { path: "/server", timeoutMs: 5_000, signal }),
-    );
+    const rawServer = await this.request(id, { path: "/server", timeoutMs: 5_000, signal });
+    let server: Record<string, unknown>;
+    try {
+      server = peerRecord(rawServer);
+    } catch {
+      this.states.set(id, "unavailable");
+      this.clearVerification(id);
+      throw new PeerTransportError("invalid_response");
+    }
     if (server.protocolVersion !== 1) {
       this.states.set(id, "unavailable");
       this.clearVerification(id);
@@ -1107,8 +1131,17 @@ export class PeerHostRegistry {
       !signal?.aborted &&
       !this.closed &&
       this.hosts?.some((host) => host.id === id && host.deviceId === credentialIdentity) === true;
-    const features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
-    await this.refreshGrants(id, peerStrings(server.capabilities), features, current);
+    let capabilities: string[];
+    let features: string[];
+    try {
+      capabilities = peerStrings(server.capabilities, PEER_MAX_CAPABILITIES);
+      features = peerStrings(server.features ?? [], PEER_MAX_SERVER_FEATURES);
+    } catch {
+      this.states.set(id, "unavailable");
+      this.clearVerification(id);
+      throw new PeerTransportError("invalid_response");
+    }
+    await this.refreshGrants(id, capabilities, features, current);
     if (features.includes("peer-routes-v1") && server.peerRoutes !== undefined) {
       let hinted: ReturnType<typeof parsePeerRoutes> | undefined;
       try {
