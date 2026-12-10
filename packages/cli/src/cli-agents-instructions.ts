@@ -234,25 +234,36 @@ function createAuthorityDispatchWrappers(assertCurrent: CliAuthorityCheck) {
     return wrapped;
   };
 
-  const wrapStream =
-    <TArg, TOptions extends StreamAuthorityOptions | undefined>(
-      original: (model: Model<Api>, arg: TArg, options?: TOptions) => AssistantMessageEventStream,
-    ): ((model: Model<Api>, arg: TArg, options?: TOptions) => AssistantMessageEventStream) =>
-    (requestModel, arg, requestOptions) =>
+  const wrapStream = <
+    TStream extends (model: never, arg: never, options?: never) => AssistantMessageEventStream,
+  >(
+    original: TStream,
+  ): TStream =>
+    ((
+      requestModel: Model<Api>,
+      arg: unknown,
+      requestOptions?: StreamAuthorityOptions,
+    ): AssistantMessageEventStream =>
       lazyStream(
         requestModel,
         async () => {
           const signal = requestOptions?.signal;
           await assertCurrent(signal);
-          return original(requestModel, arg, {
+          return (
+            original as unknown as (
+              model: Model<Api>,
+              arg: unknown,
+              options?: StreamAuthorityOptions,
+            ) => AssistantMessageEventStream
+          )(requestModel, arg, {
             ...requestOptions,
             transformHeaders: wrapTransformHeaders(requestOptions?.transformHeaders, signal),
             onPayload: wrapOnPayload(requestOptions?.onPayload, signal),
-          } as TOptions);
+          });
         },
         undefined,
         requestOptions?.signal,
-      );
+      )) as unknown as TStream;
 
   const wrapProvider = (provider: Provider): Provider => {
     if (isGuardedProvider.has(provider)) return provider;

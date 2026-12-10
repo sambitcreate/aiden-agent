@@ -38,6 +38,7 @@ export default [
       ".agents/**",
       "resources/generative-ui/**",
       "packages/cli/dist/**",
+      "dist/**",
       "**/node_modules/**",
     ],
   },
