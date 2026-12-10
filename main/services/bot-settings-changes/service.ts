@@ -2,7 +2,7 @@
 // person's answers to it. With no fields the tool reads the Bot's settings.
 // In a run the owner started, a change applies at once and the chat shows a
 // receipt with Undo. It is held on a card until the person applies it when
-// any other run (a routine, another Bot, Telegram, a wake-up) asks, when the
+// any other run (a routine, another Bot, a wake-up) asks, when the
 // conversation already read content from outside the chat, or when the change
 // has the Bot reach out more on its own.
 //

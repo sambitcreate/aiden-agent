@@ -412,8 +412,8 @@ Everything lives under `bot-computers/` in Aiden's data folder
 - **Take over.** While the person has the computer, nothing the Bot asks for
   runs and nothing is captured: a `computer` call waits until they give it
   back, then tells the Bot "The person used the computer; take a fresh capture
-  first.", and a `computer_shell` command waits and then runs. On routine runs
-  and Telegram turns, where nobody may be there to give it back, the run waits
+  first.", and a `computer_shell` command waits and then runs. On routine
+  runs, where nobody may be there to give it back, the run waits
   at most 5 minutes in all, across both tools. Take over stops a `computer`
   action in progress and releases any key or button it held; for a running
   `computer_shell` command it ends the SSH connection.
@@ -424,9 +424,8 @@ Everything lives under `bot-computers/` in Aiden's data folder
   and, under element control, the AT-SPI element acted on (its app, window, role
   and label; password roles such as `password-text` read as credentials). Shell
   commands aren't classified by rules. See [Bot rules](bot-rules.md).
-- **Routines and Telegram.** Unlike the Bot's browser, which those turns never
-  get, the Bot may use its own computer on routine runs and Telegram turns. A
-  rule that would ask or hand off on those turns never waits: the call is
+- **Routines.** Unlike the Bot's browser, which routine turns never get, the
+  Bot may use its own computer on routine runs. A rule that would ask or hand off on those turns never waits: the call is
   blocked with what the person needs to do, and the Bot tells them in its reply.
 - **Activity.** The Bot's status line reads "Using its computer" for
   `computer` and "Running a command" for `computer_shell`, on the Mac and on

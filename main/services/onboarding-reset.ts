@@ -3,7 +3,7 @@ import { imageGeneration } from "./image-generation/runtime-main.js";
 import { mcpOAuthStore } from "./mcp-oauth-store.js";
 import { deleteEveryCredential, performOnboardingReset } from "./onboarding-reset-core.js";
 import { piCredentialStore } from "./pi-credential-store.js";
-import { cleanUpRetiredModelScoring } from "./retired-model-scoring-cleanup.js";
+import { cleanUpRetiredData } from "./retired-model-scoring-cleanup.js";
 import { resetLegacyPiCredentialMigration } from "./legacy-pi-credential-migration-core.js";
 import { secrets } from "./secrets.js";
 
@@ -19,7 +19,7 @@ async function clearPiCredentials(): Promise<void> {
 export function resetOnboardingData(): Promise<void> {
   return performOnboardingReset({
     clearImageGeneration: () => imageGeneration.clearAll(),
-    clearRetiredModelScoring: cleanUpRetiredModelScoring,
+    clearRetiredData: cleanUpRetiredData,
     resetConfiguration: () => configStore.resetUserSetup(),
     clearLegacySecrets: () => secrets.clearAll(),
     clearPiCredentials,

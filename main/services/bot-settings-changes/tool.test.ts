@@ -23,13 +23,7 @@ import { updateBotCandidate, updateBotOwnerStarted } from "./tool.js";
 test("only a run the person alone started counts as theirs", () => {
   assert.equal(updateBotOwnerStarted(["desk-1"], ["desk-1"]), true);
   assert.equal(updateBotOwnerStarted(["desk-1"], undefined), true);
-  for (const other of [
-    "routine:r1:1",
-    "tg:42",
-    "wake:w1",
-    "peer:x",
-    botIntroRequestId("bot:one"),
-  ]) {
+  for (const other of ["routine:r1:1", "wake:w1", "peer:x", botIntroRequestId("bot:one")]) {
     assert.equal(updateBotOwnerStarted([other], [other]), false, other);
     assert.equal(
       updateBotOwnerStarted(["desk-1"], ["desk-1", other]),

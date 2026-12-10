@@ -15,7 +15,6 @@ function subject() {
   const apply = createSettingsApplicationEffects({
     invalidateSkills: record("invalidateSkills"),
     revokeBotSkills: record("revokeBotSkills"),
-    refreshCommands: recordAsync("refreshCommands"),
     reconfigureIdleUnload: recordAsync("reconfigureIdleUnload"),
     applyDictationHistory: record("applyDictationHistory"),
     preloadLocalVoice: record("preloadLocalVoice"),

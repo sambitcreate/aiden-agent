@@ -1,7 +1,7 @@
 // A Bot's settings, in the side panel's Settings tab (id: "advanced"). The
 // panel hero above holds the Bot's look (colour, shape and photo, in a popover)
 // and its name, read first and edited on click. The groups follow in one order:
-// Notifications, Open work, Memory, Model, Computer, Permissions, Replies,
+// Notifications, Open work, Memory, Model, Computer, Permissions,
 // Instructions, How other Bots see it, Tools, Spending, then Clear.
 //
 // Switches and actions save at once. The name, the subtitle, the model and its
@@ -11,7 +11,7 @@
 // opens again, saying so.
 
 import * as React from "react";
-import { ChevronRight, Link2, RotateCcw, Unlink } from "lucide-react";
+import { ChevronRight, RotateCcw } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { MatchText } from "../../components/match-text";
@@ -26,7 +26,6 @@ import {
   CommandItem,
   CommandList,
   Dialog,
-  EmptyState,
   Field,
   FieldRowButton,
   FieldSet,
@@ -49,8 +48,6 @@ import {
   useBotAccess,
   useBotCapabilityCatalog,
   useBotModelThinkingLevels,
-  useBotTelegramBinding,
-  useBotTelegramTargets,
 } from "../../lib/queries-bots";
 import { settingsLocation } from "../../lib/settings-section";
 import { rebaseBotEditorAccessDraft } from "../../shared/bot-editor-save";
@@ -494,138 +491,6 @@ function AccessSection({
         }}
       />
     </>
-  );
-}
-
-/**
- * Telegram is an account link, not a setting: Connect opens a chooser and
- * Disconnect acts at once, as the provider and connection rows in Settings do.
- */
-function TelegramSection({ bot }: { bot: Pick<BotDefinition, "id"> }) {
-  const qc = useQueryClient();
-  const binding = useBotTelegramBinding(bot.id);
-  const [open, setOpen] = React.useState(false);
-  const [target, setTarget] = React.useState("");
-  const [saving, setSaving] = React.useState(false);
-  const targets = useBotTelegramTargets(open);
-  const bind = async () => {
-    const chosen = targets.data?.[Number(target)];
-    if (!chosen) return;
-    setSaving(true);
-    try {
-      const next = await botsApi.bindTelegram({
-        botId: bot.id,
-        profile: chosen.profile,
-        ...(chosen.threadId === undefined ? {} : { threadId: chosen.threadId }),
-      });
-      qc.setQueryData(queryKeys.botTelegramBinding(bot.id), next);
-      setOpen(false);
-      toast.success("Telegram connected");
-    } catch (error) {
-      toast.error(userFacingErrorMessage(error, "Aiden couldn’t connect this Telegram chat."));
-    } finally {
-      setSaving(false);
-    }
-  };
-  const unbind = async () => {
-    setSaving(true);
-    try {
-      await botsApi.unbindTelegram(bot.id);
-      qc.setQueryData(queryKeys.botTelegramBinding(bot.id), null);
-      toast.success("Telegram disconnected");
-    } catch (error) {
-      toast.error(userFacingErrorMessage(error, "Aiden couldn’t disconnect this Telegram chat."));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <FieldSet title="Replies">
-      <Field
-        label="Telegram chat"
-        description={
-          binding.isLoading
-            ? "Checking…"
-            : binding.isError
-              ? "Aiden couldn’t check the Telegram connection."
-              : binding.data
-                ? `Connected to ${binding.data.profile}${binding.data.threadId ? ` · topic ${binding.data.threadId}` : ""}.`
-                : "Talk to this Bot from one of your paired Telegram chats."
-        }
-      >
-        {binding.isError ? (
-          <Button size="small" variant="filled" onClick={() => void binding.refetch()}>
-            <RotateCcw /> Try again
-          </Button>
-        ) : binding.data ? (
-          <Button size="small" variant="filled" disabled={saving} onClick={() => void unbind()}>
-            <Unlink /> Disconnect
-          </Button>
-        ) : (
-          <Button
-            size="small"
-            variant="filled"
-            disabled={binding.isLoading}
-            onClick={() => {
-              setTarget("");
-              setOpen(true);
-            }}
-          >
-            <Link2 /> Connect Telegram
-          </Button>
-        )}
-      </Field>
-      <Dialog
-        open={open}
-        onOpenChange={setOpen}
-        title="Connect a Telegram chat"
-        description="Messages in this chat go to this Bot. A chat can belong to only one Bot."
-        confirmLabel="Connect"
-        confirmDisabled={!target || targets.isLoading || targets.isError}
-        busy={saving}
-        onConfirm={bind}
-      >
-        {targets.isLoading ? (
-          <div
-            role="status"
-            aria-label="Loading Telegram chats"
-            className="h-8 w-full rounded-control bg-control motion-safe:animate-pulse"
-          />
-        ) : targets.isError ? (
-          <Callout color="red" role="alert" className="flex-row items-center justify-between gap-3">
-            <Text variant="small" color="red">
-              Aiden couldn’t load your Telegram chats.
-            </Text>
-            <Button size="small" variant="filled" onClick={() => void targets.refetch()}>
-              <RotateCcw /> Try again
-            </Button>
-          </Callout>
-        ) : (targets.data?.length ?? 0) === 0 ? (
-          <EmptyState
-            placement="inline"
-            title="No Telegram chats yet"
-            description="Set up Telegram in Settings → Connections → Telegram first."
-          />
-        ) : (
-          <Select value={target} onValueChange={setTarget}>
-            <SelectTrigger className="w-full" aria-label="Telegram chat">
-              <SelectValue placeholder="Choose a chat" />
-            </SelectTrigger>
-            <SelectContent>
-              {targets.data?.map((candidate, index) => (
-                <SelectItem
-                  key={`${candidate.profile}:${candidate.threadId ?? "dm"}`}
-                  value={String(index)}
-                  disabled={!candidate.enabled || !candidate.workspaceId}
-                >
-                  {candidate.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-      </Dialog>
-    </FieldSet>
   );
 }
 
@@ -1259,7 +1124,6 @@ export function BotAdvancedTab({
       {/* Apple silicon only; renders nothing elsewhere. Its actions confirm and act at once. */}
       <BotComputerSection bot={bot} />
       <PermissionsSection bot={bot} />
-      <TelegramSection bot={bot} />
       <FieldSet title="Instructions">
         <ChevronRow
           buttonRef={instructionsButtonRef}

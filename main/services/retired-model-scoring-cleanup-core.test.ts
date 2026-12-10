@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
   removeRetiredModelScoringData,
+  removeRetiredTelegramData,
   RETIRED_DESKTOP_MODEL_SCORING,
   RETIRED_SERVER_MODEL_SCORING,
   type RetiredModelScoringCleanupDependencies,
@@ -126,7 +127,7 @@ test("a second run after a full cleanup removes nothing and fails nothing", asyn
     for (const name of RETIRED_SERVER_MODEL_SCORING.files) {
       await writeFile(path.join(directory, name), "null\n");
     }
-    const store = credentialStore({ aa: "aa-key", openrouter: "or-key", telegram: "bot-token" });
+    const store = credentialStore({ aa: "aa-key", openrouter: "or-key", exa: "exa-key" });
     const run = () =>
       removeRetiredModelScoringData({
         directory,
@@ -140,6 +141,58 @@ test("a second run after a full cleanup removes nothing and fails nothing", asyn
 
     assert.equal(store.deletes(), deletesAfterFirstRun);
     assert.deepEqual(await readdir(directory), []);
-    assert.deepEqual([...store.entries.keys()], ["telegram"]);
+    assert.deepEqual([...store.entries.keys()], ["exa"]);
+  });
+});
+
+test("Telegram tokens and state go, and Telegram chats stay", async () => {
+  await withDirectory(async (directory) => {
+    const kept = ["aiden.json", "chats", "provider-keys.json", "telegram-42.json"];
+    for (const name of [
+      "telegram-runtime.json",
+      "telegram-runtime-work.json",
+      "telegram-threads-work.json",
+      "telegram-bot-bindings.json",
+      "telegram-bot-bindings.json.invalid-20261201-abcd1234",
+      ".telegram-runtime.json.absent.0f8fad5b-d9cb-469f-a165-70867728950e.held",
+      "aiden.json",
+      "provider-keys.json",
+      "telegram-42.json",
+    ]) {
+      await writeFile(path.join(directory, name), "{}\n");
+    }
+    for (const name of [
+      "telegram-owners",
+      "telegram-bot-outbox/default",
+      "telegram-inbox",
+      "chats",
+    ]) {
+      await mkdir(path.join(directory, name), { recursive: true });
+      await writeFile(path.join(directory, name, "telegram-runtime.json"), "{}\n");
+    }
+    let deletions = 0;
+    const result = await removeRetiredTelegramData({
+      directory,
+      deleteTokens: async () => void (deletions += 1),
+    });
+
+    assert.deepEqual(result.failed, []);
+    assert.equal(deletions, 1);
+    assert.deepEqual((await readdir(directory)).sort(), kept);
+    assert.deepEqual(await readdir(path.join(directory, "chats")), ["telegram-runtime.json"]);
+  });
+});
+
+test("a Telegram token that cannot be deleted is reported and its state files still go", async () => {
+  await withDirectory(async (directory) => {
+    await writeFile(path.join(directory, "telegram-runtime.json"), "{}\n");
+    const result = await removeRetiredTelegramData({
+      directory,
+      deleteTokens: async () => {
+        throw new Error("keychain locked");
+      },
+    });
+    assert.deepEqual(result.failed, ["telegram"]);
+    assert.deepEqual(await readdir(directory), []);
   });
 });

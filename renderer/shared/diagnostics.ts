@@ -68,6 +68,7 @@ export const DIAGNOSTIC_ERROR_TYPES = [
   "OAuthInsecureEndpointError",
   "OAuthIssuerMismatchError",
   "OAuthRegistrationError",
+  "PeerTransportError",
   "RangeError",
   "ReferenceError",
   "SecurityError",

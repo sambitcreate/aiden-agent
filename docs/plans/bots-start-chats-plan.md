@@ -6,7 +6,7 @@ Status: Partially shipped (2026-12-03). PRs 1–4 (`#1020`–`#1023`: hidden cor
 
 Asked "can you start a new thread in Aiden?", a Bot (COS) answered no, and it
 was right. Every way into a Bot (you, a routine, a wake-up, `message_bot`,
-`message_peer`, Telegram) is a message into the Bot's one conversation, and
+`message_peer`) is a message into the Bot's one conversation, and
 every tool it has acts there. So when its morning roundup finds that
 `sparkbar`'s review job has failed three times, it can only tell you. It
 can't open a chat in the `sparkbar` workspace, in a fresh worktree, with the
@@ -55,7 +55,7 @@ branch, and Bot approvals need one new consent kind.
 
 **B. Give Bots several conversations, one per workspace.** The Bot itself, with
 its persona and memory, would work in the project. This breaks the "one durable
-conversation per Bot" rule the runtime, phones, Telegram, memory review and the
+conversation per Bot" rule the runtime, phones, memory review and the
 one-way Pi 1.6 migration all rest on (`bot-application-service.ts` deletes
 extra Bot chats today). Much larger, and it would put a Bot's standing
 permissions inside a code checkout. Not now.
@@ -118,7 +118,7 @@ is the task after a line naming the Bot, as `child_chats` does for a lead chat.
   back.
 - **Routine, wake-up and event turns** can `start` only in **Always allow**
   workspaces. Anywhere else the call is refused at once ("nobody is here"),
-  matching how those turns already treat questions and hand-offs. Telegram,
+  matching how those turns already treat questions and hand-offs.
   `message_bot` and peer turns never get `start`.
 - **Ceiling.** The link stores the stricter of the target workspace's approval
   policy and the Bot's own, and each turn narrows it by both as they stand

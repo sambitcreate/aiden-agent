@@ -1200,7 +1200,6 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
@@ -1557,7 +1556,6 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
@@ -1658,7 +1656,6 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \

@@ -42,10 +42,10 @@ test("CI registry assigns the complete deduplicated serial test union", () => {
   const laneSizes = Object.values(validation.laneCounts);
   assert.ok(laneSizes.every((size) => size > 0));
 
-  const telegram = collectSourceTests({ sourceScripts: ["test:telegram"] });
-  assert.ok(telegram.files.size > 0);
-  for (const file of telegram.files.keys()) {
-    assert.ok(validation.sourceFiles.includes(file), `Telegram file is missing: ${file}`);
+  const devices = collectSourceTests({ sourceScripts: ["test:devices"] });
+  assert.ok(devices.files.size > 0);
+  for (const file of devices.files.keys()) {
+    assert.ok(validation.sourceFiles.includes(file), `Device file is missing: ${file}`);
   }
 });
 
@@ -53,7 +53,6 @@ test("Bot lease consumers stage the native guard before their CI lanes", () => {
   const lanes = new Map(readRegistry().lanes.map((lane) => [lane.name, lane]));
   for (const [name, consumer] of [
     ["runtime-subagents", "main/services/bot-runtime/harness-host.test.ts"],
-    ["renderer-other", "main/services/telegram/bot-reply-outbox.test.ts"],
   ]) {
     const lane = lanes.get(name);
     assert.ok(lane?.files.includes(consumer), `${consumer} must be assigned to ${name}`);
@@ -67,8 +66,8 @@ test("Bot lease consumers stage the native guard before their CI lanes", () => {
 test("malformed npm multi-script invocations fail closed", () => {
   const packageManifest = structuredClone(readPackageManifest());
   packageManifest.scripts["test:serial"] = packageManifest.scripts["test:serial"].replace(
-    "npm run test:telegram",
-    "npm run test:custom-model-options test:telegram",
+    "npm run test:devices",
+    "npm run test:custom-model-options test:devices",
   );
 
   assert.throws(() => collectSourceTests({ packageManifest }), /malformed npm invocation/u);
@@ -124,7 +123,7 @@ test("a newly registered source test cannot bypass lane assignment", () => {
 });
 
 test("new npm post-test lifecycle coverage also requires a lane assignment", () => {
-  for (const script of ["posttest:serial", "posttest:telegram"]) {
+  for (const script of ["posttest:serial", "posttest:devices"]) {
     const packageManifest = structuredClone(readPackageManifest());
     packageManifest.scripts[script] = "tsx --test main/services/diagnostics-contract.test.ts";
     assert.throws(
@@ -186,10 +185,6 @@ test("native helper and compaction regression files run in a lane that builds th
     [
       "main/services/managed-worktree-lifecycle.test.ts",
       ["worktree-file-io-build", "worktree-remover-build"],
-    ],
-    [
-      "scripts/bot-inbox-writer.test.mjs",
-      ["bot-inbox-writer-build", "bot-inbox-writer-test-build"],
     ],
     [
       "scripts/subagent-run-store.test.mjs",
@@ -1001,7 +996,7 @@ test("root package.json test:* scripts and build:native fail closed when unwired
 
   // Leaving a serial, workflow-invoked, or covered-alias script in manualScripts fails closed as stale.
   for (const staleScript of [
-    "test:telegram",
+    "test:devices",
     "test:subagent-worker-smoke:run",
     "test:subagent-worker-smoke",
     "test:coverage",

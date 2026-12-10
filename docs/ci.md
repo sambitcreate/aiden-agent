@@ -767,6 +767,12 @@ test-without-building` printed nothing for about 35 minutes, until the
   (`No New chat button after opening Workspaces twice`) plus
   `AidenSandboxedHTMLUITests.testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes`
   (`a real tap must offer the link`).
+- iOS shell UI on #1124 (`fd37cff`, run 48493982672 / job 148989446388, whose
+  `ios/` changes are comments only): the known
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn`
+  (`No New chat button after opening Workspaces twice`, Workspaces tab selected
+  at its root). Unit tests passed, as did the Xcode 27 job. It failed again on
+  `3d394f0` and is explained below.
 
 The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
 were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported
@@ -774,6 +780,14 @@ tab frames wider than the 258 pt track it draws, so a tap at the Workspaces
 frame's centre landed beside the tab. #1082 removed the representation, and
 `AidenStateMatrix.newChatButton` now names the screen state when the button
 never shows.
+
+The failures of that test on #1084, #1087 and #1124 had another cause,
+reproduced under CPU load on the iOS 26.5 simulator. Installing the app makes
+`liveactivitiesd` start it in the background for Live Activities that earlier
+tests left behind. When that start beat XCUITest's, the test joined a process
+without its `-AidenDemoScenario` arguments, which had no paired computer and so
+no New chat button. The first UI test after the unit tests is the one exposed.
+`AidenStateMatrix.launch` now detects that screen and launches once more.
 
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has

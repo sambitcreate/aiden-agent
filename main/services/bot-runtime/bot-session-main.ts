@@ -124,10 +124,6 @@ import {
   type ResolvedModelRuntime,
 } from "../model-runtime.js";
 import { registerSubagentProviderAuthority } from "../subagents/subagent-runtime-authority.js";
-import {
-  telegramBotBindingAuthority,
-  telegramBotBindings,
-} from "../telegram/telegram-bot-bindings.js";
 import { botApprovals, configureBotApprovalDecisionLookup } from "./bot-approvals-main.js";
 import { createBotApprovalTallies } from "./bot-approval-tallies.js";
 import { createBotAllowList, reconcileBotAllowListHistory } from "./bot-allow-list.js";
@@ -179,7 +175,7 @@ import {
 } from "./bot-tool-sources-main.js";
 import { botRunEnded } from "./bot-run-access.js";
 import { botMemory as memory } from "../bot-memory/bot-memory-main.js";
-import { BOT_COMPACTION_FOCUS, createBotCompactionSteering } from "../bot-memory/compaction.js";
+import { createBotCompactionSteering } from "../bot-memory/compaction.js";
 import { renderBotMemorySection, withBotMemoryEdits } from "../bot-memory/prompt.js";
 import { renderBotRulesSection } from "../bot-rules/prompt.js";
 import { botRules } from "../bot-rules/store-main.js";
@@ -1280,7 +1276,7 @@ const extension: BotExtensionDeps = {
     toolName === BOT_MEMORY_TOOL_NAME || toolName === BOT_RECALL_TOOL_NAME
       ? Promise.resolve({ allowed: true })
       : tools.checkPolicy(botId, toolName, call),
-  // Per run: the self-intro uses no tools; routine and Telegram turns get no
+  // Per run: the self-intro uses no tools; routine turns get no
   // question card; routine and self-intro turns never save memory.
   turnAllows: withBotMemoryIngress(botIngressAllowsTool),
   turnRefusal: botIngressRefusal,
@@ -1463,10 +1459,6 @@ async function eraseBotData(botId: string): Promise<void> {
   ipcMain.broadcast("bots:changed", { botId, deleted: true });
 }
 
-async function unbindTelegram(botId: string): Promise<void> {
-  if (await telegramBotBindings.get(botId)) await telegramBotBindingAuthority.disableBot(botId);
-}
-
 function broadcastState(botId: string, state: BotSessionState): void {
   ipcMain.broadcast("bots:changed", { botId, session: state });
 }
@@ -1486,10 +1478,7 @@ export async function connectCardStatus(botId: string, card: ConnectCardEntry) {
 let liveProjection: BotLiveProjection | undefined;
 const stateListeners = new Set<(botId: string, state: BotSessionState) => void>();
 
-/**
- * Hear every Bot session state change in this process (for example the
- * Telegram outbox re-attaching a reply once its paused turn is resumed).
- */
+/** Hear every Bot session state change in this process. */
 export function onBotSessionStateChange(
   listener: (botId: string, state: BotSessionState) => void,
 ): () => void {
@@ -1796,7 +1785,6 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
     knownBotIds: async () => new Set((await botStore.list()).map(({ id }) => id)),
     // Each harness open is a new session: the prompt re-reads memory.
     onSessionOpen: (botId) => memory.beginSession(botId),
-    compactionInstructions: BOT_COMPACTION_FOCUS,
     pauses: botPauses,
     spendingRefusal: async (botId) =>
       botExecutionInputSpendingRefusal(spending, botId, (await botStore.get(botId))?.name),
@@ -1862,7 +1850,6 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
         (await import("../bot-workspace-chats/places-main.js")).botChatPlaces.forget(botId),
       async (botId) =>
         (await import("../chat-orchestration/child-chats-main.js")).stopDeletedBotChats(botId),
-      unbindTelegram,
       // The apps its conversation showed, with their stored context.
       async (botId) => (await import("../mcp-apps-main.js")).deleteBotMcpApps(botId),
       eraseBotData,

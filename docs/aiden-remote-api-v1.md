@@ -442,7 +442,7 @@ Aiden On The Go can watch and touch a simulator that runs on the paired Mac, for
 
 ### Phone run observation and control (contract revision 24, `phone-run-control-v1`)
 
-Phones can follow and steer runs that started on the Mac, in Telegram or from the scheduler, using the revision-19 run routes above with a phone-scoped subset of their grants.
+Phones can follow and steer runs that started on the Mac or from the scheduler, using the revision-19 run routes above with a phone-scoped subset of their grants.
 
 - **Discovery and negotiation.** The server lists `phone-run-control-v1` in `GET /server.features` for `iphone`, `ipad`, and since revision 31 `android` devices only, and only while it serves the host run registry. A phone that sees the token may send `POST /device/capabilities {accepts: ["runs:observe", "runs:control"]}`; when the phone's response opts into the support vocabulary, `serverCapabilities` lists the same pair. Pairing never issues these grants to a phone, and `host:events`, `run-streams-v1` and `run-control-v1` stay desktop-only. A Mac older than revision 24 omits the token, and a phone must then keep its own `/streams` behaviour; such a Mac refuses the negotiation with `403 capability_denied`.
 - **Per-chat authorization.** A phone's run grants never widen what it may already do in a chat. Each run route also requires the phone's own grant for that chat: `chat:read` to observe, `chat:write` to cancel or send input, `approval:respond` for approvals and `questions:respond` for questions. Bot chats keep the phone's own Bot audience, so they also need `bot:read` to observe and `bot:write` to control. A missing grant is `403 capability_denied`, and an invisible chat is `404 not_found`, the same as on the phone's other routes.
@@ -1406,7 +1406,6 @@ A holder receives `card` beside the existing fields on `GET /streams/{streamId}/
 - Mac cards carry the full command (`body.format: "command"`). A sub-agent's file change carries its diff and a sub-agent's connector call its exact arguments as `body`; a diff the host already cut short (`diffTruncated`) leaves the card deny-only. A sub-agent's run-wide grant (Allow for run) is always deny-only on a device: it is given on the Mac. A hook the agent proposed is a `held_change` with Apply and Dismiss, its event, matcher and command as `body` and the hook it replaces as `previous`; a hook missing any of these, or one that had to be clipped, is deny-only.
 - Host-only, never on a card: macOS privacy prompts, pairing code match, Approve Home Folder, and the MCP connect launch review (a native dialog on the Mac; the kind is reserved for a later revision).
 - The respond routes are unchanged. For a holder, the host allows exactly what the card offers: `canAllow` equals "the card has an allow button", and an allow whose `scope` is not on a button is `403 capability_denied`. Non-holders keep the pre-61 rules.
-- Telegram never answers approvals. A reply there is a message to the Bot.
 
 ### Settings changes (`bot:settings-changes`)
 

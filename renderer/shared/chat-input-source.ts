@@ -1,5 +1,5 @@
 // How a user message reached the chat. Absent means it was typed (or sent
-// from a phone or Telegram as before). "voice" marks a message Aiden Live sent
+// from a phone as before). "voice" marks a message Aiden Live sent
 // for the person after they asked out loud, so every client can show a small
 // "By voice" label under the bubble. It is display-only: it never changes how
 // the message runs, and only Live's chat tools set it.
