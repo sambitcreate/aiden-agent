@@ -591,7 +591,7 @@ async function createResumeHarness(
     /** Resume turns started to answer a notice already saved in the chat. */
     answeredSavedNotice: 0,
   };
-  let handoffs!: WorkflowResumeHandoffs;
+  const handoffsRef: { current?: WorkflowResumeHandoffs } = {};
   const turnEnds = new Map<string, Promise<unknown>>();
   const runTurn = (workflowId: string): string => {
     const streamId = `turn-${turnEnds.size + 1}`;
@@ -629,7 +629,7 @@ async function createResumeHarness(
             state.eligibleWhenClaimed.push(
               (await store.getWorkflowRun(workflowId))?.autoResumeEligible,
             );
-            handoffs.claimed(workflowId);
+            handoffsRef.current!.claimed(workflowId);
             await prepared.releaseClaim();
             end();
           } catch (error) {
@@ -736,7 +736,7 @@ async function createResumeHarness(
       return { kind: "started", streamId: runTurn(workflowId), messageId: "notice-1" };
     },
   };
-  handoffs = new WorkflowResumeHandoffs({
+  const handoffs = new WorkflowResumeHandoffs({
     getWorkflowRun: (workflowId) => store.getWorkflowRun(workflowId),
     upsertWorkflowRun: (record) => store.upsertWorkflowRun(record),
     deliver: createWorkflowResumeTurnDelivery({
@@ -746,6 +746,7 @@ async function createResumeHarness(
     now: () => clock.now,
     claimWaitMs: options.claimWaitMs ?? 200,
   });
+  handoffsRef.current = handoffs;
   const reopen = (ownerId: string) =>
     runStartupWorkflowAutoResume({
       store,
@@ -1531,7 +1532,7 @@ test("SubagentSupervisor.runWorkflow journals steps, hits cache on reuseFrom/res
 
   const makeMockScriptLauncher = (workflowIdHolder: { id?: string }) => {
     return async (): Promise<WorkflowScriptProcessHandle> => {
-      const msgListeners = new Set<(frame: any) => void>();
+      const msgListeners = new Set<Parameters<WorkflowScriptProcessHandle["onMessage"]>[0]>();
       const exitListeners = new Set<(code: number | null) => void>();
       let exited = false;
       const handle: WorkflowScriptProcessHandle = {
@@ -1557,7 +1558,7 @@ test("SubagentSupervisor.runWorkflow journals steps, hits cache on reuseFrom/res
         },
         onError: () => () => undefined,
         stderrDiagnostic: () => undefined,
-        postMessage: (frame: any) => {
+        postMessage: (frame: { type?: string; callId?: number; ok?: boolean; value?: unknown }) => {
           if (frame.type === "start") {
             setImmediate(async () => {
               // While process is live (exited === false), verify registry blocks resume with PRIOR_PROCESS_STILL_ALIVE!
@@ -1616,7 +1617,10 @@ test("SubagentSupervisor.runWorkflow journals steps, hits cache on reuseFrom/res
             });
           } else if (frame.type === "response" && frame.callId === 2) {
             setImmediate(() => {
-              if (!frame.ok || frame.value?.status === "failed") {
+              if (
+                !frame.ok ||
+                (frame.value as { status?: string } | undefined)?.status === "failed"
+              ) {
                 for (const l of msgListeners) {
                   l({ type: "error", error: "step-b failed", errorKind: "script" });
                 }

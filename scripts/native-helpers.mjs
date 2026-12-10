@@ -1,4 +1,3 @@
-/* global Buffer, process */
 /**
  * Shared helpers for the Aiden native binaries:
  * platform/arch target naming and cheap binary-architecture verification so a

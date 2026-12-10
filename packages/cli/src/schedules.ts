@@ -534,8 +534,6 @@ export function createCliScheduler(agentDir: string) {
     await wakeLimiter.commitState(taskId, outcome);
   }
 
-  let baseService!: ReturnType<typeof createScheduleServiceCore>;
-
   async function markTaskCompleted(taskId: string, reason?: string): Promise<void> {
     const maybeComplete = (
       baseService as typeof baseService & {
@@ -549,7 +547,7 @@ export function createCliScheduler(agentDir: string) {
     await baseService.pause(taskId);
   }
 
-  baseService = createScheduleServiceCore({
+  const baseService = createScheduleServiceCore({
     store,
     globallyEnabled: async () =>
       readJson<{ scheduledTasksEnabled?: boolean }>(join(agentDir, "aiden.json"), {})

@@ -465,7 +465,6 @@ export const defaultRunBundledNpmCi: BundledNpmRunner = ({ npm, cwd, env, signal
     let timedOut = false;
     let output = "";
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 
     const child = spawn(npm, ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], {
       cwd,
@@ -496,7 +495,7 @@ export const defaultRunBundledNpmCi: BundledNpmRunner = ({ npm, cwd, env, signal
     };
     signal.addEventListener("abort", onAbort, { once: true });
 
-    timeoutTimer = setTimeout(() => {
+    const timeoutTimer = setTimeout(() => {
       timedOut = true;
       terminate();
     }, timeoutMs);

@@ -1810,12 +1810,12 @@ export class BrowserService {
     await browserFileService.shutdown();
   }
 
-  private async send(
+  private async send<T = Record<string, unknown>>(
     tab: LiveTab,
     method: string,
     params: Record<string, unknown> = {},
     signal?: AbortSignal,
-  ): Promise<any> {
+  ): Promise<T> {
     const cleanup =
       (method === "Input.dispatchKeyEvent" && params.type === "keyUp") ||
       (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") ||
@@ -1880,21 +1880,26 @@ export class BrowserService {
       if (expected) tab.expectedInputs = tab.expectedInputs.filter((entry) => entry !== expected);
     }
   }
-  private async evaluate(
+  private async evaluate<T = unknown>(
     tab: LiveTab,
     expression: string,
     signal?: AbortSignal,
     isolated = false,
     awaitPromise = true,
     returnByValue = true,
-  ): Promise<any> {
+  ): Promise<T> {
     let contextId: number | undefined;
     if (isolated) {
       contextId = tab.contextId;
       if (!contextId) {
-        const tree = await this.send(tab, "Page.getFrameTree", {}, signal);
+        const tree = await this.send<{ frameTree: { frame: { id: string; loaderId?: string } } }>(
+          tab,
+          "Page.getFrameTree",
+          {},
+          signal,
+        );
         const frame = tree.frameTree.frame;
-        const world = await this.send(
+        const world = await this.send<{ executionContextId?: unknown }>(
           tab,
           "Page.createIsolatedWorld",
           {
@@ -1904,9 +1909,13 @@ export class BrowserService {
           },
           signal,
         );
-        contextId = world.executionContextId;
-        if (typeof contextId !== "number" || !Number.isSafeInteger(contextId) || contextId <= 0)
+        if (
+          typeof world.executionContextId !== "number" ||
+          !Number.isSafeInteger(world.executionContextId) ||
+          world.executionContextId <= 0
+        )
           throw new Error("The browser isolated context is unavailable.");
+        contextId = world.executionContextId;
         await this.send(
           tab,
           "Runtime.evaluate",
@@ -1917,7 +1926,14 @@ export class BrowserService {
           },
           signal,
         );
-        const current = (await this.send(tab, "Page.getFrameTree", {}, signal)).frameTree.frame;
+        const current = (
+          await this.send<{ frameTree: { frame: { id: string; loaderId?: string } } }>(
+            tab,
+            "Page.getFrameTree",
+            {},
+            signal,
+          )
+        ).frameTree.frame;
         // Native commit events may be delivered after getFrameTree already
         // observed that document. Compare Chromium's document identity itself.
         if (current.id !== frame.id || current.loaderId !== frame.loaderId)
@@ -1927,7 +1943,10 @@ export class BrowserService {
         tab.contextId = contextId;
       }
     }
-    const result = await this.send(
+    const result = await this.send<{
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+      result?: { value?: T };
+    }>(
       tab,
       "Runtime.evaluate",
       { expression, contextId, awaitPromise, returnByValue, userGesture: true },
@@ -1939,7 +1958,7 @@ export class BrowserService {
           result.exceptionDetails.exception?.description ?? result.exceptionDetails.text,
         ).slice(0, 4_000),
       );
-    return returnByValue ? result.result?.value : result.result;
+    return (returnByValue ? result.result?.value : result.result) as T;
   }
   private presentationViewport(tab: LiveTab): BrowserTab["viewport"] {
     return tab.state.floating && tab.state.viewport.mode === "fill" && tab.floatingViewport
@@ -2001,11 +2020,14 @@ export class BrowserService {
     signal?: AbortSignal,
   ): Promise<BrowserImage> {
     if (fullPage) {
-      const metrics = await this.send(tab, "Page.getLayoutMetrics", {}, signal);
+      const metrics = await this.send<{
+        cssContentSize?: { width: number; height: number };
+        contentSize: { width: number; height: number };
+      }>(tab, "Page.getLayoutMetrics", {}, signal);
       const size = metrics.cssContentSize ?? metrics.contentSize;
       if (size.width * size.height > 32_000_000)
         throw new Error("The full page is too large to capture. Capture the viewport or a region.");
-      const screenshot = await this.send(
+      const screenshot = await this.send<{ data: string }>(
         tab,
         "Page.captureScreenshot",
         {
@@ -2078,7 +2100,12 @@ export class BrowserService {
     // A field the tab remembers as a password field is marked first, so the
     // element locators, generated in a Bot's view of the page, treat it as one.
     if (credentialBoundary) await this.recallSensitiveFields(tab, signal);
-    const data = await this.evaluate(
+    const data = await this.evaluate<{
+      text: string;
+      elements: BrowserElement[];
+      width: number;
+      height: number;
+    }>(
       tab,
       `(() => {
       const visible = e => { const r=e.getBoundingClientRect(); const s=getComputedStyle(e); return r.width>0&&r.height>0&&s.visibility!=="hidden"&&s.display!=="none"; };
@@ -2117,7 +2144,12 @@ export class BrowserService {
         if (masked.masked > 0) snapshot.imageNote = BROWSER_IMAGE_MASKED_NOTE;
       } else snapshot.imageNote = masked.omitted;
     } else if (includeImage) snapshot.image = await this.capture(tab, false, undefined, signal);
-    const accessibilityTree = await this.send(tab, "Accessibility.getFullAXTree", {}, signal);
+    const accessibilityTree = await this.send<{ nodes?: unknown[] }>(
+      tab,
+      "Accessibility.getFullAXTree",
+      {},
+      signal,
+    );
     Object.assign(snapshot, {
       accessibilityTree: { nodes: accessibilityTree.nodes?.slice(0, 1_000) },
       networkEntries: clone(tab.network),
@@ -2177,7 +2209,7 @@ export class BrowserService {
       const executionContextId = tab.contextId;
       for (const backendNodeId of scan.recalled) {
         // A field that left the page since has nothing to mark.
-        const resolved = await this.send(
+        const resolved = await this.send<{ object?: { objectId?: string } }>(
           tab,
           "DOM.resolveNode",
           { backendNodeId, executionContextId, objectGroup: "aiden-recall" },
@@ -2283,7 +2315,13 @@ export class BrowserService {
       cdp: this.cdpPort(tab, signal),
       remembered,
       viewport: async (): Promise<BoundaryViewport> => {
-        const measured = await this.evaluate(
+        const measured = await this.evaluate<{
+          width?: unknown;
+          height?: unknown;
+          scale?: unknown;
+          scrollX?: unknown;
+          scrollY?: unknown;
+        }>(
           tab,
           "({width:innerWidth,height:innerHeight,scale:globalThis.visualViewport?visualViewport.scale:1,scrollX,scrollY})",
           signal,
@@ -2526,14 +2564,14 @@ export class BrowserService {
     if (!wc.isDestroyed() && wc.debugger.isAttached())
       void wc.debugger.sendCommand("Page.screencastFrameAck", { sessionId }).catch(() => {});
   }
-  private screencastFrame(tab: LiveTab, params: Record<string, any>): void {
+  private screencastFrame(tab: LiveTab, params: Record<string, unknown>): void {
     const feed = tab.pipFeed;
     // Picture in Picture alone paces the screencast by holding the ack until
     // it paints; a recording needs every frame, so it acknowledges at once.
     const pipPaces = Boolean(feed) && !tab.recording;
     if (!pipPaces) this.ackScreencastFrame(tab, params.sessionId);
     this.recordFrame(tab, params);
-    feed?.push(params.data, params.sessionId, pipPaces);
+    feed?.push(params.data, params.sessionId as number, pipPaces);
   }
   /**
    * The capture loop Picture in Picture uses on Linux, and falls back to when
@@ -2835,7 +2873,7 @@ export class BrowserService {
       throw error;
     }
   }
-  private recordFrame(tab: LiveTab, params: Record<string, any>): void {
+  private recordFrame(tab: LiveTab, params: Record<string, unknown>): void {
     const recording = tab.recording;
     if (
       !recording ||
@@ -3398,7 +3436,7 @@ export class BrowserService {
     }
     const result: BrowserCommandResult = { state: this.getState(workspaceId) };
     const signal = context.signal;
-    const input = command as BrowserCommand & Record<string, any>;
+    const input = command as BrowserCommand & Record<string, unknown>;
     switch (command.action) {
       case "open_file": {
         const controller = context.source === "agent" ? new AbortController() : undefined;
@@ -3785,14 +3823,19 @@ export class BrowserService {
                         tab,
                         {
                           text: "",
-                          timeoutMs: input.timeoutMs ?? 15000,
+                          timeoutMs: (input.timeoutMs as number | undefined) ?? 15000,
                           readiness: true,
                           navigationAfter: sequence,
                         },
                         signal,
                         check,
                       );
-                    } else await browserDeadline(loading, input.timeoutMs ?? 15000, signal);
+                    } else
+                      await browserDeadline(
+                        loading,
+                        (input.timeoutMs as number | undefined) ?? 15000,
+                        signal,
+                      );
                   } catch (error) {
                     if (
                       !wc.isDestroyed() &&
@@ -4053,7 +4096,10 @@ export class BrowserService {
                     input.selector || input.locator
                       ? await this.elementPoint(
                           tab,
-                          { selector: input.selector, locator: input.locator },
+                          {
+                            selector: input.selector as string | undefined,
+                            locator: input.locator as string | undefined,
+                          },
                           signal,
                           false,
                           context.credentialBoundary === true,
@@ -4118,7 +4164,13 @@ export class BrowserService {
                   );
                   break;
                 case "wait":
-                  await this.wait(tab, input, signal, check, context.credentialBoundary === true);
+                  await this.wait(
+                    tab,
+                    input as Parameters<BrowserService["wait"]>[1],
+                    signal,
+                    check,
+                    context.credentialBoundary === true,
+                  );
                   break;
                 case "record_start":
                   await this.startRecording(tab, command.fps ?? this.defaults.recordingFps, signal);
@@ -4242,7 +4294,15 @@ export class BrowserService {
   }
   private async wait(
     tab: LiveTab,
-    input: Record<string, any>,
+    input: {
+      timeoutMs?: number;
+      selector?: string;
+      locator?: string;
+      text?: string;
+      urlIncludes?: string;
+      readiness?: boolean;
+      navigationAfter?: number;
+    },
     signal?: AbortSignal,
     check = () => {},
     boundary = false,

@@ -1,5 +1,3 @@
-/* global Buffer, structuredClone */
-
 /**
  * The macOS tools/list surface of cua-driver-rs-v0.38.0 for the tools Aiden's
  * broker allowlists, plus the upstream-only batch, script, guide, and browser

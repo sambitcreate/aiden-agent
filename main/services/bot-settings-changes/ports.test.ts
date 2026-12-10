@@ -350,9 +350,9 @@ test("a combined computer + identity + model write rolls back the assignment and
     createdAt: 0,
     updatedAt: 0,
   };
-  let model = { providerId: "provider:a", modelId: "model:slow" };
+  const model = { providerId: "provider:a", modelId: "model:slow" };
   let botRevision = 1;
-  let accessRevision = 1;
+  const accessRevision = 1;
   let currentComputer: { kind: "shared" } | { kind: "existing"; computerId: string } = {
     kind: "shared",
   };

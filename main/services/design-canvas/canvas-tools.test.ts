@@ -87,6 +87,78 @@ async function canvasFixture(root: string) {
   return { workspaceStore, canvases, views, store, personShows, turn, workspaces };
 }
 
+interface CanvasFrameReply {
+  id: string;
+  kind: string;
+  title: string;
+  path?: string;
+  createdBy?: string;
+  designWidth?: number;
+  groupId?: string;
+  locked?: boolean;
+  openComments?: number;
+  pageId?: string;
+  page?: string;
+  to: { frameId?: string; [key: string]: unknown };
+  readyForDev: {
+    markedBy?: string;
+    stale?: boolean;
+    staleReasons?: string[];
+    [key: string]: unknown;
+  };
+  error?: { message?: string; source?: string; [key: string]: unknown };
+  box: { x: number; y: number; w: number; h: number };
+  [key: string]: unknown;
+}
+
+interface CanvasPageReply {
+  id: string;
+  name: string;
+  frames: number;
+  frameCount?: number;
+  yours: boolean;
+  otherChats: number;
+  onScreen: boolean;
+  [key: string]: unknown;
+}
+
+interface CanvasToolReply {
+  frame: CanvasFrameReply;
+  frames: CanvasFrameReply[];
+  inView: CanvasFrameReply[];
+  outsideFrames: CanvasFrameReply[];
+  selected: CanvasFrameReply[];
+  page: CanvasPageReply;
+  pages: CanvasPageReply[];
+  view: { x: number; y: number; w: number; h: number; zoom: number; [key: string]: unknown };
+  comments: Array<{ commentId: string; status?: string; text?: string; [key: string]: unknown }>;
+  changedSinceRead: Array<{
+    id: string;
+    box: { x: number; y: number; w: number; h: number };
+    [key: string]: unknown;
+  }>;
+  ids: Record<string, string>;
+  unnamed: string[];
+  group: CanvasFrameReply;
+  aboutMeasures: string;
+  measures: Array<{
+    id: string;
+    from: { selector?: string; [key: string]: unknown };
+    to?: { selector?: string; [key: string]: unknown };
+    [key: string]: unknown;
+  }>;
+  note: string;
+  message: string;
+  nextCursor: string;
+  aboutSelected: string;
+  aboutComments: string;
+  aboutErrors: string;
+  error: string;
+  ok: boolean;
+  id: string;
+  [key: string]: unknown;
+}
+
 async function setup(t: test.TestContext, extra: Partial<ToolDeps> = {}) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-canvas-tools-"));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
@@ -109,13 +181,13 @@ async function setup(t: test.TestContext, extra: Partial<ToolDeps> = {}) {
   const focusRequests: FocusRequest[] = [];
   const callerFor =
     (tools: ReturnType<typeof createDesignCanvasTools>) =>
-    async (name: string, args: Record<string, unknown> = {}) => {
+    async <T = CanvasToolReply>(name: string, args: Record<string, unknown> = {}) => {
       const tool = tools.find((entry) => entry.name === name);
       assert.ok(tool, `${name} exists`);
       const output = await tool.execute(`call-${name}`, args as never);
       const first = output.content[0];
       assert.ok(first && first.type === "text");
-      return JSON.parse(first.text) as Record<string, any>;
+      return JSON.parse(first.text) as T;
     };
   /** A new turn of a chat on the same canvas, with the same ids, broadcasts and focus record. */
   const newTurn = (chatId = "chat-1", more: Partial<ToolDeps> = {}) =>
@@ -897,7 +969,7 @@ test("canvas_comment replies on a comment, resolves it, or both, and tells open 
   assert.equal(broadcasts.length, 1);
   const read = await call("canvas_read");
   assert.equal(
-    read.comments.find((comment: { commentId: string }) => comment.commentId === "c1").yourReply,
+    read.comments.find((comment: { commentId: string }) => comment.commentId === "c1")!.yourReply,
     "Which links should the footer have?",
     "Aiden reads back what it said",
   );
@@ -1099,8 +1171,11 @@ test("a canvas_read cursor reads on its own page, whichever page is on screen", 
 
   const first = await call({ page: "Pricing" });
   assert.ok(first.nextCursor, "a page with more frames than one answer holds gives a cursor");
-  const ids = (answer: Record<string, any>) =>
-    [...answer.inView, ...answer.outsideFrames].map((frame: { id: string }) => frame.id);
+  const ids = (answer: Record<string, unknown>) =>
+    [
+      ...(answer.inView as Array<{ id: string }>),
+      ...(answer.outsideFrames as Array<{ id: string }>),
+    ].map((frame) => frame.id);
 
   const next = await call({ cursor: first.nextCursor });
   assert.deepEqual(
@@ -1429,7 +1504,7 @@ test("Aiden draws a small flow: labelled shapes, text and an arrow that follows 
   assert.deepEqual(left.ends![1], { x: 80, y: 400 });
 
   const read = await call("canvas_read");
-  const summary = read.inView.find((frame: { id: string }) => frame.id === arrow.frame.id);
+  const summary = read.inView.find((frame: { id: string }) => frame.id === arrow.frame.id)!;
   assert.deepEqual(summary.from, { x: 80, y: 100, frameId: start.frame.id });
   assert.deepEqual(summary.to, { x: 80, y: 400 });
 });
@@ -2171,7 +2246,7 @@ test("a frame the person moved since Aiden last looked keeps the person's place,
     focus: false,
   });
   assert.deepEqual(arranged.keptPersonsBox, [b.frame.id]);
-  const listed = arranged.frames.find((entry: { id: string }) => entry.id === b.frame.id);
+  const listed = arranged.frames.find((entry: { id: string }) => entry.id === b.frame.id)!;
   assert.deepEqual([listed.box.x, listed.box.y], [4000, 4000]);
   const laid = await store.get("chat-1");
   assert.deepEqual(
@@ -4373,7 +4448,7 @@ test("3b: label is stored apart from the title and listed; too long is an error"
   const read = await call("canvas_read");
   const listed = [...read.inView, ...read.outsideFrames].find(
     (frame: { id: string }) => frame.id === placed.frame.id,
-  );
+  )!;
   assert.equal(listed.label, "Calm");
   const long = await call("canvas_place_frame", {
     kind: "app",
@@ -4415,7 +4490,7 @@ test("3b: variantOf puts the variant 64 to the right, top-aligned, and groups it
   const read = await call("canvas_read");
   const listed = [...read.inView, ...read.outsideFrames].find(
     (frame: { id: string }) => frame.id === v2.frame.id,
-  );
+  )!;
   assert.equal(listed.variantOf, original.frame.id);
 
   const v3 = await call("canvas_place_frame", {
@@ -4813,12 +4888,12 @@ function frameErrorsDep(
   };
 }
 
-const listedById = (read: Record<string, any>) =>
+const listedById = (read: Record<string, unknown>) =>
   new Map<string, Record<string, unknown>>(
-    [...read.inView, ...read.outsideFrames].map((frame: { id: string }) => [
-      frame.id,
-      frame as Record<string, unknown>,
-    ]),
+    [
+      ...(read.inView as Array<{ id: string } & Record<string, unknown>>),
+      ...(read.outsideFrames as Array<{ id: string } & Record<string, unknown>>),
+    ].map((frame) => [frame.id, frame]),
   );
 
 test("4b: canvas_read lists an app frame's error with its message and source, adds aboutErrors, and a frame with no error has no error field", async (t) => {
@@ -6317,7 +6392,7 @@ test("H7: canvas_update_frame sets and clears readyForDev on eligible frames, re
   // Moving/retitling keeps it cleanly ready.
   await call("canvas_update_frame", { id: placed.frame.id, x: 500, title: "Pricing Final" });
   const afterMove = await call("canvas_read", {});
-  const movedFrame = afterMove.inView.find((f: { id: string }) => f.id === placed.frame.id);
+  const movedFrame = afterMove.inView.find((f: { id: string }) => f.id === placed.frame.id)!;
   assert.equal(movedFrame.readyForDev.markedBy, "aiden");
   assert.equal(movedFrame.readyForDev.stale, undefined);
 
@@ -6341,7 +6416,7 @@ test("H7: canvas_update_frame sets and clears readyForDev on eligible frames, re
     ],
   }));
   const staleRead = await call("canvas_read", {});
-  const staleFrame = staleRead.inView.find((f: { id: string }) => f.id === placed.frame.id);
+  const staleFrame = staleRead.inView.find((f: { id: string }) => f.id === placed.frame.id)!;
   assert.equal(staleFrame.readyForDev.stale, true);
   assert.deepEqual(staleFrame.readyForDev.staleReasons, ["config-changed", "open-comments"]);
 

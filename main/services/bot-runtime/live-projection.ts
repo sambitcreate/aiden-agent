@@ -2371,14 +2371,14 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
       const epoch = newEpoch();
       const seq = lastSeq.get(botId) ?? 0;
       const transcriptCheckpoint = createBotTranscriptCheckpoint();
-      let opened: Feed | undefined;
+      const openedRef: { current?: Feed } = {};
       const classifier = createQueuedInputClassifier({
         classify: (ids) => deps.quietInputs(botId, ids),
         now,
         retryMs: classifyRetryMs,
         report: (error) => report(botId, error),
         retry: () => {
-          if (opened) requeue(opened);
+          if (openedRef.current) requeue(openedRef.current);
         },
       });
       const feed: Feed = {
@@ -2420,7 +2420,7 @@ export function createBotLiveProjection(deps: BotLiveProjectionDeps): BotLivePro
         feed.projected = true;
         feed.projectedFrom = projected.stable ? initial.entries : undefined;
       }
-      opened = feed;
+      openedRef.current = feed;
       if (feed.state.kind === "running") startRun(feed);
       else runStarts.ended(botId);
       feed.activity = computeActivity(feed);

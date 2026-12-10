@@ -1323,14 +1323,17 @@ test("appending to one chat reads only that chat's payload once the index is ver
 test("a slow write to one chat does not block writes to another chat", async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-per-chat-queue-"));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  let blockedId: string | undefined;
+  const blockedIdRef: { current?: string } = {};
   let releaseBlocked!: () => void;
   const blocked = new Promise<void>((resolve) => {
     releaseBlocked = resolve;
   });
   const store = createChatStore(async () => directory, undefined, {
     syncFile: async (target) => {
-      if (blockedId && path.basename(target).startsWith(`.${blockedId}.json.`)) {
+      if (
+        blockedIdRef.current &&
+        path.basename(target).startsWith(`.${blockedIdRef.current}.json.`)
+      ) {
         await blocked;
       }
     },
@@ -1338,7 +1341,7 @@ test("a slow write to one chat does not block writes to another chat", async (t)
   });
   const slow = await store.create({ title: "Slow" });
   const fast = await store.create({ title: "Fast" });
-  blockedId = slow.id;
+  blockedIdRef.current = slow.id;
 
   const slowAppend = store.appendMessage(slow.id, { role: "user", content: "large" });
   const sameChatFollowUp = store.rename(slow.id, "Renamed after append");

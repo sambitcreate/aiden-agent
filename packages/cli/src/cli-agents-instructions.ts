@@ -136,9 +136,22 @@ export interface CliSessionInstructions {
 
 export type CliAuthorityCheck = (signal?: AbortSignal) => Promise<void>;
 
+type TransformHeadersHandler = (
+  headers: ProviderHeaders,
+) => ProviderHeaders | Promise<ProviderHeaders>;
+type OnPayloadHandler = (payload: unknown, model: Model<Api>) => unknown | Promise<unknown>;
+type StreamAuthorityOptions = {
+  signal?: AbortSignal;
+  transformHeaders?: TransformHeadersHandler;
+  onPayload?: OnPayloadHandler;
+};
+
 const boundModelRuntimeAuthority = new WeakMap<object, CliAuthorityCheck>();
-const guardedTransformHeadersByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Function>>();
-const guardedOnPayloadByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Function>>();
+const guardedTransformHeadersByCheck = new WeakMap<
+  CliAuthorityCheck,
+  WeakSet<TransformHeadersHandler>
+>();
+const guardedOnPayloadByCheck = new WeakMap<CliAuthorityCheck, WeakSet<OnPayloadHandler>>();
 const guardedProvidersByCheck = new WeakMap<CliAuthorityCheck, WeakMap<Provider, Provider>>();
 const isGuardedProviderByCheck = new WeakMap<CliAuthorityCheck, WeakSet<Provider>>();
 
@@ -221,26 +234,25 @@ function createAuthorityDispatchWrappers(assertCurrent: CliAuthorityCheck) {
     return wrapped;
   };
 
-  const wrapStream = <
-    TStream extends (model: Model<Api>, arg: any, options?: any) => AssistantMessageEventStream,
-  >(
-    original: TStream,
-  ): TStream =>
-    ((requestModel, arg, requestOptions) =>
+  const wrapStream =
+    <TArg, TOptions extends StreamAuthorityOptions | undefined>(
+      original: (model: Model<Api>, arg: TArg, options?: TOptions) => AssistantMessageEventStream,
+    ): ((model: Model<Api>, arg: TArg, options?: TOptions) => AssistantMessageEventStream) =>
+    (requestModel, arg, requestOptions) =>
       lazyStream(
         requestModel,
         async () => {
-          const signal = requestOptions?.signal as AbortSignal | undefined;
+          const signal = requestOptions?.signal;
           await assertCurrent(signal);
           return original(requestModel, arg, {
             ...requestOptions,
             transformHeaders: wrapTransformHeaders(requestOptions?.transformHeaders, signal),
             onPayload: wrapOnPayload(requestOptions?.onPayload, signal),
-          });
+          } as TOptions);
         },
         undefined,
         requestOptions?.signal,
-      )) as TStream;
+      );
 
   const wrapProvider = (provider: Provider): Provider => {
     if (isGuardedProvider.has(provider)) return provider;

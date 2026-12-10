@@ -375,7 +375,7 @@ function fixture(
     ...(input.chatWorkspaceId ? { workspaceId: input.chatWorkspaceId } : {}),
   };
   let currentPolicy = policy(botBinding, input.fullWebSearchEnabled);
-  let currentChatPolicy = chatPolicy(input.chatCustom);
+  const currentChatPolicy = chatPolicy(input.chatCustom);
   let leaseValid = true;
   let revalidateHomeError: Error | undefined;
   let homeRevalidations = 0;

@@ -186,18 +186,22 @@ test("the post-publication fence exposes the new cache before admitting current 
   let racingLease: ReturnType<BotRuntimeInventoryLeaseRegistry["acquire"]> | undefined;
   let admittedLease: ReturnType<BotRuntimeInventoryLeaseRegistry["acquire"]> | undefined;
   let admittedRead: Promise<{ value: number }> | undefined;
-  let store: DataStore<{ value: number }>;
-  store = new DataStore<{ value: number }>("config.json", { value: 0 }, () => root, {
-    beforeWritePublish: () => {
-      registry.invalidate("settings");
-      racingLease = registry.acquire();
+  const store: DataStore<{ value: number }> = new DataStore<{ value: number }>(
+    "config.json",
+    { value: 0 },
+    () => root,
+    {
+      beforeWritePublish: () => {
+        registry.invalidate("settings");
+        racingLease = registry.acquire();
+      },
+      afterWritePublish: () => {
+        registry.invalidate("settings");
+        admittedLease = registry.acquire();
+        admittedRead = store.load();
+      },
     },
-    afterWritePublish: () => {
-      registry.invalidate("settings");
-      admittedLease = registry.acquire();
-      admittedRead = store.load();
-    },
-  });
+  );
 
   await store.save({ value: 1 });
 

@@ -1880,16 +1880,16 @@ test(
             );
       }),
     );
-    let service: BotSessionRuntime;
+    const serviceRef: { current?: BotSessionRuntime } = {};
     const courier = createBotMessageCourier({
       ledger,
       sessions: {
-        send: (...a) => service.send(...a),
-        awaitReply: (...a) => service.awaitReply(...a),
-        markSilent: (...a) => service.markSilent(...a),
-        appendEntry: (...a) => service.appendEntry(...a),
-        state: (...a) => service.state(...a),
-        submissionForRequest: (...a) => service.submissionForRequest(...a),
+        send: (...a) => serviceRef.current!.send(...a),
+        awaitReply: (...a) => serviceRef.current!.awaitReply(...a),
+        markSilent: (...a) => serviceRef.current!.markSilent(...a),
+        appendEntry: (...a) => serviceRef.current!.appendEntry(...a),
+        state: (...a) => serviceRef.current!.state(...a),
+        submissionForRequest: (...a) => serviceRef.current!.submissionForRequest(...a),
       },
       roster: async () => roster,
       enabled: async () => true,
@@ -1904,7 +1904,7 @@ test(
         return { cancel: () => clearTimeout(timer) };
       },
     });
-    service = await serviceFor(profile, faux, {
+    const service = await serviceFor(profile, faux, {
       knownBotIds: async () => new Set(roster.map((b) => b.id)),
       extension: {
         ...recordingDeps(),
@@ -1930,6 +1930,7 @@ test(
         for (const listener of listeners) listener(id);
       },
     });
+    serviceRef.current = service;
     try {
       await courier.start();
       await Promise.all(
@@ -2473,22 +2474,23 @@ test("natural completion ends a real plan after a running observation and revoke
     fauxAssistantMessage([fauxToolCall("hold", { text: "wait" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Done"),
   ]);
-  let projection: BotLiveProjection | undefined;
+  const projectionRef: { current?: BotLiveProjection } = {};
   const service = await serviceFor(profile, models, {
     extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
     ...hooks.callbacks,
     onStateChange: (botId, state) => {
       hooks.callbacks.onStateChange(botId, state);
-      projection?.notifyState(botId, state);
+      projectionRef.current?.notifyState(botId, state);
     },
   });
-  projection = createBotLiveProjection({
+  const projection = createBotLiveProjection({
     conversation: (id) => service.conversation(id),
     state: (id) => service.state(id),
     quietInputs: (id, ids) => service.quietInputs(id, ids),
     plan: (id) => store.plans.current(id),
     onRunSettled: hooks.onRunSettled,
   });
+  projectionRef.current = projection;
   try {
     const sent = await service.send("bot:a", { text: "Work", requestId: "desk-plan-complete" });
     await waitFor(() => hold.executions.length === 1, { what: "running tool" });

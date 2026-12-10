@@ -40,13 +40,16 @@ test("UserMessageBody shares one ResizeObserver, caches lineHeight by font key, 
 
   let resizeObserverCount = 0;
   let lastObserver: FakeResizeObserver | null = null;
+  const recordObserver = (observer: FakeResizeObserver) => {
+    lastObserver = observer;
+  };
   class FakeResizeObserver {
     readonly observed = new Set<Element>();
     private readonly callback: ResizeObserverCallback;
     constructor(callback: ResizeObserverCallback) {
       resizeObserverCount += 1;
       this.callback = callback;
-      lastObserver = this;
+      recordObserver(this);
     }
     observe(target: Element) {
       this.observed.add(target);

@@ -1,5 +1,3 @@
-/* global Buffer, URL */
-
 import assert from "node:assert/strict";
 import {
   chmod,

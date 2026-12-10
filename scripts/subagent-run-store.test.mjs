@@ -1,5 +1,3 @@
-/* global Buffer, clearTimeout, process, setTimeout */
-
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import {

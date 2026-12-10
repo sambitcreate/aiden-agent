@@ -1,5 +1,3 @@
-/* global console, process */
-
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

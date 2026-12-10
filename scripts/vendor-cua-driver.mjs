@@ -1,5 +1,3 @@
-/* global AbortController, Buffer, clearTimeout, console, fetch, process, setTimeout */
-
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs";

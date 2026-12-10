@@ -1,5 +1,3 @@
-/* global AbortController, clearTimeout, process, setTimeout */
-
 const { createServer } = require("node:http");
 const { app, utilityProcess } = require("electron");
 

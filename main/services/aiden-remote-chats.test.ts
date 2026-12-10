@@ -1405,8 +1405,7 @@ test("New worktree moves an empty chat into the worktree made for it, once per c
 test("a worktree made for a chat that then can't move into it is removed again, and a failed removal still answers", async () => {
   for (const discardFails of [false, true]) {
     const discarded: string[] = [];
-    let app!: ReturnType<typeof fixture>;
-    app = fixture(chat({ messages: [] }), {
+    const app: ReturnType<typeof fixture> = fixture(chat({ messages: [] }), {
       newWorktrees: {
         // The chat is deleted on another device while its worktree is being made.
         create: async () => {
@@ -2424,12 +2423,11 @@ test("a phone's move out of a No workspace folder still answers when the folder 
 
 test("two phones starting No workspace chats at once never share a hidden folder (revision 51)", async () => {
   let fresh = 0;
-  let app: ReturnType<typeof fixture> | undefined;
-  app = fixture(chat({ workspaceId: "project" }), {
+  const app = fixture(chat({ workspaceId: "project" }), {
     noWorkspace: {
       // Like the host: the folder is free only while no saved chat is in it.
       target: async (workspaceId) => {
-        const used = (await app!.service.listSummaries()).summaries.some(
+        const used = (await app.service.listSummaries()).summaries.some(
           (entry) => entry.workspaceId === workspaceId,
         );
         await new Promise((resolve) => setImmediate(resolve));
@@ -2926,7 +2924,7 @@ test("a pause that lands while a phone turn is being admitted refuses it before 
 });
 
 test("remote turns reject images for text-only models without consuming the attachment", async () => {
-  let supportsImages = false;
+  const supportsImages = false;
   let supportsCompanionImages = false;
   const attachments = new AidenRemoteAttachmentStore({
     now: () => 10_000,
@@ -3936,7 +3934,7 @@ function forkFixture(
 ) {
   const requests: ChatForkRequest[] = [];
   const admitted: string[] = [];
-  let source!: () => Chat | null;
+  const sourceRef: { current?: () => Chat | null } = {};
   const app = fixture(options.initial ?? forkSource(), {
     ...(options.attachments ? { attachments: options.attachments } : {}),
     forks: {
@@ -3945,7 +3943,7 @@ function forkFixture(
         async fork(request, caller) {
           requests.push(structuredClone(request));
           if (options.fail) throw options.fail;
-          const chat = source();
+          const chat = sourceRef.current!();
           if (!chat) throw new ChatForkError("not_found", "The chat is no longer available.");
           caller.assertSource?.(chat);
           const admission = caller.admitWorkspace(chat.workspaceId!);
@@ -3998,7 +3996,7 @@ function forkFixture(
       },
     },
   });
-  source = app.current;
+  sourceRef.current = app.current;
   return { ...app, requests, admitted };
 }
 

@@ -80,7 +80,7 @@ npm run build:native               # macOS + Xcode only (Apple Foundation Models
 npm run test:native                # macOS + Xcode 26+ only (Apple Foundation Models Swift tests)
 npm run test:form-fill:native      # macOS + Xcode only (CUA-S1 form-fill Swift tests)
 npm run test:subagent-worker-smoke # Electron build + pinned subagent inference worker smoke
-npm run test:cli                   # headless server (packages/cli) keyless build and test suite
+npm run test:cli                   # headless server (packages/cli) lint, type-check, keyless build, and test suite
 npm run type-check
 npm run format:check      # check formatting with oxfmt (run `npm run format` to write fixes)
 npm run lint

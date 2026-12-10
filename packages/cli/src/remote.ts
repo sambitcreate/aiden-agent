@@ -522,16 +522,16 @@ export async function createCliRemote(
         }),
       });
       hostFeed = feed;
-      let seedInboxHintBaseline: (() => void) | undefined;
+      const seedInboxHintBaselineRef: { current?: () => void } = {};
       const hints = new AidenRemoteInboxHintService({
-        onSubscribe: () => seedInboxHintBaseline?.(),
+        onSubscribe: () => seedInboxHintBaselineRef.current?.(),
       });
       inboxHints = hints;
       const hintTracker = createAidenRemoteInboxHintTracker(hints, api.chats);
-      seedInboxHintBaseline = () => {
+      seedInboxHintBaselineRef.current = () => {
         void hintTracker.seedBaseline();
       };
-      let activeProgress: AidenRemoteChatProgressService | undefined;
+      const activeProgressRef: { current?: AidenRemoteChatProgressService } = {};
       const progressEvents = new ChatProgressEvents();
       const chatProgressService = new AidenRemoteChatProgressService({
         instanceId,
@@ -599,7 +599,7 @@ export async function createCliRemote(
         // declare no subagent tool, so no turn here could run it. Without the
         // port this host never offers `agents:workflow-resume-v1`.
       });
-      activeProgress = chatProgressService;
+      activeProgressRef.current = chatProgressService;
       chatProgress = chatProgressService;
       const detachers = [
         chats.onActivityChange(() => {
@@ -624,7 +624,7 @@ export async function createCliRemote(
         }),
         chats.backgroundSubagents.onSnapshot((snapshot) => progressEvents.changed(snapshot.chatId)),
         chats.backgroundSubagents.onEscalationChanged((chatId) => progressEvents.changed(chatId)),
-        () => activeProgress?.close(),
+        () => activeProgressRef.current?.close(),
         // A turn started or ended (a new reply), a pause, or an approval opened or settled.
         ...(signals
           ? [

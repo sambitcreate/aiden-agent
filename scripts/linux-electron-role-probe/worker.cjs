@@ -1,4 +1,3 @@
-/* global process, setTimeout */
 const fs = require("node:fs");
 const ipc = require("./ipc-addon.node");
 process.parentPort.postMessage({

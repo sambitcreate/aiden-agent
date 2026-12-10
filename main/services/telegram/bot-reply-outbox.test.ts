@@ -416,24 +416,25 @@ test("a turn interrupted by a quit is delivered once after an explicit Resume, a
     options?: { tokensPerSecond?: number },
   ) {
     const fauxModels = createFauxModels(responses, options);
-    let ingress: ReturnType<typeof createTelegramBotIngress> | undefined;
+    const ingressRef: { current?: ReturnType<typeof createTelegramBotIngress> } = {};
     const session = await createBotSessionService({
       profileDir: dir,
       models: fauxModels.models,
       extension: recordingDeps(),
       resolveModel: async () => FAUX_MODEL_REF,
       knownBotIds: async () => new Set(["bot:a"]),
-      onStateChange: (botId, state) => ingress?.botStateChanged(botId, state),
+      onStateChange: (botId, state) => ingressRef.current?.botStateChanged(botId, state),
     });
-    ingress = createTelegramBotIngress({
+    const ingress = createTelegramBotIngress({
       file,
       session,
       deliver: async (reply) => void delivered.push(reply.text),
     });
+    ingressRef.current = ingress;
     const quit = async () => {
       await session.shutdown();
-      await ingress!.idle();
-      ingress!.stop();
+      await ingress.idle();
+      ingress.stop();
     };
     return { session, ingress, fauxModels, quit };
   }
@@ -520,14 +521,14 @@ test("a Resume that lands while startup recovery is still settling its paused ob
   beforeIngress.stop();
 
   const fauxModels = createFauxModels([fauxAssistantMessage("resumed answer")]);
-  let ingress: ReturnType<typeof createTelegramBotIngress> | undefined;
+  const ingressRef: { current?: ReturnType<typeof createTelegramBotIngress> } = {};
   const session = await createBotSessionService({
     profileDir: dir,
     models: fauxModels.models,
     extension: recordingDeps(),
     resolveModel: async () => FAUX_MODEL_REF,
     knownBotIds: async () => new Set(["bot:a"]),
-    onStateChange: (botId, state) => ingress?.botStateChanged(botId, state),
+    onStateChange: (botId, state) => ingressRef.current?.botStateChanged(botId, state),
   });
   // Hold the first recovery wait after it has observed the paused turn.
   let held: BotReplyOutcome | undefined;
@@ -550,11 +551,12 @@ test("a Resume that lands while startup recovery is still settling its paused ob
       return outcome;
     },
   };
-  ingress = createTelegramBotIngress({
+  const ingress = createTelegramBotIngress({
     file,
     session: gatedSession,
     deliver: async (reply) => void delivered.push(reply.text),
   });
+  ingressRef.current = ingress;
   try {
     await session.initialize();
     await ingress.recover();
@@ -681,21 +683,22 @@ test("a Telegram turn paused mid-reply is delivered once after unpause and Resum
     [slowAnswer(), fauxAssistantMessage("finished after the pause")],
     { tokensPerSecond: 40 },
   );
-  let ingress: ReturnType<typeof createTelegramBotIngress> | undefined;
+  const ingressRef: { current?: ReturnType<typeof createTelegramBotIngress> } = {};
   const session = await createBotSessionService({
     profileDir: dir,
     models: fauxModels.models,
     extension: recordingDeps(),
     resolveModel: async () => FAUX_MODEL_REF,
     knownBotIds: async () => new Set(["bot:a"]),
-    onStateChange: (botId, state) => ingress?.botStateChanged(botId, state),
+    onStateChange: (botId, state) => ingressRef.current?.botStateChanged(botId, state),
   });
   const delivered: string[] = [];
-  ingress = createTelegramBotIngress({
+  const ingress = createTelegramBotIngress({
     file: path.join(dir, "outbox.json"),
     session,
     deliver: async (reply) => void delivered.push(reply.text),
   });
+  ingressRef.current = ingress;
   try {
     await ingress.admit({
       botId: "bot:a",
@@ -760,20 +763,21 @@ test("a turn the person dismissed is settled and never delivered", async () => {
   await beforeIngress.idle();
   beforeIngress.stop();
 
-  let ingress: ReturnType<typeof createTelegramBotIngress> | undefined;
+  const ingressRef: { current?: ReturnType<typeof createTelegramBotIngress> } = {};
   const session = await createBotSessionService({
     profileDir: dir,
     models: createFauxModels([]).models,
     extension: recordingDeps(),
     resolveModel: async () => FAUX_MODEL_REF,
     knownBotIds: async () => new Set(["bot:a"]),
-    onStateChange: (botId, state) => ingress?.botStateChanged(botId, state),
+    onStateChange: (botId, state) => ingressRef.current?.botStateChanged(botId, state),
   });
-  ingress = createTelegramBotIngress({
+  const ingress = createTelegramBotIngress({
     file,
     session,
     deliver: async (reply) => void delivered.push(reply.text),
   });
+  ingressRef.current = ingress;
   try {
     await session.initialize();
     await ingress.recover();

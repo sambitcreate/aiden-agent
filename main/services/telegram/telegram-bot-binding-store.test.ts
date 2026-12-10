@@ -435,9 +435,9 @@ test("protected binding transitions reconcile every crash checkpoint", async (t)
         head: memoryAuthority(),
         bootstrap: memoryAuthority(),
       };
-      let crash: CrashStage | undefined;
+      const crashRef: { current?: CrashStage } = {};
       const fail = (stage: CrashStage) => async () => {
-        if (crash === stage) throw new Error(`crash:${stage}`);
+        if (crashRef.current === stage) throw new Error(`crash:${stage}`);
       };
       const first = createTelegramBotBindingStore({
         root: () => root,
@@ -457,7 +457,7 @@ test("protected binding transitions reconcile every crash checkpoint", async (t)
         workspaceId: "external",
         backingWorkspaceId: "managed-home",
       });
-      crash = scenario.stage;
+      crashRef.current = scenario.stage;
       await assert.rejects(first.unbind(bound.botId), new RegExp(`crash:${scenario.stage}`, "u"));
 
       const restarted = createTelegramBotBindingStore({

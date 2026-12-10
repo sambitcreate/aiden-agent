@@ -171,11 +171,12 @@ function harness(checkRetrySafety?: (requestId: string) => Promise<boolean>) {
     async markSilent() {},
   };
   const { open, resolved, issues } = fakeIssues();
-  let scheduler: ReturnType<typeof createScheduleServiceCore>;
+  const schedulerRef: { current?: ReturnType<typeof createScheduleServiceCore> } = {};
   const recovery = createBotRoutineRecovery({
     store,
     canRetryRoutineRequest: session.canRetryRoutineRequest,
-    pauseAfterFailedRun: (id, activeRunId) => scheduler.pauseAfterFailedRun(id, activeRunId),
+    pauseAfterFailedRun: (id, activeRunId) =>
+      schedulerRef.current!.pauseAfterFailedRun(id, activeRunId),
     issues,
     now: () => Date.now(),
   });
@@ -192,7 +193,7 @@ function harness(checkRetrySafety?: (requestId: string) => Promise<boolean>) {
     broadcast: () => undefined,
     afterRun: (task, recorded, trigger) => recovery.afterRun(task, recorded, trigger),
   });
-  scheduler = createScheduleServiceCore({
+  const scheduler = createScheduleServiceCore({
     store,
     execution: {
       run: (task: ScheduledTask, runId?: string, trigger?: ScheduledRunTrigger) =>
@@ -207,6 +208,7 @@ function harness(checkRetrySafety?: (requestId: string) => Promise<boolean>) {
     pendingRetryIntervalMs: 5,
     catchUp: { staggerMs: 0 },
   });
+  schedulerRef.current = scheduler;
   const routines = createBotRoutineService({
     store,
     service: scheduler,

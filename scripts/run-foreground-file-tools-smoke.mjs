@@ -1,5 +1,3 @@
-/* global clearTimeout, console, process, setTimeout */
-
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";

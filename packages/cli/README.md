@@ -313,7 +313,7 @@ packages/cli/
   dist/app/             # build output, a self-contained app root (gitignored)
 ```
 
-From this directory, after the root install: `npm install && npm run type-check && npm run build`. `npm test` builds nothing; run `npm run build` first, because the tests exercise the built bundle. From the repository root, `npm run test:cli` installs, type-checks, builds and tests in one step.
+From this directory, after the root install: `npm install && npm run lint && npm run type-check && npm run build`. `npm test` builds nothing; run `npm run build` first, because the tests exercise the built bundle. From the repository root, `npm run test:cli` installs, lints, type-checks, builds and tests in one step.
 
 History: the CLI started as a rebranded Pi terminal app and became serve-only on 2026-10-30 (git history retains the earlier plans).
 

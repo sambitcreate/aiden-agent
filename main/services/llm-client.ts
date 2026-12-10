@@ -2861,7 +2861,7 @@ async function prepareGeneration(
           resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
       })
     : undefined;
-  let subagentSupervisor: SubagentSupervisor | undefined;
+  const subagentSupervisorRef: { current?: SubagentSupervisor } = {};
   const subagentBackgroundBridge =
     allowSubagents && folderPath && workspace?.id && subagentBackgroundAvailable
       ? createSubagentBackgroundBridge({
@@ -2948,14 +2948,15 @@ async function prepareGeneration(
             }
             return { snapshot: res.snapshot };
           },
-          detachForegroundRun: (runId) => subagentSupervisor?.getDetachableForegroundRun(runId),
+          detachForegroundRun: (runId) =>
+            subagentSupervisorRef.current?.getDetachableForegroundRun(runId),
           detachRuntimeChild: (scope, runId) =>
             subagentRuntimeRegistry.detachToBackground(scope, runId),
           reattachRuntimeChild: (scope, runId) =>
             subagentRuntimeRegistry.reattachToForeground(scope, runId),
         })
       : undefined;
-  subagentSupervisor =
+  const subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
@@ -3201,6 +3202,7 @@ async function prepareGeneration(
             : {}),
         })
       : undefined;
+  subagentSupervisorRef.current = subagentSupervisor;
   // Assistant modes use positive allowlists: the dock gets safe metadata plus
   // scheduling, while an approved automation gets only its project tools and
   // exact MCP identities. Computer Use, skills, and delegation stay out.

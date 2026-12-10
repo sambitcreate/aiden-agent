@@ -1600,7 +1600,7 @@ describe("Slice C1: Prompt-cache stability, runtime/supervisor integration, IPC 
 
     let currentPrior = makePrior(false);
     let resolveCalls = 0;
-    let resolvedRoots: string[] = [];
+    const resolvedRoots: string[] = [];
     const bridge = createSubagentBackgroundBridge({
       generationId: "gen-1",
       chatId: "chat-1",

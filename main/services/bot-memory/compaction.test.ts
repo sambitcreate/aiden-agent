@@ -76,7 +76,6 @@ async function harnessFor(
   settings: typeof SMALL_CONTEXT = SMALL_CONTEXT,
   extra: { tools?: BotToolEntry[]; onCompact?: (compaction: BotCompaction) => void } = {},
 ) {
-  let conversation: Conversation | undefined;
   const steer = createBotCompactionSteering({
     memory,
     admit: async () => ({
@@ -102,7 +101,7 @@ async function harnessFor(
     beforeCompact: steering,
   };
   const { harness, root } = await openBotHarness({ botId: BOT, deps, fauxModels, ctx, settings });
-  conversation = root;
+  const conversation = root;
   return { harness, conversation };
 }
 

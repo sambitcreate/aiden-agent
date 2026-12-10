@@ -1253,7 +1253,7 @@ test("starting read aloud counts once, and a refused start counts nothing", asyn
 test("AidenRemoteTtsService arms its idle timer only while sessions exist", async (t) => {
   const setIntervalMock = t.mock.method(globalThis, "setInterval");
   const clearIntervalMock = t.mock.method(globalThis, "clearInterval");
-  let now = 1_000;
+  const now = 1_000;
   const h = harness({ enabled: true });
   const remote = new AidenRemoteTtsService(h.service, () => now);
   t.after(() => remote.close());

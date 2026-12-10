@@ -248,14 +248,22 @@ test("work started by a hook never triggers hooks again", async (t) => {
   const f = await fixture(t);
   let runs = 0;
   let inner: unknown;
-  let service: HookService | undefined;
+  const serviceRef: { current?: HookService } = {};
   const run: HookRunFunction = async () => {
     runs += 1;
-    inner = await service?.dispatcher.dispatch("PreToolUse", bashCall("nested"), f.context);
-    assert.equal(service?.dispatcher.hasHooks("PreToolUse", f.scopes, "run_command"), false);
+    inner = await serviceRef.current?.dispatcher.dispatch(
+      "PreToolUse",
+      bashCall("nested"),
+      f.context,
+    );
+    assert.equal(
+      serviceRef.current?.dispatcher.hasHooks("PreToolUse", f.scopes, "run_command"),
+      false,
+    );
     return rawRun();
   };
-  service = await f.create({ run });
+  const service = await f.create({ run });
+  serviceRef.current = service;
   await service.saveHook({
     scope: { kind: "global" },
     event: "PreToolUse",

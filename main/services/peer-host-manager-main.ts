@@ -22,17 +22,17 @@ export function getPeerHostManager(): PeerHostManager {
   let closed = false;
   let watcher: ReturnType<typeof setInterval> | undefined;
   let network = peerNetworkFingerprint(os.networkInterfaces());
-  let currentRef: PeerHostManager | undefined;
+  const currentRef: { current?: PeerHostManager } = {};
   const syncWatcher = (supervising: number): void => {
     if (!closed && supervising > 0) {
       if (!watcher) {
         network = peerNetworkFingerprint(os.networkInterfaces());
         watcher = setInterval(() => {
-          if (!currentRef || currentRef.supervising === 0) return;
+          if (!currentRef.current || currentRef.current.supervising === 0) return;
           const next = peerNetworkFingerprint(os.networkInterfaces());
           if (next === network) return;
           network = next;
-          currentRef.wake();
+          currentRef.current.wake();
         }, NETWORK_CHECK_MS);
         watcher.unref?.();
       }
@@ -48,7 +48,7 @@ export function getPeerHostManager(): PeerHostManager {
     broadcast: (channel, payload) => ipcMain.broadcast(channel as NotificationChannel, payload),
     onSupervisingChange: syncWatcher,
   });
-  currentRef = current;
+  currentRef.current = current;
   manager = current;
   setActivePeerHostManager(current);
   const wake = (): void => current.wake();

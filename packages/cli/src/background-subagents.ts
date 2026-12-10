@@ -328,7 +328,7 @@ export function createCliBackgroundSubagents(
         }
       },
     });
-  let noticesRef: BackgroundSubagentNotices | undefined;
+  const noticesRef: { current?: BackgroundSubagentNotices } = {};
   const escalationChangedListeners = new Set<
     (chatId: string, pending: readonly SubagentPendingEscalationView[]) => void
   >();
@@ -361,7 +361,7 @@ export function createCliBackgroundSubagents(
     worktreeManager,
     escalationRegistry,
     onPostEscalationNotice: async (input) => {
-      await noticesRef?.postEscalationNotice(input);
+      await noticesRef.current?.postEscalationNotice(input);
     },
     runChild: options.runChild ?? defaultCliBackgroundChildRunner(agentDir, now),
     ...(options.runAcceptanceReviewer
@@ -434,7 +434,7 @@ export function createCliBackgroundSubagents(
     onTerminal: options.onTerminal,
     onNeedsAttention: options.onNeedsAttention,
     onSnapshot: options.onSnapshot,
-    onStoppedByCaller: (scope, runId) => noticesRef?.markStoppedByCaller(scope, runId),
+    onStoppedByCaller: (scope, runId) => noticesRef.current?.markStoppedByCaller(scope, runId),
     retryBackgroundRun: options.retryBackgroundRun,
     resumeBackgroundRun: options.resumeBackgroundRun,
   });
@@ -463,7 +463,7 @@ export function createCliBackgroundSubagents(
         },
       })
     : undefined;
-  noticesRef = notices;
+  noticesRef.current = notices;
   if (notices) {
     runtime.onTerminal((run) => notices.onTerminal(run));
   }

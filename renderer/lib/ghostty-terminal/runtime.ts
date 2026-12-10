@@ -80,16 +80,15 @@ export class GhosttyRuntime {
 
   static async load(): Promise<GhosttyRuntime> {
     const wasmBytes = await loadWasmBytes("ghostty-vt.wasm");
-    let instance: WebAssembly.Instance | undefined;
-    let runtimeRef: GhosttyRuntime | undefined;
+    const state: { instance?: WebAssembly.Instance; runtime?: GhosttyRuntime } = {};
     const imports = {
       env: {
         log: (pointer: number, length: number) => {
-          if (!instance) return;
-          const memory = instance.exports.memory;
+          if (!state.instance) return;
+          const memory = state.instance.exports.memory;
           if (!(memory instanceof WebAssembly.Memory)) return;
-          const slice = runtimeRef
-            ? runtimeRef.memoryBytes().subarray(pointer, pointer + length)
+          const slice = state.runtime
+            ? state.runtime.memoryBytes().subarray(pointer, pointer + length)
             : new Uint8Array(memory.buffer, pointer, length);
           const message = textDecoder.decode(slice);
           console.debug("[libghostty-vt]", message);
@@ -97,9 +96,9 @@ export class GhosttyRuntime {
       },
     };
     const result = await WebAssembly.instantiate(wasmBytes, imports);
-    instance = result.instance;
+    state.instance = result.instance;
     const runtime = new GhosttyRuntime(result.instance);
-    runtimeRef = runtime;
+    state.runtime = runtime;
     await runtime.installWritePtyTrampoline();
     return runtime;
   }

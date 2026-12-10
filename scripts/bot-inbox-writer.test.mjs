@@ -1,5 +1,3 @@
-/* global Buffer, process */
-
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readdir, rm, stat } from "node:fs/promises";

@@ -220,10 +220,12 @@ test("production memory surface matrix preserves scope, attendance, replay, and 
 
   const boundRecall = boundTelegramExtension.tools?.find(
     ({ name }) => name === RECALL_MEMORY_TOOL_NAME,
-  )!;
+  );
   const ordinaryRecall = ordinaryTelegramExtension.tools?.find(
     ({ name }) => name === RECALL_MEMORY_TOOL_NAME,
-  )!;
+  );
+  assert.ok(boundRecall);
+  assert.ok(ordinaryRecall);
   const sharedResult = await boundRecall.execute("recall", { query: "launch window" });
   const workspaceResult = await ordinaryRecall.execute("recall", { query: "launch window" });
   const text = (result: Awaited<ReturnType<typeof boundRecall.execute>>) =>

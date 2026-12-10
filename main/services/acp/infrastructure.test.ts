@@ -492,7 +492,18 @@ test("schema sanitizing keeps the callable subset and drops unknown keywords", (
   });
 });
 
-type JsonSchema = Record<string, any>;
+interface JsonSchema {
+  properties?: Record<string, JsonSchema>;
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+  allOf?: JsonSchema[];
+  enum?: unknown[];
+  const?: unknown;
+  items?: JsonSchema;
+  additionalProperties?: unknown;
+  required?: string[];
+  [key: string]: unknown;
+}
 
 /** The values a sanitized schema lets the agent choose: each variant's enum, flattened. */
 const advertisedValues = (schema: JsonSchema | undefined): unknown[] =>
@@ -520,17 +531,14 @@ test("schema sanitizing keeps literal values, so bridged tools advertise the arg
   const todo = createTodoExtensionRuntime({ tasks: [], nextId: 1 }).extension.tools![0]!;
   const original = todo.parameters as JsonSchema;
   const sanitized = sanitizeSchema(todo.parameters)!;
+  const sanitizedProperties = sanitized.properties as Record<string, JsonSchema>;
   for (const property of ["action", "status"]) {
-    const literals = original.properties[property].anyOf.map(
+    const literals = original.properties![property]!.anyOf!.map(
       (variant: JsonSchema) => variant.const,
     );
-    assert.deepEqual(
-      advertisedValues((sanitized.properties as JsonSchema)[property]),
-      literals,
-      property,
-    );
+    assert.deepEqual(advertisedValues(sanitizedProperties[property]), literals, property);
   }
-  for (const action of advertisedValues((sanitized.properties as JsonSchema).action)) {
+  for (const action of advertisedValues(sanitizedProperties.action)) {
     assert.equal(Value.Check(todo.parameters, { action }), true, `${String(action)} is accepted`);
   }
 
@@ -541,7 +549,7 @@ test("schema sanitizing keeps literal values, so bridged tools advertise the arg
     port: {} as never,
   }).find((tool) => tool.name === "device_open")!;
   const platforms = advertisedValues(
-    (sanitizeSchema(deviceOpen.parameters)!.properties as JsonSchema).platform,
+    (sanitizeSchema(deviceOpen.parameters)!.properties as Record<string, JsonSchema>).platform,
   );
   assert.deepEqual(platforms, ["ios", "android"]);
   for (const platform of platforms)
@@ -555,7 +563,7 @@ test("schema sanitizing keeps literal values, so bridged tools advertise the arg
     ]),
   )!;
   assert.deepEqual(
-    (target.anyOf as JsonSchema[]).map((variant) => variant.properties.kind.enum),
+    (target.anyOf as JsonSchema[]).map((variant) => variant.properties!.kind!.enum),
     [["url"], ["environment-port"]],
   );
 });

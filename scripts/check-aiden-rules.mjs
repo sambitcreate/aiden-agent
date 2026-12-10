@@ -1,4 +1,3 @@
-/* global console, process */
 // Checks the AGENTS.md and docs/design-guide.md rules a script can check.
 // Prints `file:line rule message` per violation and exits 1 on any.
 //

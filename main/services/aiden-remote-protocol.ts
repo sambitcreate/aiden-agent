@@ -9037,7 +9037,7 @@ function parseScheduleCardsFixture(value: unknown): AidenRemoteScheduleCardsFixt
   parseAidenRemotePhoneStreamApproval(approval);
   const schedule = parseAidenRemoteApprovalSchedule(approval.schedule);
   parseRunEventSequence(value.phoneRunEvents, "Schedule cards phone run events", "phone");
-  const runApprovals = (value.phoneRunEvents as Array<Record<string, any>>).filter(
+  const runApprovals = (value.phoneRunEvents as Array<Record<string, unknown>>).filter(
     (event) => event.type === "approval_required",
   );
   if (

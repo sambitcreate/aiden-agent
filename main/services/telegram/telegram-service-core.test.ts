@@ -2593,8 +2593,7 @@ test("Bot /new offers compaction without creating or replacing a chat", async ()
 
 test("busy admission acknowledges once and bounds a flood without blocking Stop", async () => {
   const owner = person(42);
-  let h!: ReturnType<typeof harness>;
-  h = harness({
+  const h: ReturnType<typeof harness> = harness({
     enabled: true,
     allowedUserId: 42,
     autoStop: false,
@@ -2619,8 +2618,7 @@ test("busy admission acknowledges once and bounds a flood without blocking Stop"
 
 test("Interrupt runs an accepted replacement after the active turn settles", async () => {
   const owner = person(42);
-  let h!: ReturnType<typeof harness>;
-  h = harness({
+  const h: ReturnType<typeof harness> = harness({
     enabled: true,
     allowedUserId: 42,
     autoStop: false,
@@ -2938,8 +2936,7 @@ test("pairing reset aborts an already running bound Bot turn", async () => {
     backingChatId: "forever",
   };
   const aborted: string[] = [];
-  let h!: ReturnType<typeof harness>;
-  h = harness({
+  const h: ReturnType<typeof harness> = harness({
     enabled: true,
     allowedUserId: 42,
     autoStop: false,
@@ -2961,9 +2958,8 @@ test("pairing reset aborts an already running bound Bot turn", async () => {
 });
 
 test("offset storage failure stops active work before polling waits for recovery", async () => {
-  let h!: ReturnType<typeof harness>;
   let aborts = 0;
-  h = harness({
+  const h = harness({
     enabled: true,
     allowedUserId: 42,
     autoStop: false,
@@ -3897,21 +3893,22 @@ test("Bot-bound /queue and tgbtn: share the Bot's real durable conversation hist
     },
   ]);
 
-  let ingress: ReturnType<typeof createTelegramBotIngress> | undefined;
+  const ingressRef: { current?: ReturnType<typeof createTelegramBotIngress> } = {};
   const session = await createBotSessionService({
     profileDir: dir,
     models: faux.models,
     extension: recordingDeps(),
     resolveModel: async () => FAUX_MODEL_REF,
     knownBotIds: async () => new Set(["bot-a"]),
-    onStateChange: (botId, state) => ingress?.botStateChanged(botId, state),
+    onStateChange: (botId, state) => ingressRef.current?.botStateChanged(botId, state),
   });
   const outboxDelivered: string[] = [];
-  ingress = createTelegramBotIngress({
+  const ingress = createTelegramBotIngress({
     file: join(dir, "outbox.json"),
     session,
     deliver: async (reply) => void outboxDelivered.push(reply.text),
   });
+  ingressRef.current = ingress;
   const buttonStore = createTelegramButtonStore(() => 10);
   const confirmBtn = buttonStore.register(
     { label: "Confirm", prompt: "Confirm the code word again" },

@@ -1,4 +1,3 @@
-/* global process, __dirname, setTimeout */
 const { app, BrowserWindow, utilityProcess, net } = require("electron");
 const fs = require("node:fs");
 const http = require("node:http");

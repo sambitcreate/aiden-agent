@@ -1,5 +1,3 @@
-/* global AbortController, Buffer, clearTimeout, console, process, setTimeout */
-
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {

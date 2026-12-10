@@ -1,5 +1,3 @@
-/* global URL */
-
 import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -777,6 +775,7 @@ function collectDirectTestFiles(segment, scriptName) {
       "cli:build": ["npm --prefix packages/cli run build"],
       "test:cli": [
         "npm --prefix packages/cli ci",
+        "npm --prefix packages/cli run lint",
         "npm --prefix packages/cli run type-check",
         "npm --prefix packages/cli test",
       ],

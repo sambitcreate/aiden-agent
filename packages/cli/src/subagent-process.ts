@@ -240,11 +240,26 @@ export async function runCliSubagent(
         if (error && !done) stop(error);
       });
   };
-  child.on("message", (event: any) => {
-    if (!event || typeof event !== "object") {
+  type ChildProtocolEvent =
+    | {
+        type: "tool";
+        id: string;
+        name: string;
+        args?: Record<string, unknown>;
+        messages?: AgentMessage[];
+      }
+    | { type: "turn" }
+    | { type: "delta"; text?: unknown }
+    | { type: "protocol"; chars?: unknown }
+    | { type: "assistant"; message?: unknown }
+    | { type: "done" }
+    | { type: "failure"; message?: unknown };
+  child.on("message", (rawEvent: unknown) => {
+    if (!rawEvent || typeof rawEvent !== "object") {
       stop(new Error("Invalid child protocol message."));
       return;
     }
+    const event = rawEvent as ChildProtocolEvent;
     if (failure) return;
     if (
       ++events > limits.events ||

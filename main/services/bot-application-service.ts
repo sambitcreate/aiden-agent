@@ -1443,7 +1443,7 @@ export function createBotApplicationService(deps: BotApplicationDependencies) {
             (currentChat.providerId !== selectedProvider.sourceProviderId ||
               currentChat.model !== selectedProvider.sourceModelId),
           );
-          let operation =
+          const operation =
             needsMirror && currentChat
               ? await beginPending({
                   operationId: mintOperationId(),

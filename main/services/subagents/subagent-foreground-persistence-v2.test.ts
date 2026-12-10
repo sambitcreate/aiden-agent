@@ -866,7 +866,6 @@ test("production registration makes stop durable, renderer-safe, and immune to l
   const writes: Array<{ snapshot: unknown; manifest: unknown }> = [];
   const controls = new SubagentControlMainV2({ now: () => 1_001 });
   const delivered: SubagentRunSnapshotV1[] = [];
-  let projector!: SubagentEventProjector;
   let stopped = 0;
   const persistence = createForegroundSubagentPersistenceV2({
     ...input(store("v2", writes)),
@@ -875,7 +874,7 @@ test("production registration makes stop durable, renderer-safe, and immune to l
     settleControlSnapshots: () => projector.flush(),
     onControlSnapshot: (snapshot) => delivered.push(snapshot),
   });
-  projector = new SubagentEventProjector({
+  const projector: SubagentEventProjector = new SubagentEventProjector({
     generationId: "generation-one",
     chatId: "chat-one",
     workspaceId: "workspace-one",

@@ -59,7 +59,7 @@ test("button tokens are non-reused across restarts and scoped to their originati
   const dir = mkdtempSync(path.join(os.tmpdir(), "aiden-tg-buttons-"));
   tempDirs.push(dir);
   const file = path.join(dir, "buttons.json");
-  let now = 1_000;
+  const now = 1_000;
   const first = createTelegramButtonStore(() => now, { file });
   const scopeA = {
     profile: "work",

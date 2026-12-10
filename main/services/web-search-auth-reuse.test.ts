@@ -184,7 +184,7 @@ test("consent binds the exact persisted OpenAI identity without copying the key"
 
 test("consent never selects a route or calls a network-capable dependency", async () => {
   const h = openAiHarness();
-  let routeMutations = 0;
+  const routeMutations = 0;
   const noNetworkFetch = () => {
     throw new Error("network must not be reachable from existing-auth consent");
   };

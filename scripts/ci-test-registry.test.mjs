@@ -1,5 +1,3 @@
-/* global structuredClone */
-
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -79,10 +77,10 @@ test("npm package commands are accepted only for the audited standalone CLI suit
   assert.ok(visited.includes("cli:build"));
 
   const packageManifest = structuredClone(readPackageManifest());
-  packageManifest.scripts["test:cli"] += " && npm --prefix packages/cli run lint";
+  packageManifest.scripts["test:cli"] += " && npm --prefix packages/cli run format";
   assert.throws(
     () => collectSourceTests({ packageManifest }),
-    /test:cli uses an unregistered npm command: npm --prefix packages\/cli run lint/u,
+    /test:cli uses an unregistered npm command: npm --prefix packages\/cli run format/u,
   );
 
   const elsewhere = structuredClone(readPackageManifest());
