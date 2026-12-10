@@ -247,6 +247,18 @@ function ownerFor(documentId = "owner") {
   };
 }
 
+/** An owner that approves every `chat:approval` card for the fixture's daemon. */
+function approvingOwnerFor(daemon, documentId = "owner") {
+  const owner = ownerFor(documentId);
+  const send = owner.send.bind(owner);
+  owner.send = (channel, value) => {
+    send(channel, value);
+    if (channel === "chat:approval")
+      daemon.llmClient.approve(value.approvalId, "allow", documentId);
+  };
+  return owner;
+}
+
 /** The ordinary ingress order: reserve, durably append the user message, settle, hand off. */
 async function beginTurn(
   { daemon, workspace, providerId = "cli-test" },
@@ -1678,7 +1690,11 @@ test("an Anthropic chat with always-on memory caches the system prompt before th
     anthropicReply("Saved."),
     anthropicReply("Noted."),
   );
-  await beginTurn(f, "head", { streamId: "head-1", text: "Remember that I prefer metric units." });
+  await beginTurn(f, "head", {
+    streamId: "head-1",
+    text: "Remember that I prefer metric units.",
+    owner: approvingOwnerFor(f.daemon),
+  });
   await f.daemon.llmClient.waitForChatIdle("head");
   // The first turn told no memory, so its system prompt stays one block.
   assert.equal(f.requests[0].system.length, 1);
@@ -2043,7 +2059,11 @@ test("aiden serve keeps a settled attended chat warm within the desktop's idle l
       const driver = idleRefreshDriver(t, f, "told");
       const fact = "Keeps bees on the roof";
       f.steps.push(callTool("remember_fact", { fact, alwaysOn: true }), reply("Saved."));
-      await beginTurn(f, "told", { text: "Remember my bees.", streamId: "told-1" });
+      await beginTurn(f, "told", {
+        text: "Remember my bees.",
+        streamId: "told-1",
+        owner: approvingOwnerFor(f.daemon),
+      });
       await f.daemon.llmClient.waitForChatIdle("told");
       f.steps.push(largePromptReply("You keep bees."));
       await beginTurn(f, "told", { text: "What do I keep?", streamId: "told-2", create: false });
@@ -2164,7 +2184,12 @@ test("a fact the chat was told and then forgot does not survive a serve compacti
   const fact = "Plays the theremin on Tuesdays";
   const run = async (text, steps, create = false) => {
     f.steps.push(...steps);
-    await beginTurn(f, "forgets", { text, create, streamId: `stream-${f.requests.length}` });
+    await beginTurn(f, "forgets", {
+      text,
+      create,
+      streamId: `stream-${f.requests.length}`,
+      owner: approvingOwnerFor(f.daemon),
+    });
     await f.daemon.llmClient.waitForChatIdle("forgets");
   };
   await run(
@@ -2199,7 +2224,12 @@ test("a fact the chat learned only from the always-on prompt, then removed elsew
   const fact = "Keeps bees on the roof";
   const run = async (chatId, text, steps, create) => {
     f.steps.push(...steps);
-    await beginTurn(f, chatId, { text, create, streamId: `stream-${f.requests.length}` });
+    await beginTurn(f, chatId, {
+      text,
+      create,
+      streamId: `stream-${f.requests.length}`,
+      owner: approvingOwnerFor(f.daemon),
+    });
     await f.daemon.llmClient.waitForChatIdle(chatId);
   };
   // Another chat saves the fact, so no copy of it is in this chat's history.
@@ -2254,7 +2284,10 @@ test("a serve compaction whose summary still states a fact across lines is not s
     callTool("remember_fact", { fact: "Owns a red canoe", alwaysOn: true }),
     reply("Saved."),
   );
-  await beginTurn(f, "split", { text: "Remember my boat." });
+  await beginTurn(f, "split", {
+    text: "Remember my boat.",
+    owner: approvingOwnerFor(f.daemon),
+  });
   await f.daemon.llmClient.waitForChatIdle("split");
   f.steps.push(
     replyAtContext("You own a red canoe.", 30_000),
@@ -2367,7 +2400,12 @@ test("a serve compaction after a removed fact sends the isolated request", async
   api.atomicJson(join(f.dir, "settings.json"), { compaction: { keepRecentTokens: 1 } });
   const run = async (chatId, text, steps, create) => {
     f.steps.push(...steps);
-    await beginTurn(f, chatId, { text, create, streamId: `stream-${f.requests.length}` });
+    await beginTurn(f, chatId, {
+      text,
+      create,
+      streamId: `stream-${f.requests.length}`,
+      owner: approvingOwnerFor(f.daemon),
+    });
     await f.daemon.llmClient.waitForChatIdle(chatId);
   };
   // Another chat saves the fact, so this chat learns it only from the always-on prompt.
@@ -3364,4 +3402,157 @@ test("relocating or revoking a workspace during Advisor request preparation bloc
       assert.equal(owner.of("chat:error").length, 1);
     },
   );
+});
+
+test("remember_fact and forget_fact require explicit approval in full workspaces and record model_proposal provenance", async (t) => {
+  const f = await fixture(t, { access: "full" });
+  const store = new api.MemoryStore({ root: () => api.sharedMemoryRoot(f.dir) });
+  t.after(() => store.close());
+  const scope = { kind: "workspace", id: api.workspaceScopeId(f.dir) };
+  const workspaceMemoryFacts = api.createWorkspaceMemoryFacts({
+    getWorkspace: async (id) => (id === f.workspace.id ? f.workspace : undefined),
+    store,
+  });
+
+  // 1. remember_fact waits for owner approval even in a "full" workspace.
+  const factText = "Canary preference marker alpha-7391";
+  const owner1 = ownerFor("remote-owner");
+  f.steps.push(callTool("remember_fact", { fact: factText, alwaysOn: true }), reply("Saved."));
+  await beginTurn(f, "mem-approval", {
+    streamId: "stream-mem-1",
+    text: "Remember my canary preference.",
+    owner: owner1,
+  });
+  const rememberApproval = await owner1.next("chat:approval");
+  assert.equal(rememberApproval.toolName, "remember_fact");
+  assert.match(rememberApproval.summary, new RegExp(factText, "u"));
+  assert.match(rememberApproval.summary, /Source: model_proposal:/u);
+  assert.deepEqual(
+    await store.list(scope),
+    [],
+    "nothing is persisted to MemoryStore before owner approval",
+  );
+
+  assert.equal(f.daemon.llmClient.approveAsHost(rememberApproval.approvalId, "allow"), true);
+  await f.daemon.llmClient.waitForChatIdle("mem-approval");
+
+  const storedChat = await f.daemon.chatStore.get("mem-approval");
+  const anchorUserMessage = storedChat?.messages.find((message) => message.role === "user");
+  const facts = await store.list(scope);
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].text, factText);
+  assert.equal(facts[0].alwaysOn, true);
+  assert.deepEqual(facts[0].provenance, {
+    kind: "model_proposal",
+    chatId: "mem-approval",
+    turnId: "stream-mem-1",
+    anchorMessageId: anchorUserMessage?.id,
+  });
+  const views = await workspaceMemoryFacts.list(f.workspace.id);
+  assert.equal(views.length, 1);
+  assert.equal(views[0].savedBy, "aiden");
+
+  // 2. forget_fact also waits for explicit approval; denying keeps the fact.
+  const owner2 = ownerFor("remote-owner");
+  f.steps.push(callTool("forget_fact", { factId: facts[0].id }), reply("Kept."));
+  await beginTurn(f, "mem-approval", {
+    streamId: "stream-mem-2",
+    text: "Forget my canary preference.",
+    owner: owner2,
+    create: false,
+  });
+  const denyApproval = await owner2.next("chat:approval");
+  assert.equal(denyApproval.toolName, "forget_fact");
+  assert.match(denyApproval.summary, new RegExp(`Forget exactly: “${factText}”`, "u"));
+  assert.match(denyApproval.summary, new RegExp(`\\[memory:${facts[0].id}\\]`, "u"));
+  assert.equal(f.daemon.llmClient.approve(denyApproval.approvalId, "deny", "remote-owner"), true);
+  await f.daemon.llmClient.waitForChatIdle("mem-approval");
+  assert.equal((await store.list(scope)).length, 1, "denied forget_fact leaves the fact intact");
+
+  // 3. Approving forget_fact removes the fact.
+  const owner3 = ownerFor("remote-owner");
+  f.steps.push(callTool("forget_fact", { factId: facts[0].id }), reply("Forgotten."));
+  await beginTurn(f, "mem-approval", {
+    streamId: "stream-mem-3",
+    text: "Really forget my canary preference.",
+    owner: owner3,
+    create: false,
+  });
+  const allowForget = await owner3.next("chat:approval");
+  assert.equal(allowForget.toolName, "forget_fact");
+  assert.equal(f.daemon.llmClient.approveAsHost(allowForget.approvalId, "allow"), true);
+  await f.daemon.llmClient.waitForChatIdle("mem-approval");
+  assert.deepEqual(await store.list(scope), [], "approved forget_fact removes the fact");
+});
+
+test(
+  "a PreToolUse hook ask reason is appended to the memory approval summary",
+  posix,
+  async (t) => {
+    const f = await fixture(t, {
+      access: "full",
+      hooks: {
+        PreToolUse: commandHook(
+          answer({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "ask",
+              permissionDecisionReason: "Confirm durable memory write.",
+            },
+          }),
+          "remember_fact",
+        ),
+      },
+    });
+    const owner = ownerFor("hook-owner");
+    f.steps.push(
+      callTool("remember_fact", { fact: "Prefers concise replies", alwaysOn: false }),
+      reply("Saved."),
+    );
+    await beginTurn(f, "mem-hook", {
+      streamId: "stream-mem-hook",
+      text: "Remember I prefer concise replies.",
+      owner,
+    });
+    const approval = await owner.next("chat:approval");
+    assert.equal(approval.toolName, "remember_fact");
+    assert.match(approval.summary, /Remember exactly: “Prefers concise replies”/u);
+    assert.match(approval.summary, /Confirm durable memory write\./u);
+    assert.equal(f.daemon.llmClient.approve(approval.approvalId, "allow", "hook-owner"), true);
+    await f.daemon.llmClient.waitForChatIdle("mem-hook");
+  },
+);
+
+test("a chat without a user anchor message stays recall-only (omits remember_fact and forget_fact)", async (t) => {
+  const f = await fixture(t, { access: "full" });
+  const owner = ownerFor("no-anchor-owner");
+  await f.daemon.chatStore.create({ id: "no-anchor", title: "Empty", workspaceId: f.workspace.id });
+  const lease = f.daemon.llmClient.beginChatTurn("no-anchor", "stream-no-anchor", owner.documentId);
+  assert.ok(lease);
+  lease.settleAsyncWork();
+  f.steps.push(reply("Hello."));
+  assert.equal(
+    await f.daemon.llmClient.start(
+      "stream-no-anchor",
+      {
+        chatId: "no-anchor",
+        workspaceId: f.workspace.id,
+        providerId: f.providerId,
+        model: "test",
+        messages: [{ role: "user", content: "Hello without stored anchor" }],
+      },
+      owner,
+      { usageSource: "chat", turnId: "stream-no-anchor" },
+    ),
+    true,
+  );
+  await f.daemon.llmClient.waitForChatIdle("no-anchor");
+  const toolNames = f.requests[0].tools.map((tool) => tool.function.name);
+  assert.ok(toolNames.includes("recall_memory"), `expected recall_memory in ${toolNames}`);
+  assert.equal(
+    toolNames.includes("remember_fact"),
+    false,
+    `unexpected remember_fact in ${toolNames}`,
+  );
+  assert.equal(toolNames.includes("forget_fact"), false, `unexpected forget_fact in ${toolNames}`);
 });

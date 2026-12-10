@@ -4,9 +4,9 @@
  * shared `~/.aiden/memory` root the desktop also uses, scoped to the
  * workspace's canonical folder hash — facts remembered here are recalled by
  * the desktop and vice versa. The legacy per-CLI store under
- * <agentDir>/memory is absorbed on first open. remember facts are
- * owner-approved by nature of the explicit tool call (provenance
- * "user_edit", source "aiden-cli").
+ * <agentDir>/memory is absorbed on first open. Model-proposed writes require
+ * explicit owner approval per call and record `model_proposal` provenance tied
+ * to the attended chat turn.
  *
  * Desktop parity note: the desktop injects the always-on memory prompt per
  * generation, gated by the memory settings. The CLI mirrors that by
@@ -19,7 +19,12 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { MemoryStore } from "../../../../main/services/memory-store.js";
+import {
+  MemoryStore,
+  type MemoryFact,
+  type MemoryProvenance,
+  type MemoryScope,
+} from "../../../../main/services/memory-store.js";
 import {
   approvedMemoryFactLines,
   createMemoryExtension,
@@ -38,6 +43,8 @@ export async function createMemoryInlineExtension(options: {
   workspaceRoot: string;
   /** Recall-only: no remember/forget tools (unattended generations). */
   readOnly?: boolean;
+  /** Turn provenance for model-proposed writes; omitted means recall-only. */
+  provenance?: MemoryProvenance;
   /**
    * Gains every fact line the always-on prompt tells the chat. The prompt
    * is not part of the session, so a compaction learns from this which
@@ -59,6 +66,13 @@ export async function createMemoryInlineExtension(options: {
    * breakpoint extension splits at.
    */
   stableHead?: () => string | undefined;
+  /** Scope and provenance for authorizing remember/forget calls on this turn. */
+  approvalContext?: { scope: MemoryScope; provenance: MemoryProvenance };
+  /** Scoped active-fact lookup for authorizeMemoryRemoval. */
+  resolveFact?: (
+    scope: MemoryScope,
+    factId: string,
+  ) => Promise<Pick<MemoryFact, "text"> | undefined>;
 }> {
   // Memory disabled → never open the store (no migration writes either).
   if (!memoryEnabledFor(options.agentDir, options.workspaceRoot)) {
@@ -75,7 +89,7 @@ export async function createMemoryInlineExtension(options: {
       },
     ],
   });
-  const scope = { kind: "workspace" as const, id: workspaceScopeId(options.workspaceRoot) };
+  const scope: MemoryScope = { kind: "workspace", id: workspaceScopeId(options.workspaceRoot) };
   // A settings read failure must fail closed — never let it bubble a
   // handler rejection into the turn.
   const enabled = async (): Promise<boolean> => {
@@ -85,10 +99,11 @@ export async function createMemoryInlineExtension(options: {
       return false;
     }
   };
+  const writeProvenance = options.readOnly ? undefined : options.provenance;
   const extension = await createMemoryExtension({
     store,
     scope,
-    provenance: options.readOnly ? undefined : { kind: "user_edit", sourceId: "aiden-cli" },
+    ...(writeProvenance ? { provenance: writeProvenance } : {}),
     enabled,
   }).catch(async (error: unknown) => {
     await store.close();
@@ -147,5 +162,13 @@ export async function createMemoryInlineExtension(options: {
       }
     },
     stableHead: () => stableHead,
+    ...(writeProvenance ? { approvalContext: { scope, provenance: writeProvenance } } : {}),
+    resolveFact: async (targetScope: MemoryScope, factId: string) => {
+      if (!(await enabled())) return undefined;
+      if (targetScope.kind !== scope.kind || targetScope.id !== scope.id) return undefined;
+      return (await store.list(scope)).find(
+        (fact) => fact.id === factId && fact.state === "active",
+      );
+    },
   };
 }

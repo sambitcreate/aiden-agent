@@ -527,3 +527,180 @@ test("the Claude Code and Codex commands keep the token out of their config file
   assert.match(blocked, /aiden apps on/);
   assert.equal(blocked.split(token).length - 1, 1, "the token is shown once");
 });
+
+test("supervised /mcp remember_fact in a full workspace waits for approval and persists model_proposal provenance", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aiden-mcp-memory-approval-"));
+  const workspaceDir = join(dir, "project");
+  mkdirSync(workspaceDir, { recursive: true });
+  const originalEntry = process.env.AIDEN_CLI_ENTRY;
+  process.env.AIDEN_CLI_ENTRY = cli;
+  t.after(() => {
+    if (originalEntry === undefined) delete process.env.AIDEN_CLI_ENTRY;
+    else process.env.AIDEN_CLI_ENTRY = originalEntry;
+  });
+  const factText = "Canary preference marker alpha-7391";
+  const steps = [
+    (response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_mem_1",
+                    type: "function",
+                    function: {
+                      name: "remember_fact",
+                      arguments: JSON.stringify({ fact: factText, alwaysOn: true }),
+                    },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        })}\n\n`,
+      );
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+        })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    },
+    (response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [
+            { index: 0, delta: { role: "assistant", content: "Saved." }, finish_reason: null },
+          ],
+        })}\n\n`,
+      );
+      response.write(
+        `data: ${JSON.stringify({
+          id: "x",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        })}\n\n`,
+      );
+      response.end("data: [DONE]\n\n");
+    },
+  ];
+  const provider = createServer(async (request, response) => {
+    request.resume();
+    await once(request, "end");
+    const step = steps.shift();
+    if (!step) {
+      response.writeHead(500);
+      response.end();
+      return;
+    }
+    step(response);
+  });
+  let daemon;
+  let scheduler;
+  let remote;
+  let store;
+  t.after(async () => {
+    await store?.close();
+    await remote?.stop();
+    await scheduler?.service.stopAndSettle();
+    await daemon?.stop();
+    provider.closeAllConnections();
+    provider.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise((done) => provider.listen(0, "127.0.0.1", done));
+  api.atomicJson(join(dir, "models.json"), {
+    providers: {
+      "cli-test": {
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${provider.address().port}/v1`,
+        apiKey: "test-only",
+        models: [
+          {
+            id: "test",
+            name: "Test",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+  const workspace = await api.workspaceCommand(dir, ["add", workspaceDir]);
+  await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
+  daemon = api.createDaemonChats(dir);
+  scheduler = api.createCliScheduler(dir, daemon);
+  remote = await api.createCliRemote(dir, daemon, scheduler, {
+    port: 49382,
+    mcpPort: 0,
+    discovery: { async start() {}, stop() {} },
+  });
+  store = new api.MemoryStore({ root: () => api.sharedMemoryRoot(dir) });
+  await remote.start();
+  const app = await remote.apps(["connect", "Claude Code", "--access", "supervised"]);
+  const { url } = app.server;
+  const scope = { kind: "workspace", id: api.workspaceScopeId(workspaceDir) };
+  const workspaceMemoryFacts = api.createWorkspaceMemoryFacts({
+    getWorkspace: async (id) => (id === workspace.id ? workspace : undefined),
+    store,
+  });
+
+  const started = await callTool(url, app.token, "aiden_chat_start", {
+    clientRequestId: "mcp-memory-approval-0001",
+    workspaceId: workspace.id,
+    text: "Remember my canary preference.",
+    providerId: "cli-test",
+    modelId: "test",
+  });
+  const waiting = await callTool(url, app.token, "aiden_chat_wait", {
+    chatId: started.chatId,
+    runId: started.runId,
+    timeoutSeconds: 10,
+  });
+  assert.equal(waiting.state, "waiting_for_approval", JSON.stringify(waiting));
+  assert.deepEqual(
+    await store.list(scope),
+    [],
+    "MemoryStore must remain empty while waiting for approval",
+  );
+
+  const pendingApprovalId = daemon.runs.list().find((entry) => entry.runId === started.runId)
+    ?.pendingApprovalIds[0];
+  assert.ok(pendingApprovalId, "expected pending approval in host run registry");
+  assert.equal(daemon.llmClient.approveAsHost(pendingApprovalId, "allow"), true);
+
+  let finished = { state: "running" };
+  for (let attempt = 0; attempt < 6 && finished.state === "running"; attempt += 1) {
+    finished = await callTool(url, app.token, "aiden_chat_wait", {
+      chatId: started.chatId,
+      runId: started.runId,
+      timeoutSeconds: 10,
+    });
+  }
+  assert.equal(finished.state, "done", JSON.stringify(finished));
+
+  const facts = await store.list(scope);
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].text, factText);
+  assert.equal(facts[0].provenance.kind, "model_proposal");
+  const views = await workspaceMemoryFacts.list(workspace.id);
+  assert.equal(views.length, 1);
+  assert.equal(views[0].savedBy, "aiden");
+});
