@@ -1,6 +1,9 @@
 package sbtbiswas.AidenOnTheGo
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.models.*
@@ -293,11 +296,13 @@ class AidenRemotePhase0Test {
         val jsonText = stream.bufferedReader().use { it.readText() }
 
         val json = Json { ignoreUnknownKeys = true }
-        val vector = json.decodeFromString<AidenManualPairingResponse>(jsonText)
+        val root = json.parseToJsonElement(jsonText).jsonObject
+        val code = root.getValue("code").jsonPrimitive.content
+        val bootstrap = json.decodeFromJsonElement<AidenManualPairingBootstrap>(root.getValue("bootstrap"))
 
-        assertEquals("0123-4567-89AB-CDEF-GHJK", vector.code)
-        assertEquals(1, vector.bootstrap.protocolVersion)
-        assertEquals("pairing_ssssssssssssssssssssssssssssssss", vector.bootstrap.sessionId)
+        assertEquals("0123-4567-89AB-CDEF-GHJK", code)
+        assertEquals(1, bootstrap.protocolVersion)
+        assertEquals("pairing_ssssssssssssssssssssssssssssssss", bootstrap.sessionId)
     }
 
     @Test
