@@ -569,10 +569,8 @@ class AidenChatSummaryTest {
         assertEquals("rev-1", unadvertised.summaries.single().revision)
         assertEquals("/api/aiden/v1/chats", server.takeRequest().path)
 
-        server.enqueue(MockResponse().setResponseCode(200).setBody(
-            """{"id":"regular-chat","workspaceId":"workspace-1","title":"Renamed","messages":[],"createdAt":"2026-09-01T12:00:00Z","updatedAt":"2026-09-01T12:02:00Z","revision":"rev-2"}"""
-        ))
-        client.updateChat("regular-chat", unadvertised.summaries.single().revision, "Renamed")
+        server.enqueue(MockResponse().setResponseCode(204))
+        client.removeChat("regular-chat", unadvertised.summaries.single().revision)
         assertEquals("rev-1", server.takeRequest().getHeader("If-Match"))
 
         server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))

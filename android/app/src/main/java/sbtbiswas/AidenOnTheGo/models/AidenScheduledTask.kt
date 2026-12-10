@@ -8,7 +8,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.TimeZone
 
 @Serializable
 enum class AidenScheduledTaskMode {
@@ -60,23 +59,6 @@ data class AidenScheduledTask(
 )
 
 @Serializable
-data class AidenScheduledTaskMutation(
-    val name: String,
-    val schedule: String,
-    val timezone: String,
-    val mode: AidenScheduledTaskMode,
-    val permission: AidenScheduledTaskPermission,
-    val workspaceId: String? = null,
-    val providerId: String? = null,
-    val modelId: String? = null,
-    val mcpServerIds: List<String>? = null,
-    val scriptId: String? = null,
-    val prompt: String? = null,
-    val notify: Boolean,
-    val confirmedForeground: Boolean = true
-)
-
-@Serializable
 data class AidenScheduledRunAccepted(
     val taskId: String,
     val runId: String,
@@ -115,23 +97,6 @@ data class AidenScheduledRunNotificationFeed(
 )
 
 @Serializable
-data class AidenScheduledScript(
-    val id: String,
-    val name: String
-)
-
-@Serializable
-data class AidenScheduledMcpServer(
-    val id: String,
-    val name: String
-)
-
-@Serializable
-data class AidenScheduledPreview(
-    val dates: List<@Serializable(with = InstantIso8601Serializer::class) Instant>
-)
-
-@Serializable
 data class AidenScheduledSettings(
     val revision: String,
     val enabled: Boolean,
@@ -141,74 +106,6 @@ data class AidenScheduledSettings(
     val defaultNotify: Boolean,
     val defaultTimezone: String
 )
-
-@Serializable
-data class AidenScheduledSettingsMutation(
-    val enabled: Boolean? = null,
-    val defaultMode: AidenScheduledTaskMode? = null,
-    val defaultPermission: AidenScheduledTaskPermission? = null,
-    val defaultMcpEnabled: Boolean? = null,
-    val defaultNotify: Boolean? = null,
-    val defaultTimezone: String? = null,
-    val confirmedForeground: Boolean = true
-)
-
-data class AidenScheduledTaskDraft(
-    var name: String = "",
-    var schedule: String = "",
-    var timezone: String = TimeZone.getDefault().id,
-    var mode: AidenScheduledTaskMode = AidenScheduledTaskMode.LLM,
-    var permission: AidenScheduledTaskPermission = AidenScheduledTaskPermission.READ_ONLY,
-    var workspaceId: String? = null,
-    var providerId: String? = null,
-    var modelId: String? = null,
-    var mcpServerIds: Set<String> = emptySet(),
-    var scriptId: String? = null,
-    var prompt: String = "",
-    var notify: Boolean = true
-) {
-    constructor(task: AidenScheduledTask) : this(
-        name = task.name,
-        schedule = task.schedule,
-        timezone = task.timezone,
-        mode = task.mode,
-        permission = task.permission,
-        workspaceId = task.workspaceId,
-        providerId = task.providerId,
-        modelId = task.modelId,
-        mcpServerIds = task.mcpServerIds?.toSet() ?: emptySet(),
-        scriptId = task.scriptId,
-        prompt = task.prompt ?: "",
-        notify = task.notify
-    )
-
-    val validationMessage: String?
-        get() {
-            if (name.trim().isEmpty()) return "Name is required."
-            if (schedule.trim().isEmpty()) return "Schedule is required."
-            if (timezone.trim().isEmpty()) return "Timezone is required."
-            if (mode == AidenScheduledTaskMode.LLM && prompt.trim().isEmpty()) return "Prompt is required."
-            if (mode == AidenScheduledTaskMode.SCRIPT && scriptId == null) return "Choose a script from Aiden Agent."
-            if (mode == AidenScheduledTaskMode.SCRIPT && permission != AidenScheduledTaskPermission.FULL) return "Script tasks require Full permission."
-            return null
-        }
-
-    val mutation: AidenScheduledTaskMutation
-        get() = AidenScheduledTaskMutation(
-            name = name.trim(),
-            schedule = schedule.trim(),
-            timezone = timezone.trim(),
-            mode = mode,
-            permission = permission,
-            workspaceId = workspaceId,
-            providerId = if (mode == AidenScheduledTaskMode.LLM) providerId else null,
-            modelId = if (mode == AidenScheduledTaskMode.LLM) modelId else null,
-            mcpServerIds = if (mode == AidenScheduledTaskMode.LLM && mcpServerIds.isNotEmpty()) mcpServerIds.sorted() else null,
-            scriptId = if (mode == AidenScheduledTaskMode.SCRIPT) scriptId else null,
-            prompt = if (mode == AidenScheduledTaskMode.LLM) prompt.trim() else null,
-            notify = notify
-        )
-}
 
 enum class AidenScheduledTaskFilter(val title: String) {
     ALL("All"),

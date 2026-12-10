@@ -298,17 +298,6 @@ data class AidenServer(
         get() = serverCapabilities?.contains(AidenRemoteCapability.BOT_WATCHES) == true &&
             capabilities.contains(AidenRemoteCapability.BOT_WATCHES) && capabilities.contains(AidenRemoteCapability.BOT_READ)
 
-    /**
-     * The Mac offers `bot:issues` (revision 42). There is no `/server` feature token: the offer
-     * in `serverCapabilities` is the whole signal, and this phone asks for it in a call of its own.
-     */
-    val offersBotIssues: Boolean
-        get() = serverCapabilities?.contains(AidenRemoteCapability.BOT_ISSUES) == true
-
-    /** Offered and held: show the Bot's "Needs you" cards and their actions. */
-    val supportsBotIssues: Boolean
-        get() = offersBotIssues && capabilities.contains(AidenRemoteCapability.BOT_ISSUES)
-
     /** Offered and held (revision 49): a Workspace chat lists what it has running on the Mac. */
     val supportsBackgroundJobs: Boolean
         get() = serverCapabilities?.contains(AidenRemoteCapability.CHAT_JOBS) == true &&
@@ -468,13 +457,6 @@ data class AidenManualPairingBootstrap(
     val nonce: String,
     val ciphertext: String,
     val tag: String
-)
-
-@Serializable
-data class AidenManualPairingResponse(
-    val code: String,
-    val payload: String,
-    val bootstrap: AidenManualPairingBootstrap
 )
 
 @Serializable
