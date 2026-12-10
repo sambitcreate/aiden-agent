@@ -809,7 +809,7 @@ class AidenRemoteClientTest {
     @Test
     fun testBotCapabilityCatalogRoutesSavedChoicesToTheirBot() = runBlocking {
         val fixture = javaClass.classLoader!!.getResource("contract.json")!!.readText()
-        val catalog = Json { ignoreUnknownKeys = true }.decodeFromString<AidenBotCapabilityCatalog>(
+        val catalog = lenientJson.decodeFromString<AidenBotCapabilityCatalog>(
             Json.parseToJsonElement(fixture).jsonObject.getValue("botCapabilityCatalog").toString()
         )
         val disabled = catalog.copy(skillsEnabled = false, skills = catalog.skills.map { it.copy(available = false) })
@@ -1530,7 +1530,7 @@ class AidenRemoteClientTest {
         assertEquals(fixture.getValue("request"), Json.parseToJsonElement(request.body.readUtf8()))
         assertNotNull(UUID.fromString(request.getHeader("Idempotency-Key")))
         assertNull(result.chat.forkedFrom!!.summary)
-        assertEquals(AidenChatForkPosition.BEFORE, result.chat.forkedFrom!!.position)
+        assertEquals(AidenChatForkPosition.BEFORE, result.chat.forkedFrom.position)
         val prefill = result.prefill!!
         assertEquals("Now check the error codes.", prefill.text)
         assertEquals(listOf("codes.txt"), prefill.attachments.map { it.name })
@@ -1781,8 +1781,10 @@ class AidenRemoteClientTest {
         assertNull(aidenRequestStreamSnapshotReasons(client, offering, installation(base)))
     }
 
+    private val lenientJson = Json { ignoreUnknownKeys = true }
+
     private fun agentSliderFixture(): AidenAgentSliderFixture =
-        Json { ignoreUnknownKeys = true }.decodeFromJsonElement(contractFixture().getValue("agentSlider"))
+        lenientJson.decodeFromJsonElement(contractFixture().getValue("agentSlider"))
 
     @Test
     fun agentSliderModelsTurnAndChatDecodeTheSharedFixtureThroughTheClient() = runBlocking {

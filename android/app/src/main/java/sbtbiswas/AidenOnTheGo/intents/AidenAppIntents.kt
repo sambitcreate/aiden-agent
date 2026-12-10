@@ -2,6 +2,7 @@ package sbtbiswas.AidenOnTheGo.intents
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -76,7 +77,7 @@ class AidenIntentCatalogStore(context: Context) {
             activeInstallationId = activeInstallationId?.takeIf { it in installationIds }
         )
         val serialized = json.encodeToString(snapshot)
-        prefs.edit().putString(KEY_CATALOG, serialized).apply()
+        prefs.edit { putString(KEY_CATALOG, serialized) }
     }
 
     companion object {

@@ -300,6 +300,121 @@ test("Android keeps validation and publishes attested installable artifacts only
   assertAndroidProvenance(await readFile(workflowUrl, "utf8"));
 });
 
+function stripKotlinComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/[^\n]*/gu, "");
+}
+
+function extractBraceBlock(source, headerRegex, label) {
+  const match = headerRegex.exec(source);
+  assert.ok(match, `Missing ${label} block in android/app/build.gradle.kts`);
+  const openBrace = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let index = openBrace; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(openBrace + 1, index);
+    }
+  }
+  assert.fail(`Unterminated ${label} block in android/app/build.gradle.kts`);
+}
+
+function assertAndroidFatalWarningGates(gradleSource) {
+  const cleaned = stripKotlinComments(gradleSource);
+  const androidBlock = extractBraceBlock(cleaned, /\bandroid\s*\{/u, "android");
+  const lintBlock = extractBraceBlock(androidBlock, /\blint\s*\{/u, "android.lint");
+
+  assert.match(
+    lintBlock,
+    /\babortOnError\s*=\s*true\b/u,
+    "android/app/build.gradle.kts lint block must set abortOnError = true",
+  );
+  assert.match(
+    lintBlock,
+    /\bwarningsAsErrors\s*=\s*true\b/u,
+    "android/app/build.gradle.kts lint block must set warningsAsErrors = true",
+  );
+  assert.match(
+    lintBlock,
+    /\bcheckDependencies\s*=\s*true\b/u,
+    "android/app/build.gradle.kts lint block must set checkDependencies = true",
+  );
+  assert.doesNotMatch(
+    lintBlock,
+    /\bbaseline\b/u,
+    "android/app/build.gradle.kts lint block must not suppress warnings with a baseline file",
+  );
+
+  const kotlinBlock = extractBraceBlock(cleaned, /\bkotlin\s*\{/u, "kotlin");
+  const compilerOptionsBlock = extractBraceBlock(
+    kotlinBlock,
+    /\bcompilerOptions\s*\{/u,
+    "kotlin.compilerOptions",
+  );
+  assert.match(
+    compilerOptionsBlock,
+    /\ballWarningsAsErrors(?:\.set\(\s*true\s*\)|\s*=\s*true\b)/u,
+    "android/app/build.gradle.kts kotlin.compilerOptions must enable allWarningsAsErrors",
+  );
+}
+
+test("Android build enforces fatal Lint and Kotlin compiler warnings without a lint baseline", async () => {
+  const workflow = await readFile(workflowUrl, "utf8");
+  const verifyStep = workflowStep(workflowJob(workflow, "android"), "Verify Android");
+  assert.match(verifyStep, /:app:lintDebug\b/u, "Verify Android step must run :app:lintDebug");
+
+  const gradleSource = await readFile(
+    new URL("../android/app/build.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  assertAndroidFatalWarningGates(gradleSource);
+
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+
+  for (const [label, mutated, pattern] of [
+    [
+      "disabled abortOnError",
+      replaceOnce(gradleSource, "abortOnError = true", "abortOnError = false"),
+      /abortOnError = true/u,
+    ],
+    [
+      "disabled warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "warningsAsErrors = false"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "commented out warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "// warningsAsErrors = true"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "disabled checkDependencies",
+      replaceOnce(gradleSource, "checkDependencies = true", "checkDependencies = false"),
+      /checkDependencies = true/u,
+    ],
+    [
+      "added lint baseline suppression",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      baseline = file("lint-baseline.xml")',
+      ),
+      /baseline/u,
+    ],
+    [
+      "disabled Kotlin allWarningsAsErrors",
+      replaceOnce(gradleSource, "allWarningsAsErrors.set(true)", "allWarningsAsErrors.set(false)"),
+      /allWarningsAsErrors/u,
+    ],
+  ]) {
+    assert.throws(() => assertAndroidFatalWarningGates(mutated), pattern, label);
+  }
+});
+
 test("Android APK checksum manifest matches the extracted upload-artifact layout", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
   const androidJob = workflow.jobs.android;

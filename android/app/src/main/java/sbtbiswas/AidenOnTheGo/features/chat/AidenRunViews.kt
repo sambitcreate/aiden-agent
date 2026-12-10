@@ -195,8 +195,9 @@ internal fun AidenRunChangesCard(
                     }
                 }
                 if (changes.files.size > shown.size) {
+                    val remaining = changes.files.size - shown.size
                     Text(
-                        text = stringResource(R.string.run_changes_more, changes.files.size - shown.size),
+                        text = pluralStringResource(R.plurals.run_changes_more, remaining, remaining),
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.secondary,
                         modifier = Modifier.heightIn(min = 32.dp).padding(top = 6.dp)
@@ -228,7 +229,11 @@ private fun AidenRunLineCounts(
     additionInk: androidx.compose.ui.graphics.Color,
     deletionInk: androidx.compose.ui.graphics.Color
 ) {
-    val description = stringResource(R.string.run_changes_lines, additions, deletions)
+    val description = stringResource(
+        R.string.run_changes_lines,
+        pluralStringResource(R.plurals.run_changes_lines_added, additions, additions),
+        pluralStringResource(R.plurals.run_changes_lines_removed, deletions, deletions)
+    )
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.clearAndSetSemantics { contentDescription = description }

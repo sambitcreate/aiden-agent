@@ -61,8 +61,8 @@ internal fun NativeAppControlPanel(
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(snapshot?.title ?: "Aiden settings", style = MaterialTheme.typography.titleSmall, color = palette.foreground)
             Text("Paired host · These controls change the serving app, not this phone.", style = MaterialTheme.typography.bodySmall, color = palette.secondary)
-            if (available && snapshot != null) snapshot!!.rows.forEach { row ->
-                val enabled = !pending && row.disabledReason == null && snapshot!!.policy != "disabled"
+            if (available && snapshot != null) snapshot.rows.forEach { row ->
+                val enabled = !pending && row.disabledReason == null && snapshot.policy != "disabled"
                 Column {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(row.label, modifier = Modifier.weight(1f), color = palette.foreground)

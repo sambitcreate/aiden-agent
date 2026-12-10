@@ -42,7 +42,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /** The routine editor's first choice. */
-enum class AidenBotRoutineFrequency(@StringRes val label: Int) {
+enum class AidenBotRoutineFrequency(@param:StringRes val label: Int) {
     ONCE(R.string.bot_routine_once),
     DAILY(R.string.bot_routine_daily),
     WEEKDAYS(R.string.bot_routine_weekdays),

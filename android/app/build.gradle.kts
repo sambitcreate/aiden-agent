@@ -66,10 +66,25 @@ android {
         it.systemProperty("jdk.net.hosts.file", file("src/test/jvm-hosts").absolutePath)
       }
     }
+
+    lint {
+      abortOnError = true
+      warningsAsErrors = true
+      checkDependencies = true
+      // Keep remote dependency version checks informational so offline/CI builds stay deterministic.
+      informational += setOf(
+        "AndroidGradlePluginVersion",
+        "GradleDependency",
+        "NewerVersionAvailable"
+      )
+    }
 }
 
 kotlin {
     jvmToolchain(21)
+    compilerOptions {
+        allWarningsAsErrors.set(true)
+    }
 }
 
 dependencies {
@@ -79,6 +94,7 @@ dependencies {
 
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.exifinterface)
   implementation(libs.androidx.webkit)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)

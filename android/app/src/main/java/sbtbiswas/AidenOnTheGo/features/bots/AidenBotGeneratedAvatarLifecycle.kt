@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +84,7 @@ object AidenBotGeneratedAvatarNormalizer {
         val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, decodeOptions)
             ?: throw AidenBotGeneratedAvatarError.InvalidImage
 
-        val outputBitmap = Bitmap.createBitmap(EDGE, EDGE, Bitmap.Config.ARGB_8888)
+        val outputBitmap = createBitmap(EDGE, EDGE)
         val canvas = Canvas(outputBitmap)
         canvas.drawColor(Color.TRANSPARENT)
 

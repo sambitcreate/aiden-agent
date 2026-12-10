@@ -220,7 +220,7 @@ suspend fun aidenBotSaveAdvanced(
     return current
 }
 
-enum class AidenBotAccessChoice(@StringRes val label: Int) {
+enum class AidenBotAccessChoice(@param:StringRes val label: Int) {
     FULL(R.string.bot_access_choice_full),
     CUSTOM(R.string.bot_access_choice_custom)
 }
@@ -435,7 +435,7 @@ fun AidenBotAdvancedSheet(
                             index = 0,
                             count = 1,
                             onClick = {
-                                chatActivityController = chatActivityHost?.controller(latestBot) { saved ->
+                                chatActivityController = chatActivityHost.controller(latestBot) { saved ->
                                     latestBot = saved
                                     reporter.saved(saved)
                                 }
@@ -455,7 +455,7 @@ fun AidenBotAdvancedSheet(
     }
 
     val controller = chatActivityController
-    if (showsChatActivityRow && showingChatActivity && controller != null && chatActivityHost != null) {
+    if (showsChatActivityRow && showingChatActivity && controller != null) {
         // The host lets go of this page's listener when it closes (once a running save has reported).
         DisposableEffect(controller) { onDispose { chatActivityHost.release(latestBot.id, controller) } }
         AidenBotChatActivityDialog(

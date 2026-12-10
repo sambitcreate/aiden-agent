@@ -53,6 +53,7 @@ object AidenAttachmentToolCallIdSerializer : KSerializer<String?> {
         return value.takeIf { it.isString }?.content
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: String?) {
         if (value == null) encoder.encodeNull() else encoder.encodeString(value)
     }
@@ -1785,6 +1786,7 @@ object AidenAgentSliderTolerantSerializer : KSerializer<AidenAgentSlider?> {
         }
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: AidenAgentSlider?) {
         if (value == null) encoder.encodeNull() else encoder.encodeSerializableValue(AidenAgentSlider.serializer(), value)
     }
@@ -2663,6 +2665,7 @@ object AidenTolerantStringSerializer : KSerializer<String?> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("AidenTolerantString", PrimitiveKind.STRING).nullable
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: String?) {
         if (value == null) encoder.encodeNull() else encoder.encodeString(value)
     }
@@ -2679,6 +2682,7 @@ object AidenTolerantTrueSerializer : KSerializer<Boolean?> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("AidenTolerantTrue", PrimitiveKind.BOOLEAN).nullable
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: Boolean?) {
         if (value == true) encoder.encodeBoolean(true) else encoder.encodeNull()
     }
@@ -2696,6 +2700,7 @@ object AidenTolerantInstantSerializer : KSerializer<Instant?> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("AidenTolerantInstant", PrimitiveKind.STRING).nullable
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: Instant?) {
         if (value == null) encoder.encodeNull()
         else encoder.encodeString(InstantIso8601Serializer.millisecondFormat.format(value))
@@ -2712,6 +2717,7 @@ object AidenTolerantPositiveIntSerializer : KSerializer<Int?> {
     override val descriptor: SerialDescriptor =
         PrimitiveSerialDescriptor("AidenTolerantPositiveInt", PrimitiveKind.INT).nullable
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     override fun serialize(encoder: Encoder, value: Int?) {
         if (value == null) encoder.encodeNull() else encoder.encodeInt(value)
     }

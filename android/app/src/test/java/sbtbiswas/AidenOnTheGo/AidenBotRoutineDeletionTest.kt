@@ -144,7 +144,7 @@ class AidenBotRoutineDeletionTest {
         assertNull(controller.state.value.pending);assertNull(controller.state.value.pendingStop);assertNull(controller.state.value.settings)
         assertNotSame(controller,phone.pairingMemo("peers:bot_planner"){Any()})
         assertEquals("Another Bot",unrelated.read());assertEquals("Other host",elsewhere.read())
-        gate!!.complete(Unit);held.join();controller.load();controller.retry();controller.stop();assertEquals(3,calls)
+        gate.complete(Unit);held.join();controller.load();controller.retry();controller.stop();assertEquals(3,calls)
         assertNull(peerJournal("bot_planner|settings").read());assertNull(controller.state.value.settings)
     }
 

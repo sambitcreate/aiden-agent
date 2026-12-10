@@ -182,11 +182,11 @@ class AidenScheduledRunNotifier(context: Context) {
             // neither replay history nor permanently skip runs. All returned
             // ids are marked delivered so nothing storms.
             delivered.addAll(feed.notifications.sortedBy { it.finishedAt }.map { it.id })
-            preferences.edit()
-                .putLong(cursorKey, feed.serverNow.toEpochMilli())
-                .putString(deliveredOrderKey, delivered.toList().takeLast(MAX_DELIVERED_IDS).joinToString("\n"))
-                .remove(deliveredKey)
-                .apply()
+            preferences.edit {
+                putLong(cursorKey, feed.serverNow.toEpochMilli())
+                putString(deliveredOrderKey, delivered.toList().takeLast(MAX_DELIVERED_IDS).joinToString("\n"))
+                remove(deliveredKey)
+            }
             return
         }
         // Cursor advances only past CONTIGUOUSLY handled items (oldest first):
@@ -203,11 +203,11 @@ class AidenScheduledRunNotifier(context: Context) {
             delivered.add(item.id)
             nextCursor = item.finishedAt.toEpochMilli()
         }
-        preferences.edit()
-            .putLong(cursorKey, nextCursor)
-            .putString(deliveredOrderKey, delivered.toList().takeLast(MAX_DELIVERED_IDS).joinToString("\n"))
-            .remove(deliveredKey)
-            .apply()
+        preferences.edit {
+            putLong(cursorKey, nextCursor)
+            putString(deliveredOrderKey, delivered.toList().takeLast(MAX_DELIVERED_IDS).joinToString("\n"))
+            remove(deliveredKey)
+        }
     }
 
     private val botDelivery = AidenBotRoutineNotificationDelivery(

@@ -182,7 +182,7 @@ class AidenBotUxRevision61ContractTest {
             )
         )
         assertFalse(reviewer.card!!.hasAllow)
-        assertEquals(AidenApprovalCard.ALLOW_ON_MAC, reviewer.card!!.allowOnMac)
+        assertEquals(AidenApprovalCard.ALLOW_ON_MAC, reviewer.card.allowOnMac)
 
         // A task card on a phone that may answer but not write schedules: Deny stays, the allows go, and it says why.
         val task = clientStreamApproval(samples.getValue("complete").jsonObject.with("toolName" to JsonPrimitive("schedule_task")))
@@ -195,8 +195,8 @@ class AidenBotUxRevision61ContractTest {
         )
         assertTrue(noScheduleWrite.canRespond)
         assertEquals(listOf("Deny"), noScheduleWrite.card!!.buttons.map { it.label })
-        assertNotNull(noScheduleWrite.card!!.button(AidenApprovalDecision.DENY))
-        assertEquals(AidenApprovalCard.SCHEDULE_WRITE_REQUIRED, noScheduleWrite.card!!.allowOnMac)
+        assertNotNull(noScheduleWrite.card.button(AidenApprovalDecision.DENY))
+        assertEquals(AidenApprovalCard.SCHEDULE_WRITE_REQUIRED, noScheduleWrite.card.allowOnMac)
 
         val disagreeing = listOf(
             samples.getValue("denyOnly").jsonObject.with("canAllow" to JsonPrimitive(true)),

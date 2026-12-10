@@ -15,9 +15,11 @@ import sbtbiswas.AidenOnTheGo.models.AidenBotMessaging
 
 /** Revision 61's client-only pieces: they change this phone's screens, never the wire. */
 class AidenBotClientOnlyUxTest {
+    private val lenientJson = Json { ignoreUnknownKeys = true }
+
     private val catalog by lazy {
         val text = requireNotNull(javaClass.classLoader?.getResourceAsStream("contract.json")).bufferedReader().use { it.readText() }
-        Json { ignoreUnknownKeys = true }.decodeFromString<AidenRemoteContractFixture>(text).botCapabilityCatalog
+        lenientJson.decodeFromString<AidenRemoteContractFixture>(text).botCapabilityCatalog
     }
 
     @Test

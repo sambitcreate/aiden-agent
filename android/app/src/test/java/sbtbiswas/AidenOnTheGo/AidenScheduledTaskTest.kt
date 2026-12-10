@@ -301,11 +301,13 @@ class AidenScheduledTaskTest {
         assertNull(cache.load("instance_1"))
     }
 
+    private val lenientJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
     @Test
     fun testScheduledRunNotificationValidationAndSharedFixture() {
         val stream = javaClass.classLoader?.getResourceAsStream("contract.json")
             ?: throw IllegalStateException("Resource contract.json not found")
-        val fixture = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val fixture = lenientJson
             .decodeFromString<AidenRemoteContractFixture>(stream.bufferedReader().use { it.readText() })
         val notification = fixture.scheduleRunNotification ?: throw AssertionError("fixture notification missing")
         assertEquals("Morning review", notification.taskName)

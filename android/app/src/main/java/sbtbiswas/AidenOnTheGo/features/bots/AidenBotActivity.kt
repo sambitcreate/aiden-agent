@@ -51,7 +51,7 @@ import sbtbiswas.AidenOnTheGo.ui.theme.aidenReduceMotion
  * The status line's words and marks (spec §5), in §5's order. Kept in step with
  * `renderer/shared/bot-activity.ts` and iOS by the shared fixture's `botActivity.phases`.
  */
-enum class AidenBotActivityPhase(val id: String, @StringRes val word: Int, val mark: AidenActivityMarkKind) {
+enum class AidenBotActivityPhase(val id: String, @param:StringRes val word: Int, val mark: AidenActivityMarkKind) {
     PREPARING("preparing", R.string.bot_activity_preparing, AidenActivityMarkKind.BOUNCE),
     THINKING("thinking", R.string.bot_activity_thinking, AidenActivityMarkKind.TRI_STEP),
     READING("reading", R.string.bot_activity_reading, AidenActivityMarkKind.SCAN_GRID),

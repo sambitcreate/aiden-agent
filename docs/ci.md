@@ -274,8 +274,13 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
 - Android retains unit tests, lint, test compilation and emulator coverage, with
   Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. Hosted iOS compilation is not
-  physical-device XCTest acceptance.
+  enabled and APK publication only on main. `android/app/build.gradle.kts`
+  enforces `allWarningsAsErrors = true` for Kotlin compilation and
+  `abortOnError = true`, `warningsAsErrors = true`, and `checkDependencies = true`
+  for Android Lint (keeping remote dependency version checks
+  `AndroidGradlePluginVersion`, `GradleDependency`, and `NewerVersionAvailable`
+  informational for offline determinism), guarded by `npm run test:ci-policy`.
+  Hosted iOS compilation is not physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
 reaches a changed path. A quoted path to a source file (`new URL("./x.tsx",

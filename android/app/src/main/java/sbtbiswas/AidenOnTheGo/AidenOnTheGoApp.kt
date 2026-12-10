@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import androidx.core.content.edit
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticArea
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticCode
 import sbtbiswas.AidenOnTheGo.diagnostics.AidenDiagnosticEvent
@@ -31,7 +32,7 @@ class AidenOnTheGoApp : Application() {
             val code = projectPriorTerminationReason(latest.reason) ?: return
             val preferences = getSharedPreferences("aiden_diagnostics", Context.MODE_PRIVATE)
             if (preferences.getLong("last_exit_timestamp", -1L) == latest.timestamp) return
-            preferences.edit().putLong("last_exit_timestamp", latest.timestamp).apply()
+            preferences.edit { putLong("last_exit_timestamp", latest.timestamp) }
             AidenDiagnostics.record(
                 AidenDiagnosticArea.PRIOR_TERMINATION,
                 AidenDiagnosticEvent.PRIOR_TERMINATION_OBSERVED,
