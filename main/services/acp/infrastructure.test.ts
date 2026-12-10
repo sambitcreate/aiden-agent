@@ -3,10 +3,11 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import test from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { agent, methods, ndJsonStream, RequestError } from "@agentclientprotocol/sdk";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -14,7 +15,7 @@ import { createDeviceAgentTools } from "../devices/device-tools.js";
 import { createTodoExtensionRuntime } from "../rpiv-todo/extension.js";
 import { aidenLoopbackPorts } from "../loopback-ports.js";
 import { buildChildEnvironment } from "./environment.js";
-import { AcpConnection } from "./connection.js";
+import { AcpConnection, agentErrorCode } from "./connection.js";
 import { redactSecrets } from "./errors.js";
 import { AcpMcpBridge, sanitizeSchema } from "./mcp-bridge.js";
 import { AcpPidLedger } from "./pid-ledger.js";
@@ -332,6 +333,99 @@ test("finished requests to a running agent are not kept alive until it exits", a
   const retained = signals.filter((signal) => signal.deref() !== undefined).length;
   assert.equal(agent.alive, true, "the agent is still running");
   assert.ok(retained <= 1, `${retained} finished requests are still retained by the running agent`);
+});
+
+test("AcpConnection normalizes empty responses, preserves agentErrorCode, and rejects terminal/* with -32601", async (t) => {
+  const fake = Object.assign(new EventEmitter(), {
+    pid: undefined,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+    kill(signal: NodeJS.Signals = "SIGTERM") {
+      fake.signalCode = signal;
+      fake.stdout.end();
+      setImmediate(() => fake.emit("exit", null, signal));
+      return true;
+    },
+  });
+  const child = new AcpProcess({
+    command: "agent",
+    args: [],
+    cwd: tempDir(),
+    env: {},
+    platform: "linux",
+    spawnImpl: (() => fake) as never,
+  });
+  const agentStream = ndJsonStream(
+    Writable.toWeb(fake.stdout) as WritableStream<Uint8Array>,
+    Readable.toWeb(fake.stdin) as ReadableStream<Uint8Array>,
+  );
+  const agentConn = agent()
+    .onRequest(methods.agent.authenticate, () => undefined)
+    .onRequest(methods.agent.session.load, () => undefined)
+    .onRequest(methods.agent.session.setMode, () => undefined)
+    .onRequest(methods.agent.logout, () => undefined)
+    .onRequest(methods.agent.session.resume, () => {
+      throw new RequestError(-32602, "Unknown session");
+    })
+    .connect(agentStream);
+  t.after(async () => {
+    agentConn.close();
+    await child.close();
+  });
+
+  const connection = new AcpConnection(child);
+
+  // Empty responses from agent handlers normalize to {}.
+  assert.deepEqual(await connection.authenticate("oauth-personal"), {});
+  assert.deepEqual(await connection.loadSession("s-1", "/tmp", []), {});
+  assert.deepEqual(await connection.setMode("s-1", "yolo"), {});
+  assert.deepEqual(await connection.logout(), {});
+
+  // JSON-RPC error codes survive AcpConnection error wrapping.
+  await assert.rejects(
+    () => connection.resumeSession("missing", "/tmp", []),
+    (error: unknown) => {
+      assert.equal(agentErrorCode(error), -32602);
+      return true;
+    },
+  );
+
+  // Disabled terminal/* requests return JSON-RPC -32601 (Method not found) instead of legacy stubs.
+  for (const call of [
+    () =>
+      agentConn.client.request(methods.client.terminal.create, {
+        sessionId: "s-1",
+        command: "echo",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.output, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.release, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.waitForExit, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.kill, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+  ]) {
+    await assert.rejects(call, (error: unknown) => {
+      assert.equal((error as { code?: unknown } | undefined)?.code, -32601);
+      return true;
+    });
+  }
 });
 
 test("the pid ledger only stops survivors still running the recorded binary", async () => {

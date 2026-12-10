@@ -6,9 +6,11 @@
  * caller's signal, and process exit, so no promise outlives the agent.
  */
 import {
-  ClientSideConnection,
+  client,
+  methods,
   ndJsonStream,
   PROTOCOL_VERSION,
+  type ClientConnection,
   type InitializeResponse,
   type LoadSessionResponse,
   type McpServer,
@@ -52,7 +54,7 @@ const NO_HANDLERS: AcpClientHandlers = {
 
 export class AcpConnection {
   private handlers: AcpClientHandlers;
-  private readonly connection: ClientSideConnection;
+  private readonly connection: ClientConnection;
   private readonly exitFailure: Promise<never>;
   /**
    * Callers waiting on the agent's exit. One subscriber on `exitFailure` fans
@@ -70,31 +72,30 @@ export class AcpConnection {
   ) {
     this.handlers = handlers;
     const stream = ndJsonStream(process.output, process.input);
-    this.connection = new ClientSideConnection(
-      () => ({
-        sessionUpdate: async (notification) => {
-          try {
-            this.handlers.onUpdate(notification);
-          } catch {
-            // A rendering failure must never break the protocol stream.
-          }
-        },
-        requestPermission: (request) => this.handlers.onPermission(request),
-        readTextFile: async (request) => {
-          if (!this.capabilities.fileSystem || !this.handlers.readTextFile) {
-            throw new AcpHarnessError("unavailable", "File access is not available.");
-          }
-          return this.handlers.readTextFile(request);
-        },
-        writeTextFile: async (request) => {
-          if (!this.capabilities.fileSystem || !this.handlers.writeTextFile) {
-            throw new AcpHarnessError("unavailable", "File access is not available.");
-          }
-          return this.handlers.writeTextFile(request);
-        },
-      }),
-      stream,
-    );
+    this.connection = client()
+      .onNotification(methods.client.session.update, ({ params }) => {
+        try {
+          this.handlers.onUpdate(params);
+        } catch {
+          // A rendering failure must never break the protocol stream.
+        }
+      })
+      .onRequest(methods.client.session.requestPermission, ({ params }) =>
+        this.handlers.onPermission(params),
+      )
+      .onRequest(methods.client.fs.readTextFile, async ({ params }) => {
+        if (!this.capabilities.fileSystem || !this.handlers.readTextFile) {
+          throw new AcpHarnessError("unavailable", "File access is not available.");
+        }
+        return this.handlers.readTextFile(params);
+      })
+      .onRequest(methods.client.fs.writeTextFile, async ({ params }) => {
+        if (!this.capabilities.fileSystem || !this.handlers.writeTextFile) {
+          throw new AcpHarnessError("unavailable", "File access is not available.");
+        }
+        return this.handlers.writeTextFile(params);
+      })
+      .connect(stream);
     this.exitFailure = process.exited.then((exit) => {
       const detail = exit.signal ? `signal ${exit.signal}` : `code ${exit.code ?? "unknown"}`;
       throw new AcpHarnessError("process_exit", `The agent stopped unexpectedly (${detail}).`);
@@ -137,7 +138,7 @@ export class AcpConnection {
   initialize(signal?: AbortSignal): Promise<InitializeResponse> {
     return this.request(
       () =>
-        this.connection.initialize({
+        this.connection.agent.request(methods.agent.initialize, {
           protocolVersion: PROTOCOL_VERSION,
           clientCapabilities: {
             fs: {
@@ -160,7 +161,7 @@ export class AcpConnection {
     timeoutMs = SESSION_TIMEOUT_MS,
   ): Promise<unknown> {
     return this.request(
-      () => this.connection.authenticate({ methodId }),
+      () => this.connection.agent.request(methods.agent.authenticate, { methodId }),
       timeoutMs,
       signal,
       "signing in",
@@ -173,7 +174,7 @@ export class AcpConnection {
     signal?: AbortSignal,
   ): Promise<NewSessionResponse> {
     return this.request(
-      () => this.connection.newSession({ cwd, mcpServers }),
+      () => this.connection.agent.request(methods.agent.session.new, { cwd, mcpServers }),
       SESSION_TIMEOUT_MS,
       signal,
       "starting a session",
@@ -187,7 +188,12 @@ export class AcpConnection {
     signal?: AbortSignal,
   ): Promise<ResumeSessionResponse> {
     return this.request(
-      () => this.connection.resumeSession({ sessionId, cwd, mcpServers }),
+      () =>
+        this.connection.agent.request(methods.agent.session.resume, {
+          sessionId,
+          cwd,
+          mcpServers,
+        }),
       SESSION_TIMEOUT_MS,
       signal,
       "resuming the session",
@@ -201,7 +207,12 @@ export class AcpConnection {
     signal?: AbortSignal,
   ): Promise<LoadSessionResponse> {
     return this.request(
-      () => this.connection.loadSession({ sessionId, cwd, mcpServers }),
+      () =>
+        this.connection.agent.request(methods.agent.session.load, {
+          sessionId,
+          cwd,
+          mcpServers,
+        }),
       SESSION_TIMEOUT_MS,
       signal,
       "loading the session",
@@ -215,7 +226,12 @@ export class AcpConnection {
     signal?: AbortSignal,
   ): Promise<unknown> {
     return this.request(
-      () => this.connection.setSessionConfigOption({ sessionId, configId, value }),
+      () =>
+        this.connection.agent.request(methods.agent.session.setConfigOption, {
+          sessionId,
+          configId,
+          value,
+        }),
       SESSION_TIMEOUT_MS,
       signal,
       "changing a session setting",
@@ -224,7 +240,7 @@ export class AcpConnection {
 
   setMode(sessionId: string, modeId: string, signal?: AbortSignal): Promise<unknown> {
     return this.request(
-      () => this.connection.setSessionMode({ sessionId, modeId }),
+      () => this.connection.agent.request(methods.agent.session.setMode, { sessionId, modeId }),
       SESSION_TIMEOUT_MS,
       signal,
       "changing the session mode",
@@ -233,19 +249,21 @@ export class AcpConnection {
 
   /** No deadline: a turn may legitimately run for a long time. */
   prompt(request: PromptRequest): Promise<PromptResponse> {
-    return this.raceExit(this.connection.prompt(request)).catch((error: unknown) =>
-      this.preferExitError(error),
-    );
+    return this.raceExit(
+      this.connection.agent.request(methods.agent.session.prompt, request),
+    ).catch((error: unknown) => this.preferExitError(error));
   }
 
   async cancel(sessionId: string): Promise<void> {
     if (!this.process.alive) return;
-    await this.raceExit(this.connection.cancel({ sessionId })).catch(() => undefined);
+    await this.raceExit(
+      this.connection.agent.notify(methods.agent.session.cancel, { sessionId }),
+    ).catch(() => undefined);
   }
 
   logout(signal?: AbortSignal): Promise<unknown> {
     return this.request(
-      () => this.connection.logout({}),
+      () => this.connection.agent.request(methods.agent.logout, {}),
       SESSION_TIMEOUT_MS,
       signal,
       "signing out",
