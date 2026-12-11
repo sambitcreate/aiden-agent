@@ -222,16 +222,18 @@ export function AppControlsPanel({ panel, chatId }: { panel: AppControlPanel; ch
     return () => observer.disconnect();
   }, []);
   React.useEffect(() => {
-    owner.current += 1;
+    // A save belongs to the card even when scrolling takes it out of view.
+    return () => {
+      owner.current += 1;
+    };
+  }, [chatId, panel.id]);
+  React.useEffect(() => {
     if (!visible) return;
     void refresh();
     const unsubscribe = appControlsApi.onChanged(() => {
       void refresh();
     });
-    return () => {
-      owner.current += 1;
-      unsubscribe();
-    };
+    return unsubscribe;
   }, [refresh, visible]);
   const apply = React.useCallback(
     async (operation: AppControlOperation) => {
