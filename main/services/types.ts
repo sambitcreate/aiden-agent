@@ -379,6 +379,10 @@ export interface ChatError {
   chat?: Chat;
   undeliveredGuidance?: string[];
 }
-export const MAX_CONFIG_ID_LENGTH = 256;
-export const MAX_PROVIDER_BASE_URL_LENGTH = 4_096;
-export const MAX_PROVIDER_KEY_LENGTH = 1_048_576;
+// Keep a runtime value in the shared chunk when esbuild splits the lazy provider handlers.
+export const { MAX_CONFIG_ID_LENGTH, MAX_PROVIDER_BASE_URL_LENGTH, MAX_PROVIDER_KEY_LENGTH } =
+  Object.freeze({
+    MAX_CONFIG_ID_LENGTH: 256,
+    MAX_PROVIDER_BASE_URL_LENGTH: 4_096,
+    MAX_PROVIDER_KEY_LENGTH: 1_048_576,
+  });
