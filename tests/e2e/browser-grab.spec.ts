@@ -354,17 +354,25 @@ test("grabbing a React element attaches an inspectable chip, masks secrets, and 
       timeout: 30_000,
     });
 
-    const completion = [...lmStudio.requests]
-      .reverse()
-      .find((req) => req.url === "/v1/chat/completions");
-    expect(completion).toBeDefined();
-    const body = completion!.body as {
-      messages: Array<{
-        role: string;
-        content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
-      }>;
+    // Title generation also calls this endpoint. Match the user turn carrying the grab.
+    type Message = {
+      role: string;
+      content: string | Array<{ type: string; text?: string; image_url?: { url: string } }>;
     };
-    const lastUser = [...body.messages].reverse().find((msg) => msg.role === "user");
+    const lastUser = lmStudio.requests
+      .filter((request) => request.url === "/v1/chat/completions")
+      .map((request) =>
+        (request.body as { messages: Message[] }).messages
+          .filter((msg) => msg.role === "user")
+          .at(-1),
+      )
+      .find(
+        (msg) =>
+          Array.isArray(msg?.content) &&
+          msg.content.some(
+            (part) => part.type === "text" && part.text?.includes("<attached-browser-elements>"),
+          ),
+      );
     expect(lastUser).toBeDefined();
     expect(Array.isArray(lastUser!.content)).toBe(true);
     const parts = lastUser!.content as Array<{
@@ -376,7 +384,6 @@ test("grabbing a React element attaches an inspectable chip, masks secrets, and 
       .filter((part) => part.type === "text")
       .map((part) => part.text ?? "")
       .join("\n");
-    expect(textPart).toContain("<attached-browser-elements>");
     expect(textPart).toContain("<LandingHeroClient />");
     expect(textPart).toContain("src/components/LandingHeroClient.tsx:42:7");
     expect(textPart).toContain("- Thumbnail: attached cropped screenshot");
