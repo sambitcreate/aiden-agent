@@ -145,6 +145,42 @@ describe("findTurnCardMatches", () => {
       { cardIndex: 1, localIndex: 0 },
     ]);
   });
+
+  it("ignores markdown link URLs and suppressed pre-tool narration so matches reflect visible text", () => {
+    const narration = "Let me check hidden-narration first.";
+    const answer = "See [Aiden Docs](https://example.com/secret-path) for details.";
+    const cards = buildTurnCards([
+      userMsg("u1", "Where are the docs?"),
+      assistantMsg("a1", `${narration}\n\n${answer}`, {
+        timeline: {
+          version: 3,
+          generationId: "gen-find",
+          status: "completed",
+          startedAt: 1,
+          finishedAt: 2,
+          steps: [
+            {
+              id: "step-1",
+              order: 0,
+              kind: "tool",
+              toolCallId: "tc-1",
+              toolName: "read",
+              label: "Read docs",
+              status: "completed",
+              startedAt: 1,
+              updatedAt: 2,
+              finishedAt: 2,
+              contentOffset: narration.length,
+            },
+          ],
+        },
+      }),
+    ]);
+
+    assert.deepEqual(findTurnCardMatches(cards, "example.com"), []);
+    assert.deepEqual(findTurnCardMatches(cards, "hidden-narration"), []);
+    assert.deepEqual(findTurnCardMatches(cards, "Aiden Docs"), [{ cardIndex: 0, localIndex: 0 }]);
+  });
 });
 
 describe("decideWheelTurnStep", () => {

@@ -96,6 +96,8 @@ test("ArrowUp and ArrowDown step turns only in chat focus, never in inputs or si
 
   fireEvent.keyDown(window, { key: "ArrowUp" });
   assert.equal(deck.dataset.activeTurnIndex, "1");
+  const card = document.querySelector("[data-turn-card]") as HTMLElement;
+  assert.equal(card.dataset.turnDirection, undefined);
 
   // Typing arrows inside an input must not flip cards.
   const input = screen.getByLabelText("Draft box");
@@ -138,4 +140,28 @@ test("sending a new prompt auto-snaps from tail to the new turn card", () => {
 
   assert.equal(deck.dataset.activeTurnIndex, "3");
   assert.ok(screen.getByText("Fourth prompt"));
+});
+
+test("exposes delegated fork context targets on user and assistant rows when fork is enabled", () => {
+  render(
+    <TurnDeck
+      chatId="chat-fork"
+      messages={threeTurns()}
+      subagentsEnabled={false}
+      onOpenSubagent={() => undefined}
+      onFork={() => undefined}
+      onForkWithSummary={() => undefined}
+    />,
+  );
+
+  const userTarget = document.querySelector('[data-fork-message-id="u3"]') as HTMLElement | null;
+  const assistantTarget = document.querySelector(
+    '[data-fork-message-id="a3"]',
+  ) as HTMLElement | null;
+  assert.ok(userTarget);
+  assert.equal(userTarget.dataset.forkKind, "edit");
+  assert.equal(userTarget.dataset.forkHasSummary, "true");
+  assert.ok(assistantTarget);
+  assert.equal(assistantTarget.dataset.forkKind, "fork");
+  assert.equal(assistantTarget.dataset.forkHasSummary, "true");
 });

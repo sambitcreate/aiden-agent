@@ -364,6 +364,7 @@ export interface AssistantBubbleProps {
   onRetryUsageLimit?: () => void;
   imageActions?: MessageImageActions;
   onOpenSubagent?: (runId: string, trigger: HTMLButtonElement) => void;
+  onOpenRecording?: (recordingId: string) => void;
   readAloud?: ReadAloudActionProps;
   footer?: React.ReactNode;
   fork?: MessageForkAction;
@@ -401,6 +402,7 @@ export const AssistantBubble = React.memo(function AssistantBubble({
   onRetryUsageLimit,
   imageActions,
   onOpenSubagent,
+  onOpenRecording,
   readAloud,
   footer,
   fork,
@@ -530,6 +532,7 @@ export const AssistantBubble = React.memo(function AssistantBubble({
               timeline={timeline}
               imageActions={imageActions}
               onOpenSubagent={onOpenSubagent}
+              onOpenRecording={onOpenRecording}
               onInspectWork={hasTraceableWork ? openTrace : undefined}
               compact={compact}
               expanded={shelfExpanded}
@@ -612,6 +615,7 @@ export const AssistantBubble = React.memo(function AssistantBubble({
               timeline={timeline}
               imageActions={imageActions}
               onOpenSubagent={onOpenSubagent}
+              onOpenRecording={onOpenRecording}
               onInspectWork={hasTraceableWork ? openTrace : undefined}
               compact={compact}
               expanded={shelfExpanded}

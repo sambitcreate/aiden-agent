@@ -8,6 +8,8 @@ import {
   READ_ONLY_TOOLS,
   normalizeWorkspaceRelativePath,
 } from "./turn-outcomes";
+import { foldChatFindText } from "./chat-find";
+import { assistantPresentationRows } from "./assistant-message-presentation";
 
 export type TurnDotKind = "live" | "issue" | "diff" | "media" | "plain";
 
@@ -93,26 +95,79 @@ const foldedSearchTextCache = new WeakMap<ChatMessage, string>();
 
 const PLAIN_DOT: DotSummary = { dotKind: "plain" };
 
-function foldCaseFast(text: string): string {
-  // Fast ASCII path avoids expensive ICU locale casing on 99% of chat prose.
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) > 0x7f) return text.toLocaleLowerCase();
+function stripMarkdownToVisibleText(markdown: string): string {
+  return (
+    markdown
+      // Drop reference link definitions (invisible in rendered Markdown).
+      .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gmu, "")
+      // Keep alt text from images, drop URLs.
+      .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+      // Keep visible label from inline links, drop URLs/titles.
+      .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+      // Keep visible label from reference links.
+      .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
+      // Drop fenced code block delimiters while keeping the code body.
+      .replace(/^[ \t]*(?:```|~~~)[^\n]*$/gmu, "")
+      // Remove inline formatting markers.
+      .replace(/`([^`]+)`/gu, "$1")
+      .replace(/\*\*([^*]+)\*\*/gu, "$1")
+      .replace(/__([^_]+)__/gu, "$1")
+      .replace(/~~([^~]+)~~/gu, "$1")
+      // Strip leading heading or blockquote syntax.
+      .replace(/^[ \t]*(?:#{1,6}\s+|>\s?)/gmu, "")
+  );
+}
+
+function visibleMessageContent(message: ChatMessage): string {
+  if (!message.content) return "";
+  if (message.role !== "assistant") return message.content;
+  let source = message.content;
+  if (message.timeline?.steps.length) {
+    const rows = assistantPresentationRows(message.content, message.timeline, "");
+    if (rows && rows.length > 0) {
+      let lastNonTextIndex = -1;
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        if (rows[i]!.kind !== "text") {
+          lastNonTextIndex = i;
+          break;
+        }
+      }
+      if (lastNonTextIndex !== -1) {
+        let tailText = "";
+        for (let i = lastNonTextIndex + 1; i < rows.length; i += 1) {
+          const row = rows[i]!;
+          if (row.kind === "text") tailText += row.content;
+        }
+        if (/\S/u.test(tailText)) {
+          source = tailText;
+        } else {
+          for (let i = lastNonTextIndex - 1; i >= 0; i -= 1) {
+            const row = rows[i]!;
+            if (row.kind === "text" && /\S/u.test(row.content)) {
+              source = row.content;
+              break;
+            }
+          }
+        }
+      }
+    }
   }
-  return text.toLowerCase();
+  return stripMarkdownToVisibleText(source);
 }
 
 function foldedMessageText(message: ChatMessage): string {
   const hit = foldedSearchTextCache.get(message);
   if (hit !== undefined) return hit;
   const parts: string[] = [];
-  if (message.content) parts.push(message.content);
+  const visible = visibleMessageContent(message);
+  if (visible) parts.push(visible);
   for (const visual of message.uiVisuals ?? []) {
     if (visual.title) parts.push(visual.title);
   }
   for (const artifact of message.htmlArtifacts ?? []) {
     if (artifact.title) parts.push(artifact.title);
   }
-  const folded = parts.length > 0 ? foldCaseFast(parts.join("\n")) : "";
+  const folded = parts.length > 0 ? foldChatFindText(parts.join("\n")) : "";
   foldedSearchTextCache.set(message, folded);
   return folded;
 }
@@ -404,7 +459,7 @@ export function findTurnCardMatches(
 ): TurnCardMatch[] {
   const trimmed = rawQuery.trim();
   if (!trimmed) return [];
-  const needle = foldCaseFast(trimmed);
+  const needle = foldChatFindText(trimmed);
   const out: TurnCardMatch[] = [];
   for (let cardIndex = 0; cardIndex < cards.length && out.length < limit; cardIndex += 1) {
     const card = cards[cardIndex]!;

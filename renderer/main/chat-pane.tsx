@@ -144,8 +144,11 @@ import {
   useLiveTurnPhase,
 } from "../lib/live-turn-store";
 import { MessageList, type LiveTurnMessageListContext } from "../components/message-list";
-import { TurnDeck } from "../components/turn-deck";
 import { buildTurnCards } from "../lib/turn-deck";
+
+const LazyTurnDeck = React.lazy(() =>
+  import("../components/turn-deck").then((module) => ({ default: module.TurnDeck })),
+);
 import { useAppearancePreference } from "../lib/use-appearance-preference";
 import { KeepVisualChatContext } from "../lib/visual-menu-actions";
 import { useReadAloud } from "../lib/tts-client";
@@ -5582,43 +5585,45 @@ export function ChatPane({ chatId }: { chatId: string }) {
                 over the panel. The strip it leaves visible still shows them. */}
             <DismissHoverSurfaces when={transcriptUnderFloatingPanel}>
               {isCardDeck ? (
-                <TurnDeck
-                  key={chatId}
-                  chatId={chatId}
-                  {...(leadChatMessageLabel ? { leadChatLabel: leadChatMessageLabel } : {})}
-                  messages={messages}
-                  draftWorktreeSend={worktreeSend}
-                  draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
-                  liveTurnStore={liveTurnStore}
-                  liveTurnContext={liveTurnContext}
-                  onStreamHandoffComplete={handleStreamHandoffComplete}
-                  backgroundSubagents={
-                    environmentSubagents.subagents.chatId === chatId
-                      ? environmentSubagents.subagents.backgroundSnapshots
-                      : undefined
-                  }
-                  subagentsEnabled={environmentPanel.subagentsEnabled}
-                  onOpenSubagent={environmentPanel.openSubagent}
-                  onVisualPrompt={handleVisualPrompt}
-                  visualFollowUpBusy={visualPromptBusy}
-                  jumpToTurn={turnJump}
-                  onRetryUsageLimit={handleRetryUsageLimit}
-                  readAloudMessageId={readAloudCandidateId}
-                  failureActions={failureActions}
-                  interruptedReply={interruptedReply}
-                  readAloud={readAloudProps}
-                  onFork={forkFromTranscript}
-                  forkDisabledReason={forkDisabledReason}
-                  onForkWithSummary={handleForkWithSummary}
-                  forkSummary={turnDeckForkSummary}
-                  error={
-                    imageArtifactRecoveryUnavailable
-                      ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
-                      : imageArtifactRecoveryPending
-                        ? "A visual artifact could not be recovered. Delete this chat to discard it before continuing."
-                        : null
-                  }
-                />
+                <React.Suspense fallback={null}>
+                  <LazyTurnDeck
+                    key={chatId}
+                    chatId={chatId}
+                    {...(leadChatMessageLabel ? { leadChatLabel: leadChatMessageLabel } : {})}
+                    messages={messages}
+                    draftWorktreeSend={worktreeSend}
+                    draftWorktreeGrabbedElements={draftWorktreeGrabbedElements}
+                    liveTurnStore={liveTurnStore}
+                    liveTurnContext={liveTurnContext}
+                    onStreamHandoffComplete={handleStreamHandoffComplete}
+                    backgroundSubagents={
+                      environmentSubagents.subagents.chatId === chatId
+                        ? environmentSubagents.subagents.backgroundSnapshots
+                        : undefined
+                    }
+                    subagentsEnabled={environmentPanel.subagentsEnabled}
+                    onOpenSubagent={environmentPanel.openSubagent}
+                    onVisualPrompt={handleVisualPrompt}
+                    visualFollowUpBusy={visualPromptBusy}
+                    jumpToTurn={turnJump}
+                    onRetryUsageLimit={handleRetryUsageLimit}
+                    readAloudMessageId={readAloudCandidateId}
+                    failureActions={failureActions}
+                    interruptedReply={interruptedReply}
+                    readAloud={readAloudProps}
+                    onFork={forkFromTranscript}
+                    forkDisabledReason={forkDisabledReason}
+                    onForkWithSummary={handleForkWithSummary}
+                    forkSummary={turnDeckForkSummary}
+                    error={
+                      imageArtifactRecoveryUnavailable
+                        ? VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE
+                        : imageArtifactRecoveryPending
+                          ? "A visual artifact could not be recovered. Delete this chat to discard it before continuing."
+                          : null
+                    }
+                  />
+                </React.Suspense>
               ) : (
                 <MessageList
                   key={chatId}

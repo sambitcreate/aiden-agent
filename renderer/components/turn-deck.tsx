@@ -12,7 +12,13 @@ import { BrowserRecordingCard } from "./browser-recording-card";
 import { ImageScanPlaceholder, useImageGenerationSlots } from "./image-generation-placeholder";
 import { WebExtractRecap } from "./web-extract-recap";
 import { DraftWorktreeSendStatus } from "./draft-worktree-send-view";
-import { ForkDisabledReasonContext, type MessageForkAction } from "./fork-message-button";
+import {
+  DelegatedForkContextMenu,
+  ForkDisabledReasonContext,
+  type DelegatedForkMenuHandle,
+  type MessageForkAction,
+} from "./fork-message-button";
+import { openContextMenuFromKeyboard } from "../lib/keyboard-context-menu";
 import { McpAppSlot, McpAppsTranscriptProvider } from "./mcp-app-frame";
 import { TurnFooter } from "./turn-footer";
 import {
@@ -939,7 +945,8 @@ export const TurnDeck = React.memo(function TurnDeck({
       setNav((current) => {
         const next = Math.max(0, Math.min(cardCountRef.current - 1, current.index + delta));
         if (next === current.index) return current;
-        return { index: next, dir: delta > 0 ? "down" : "up" };
+        // Routine keyboard stepping lands immediately with zero entrance motion.
+        return { index: next, dir: null };
       });
     };
 
@@ -1098,7 +1105,9 @@ export const TurnDeck = React.memo(function TurnDeck({
           />
         ))}
         {recordings.map((step) => (
-          <BrowserRecordingCard key={`rec-${step.id}`} recording={step.recording} />
+          <div key={`rec-${step.id}`} data-turn-recording={step.recording.id}>
+            <BrowserRecordingCard recording={step.recording} />
+          </div>
         ))}
         {questionnaires.map((step) => (
           <AskUserQuestionRecap key={`q-${step.id}`} recap={step.questionnaire} />
@@ -1200,6 +1209,56 @@ export const TurnDeck = React.memo(function TurnDeck({
       activeCard?.userMessage?.id === forkSummary.afterMessageId),
   );
 
+  const forkMenuHandlerRef = React.useRef<DelegatedForkMenuHandle | null>(null);
+  const forkEnabled = Boolean(onFork);
+  const onForkRef = React.useRef(onFork);
+  const onForkWithSummaryRef = React.useRef(onForkWithSummary);
+  onForkRef.current = onFork;
+  onForkWithSummaryRef.current = onForkWithSummary;
+  const stableOnFork = React.useCallback((messageId: string, position: ChatForkPosition) => {
+    onForkRef.current?.(messageId, position);
+  }, []);
+  const stableOnForkWithSummary = React.useCallback(
+    (messageId: string, position: ChatForkPosition) => {
+      onForkWithSummaryRef.current?.(messageId, position);
+    },
+    [],
+  );
+  const handleTranscriptContextMenu = React.useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      if (!event.defaultPrevented) forkMenuHandlerRef.current?.openFromEvent(event);
+    },
+    [],
+  );
+  const handleTranscriptKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (
+        !event.defaultPrevented &&
+        event.target instanceof Element &&
+        event.target.closest("[data-fork-message-id]")
+      ) {
+        openContextMenuFromKeyboard(event);
+      }
+    },
+    [],
+  );
+  const handleOpenRecording = React.useCallback((recordingId: string) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(recordingId)
+        : recordingId.replace(/["\\]/gu, "\\$&");
+    const container = stage.querySelector<HTMLElement>(`[data-turn-recording="${escaped}"]`);
+    if (!container) return;
+    const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
+    container.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+    const focusable = container.querySelector<HTMLElement>(
+      "button, video, [tabindex]:not([tabindex='-1'])",
+    );
+    focusable?.focus({ preventScroll: true });
+  }, []);
+
   return (
     <VisualFollowUpBusyContext.Provider value={visualFollowUpBusy}>
       <ForkDisabledReasonContext.Provider value={forkDisabledReason ?? null}>
@@ -1211,6 +1270,8 @@ export const TurnDeck = React.memo(function TurnDeck({
           <MessageAttachmentPreviewProvider>
             <div
               ref={stageRef}
+              onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
+              onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
               data-turn-deck=""
               data-live-content="chat"
               data-subagent-chip-focus-scope="true"
@@ -1309,7 +1370,13 @@ export const TurnDeck = React.memo(function TurnDeck({
                       )}
                     >
                       {activeCard.userMessage ? (
-                        <div data-live-item="" className="max-h-[40%] shrink-0 overflow-y-auto">
+                        <div
+                          data-live-item=""
+                          data-fork-message-id={userFork ? activeCard.userMessage.id : undefined}
+                          data-fork-kind={userFork ? "edit" : undefined}
+                          data-fork-has-summary={userFork?.onForkWithSummary ? "true" : undefined}
+                          className="max-h-[40%] shrink-0 overflow-y-auto"
+                        >
                           <SafeMessageBubble
                             imageScope={chatId}
                             role="user"
@@ -1352,33 +1419,45 @@ export const TurnDeck = React.memo(function TurnDeck({
                           onShelfExpandedChange={handleActiveShelfExpandedChange}
                         />
                       ) : activeCard.assistantMessage ? (
-                        <AssistantBubble
-                          imageScope={chatId}
-                          content={activeCard.assistantMessage.content}
-                          timeline={activeCard.assistantMessage.timeline}
-                          reasoning={activeCard.assistantMessage.reasoning}
-                          attachments={settledAttachments}
-                          subagents={activeTurnSubagents}
-                          subagentReference={
-                            subagentsEnabled ? activeCard.assistantMessage.subagents : undefined
+                        <div
+                          data-fork-message-id={
+                            assistantFork ? activeCard.assistantMessage.id : undefined
                           }
-                          imageActions={imageActions}
-                          onOpenSubagent={onOpenSubagent}
-                          readAloud={
-                            readAloud && readAloudMessageId === activeCard.assistantMessage.id
-                              ? readAloud
-                              : undefined
+                          data-fork-kind={assistantFork ? "fork" : undefined}
+                          data-fork-has-summary={
+                            assistantFork?.onForkWithSummary ? "true" : undefined
                           }
-                          footer={settledFooter}
-                          fork={assistantFork}
-                          extraContent={extraContent}
-                          scrollableBody
-                          compact={compact}
-                          traceOpen={activeTraceOpen}
-                          onTraceOpenChange={handleActiveTraceOpenChange}
-                          shelfExpanded={activeShelfExpanded}
-                          onShelfExpandedChange={handleActiveShelfExpandedChange}
-                        />
+                          className="flex min-h-0 max-h-full flex-1 flex-col"
+                        >
+                          <AssistantBubble
+                            imageScope={chatId}
+                            content={activeCard.assistantMessage.content}
+                            timeline={activeCard.assistantMessage.timeline}
+                            reasoning={activeCard.assistantMessage.reasoning}
+                            attachments={settledAttachments}
+                            subagents={activeTurnSubagents}
+                            subagentReference={
+                              subagentsEnabled ? activeCard.assistantMessage.subagents : undefined
+                            }
+                            imageActions={imageActions}
+                            onOpenSubagent={onOpenSubagent}
+                            onOpenRecording={handleOpenRecording}
+                            readAloud={
+                              readAloud && readAloudMessageId === activeCard.assistantMessage.id
+                                ? readAloud
+                                : undefined
+                            }
+                            footer={settledFooter}
+                            fork={assistantFork}
+                            extraContent={extraContent}
+                            scrollableBody
+                            compact={compact}
+                            traceOpen={activeTraceOpen}
+                            onTraceOpenChange={handleActiveTraceOpenChange}
+                            shelfExpanded={activeShelfExpanded}
+                            onShelfExpandedChange={handleActiveShelfExpandedChange}
+                          />
+                        </div>
                       ) : null}
 
                       {activeCard.notices.map((noticeMsg) =>
@@ -1460,6 +1539,13 @@ export const TurnDeck = React.memo(function TurnDeck({
                 ) : null}
               </div>
             </div>
+            <DelegatedForkContextMenu
+              enabled={forkEnabled}
+              transcriptRef={stageRef}
+              handlerRef={forkMenuHandlerRef}
+              onFork={stableOnFork}
+              onForkWithSummary={onForkWithSummary ? stableOnForkWithSummary : undefined}
+            />
           </MessageAttachmentPreviewProvider>
         </McpAppsTranscriptProvider>
       </ForkDisabledReasonContext.Provider>

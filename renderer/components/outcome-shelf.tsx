@@ -525,6 +525,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
 
             if (item.kind === "recording") {
               const duration = formatDurationShort(item.recording.durationMs);
+              const actionLabel = onOpenRecording ? "Open clip" : "Inspect";
               return (
                 <button
                   key={item.id}
@@ -548,7 +549,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                     </span>
                   </div>
                   <span className="font-mono text-mini tabular-nums text-tertiary">
-                    {duration ? `${duration} · Open clip` : "Open clip"}
+                    {duration ? `${duration} · ${actionLabel}` : actionLabel}
                   </span>
                 </button>
               );

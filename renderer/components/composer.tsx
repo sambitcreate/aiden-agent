@@ -3782,7 +3782,7 @@ export const Composer = React.memo(function Composer({
                       disabled={composerInputLocked}
                       onClick={() => removeAttachment(a.id)}
                       aria-label={`Remove ${a.name}`}
-                      className="no-squircle grid size-6 shrink-0 place-items-center rounded-sm text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
+                      className="no-squircle -my-1.5 -mr-1 grid size-10 shrink-0 place-items-center rounded-sm text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
                     >
                       <X aria-hidden="true" className="size-3.5" />
                     </button>
