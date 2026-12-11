@@ -4,6 +4,7 @@
 import type { AgentNoticeV1 } from "./agent-notices.js";
 import type { ChatUiVisualV1 } from "./aiden-ui/types.js";
 import type { AppControlPanel } from "./app-controls.js";
+import type { AppProposalRef } from "./app-proposals.js";
 import type { InlineVisualsMode } from "./appearance.js";
 import type { AssistantTurnStatsV1 } from "./assistant-turn-stats.js";
 import type { GrabbedElementContextV1 } from "./browser-element-grab.js";
@@ -77,6 +78,8 @@ export interface ChatMessage {
   attachments?: Attachment[];
   /** Interactive HTML artifacts; bytes remain in the generative-ui store. */
   appPanels?: AppControlPanel[];
+  /** Host-owned 1-click proposal cards (MCP, Providers, Workspaces, Bots, etc.). */
+  appProposals?: AppProposalRef[];
   htmlArtifacts?: ChatHtmlArtifactV1[];
   /** Producing tool call per HTML artifact, so it renders at that point in the reply. */
   htmlArtifactPlacements?: HtmlArtifactPlacementV1[];

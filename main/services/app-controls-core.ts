@@ -2,6 +2,7 @@ import { boundedUnicodePrefix } from "../../renderer/shared/unicode-prefix.js";
 import { createHash } from "node:crypto";
 import { normalizeAppearanceConfig, THEME_PRESETS } from "../../renderer/shared/appearance.js";
 import {
+  APPEARANCE_COLOR_CONTROL_IDS,
   parseAppControlOperation,
   resolveAppControlPolicy,
   newChatModelValue,
@@ -32,6 +33,8 @@ export interface AppControlContext {
 export interface AppControlState {
   settings: AppSettings;
   workspace?: { id: string; name: string; memoryEnabled?: boolean };
+  /** False on platforms without a customizable Dock icon (Linux/Windows). Defaults true. */
+  dockIconSupported?: boolean;
   /**
    * Models a new chat may use, as `provider::model` with a display label. Set
    * only by hosts that own a new-chat model (the desktop); the row is hidden
@@ -46,8 +49,12 @@ export interface StoredAppOperation {
   operation: AppControlOperation;
   receipt: AppControlReceipt;
 }
+export interface AppControlReadHint {
+  topic?: AppControlTopic;
+  control?: AppControlId;
+}
 export interface AppControlDependencies {
-  read(workspaceId?: string): Promise<AppControlState>;
+  read(workspaceId?: string, hint?: AppControlReadHint): Promise<AppControlState>;
   /** Must check the control revision and owner inside its durable transaction. */
   commit(
     operation: AppControlOperation,
@@ -106,30 +113,99 @@ export function newChatModelChoices(
 export function appControlPolicy(settings: AppSettings): AppControlPolicy {
   return resolveAppControlPolicy(settings);
 }
-export function appControlValue(state: AppControlState, control: AppControlId): AppControlValue {
-  const appearance = normalizeAppearanceConfig(state.settings.appearance);
+function appControlValueWithAppearance(
+  state: AppControlState,
+  control: AppControlId,
+  appearance?: ReturnType<typeof normalizeAppearanceConfig>,
+): AppControlValue {
+  if (!control.startsWith("appearance.")) {
+    switch (control) {
+      case "memory.enabled":
+        return state.settings.memoryEnabled !== false;
+      case "memory.workspace":
+        return state.workspace?.memoryEnabled !== false;
+      case "webSearch.enabled":
+        return state.settings.webSearch?.enabled === true;
+      case "skills.enabled":
+        return state.settings.skillsEnabled !== false;
+      case "models.newChat":
+        return state.settings.lastProviderId && state.settings.lastModel
+          ? newChatModelValue(state.settings.lastProviderId, state.settings.lastModel)
+          : "";
+    }
+  }
+  const app = appearance ?? normalizeAppearanceConfig(state.settings.appearance);
   switch (control) {
     case "appearance.mode":
-      return appearance.mode;
+      return app.mode;
     case "appearance.chatWidth":
-      return appearance.chatWidth;
+      return app.chatWidth;
     case "appearance.reduceMotion":
-      return appearance.reduceMotion;
-    case "memory.enabled":
-      return state.settings.memoryEnabled !== false;
-    case "memory.workspace":
-      return state.workspace?.memoryEnabled !== false;
-    case "webSearch.enabled":
-      return state.settings.webSearch?.enabled === true;
-    case "skills.enabled":
-      return state.settings.skillsEnabled !== false;
+      return app.reduceMotion;
     case "appearance.theme":
-      return appearanceThemeValue(appearance);
-    case "models.newChat":
-      return state.settings.lastProviderId && state.settings.lastModel
-        ? newChatModelValue(state.settings.lastProviderId, state.settings.lastModel)
-        : "";
+      return appearanceThemeValue(app);
+    case "appearance.uiFontSize":
+      return String(app.uiFontSize);
+    case "appearance.codeFontSize":
+      return String(app.codeFontSize);
+    case "appearance.light.accent":
+      return app.light.accent.toLowerCase();
+    case "appearance.light.background":
+      return app.light.background.toLowerCase();
+    case "appearance.light.foreground":
+      return app.light.foreground.toLowerCase();
+    case "appearance.dark.accent":
+      return app.dark.accent.toLowerCase();
+    case "appearance.dark.background":
+      return app.dark.background.toLowerCase();
+    case "appearance.dark.foreground":
+      return app.dark.foreground.toLowerCase();
+    case "appearance.light.uiFont":
+      return app.light.uiFont;
+    case "appearance.dark.uiFont":
+      return app.dark.uiFont;
+    case "appearance.light.codeFont":
+      return app.light.codeFont;
+    case "appearance.dark.codeFont":
+      return app.dark.codeFont;
+    case "appearance.light.contrast":
+      return String(app.light.contrast);
+    case "appearance.dark.contrast":
+      return String(app.dark.contrast);
+    case "appearance.light.translucentSidebar":
+      return app.light.translucentSidebar;
+    case "appearance.dark.translucentSidebar":
+      return app.dark.translucentSidebar;
+    case "appearance.dockIcon":
+      return app.dockIcon;
+    case "appearance.diffMarkers":
+      return app.diffMarkers;
+    case "appearance.inlineVisuals":
+      return app.inlineVisuals;
+    case "appearance.workDetails":
+      return app.workDetails;
+    case "appearance.workDetailsCollapseTiming":
+      return app.workDetailsCollapseTiming;
+    case "appearance.workspacePathFormat":
+      return app.workspacePathFormat;
+    case "appearance.busySendBehavior":
+      return app.busySendBehavior;
+    case "appearance.pointerCursors":
+      return app.pointerCursors;
+    case "appearance.fontSmoothing":
+      return app.fontSmoothing;
+    case "appearance.showWorkspacePaths":
+      return app.showWorkspacePaths;
+    case "appearance.autoHideComposerContext":
+      return app.autoHideComposerContext;
+    case "appearance.showComposerContextUsage":
+      return app.showComposerContextUsage;
+    default:
+      return "";
   }
+}
+export function appControlValue(state: AppControlState, control: AppControlId): AppControlValue {
+  return appControlValueWithAppearance(state, control);
 }
 /** The shared preset when light and dark use the same one; otherwise the theme is custom. */
 function appearanceThemeValue(appearance: ReturnType<typeof normalizeAppearanceConfig>): string {
@@ -137,17 +213,30 @@ function appearanceThemeValue(appearance: ReturnType<typeof normalizeAppearanceC
     ? appearance.light.preset
     : "custom";
 }
-export function appControlRevision(state: AppControlState, control: AppControlId): string {
+function revisionFor(
+  control: AppControlId,
+  value: AppControlValue,
+  policy: AppControlPolicy,
+  workspaceId: string | undefined,
+): string {
   return createHash("sha256")
     .update(
       JSON.stringify([
         control,
-        appControlValue(state, control),
-        appControlPolicy(state.settings),
-        control === "memory.workspace" ? state.workspace?.id : "host",
+        value,
+        policy,
+        control === "memory.workspace" ? workspaceId : "host",
       ]),
     )
     .digest("base64url");
+}
+export function appControlRevision(state: AppControlState, control: AppControlId): string {
+  return revisionFor(
+    control,
+    appControlValue(state, control),
+    appControlPolicy(state.settings),
+    state.workspace?.id,
+  );
 }
 const GROUPS: Record<
   AppControlTopic,
@@ -160,7 +249,7 @@ const GROUPS: Record<
       [
         "appearance.theme",
         "Color theme",
-        "Theme colors for light and dark. Custom colors are edited in Settings → Appearance.",
+        "Theme preset for light and dark, or customize colors below.",
       ],
       [
         "appearance.chatWidth",
@@ -171,6 +260,75 @@ const GROUPS: Record<
         "appearance.reduceMotion",
         "Reduce motion",
         "Prefer less motion in Aiden Agent on your computer.",
+      ],
+      ["appearance.uiFontSize", "UI font size", "Base interface font size in pixels (12–18)."],
+      ["appearance.codeFontSize", "Code font size", "Monospace code font size in pixels (10–18)."],
+      ["appearance.light.accent", "Light accent", "Custom accent hex color for Light mode."],
+      [
+        "appearance.light.background",
+        "Light background",
+        "Custom background hex color for Light mode.",
+      ],
+      ["appearance.light.foreground", "Light foreground", "Custom text hex color for Light mode."],
+      ["appearance.dark.accent", "Dark accent", "Custom accent hex color for Dark mode."],
+      [
+        "appearance.dark.background",
+        "Dark background",
+        "Custom background hex color for Dark mode.",
+      ],
+      ["appearance.dark.foreground", "Dark foreground", "Custom text hex color for Dark mode."],
+    ],
+  },
+  "appearance-details": {
+    title: "Appearance Details",
+    controls: [
+      ["appearance.light.uiFont", "Light UI font", "Interface font family in Light mode."],
+      ["appearance.dark.uiFont", "Dark UI font", "Interface font family in Dark mode."],
+      ["appearance.light.codeFont", "Light code font", "Code font family in Light mode."],
+      ["appearance.dark.codeFont", "Dark code font", "Code font family in Dark mode."],
+      ["appearance.light.contrast", "Light contrast", "Surface contrast in Light mode (0–100)."],
+      ["appearance.dark.contrast", "Dark contrast", "Surface contrast in Dark mode (0–100)."],
+      [
+        "appearance.light.translucentSidebar",
+        "Light translucent sidebar",
+        "Use macOS sidebar vibrancy in Light mode.",
+      ],
+      [
+        "appearance.dark.translucentSidebar",
+        "Dark translucent sidebar",
+        "Use macOS sidebar vibrancy in Dark mode.",
+      ],
+      ["appearance.dockIcon", "Dock icon", "App icon style in the macOS Dock."],
+      ["appearance.diffMarkers", "Diff markers", "Show code diff changes with color or symbols."],
+      ["appearance.inlineVisuals", "Inline visuals", "When Aiden draws inline visuals in chat."],
+      ["appearance.workDetails", "Work details", "How much tool and thinking detail to display."],
+      [
+        "appearance.workDetailsCollapseTiming",
+        "Collapse work details",
+        "When completed work details collapse.",
+      ],
+      [
+        "appearance.workspacePathFormat",
+        "Workspace path format",
+        "Which part of long workspace paths to keep visible.",
+      ],
+      [
+        "appearance.busySendBehavior",
+        "Send while busy",
+        "Queue or steer when sending while Aiden is replying.",
+      ],
+      ["appearance.pointerCursors", "Pointer cursors", "Use hand pointer on interactive controls."],
+      ["appearance.fontSmoothing", "Font smoothing", "Use antialiased font smoothing."],
+      ["appearance.showWorkspacePaths", "Show workspace paths", "Show folder paths in sidebar."],
+      [
+        "appearance.autoHideComposerContext",
+        "Auto-hide composer context",
+        "Hide composer context chips when not active.",
+      ],
+      [
+        "appearance.showComposerContextUsage",
+        "Show context usage",
+        "Show token context usage in the composer.",
       ],
     ],
   },
@@ -212,11 +370,100 @@ const GROUPS: Record<
     ],
   },
 };
-const OPTIONS: Partial<Record<AppControlId, string[]>> = {
-  "appearance.mode": ["system", "light", "dark"],
-  "appearance.chatWidth": ["narrow", "default", "wide", "full"],
-  "appearance.reduceMotion": ["system", "on", "off"],
+const OPTIONS: Partial<Record<AppControlId, { value: string; label: string }[]>> = {
+  "appearance.mode": [
+    { value: "system", label: "System" },
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ],
+  "appearance.chatWidth": [
+    { value: "narrow", label: "Narrow" },
+    { value: "default", label: "Default" },
+    { value: "wide", label: "Wide" },
+    { value: "full", label: "Full" },
+  ],
+  "appearance.reduceMotion": [
+    { value: "system", label: "System" },
+    { value: "on", label: "On" },
+    { value: "off", label: "Off" },
+  ],
+  "appearance.uiFontSize": ["12", "13", "14", "15", "16", "17", "18"].map((v) => ({
+    value: v,
+    label: `${v}px`,
+  })),
+  "appearance.codeFontSize": ["10", "11", "12", "13", "14", "15", "16", "17", "18"].map((v) => ({
+    value: v,
+    label: `${v}px`,
+  })),
+  "appearance.light.uiFont": [
+    { value: "system", label: "System" },
+    { value: "rounded", label: "Rounded" },
+    { value: "humanist", label: "Humanist" },
+  ],
+  "appearance.dark.uiFont": [
+    { value: "system", label: "System" },
+    { value: "rounded", label: "Rounded" },
+    { value: "humanist", label: "Humanist" },
+  ],
+  "appearance.light.codeFont": [
+    { value: "sf-mono", label: "SF Mono" },
+    { value: "menlo", label: "Menlo" },
+    { value: "monaco", label: "Monaco" },
+  ],
+  "appearance.dark.codeFont": [
+    { value: "sf-mono", label: "SF Mono" },
+    { value: "menlo", label: "Menlo" },
+    { value: "monaco", label: "Monaco" },
+  ],
+  "appearance.light.contrast": ["0", "25", "45", "60", "75", "100"].map((v) => ({
+    value: v,
+    label: `${v}%`,
+  })),
+  "appearance.dark.contrast": ["0", "25", "45", "60", "75", "100"].map((v) => ({
+    value: v,
+    label: `${v}%`,
+  })),
+  "appearance.dockIcon": [
+    { value: "aiden", label: "Aiden" },
+    { value: "monochrome", label: "Monochrome" },
+  ],
+  "appearance.diffMarkers": [
+    { value: "color", label: "Color" },
+    { value: "symbols", label: "Symbols" },
+  ],
+  "appearance.inlineVisuals": [
+    { value: "automatic", label: "Automatic" },
+    { value: "on_request", label: "On request" },
+    { value: "off", label: "Off" },
+  ],
+  "appearance.workDetails": [
+    { value: "compact", label: "Compact" },
+    { value: "standard", label: "Standard" },
+    { value: "detailed", label: "Detailed" },
+    { value: "verbose", label: "Verbose" },
+  ],
+  "appearance.workDetailsCollapseTiming": [
+    { value: "completion", label: "On completion" },
+    { value: "next-input", label: "On next message" },
+  ],
+  "appearance.workspacePathFormat": [
+    { value: "middle", label: "Middle" },
+    { value: "end", label: "End" },
+    { value: "start", label: "Start" },
+  ],
+  "appearance.busySendBehavior": [
+    { value: "queue", label: "Queue" },
+    { value: "steer", label: "Steer" },
+  ],
 };
+
+function optionsWithCurrentValue(
+  base: { value: string; label: string }[],
+  current: AppControlValue,
+): { value: string; label: string }[] {
+  const str = String(current);
+  return base.some((o) => o.value === str) ? base : [{ value: str, label: `${str}%` }, ...base];
+}
 function themeOptions(state: AppControlState) {
   const options = THEME_PRESETS.map((preset) => ({ value: preset.id, label: preset.label }));
   // "Custom" is shown as the current value but cannot be chosen from a card.
@@ -237,10 +484,14 @@ export class AppControlsService {
   async snapshot(topic: AppControlTopic, context: AppControlContext): Promise<AppControlSnapshot> {
     await context.authorize?.();
     if (!context.isCurrent()) throw new Error("Control target is no longer available.");
-    const state = await this.deps.read(context.workspaceId);
+    const state = await this.deps.read(context.workspaceId, { topic });
     if (!context.isCurrent()) throw new Error("Control target is no longer available.");
     const policy = appControlPolicy(state.settings);
     const group = GROUPS[topic];
+    const appearance =
+      topic === "appearance" || topic === "appearance-details"
+        ? normalizeAppearanceConfig(state.settings.appearance)
+        : undefined;
     return {
       version: 1,
       title: group.title,
@@ -251,37 +502,43 @@ export class AppControlsService {
           ([id]) =>
             (id !== "memory.workspace" || state.workspace) &&
             (id !== "models.newChat" || state.newChatModels !== undefined) &&
+            (id !== "appearance.dockIcon" || state.dockIconSupported !== false) &&
             (!context.remote || REMOTE_APP_CONTROL_IDS.has(id)),
         )
-        .map(([id, label, description]) => ({
-          id,
-          label,
-          description,
-          scope:
-            id === "memory.workspace"
-              ? `Workspace — ${boundedUnicodePrefix(state.workspace!.name, 220)}`
-              : context.target,
-          value: appControlValue(state, id),
-          revision: appControlRevision(state, id),
-          ...(OPTIONS[id]
-            ? {
-                options: OPTIONS[id]!.map((value) => ({
-                  value,
-                  label: value[0].toUpperCase() + value.slice(1),
-                })),
-              }
-            : {}),
-          ...(id === "appearance.theme" ? { options: themeOptions(state) } : {}),
-          ...(id === "models.newChat" ? { options: newChatModelOptions(state) } : {}),
-          ...(policy === "disabled" || (context.allowedControls && !context.allowedControls.has(id))
-            ? {
-                disabledReason:
-                  policy === "disabled"
-                    ? "App controls are disabled in Settings."
-                    : "This device is not allowed to change this control.",
-              }
-            : {}),
-        })),
+        .map(([id, label, description]) => {
+          const value = appControlValueWithAppearance(state, id, appearance);
+          return {
+            id,
+            label,
+            description,
+            scope:
+              id === "memory.workspace"
+                ? `Workspace — ${boundedUnicodePrefix(state.workspace!.name, 220)}`
+                : context.target,
+            value,
+            revision: revisionFor(id, value, policy, state.workspace?.id),
+            ...(OPTIONS[id]
+              ? {
+                  options:
+                    id === "appearance.light.contrast" || id === "appearance.dark.contrast"
+                      ? optionsWithCurrentValue(OPTIONS[id]!, value)
+                      : OPTIONS[id]!,
+                }
+              : {}),
+            ...(APPEARANCE_COLOR_CONTROL_IDS.has(id) ? { kind: "color" as const } : {}),
+            ...(id === "appearance.theme" ? { options: themeOptions(state) } : {}),
+            ...(id === "models.newChat" ? { options: newChatModelOptions(state) } : {}),
+            ...(policy === "disabled" ||
+            (context.allowedControls && !context.allowedControls.has(id))
+              ? {
+                  disabledReason:
+                    policy === "disabled"
+                      ? "App controls are disabled in Settings."
+                      : "This device is not allowed to change this control.",
+                }
+              : {}),
+          };
+        }),
     };
   }
   async apply(input: unknown, context: AppControlContext): Promise<AppControlReceipt> {
@@ -289,8 +546,10 @@ export class AppControlsService {
     const run = this.tail.then(async () => {
       await context.authorize?.();
       if (!context.isCurrent()) throw new Error("Control target is no longer available.");
-      const state = await this.deps.read(context.workspaceId);
+      const state = await this.deps.read(context.workspaceId, { control: operation.control });
       const policy = appControlPolicy(state.settings);
+      if (operation.control === "appearance.dockIcon" && state.dockIconSupported === false)
+        throw new Error("Dock icon preference is only available on macOS.");
       if (context.remote && state.settings.remoteAppControlsEnabled !== true)
         throw new Error("Chat controls from paired devices are disabled in Settings.");
       if (
@@ -298,9 +557,13 @@ export class AppControlsService {
         (context.allowedControls && !context.allowedControls.has(operation.control))
       )
         throw new Error("This control is not authorized.");
+      const requiresCapabilityConfirmation =
+        !operation.control.startsWith("appearance.") && operation.value === true;
       if (
         !context.humanGesture &&
-        (policy === "ask" || operation.value === true || operation.control === "memory.workspace")
+        (policy === "ask" ||
+          requiresCapabilityConfirmation ||
+          operation.control === "memory.workspace")
       )
         throw new Error("Show this control for an explicit foreground confirmation.");
       if (operation.control === "memory.workspace" && !state.workspace)
@@ -310,15 +573,6 @@ export class AppControlsService {
         !state.newChatModels?.selectable.has(String(operation.value))
       )
         throw new Error("That model is not available for new chats. Check Settings → Providers.");
-      // Picking a preset replaces custom colors, which cannot be undone from chat.
-      if (
-        operation.control === "appearance.theme" &&
-        !context.humanGesture &&
-        appControlValue(state, "appearance.theme") === "custom"
-      )
-        throw new Error(
-          "Show this control for an explicit foreground confirmation: it replaces custom theme colors.",
-        );
       const key = `${context.actor}:${context.workspaceId ?? "host"}:${operation.operationId}`;
       const operations = (await this.deps.loadOperations()).filter(
         (item) =>
@@ -368,7 +622,7 @@ export class AppControlsService {
           receipt.effective = application.effective;
           receipt.warning = application.warning;
         }
-        const observed = await this.deps.read(context.workspaceId);
+        const observed = await this.deps.read(context.workspaceId, { control: operation.control });
         if (appControlValue(observed, operation.control) !== operation.value)
           throw new Error("Preference could not be verified. Refresh its current value.");
         receipt.status = "applied";

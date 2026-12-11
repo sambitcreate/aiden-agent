@@ -2424,6 +2424,14 @@ export interface BotRoutinesToolDependencies {
     proposalId: string,
     input: BotRoutineProposalToolInput,
   ): Promise<BotRoutineProposalToolOutcome | { ok: true; proposalId: string; replaced: string }>;
+  /** Withdraw a card that still waits for an answer without counting as a person decline. */
+  withdraw?(
+    botId: string,
+    proposalId: string,
+  ): Promise<
+    | { ok: true; proposalId: string }
+    | { ok: false; code: "not_found" | "not_pending"; error: string }
+  >;
   /** The suggestions still waiting for an answer. */
   pending?(botId: string): Promise<Array<{ proposalId: string; name: string; label: string }>>;
   /** This Bot's event routines (file change or link). Never includes a link or token. */
@@ -2575,9 +2583,13 @@ export function createBotRoutinesTool(
   botId: string,
   routines: BotRoutinesToolDependencies,
 ): AgentTool {
-  const actions = ["list", "propose", "pause", ...(routines.revise ? ["revise"] : [])].map(
-    (action) => Type.Literal(action),
-  );
+  const actions = [
+    "list",
+    "propose",
+    "pause",
+    ...(routines.revise ? ["revise"] : []),
+    ...(routines.withdraw ? ["withdraw"] : []),
+  ].map((action) => Type.Literal(action));
   const triggers = Boolean(routines.eventRoutines);
   return {
     name: BOT_ROUTINES_TOOL_NAME,
@@ -2588,6 +2600,9 @@ export function createBotRoutinesTool(
       (routines.revise
         ? "revise (proposalId from list or propose, plus the same fields) replaces a card that still waits for an answer, without taking another slot; "
         : "") +
+      (routines.withdraw
+        ? "withdraw (proposalId from list or propose) cancels a card still waiting for an answer; "
+        : "") +
       "pause (id from list) turns a routine off. " +
       "When the person asks for a future wake-up, reminder, check-in, or recurring task, propose it directly. Suggest an unrequested routine only when it would clearly help and the person has not declined it. " +
       "list also returns pendingSuggestions (cards still waiting) and recentDecisions: what the person accepted or declined, with why when they said. Don't suggest something like a declined routine, and when a reason was wrong_time, a different time may fit. " +
@@ -2597,10 +2612,13 @@ export function createBotRoutinesTool(
       {
         action: Type.Union(actions),
         id: Type.Optional(Type.String({ description: "Exact routine id from list (pause)." })),
-        ...(routines.revise
+        ...(routines.revise || routines.withdraw
           ? {
               proposalId: Type.Optional(
-                Type.String({ description: "Exact id of the waiting card to replace (revise)." }),
+                Type.String({
+                  description:
+                    "Exact id of the waiting card to replace (revise) or cancel (withdraw).",
+                }),
               ),
             }
           : {}),
@@ -2693,6 +2711,18 @@ export function createBotRoutinesTool(
           ok: true,
           proposalId: outcome.proposalId,
           message: "I've replaced the card with the revised one. The person answers the new card.",
+        });
+      }
+      if (action === "withdraw" && routines.withdraw) {
+        routinesRequest(fields, ["proposalId"]);
+        if (typeof fields.proposalId !== "string" || !fields.proposalId)
+          throw new Error("Invalid routine request.");
+        const outcome = await routines.withdraw(botId, fields.proposalId);
+        if (!outcome.ok) return refused(outcome);
+        return result({
+          ok: true,
+          proposalId: outcome.proposalId,
+          message: "Withdrew the pending routine suggestion.",
         });
       }
       throw new Error("Invalid routine request.");

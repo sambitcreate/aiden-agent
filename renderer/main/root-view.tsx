@@ -743,6 +743,15 @@ function RootContent() {
   );
 
   React.useEffect(() => {
+    return onNotification("skills:changed", () => {
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
+        queryClient.invalidateQueries({ queryKey: ["skillCatalog"] }),
+      ]);
+    });
+  }, [queryClient]);
+
+  React.useEffect(() => {
     // ~/.aiden/config.json was edited outside the app. Only what is sourced
     // from the portable file is stale: its lists, and the Agent Slider that
     // settings reads project from it. Workspaces and the rest of the UI

@@ -40,6 +40,7 @@ export function canUseBrowserTools(input: {
 export const BROWSER_TOOL_NAMES = [
   "browser_status",
   "browser_open",
+  "browser_close",
   "browser_navigate",
   "browser_resize",
   "browser_set_appearance",
@@ -89,6 +90,13 @@ export interface BrowserToolPort {
     callId?: string,
   ): Promise<BrowserCommandResult>;
 }
+export interface BrowserTabSelection {
+  initialized: boolean;
+  tabId?: string;
+  /** Tabs these tools opened; only these close without an explicit tabId. */
+  openedTabIds?: Set<string>;
+}
+
 export interface BrowserToolContext {
   workspaceId: string;
   chatId: string;
@@ -97,7 +105,7 @@ export interface BrowserToolContext {
   supportsImages: boolean;
   port: BrowserToolPort;
   revalidate?(): Promise<void>;
-  selection?: { initialized: boolean; tabId?: string };
+  selection?: BrowserTabSelection;
   /** `bot`: a Bot's own browser, without page scripts, recording or local files. */
   profile?: "workspace" | "bot";
 }
@@ -308,10 +316,9 @@ export function createBrowserAgentTools(context: BrowserToolContext): AgentTool[
   // A Bot's open and navigate take web URLs only.
   const files = bot ? {} : localFile;
   const pageUrl = bot ? webUrl : url;
-  const selection = context.selection ?? {
-    initialized: false,
-    tabId: undefined as string | undefined,
-  };
+  const selection: BrowserTabSelection = context.selection ?? { initialized: false };
+  selection.openedTabIds ??= new Set();
+  const openedTabIds = selection.openedTabIds;
   let queue: Promise<unknown> = Promise.resolve();
   let queueRevision = 0;
   const definitions = [
@@ -332,6 +339,12 @@ export function createBrowserAgentTools(context: BrowserToolContext): AgentTool[
         show: Type.Optional(Type.Boolean()),
         reuseExistingTab: Type.Optional(Type.Boolean()),
       }),
+    ],
+    [
+      "browser_close",
+      "Close browser tab",
+      "Close a browser tab (closes this turn's tab unless given tabId).",
+      schema({}),
     ],
     [
       "browser_navigate",
@@ -536,6 +549,7 @@ export function createBrowserAgentTools(context: BrowserToolContext): AgentTool[
               const opened = result.state.tabs.find(({ id }) => id === result.tabId);
               if (!opened) throw new Error("Browser did not return the local preview tab.");
               selection.tabId = opened.id;
+              if (!state.tabs.some(({ id }) => id === opened.id)) openedTabIds.add(opened.id);
               return text(status(result.state, opened));
             }
             if (name === "browser_open") {
@@ -559,6 +573,7 @@ export function createBrowserAgentTools(context: BrowserToolContext): AgentTool[
                     : undefined;
                 if (!created) throw new Error("Browser did not return the newly created tab.");
                 selection.tabId = created.id;
+                openedTabIds.add(created.id);
                 return text(status(result.state, created));
               }
               let result = { state } as BrowserCommandResult;
@@ -583,6 +598,11 @@ export function createBrowserAgentTools(context: BrowserToolContext): AgentTool[
             const selected = tab.id;
             let command: BrowserCommand;
             switch (name) {
+              case "browser_close":
+                if (!explicitId && !openedTabIds.has(selected))
+                  throw new Error("Pass tabId to close a tab you did not open.");
+                command = { action: "close", tabId: selected };
+                break;
               case "browser_navigate": {
                 if (Number(args.url !== undefined) + Number(args.target !== undefined) !== 1)
                   throw new Error("Provide exactly one of url or target.");
@@ -723,6 +743,17 @@ export function createBrowserAgentTools(context: BrowserToolContext): AgentTool[
                 throw new Error("Unknown browser tool.");
             }
             const result = await run(command);
+            if (name === "browser_close") {
+              openedTabIds.delete(selected);
+              // Never fall through to another tab: the next one may be the user's.
+              if (selection.tabId === selected) selection.tabId = undefined;
+              return text({
+                closed: true,
+                tabId: selected,
+                activeTabId: result.state.activeTabId,
+                remainingTabs: result.state.tabs.length,
+              });
+            }
             selection.tabId = selected;
             const updated = result.state.tabs.find(({ id }) => id === selected);
             if (name === "browser_navigate") return text(status(result.state, updated));

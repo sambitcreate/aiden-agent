@@ -22,6 +22,12 @@ import type {
   AppControlSnapshot,
 } from "../shared/app-controls";
 import {
+  APP_PROPOSALS_CHANGED_CHANNEL,
+  type AppProposalDecisionInput,
+  type AppProposalStatus,
+  type AppProposalView,
+} from "../shared/app-proposals";
+import {
   APPROVAL_RULE_CHANNELS,
   type ApprovalRule,
   type ApprovalRuleAddInput,
@@ -414,6 +420,24 @@ export const webFetchApi = {
     invoke<WebFetchRendererSnapshot>("webSearch:pages:setExtractEnabled", enabled),
   setExtractAccountId: (accountId: string | null) =>
     invoke<WebFetchRendererSnapshot>("webSearch:pages:setExtractAccountId", accountId),
+};
+
+/** Host-owned 1-click App Proposals (MCP, Providers, Workspaces, Bots, Skills, Hooks, System). */
+export const appProposalsApi = {
+  get: (chatId: string, proposalId: string) =>
+    invoke<AppProposalView | null>("appProposals:get", chatId, proposalId),
+  list: (chatId: string) => invoke<AppProposalView[]>("appProposals:list", chatId),
+  respond: (chatId: string, input: AppProposalDecisionInput) =>
+    invoke<AppProposalView>("appProposals:respond", chatId, input),
+  onChanged: (
+    handler: (event: { chatId: string; proposalId: string; status: AppProposalStatus }) => void,
+  ) =>
+    onNotification<{ chatId: string; proposalId: string; status: AppProposalStatus }>(
+      APP_PROPOSALS_CHANGED_CHANNEL,
+      (event) => {
+        if (event && typeof event.proposalId === "string") handler(event);
+      },
+    ),
 };
 
 /**

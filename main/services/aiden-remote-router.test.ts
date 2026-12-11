@@ -12082,7 +12082,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const hostHealth = await (
       await fetch(`${withAcceptance.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withAcceptance.close();
   }
@@ -12104,7 +12104,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const hostHealth = await (
       await fetch(`${withCustom.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withCustom.close();
   }
@@ -12126,7 +12126,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const hostHealth = await (
       await fetch(`${withUsage.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withUsage.close();
   }
@@ -12148,7 +12148,7 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const hostHealth = await (
       await fetch(`${withWatchdog.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWatchdog.close();
   }
@@ -12170,7 +12170,7 @@ test("revision 79: agents:workflows-v1 advertises on /server and negotiates via 
     const hostHealth = await (
       await fetch(`${withWorkflows.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWorkflows.close();
   }
@@ -12217,7 +12217,7 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     const hostHealth = await (
       await fetch(`${withResume.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
 
     const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
       method: "POST",

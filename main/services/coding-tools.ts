@@ -764,6 +764,57 @@ export function summarizeToolCall(toolName: string, args: unknown): string {
       return `Run command: ${String(a.command ?? "?")}`;
     case "background_job":
       return `Run in the background: ${String(a.command ?? "?")}`;
+    case "terminal_panel":
+      if (a.action === "close") {
+        return `Close workspace terminal (${String(a.sessionId ?? "?")}) and stop what runs in it`;
+      }
+      return `Send input to workspace terminal${typeof a.sessionId === "string" ? ` (${a.sessionId})` : ""}: ${JSON.stringify(String(a.input ?? ""))}`;
+    case "create_images_studio":
+      return `Run Create Images Studio workflow ${String(a.workflowId ?? "?")} (may incur provider charges)`;
+    case "aiden_git": {
+      const act = String(a.action ?? "?");
+      if (act === "push")
+        return `Push current git branch to remote${a.setUpstream ? " (set upstream)" : ""}`;
+      if (act === "commit") {
+        const scope = a.stageAll === true ? "staging all changes" : "staged changes only";
+        return `Commit git changes (${scope}): ${JSON.stringify(String(a.message ?? ""))}`;
+      }
+      if (act === "create_branch" || act === "checkout") {
+        return `Git ${act.replace("_", " ")}: ${String(a.branch ?? "?")}`;
+      }
+      return `Git ${act}`;
+    }
+    case "pull_request": {
+      const act = String(a.action ?? "?");
+      if (act === "merge" || act === "enable_auto_merge") {
+        return `${act === "enable_auto_merge" ? "Enable auto-merge" : "Merge"} PR #${String(a.pullNumber ?? "?")} (${String(a.method ?? "squash")}, head ${String(a.expectedHeadSha ?? "?")})`;
+      }
+      if (act === "create") {
+        const flags = [
+          typeof a.base === "string" ? `base ${a.base}` : "",
+          a.draft === true ? "draft" : "",
+        ]
+          .filter(Boolean)
+          .join(", ");
+        return `Create pull request${flags ? ` (${flags})` : ""}: ${String(a.title ?? "?")}`;
+      }
+      if (act === "rerun_failed") return `Rerun failed CI jobs for run ${String(a.runId ?? "?")}`;
+      if (act === "reply_thread") {
+        return `Reply to ${a.isHumanThread ? "human " : ""}PR review thread ${String(a.threadId ?? "?")}: ${JSON.stringify(String(a.body ?? "").slice(0, 500))}`;
+      }
+      if (act === "resolve_thread") {
+        return `Resolve ${a.isHumanThread ? "human " : ""}PR review thread ${String(a.threadId ?? "?")}`;
+      }
+      return `Pull request ${act}`;
+    }
+    case "aiden_bots": {
+      const act = String(a.action ?? "?");
+      if (act === "message") {
+        return `Send message to Bot ${String(a.botId ?? "?")}. Complete text (JSON-quoted): ${JSON.stringify(String(a.text ?? ""))}`;
+      }
+      if (act === "resume") return `Unpause / resume Bot ${String(a.botId ?? "?")}`;
+      return `Bot ${act}`;
+    }
     case "generate_image":
       return `Send an image prompt to ${String(a.provider ?? "?")}/${String(a.model ?? "?")}${isImageAspectRatio(a.aspectRatio) ? ` at ${a.aspectRatio}` : ""} (may incur charges).${
         typeof a.savePath === "string"

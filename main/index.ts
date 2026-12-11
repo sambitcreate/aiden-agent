@@ -86,12 +86,16 @@ import {
   isDictationShortcutActive,
 } from "./services/shortcut.js";
 import { configStore } from "./services/config-store.js";
-import { reloadPortableConfig } from "./services/portable-config.js";
+import { registerPortableWriteObserver, reloadPortableConfig } from "./services/portable-config.js";
+import { registerTerminalServiceLoader } from "./services/terminal-loader-main.js";
 import {
   createLastSafeSnapshotReload,
   createPortableConfigWatcher,
   createThrottledTrigger,
 } from "./services/portable-config-watch-core.js";
+import { aidenConfigDir } from "./services/aiden-config-dir.js";
+import { PORTABLE_CONFIG_FILENAME } from "./services/portable-config-core.js";
+import { startPortableConfigFsWatch } from "./services/portable-config-fs-watch.js";
 import { setPortableCredentialSnapshotListener } from "./services/portable-credential-snapshot.js";
 import {
   normalizeAppearanceConfig,
@@ -1867,6 +1871,49 @@ ipcMain.handle("app:restartToUpdate", async (event): Promise<AppUpdateRestartRes
   };
 });
 
+void import("./services/app-update-restart-main.js")
+  .then(({ registerProtectedUpdateRestart }) => {
+    registerProtectedUpdateRestart(async (expectedVersion: string) => {
+      const window = mainWindow;
+      if (!window || window.isDestroyed()) {
+        return { accepted: false, reason: "unavailable" };
+      }
+      if (lifecycleCheck.inFlight || shutdownStarted) {
+        return { accepted: false, reason: "busy" };
+      }
+      const snap = appUpdateService.snapshot();
+      if (
+        !appUpdateService.canInstallDownloadedUpdate() ||
+        snap.status !== "ready" ||
+        !expectedVersion ||
+        snap.version !== expectedVersion
+      ) {
+        return { accepted: false, reason: "not-ready" };
+      }
+      const prepared = await appUpdateService.prepareDownloadedUpdateInstall();
+      if (prepared !== "ready") {
+        return {
+          accepted: false,
+          reason: prepared === "cancelled" ? "install-cancelled" : "install-failed",
+        };
+      }
+      if (!mainWindow || mainWindow.isDestroyed() || lifecycleCheck.inFlight || shutdownStarted) {
+        return { accepted: false, reason: "busy" };
+      }
+      const snapAfter = appUpdateService.snapshot();
+      if (!appUpdateService.canInstallDownloadedUpdate() || snapAfter.status !== "ready") {
+        return { accepted: false, reason: "not-ready" };
+      }
+      updateInstall.arm();
+      const targetWindow = mainWindow;
+      setImmediate(() => continueApplicationQuit(targetWindow, () => updateInstall.armed));
+      return { accepted: true };
+    });
+  })
+  .catch((error: unknown) =>
+    logger.warn("main", "Could not register the update restart handler", error),
+  );
+
 ipcMain.handle("app:renderer-ready", (event) => {
   if (!mainWindowFor(event)) return false;
   rendererReadiness.markReady();
@@ -2605,8 +2652,17 @@ if (!ownsSingleInstanceLock) {
   // First, so a crash in the startup below is covered.
   installAnalyticsCrashCapture();
   registerNativeHandlers();
+  let lastDockIconPreference: DockIconPreference | undefined;
   appearanceEvents.onChange((appearance) => {
     applyMainWindowAppearance(appearance);
+    if (
+      process.platform === "darwin" &&
+      !shutdownHasBegun() &&
+      lastDockIconPreference !== appearance.dockIcon
+    ) {
+      lastDockIconPreference = appearance.dockIcon;
+      void restoreDockIconPreference(appearance.dockIcon);
+    }
   });
   nativeTheme.on("updated", () => {
     if (lastMainWindowAppearance) applyMainWindowAppearance(lastMainWindowAppearance);
@@ -2618,6 +2674,7 @@ if (!ownsSingleInstanceLock) {
       loadTerminal: () => terminalModule.load(),
     },
   );
+  registerTerminalServiceLoader(() => terminalModule.load());
   registeredLazyHandlerGroups = [...lazyHandlerGroups, registerLazyBrowserHandlers()];
 
   app.on("child-process-gone", (_event, details) => {
@@ -2774,6 +2831,30 @@ if (!ownsSingleInstanceLock) {
         )
         .finally(() => {
           ipcMain.broadcast("app:config-externally-changed", {});
+          // Prewarm newly enabled, non-provider-auth HTTP MCP servers that are not
+          // already connected, even on a cold start where mcpModule wasn't loaded yet.
+          if (!shutdownHasBegun()) {
+            void configStore
+              .listMcpServers()
+              .then(async (servers) => {
+                if (shutdownHasBegun()) return;
+                const httpCandidates = servers.filter(
+                  (server) =>
+                    server.enabled &&
+                    server.transport === "http" &&
+                    !server.authProvider &&
+                    mcpServerOffersTools(server),
+                );
+                if (httpCandidates.length === 0 || shutdownHasBegun()) return;
+                const { mcpManager, prewarmMcpServers } = await mcpModule.load();
+                if (shutdownHasBegun()) return;
+                const toPrewarm = httpCandidates.filter(
+                  (server) => !mcpManager.hasExistingConnector(server.id),
+                );
+                if (toPrewarm.length > 0) prewarmMcpServers(toPrewarm);
+              })
+              .catch(() => undefined);
+          }
           void configStore
             .getSettings()
             .then((settings) => {
@@ -3535,16 +3616,30 @@ if (!ownsSingleInstanceLock) {
       // powerMonitor is only usable once the app is ready.
       // Focus can fire repeatedly while switching windows; a throttle keeps
       // that to one re-read per interval plus one trailing pass.
+      // Restore follows and checks before any local or
+      // remote caller can start work and write this launch’s records.
+      if (shutdownHasBegun()) return;
       const focusConfigRefresh = createThrottledTrigger(
         () => void portableConfigWatcher.refresh(),
         2_000,
       );
       app.on("browser-window-focus", () => focusConfigRefresh.trigger());
       powerMonitor.on("resume", () => void portableConfigWatcher.refresh());
-
-      // Restore follows and checks before any local or
-      // remote caller can start work and write this launch’s records.
-      if (shutdownHasBegun()) return;
+      const portableFsWatch = startPortableConfigFsWatch({
+        filePath: path.join(aidenConfigDir(), PORTABLE_CONFIG_FILENAME),
+        onChange: () => void portableConfigWatcher.refresh(),
+        onError: (error) =>
+          logger.warn("portable-config", "Could not watch portable config directory", error),
+      });
+      const stopWriteObserver = registerPortableWriteObserver(() => {
+        void portableFsWatch.noteSelfWrite();
+      });
+      // Not before-quit: a quit the person cancels fires that too.
+      app.once("will-quit", () => {
+        stopWriteObserver();
+        focusConfigRefresh.dispose();
+        portableFsWatch.dispose();
+      });
       await startFollowThrough().catch((error: unknown) => {
         logger.warn(
           "follow-through",

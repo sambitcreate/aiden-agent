@@ -1189,9 +1189,13 @@ fun AidenChatDetailScreen(
                                 onReadAloud = if (readAloudEligible) onReadAloudMessage else null,
                                 readAloudActive = readAloud.activeMessageId == message.id,
                                 appControlsAvailable = viewModel.canReadAppControls,
+                                appControlsCanRespond = viewModel.canRespondAppControls,
                                 appControlsCache = viewModel.appControlsCache,
                                 loadAppControls = viewModel::loadAppControls,
                                 applyAppControl = viewModel::applyAppControl,
+                                appProposalsCache = viewModel.appProposalsCache,
+                                loadAppProposal = viewModel::loadAppProposal,
+                                respondAppProposal = viewModel::respondAppProposal,
                                 onOpenUrl = onOpenMessageUrl,
                                 forkActions = forkActions,
                                 isPinnedToStreamingEdge = isPinnedToStreamingEdge,
@@ -1542,9 +1546,13 @@ private fun AssistantMessageRow(
     onReadAloud: (() -> Unit)? = null,
     readAloudActive: Boolean = false,
     appControlsAvailable: Boolean = false,
+    appControlsCanRespond: Boolean = false,
     appControlsCache: sbtbiswas.AidenOnTheGo.models.AidenAppControlCache? = null,
     loadAppControls: suspend (AidenAppControlPanel) -> AidenAppControlSnapshot,
     applyAppControl: suspend (AidenAppControlPanel, AidenAppControlOperation) -> AidenAppControlReceipt,
+    appProposalsCache: sbtbiswas.AidenOnTheGo.models.AidenAppProposalCache? = null,
+    loadAppProposal: (suspend (AidenAppProposalRef) -> AidenAppProposalView)? = null,
+    respondAppProposal: (suspend (AidenAppProposalRef, AidenAppProposalDecision) -> AidenAppProposalView)? = null,
     onOpenUrl: (String) -> Unit,
     forkActions: AidenMessageForkActions? = null,
     isPinnedToStreamingEdge: () -> Boolean = { false },
@@ -1762,6 +1770,23 @@ private fun AssistantMessageRow(
         }
         message.appPanels.orEmpty().filter { it.isWireSafe }.forEach { panel ->
             key(panel.id) { appControlsCache?.let { NativeAppControlPanel(panel, appControlsAvailable, palette, it, loadAppControls, applyAppControl) } }
+        }
+        if (message.role == AidenChatRole.ASSISTANT) {
+            message.appProposals.orEmpty().forEach { proposal ->
+                key(proposal.id) {
+                    if (appProposalsCache != null && loadAppProposal != null && respondAppProposal != null) {
+                        NativeAppProposalCard(
+                            proposal,
+                            appControlsAvailable,
+                            appControlsCanRespond,
+                            palette,
+                            appProposalsCache,
+                            loadAppProposal,
+                            respondAppProposal
+                        )
+                    }
+                }
+            }
         }
         // An html artifact whose visual has a row (a snapshot, or the viewer to open it) is
         // already shown; the rest stay "view on Mac".

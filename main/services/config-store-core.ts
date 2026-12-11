@@ -1282,11 +1282,30 @@ export function createConfigStore(
             config.settings.appearance === undefined
               ? normalizeAppearanceConfig(undefined)
               : parseAppearanceConfig(config.settings.appearance);
-          const field = operation.control.slice("appearance.".length);
-          config.settings.appearance = parseAppearanceConfig({
-            ...current,
-            [field]: operation.value,
-          });
+          const rest = operation.control.slice("appearance.".length);
+          if (rest.startsWith("light.") || rest.startsWith("dark.")) {
+            const [scheme, prop] = rest.split(".") as ["light" | "dark", string];
+            const existingVariant = current[scheme];
+            const isColor = prop === "accent" || prop === "background" || prop === "foreground";
+            const nextPropValue = prop === "contrast" ? Number(operation.value) : operation.value;
+            config.settings.appearance = parseAppearanceConfig({
+              ...current,
+              [scheme]: {
+                ...existingVariant,
+                ...(isColor ? { preset: "custom" as const } : {}),
+                [prop]: nextPropValue,
+              },
+            });
+          } else {
+            const nextValue =
+              rest === "uiFontSize" || rest === "codeFontSize"
+                ? Number(operation.value)
+                : operation.value;
+            config.settings.appearance = parseAppearanceConfig({
+              ...current,
+              [rest]: nextValue,
+            });
+          }
         } else if (operation.control === "webSearch.enabled") {
           const raw = config.settings.webSearch;
           const current = parseWebSearchSettings(raw);

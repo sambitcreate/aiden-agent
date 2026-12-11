@@ -1523,6 +1523,7 @@ export function createChatStore(
       | "htmlArtifacts"
       | "uiVisuals"
       | "appPanels"
+      | "appProposals"
       | "providerFailure"
       | "timeline"
       | "createdAt"
@@ -1535,6 +1536,7 @@ export function createChatStore(
         (message.htmlArtifacts?.length ?? 0) > 0 ||
         (message.uiVisuals?.length ?? 0) > 0 ||
         (message.appPanels?.length ?? 0) > 0 ||
+        (message.appProposals?.length ?? 0) > 0 ||
         // A failed turn is news even when it produced nothing visible.
         isFailedAssistantTurn(message)) &&
       Number.isSafeInteger(message.createdAt) &&
@@ -2183,6 +2185,7 @@ export function createChatStore(
           const content = [
             message.content,
             ...(message.appPanels ?? []).map((panel) => panel.fallback),
+            ...(message.appProposals ?? []).map((proposal) => proposal.fallback),
           ]
             .filter(Boolean)
             .join("\n\n");

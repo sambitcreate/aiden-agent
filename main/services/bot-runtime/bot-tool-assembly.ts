@@ -132,6 +132,8 @@ const BOT_NON_TAINTING_TOOL_NAMES: ReadonlySet<string> = new Set([
   "propose_plan",
   "request_access",
   "update_bot",
+  "aiden_usage",
+  "bot_list_rules",
   ...BOT_FILE_TOOL_NAMES,
 ]);
 

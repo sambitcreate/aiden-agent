@@ -37,6 +37,7 @@ export interface VisibleChatMessage {
   attachments?: Attachment[];
   grabbedElements?: GrabbedElementContextV1[];
   appPanels?: import("../../renderer/shared/app-controls.js").AppControlPanel[];
+  appProposals?: import("../../renderer/shared/app-proposals.js").AppProposalRef[];
   htmlArtifacts?: import("../../renderer/shared/chat-artifacts.js").ChatHtmlArtifactV1[];
   htmlArtifactPlacements?: import("../../renderer/shared/chat-artifacts.js").HtmlArtifactPlacementV1[];
   imagePlacements?: import("../../renderer/shared/chat-artifacts.js").ChatImagePlacementV1[];

@@ -245,11 +245,14 @@ export function botIngressAllowsTool(
     if (turn.peer)
       return (
         name !== "bot_memory" &&
+        name !== "aiden_usage" &&
+        name !== "bot_list_rules" &&
         name !== SUGGEST_CONNECTION_TOOL_NAME &&
         !UNATTENDED_WITHHELD.has(name)
       );
-    if (turn.retiredIngress || turn.routine || turn.botMessage)
-      return !UNATTENDED_WITHHELD.has(name);
+    if (turn.retiredIngress || turn.botMessage)
+      return name !== "aiden_usage" && name !== "bot_list_rules" && !UNATTENDED_WITHHELD.has(name);
+    if (turn.routine) return !UNATTENDED_WITHHELD.has(name);
     return true;
   });
 }
@@ -347,6 +350,8 @@ export async function botToolVerdict(
         WAKE_UP_TOOL,
         ROUTINE_NOTES_TOOL,
         "bot_memory",
+        "aiden_usage",
+        "bot_list_rules",
         SUGGEST_CONNECTION_TOOL_NAME,
       ].includes(name))
   )
@@ -386,6 +391,16 @@ export async function botToolVerdict(
   // Its own name, look, instructions, check-ins, notifications and model only;
   // outside a run the owner started, every change waits on a card (§4.6).
   if (name === UPDATE_BOT_TOOL_NAME) return { allowed: true };
+  if (name === "aiden_usage")
+    return verdict(
+      !turn.botMessage && !turn.retiredIngress,
+      "Usage readout is unavailable on this Bot turn.",
+    );
+  if (name === "bot_list_rules")
+    return verdict(
+      !turn.botMessage && !turn.retiredIngress,
+      "Rules readout is unavailable on this Bot turn.",
+    );
   if (name === WEB_SEARCH_TOOL)
     return verdict(hasCapability(facts, "web"), "Web search is off for this Bot.");
   if (isComputerUseCapabilityTool(name)) {
