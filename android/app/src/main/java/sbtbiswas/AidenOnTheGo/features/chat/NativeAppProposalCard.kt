@@ -13,9 +13,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import sbtbiswas.AidenOnTheGo.config.AidenPalette
 import sbtbiswas.AidenOnTheGo.models.*
@@ -38,9 +37,10 @@ internal fun NativeAppProposalCard(
     load: suspend (AidenAppProposalRef) -> AidenAppProposalView,
     respond: suspend (AidenAppProposalRef, AidenAppProposalDecision) -> AidenAppProposalView
 ) {
-    val view by remember(cache, proposal.id) {
-        cache.views.map { it[proposal.id] }.distinctUntilChanged()
-    }.collectAsState(initial = cache.views.value[proposal.id])
+    val views = cache.views.collectAsStateWithLifecycle()
+    val view by remember(views, proposal.id) {
+        derivedStateOf(structuralEqualityPolicy()) { views.value[proposal.id] }
+    }
 
     var selectedScopeId by remember(proposal.id) { mutableStateOf<String?>(null) }
     val secretValues = remember(proposal.id) { mutableStateMapOf<String, String>() }
