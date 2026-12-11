@@ -938,6 +938,31 @@ final class AidenChatTests: XCTestCase {
         XCTAssertFalse(try JSONDecoder().decode(AidenAppControlOperation.self, from: Data(forged.utf8)).isWireSafe)
     }
 
+    func testAppProposalsSharedFixtureAndMalformedAdditiveFallback() throws {
+        struct Proposals: Decodable {
+            let ref: AidenAppProposalRef
+            let view: AidenAppProposalView
+            let settledView: AidenAppProposalView
+            let hostOnlyView: AidenAppProposalView
+        }
+        struct Fixture: Decodable { let appProposals: Proposals }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).appProposals
+        XCTAssertTrue(fixture.ref.isWireSafe)
+        XCTAssertTrue(fixture.view.isWireSafe)
+        XCTAssertEqual(fixture.view.remoteSupported, true)
+        XCTAssertTrue(fixture.settledView.isWireSafe)
+        XCTAssertEqual(fixture.settledView.status, "approved")
+        XCTAssertTrue(fixture.hostOnlyView.isWireSafe)
+        XCTAssertEqual(fixture.hostOnlyView.remoteSupported, false)
+        let badMessage = #"{"id":"m","role":"assistant","text":"Readable answer","createdAt":"2026-10-03T00:00:00Z","appProposals":[{"version":999,"id":"bad","kind":"unknown.kind","title":"x","summary":"y","fallback":"z"}]}"#
+        let decoded = try JSONDecoder.aidenRemote().decode(AidenChatMessage.self, from: Data(badMessage.utf8))
+        XCTAssertEqual(decoded.text, "Readable answer")
+        XCTAssertNil(decoded.appProposals)
+        let forgedDecision = AidenAppProposalDecision(decision: "approve", digest: "short", scopeId: nil, secrets: nil)
+        XCTAssertFalse(forgedDecision.isWireSafe)
+    }
+
     func testReadAloudEligibilityRejectsProjectedFailuresAndCancellation() {
         for status in [AidenMessageOutcomeStatus.failed, .cancelled] {
             let message = AidenChatMessage(id: "a", role: .assistant, text: "partial answer",

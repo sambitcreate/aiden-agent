@@ -73,8 +73,8 @@ export interface HookHandlerDependencies<Event> {
   service(): HookService | undefined;
   /** Folders a workspace hook may belong to, with display names. */
   workspaces(): Promise<HooksWorkspaceLabel[]>;
-  /** Tell every window that hooks changed. */
-  broadcast(change: HookChange): void;
+  /** Tell every window that hooks changed (optional when startup already wired broadcast). */
+  broadcast?(change: HookChange): void;
   /** For the `AIDEN_HOOKS=0` note before the service has started. */
   env?: NodeJS.ProcessEnv;
   /** Whether this host can run hooks at all (macOS and Linux). Defaults to the host capability. */
@@ -104,10 +104,11 @@ export function registerHookHandlers<Event>(dependencies: HookHandlerDependencie
     if (!supported()) throw new Error("Hooks need macOS or Linux.");
     const service = dependencies.service();
     if (!service) throw new Error("Hooks are still starting. Try again in a moment.");
-    if (subscribedTo !== service) {
+    if (dependencies.broadcast && subscribedTo !== service) {
       subscribedTo = service;
+      const emit = dependencies.broadcast;
       service.onChange((change) =>
-        dependencies.broadcast({
+        emit({
           reason: change.reason,
           ...(change.hookId ? { hookId: change.hookId } : {}),
         }),

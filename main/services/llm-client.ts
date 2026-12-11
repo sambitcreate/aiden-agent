@@ -4,6 +4,26 @@ import type { AgentNoticeV1 } from "../../renderer/shared/agent-notices.js";
 import { botFullComputerLabel } from "../../renderer/shared/bot-capabilities.js";
 import { thisComputerLabel } from "../../renderer/shared/computer-noun.js";
 import { aidenAppToolUnavailableReason, createAidenAppTools } from "./aiden-app-tools.js";
+import {
+  createAidenUsageTool,
+  createAidenWindowTool,
+  createCreateImagesStudioTool,
+} from "./aiden-utility-tools.js";
+import { createTerminalPanelTool } from "./terminal-panel-tool.js";
+import { createAidenManageMcpTool } from "./mcp-manage-tool.js";
+import { createAidenManageProvidersTool } from "./provider-manage-tool.js";
+import { createAidenManageChatsTool } from "./chat-manage-tool.js";
+import { createAidenManageWorkspacesTool } from "./workspace-manage-tool.js";
+import { createAidenGitTool } from "./git-manage-tool.js";
+import { createPullRequestTool } from "./github/pull-request-tool.js";
+import { createAidenBotsTool } from "./bot-bridge-tool.js";
+import { createAidenProposeSkillTool } from "./skill-propose-tool.js";
+import { createAidenProposeAutomationTool } from "./automation-propose-tool.js";
+import { createAidenVoiceTool } from "./voice-control-tool.js";
+import { createAidenSystemProposalsTool, COMMAND_BY_ID } from "./system-proposals-tool.js";
+import { applyKeybindingMutation, effectiveBindings } from "../../renderer/shared/keybindings.js";
+import { isAuxiliaryWindow } from "../windows/auxiliary-windows.js";
+import type { AppProposalRef } from "../../renderer/shared/app-proposals.js";
 import { appControlsService } from "./app-controls-main.js";
 import {
   decideGenerationTerminal,
@@ -97,7 +117,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { app, ipcMain, logger } from "../platform.js";
+import { app, BrowserWindow, ipcMain, logger } from "../platform.js";
 import { buildAgentTools, buildSchedulingTools } from "./tools.js";
 import {
   BROWSER_MUTATION_TOOL_NAMES,
@@ -217,6 +237,22 @@ import { DESKTOP_ARTIFACT_SKILLS } from "./workspace-artifacts/skill.js";
 import { DESKTOP_HOOK_SKILLS } from "./hooks-skill.js";
 import { HOOKS_TOOL_NAME, createHooksTool, runsWorkspaceChatHooks } from "./hooks-tool.js";
 import { getHookService } from "./hooks/hook-service-main.js";
+import { hookScopesFor } from "./hooks/hook-config.js";
+
+const DESKTOP_ONLY_APP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "aiden_window",
+  "terminal_panel",
+  "create_images_studio",
+  "aiden_manage_mcp",
+  "aiden_manage_providers",
+  "aiden_manage_chats",
+  "aiden_manage_workspaces",
+  "aiden_bots",
+  "aiden_propose_skill",
+  "aiden_propose_automation",
+  "aiden_voice",
+  "aiden_system_proposals",
+]);
 import { DESIGN_CANVAS_SKILLS } from "./design-canvas/skill.js";
 import {
   assistantTurnTextSeparator,
@@ -1700,6 +1736,8 @@ async function prepareGeneration(
   const displayedImages: Attachment[] = [];
   const displayedImageIds = new Set<string>();
   const appPanels: AppControlPanel[] = [];
+  const appProposals: AppProposalRef[] = [];
+  const pendingReadAloud: { requested: boolean; messageId?: string } = { requested: false };
   const displayedHtmlArtifacts: ChatHtmlArtifactV1[] = [];
   const displayedHtmlIds = new Set<string>();
   /** mediaId → the render_artifact call it renders after. */
@@ -4169,6 +4207,1505 @@ async function prepareGeneration(
     }).filter((tool) => !options.excludeToolNames?.has(tool.name));
     for (const { name } of windowless ? appTools : []) windowOnlyToolNames.add(name);
     tools.push(...appTools);
+    // Wave 1.5–5 utility & proposal tools (held on-demand behind load_tools).
+    // Declared consistently regardless of desktop vs remote/windowless turn so
+    // prompt-prefix caching stays stable; desktop-only tools refuse via turnToolRefusals.
+    if (!onThisComputer) {
+      turnToolRefusals.push((name) =>
+        DESKTOP_ONLY_APP_TOOL_NAMES.has(name)
+          ? `${name} is only available in an attended desktop Aiden window.`
+          : undefined,
+      );
+    }
+    if (!options.excludeToolNames?.has("aiden_usage")) {
+      tools.push(
+        createAidenUsageTool({
+          summary: (range) => usageStore.summary(range),
+          spending: async () => {
+            const [settings, chatStatus, botMonthSpends] = await Promise.all([
+              spending.settings(),
+              spending.status("chat", params.chatId),
+              spending.botMonthSpends(),
+            ]);
+            return { settings, chat: chatStatus ?? null, botMonthSpends };
+          },
+        }),
+      );
+    }
+    if (!options.excludeToolNames?.has("aiden_window")) {
+      const resolveMainWindow = () => {
+        const current = getOwner();
+        if (current.kind !== "remote" && current.id > 0 && !current.isDestroyed()) {
+          const all = BrowserWindow.getAllWindows();
+          const owned = all.find(
+            (w) => !w.isDestroyed() && !isAuxiliaryWindow(w) && w.webContents.id === current.id,
+          );
+          if (owned) return owned;
+        }
+        return BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isAuxiliaryWindow(w));
+      };
+      const windowTool = createAidenWindowTool({
+        getState: () => {
+          const win = resolveMainWindow();
+          if (!win) return null;
+          return {
+            maximized: win.isMaximized(),
+            fullScreen: win.isFullScreen(),
+            minimized: win.isMinimized(),
+          };
+        },
+        minimize: () => {
+          const win = resolveMainWindow();
+          if (!win || win.isFullScreen()) return false;
+          win.minimize();
+          return true;
+        },
+        maximize: () => {
+          const win = resolveMainWindow();
+          if (!win || win.isFullScreen()) return null;
+          win.maximize();
+          return { maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
+        },
+        restore: () => {
+          const win = resolveMainWindow();
+          if (!win) return null;
+          if (win.isMinimized()) win.restore();
+          else if (win.isMaximized()) win.unmaximize();
+          return { maximized: win.isMaximized(), fullScreen: win.isFullScreen() };
+        },
+        openQuickChat: async () => {
+          const { showQuickChat } = await import("../windows/quick-chat-window.js");
+          await showQuickChat("hotkey");
+          return true;
+        },
+        listBotBubbles: async () => {
+          const { botBubbleService } = await import("./bot-bubbles/bot-bubbles-main.js");
+          return botBubbleService().state();
+        },
+        toggleBotBubble: async (botId, open) => {
+          const { botBubbleService } = await import("./bot-bubbles/bot-bubbles-main.js");
+          const svc = botBubbleService();
+          return open ? svc.bubble(botId) : svc.close(botId);
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(windowTool.name);
+      tools.push(windowTool);
+    }
+    if (
+      workspace?.id &&
+      workspace.folderPath &&
+      !workspace.noWorkspace &&
+      permission !== "none" &&
+      permission !== "read-only" &&
+      !options.excludeToolNames?.has("terminal_panel")
+    ) {
+      const wsId = workspace.id;
+      const wsFolder = workspace.folderPath;
+      const termOwner = () => {
+        const current = getOwner();
+        if (current.kind === "remote" || current.id === 0 || current.isDestroyed()) {
+          throw new Error("Terminal panel requires an active desktop window.");
+        }
+        const win = BrowserWindow.getAllWindows().find(
+          (w) => !w.isDestroyed() && w.webContents.id === current.id,
+        );
+        if (win && isAuxiliaryWindow(win)) {
+          throw new Error("Terminal panel is only available in the main Aiden window.");
+        }
+        return current as import("./renderer-document-owner.js").RendererDocumentOwner;
+      };
+      const requireWorkspaceSession = (sessionId: string) => {
+        const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
+        if (!svc) throw new Error("No open terminal session in this workspace.");
+        const owner = termOwner();
+        if (svc.workspaceId(sessionId, owner) !== wsId) {
+          throw new Error("Terminal session does not belong to this workspace.");
+        }
+        return { svc, owner };
+      };
+      const termTool = createTerminalPanelTool({
+        list: () => {
+          const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
+          if (!svc) return [];
+          return svc.listForWorkspace(wsId, termOwner());
+        },
+        open: async () => {
+          const currentWs = await configStore.getWorkspace(wsId);
+          if (!currentWs?.folderPath || currentWs.permission === "none") {
+            throw new Error("Workspace access does not permit opening a terminal.");
+          }
+          const [{ assertWorkspaceFolderPresent }, { assertManagedWorktreeAdmission }] =
+            await Promise.all([
+              import("./workspace-folder-presence.js"),
+              import("./managed-worktree-admission.js"),
+            ]);
+          await assertWorkspaceFolderPresent(currentWs);
+          await assertManagedWorktreeAdmission(currentWs);
+          const { loadInitializedTerminalService } = await import("./terminal-loader-main.js");
+          const svc = await loadInitializedTerminalService();
+          return svc.create(wsId, wsFolder, termOwner(), signal);
+        },
+        read: (sessionId) => {
+          const { svc, owner } = requireWorkspaceSession(sessionId);
+          return svc.snapshot(sessionId, owner);
+        },
+        send: (sessionId, input) => {
+          const { svc, owner } = requireWorkspaceSession(sessionId);
+          svc.write(sessionId, input, owner);
+        },
+        close: (sessionId) => {
+          const { svc, owner } = requireWorkspaceSession(sessionId);
+          svc.close(sessionId, owner);
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(termTool.name);
+      tools.push(termTool);
+    }
+    if (!options.excludeToolNames?.has("create_images_studio")) {
+      const studioServices = async () => {
+        const { createImagesRuntime } = await import("./create-images/main.js");
+        return createImagesRuntime.ready();
+      };
+      const studioTool = createCreateImagesStudioTool({
+        listWorkflows: async () => (await studioServices()).workflows.list(),
+        getWorkflow: async (workflowId) => {
+          const doc = await (await studioServices()).workflows.get(workflowId);
+          if (!doc) throw new Error(`Workflow ${workflowId} was not found.`);
+          return doc;
+        },
+        listRuns: async (workflowId) => {
+          const services = await studioServices();
+          if (workflowId) return services.coordinator.listRuns(workflowId, 20);
+          return services.coordinator.generatedAttempts(undefined, 20);
+        },
+        runWorkflow: async (workflowId) => {
+          const services = await studioServices();
+          const doc = await services.workflows.get(workflowId);
+          if (!doc) throw new Error(`Workflow ${workflowId} was not found.`);
+          const ownerKey = `chat:${params.chatId}`;
+          const prepared = await services.coordinator.prepare(ownerKey, {
+            workflowId: doc.id,
+            revision: doc.revision,
+            scope: { kind: "all" },
+          });
+          if ("issues" in prepared) {
+            throw new Error(prepared.issues.map((issue) => issue.message).join(" "));
+          }
+          const started = await services.coordinator.start(ownerKey, prepared.plan.consentId);
+          if ("error" in started) {
+            throw new Error(`Could not start image workflow: ${started.error}.`);
+          }
+          return { started: true, runId: started.runId, workflowId: doc.id };
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(studioTool.name);
+      tools.push(studioTool);
+    }
+    // Wave 2: 1-click digest-pinned MCP & Custom Provider management tools (on-demand).
+    const assertAppControl = async (action: "open" | "change") => {
+      const [{ appControlRefusal, resolveAppControlPolicy }, settings] = await Promise.all([
+        import("../../renderer/shared/app-controls.js"),
+        configStore.getSettings(),
+      ]);
+      const refusal = appControlRefusal(resolveAppControlPolicy(settings), action);
+      if (refusal) throw new Error(refusal);
+    };
+    const assertAppControlAllowed = () => assertAppControl("open");
+    const assertAppChangeAllowed = () => assertAppControl("change");
+    const canPresentProposal = () => {
+      if (appProposals.length >= 8) {
+        throw new Error("This response already has eight proposal cards.");
+      }
+    };
+    const presentProposal = (ref: AppProposalRef) => {
+      canPresentProposal();
+      appProposals.push(ref);
+    };
+    const proposalFileExists = async (root: string | undefined, relativePath: string) => {
+      if (!root) return false;
+      return access(join(root, relativePath)).then(
+        () => true,
+        () => false,
+      );
+    };
+    const createProposalLazy = async (
+      input: import("./app-proposals/service.js").CreateAppProposalInput,
+    ) => {
+      if (signal.aborted) throw new Error("Proposal was cancelled.");
+      const { appProposalService } = await import("./app-proposals/service-main.js");
+      return appProposalService.create(input);
+    };
+    if (!options.excludeToolNames?.has("aiden_manage_mcp")) {
+      const mcpManageTool = createAidenManageMcpTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listServers: async () => {
+            const [servers, { mcpLiveStatus }] = await Promise.all([
+              configStore.listMcpServers(),
+              import("./mcp-status-events.js"),
+            ]);
+            const statuses = new Map(mcpLiveStatus.snapshot().map((s) => [s.serverId, s]));
+            return servers.map((server) => {
+              const live = statuses.get(server.id);
+              return {
+                id: server.id,
+                name: server.name,
+                transport: server.transport,
+                enabled: server.enabled,
+                ...(server.url ? { url: server.url } : {}),
+                ...(server.command ? { command: server.command } : {}),
+                ...(server.args ? { args: server.args } : {}),
+                ...(server.presetId ? { presetId: server.presetId } : {}),
+                hasStoredHeaders: Boolean(server.headers && Object.keys(server.headers).length > 0),
+                hasStoredEnv: Boolean(server.env && Object.keys(server.env).length > 0),
+                ...(live ? { status: live.state, toolCount: live.toolCount } : {}),
+              };
+            });
+          },
+          getServer: async (id) => (await configStore.listMcpServers()).find((s) => s.id === id),
+          testServer: async (id) => {
+            const server = (await configStore.listMcpServers()).find((s) => s.id === id);
+            if (!server) throw new Error(`MCP server "${id}" was not found.`);
+            if (server.transport === "stdio") {
+              const { mcpStdioApprovals } = await import("./mcp-field-secrets.js");
+              if (!(await mcpStdioApprovals.isApproved(server))) {
+                return {
+                  ok: false,
+                  error:
+                    "This local stdio server has not been launch-approved yet. Propose enabling or editing it first.",
+                };
+              }
+            }
+            const { mcpManager } = await import("./mcp.js");
+            mcpManager.clearFailure(server.id);
+            const isCurrent = () => !signal.aborted && !getOwner().isDestroyed();
+            const gen = mcpManager.statusGeneration(server.id);
+            const result = await mcpManager.status(server, isCurrent, gen);
+            return result.connected
+              ? { ok: true, toolCount: result.toolCount }
+              : { ok: false, error: result.error };
+          },
+          disableServer: async (id) => {
+            await assertAppChangeAllowed();
+            const server = (await configStore.listMcpServers()).find((s) => s.id === id);
+            if (!server) throw new Error(`MCP server "${id}" was not found.`);
+            const [{ saveConfiguredMcpServer }, { invalidateBotRuntimeInventoryAuthority }] =
+              await Promise.all([
+                import("./mcp-server-save.js"),
+                import("./bot-runtime-inventory-lease.js"),
+              ]);
+            await saveConfiguredMcpServer(
+              { ...server, enabled: false },
+              () => !signal.aborted && !getOwner().isDestroyed(),
+              {},
+            );
+            invalidateBotRuntimeInventoryAuthority("inventory_changed");
+            ipcMain.broadcast("app:config-externally-changed", {});
+            return { disabled: true, name: server.name };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(mcpManageTool.name);
+      tools.push(mcpManageTool);
+    }
+    if (!options.excludeToolNames?.has("aiden_manage_providers")) {
+      const providerManageTool = createAidenManageProvidersTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listProviders: async () => {
+            const providers = await getConfiguredProviders();
+            return providers.map((p) => ({
+              id: p.id,
+              label: p.label,
+              kind: p.kind,
+              baseUrl: p.baseUrl,
+              needsKey: p.needsKey,
+              hasKey: p.hasKey,
+              isBuiltin: p.isBuiltin,
+              models: p.models,
+            }));
+          },
+          getStoredProvider: (id) => configStore.getProvider(id),
+          getModelSettings: async () => {
+            const settings = await configStore.getSettings();
+            return {
+              pinnedModels: settings.pinnedModels ?? [],
+              hiddenModelsByProvider: settings.hiddenModelsByProvider ?? {},
+              ...(settings.chatTitleProviderId
+                ? { chatTitleProviderId: settings.chatTitleProviderId }
+                : {}),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(providerManageTool.name);
+      tools.push(providerManageTool);
+    }
+    // Wave 3.1: On-demand Chat management tool (`aiden_manage_chats`).
+    const callerPrivilege: "none" | "ask" | "full" =
+      permission === "full" ? "full" : permission === "ask" ? "ask" : "none";
+    if (!options.excludeToolNames?.has("aiden_manage_chats")) {
+      const chatManageTool = createAidenManageChatsTool({
+        currentChatId: params.chatId,
+        currentWorkspaceId: persistedChatWorkspaceId(workspace?.id),
+        callerPrivilege,
+        port: {
+          listChats: async (filterWorkspaceId) => {
+            const [summaries, workspaces, triageSnap] = await Promise.all([
+              chatStore.listRegular(filterWorkspaceId),
+              configStore.listWorkspaces(),
+              import("./chat-triage-main.js").then(({ chatTriage }) => chatTriage.snapshot()),
+            ]);
+            const wsPerm = new Map(workspaces.map((w) => [w.id, w.permission]));
+            return summaries.map((c) => {
+              const wsId = persistedChatWorkspaceId(c.workspaceId);
+              const t = triageSnap.chats[c.id];
+              return {
+                id: c.id,
+                title: c.title,
+                workspaceId: wsId,
+                workspacePrivilege: wsPerm.get(wsId) ?? "full",
+                updatedAt: c.updatedAt,
+                ...(t?.pinnedAt !== undefined ? { pinned: true } : {}),
+                ...(t?.doneAt !== undefined ? { done: true } : {}),
+                ...(c.providerId ? { providerId: c.providerId } : {}),
+                ...(c.model ? { model: c.model } : {}),
+              };
+            });
+          },
+          getChatMeta: async (chatId) => {
+            const [meta, { isUserVisibleChat }] = await Promise.all([
+              chatStore.getMeta(chatId),
+              import("../../renderer/shared/chat-visibility.js"),
+            ]);
+            if (!meta || !isUserVisibleChat(meta)) return undefined;
+            const wsId = persistedChatWorkspaceId(meta.workspaceId);
+            const ws = await configStore.getWorkspace(wsId);
+            return {
+              id: meta.id,
+              title: meta.title,
+              workspaceId: wsId,
+              workspacePrivilege: ws?.permission ?? "full",
+              updatedAt: meta.updatedAt,
+              ...(meta.providerId ? { providerId: meta.providerId } : {}),
+              ...(meta.model ? { model: meta.model } : {}),
+            };
+          },
+          readChatMessages: async (chatId, limit, maxChars, maxTotalChars) => {
+            const [chat, { isUserVisibleChat }] = await Promise.all([
+              chatStore.getWithImageReferences(chatId),
+              import("../../renderer/shared/chat-visibility.js"),
+            ]);
+            if (!chat || !isUserVisibleChat(chat)) {
+              throw new Error(`Chat "${chatId}" was not found.`);
+            }
+            const collected: Array<{
+              id: string;
+              role: "user" | "assistant";
+              content: string;
+              createdAt: number;
+            }> = [];
+            let remaining = maxTotalChars;
+            for (
+              let i = chat.messages.length - 1;
+              i >= 0 && collected.length < limit && remaining > 0;
+              i -= 1
+            ) {
+              const m = chat.messages[i]!;
+              if (m.role !== "user" && m.role !== "assistant") continue;
+              const sliceLimit = Math.min(maxChars, remaining);
+              const content = (m.content ?? "").slice(0, sliceLimit);
+              remaining -= content.length;
+              collected.push({
+                id: m.id,
+                role: m.role,
+                content,
+                createdAt: m.createdAt,
+              });
+            }
+            collected.reverse();
+            return collected;
+          },
+          searchChats: async (query, searchOpts) => {
+            const needle = query.toLowerCase();
+            const [summaries, workspaces, { isTargetPrivilegeAllowed }, { isUserVisibleChat }] =
+              await Promise.all([
+                chatStore.listRegular(searchOpts.workspaceId),
+                configStore.listWorkspaces(),
+                import("./chat-manage-tool.js"),
+                import("../../renderer/shared/chat-visibility.js"),
+              ]);
+            const wsPerm = new Map(workspaces.map((w) => [w.id, w.permission]));
+            const allowed = summaries.filter((c) => {
+              const wsId = persistedChatWorkspaceId(c.workspaceId);
+              return isTargetPrivilegeAllowed(
+                searchOpts.callerPrivilege,
+                wsPerm.get(wsId) ?? "full",
+              );
+            });
+            const matches: Array<{
+              chatId: string;
+              title: string;
+              snippet: string;
+              updatedAt: number;
+            }> = [];
+            const needsBodyScan: typeof allowed = [];
+            for (const summary of allowed) {
+              if (matches.length >= searchOpts.limit) return matches;
+              if (summary.title.toLowerCase().includes(needle)) {
+                matches.push({
+                  chatId: summary.id,
+                  title: summary.title,
+                  snippet: summary.title,
+                  updatedAt: summary.updatedAt,
+                });
+              } else {
+                needsBodyScan.push(summary);
+              }
+            }
+            const scanPool = needsBodyScan.slice(0, 80);
+            const BATCH = 5;
+            for (
+              let offset = 0;
+              offset < scanPool.length && matches.length < searchOpts.limit;
+              offset += BATCH
+            ) {
+              if (searchOpts.signal?.aborted) throw new Error("Chat search was cancelled.");
+              const batch = scanPool.slice(offset, offset + BATCH);
+              const loaded = await Promise.all(
+                batch.map((summary) =>
+                  chatStore
+                    .getWithImageReferences(summary.id)
+                    .then((full) => ({ summary, full }))
+                    .catch(() => ({ summary, full: null })),
+                ),
+              );
+              for (const { summary, full } of loaded) {
+                if (matches.length >= searchOpts.limit) break;
+                if (!full || !isUserVisibleChat(full)) continue;
+                for (const m of full.messages) {
+                  const text = m.content ?? "";
+                  const idx = text.toLowerCase().indexOf(needle);
+                  if (idx !== -1) {
+                    const start = Math.max(0, idx - 60);
+                    matches.push({
+                      chatId: summary.id,
+                      title: summary.title,
+                      snippet: text.slice(start, start + 220),
+                      updatedAt: summary.updatedAt,
+                    });
+                    break;
+                  }
+                }
+              }
+            }
+            return matches;
+          },
+          renameChat: async (chatId, title) => {
+            await assertAppChangeAllowed();
+            const { chatApplicationService } = await import("./chat-application-service-main.js");
+            const updated = await chatApplicationService.rename(chatId, title, {
+              rejectFeatureOwned: true,
+            });
+            return { id: updated.id, title: updated.title };
+          },
+          setChatTriage: async (chatId, patch) => {
+            await assertAppChangeAllowed();
+            const { chatTriage } = await import("./chat-triage-main.js");
+            const res = await chatTriage.set(chatId, patch);
+            if (!res.ok) throw new Error("Could not update chat triage state.");
+            return {
+              pinned: res.entry?.pinnedAt !== undefined,
+              done: res.entry?.doneAt !== undefined,
+            };
+          },
+          forkChat: async (chatId) => {
+            await assertAppChangeAllowed();
+            const [
+              { chatForkService },
+              { admitOwnedWorkspaceOperation, workspaceOperationRegistry },
+            ] = await Promise.all([
+              import("./chat-fork-service-main.js"),
+              import("./workspace-operation-registry.js"),
+            ]);
+            const owner = getOwner();
+            const created = await chatForkService.fork(
+              { chatId },
+              {
+                admitWorkspace: (wsId) => {
+                  const admission = admitOwnedWorkspaceOperation(
+                    workspaceOperationRegistry,
+                    {
+                      isDestroyed: () => signal.aborted || owner.isDestroyed(),
+                      onInvalidated: (cb) => owner.onInvalidated(cb),
+                    },
+                    wsId,
+                  );
+                  return {
+                    isAborted: () => admission.signal.aborted,
+                    release: () => admission.release(),
+                  };
+                },
+                assertCurrent: () => {
+                  if (signal.aborted || owner.isDestroyed()) {
+                    throw new Error("The active window is no longer current.");
+                  }
+                },
+              },
+            );
+            return {
+              id: created.id,
+              title: created.title,
+              workspaceId: persistedChatWorkspaceId(created.workspaceId),
+            };
+          },
+          createChat: async ({ workspaceId, title }) => {
+            await assertAppChangeAllowed();
+            const { chatApplicationService } = await import("./chat-application-service-main.js");
+            const owner = getOwner();
+            const created = await chatApplicationService.create(
+              {
+                workspaceId,
+                ...(title ? { title } : {}),
+              },
+              {
+                documentId: owner.documentId,
+                isDestroyed: () => signal.aborted || owner.isDestroyed(),
+                onInvalidated: (cb) => owner.onInvalidated(cb),
+              },
+            );
+            if (!created) throw new Error("Could not create a new chat right now.");
+            return {
+              id: created.id,
+              title: created.title,
+              workspaceId: persistedChatWorkspaceId(created.workspaceId),
+            };
+          },
+          switchChat: async (chatId) => {
+            await assertAppControlAllowed();
+            const status = await aidenAppNavigation.openPath(
+              `/chat/${encodeURIComponent(chatId)}`,
+              getOwner(),
+              signal,
+            );
+            return { status };
+          },
+          configureCurrentChat: async (patch) => {
+            await assertAppChangeAllowed();
+            const meta = await chatStore.getMeta(params.chatId);
+            if (!meta || meta.botId) throw new Error("Current chat cannot be configured.");
+            const nextProviderId = patch.providerId ?? meta.providerId;
+            const nextModel = patch.model ?? meta.model;
+            if (!nextProviderId || !nextModel) {
+              throw new Error("Select a providerId and model first.");
+            }
+            const updated = await chatStore.setChatModelSelection(
+              params.chatId,
+              nextProviderId,
+              nextModel,
+              () => undefined,
+              patch.thinkingLevel,
+            );
+            ipcMain.broadcast("chats:metadata-updated", {
+              chatId: updated.id,
+              title: updated.title,
+              workspaceId: persistedChatWorkspaceId(updated.workspaceId),
+              updatedAt: updated.updatedAt,
+            });
+            return {
+              providerId: updated.providerId,
+              model: updated.model,
+              thinkingLevel: updated.thinkingLevel,
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(chatManageTool.name);
+      tools.push(chatManageTool);
+    }
+    // Wave 3.2: On-demand Workspace & Git Worktree management tool (`aiden_manage_workspaces`).
+    if (!options.excludeToolNames?.has("aiden_manage_workspaces")) {
+      const workspaceManageTool = createAidenManageWorkspacesTool({
+        chatId: params.chatId,
+        currentWorkspaceId: workspace?.id,
+        callerPrivilege,
+        blockedFolderRoots: [app.getPath("userData")],
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listWorkspaces: async () => {
+            const all = await configStore.listWorkspaces();
+            return all
+              .filter((w) => !w.noWorkspace)
+              .map((w) => ({
+                id: w.id,
+                name: w.name,
+                ...(w.folderPath ? { folderPath: w.folderPath } : {}),
+                permission: w.permission,
+                isManagedWorktree: Boolean(w.managedWorktree),
+                ...(w.managedWorktree?.branch ? { worktreeBranch: w.managedWorktree.branch } : {}),
+                disabledMcpServerIds: w.disabledMcpServerIds ?? [],
+                disabledSkills: w.disabledSkills ?? [],
+              }));
+          },
+          getWorkspace: async (id) => {
+            const w = await configStore.getWorkspace(id);
+            if (!w || w.noWorkspace) return undefined;
+            return {
+              id: w.id,
+              name: w.name,
+              ...(w.folderPath ? { folderPath: w.folderPath } : {}),
+              permission: w.permission,
+              isManagedWorktree: Boolean(w.managedWorktree),
+              ...(w.managedWorktree?.branch ? { worktreeBranch: w.managedWorktree.branch } : {}),
+              disabledMcpServerIds: w.disabledMcpServerIds ?? [],
+              disabledSkills: w.disabledSkills ?? [],
+            };
+          },
+          resolveCanonicalFolder: async (folderPath) => {
+            const { realpath } = await import("node:fs/promises");
+            return realpath(folderPath);
+          },
+          switchWorkspace: async (id, sig) => {
+            await assertAppControlAllowed();
+            const chats = await chatStore.listRegular(id);
+            const latest = chats[0];
+            if (!latest) return { status: "unavailable" };
+            const status = await aidenAppNavigation.openPath(
+              `/chat/${encodeURIComponent(latest.id)}`,
+              getOwner(),
+              sig ?? signal,
+            );
+            return { status };
+          },
+          listWorktrees: async (wsId, sig) => {
+            const w = await configStore.getWorkspace(wsId);
+            if (!w?.folderPath) return [];
+            const { gitWorktrees } = await import("./git.js");
+            const items = await gitWorktrees(w.folderPath, sig ?? signal);
+            return items.map((wt) => ({
+              path: wt.path,
+              ...(wt.branch ? { branch: wt.branch } : {}),
+              head: wt.head,
+              isMain: wt.current,
+            }));
+          },
+          inspectManagedWorktreeSafety: async (wsId, sig) => {
+            const w = await configStore.getWorkspace(wsId);
+            if (!w?.managedWorktree) return undefined;
+            const { gitManagedWorktreeDirtyState, gitManagedWorktreeUnpushedCommits } =
+              await import("./git.js");
+            let checkFailed = false;
+            const [dirty, unpushed] = await Promise.all([
+              gitManagedWorktreeDirtyState(
+                w.managedWorktree.repositoryPath,
+                w.managedWorktree.worktreePath,
+              ).catch(() => {
+                checkFailed = true;
+                return undefined;
+              }),
+              gitManagedWorktreeUnpushedCommits(
+                w.managedWorktree.repositoryPath,
+                w.managedWorktree.branch,
+                sig ?? signal,
+              ).catch(() => {
+                checkFailed = true;
+                return 0;
+              }),
+            ]);
+            return {
+              dirty: Boolean(dirty && dirty.uncommitted > 0),
+              uncommittedCount: dirty?.uncommitted ?? 0,
+              unpushedCommits: typeof unpushed === "number" ? unpushed : 0,
+              ...(checkFailed ? { checkFailed: true } : {}),
+            };
+          },
+          disableWorkspaceCapability: async (wsId, kind, targetId) => {
+            await assertAppChangeAllowed();
+            const [w, { workspaceApplicationService }] = await Promise.all([
+              configStore.getWorkspace(wsId),
+              import("./workspace-application-service-main.js"),
+            ]);
+            if (!w || w.noWorkspace) throw new Error(`Workspace "${wsId}" was not found.`);
+            if (kind === "mcp") {
+              const next = new Set(w.disabledMcpServerIds ?? []);
+              next.add(targetId);
+              await workspaceApplicationService.update(w.id, { disabledMcpServerIds: [...next] });
+            } else {
+              const next = new Set(w.disabledSkills ?? []);
+              next.add(targetId);
+              await workspaceApplicationService.update(w.id, { disabledSkills: [...next] });
+            }
+            ipcMain.broadcast("workspaces:changed", {});
+            return { disabled: true, workspaceId: w.id, targetId };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(workspaceManageTool.name);
+      tools.push(workspaceManageTool);
+    }
+    // Wave 4.1 & 4.2: Chat ↔ Bot Bridge & Bot Factory tool (`aiden_bots`).
+    if (hostPlatformCapabilities().bots && !options.excludeToolNames?.has("aiden_bots")) {
+      const botsTool = createAidenBotsTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        callerPrivilege,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          listBots: async () => {
+            const [{ botApplicationService }, { botPauses }] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              import("./bot-pause-main.js"),
+            ]);
+            const [bots, pausedMap] = await Promise.all([
+              botApplicationService.list(),
+              botPauses.list(),
+            ]);
+            return Promise.all(
+              bots.map(async (bot) => {
+                const access = await botApplicationService
+                  .getBotAccess(bot.id)
+                  .catch(() => undefined);
+                return {
+                  id: bot.id,
+                  name: bot.name,
+                  ...(bot.description ? { description: bot.description } : {}),
+                  paused: pausedMap.has(bot.id),
+                  ...(access?.summary ? { accessSummary: access.summary } : {}),
+                };
+              }),
+            );
+          },
+          inspectBot: async (botId, inspectOpts) => {
+            const { botApplicationService } = await import("./bot-application-service-main.js");
+            const bot = await botApplicationService.get(botId);
+            if (!bot) return undefined;
+            const includeRoutines = inspectOpts?.includeRoutines !== false;
+            const [paused, access, routineCount] = await Promise.all([
+              isBotPaused(bot.id),
+              botApplicationService.getBotAccess(bot.id),
+              includeRoutines
+                ? Promise.all([
+                    import("./scheduled-bot-routines-main.js")
+                      .then(({ botRoutineService }) => botRoutineService.list(bot.id))
+                      .catch(() => []),
+                    import("./bot-routine-events/sources-main.js")
+                      .then(({ botEventRoutines }) => botEventRoutines.list(bot.id))
+                      .catch(() => []),
+                  ]).then(([sched, ev]) => sched.length + ev.length)
+                : Promise.resolve(0),
+            ]);
+            return {
+              id: bot.id,
+              name: bot.name,
+              ...(bot.description ? { description: bot.description } : {}),
+              paused,
+              ...(access.summary ? { accessSummary: access.summary } : {}),
+              instructionsExcerpt: (bot.instructions ?? "").slice(0, 600),
+              routineCount,
+              accessMode: access.accessMode,
+            };
+          },
+          canOfferFullAccess: async () => {
+            const [{ botApplicationService }, { BOT_DESKTOP_AUDIENCE_ID }] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              import("./bot-runtime-authority-main.js"),
+            ]);
+            const notice = await botApplicationService.noticeStatus(BOT_DESKTOP_AUDIENCE_ID);
+            return !notice.requiresAcknowledgement && notice.acceptedDecision === "continue_full";
+          },
+          sendMessage: async (botId, text, sig) => {
+            await assertAppChangeAllowed();
+            const [{ botApplicationService }, paused] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              isBotPaused(botId),
+            ]);
+            if (sig?.aborted) throw new Error("Bot message was cancelled.");
+            if (paused) throw new Error(`Bot "${botId}" is currently paused.`);
+            const existing = await botApplicationService.get(botId);
+            if (!existing) throw new Error(`Bot "${botId}" was not found.`);
+            if (sig?.aborted) throw new Error("Bot message was cancelled.");
+            const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+            const runtime = await botSessionRuntime();
+            if (sig?.aborted) throw new Error("Bot message was cancelled.");
+            const res = await runtime.send(botId, {
+              text,
+              requestId: `chat-bridge:${params.chatId}:${randomUUID()}`,
+              whenBusy: "followUp",
+              ifNotInterrupted: true,
+            });
+            return { botId, submissionId: res.submissionId, queued: true };
+          },
+          pauseBot: async (botId, sig) => {
+            await assertAppChangeAllowed();
+            const [{ botApplicationService }, alreadyPaused] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              isBotPaused(botId),
+            ]);
+            if (sig?.aborted) throw new Error("Bot pause was cancelled.");
+            const existing = await botApplicationService.get(botId);
+            if (!existing) throw new Error(`Bot "${botId}" was not found.`);
+            if (alreadyPaused) return { botId, paused: true };
+            const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+            const runtime = await botSessionRuntime();
+            if (sig?.aborted) throw new Error("Bot pause was cancelled.");
+            await runtime.pause(botId, "mac");
+            return { botId, paused: true };
+          },
+          resumeBot: async (botId, sig) => {
+            await assertAppChangeAllowed();
+            const [{ botApplicationService }, paused] = await Promise.all([
+              import("./bot-application-service-main.js"),
+              isBotPaused(botId),
+            ]);
+            if (sig?.aborted) throw new Error("Bot resume was cancelled.");
+            const existing = await botApplicationService.get(botId);
+            if (!existing) throw new Error(`Bot "${botId}" was not found.`);
+            if (!paused) return { botId, paused: false };
+            const { botSessionRuntime } = await import("./bot-runtime/bot-session-main.js");
+            const runtime = await botSessionRuntime();
+            if (sig?.aborted) throw new Error("Bot resume was cancelled.");
+            await runtime.unpause(botId);
+            return { botId, paused: false };
+          },
+          getEligibleMcpServer: async (serverId) => {
+            const [servers, { mcpServerOffersTools }] = await Promise.all([
+              configStore.listMcpServers(),
+              import("../../renderer/shared/mcp-exposure.js"),
+            ]);
+            const s = servers.find((entry) => entry.id === serverId);
+            if (!s || !s.enabled || s.authProvider || !mcpServerOffersTools(s)) return undefined;
+            return {
+              id: s.id,
+              name: s.name,
+              transport: s.transport,
+              ...(s.url ? { url: s.url } : {}),
+              ...(s.command ? { command: s.command } : {}),
+              ...(s.args ? { args: s.args } : {}),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(botsTool.name);
+      tools.push(botsTool);
+    }
+    // Wave 5.1 & 5.2: Skill, Hook & Custom Agent Proposals (host-only 1-click cards).
+    if (!options.excludeToolNames?.has("aiden_propose_skill")) {
+      const skillProposeTool = createAidenProposeSkillTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        hasWorkspaceFolder: Boolean(workspace?.folderPath && workspace.permission !== "none"),
+        fileExists: (scope, name) => {
+          const root =
+            scope === "global"
+              ? aidenConfigDir()
+              : workspace?.folderPath && join(workspace.folderPath, ".aiden");
+          return proposalFileExists(root, join("skills", name, "SKILL.md"));
+        },
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+      });
+      if (windowless) windowOnlyToolNames.add(skillProposeTool.name);
+      tools.push(skillProposeTool);
+    }
+    if (!options.excludeToolNames?.has("aiden_propose_automation")) {
+      const automationProposeTool = createAidenProposeAutomationTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        workspaceName: workspace?.name,
+        hasWorkspaceFolder: Boolean(workspace?.folderPath && workspace.permission !== "none"),
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          fileExists: (scope, relativePath) =>
+            proposalFileExists(
+              scope === "global" ? app.getPath("home") : workspace?.folderPath,
+              relativePath,
+            ),
+          getHookById: async (hookId) => {
+            const svc = getHookService();
+            if (!svc) return undefined;
+            const scopes = hookScopesFor({
+              workspaceRoot:
+                workspace?.folderPath && !workspace.noWorkspace && workspace.permission !== "none"
+                  ? workspace.folderPath
+                  : undefined,
+              chatId: params.chatId,
+            });
+            const list = await svc.listHooks(scopes);
+            const found = list.hooks.find((h) => h.id === hookId);
+            if (!found || found.status === "unsupported") return undefined;
+            return {
+              id: found.id,
+              ...(found.name ? { name: found.name } : {}),
+              event: found.event,
+              command: found.handler.command,
+              digest: found.digest,
+              enabled: found.status === "active",
+              ...(found.scope.kind === "workspace" && workspace?.id
+                ? { workspaceId: workspace.id }
+                : {}),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(automationProposeTool.name);
+      tools.push(automationProposeTool);
+    }
+    // Wave 6.1 & 6.2: Voice/TTS controls & System Proposals (Spending, Shortcuts, Web Search, Updates).
+    if (!options.excludeToolNames?.has("aiden_voice")) {
+      const ttsOwner = (): import("./tts/service.js").TtsOwner => {
+        const current = getOwner();
+        if (current.kind === "remote" || current.id === 0 || current.isDestroyed()) {
+          throw new Error("Voice controls require an active desktop window.");
+        }
+        return {
+          documentId: current.documentId,
+          isDestroyed: () => current.isDestroyed(),
+          onInvalidated: (callback) => current.onInvalidated(callback),
+        };
+      };
+      const assertVoiceControlAllowed = async () => {
+        const [{ resolveAppControlPolicy }, settings] = await Promise.all([
+          import("../../renderer/shared/app-controls.js"),
+          configStore.getSettings(),
+        ]);
+        const policy = resolveAppControlPolicy(settings);
+        if (policy === "disabled") {
+          throw new Error(
+            "App control is turned off in Settings. Ask the user to change voice settings directly.",
+          );
+        }
+        if (policy !== "safe") {
+          throw new Error(
+            'App control policy is set to "Ask". Open Settings → Voice with aiden_open or let the user trigger read-aloud directly.',
+          );
+        }
+      };
+      const voiceTool = createAidenVoiceTool({
+        assertVoiceControlAllowed,
+        assertAppControlEnabled: assertAppControlAllowed,
+        getStatus: async () => {
+          const [{ ttsService }, settings] = await Promise.all([
+            import("./tts/service-main.js"),
+            configStore.getSettings(),
+          ]);
+          const [status, starters] = await Promise.all([
+            ttsService.status(ttsOwner()),
+            ttsService.listStarterVoices(),
+          ]);
+          return {
+            tts: {
+              enabled: status.settings.enabled,
+              model: status.settings.model,
+              voiceId: status.settings.selectedVoice?.localVoiceId ?? null,
+              deliveryPreset: status.settings.delivery.preset,
+              credentialReady: status.credentialReady,
+              synthesisReady: status.synthesisReady,
+              starterVoices: starters.map((v) => ({
+                id: v.providerVoiceId,
+                label: v.name,
+              })),
+            },
+            dictation: {
+              enabled: settings.dictationEnabled === true,
+              cleanup: settings.dictationCleanup !== false,
+              sounds: settings.dictationSounds !== false,
+              silenceStop: settings.dictationSilenceStop !== false,
+              aidenLiveEnabled: settings.aidenLiveEnabled !== false,
+            },
+          };
+        },
+        speakLatest: async (messageId, toolSignal) => {
+          const { ttsService } = await import("./tts/service-main.js");
+          const status = await ttsService.status(ttsOwner());
+          if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
+          if (!status.settings.enabled) {
+            throw new Error("Text-to-Speech is turned off in Settings → Voice.");
+          }
+          if (!status.credentialReady) {
+            throw new Error("Text-to-Speech needs a Google API key in Settings → Voice.");
+          }
+          // Queue renderer playback for immediately after this turn settles so
+          // `isChatBusy` is false and the renderer's ReadAloudController plays audible audio.
+          pendingReadAloud.requested = true;
+          pendingReadAloud.messageId = messageId;
+          return {
+            queued: true,
+            message:
+              "Queued read-aloud playback. The Aiden window will speak this response aloud as soon as the reply finishes.",
+          };
+        },
+        previewVoice: async (toolSignal) => {
+          const { ttsService } = await import("./tts/service-main.js");
+          const current = getOwner();
+          if (current.kind === "remote" || current.id === 0 || current.isDestroyed()) {
+            throw new Error("Voice preview requires an active desktop window.");
+          }
+          const status = await ttsService.status(ttsOwner());
+          if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
+          if (!status.settings.enabled) {
+            throw new Error("Text-to-Speech is turned off in Settings → Voice.");
+          }
+          if (!status.credentialReady) {
+            throw new Error("Text-to-Speech needs a Google API key in Settings → Voice.");
+          }
+          current.send("tts:event", { kind: "trigger", action: "preview" });
+          return {
+            triggered: true,
+            message: "Started voice preview playback in the active Aiden window.",
+          };
+        },
+        stopSpeaking: async () => {
+          const { ttsService } = await import("./tts/service-main.js");
+          ttsService.stop(ttsOwner());
+          pendingReadAloud.requested = false;
+          pendingReadAloud.messageId = undefined;
+          return { stopped: true };
+        },
+        updateTtsPrefs: async (patch) => {
+          const { ttsService } = await import("./tts/service-main.js");
+          const currentOwner = ttsOwner();
+          const status = await ttsService.status(currentOwner);
+          const ttsPatch: Record<string, unknown> = {};
+          if (patch.enabled === false) ttsPatch.enabled = false;
+          if (patch.model !== undefined) ttsPatch.model = patch.model;
+          if (patch.voiceId !== undefined) {
+            if (patch.voiceId === null) {
+              ttsPatch.selectedVoice = null;
+            } else {
+              const starters = await ttsService.listStarterVoices();
+              const matched = starters.find(
+                (v) =>
+                  v.providerVoiceId.toLowerCase() === patch.voiceId!.toLowerCase() ||
+                  v.name.toLowerCase() === patch.voiceId!.toLowerCase(),
+              );
+              if (!matched) {
+                throw new Error(
+                  `Unknown TTS voice "${patch.voiceId}". Available voices: ${starters.map((v) => v.name).join(", ")}.`,
+                );
+              }
+              ttsPatch.selectedVoice = {
+                kind: "prebuilt",
+                localVoiceId: matched.providerVoiceId,
+              };
+            }
+          }
+          if (patch.deliveryPreset !== undefined || patch.deliveryNote !== undefined) {
+            ttsPatch.delivery = {
+              preset: patch.deliveryPreset ?? status.settings.delivery.preset,
+              note: patch.deliveryNote ?? status.settings.delivery.note,
+            };
+          }
+          if (patch.inlineCode !== undefined || patch.fencedCode !== undefined) {
+            ttsPatch.reading = {
+              inlineCode: patch.inlineCode ?? status.settings.reading.inlineCode,
+              fencedCode: patch.fencedCode ?? status.settings.reading.fencedCode,
+            };
+          }
+          const updated = await ttsService.updateSettings(
+            currentOwner,
+            status.settingsRevision,
+            ttsPatch,
+          );
+          return {
+            updated: true,
+            settings: {
+              enabled: updated.settings.enabled,
+              model: updated.settings.model,
+              voiceId: updated.settings.selectedVoice?.localVoiceId ?? null,
+              deliveryPreset: updated.settings.delivery.preset,
+              credentialReady: status.credentialReady,
+              synthesisReady: updated.settings.enabled && status.credentialReady,
+            },
+          };
+        },
+        updateDictationPrefs: async (patch) => {
+          const isStillCurrent = () => !signal.aborted && !getOwner().isDestroyed();
+          const [next, { applySettingsEffects }] = await Promise.all([
+            configStore.setSettings(patch, isStillCurrent),
+            import("./settings-application-effects.js"),
+          ]);
+          await applySettingsEffects(next, patch);
+          return {
+            updated: true,
+            dictation: {
+              enabled: next.dictationEnabled === true,
+              cleanup: next.dictationCleanup !== false,
+              sounds: next.dictationSounds !== false,
+              silenceStop: next.dictationSilenceStop !== false,
+              aidenLiveEnabled: next.aidenLiveEnabled !== false,
+            },
+          };
+        },
+        searchDictationHistory: async (query, limit, toolSignal) => {
+          const { dictationHistory } = await import("./dictation-history.js");
+          const items = await dictationHistory().list();
+          if (toolSignal?.aborted) throw new Error("Voice action was cancelled.");
+          const needle = query?.toLowerCase();
+          const matched: Array<{
+            id: string;
+            createdAt: number;
+            text: string;
+            provider: string;
+            durationSeconds: number;
+            starred?: boolean;
+          }> = [];
+          for (const item of items) {
+            if (matched.length >= limit) break;
+            if (item.status === "failed" && !item.text) continue;
+            if (needle && !item.text.toLowerCase().includes(needle)) continue;
+            matched.push({
+              id: item.id,
+              createdAt: item.createdAt,
+              text: item.text,
+              provider: item.provider,
+              durationSeconds: item.durationSeconds,
+              ...(item.starred ? { starred: true } : {}),
+            });
+          }
+          return matched;
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(voiceTool.name);
+      tools.push(voiceTool);
+    }
+    if (!options.excludeToolNames?.has("aiden_system_proposals")) {
+      const systemProposalsTool = createAidenSystemProposalsTool({
+        chatId: params.chatId,
+        workspaceId: workspace?.id,
+        createProposal: createProposalLazy,
+        canPresent: canPresentProposal,
+        present: presentProposal,
+        port: {
+          getSpendingLimits: async () => (await configStore.getSettings()).spendingLimits ?? {},
+          getStatus: async () => {
+            const [settings, { shortcutSnapshot }, { appUpdateService, supportsAppUpdates }] =
+              await Promise.all([
+                configStore.getSettings(),
+                import("./shortcut.js"),
+                import("./app-updater.js"),
+              ]);
+            const snap = shortcutSnapshot(settings);
+            const upd = appUpdateService.snapshot();
+            const ws = settings.webSearch;
+            return {
+              spendingLimits: settings.spendingLimits ?? {},
+              globalShortcuts: snap.global.map((g) => ({
+                commandId: g.commandId,
+                title: COMMAND_BY_ID.get(g.commandId)?.title ?? g.commandId,
+                binding: g.binding,
+                state: g.state,
+              })),
+              webSearch: {
+                enabled: ws?.enabled ?? false,
+                mode: ws?.selection.mode ?? "automatic",
+                ...(ws?.selection.mode === "fixed"
+                  ? { selectedProvider: ws.selection.providerId }
+                  : {}),
+                configuredProviders: Object.keys(ws?.providerConfig ?? {}),
+              },
+              appUpdate: {
+                supported: supportsAppUpdates(),
+                status: upd.status,
+                ...("version" in upd && typeof upd.version === "string"
+                  ? { version: upd.version }
+                  : {}),
+                currentVersion: app.getVersion(),
+              },
+            };
+          },
+          previewShortcutMutation: async (mutation) => {
+            const settings = await configStore.getSettings();
+            const prevEff = effectiveBindings(settings.keybindings, settings);
+            const nextOverrides = applyKeybindingMutation(settings.keybindings, mutation, settings);
+            const nextEff = effectiveBindings(nextOverrides, settings);
+            const displacedCommands: string[] = [];
+            for (const [id, prevVal] of Object.entries(prevEff)) {
+              if (id === mutation.commandId) continue;
+              if (prevVal && !nextEff[id as keyof typeof nextEff]) {
+                displacedCommands.push(
+                  COMMAND_BY_ID.get(id as import("../../renderer/shared/keybindings.js").CommandId)
+                    ?.title ?? id,
+                );
+              }
+            }
+            const def = COMMAND_BY_ID.get(mutation.commandId);
+            return {
+              normalizedBinding: nextEff[mutation.commandId] ?? null,
+              commandTitle: def?.title ?? mutation.commandId,
+              isGlobal: def?.global === true,
+              ...(displacedCommands.length > 0 ? { displacedCommands } : {}),
+            };
+          },
+          getWebSearchProviderState: async (providerId) => {
+            const [
+              wsSettings,
+              { webSearchCredentials },
+              { webSearchProviderVisible, webSearchRollout },
+              { webSearchAdapterAvailable },
+            ] = await Promise.all([
+              configStore.getWebSearchSettings(),
+              import("./web-search-credentials.js"),
+              import("./web-search-rollout.js"),
+              import("./web-search-provider-registry.js"),
+            ]);
+            const visible = webSearchProviderVisible(providerId, webSearchRollout);
+            const adapterAvailable = webSearchAdapterAvailable(providerId);
+            const cfg = wsSettings.providerConfig[providerId];
+            let hasCredential = false;
+            try {
+              hasCredential = await webSearchCredentials.has(
+                webSearchCredentials.reference(providerId, cfg),
+              );
+            } catch {
+              hasCredential = false;
+            }
+            return {
+              visible,
+              adapterAvailable,
+              hasCredential,
+              ...(typeof cfg?.endpoint === "string" ? { currentEndpoint: cfg.endpoint } : {}),
+            };
+          },
+          checkAppUpdate: async (triggerCheck, toolSignal) => {
+            const { appUpdateInstallNeedsPassword, appUpdateService, supportsAppUpdates } =
+              await import("./app-updater.js");
+            const supported = supportsAppUpdates();
+            if (triggerCheck && supported) {
+              await assertAppControlAllowed();
+              if (toolSignal?.aborted) throw new Error("Update check was cancelled.");
+              const checkPromise = appUpdateService.checkNow(false);
+              if (toolSignal) {
+                let onAbort: (() => void) | undefined;
+                try {
+                  await Promise.race([
+                    checkPromise,
+                    new Promise<never>((_resolve, reject) => {
+                      onAbort = () => reject(new Error("Update check was cancelled."));
+                      toolSignal.addEventListener("abort", onAbort, { once: true });
+                    }),
+                  ]);
+                } finally {
+                  if (onAbort) toolSignal.removeEventListener("abort", onAbort);
+                }
+              } else {
+                await checkPromise;
+              }
+            }
+            const upd = appUpdateService.snapshot();
+            return {
+              supported,
+              status: upd.status,
+              ...("version" in upd && typeof upd.version === "string"
+                ? { version: upd.version }
+                : {}),
+              currentVersion: app.getVersion(),
+              canInstallNow: appUpdateService.canInstallDownloadedUpdate(),
+              needsPassword: appUpdateInstallNeedsPassword(),
+            };
+          },
+        },
+      });
+      if (windowless) windowOnlyToolNames.add(systemProposalsTool.name);
+      tools.push(systemProposalsTool);
+    }
+    // Wave 3.3: Native workspace-scoped Git & GitHub Pull Request tools (`aiden_git`, `pull_request`).
+    if (workspace?.folderPath && workspace.permission !== "none") {
+      const folderPath = workspace.folderPath;
+      const canMutateGit = permission !== "read-only";
+      if (!options.excludeToolNames?.has("aiden_git")) {
+        tools.push(
+          createAidenGitTool({
+            canMutate: canMutateGit,
+            port: {
+              status: async (sig) => {
+                const { gitReview, gitPushCapability } = await import("./git.js");
+                const [review, pushCap] = await Promise.all([
+                  gitReview(folderPath, sig),
+                  gitPushCapability(folderPath, sig).catch(() => undefined),
+                ]);
+                if (!review.isRepo) throw new Error("This workspace is not a Git repository.");
+                const staged: Array<{ path: string; status: string }> = [];
+                const unstaged: Array<{ path: string; status: string }> = [];
+                const untracked: string[] = [];
+                for (const f of review.files) {
+                  if (f.staged) staged.push({ path: f.path, status: f.status });
+                  if (f.status === "untracked") untracked.push(f.path);
+                  else if (f.unstaged) unstaged.push({ path: f.path, status: f.status });
+                }
+                return {
+                  branch: review.branch ?? "HEAD",
+                  ...(pushCap?.upstream ? { upstream: pushCap.upstream } : {}),
+                  ahead: pushCap?.ahead ?? 0,
+                  behind: pushCap?.behind ?? 0,
+                  staged,
+                  unstaged,
+                  untracked,
+                };
+              },
+              diff: async ({ path: filePath }, sig) => {
+                const { gitReview, gitDiff } = await import("./git.js");
+                const review = await gitReview(folderPath, sig);
+                const snapshot = review.commit.snapshot;
+                if (!snapshot) throw new Error("Could not read a git snapshot for diff.");
+                const res = await gitDiff(
+                  folderPath,
+                  { expectedSnapshot: snapshot, path: filePath },
+                  sig,
+                );
+                return {
+                  path: res.path,
+                  diff: res.patch,
+                  truncated: res.truncated,
+                };
+              },
+              branches: async (sig) => {
+                const { gitLocalBranchNames } = await import("./git.js");
+                return gitLocalBranchNames(folderPath, sig);
+              },
+              compare: async (targetRef, sig) => {
+                const { gitCompare, gitLocalBranchNames } = await import("./git.js");
+                let normalizedRef = targetRef;
+                if (
+                  !normalizedRef.startsWith("refs/heads/") &&
+                  !normalizedRef.startsWith("refs/remotes/")
+                ) {
+                  const locals = await gitLocalBranchNames(folderPath, sig).catch(
+                    (): string[] => [],
+                  );
+                  normalizedRef = locals.includes(targetRef)
+                    ? `refs/heads/${targetRef}`
+                    : targetRef.includes("/")
+                      ? `refs/remotes/${targetRef}`
+                      : `refs/heads/${targetRef}`;
+                }
+                const res = await gitCompare(folderPath, normalizedRef, sig);
+                return {
+                  baseRef: res.targetLabel || res.targetRef,
+                  ahead: res.ahead ?? 0,
+                  behind: res.behind ?? 0,
+                  files: (res.files ?? []).map((f) => ({ path: f.path, status: f.status })),
+                };
+              },
+              createBranch: async (name, sig) => {
+                const { gitCreateBranch } = await import("./git.js");
+                await gitCreateBranch(folderPath, name, sig);
+                return { branch: name };
+              },
+              checkout: async (name, sig) => {
+                const { gitCheckout } = await import("./git.js");
+                await gitCheckout(folderPath, name, sig);
+                return { branch: name };
+              },
+              commit: async ({ message, stageAll }, sig) => {
+                const { gitReview, gitCommit } = await import("./git.js");
+                const review = await gitReview(folderPath, sig);
+                if (!review.commit.allowed || !review.commit.snapshot) {
+                  throw new Error(review.commit.reason ?? "Repository is not ready to commit.");
+                }
+                const res = await gitCommit(
+                  folderPath,
+                  {
+                    expectedSnapshot: review.commit.snapshot,
+                    message,
+                    mode: stageAll ? "all" : "staged",
+                  },
+                  sig,
+                );
+                return {
+                  commitSha: res.commit,
+                  summary: `Committed ${res.commit.slice(0, 8)} on ${res.branch}: ${res.subject}`,
+                };
+              },
+              push: async ({ setUpstream }, sig) => {
+                const { gitPushCapability, gitPush } = await import("./git.js");
+                const cap = await gitPushCapability(folderPath, sig);
+                if (
+                  !cap.allowed ||
+                  !cap.branch ||
+                  !cap.expectedHead ||
+                  !cap.suggestedRemote ||
+                  !cap.destinationBranch
+                ) {
+                  throw new Error(cap.reason ?? "Repository is not ready to push.");
+                }
+                const remoteId = cap.remoteIdentities[cap.suggestedRemote];
+                if (!remoteId) throw new Error("Remote identity could not be verified.");
+                const res = await gitPush(
+                  folderPath,
+                  {
+                    destinationBranch: cap.destinationBranch,
+                    expectedBranch: cap.branch,
+                    expectedHead: cap.expectedHead,
+                    expectedRemoteIdentity: remoteId,
+                    remote: cap.suggestedRemote,
+                    setUpstream: setUpstream === true,
+                  },
+                  sig,
+                );
+                return {
+                  pushed: true,
+                  summary: `Pushed ${res.branch} to ${cap.suggestedRemote}/${cap.destinationBranch}.`,
+                };
+              },
+            },
+          }),
+        );
+      }
+      if (!options.excludeToolNames?.has("pull_request")) {
+        let prPortPromise:
+          | Promise<import("./github/pull-request-tool.js").PullRequestToolPort>
+          | undefined;
+        const loadPort = () =>
+          (prPortPromise ??= import("./github/pull-request-port-main.js").then((m) =>
+            m.createWorkspacePullRequestPort(folderPath),
+          ));
+        tools.push(
+          createPullRequestTool({
+            canMutate: canMutateGit,
+            unattended: Boolean(options.unattended),
+            port: {
+              readCurrent: async (sig) => (await loadPort()).readCurrent(sig),
+              readChecks: async (sig) => {
+                const port = await loadPort();
+                return port.readChecks
+                  ? port.readChecks(sig)
+                  : port.readCurrent(sig).then((pr) => ({
+                      number: pr.number,
+                      headSha: pr.headSha,
+                      checksState: pr.checksState,
+                      checks: pr.checks,
+                    }));
+              },
+              readJobLogs: async (jobId, sig) => (await loadPort()).readJobLogs(jobId, sig),
+              rerunFailedJobs: async (runId, sig) => (await loadPort()).rerunFailedJobs(runId, sig),
+              createPullRequest: async (input, sig) =>
+                (await loadPort()).createPullRequest(input, sig),
+              replyToThread: async (input, sig) => (await loadPort()).replyToThread(input, sig),
+              resolveThread: async (input, sig) => (await loadPort()).resolveThread(input, sig),
+              mergePullRequest: async (input, sig) =>
+                (await loadPort()).mergePullRequest(input, sig),
+            },
+          }),
+        );
+      }
+    }
   }
   /**
    * Announces a canvas change this reply made, named by the reply, so an open
@@ -4779,6 +6316,8 @@ async function prepareGeneration(
       agentHarness: isAcpHarnessProvider(runtime.provider.id),
     }),
     appPanels,
+    appProposals,
+    pendingReadAloud,
     htmlArtifactPlacements,
     imagePlacements,
     displayedUiVisuals,
@@ -5213,6 +6752,8 @@ export const llmClient = {
       enteredCanvasTools,
       preloadedOnDemandTools,
       appPanels,
+      appProposals,
+      pendingReadAloud,
       htmlArtifactPlacements,
       imagePlacements,
       displayedUiVisuals,
@@ -5613,7 +7154,8 @@ export const llmClient = {
         assistantAttachments.length === 0 &&
         displayedHtmlArtifacts.length === 0 &&
         displayedUiVisuals.length === 0 &&
-        appPanels.length === 0
+        appPanels.length === 0 &&
+        appProposals.length === 0
       ) {
         return { chat: undefined, error: undefined, messageId: undefined };
       }
@@ -5647,6 +7189,7 @@ export const llmClient = {
             subagents,
             attachments: assistantAttachments.length > 0 ? assistantAttachments : undefined,
             appPanels: appPanels.length ? appPanels : undefined,
+            appProposals: appProposals.length ? appProposals : undefined,
             htmlArtifacts: displayedHtmlArtifacts.length > 0 ? displayedHtmlArtifacts : undefined,
             htmlArtifactPlacements: htmlArtifactPlacements.placementsFor(displayedHtmlArtifacts),
             imagePlacements: imageAttachmentPlacements(imagePlacements, assistantAttachments),
@@ -5885,6 +7428,10 @@ export const llmClient = {
                   enabled: () => memoryEnabledForChat(configStore, generationChat),
                   scope,
                   beforeRecall: syncChatMetadata,
+                  onChanged: () =>
+                    ipcMain.broadcast("memory:changed", {
+                      workspaceId: resolvedMemoryWorkspace?.id ?? scope.id,
+                    }),
                   ...(provenance ? { provenance } : {}),
                 });
                 if (provenance) memoryApprovalContext = { scope, provenance };
@@ -8566,6 +10113,25 @@ export const llmClient = {
           recordedStop,
         },
       );
+      if (pendingReadAloud.requested && !recordedStop && !goalRunFailed && params.chatId) {
+        const readTargetChatId = params.chatId;
+        const readTargetMessageId = pendingReadAloud.messageId;
+        pendingReadAloud.requested = false;
+        setImmediate(() => {
+          const owner = currentOwner();
+          if (owner.kind === "remote" || owner.id === 0 || owner.isDestroyed()) return;
+          try {
+            owner.send("tts:event", {
+              kind: "trigger",
+              action: "read-latest",
+              chatId: readTargetChatId,
+              ...(readTargetMessageId ? { messageId: readTargetMessageId } : {}),
+            });
+          } catch {
+            // Window closed before read-aloud trigger fired.
+          }
+        });
+      }
       // A keep-going goal looks at the chat once it is idle again, whatever
       // run held it (a scheduled task's or a phone's too, or the goal would
       // wait for a settle that never comes). A round starts with what an

@@ -66,7 +66,7 @@ class AidenRemotePhoneDirectionContractTest {
 
     @Test
     fun theOptInsAreNamedAndEachIsAskedForAlone() = runBlocking {
-        assertEquals(74, root.getValue("contractRevision").jsonPrimitive.int)
+        assertEquals(75, root.getValue("contractRevision").jsonPrimitive.int)
         assertEquals(
             listOf(AidenRemoteCapability.BOT_LAST_ACTIVE, AidenRemoteCapability.BOT_MEMORY_TEXT),
             section.getValue("capabilities").jsonArray.map { AidenRemoteCapability(it.jsonPrimitive.content) }

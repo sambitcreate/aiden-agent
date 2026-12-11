@@ -29,10 +29,11 @@ test("owned help and inert settings cards work with no workspace file access; cl
     { name: "aiden_show_controls", arguments: { topic: "memory" } },
     { name: "aiden_show_controls", arguments: { topic: "appearance" } },
   ];
+  const finalText = "Your Aiden settings are below. Turning memory off keeps saved facts.";
   const scenario = lmStudio.enqueueToolScenario!({
     prompt,
     calls,
-    finalText: "Your Aiden settings are below. Turning memory off keeps saved facts.",
+    finalText,
   });
   await page.locator("textarea").first().fill(prompt);
   await page.getByRole("button", { name: "Send message" }).click();
@@ -42,6 +43,8 @@ test("owned help and inert settings cards work with no workspace file access; cl
   await expect(memorySwitch).toBeChecked();
   expect(scenario.error).toBeUndefined();
   expect(scenario.issuedToolNames).toEqual(calls.map(({ name }) => name));
+  // Measure requests from the card interaction after the tool-calling reply finishes.
+  await expect(page.getByText(finalText, { exact: true })).toBeVisible();
   const modelRequests = lmStudio.requests.length;
   await memorySwitch.click();
   await expect(memorySwitch).not.toBeChecked();

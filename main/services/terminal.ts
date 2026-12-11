@@ -706,6 +706,43 @@ export class TerminalService {
     this.terminate(id, session);
   }
 
+  /** List open terminal sessions owned by `owner` for one workspace. */
+  listForWorkspace(
+    workspaceId: string,
+    owner: RendererDocumentOwner,
+  ): Array<{
+    id: string;
+    workspaceId: string;
+    cwd: string;
+    resolvedShell: string;
+    foregroundCommand: string | null;
+  }> {
+    if (owner.isDestroyed()) return [];
+    const results: Array<{
+      id: string;
+      workspaceId: string;
+      cwd: string;
+      resolvedShell: string;
+      foregroundCommand: string | null;
+    }> = [];
+    for (const session of this.sessions.values()) {
+      if (
+        session.workspaceId === workspaceId &&
+        session.ownerWebContentsId === owner.id &&
+        session.ownerDocumentId === owner.documentId
+      ) {
+        results.push({
+          id: session.id,
+          workspaceId: session.workspaceId,
+          cwd: session.cwd,
+          resolvedShell: session.resolvedShell,
+          foregroundCommand: session.foregroundCommand,
+        });
+      }
+    }
+    return results;
+  }
+
   /**
    * A fresh reading for confirming a close: the program a close would stop, or
    * null when nothing would be lost. Null too when the terminal ends meanwhile.

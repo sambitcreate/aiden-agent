@@ -25,6 +25,7 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !(attachments ?? []).isEmpty || !(htmlArtifacts ?? []).isEmpty
             || !(visuals ?? []).isEmpty || !(appPanels ?? []).isEmpty
+            || !(appProposals ?? []).isEmpty
             || outcome?.status == .failed || timeline?.status == .failed
     }
 
@@ -42,6 +43,8 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// reply order. Entries this client cannot parse are dropped individually.
     let visuals: [AidenChatVisual]?
     let appPanels: [AidenAppControlPanel]?
+    /// Additive in contract revision 75: host-owned 1-click App Proposal card refs.
+    let appProposals: [AidenAppProposalRef]?
     let outcome: AidenMessageOutcome?
     let timeline: AidenGenerationTimeline?
     /// Additive in contract revision 60: `"voice"` on a user message Aiden Live
@@ -67,6 +70,7 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
         htmlArtifacts: [AidenHtmlArtifact]? = nil,
         visuals: [AidenChatVisual]? = nil,
         appPanels: [AidenAppControlPanel]? = nil,
+        appProposals: [AidenAppProposalRef]? = nil,
         outcome: AidenMessageOutcome? = nil,
         timeline: AidenGenerationTimeline? = nil,
         inputSource: String? = nil,
@@ -80,6 +84,7 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
         self.htmlArtifacts = htmlArtifacts
         self.visuals = visuals
         self.appPanels = appPanels
+        self.appProposals = appProposals
         self.outcome = outcome
         self.timeline = timeline
         self.inputSource = role == .user && inputSource == "voice" ? inputSource : nil
@@ -108,6 +113,8 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
             .map(AidenChatVisual.deduplicated)
         let panels = try? values.decode([AidenAppControlPanel].self, forKey: .appPanels)
         appPanels = role == .assistant && (panels?.count ?? 0) <= 4 && (panels?.allSatisfy(\.isWireSafe) ?? false) && Set(panels?.map(\.id) ?? []).count == panels?.count ? panels : nil
+        let proposals = try? values.decode([AidenAppProposalRef].self, forKey: .appProposals)
+        appProposals = role == .assistant && !(proposals?.isEmpty ?? true) && (proposals?.count ?? 0) <= 8 && (proposals?.allSatisfy(\.isWireSafe) ?? false) && Set(proposals?.map(\.id) ?? []).count == proposals?.count ? proposals : nil
         outcome = try aidenDecodeOptionalNonNull(
             AidenMessageOutcome.self,
             from: values,
@@ -144,7 +151,7 @@ struct AidenChatMessage: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, role, text, reasoning, attachments, htmlArtifacts, visuals, appPanels, outcome, timeline, inputSource, createdAt
+        case id, role, text, reasoning, attachments, htmlArtifacts, visuals, appPanels, appProposals, outcome, timeline, inputSource, createdAt
     }
 }
 
@@ -4628,6 +4635,237 @@ struct AidenAppControlReceipt: Codable, Equatable, Sendable {
             } catch {
                 guard epoch == generation, !Task.isCancelled else { return }
                 if isCurrent(panel, epoch: epoch, token: token) { snapshots.removeValue(forKey: panel.id) }
+            }
+        }
+    }
+}
+
+// MARK: - App Proposals (Contract Revision 75)
+
+private let aidenProposalKinds: Set<String> = [
+    "mcp.save", "mcp.remove", "mcp.enable",
+    "provider.save", "provider.remove", "provider.settings",
+    "workspace.add", "workspace.remove", "workspace.worktree_create", "workspace.worktree_remove", "workspace.toggle_mcp",
+    "bot.create", "bot.mcp_grant",
+    "skill.propose", "agent.propose", "hook.propose",
+    "system.spending", "system.shortcut", "system.web_search", "system.update_restart"
+]
+
+private let aidenProposalStatuses: Set<String> = ["pending", "approved", "declined", "cancelled", "failed"]
+
+private func aidenProposalDigestValid(_ value: String) -> Bool {
+    value.count == 64 && value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+}
+
+private func aidenProposalScopeTokenValid(_ value: String) -> Bool {
+    !value.isEmpty && value.utf8.count <= 64 && value.utf8.allSatisfy {
+        ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45
+    }
+}
+
+private func aidenProposalSecretKeyValid(_ value: String) -> Bool {
+    !value.isEmpty && value.utf8.count <= 64 && value != "__proto__" && value != "constructor" && value != "prototype" && value.utf8.allSatisfy {
+        ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 95 || $0 == 45 || $0 == 46 || $0 == 58
+    }
+}
+
+struct AidenAppProposalRef: Codable, Identifiable, Equatable, Sendable {
+    let version: Int
+    let id: String
+    let kind: String
+    let title: String
+    let summary: String
+    let fallback: String
+
+    var isWireSafe: Bool {
+        version == 1
+            && aidenControlToken(id)
+            && aidenProposalKinds.contains(kind)
+            && !title.isEmpty && title.utf16.count <= 200
+            && summary.utf16.count <= 600
+            && fallback.utf16.count <= 600
+    }
+}
+
+struct AidenAppProposalDetailRow: Codable, Equatable, Sendable {
+    let label: String
+    let value: String
+    let monospace: Bool?
+    let multiline: Bool?
+
+    var isWireSafe: Bool {
+        !label.isEmpty && label.utf16.count <= 120 && value.utf16.count <= 36_000
+    }
+}
+
+struct AidenAppProposalScopeOption: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let description: String?
+    let digest: String
+
+    var isWireSafe: Bool {
+        aidenProposalScopeTokenValid(id)
+            && !label.isEmpty && label.utf16.count <= 160
+            && (description?.utf16.count ?? 0) <= 500
+            && aidenProposalDigestValid(digest)
+    }
+}
+
+struct AidenAppProposalSecretField: Codable, Identifiable, Equatable, Sendable {
+    let key: String
+    let label: String
+    let description: String?
+    let required: Bool?
+    let placeholder: String?
+
+    var id: String { key }
+    var isWireSafe: Bool {
+        aidenProposalSecretKeyValid(key)
+            && !label.isEmpty && label.utf16.count <= 160
+            && (description?.utf16.count ?? 0) <= 500
+            && (placeholder?.utf16.count ?? 0) <= 160
+    }
+}
+
+struct AidenAppProposalView: Codable, Identifiable, Equatable, Sendable {
+    let version: Int
+    let id: String
+    let chatId: String
+    let workspaceId: String?
+    let kind: String
+    let status: String
+    let title: String
+    let summary: String
+    let details: [AidenAppProposalDetailRow]
+    let warnings: [String]?
+    let digest: String
+    let scopeOptions: [AidenAppProposalScopeOption]?
+    let defaultScopeId: String?
+    let secretFields: [AidenAppProposalSecretField]?
+    let oauthServerId: String?
+    let approveLabel: String?
+    let createdAt: Int64
+    let settledAt: Int64?
+    let outcomeMessage: String?
+    let remoteSupported: Bool?
+
+    var isWireSafe: Bool {
+        let scopeCount = scopeOptions?.count ?? 0
+        let uniqueScopes = Set(scopeOptions?.map(\.id) ?? []).count == scopeCount
+        let secretCount = secretFields?.count ?? 0
+        let uniqueSecrets = Set(secretFields?.map(\.key) ?? []).count == secretCount
+        return version == 1
+            && aidenControlToken(id)
+            && !chatId.isEmpty && chatId.utf16.count <= 128
+            && (workspaceId == nil || workspaceId!.utf16.count <= 128)
+            && aidenProposalKinds.contains(kind)
+            && aidenProposalStatuses.contains(status)
+            && !title.isEmpty && title.utf16.count <= 200
+            && summary.utf16.count <= 600
+            && details.count <= 32 && details.allSatisfy(\.isWireSafe)
+            && (warnings?.count ?? 0) <= 16 && (warnings?.allSatisfy { $0.utf16.count <= 500 } ?? true)
+            && aidenProposalDigestValid(digest)
+            && scopeCount <= 8 && uniqueScopes && (scopeOptions?.allSatisfy(\.isWireSafe) ?? true)
+            && (defaultScopeId == nil || aidenProposalScopeTokenValid(defaultScopeId!))
+            && secretCount <= 8 && uniqueSecrets && (secretFields?.allSatisfy(\.isWireSafe) ?? true)
+            && (oauthServerId == nil || oauthServerId!.utf16.count <= 128)
+            && (approveLabel == nil || approveLabel!.utf16.count <= 80)
+            && createdAt >= 0 && (settledAt == nil || settledAt! >= 0)
+            && (outcomeMessage == nil || outcomeMessage!.utf16.count <= 1_000)
+    }
+}
+
+struct AidenAppProposalDecision: Encodable, Equatable, Sendable {
+    let decision: String
+    let digest: String
+    let scopeId: String?
+    let secrets: [String: String]?
+
+    var isWireSafe: Bool {
+        let totalSecretChars = secrets?.values.reduce(0) { $0 + $1.utf16.count } ?? 0
+        return (decision == "approve" || decision == "decline")
+            && aidenProposalDigestValid(digest)
+            && (scopeId == nil || aidenProposalScopeTokenValid(scopeId!))
+            && (secrets?.count ?? 0) <= 8
+            && totalSecretChars <= 24_576
+            && (secrets?.allSatisfy { aidenProposalSecretKeyValid($0.key) && $0.value.utf16.count <= 16_384 } ?? true)
+    }
+}
+
+@MainActor @Observable final class AidenAppProposalCache {
+    private(set) var views: [String: AidenAppProposalView] = [:]
+    @ObservationIgnored private var tracked: [String: AidenAppProposalRef] = [:]
+    @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var readSerial: UInt64 = 0
+    @ObservationIgnored private var reads: [String: UInt64] = [:]
+
+    private func beginRead(_ ref: AidenAppProposalRef) -> UInt64 {
+        readSerial &+= 1
+        reads[ref.id] = readSerial
+        return readSerial
+    }
+
+    private func isCurrent(_ ref: AidenAppProposalRef, epoch: UInt64, token: UInt64) -> Bool {
+        epoch == generation && tracked[ref.id] == ref && reads[ref.id] == token
+    }
+
+    func load(_ ref: AidenAppProposalRef, read: (AidenAppProposalRef) async throws -> AidenAppProposalView) async throws -> AidenAppProposalView {
+        guard tracked[ref.id] != nil || tracked.count < 24 else { throw AidenRemoteClientError.invalidResponse }
+        tracked[ref.id] = ref
+        let epoch = generation
+        let token = beginRead(ref)
+        do {
+            let value = try await read(ref)
+            try Task.checkCancellation()
+            guard isCurrent(ref, epoch: epoch, token: token) else { throw CancellationError() }
+            if views[ref.id] != value { views[ref.id] = value }
+            return value
+        } catch {
+            if isCurrent(ref, epoch: epoch, token: token) { views.removeValue(forKey: ref.id) }
+            throw error
+        }
+    }
+
+    func update(_ view: AidenAppProposalView) {
+        if tracked[view.id] != nil && views[view.id] != view {
+            views[view.id] = view
+        }
+    }
+
+    func remove(_ ref: AidenAppProposalRef) {
+        tracked.removeValue(forKey: ref.id)
+        reads.removeValue(forKey: ref.id)
+        views.removeValue(forKey: ref.id)
+    }
+
+    func clearViews() {
+        generation &+= 1
+        if !views.isEmpty { views.removeAll() }
+    }
+
+    func refresh(read: (AidenAppProposalRef) async throws -> AidenAppProposalView) async {
+        // Settled proposals are immutable on the host; only refresh missing or pending cards.
+        let pendingRefs = tracked.values.filter { ref in
+            guard let existing = views[ref.id] else { return true }
+            return existing.status == "pending"
+        }
+        guard !pendingRefs.isEmpty else { return }
+        generation &+= 1
+        let epoch = generation
+        for ref in pendingRefs {
+            guard epoch == generation, !Task.isCancelled else { return }
+            guard tracked[ref.id] == ref else { continue }
+            let token = beginRead(ref)
+            do {
+                let value = try await read(ref)
+                guard epoch == generation, !Task.isCancelled else { return }
+                if isCurrent(ref, epoch: epoch, token: token), views[ref.id] != value {
+                    views[ref.id] = value
+                }
+            } catch {
+                guard epoch == generation, !Task.isCancelled else { return }
+                if isCurrent(ref, epoch: epoch, token: token) { views.removeValue(forKey: ref.id) }
             }
         }
     }

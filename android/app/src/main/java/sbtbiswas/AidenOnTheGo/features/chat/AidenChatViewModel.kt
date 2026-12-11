@@ -1012,7 +1012,14 @@ class AidenChatViewModel(
                             }
                         }
                         AidenRemoteEventType.APP_CONTROLS_CHANGED -> if (canReadAppControls) {
-                            appControlsCache.refresh(::readAppControls); accepted = true
+                            appControlsRefreshJob?.cancel()
+                            appControlsRefreshJob = viewModelScope.launch {
+                                kotlinx.coroutines.coroutineScope {
+                                    launch { appControlsCache.refresh(::readAppControls) }
+                                    launch { appProposalsCache.refresh(::readAppProposal) }
+                                }
+                            }
+                            accepted = true
                         }
                         else -> Unit
                     }
@@ -1032,6 +1039,7 @@ class AidenChatViewModel(
                 if (progressForeground && progressObservationToken == observationToken) {
                     // Owner consent can close the stream without an HTTP error.
                     appControlsCache.clearSnapshots()
+                    appProposalsCache.clearViews()
                     _progressConnectionState.value = if (_taskProgress.value != null || _agentRoster.value != null) {
                         ProgressConnectionState.LAST_KNOWN
                     } else {
@@ -1041,7 +1049,10 @@ class AidenChatViewModel(
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) return
-                if (isProgressContextCurrent(client, observationToken)) appControlsCache.clearSnapshots()
+                if (isProgressContextCurrent(client, observationToken)) {
+                    appControlsCache.clearSnapshots()
+                    appProposalsCache.clearViews()
+                }
                 if (isProgressCredentialRevoked(error)) {
                     clearProgressState()
                     if (coordinator.installationStore.activeInstallation?.instanceId == instanceId) {
@@ -1100,6 +1111,10 @@ class AidenChatViewModel(
         taskCapabilityDeniedObservationToken = null
         agentCapabilityDeniedObservationToken = null
         _progressConnectionState.value = ProgressConnectionState.UNAVAILABLE
+        appControlsRefreshJob?.cancel()
+        appControlsRefreshJob = null
+        appControlsCache.clearSnapshots()
+        appProposalsCache.clearViews()
     }
 
     private fun clearTaskProgressState() {
@@ -2625,10 +2640,15 @@ class AidenChatViewModel(
     }
 
     val appControlsCache = sbtbiswas.AidenOnTheGo.models.AidenAppControlCache()
+    val appProposalsCache = sbtbiswas.AidenOnTheGo.models.AidenAppProposalCache()
+    private var appControlsRefreshJob: Job? = null
     val canReadAppControls: Boolean
         get() = !isReadOnlyPresentation && _chat.value?.botId == null &&
             coordinator.serverInfo.value?.supportsChatUiPanels == true &&
             installationForProgress()?.hasNegotiatedAccess(AidenRemoteCapability.APP_CONTROLS_READ) == true
+    val canRespondAppControls: Boolean
+        get() = canReadAppControls &&
+            installationForProgress()?.hasNegotiatedAccess(AidenRemoteCapability.APP_CONTROLS_RESPOND) == true
 
     suspend fun loadAppControls(panel: AidenAppControlPanel): AidenAppControlSnapshot = appControlsCache.load(panel, ::readAppControls)
     private suspend fun readAppControls(panel: AidenAppControlPanel): AidenAppControlSnapshot {
@@ -2644,6 +2664,32 @@ class AidenChatViewModel(
         val result = client.applyAppControl(chatId, panel.id, operation)
         check(activeClient() === client && canReadAppControls) { "Host changed" }
         appControlsCache.refresh(::readAppControls)
+        return result
+    }
+
+    suspend fun loadAppProposal(proposal: AidenAppProposalRef): AidenAppProposalView =
+        appProposalsCache.load(proposal, ::readAppProposal)
+
+    private suspend fun readAppProposal(proposal: AidenAppProposalRef): AidenAppProposalView {
+        check(canReadAppControls)
+        val client = activeClient() ?: error("Host disconnected")
+        val result = client.appProposal(chatId, proposal.id)
+        check(activeClient() === client && canReadAppControls) { "Host changed" }
+        return result
+    }
+
+    suspend fun respondAppProposal(
+        proposal: AidenAppProposalRef,
+        decision: AidenAppProposalDecision
+    ): AidenAppProposalView {
+        check(
+            canReadAppControls &&
+                installationForProgress()?.hasNegotiatedAccess(AidenRemoteCapability.APP_CONTROLS_RESPOND) == true
+        )
+        val client = activeClient() ?: error("Host disconnected")
+        val result = client.respondAppProposal(chatId, proposal.id, decision)
+        check(activeClient() === client && canReadAppControls) { "Host changed" }
+        appProposalsCache.update(result)
         return result
     }
 

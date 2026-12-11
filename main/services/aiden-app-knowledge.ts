@@ -80,7 +80,7 @@ export function aidenAppGuidance(tools?: ReadonlySet<string>): string {
   if (has("aiden_set_preference")) {
     parts.push(
       "Only use aiden_set_preference for an explicit supported change, and report only its verified result. Respect scope, app policy and trusted confirmation.",
-      "The only settings you can change are the rows aiden_get_state returns. You cannot change anything else from chat, for example custom theme colors, providers, API keys, connectors, tool approvals, Computer Use, Bots, voice or notifications.",
+      "The only settings you can change are the rows aiden_get_state returns (including full Appearance colors, fonts, font sizes, contrast, layout, and new-chat model on desktop). For MCP servers, custom providers, workspaces/worktrees, Bots, Skills, Hooks, custom agents, spending limits, keyboard shortcuts, Web Search providers, or app updates on desktop, load and use the dedicated on-demand proposal/management tools instead of telling the user they have to edit files by hand.",
     );
   } else {
     parts.push(

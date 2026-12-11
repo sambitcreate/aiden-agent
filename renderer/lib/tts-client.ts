@@ -134,6 +134,22 @@ export class ReadAloudController {
       void this.refreshStatus();
       return;
     }
+    if (event.kind === "trigger") {
+      if (event.action === "preview") {
+        void this.preview();
+      } else if (event.action === "read-latest" && event.chatId && this.chatId === event.chatId) {
+        const targetChatId = event.chatId;
+        const targetMessageId = event.messageId;
+        void this.refreshStatus(targetChatId).then(() => {
+          if (this.disposed || this.chatId !== targetChatId) return;
+          const src = this.state.latestSource?.source;
+          if (src && (!targetMessageId || src.messageId === targetMessageId)) {
+            void this.start(src);
+          }
+        });
+      }
+      return;
+    }
     const snapshot = event.snapshot;
     if (
       this.pending &&

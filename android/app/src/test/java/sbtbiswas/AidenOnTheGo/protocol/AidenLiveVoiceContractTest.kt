@@ -27,7 +27,7 @@ class AidenLiveVoiceContractTest {
 
     @Test
     fun theSharedFixtureDecodesStatusSessionAndEvents() {
-        assertEquals(74, root.getValue("contractRevision").jsonPrimitive.content.toInt())
+        assertEquals(75, root.getValue("contractRevision").jsonPrimitive.content.toInt())
         assertEquals(AidenRemoteCapability.LIVE_VOICE.rawValue, section.getValue("capability").jsonPrimitive.content)
 
         assertEquals(AidenLiveVoiceStatus.Available(camera = true, maxDurationSeconds = 900), AidenLiveVoiceWire.status(section.getValue("status").jsonObject))

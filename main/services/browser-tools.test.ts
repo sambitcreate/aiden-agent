@@ -154,13 +154,13 @@ test("workspace browser access overrides global defaults and inherit follows the
   await assert.rejects(h.call("browser_snapshot", { includeImage: false }), /disabled/);
 });
 
-test("exposes the complete 14-operation reference browser surface", () => {
+test("exposes the complete 15-operation reference browser surface", () => {
   const h = harness();
   assert.deepEqual(
     h.tools.map(({ name }) => name),
     BROWSER_TOOL_NAMES,
   );
-  assert.equal(h.tools.length, 14);
+  assert.equal(h.tools.length, 15);
   for (const tool of h.tools)
     assert.equal(
       (tool.parameters as { additionalProperties?: boolean }).additionalProperties,
@@ -212,6 +212,7 @@ test("a Bot's browser has no page scripts or recording, and opens web pages only
     [
       "browser_status",
       "browser_open",
+      "browser_close",
       "browser_navigate",
       "browser_resize",
       "browser_set_appearance",
@@ -572,4 +573,42 @@ test("stopping a recording gives the model the saved file and the step only a pl
     recording: { ...recording, mimeType: "video/quicktime" },
   }));
   assert.equal((await browser.call("browser_recording_stop")).details, null);
+});
+
+test("browser_close closes the selected or targeted tab and clears selection cleanly", async () => {
+  const browser = harness();
+  browser.setHandler(async (command) => {
+    if (command.action === "close") {
+      const remaining = browser.state.tabs.filter((item) => item.id !== command.tabId);
+      const nextState: BrowserState = {
+        ...browser.state,
+        tabs: remaining,
+        activeTabId: remaining[0]?.id ?? null,
+      };
+      return { state: nextState };
+    }
+    return { state: browser.state };
+  });
+  const res = JSON.parse(
+    ((await browser.call("browser_close", { tabId: "first" })).content[0] as { text: string }).text,
+  );
+  assert.deepEqual(res, {
+    closed: true,
+    tabId: "first",
+    activeTabId: "second",
+    remainingTabs: 1,
+  });
+});
+
+test("browser_close needs a tabId for a tab the tools did not open", async () => {
+  const browser = harness();
+  await assert.rejects(browser.call("browser_close", {}), /Pass tabId/u);
+  assert.equal(browser.calls.length, 0);
+  await browser.call("browser_open", { reuseExistingTab: false });
+  await browser.call("browser_close", {});
+  assert.deepEqual(
+    browser.calls.map(({ action }) => action),
+    ["create", "close"],
+  );
+  await assert.rejects(browser.call("browser_close", {}), /No current browser tab/u);
 });

@@ -489,6 +489,8 @@ export function createBotRoutineProposalService(
       declineReason?: BotRoutineProposalDeclineReason;
       settledBy?: "host";
       supersededBy?: string;
+      /** Set false when settling inside an in-flight Bot tool call to prevent re-entrant harness lock deadlocks. */
+      notifySettled?: boolean;
     } = {},
   ): Promise<BotRoutineProposalRecord> {
     const {
@@ -497,6 +499,7 @@ export function createBotRoutineProposalService(
       declineReason,
       settledBy,
       supersededBy,
+      notifySettled = true,
     } = options;
     const record = records[index]!;
     const data: BotRoutineProposalStatusEntryData = {
@@ -526,7 +529,7 @@ export function createBotRoutineProposalService(
     } as BotRoutineProposalRecord;
     records[index] = next;
     await save(botId, records);
-    if (next.supersededBy === undefined) {
+    if (notifySettled && next.supersededBy === undefined) {
       try {
         dependencies.onSettled?.(botId, next.proposalId, status);
       } catch {
@@ -873,6 +876,63 @@ export function createBotRoutineProposalService(
         });
         revised(botId, current.proposalId, record);
         return { ok: true, proposal, replaced: current.proposalId };
+      });
+    },
+
+    /**
+     * Withdraw a pending routine card that has not been answered yet.
+     * Settles as host-dismissed (not person-declined) so it frees the waiting
+     * slot without imposing a decline backoff.
+     */
+    withdraw(
+      botId: string,
+      proposalId: string,
+      append: Append = sessionAppend(botId),
+      entries: Entries = sessionEntries(botId),
+    ): Promise<
+      | { ok: true; proposalId: string }
+      | { ok: false; code: "not_found" | "not_pending"; error: string }
+    > {
+      return serial(botId, async () => {
+        const records = await load(botId);
+        await finishRevisions(botId, records, append, entries);
+        const wanted = proposalId.toLowerCase();
+        const index = records.findIndex((record) => record.proposalId === wanted);
+        const current = records[index];
+        if (!current) {
+          return {
+            ok: false,
+            code: "not_found",
+            error: "There is no suggestion with that id. Use list to see the ones still waiting.",
+          };
+        }
+        if (current.status !== "pending") {
+          return {
+            ok: false,
+            code: "not_pending",
+            error: "That suggestion was already answered and cannot be withdrawn.",
+          };
+        }
+        // Single targeted check so an already-accepted routine isn't hidden behind a withdrawal.
+        const existingRoutine = await createdFrom(botId, current.proposalId);
+        if (existingRoutine) {
+          await settle(botId, records, index, "accepted", {
+            append,
+            routineId: existingRoutine.id,
+            notifySettled: false,
+          });
+          return {
+            ok: false,
+            code: "not_pending",
+            error: "That suggestion was already accepted and cannot be withdrawn.",
+          };
+        }
+        await settle(botId, records, index, "dismissed", {
+          append,
+          settledBy: "host",
+          notifySettled: false,
+        });
+        return { ok: true, proposalId: current.proposalId };
       });
     },
 

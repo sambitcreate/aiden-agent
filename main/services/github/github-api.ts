@@ -549,6 +549,9 @@ export class GitHubApi {
     const etag = headers.get("etag") ?? undefined;
     if (status === 304 && request.ifNoneMatch)
       return { kind: "not-modified", ...(etag ? { etag } : {}) };
+    if (status >= 200 && status < 300 && (request.text || request.accept?.includes("diff"))) {
+      return { kind: "ok", data: text as T, status, ...(etag ? { etag } : {}) };
+    }
     const parsed = parseJson(text);
     const message = isRecord(parsed) ? boundedMessage(parsed.message) : undefined;
     const rate = this.rateLimited<T>(status, headers, message ?? text);
@@ -558,8 +561,7 @@ export class GitHubApi {
     if (status === 404)
       return { kind: "not-found", message: message ?? "GitHub could not find that resource." };
     if (status >= 200 && status < 300) {
-      const data = (request.text || request.accept?.includes("diff") ? text : parsed) as T;
-      return { kind: "ok", data, status, ...(etag ? { etag } : {}) };
+      return { kind: "ok", data: parsed as T, status, ...(etag ? { etag } : {}) };
     }
     return { kind: "failed", status, message: message ?? `GitHub answered with HTTP ${status}.` };
   }

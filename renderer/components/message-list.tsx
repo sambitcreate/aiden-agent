@@ -354,6 +354,9 @@ function FollowUpAwareHtmlArtifactFrame(
 const LazyAppControlsPanel = React.lazy(() =>
   import("./app-controls-panel").then((module) => ({ default: module.AppControlsPanel })),
 );
+const LazyAppProposalCard = React.lazy(() =>
+  import("./app-proposal-card").then((module) => ({ default: module.AppProposalCard })),
+);
 const LazyAidenUiBlock = React.lazy(() =>
   import("./aiden-ui/aiden-ui-block").then((module) => ({ default: module.AidenUiBlock })),
 );
@@ -1083,7 +1086,8 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     !uiVisuals?.length &&
     !message?.attachments?.length &&
     !message?.grabbedElements?.length &&
-    !message?.appPanels?.length;
+    !message?.appPanels?.length &&
+    !message?.appProposals?.length;
   return (
     // Hovering anywhere on a reply reveals the action row at its end.
     <div
@@ -1187,6 +1191,16 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
         <React.Suspense fallback={null}>
           {message.appPanels.map((panel) => (
             <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
+          ))}
+        </React.Suspense>
+      ) : null}
+      {!isLive &&
+      message?.role === "assistant" &&
+      message.appProposals &&
+      message.appProposals.length > 0 ? (
+        <React.Suspense fallback={null}>
+          {message.appProposals.map((proposalRef) => (
+            <LazyAppProposalCard key={proposalRef.id} proposalRef={proposalRef} chatId={chatId} />
           ))}
         </React.Suspense>
       ) : null}

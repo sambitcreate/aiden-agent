@@ -175,9 +175,13 @@ struct AidenSettledMessageRows: View, Equatable {
                 { model.finishImageArrivalReveal(generationID: generationID) }
             },
             appControlsAvailable: appControlsAvailable,
+            appControlsCanRespond: model.canRespondAppControls,
             appControlsCache: model.appControlsCache,
             loadAppControls: { try await model.loadAppControls($0) },
             applyAppControl: { try await model.applyAppControl($0, operation: $1) },
+            appProposalsCache: model.appProposalsCache,
+            loadAppProposal: { try await model.loadAppProposal($0) },
+            respondAppProposal: { try await model.respondAppProposal($0, decision: $1) },
             loadVisualDocument: visualViewerAvailable
                 ? { (visualID: String, appearance: AidenVisualViewerAppearance) async -> AidenVisualDocumentLoad in
                     await model.visualDocument(visualId: visualID, appearance: appearance)
@@ -220,9 +224,13 @@ struct AidenMessageView: View, Equatable {
     var imageArrivalRevealAttachmentID: String? = nil
     var onImageArrivalRevealed: (() -> Void)? = nil
     var appControlsAvailable = false
+    var appControlsCanRespond = false
     var appControlsCache: AidenAppControlCache? = nil
     var loadAppControls: ((AidenAppControlPanel) async throws -> AidenAppControlSnapshot)? = nil
     var applyAppControl: ((AidenAppControlPanel, AidenAppControlOperation) async throws -> AidenAppControlReceipt)? = nil
+    var appProposalsCache: AidenAppProposalCache? = nil
+    var loadAppProposal: ((AidenAppProposalRef) async throws -> AidenAppProposalView)? = nil
+    var respondAppProposal: ((AidenAppProposalRef, AidenAppProposalDecision) async throws -> AidenAppProposalView)? = nil
     /// Present while the Mac announces `chat-visual-viewer-v1` (revision 35).
     var loadVisualDocument: ((String, AidenVisualViewerAppearance) async -> AidenVisualDocumentLoad)? = nil
     var onVisualPrompt: ((String) -> Void)? = nil
@@ -248,6 +256,11 @@ struct AidenMessageView: View, Equatable {
             (lhs.onFork == nil) == (rhs.onFork == nil) &&
             lhs.imageArrivalRevealAttachmentID == rhs.imageArrivalRevealAttachmentID &&
             lhs.appControlsAvailable == rhs.appControlsAvailable &&
+            lhs.appControlsCanRespond == rhs.appControlsCanRespond &&
+            lhs.appControlsCache === rhs.appControlsCache &&
+            lhs.appProposalsCache === rhs.appProposalsCache &&
+            (lhs.loadAppProposal == nil) == (rhs.loadAppProposal == nil) &&
+            (lhs.respondAppProposal == nil) == (rhs.respondAppProposal == nil) &&
             (lhs.loadVisualDocument == nil) == (rhs.loadVisualDocument == nil) &&
             (lhs.onVisualPrompt == nil) == (rhs.onVisualPrompt == nil) &&
             (lhs.loadBrowserRecording == nil) == (rhs.loadBrowserRecording == nil)
@@ -532,6 +545,11 @@ struct AidenMessageView: View, Equatable {
             if message.role == .assistant, let panels = message.appPanels {
                 ForEach(panels) { panel in
                     AidenNativeAppControlPanel(panel: panel, available: appControlsAvailable, cache: appControlsCache, load: loadAppControls, apply: applyAppControl)
+                }
+            }
+            if message.role == .assistant, let proposals = message.appProposals {
+                ForEach(proposals) { proposal in
+                    AidenAppProposalCard(proposal: proposal, available: appControlsAvailable, canRespond: appControlsCanRespond, cache: appProposalsCache, load: loadAppProposal, respond: respondAppProposal)
                 }
             }
             if message.role == .assistant {

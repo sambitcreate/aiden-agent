@@ -1964,6 +1964,27 @@ final class AidenRemoteClient: @unchecked Sendable {
         return value
     }
 
+    func appProposal(chatId: String, proposalId: String) async throws -> AidenAppProposalView {
+        guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenAppProposalView = try await send(method: "GET", path: ["chats", chatId, "proposals", proposalId])
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
+    func respondAppProposal(chatId: String, proposalId: String, decision: AidenAppProposalDecision) async throws -> AidenAppProposalView {
+        guard chatId.wholeMatch(of: /^[A-Za-z0-9._:-]{1,128}$/) != nil,
+              proposalId.wholeMatch(of: /^[A-Za-z0-9_-]{1,128}$/) != nil,
+              decision.isWireSafe else {
+            throw AidenRemoteClientError.invalidResponse
+        }
+        let value: AidenAppProposalView = try await send(method: "POST", path: ["chats", chatId, "proposals", proposalId], body: decision)
+        guard value.isWireSafe, value.id == proposalId, value.chatId == chatId else { throw AidenRemoteClientError.invalidResponse }
+        return value
+    }
+
     func taskProgress(chatId: String) async throws -> AidenRemoteChatTaskProgress {
         let value: AidenRemoteChatTaskProgress = try await send(
             method: "GET",

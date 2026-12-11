@@ -797,3 +797,245 @@ struct AidenNativeAppControlPanel: View {
         } catch { localSnapshot = nil; status = "The change could not be confirmed. Check the change after reconnecting." }
     }
 }
+
+struct AidenAppProposalCard: View {
+    @Environment(\.aidenPalette) private var palette
+    let proposal: AidenAppProposalRef
+    let available: Bool
+    var canRespond: Bool = true
+    var cache: AidenAppProposalCache? = nil
+    let load: ((AidenAppProposalRef) async throws -> AidenAppProposalView)?
+    let respond: ((AidenAppProposalRef, AidenAppProposalDecision) async throws -> AidenAppProposalView)?
+
+    @State private var localView: AidenAppProposalView?
+    @State private var selectedScopeId: String?
+    @State private var secretValues: [String: String] = [:]
+    @State private var busy = false
+    @State private var errorMessage = ""
+
+    private var view: AidenAppProposalView? {
+        if let cache { return cache.views[proposal.id] }
+        return localView
+    }
+
+    private var activeScope: AidenAppProposalScopeOption? {
+        guard let options = view?.scopeOptions, !options.isEmpty else { return nil }
+        if let selectedScopeId, let match = options.first(where: { $0.id == selectedScopeId }) {
+            return match
+        }
+        if let defaultId = view?.defaultScopeId, let match = options.first(where: { $0.id == defaultId }) {
+            return match
+        }
+        return options.first
+    }
+
+    private static func defaultOutcomeLabel(for status: String) -> String {
+        switch status {
+        case "approved": return "Applied."
+        case "declined": return "Declined."
+        case "cancelled": return "Cancelled."
+        case "failed": return "Failed."
+        default: return "Updated."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let view {
+                if view.status != "pending" {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(view.title).font(.subheadline.weight(.semibold))
+                        Text(view.outcomeMessage ?? Self.defaultOutcomeLabel(for: view.status))
+                            .font(.caption)
+                            .foregroundStyle(palette.secondary)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(view.title).font(.headline)
+                        Text(view.summary).font(.caption).foregroundStyle(palette.secondary)
+                    }
+
+                    if let warnings = view.warnings, !warnings.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(warnings.indices, id: \.self) { idx in
+                                Text(warnings[idx]).font(.caption).foregroundStyle(palette.secondary)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    if !view.details.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(view.details.indices, id: \.self) { idx in
+                                let row = view.details[idx]
+                                if row.multiline == true {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(row.label).font(.caption).foregroundStyle(palette.secondary)
+                                        ScrollView {
+                                            Text(row.value)
+                                                .font(row.monospace == true ? .caption.monospaced() : .caption)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .frame(maxHeight: 140)
+                                        .padding(8)
+                                        .background(palette.canvas, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                } else {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text(row.label).font(.caption).foregroundStyle(palette.secondary)
+                                        Spacer(minLength: 8)
+                                        Text(row.value)
+                                            .font(row.monospace == true ? .caption.monospaced() : .caption)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .multilineTextAlignment(.trailing)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !canRespond {
+                        Text("This device can view proposals only.")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondary)
+                    } else if view.remoteSupported != true {
+                        Text("Finish on your computer.")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondary)
+                        HStack(spacing: 10) {
+                            Button("Decline", role: .destructive) {
+                                Task { await submit(decision: "decline", for: view) }
+                            }
+                            .disabled(busy || !available)
+                        }
+                    } else {
+                        if let options = view.scopeOptions, !options.isEmpty {
+                            Picker("Scope", selection: Binding(
+                                get: { activeScope?.id ?? options[0].id },
+                                set: { selectedScopeId = $0 }
+                            )) {
+                                ForEach(options) { option in
+                                    Text(option.label).tag(option.id)
+                                }
+                            }
+                            .disabled(busy)
+                            if let desc = activeScope?.description, !desc.isEmpty {
+                                Text(desc).font(.caption2).foregroundStyle(palette.secondary)
+                            }
+                        }
+
+                        if let fields = view.secretFields, !fields.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(fields) { field in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(field.label).font(.caption.weight(.medium))
+                                        SecureField(
+                                            field.placeholder ?? field.label,
+                                            text: Binding(
+                                                get: { secretValues[field.key] ?? "" },
+                                                set: { secretValues[field.key] = $0 }
+                                            )
+                                        )
+                                        .textFieldStyle(.roundedBorder)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .disabled(busy)
+                                        if let desc = field.description, !desc.isEmpty {
+                                            Text(desc).font(.caption2).foregroundStyle(palette.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button(view.approveLabel ?? "Approve") {
+                                Task { await submit(decision: "approve", for: view) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(busy || !available)
+
+                            Button("Decline", role: .cancel) {
+                                Task { await submit(decision: "decline", for: view) }
+                            }
+                            .disabled(busy || !available)
+                        }
+                    }
+                }
+            } else {
+                Text(proposal.title).font(.subheadline.weight(.semibold))
+                Text(available ? proposal.summary : proposal.fallback)
+                    .font(.caption)
+                    .foregroundStyle(palette.secondary)
+            }
+
+            if !errorMessage.isEmpty {
+                Text(errorMessage).font(.caption).foregroundStyle(palette.danger)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .task(id: "\(proposal.id):\(available)") {
+            errorMessage = ""
+            if available {
+                await refresh()
+            } else {
+                secretValues.removeAll()
+                localView = nil
+                cache?.remove(proposal)
+            }
+        }
+        .onChange(of: view?.status) { _, newStatus in
+            if let newStatus, newStatus != "pending" {
+                secretValues.removeAll()
+            }
+        }
+        .onDisappear {
+            secretValues.removeAll()
+            cache?.remove(proposal)
+        }
+    }
+
+    @MainActor private func refresh() async {
+        guard available, let load else { return }
+        do {
+            let loaded = try await load(proposal)
+            if cache == nil { localView = loaded }
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = "Could not load proposal."
+        }
+    }
+
+    @MainActor private func submit(decision: String, for view: AidenAppProposalView) async {
+        guard !busy, available, canRespond, let respond else { return }
+        busy = true
+        errorMessage = ""
+        let submittedSecrets: [String: String]? = decision == "approve"
+            ? secretValues.filter { !$0.value.isEmpty }
+            : nil
+        let payload = AidenAppProposalDecision(
+            decision: decision,
+            digest: activeScope?.digest ?? view.digest,
+            scopeId: activeScope?.id,
+            secrets: (submittedSecrets?.isEmpty == false) ? submittedSecrets : nil
+        )
+        defer {
+            busy = false
+        }
+        do {
+            let updated = try await respond(proposal, payload)
+            secretValues.removeAll()
+            if cache == nil { localView = updated }
+        } catch is CancellationError {
+            return
+        } catch {
+            secretValues.removeAll()
+            errorMessage = error.localizedDescription
+        }
+    }
+}

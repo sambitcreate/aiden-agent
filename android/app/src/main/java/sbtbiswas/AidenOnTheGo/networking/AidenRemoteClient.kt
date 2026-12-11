@@ -720,6 +720,31 @@ class AidenRemoteClient(
         }
     }
 
+    suspend fun appProposal(chatId: String, proposalId: String): AidenAppProposalView {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(proposalId)) throw AidenRemoteClientException.InvalidResponse()
+        return executeRequest("/chats/$chatId/proposals/$proposalId") { bytes ->
+            json.decodeFromString<AidenAppProposalView>(String(bytes, Charsets.UTF_8)).also {
+                require(it.isWireSafe && it.id == proposalId && it.chatId == chatId) { "Invalid proposal response" }
+            }
+        }
+    }
+
+    suspend fun respondAppProposal(
+        chatId: String,
+        proposalId: String,
+        decision: AidenAppProposalDecision
+    ): AidenAppProposalView {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(proposalId)) throw AidenRemoteClientException.InvalidResponse()
+        require(decision.isWireSafe)
+        return executeRequest("/chats/$chatId/proposals/$proposalId", method = "POST", bodyJson = json.encodeToString(decision)) { bytes ->
+            json.decodeFromString<AidenAppProposalView>(String(bytes, Charsets.UTF_8)).also {
+                require(it.isWireSafe && it.id == proposalId && it.chatId == chatId) { "Invalid proposal response" }
+            }
+        }
+    }
+
     suspend fun createProvider(input: AidenProviderCreation, idempotencyKey: UUID): AidenProviderCreationReceipt =
         executeRequest("/providers", method = "POST", idempotencyKey = idempotencyKey,
             acceptedStatus = setOf(201), bodyJson = json.encodeToString(input)) { bytes -> decode(bytes) }

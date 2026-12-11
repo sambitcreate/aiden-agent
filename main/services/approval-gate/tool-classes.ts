@@ -59,6 +59,7 @@ const TAINT_SOURCE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "device_screenshot",
   "subagent",
   "follow_pull_request",
+  "pull_request",
   "codemode",
 ]);
 

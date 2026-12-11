@@ -28,7 +28,10 @@ export interface BotRunInputForJudge {
 /** A routine's event block, as `eventTriggerBlock` writes it. */
 const EVENT_BLOCK = EVENT_TRIGGER_BLOCK_PATTERN;
 
-/** Whether a request id can carry the owner's words: not another Bot, a peer, a self-introduction or a wake-up the Bot set. */
+/** Request ID prefix used when a desktop chat sends a message to a Bot via `aiden_bots`. */
+export const BOT_CHAT_BRIDGE_REQUEST_PREFIX = "chat-bridge:";
+
+/** Whether a request id can carry the owner's words: not another Bot, a peer, a chat bridge, a self-introduction or a wake-up the Bot set. */
 function ownerRequestId(requestId: string | undefined): boolean {
   const turn = botTurnOf(requestId);
   return !(
@@ -36,7 +39,8 @@ function ownerRequestId(requestId: string | undefined): boolean {
     turn.retiredIngress ||
     turn.peer ||
     turn.intro ||
-    requestId?.startsWith("wake:")
+    requestId?.startsWith("wake:") ||
+    requestId?.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX)
   );
 }
 
