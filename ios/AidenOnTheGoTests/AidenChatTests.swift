@@ -18745,8 +18745,8 @@ final class AidenBrowserRecordingOwnershipTests: XCTestCase {
 
     private func save() throws -> URL { try AidenBrowserRecordingFile.write(video, for: recording, in: root) }
 
-    private func waitUntil(_ message: String, _ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+    private func waitUntil(_ message: String, timeout: Duration = .seconds(5), _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), message)
     }
@@ -18809,7 +18809,8 @@ final class AidenBrowserRecordingOwnershipTests: XCTestCase {
         try await waitUntil("card appeared") { presentation.appeared }
         let file = try save()
         await presentation.state.play(recording, using: { _ in .ready(file) })
-        try await waitUntil("full-screen player appeared") {
+        // A cold AVKit presentation can outlast the short waits used for state changes.
+        try await waitUntil("full-screen player appeared", timeout: .seconds(30)) {
             host.presentedViewController != nil && host.presentedViewController?.isBeingPresented == false
         }
         XCTAssertEqual(try Data(contentsOf: file), video, "the player still owns its video")
