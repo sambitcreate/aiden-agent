@@ -1,5 +1,14 @@
 import * as React from "react";
-import { Copy, Download, Expand, FileImage, FileText, Maximize2 } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  Expand,
+  FileImage,
+  FileText,
+  Maximize2,
+} from "lucide-react";
 import type { Attachment } from "../lib/types";
 import { cn } from "../lib/ui-utils";
 import { imagePixelSize } from "../shared/image-dimensions";
@@ -17,16 +26,33 @@ import {
 import { toast } from "./ui-toast";
 
 const EMPTY_FAILED_IMAGE_IDS: ReadonlySet<string> = new Set();
+const inlineDataUrlCache = new WeakMap<Attachment, string>();
+
+/** Zero-allocation predicate for whether an attachment has a loadable inline image source. */
+export function hasInlineImageSource(attachment: Attachment): boolean {
+  if (attachment.kind !== "image" || !isCanonicalRasterImageMimeType(attachment.mimeType)) {
+    return false;
+  }
+  return Boolean(attachment.data || attachment.url?.startsWith("aiden-attachment:"));
+}
 
 /**
  * What an `<img>` loads for an image attachment: its inline bytes, or the
  * private `aiden-attachment:` link of an image stored beside the chat.
+ * Inline base64 data URIs are cached per attachment object so multi-MB strings
+ * are never rebuilt across renders.
  */
 export function inlineImageSource(attachment: Attachment): string | undefined {
   if (attachment.kind !== "image" || !isCanonicalRasterImageMimeType(attachment.mimeType)) {
     return undefined;
   }
-  if (attachment.data) return `data:${attachment.mimeType};base64,${attachment.data}`;
+  if (attachment.data) {
+    const cached = inlineDataUrlCache.get(attachment);
+    if (cached) return cached;
+    const url = `data:${attachment.mimeType};base64,${attachment.data}`;
+    inlineDataUrlCache.set(attachment, url);
+    return url;
+  }
   return attachment.url?.startsWith("aiden-attachment:") ? attachment.url : undefined;
 }
 
@@ -59,15 +85,50 @@ function AttachmentCard({ attachment }: { attachment: Attachment }) {
   );
 }
 
-interface MessageAttachmentPreviewController {
+interface PreviewSession {
+  items: readonly Attachment[];
+  activeId: string;
+  imageActions?: MessageImageActions;
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function deduplicatePreviewImages(
+  items: readonly Attachment[],
+  failedImageIds: ReadonlySet<string>,
+): Attachment[] {
+  const unique: Attachment[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.id) || failedImageIds.has(item.id) || !hasInlineImageSource(item)) continue;
+    seen.add(item.id);
+    unique.push(item);
+  }
+  return unique;
+}
+
+export interface MessageAttachmentPreviewController {
   failedImageIds: ReadonlySet<string>;
-  openPreview: (attachment: Attachment, trigger: HTMLButtonElement) => void;
+  openPreview: (
+    attachment: Attachment,
+    trigger: HTMLButtonElement,
+    gallery?: readonly Attachment[],
+    imageActions?: MessageImageActions,
+  ) => void;
   markDecodeFailed: (attachment: Attachment) => void;
 }
 
 const MessageAttachmentPreviewContext = React.createContext<
   MessageAttachmentPreviewController | undefined
 >(undefined);
+
+export function useMessageAttachmentPreview(): MessageAttachmentPreviewController | undefined {
+  return React.useContext(MessageAttachmentPreviewContext);
+}
 
 export function resolveAttachmentPreviewTrigger(
   attachmentId: string | undefined,
@@ -88,26 +149,116 @@ export function resolveAttachmentPreviewTrigger(
 
 /** Keeps preview state alive while a streamed gallery hands off to persisted history. */
 export function MessageAttachmentPreviewProvider({ children }: React.PropsWithChildren) {
-  const [preview, setPreview] = React.useState<Attachment | null>(null);
+  const [session, setSession] = React.useState<PreviewSession | null>(null);
   const [failedImageIds, setFailedImageIds] = React.useState<ReadonlySet<string>>(() => new Set());
+  const failedImageIdsRef = React.useRef(failedImageIds);
+  failedImageIdsRef.current = failedImageIds;
   const previewTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const previewAttachmentIdRef = React.useRef<string | undefined>(undefined);
-  const previewSource =
-    preview && !failedImageIds.has(preview.id) ? inlineImageSource(preview) : undefined;
+  const previewBodyRef = React.useRef<HTMLDivElement | null>(null);
+
+  const validItems = React.useMemo(
+    () => (session ? deduplicatePreviewImages(session.items, failedImageIds) : []),
+    [failedImageIds, session],
+  );
+  const activeIndexRaw = session
+    ? validItems.findIndex((item) => item.id === session.activeId)
+    : -1;
+  const currentIndex = activeIndexRaw >= 0 ? activeIndexRaw : 0;
+  const preview = validItems[currentIndex] ?? null;
+  const previewSource = preview ? inlineImageSource(preview) : undefined;
+  const hasCarousel = validItems.length > 1;
+  const chatId = session?.imageActions?.chatId;
+
+  React.useLayoutEffect(() => {
+    if (preview) {
+      previewAttachmentIdRef.current = preview.id;
+    }
+  }, [preview]);
+
+  const stepPreview = React.useCallback((delta: -1 | 1) => {
+    setSession((current) => {
+      if (!current) return null;
+      const available = deduplicatePreviewImages(current.items, failedImageIdsRef.current);
+      if (available.length <= 1) return current;
+      const currentIdx = Math.max(
+        0,
+        available.findIndex((item) => item.id === current.activeId),
+      );
+      const nextIndex = (currentIdx + delta + available.length) % available.length;
+      const nextItem = available[nextIndex];
+      if (!nextItem) return current;
+      return { ...current, items: available, activeId: nextItem.id };
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (!previewSource || !hasCarousel) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (isEditableKeyboardTarget(event.target)) return;
+      const dialogRoot = previewBodyRef.current?.closest("[role='dialog']");
+      const activeEl = document.activeElement;
+      if (dialogRoot && activeEl && activeEl !== document.body && !dialogRoot.contains(activeEl)) {
+        return;
+      }
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        stepPreview(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        stepPreview(1);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [hasCarousel, previewSource, stepPreview]);
+
   const markDecodeFailed = React.useCallback((attachment: Attachment) => {
     setFailedImageIds((current) => {
       if (current.has(attachment.id)) return current;
-      return new Set([...current, attachment.id]);
+      const next = new Set(current);
+      next.add(attachment.id);
+      return next;
     });
-    setPreview((current) => (current?.id === attachment.id ? null : current));
+    setSession((current) => {
+      if (!current) return null;
+      const removedIndex = current.items.findIndex((item) => item.id === attachment.id);
+      if (removedIndex === -1) return current;
+      const remaining = current.items.filter((item) => item.id !== attachment.id);
+      if (remaining.length === 0) return null;
+      if (current.activeId !== attachment.id) {
+        return { ...current, items: remaining };
+      }
+      const nextItem = remaining[Math.min(removedIndex, remaining.length - 1)];
+      return nextItem ? { ...current, items: remaining, activeId: nextItem.id } : null;
+    });
   }, []);
+
   const controller = React.useMemo<MessageAttachmentPreviewController>(
     () => ({
       failedImageIds,
-      openPreview: (attachment, trigger) => {
+      openPreview: (attachment, trigger, gallery, imageActions) => {
+        const failed = failedImageIdsRef.current;
+        const sourceItems =
+          gallery && gallery.length > 0 && gallery.some((item) => item.id === attachment.id)
+            ? gallery
+            : [attachment];
+        const items = deduplicatePreviewImages(sourceItems, failed);
+        if (items.length === 0) return;
+        const target = items.find((item) => item.id === attachment.id) ?? items[0];
         previewTriggerRef.current = trigger;
-        previewAttachmentIdRef.current = attachment.id;
-        setPreview(attachment);
+        previewAttachmentIdRef.current = target.id;
+        setSession({ items, activeId: target.id, imageActions });
       },
       markDecodeFailed,
     }),
@@ -125,32 +276,93 @@ export function MessageAttachmentPreviewProvider({ children }: React.PropsWithCh
     );
   }, []);
 
+  const description = preview
+    ? hasCarousel
+      ? `${currentIndex + 1} of ${validItems.length} · ${fileSize(preview.size)}`
+      : fileSize(preview.size)
+    : undefined;
+
   return (
     <MessageAttachmentPreviewContext.Provider value={controller}>
       {children}
       <Dialog
         open={Boolean(previewSource)}
         onOpenChange={(open) => {
-          if (!open) setPreview(null);
+          if (!open) setSession(null);
         }}
         title={preview?.name ?? "Image preview"}
-        description={preview ? fileSize(preview.size) : undefined}
+        description={description}
         confirmHidden
         size="full"
         returnFocus={returnFocus}
       >
-        {previewSource ? (
+        {previewSource && preview ? (
           // Natural size up to the viewport: a small image is never upscaled.
-          <div className="flex size-full min-h-0 min-w-0 items-center justify-center">
-            <img
-              src={previewSource}
-              alt={preview?.name ?? "Image preview"}
-              data-attachment-full-view=""
-              onError={() => {
-                if (preview) markDecodeFailed(preview);
-              }}
-              className="block h-auto max-h-full w-auto max-w-full rounded-card object-contain"
-            />
+          <div
+            ref={previewBodyRef}
+            className="relative flex size-full min-h-0 min-w-0 flex-col items-center justify-center gap-3"
+          >
+            {hasCarousel ? (
+              <span className="sr-only" role="status" aria-live="polite">
+                {`${currentIndex + 1} of ${validItems.length}: ${preview.name}`}
+              </span>
+            ) : null}
+            <div className="relative flex min-h-0 w-full flex-1 items-center justify-center">
+              {hasCarousel ? (
+                <Button
+                  variant="filled"
+                  size="small"
+                  iconOnly
+                  aria-label="Previous image"
+                  title="Previous image (←)"
+                  className="absolute left-2 z-10"
+                  onClick={() => stepPreview(-1)}
+                >
+                  <ChevronLeft aria-hidden="true" className="size-4" />
+                </Button>
+              ) : null}
+              <img
+                key={preview.id}
+                src={previewSource}
+                alt={preview.name}
+                data-attachment-full-view=""
+                onError={() => markDecodeFailed(preview)}
+                className="block h-auto max-h-full w-auto max-w-full rounded-card object-contain"
+              />
+              {hasCarousel ? (
+                <Button
+                  variant="filled"
+                  size="small"
+                  iconOnly
+                  aria-label="Next image"
+                  title="Next image (→)"
+                  className="absolute right-2 z-10"
+                  onClick={() => stepPreview(1)}
+                >
+                  <ChevronRight aria-hidden="true" className="size-4" />
+                </Button>
+              ) : null}
+            </div>
+            {chatId ? (
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  variant="filled"
+                  size="small"
+                  onClick={() => void copyImage(chatId, preview)}
+                >
+                  <Copy aria-hidden="true" className="size-3.5" />
+                  Copy
+                </Button>
+                <Button
+                  variant="filled"
+                  size="small"
+                  onClick={() => void saveImageToDownloads(chatId, preview)}
+                >
+                  <Download aria-hidden="true" className="size-3.5" />
+                  Save to Downloads
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </Dialog>
@@ -259,16 +471,20 @@ function ImageCaptionAction({
 function AssistantImage({
   attachment,
   source,
+  gallery,
   imageActions,
 }: {
   attachment: Attachment;
   source: string;
+  gallery?: readonly Attachment[];
   imageActions?: MessageImageActions;
 }) {
   const controller = React.useContext(MessageAttachmentPreviewContext)!;
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const open = () => {
-    if (triggerRef.current) controller.openPreview(attachment, triggerRef.current);
+    if (triggerRef.current) {
+      controller.openPreview(attachment, triggerRef.current, gallery, imageActions);
+    }
   };
   const chatId = imageActions?.chatId;
   // Reserve the box from the header so a long history never shifts as images
@@ -373,6 +589,7 @@ function MessageAttachmentsContent({
     () => partitionMessageAttachments(attachments, failedImageIds),
     [attachments, failedImageIds],
   );
+  const galleryAttachments = React.useMemo(() => images.map((entry) => entry.attachment), [images]);
 
   return (
     <div
@@ -389,6 +606,7 @@ function MessageAttachmentsContent({
               key={attachment.id}
               attachment={attachment}
               source={source}
+              gallery={galleryAttachments}
               imageActions={imageActions}
             />
           ))}
@@ -405,7 +623,7 @@ function MessageAttachmentsContent({
                   aria-label={`Open ${attachment.name} preview`}
                   className="group/image relative block max-w-full overflow-hidden rounded-xl bg-control text-left outline-none transition-colors hover:bg-control-hover motion-reduce:transition-none"
                   onClick={(event) => {
-                    openPreview(attachment, event.currentTarget);
+                    openPreview(attachment, event.currentTarget, galleryAttachments);
                   }}
                 >
                   <img

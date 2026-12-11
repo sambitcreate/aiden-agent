@@ -251,7 +251,7 @@ import {
   useSettledPrimaryAction,
 } from "./composer-live-button";
 import { localComputerNoun } from "../shared/computer-noun";
-import { isComposingKey, isEscapeKey } from "../lib/dismiss-key";
+import { isComposingKey } from "../lib/dismiss-key";
 
 const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -264,32 +264,6 @@ const CLIPBOARD_IMAGE_MIME_TYPES = new Set([
 ]);
 const MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024;
 const NO_ELEMENT_CHIPS: readonly DesignChip[] = Object.freeze([]);
-
-type WindowPointerPoint = { x: number; y: number };
-let latestWindowPointer: WindowPointerPoint | null = null;
-const windowPointerSubscribers = new Set<(point: WindowPointerPoint) => void>();
-
-function handleSharedWindowPointer(event: PointerEvent): void {
-  const point: WindowPointerPoint = { x: event.clientX, y: event.clientY };
-  latestWindowPointer = point;
-  for (const subscriber of windowPointerSubscribers) subscriber(point);
-}
-
-function subscribeWindowPointer(subscriber: (point: WindowPointerPoint) => void): () => void {
-  if (typeof window === "undefined") return () => {};
-  if (windowPointerSubscribers.size === 0) {
-    window.addEventListener("pointermove", handleSharedWindowPointer, { passive: true });
-    window.addEventListener("pointerdown", handleSharedWindowPointer, { passive: true });
-  }
-  windowPointerSubscribers.add(subscriber);
-  return () => {
-    windowPointerSubscribers.delete(subscriber);
-    if (windowPointerSubscribers.size === 0) {
-      window.removeEventListener("pointermove", handleSharedWindowPointer);
-      window.removeEventListener("pointerdown", handleSharedWindowPointer);
-    }
-  };
-}
 
 /** Palette commands that run the / command of the same name, so both stay one action. */
 const PALETTE_SLASH_COMMANDS: Partial<Record<CommandId, string>> = {
@@ -545,7 +519,7 @@ interface ComposerDraftState {
 }
 
 type ComposerDraftAction =
-  | { type: "update"; value: React.SetStateAction<string> }
+  | { type: "update"; value: React.SetStateAction<string>; slashTracker?: SlashSessionTracker }
   | { type: "dismiss-slash" }
   | { type: "reset"; text: string };
 
@@ -571,7 +545,7 @@ function composerDraftReducer(
   const text = typeof action.value === "function" ? action.value(state.text) : action.value;
   return {
     text,
-    slashTracker: updateSlashSessionTracker(state.slashTracker, text),
+    slashTracker: action.slashTracker ?? updateSlashSessionTracker(state.slashTracker, text),
   };
 }
 
@@ -688,13 +662,11 @@ export const Composer = React.memo(function Composer({
     (value: React.SetStateAction<string>, options?: { persist?: boolean }) => {
       const current = draftRef.current;
       const text = typeof value === "function" ? value(current.text) : value;
-      draftRef.current = {
-        text,
-        slashTracker: updateSlashSessionTracker(current.slashTracker, text),
-      };
+      const slashTracker = updateSlashSessionTracker(current.slashTracker, text);
+      draftRef.current = { text, slashTracker };
       slashInteractionRevisionRef.current += 1;
       textRevisionRef.current += 1;
-      dispatchDraft({ type: "update", value: text });
+      dispatchDraft({ type: "update", value: text, slashTracker });
       if (options?.persist !== false) saveComposerDraftText(chatId, text);
     },
     [chatId],
@@ -1091,9 +1063,7 @@ export const Composer = React.memo(function Composer({
   const workspaceSettingsId = workspace && !isNoWorkspace(workspace) ? workspace.id : undefined;
   // A choice that hides the chip (Use Settings) also closes its menu.
   const permissionMenuOpen = permissionMenuState && approvalsChipShown;
-  const lastPointerRef = React.useRef<WindowPointerPoint | null>(latestWindowPointer);
-  const permissionPointerInsideRef = React.useRef(false);
-  const permissionHoverSuppressedRef = React.useRef(false);
+  const permissionMenuContainerRef = React.useRef<HTMLDivElement>(null);
   const permissionFocusRafRef = React.useRef<number | null>(null);
   const cancelPermissionFocusRaf = React.useCallback(() => {
     if (permissionFocusRafRef.current !== null) {
@@ -1102,14 +1072,34 @@ export const Composer = React.memo(function Composer({
     }
   }, []);
   React.useEffect(() => {
-    const unsubscribe = subscribeWindowPointer((point) => {
-      lastPointerRef.current = point;
-    });
     return () => {
-      unsubscribe();
       cancelPermissionFocusRaf();
     };
   }, [cancelPermissionFocusRaf]);
+  React.useEffect(() => {
+    if (!permissionMenuOpen) return;
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (
+        permissionMenuContainerRef.current &&
+        event.target instanceof Node &&
+        !permissionMenuContainerRef.current.contains(event.target)
+      ) {
+        cancelPermissionFocusRaf();
+        setPermissionMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => window.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+  }, [cancelPermissionFocusRaf, permissionMenuOpen]);
+  useLayer(permissionMenuOpen, "popover", {
+    name: "composer-approvals",
+    onEscape: (event) => {
+      event.preventDefault();
+      cancelPermissionFocusRaf();
+      setPermissionMenuOpen(false);
+      inputRef?.current?.focus();
+    },
+  });
   // Design comments waiting to go to Aiden; they go with the next send.
   const commentTray = useDesignCommentTray(chatId);
   // /design is offered only where this chat's design mode can be switched.
@@ -1656,8 +1646,6 @@ export const Composer = React.memo(function Composer({
     historyStateRef.current = CLOSED_COMPOSER_HISTORY;
     cancelHistoryCaretRaf();
     cancelPermissionFocusRaf();
-    permissionPointerInsideRef.current = false;
-    permissionHoverSuppressedRef.current = false;
     attachmentsRef.current = [];
     grabbedElementsRef.current = loadComposerDraftGrabbedElements(chatId);
     selectionRef.current = { start: 0, end: 0 };
@@ -3546,15 +3534,14 @@ export const Composer = React.memo(function Composer({
               />
             </React.Suspense>
           ) : null}
-          {/* Workspace context: folder (opens in the system file manager) · local execution · git branch. */}
+          {/* Workspace context: borderless floating eyebrow strip above the composer shell. */}
           {surfaces.localContext ? (
             <ComposerContextBar mode={contextChips.barMode} inputRef={inputRef}>
               <div
+                data-composer-eyebrow=""
                 className={cn(
-                  "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-card bg-[color-mix(in_srgb,var(--theme-sidebar)_80%,var(--theme-canvas))] px-1.5 transition-[padding,min-height] duration-(--motion-duration) ease-standard",
-                  contextChips.barMode === "summary"
-                    ? "min-h-7 pb-1.5 pt-0.5"
-                    : "min-h-8 pb-2 pt-1",
+                  "relative z-0 mx-2 mb-1 flex min-w-0 items-center gap-1 px-1 transition-[padding,min-height] duration-(--motion-duration) ease-standard",
+                  contextChips.barMode === "summary" ? "min-h-6 py-0.5" : "min-h-7 py-0.5",
                 )}
               >
                 {!contextChips.workspace ? null : workspacePickerEnabled &&
@@ -3650,13 +3637,16 @@ export const Composer = React.memo(function Composer({
               mode={autoHideContext && hasMessages ? "hidden" : "full"}
               inputRef={inputRef}
             >
-              <div className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-card bg-[color-mix(in_srgb,var(--theme-sidebar)_80%,var(--theme-canvas))] px-1.5 pb-2 pt-1">
+              <div
+                data-composer-eyebrow=""
+                className="relative z-0 mx-2 mb-1 flex min-h-7 min-w-0 items-center gap-1 px-1 py-0.5"
+              >
                 {remoteContext}
               </div>
             </ComposerContextBar>
           ) : null}
           <div
-            className="composer-shell relative z-10 -mt-1 bg-popover p-2.5 shadow-composer"
+            className="composer-shell relative z-10 bg-popover px-2.5 pb-2 pt-2 shadow-composer"
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
@@ -3684,7 +3674,7 @@ export const Composer = React.memo(function Composer({
               <div className="mb-1.5 flex items-center px-1.5">
                 <div
                   className={cn(
-                    "flex min-w-0 max-w-full items-center gap-1.5 rounded-control px-2 py-1 text-small",
+                    "flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-control py-0.5 pl-2 pr-1 text-small",
                     selectedSkillState?.state === "valid"
                       ? "bg-status-accent-surface text-primary"
                       : selectedSkillState?.state === "checking"
@@ -3725,7 +3715,7 @@ export const Composer = React.memo(function Composer({
                       );
                     }}
                     aria-label={`Remove ${selectedSkill.invocation.displayName} skill from message`}
-                    className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
+                    className="no-squircle grid size-6 shrink-0 place-items-center rounded-sm text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
                   >
                     <X aria-hidden="true" className="size-3.5" />
                   </button>
@@ -3771,20 +3761,20 @@ export const Composer = React.memo(function Composer({
               </React.Suspense>
             ) : null}
             {visibleAttachments.length > 0 ? (
-              <div className="mb-1.5 flex flex-wrap gap-2 px-1.5">
+              <div className="mb-1.5 flex flex-wrap gap-1.5 px-1.5">
                 {visibleAttachments.map((a) => (
                   <div
                     key={a.id}
-                    className="group relative flex min-h-10 items-center gap-1.5 rounded-control bg-control pl-1.5 pr-0"
+                    className="group relative flex min-h-8 items-center gap-1.5 rounded-control bg-control py-0.5 pl-1.5 pr-1"
                   >
                     {a.kind === "image" && a.data ? (
                       <img
                         src={`data:${a.mimeType};base64,${a.data}`}
                         alt={a.name}
-                        className="size-7 rounded object-cover"
+                        className="size-6 rounded-xs object-cover"
                       />
                     ) : (
-                      <FileText className="size-4 shrink-0 text-tertiary" />
+                      <FileText className="size-3.5 shrink-0 text-tertiary" />
                     )}
                     <span className="max-w-[10rem] truncate text-small">{a.name}</span>
                     <button
@@ -3792,7 +3782,7 @@ export const Composer = React.memo(function Composer({
                       disabled={composerInputLocked}
                       onClick={() => removeAttachment(a.id)}
                       aria-label={`Remove ${a.name}`}
-                      className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
+                      className="no-squircle -my-1.5 -mr-1 grid size-10 shrink-0 place-items-center rounded-sm text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
                     >
                       <X aria-hidden="true" className="size-3.5" />
                     </button>
@@ -4065,35 +4055,16 @@ export const Composer = React.memo(function Composer({
                 ) : null}
                 {surfaces.localContext && approvalsChipShown ? (
                   <div
+                    ref={permissionMenuContainerRef}
                     // Approvals are the user's to change: Aiden Live never opens or picks them.
                     data-live-guard="you"
                     className="composer-permission-control group/access relative min-h-8 w-auto max-w-52 shrink-0"
                     data-open={permissionMenuOpen || undefined}
-                    onPointerEnter={() => {
-                      permissionPointerInsideRef.current = true;
-                      permissionHoverSuppressedRef.current = false;
-                    }}
-                    onPointerLeave={(event) => {
-                      permissionPointerInsideRef.current = false;
-                      permissionHoverSuppressedRef.current = false;
-                      if (!event.currentTarget.contains(document.activeElement)) {
-                        cancelPermissionFocusRaf();
-                        setPermissionMenuOpen(false);
-                      }
-                    }}
                     onBlur={(event) => {
                       if (!event.currentTarget.contains(event.relatedTarget)) {
                         cancelPermissionFocusRaf();
                         setPermissionMenuOpen(false);
                       }
-                    }}
-                    onKeyDown={(event) => {
-                      if (!isEscapeKey(event)) return;
-                      event.preventDefault();
-                      cancelPermissionFocusRaf();
-                      permissionHoverSuppressedRef.current = permissionPointerInsideRef.current;
-                      setPermissionMenuOpen(false);
-                      inputRef?.current?.focus();
                     }}
                   >
                     <button
@@ -4102,33 +4073,17 @@ export const Composer = React.memo(function Composer({
                       aria-expanded={permissionMenuOpen}
                       aria-controls={permissionOptionsId}
                       title={approvalsHelp}
-                      onPointerMove={(event) => {
-                        if (
-                          event.pointerType === "touch" ||
-                          permissionHoverSuppressedRef.current ||
-                          permissionMenuOpen
-                        ) {
-                          return;
-                        }
-                        // Ignore synthetic post-reload/mount hover events where the pointer has not actually moved.
-                        const previous = lastPointerRef.current;
-                        const moved =
-                          event.movementX !== 0 ||
-                          event.movementY !== 0 ||
-                          (previous !== null &&
-                            (previous.x !== event.clientX || previous.y !== event.clientY));
-                        if (!moved) return;
-                        dismissSlash();
-                        setPermissionMenuOpen(true);
-                      }}
-                      onFocus={() => setPermissionMenuOpen(true)}
                       onClick={() => {
-                        permissionHoverSuppressedRef.current = false;
-                        setPermissionMenuOpen(true);
+                        setPermissionMenuOpen((open) => {
+                          const next = !open;
+                          if (next) dismissSlash();
+                          return next;
+                        });
                       }}
                       onKeyDown={(event) => {
                         if (!["ArrowUp", "ArrowDown", "Enter", " "].includes(event.key)) return;
                         event.preventDefault();
+                        dismissSlash();
                         setPermissionMenuOpen(true);
                         cancelPermissionFocusRaf();
                         permissionFocusRafRef.current = requestAnimationFrame(() => {
@@ -4136,7 +4091,7 @@ export const Composer = React.memo(function Composer({
                           permissionControlRef.current?.focus();
                         });
                       }}
-                      className="composer-permission-trigger relative flex min-h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control bg-transparent px-3 py-1 text-regular outline-none transition-opacity duration-(--motion-duration) ease-standard"
+                      className="composer-permission-trigger relative flex min-h-8 w-full items-center gap-2 overflow-hidden whitespace-nowrap rounded-control bg-transparent px-3 py-1 text-regular outline-none transition-[background-color,opacity] duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection"
                     >
                       <ApprovalsIcon
                         className={cn(

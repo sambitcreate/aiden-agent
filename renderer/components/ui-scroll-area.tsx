@@ -113,6 +113,7 @@ export function ScrollArea({
   scrollRestorationId,
   focusRegion,
   overlay,
+  lockViewport = false,
   bodyHidden: bodyHiddenProp = false,
   bodyReplacement,
   className,
@@ -138,6 +139,8 @@ export function ScrollArea({
   focusRegion?: "chat";
   /** Floats at the top right, just below the toolbar, such as Find in chat. */
   overlay?: React.ReactNode;
+  /** Disable outer vertical scrolling when children manage a full-height viewport (e.g. TurnDeck). */
+  lockViewport?: boolean;
   /**
    * Names this scrollport for the router's scroll restoration, so a page never
    * inherits another page's offset just because their scrollports sit at the
@@ -483,9 +486,10 @@ export function ScrollArea({
       const nextFooterHeight = footerRef.current?.getBoundingClientRect().height ?? 0;
       if (alignFooterToScrollContent) {
         const scrollViewport = viewport.current;
-        const nextScrollbarGutter = scrollViewport
-          ? Math.max(0, scrollViewport.offsetWidth - scrollViewport.clientWidth)
-          : 0;
+        const nextScrollbarGutter =
+          lockViewport || !scrollViewport
+            ? 0
+            : Math.max(0, scrollViewport.offsetWidth - scrollViewport.clientWidth);
         setScrollbarGutter((current) =>
           current === nextScrollbarGutter ? current : nextScrollbarGutter,
         );
@@ -493,31 +497,39 @@ export function ScrollArea({
       if (nextFooterHeight !== footerHeightRef.current) {
         footerHeightRef.current = nextFooterHeight;
         setFooterHeight(nextFooterHeight);
-        scheduleFollowBottom();
+        if (!lockViewport) scheduleFollowBottom();
       }
     };
     measure();
     const observer = new ResizeObserver(measure);
-    if (alignFooterToScrollContent && viewport.current) observer.observe(viewport.current);
+    if (alignFooterToScrollContent && !lockViewport && viewport.current) {
+      observer.observe(viewport.current);
+    }
     if (toolbarRef.current) observer.observe(toolbarRef.current);
     if (footerRef.current) observer.observe(footerRef.current);
     return () => observer.disconnect();
     // Content changes inside the toolbar/footer surface through the observer;
     // only their presence decides which elements are observed.
-  }, [alignFooterToScrollContent, hasToolbar, hasFooter, scheduleFollowBottom]);
+  }, [alignFooterToScrollContent, hasToolbar, hasFooter, lockViewport, scheduleFollowBottom]);
 
   React.useLayoutEffect(() => {
+    if (lockViewport) return;
     scheduleFollowBottom();
-  }, [autoScrollToBottom, ...autoScrollDeps]);
+  }, [autoScrollToBottom, lockViewport, ...autoScrollDeps]);
 
   React.useLayoutEffect(() => {
     if (autoScrollResetKey === undefined) return;
     upwardDriftRef.current = 0;
     dispatchFollow({ type: "reset" });
-    if (autoScrollToBottom) scheduleFollowBottom();
-  }, [autoScrollResetKey, autoScrollToBottom, dispatchFollow, scheduleFollowBottom]);
+    if (autoScrollToBottom && !lockViewport) scheduleFollowBottom();
+  }, [autoScrollResetKey, autoScrollToBottom, dispatchFollow, lockViewport, scheduleFollowBottom]);
 
   React.useLayoutEffect(() => {
+    if (lockViewport) {
+      setAtTop(true);
+      setAtScrollEnd(true);
+      return;
+    }
     const element = viewport.current;
     const contentElement = content.current;
     if (!element) return;
@@ -535,7 +547,13 @@ export function ScrollArea({
       followFrameRef.current = 0;
       resizeObserver.disconnect();
     };
-  }, [autoScrollToBottom, scheduleFollowBottom, scrollContentBottomOffset, snapIfFollowing]);
+  }, [
+    autoScrollToBottom,
+    lockViewport,
+    scheduleFollowBottom,
+    scrollContentBottomOffset,
+    snapIfFollowing,
+  ]);
 
   const resolvedToolbar =
     toolbar ??
@@ -565,6 +583,12 @@ export function ScrollArea({
         <div className="no-drag flex shrink-0 items-center gap-2">{actions}</div>
       </header>
     ) : null);
+
+  React.useLayoutEffect(() => {
+    if (lockViewport && viewport.current) {
+      viewport.current.scrollTop = 0;
+    }
+  }, [lockViewport]);
 
   return (
     <div
@@ -604,7 +628,8 @@ export function ScrollArea({
                 }
               : {})}
             className={cn(
-              "scroll-edge-mask relative z-0 h-full w-full overflow-y-auto overscroll-contain",
+              "relative z-0 h-full w-full overscroll-contain",
+              lockViewport ? "overflow-hidden" : "scroll-edge-mask overflow-y-auto",
               focusRegion && "conversation-scrollport",
             )}
             style={{
@@ -616,55 +641,63 @@ export function ScrollArea({
               // above their place does not shift what they are reading.
               overflowAnchor: autoScrollToBottom && following ? "none" : undefined,
             }}
-            onScroll={(event) => {
-              const element = event.currentTarget;
-              const sample = {
-                top: element.scrollTop,
-                height: element.scrollHeight,
-                viewport: element.clientHeight,
-              };
-              const previous = scrollSampleRef.current;
-              const clamped =
-                previous !== null &&
-                (sample.height < previous.height || sample.viewport !== previous.viewport);
-              // Sandboxed frame input cannot reach our wheel/touch listeners. Its
-              // chained host scroll can still reveal the reader moving upward.
-              // Fractional upward movement adds up across events, including across
-              // a streaming snap; a downward move or a jump starts over.
-              if (
-                !previous ||
-                clamped ||
-                followRef.current.jumpPending ||
-                sample.top > previous.top
-              ) {
-                upwardDriftRef.current = 0;
-              } else {
-                upwardDriftRef.current += previous.top - sample.top;
-              }
-              const movedUp = upwardDriftRef.current > 1;
-              if (movedUp) upwardDriftRef.current = 0;
-              scrollSampleRef.current = sample;
-              if (
-                autoScrollRef.current &&
-                movedUp &&
-                !followRef.current.jumpPending &&
-                !followRef.current.scrollbarHeld
-              ) {
-                dispatchFollow({
-                  type: "userIntent",
-                  intent: "drag",
-                  at: performance.now(),
-                  canScrollUp: true,
-                });
-              }
-              dispatchFollow({
-                type: clamped ? "contentResize" : "settle",
-                distance: measureDistance(element),
-                scrollTop: element.scrollTop,
-              });
-            }}
+            onScroll={
+              lockViewport
+                ? undefined
+                : (event) => {
+                    const element = event.currentTarget;
+                    const sample = {
+                      top: element.scrollTop,
+                      height: element.scrollHeight,
+                      viewport: element.clientHeight,
+                    };
+                    const previous = scrollSampleRef.current;
+                    const clamped =
+                      previous !== null &&
+                      (sample.height < previous.height || sample.viewport !== previous.viewport);
+                    // Sandboxed frame input cannot reach our wheel/touch listeners. Its
+                    // chained host scroll can still reveal the reader moving upward.
+                    // Fractional upward movement adds up across events, including across
+                    // a streaming snap; a downward move or a jump starts over.
+                    if (
+                      !previous ||
+                      clamped ||
+                      followRef.current.jumpPending ||
+                      sample.top > previous.top
+                    ) {
+                      upwardDriftRef.current = 0;
+                    } else {
+                      upwardDriftRef.current += previous.top - sample.top;
+                    }
+                    const movedUp = upwardDriftRef.current > 1;
+                    if (movedUp) upwardDriftRef.current = 0;
+                    scrollSampleRef.current = sample;
+                    if (
+                      autoScrollRef.current &&
+                      movedUp &&
+                      !followRef.current.jumpPending &&
+                      !followRef.current.scrollbarHeld
+                    ) {
+                      dispatchFollow({
+                        type: "userIntent",
+                        intent: "drag",
+                        at: performance.now(),
+                        canScrollUp: true,
+                      });
+                    }
+                    dispatchFollow({
+                      type: clamped ? "contentResize" : "settle",
+                      distance: measureDistance(element),
+                      scrollTop: element.scrollTop,
+                    });
+                  }
+            }
           >
-            <div ref={content} data-scroll-content className="min-h-full">
+            <div
+              ref={content}
+              data-scroll-content
+              className={lockViewport ? "h-full" : "min-h-full"}
+            >
               <ScrollAreaContentGrowthContext.Provider
                 value={autoScrollToBottom ? scheduleFollowBottom : null}
               >

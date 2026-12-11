@@ -275,6 +275,103 @@ const restrictedInlineComponents: Components = {
   p: ({ children }) => <>{children}</>,
 };
 
+const MARKDOWN_TREE_CACHE_LIMIT = 256;
+const MARKDOWN_BLOCK_CACHE_MAX_CHARS = 32_768;
+const BLOCK_SPLIT_CACHE_LIMIT = 128;
+
+const markdownTreeCache = new Map<string, React.ReactNode>();
+const splitBlocksCache = new Map<string, readonly SplitMarkdownBlock[] | null>();
+
+function getCachedSplitBlocks(content: string): readonly SplitMarkdownBlock[] | null {
+  if (content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) return splitMarkdownBlocks(content);
+  const hit = splitBlocksCache.get(content);
+  if (hit !== undefined) {
+    // Refresh LRU recency.
+    splitBlocksCache.delete(content);
+    splitBlocksCache.set(content, hit);
+    return hit;
+  }
+  const computed = splitMarkdownBlocks(content);
+  if (splitBlocksCache.size >= BLOCK_SPLIT_CACHE_LIMIT) {
+    const oldest = splitBlocksCache.keys().next().value;
+    if (oldest !== undefined) splitBlocksCache.delete(oldest);
+  }
+  splitBlocksCache.set(content, computed);
+  return computed;
+}
+
+function renderSettledMarkdownTree(
+  content: string,
+  richLinks: boolean,
+  mathVersionTag: number,
+  plugins: {
+    remarkPlugins: Options["remarkPlugins"];
+    rehypePlugins: Options["rehypePlugins"];
+    urlTransform: UrlTransform;
+  },
+): React.ReactNode {
+  if (content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) {
+    return ReactMarkdown({
+      ...plugins,
+      components,
+      children: content,
+    });
+  }
+  const key = `${richLinks ? 1 : 0}\0${mathVersionTag}\0${content}`;
+  const hit = markdownTreeCache.get(key);
+  if (hit !== undefined) {
+    markdownTreeCache.delete(key);
+    markdownTreeCache.set(key, hit);
+    return hit;
+  }
+  const tree = ReactMarkdown({
+    ...plugins,
+    components,
+    children: content,
+  });
+  if (markdownTreeCache.size >= MARKDOWN_TREE_CACHE_LIMIT) {
+    const oldest = markdownTreeCache.keys().next().value;
+    if (oldest !== undefined) markdownTreeCache.delete(oldest);
+  }
+  markdownTreeCache.set(key, tree);
+  return tree;
+}
+
+/**
+ * Idle-time pre-warm for adjacent settled turn cards in TurnDeck: populates
+ * the pure block-split & unified/remark AST->ReactNode LRU cache without
+ * mounting any off-screen DOM nodes.
+ */
+export function prewarmSettledMarkdown(
+  content: string,
+  richLinks = true,
+  deadline?: { timeRemaining(): number },
+): void {
+  if (!content || content.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) return;
+  const overBudget = richLinks && exceedsRichLinkBudget(content);
+  const blocks = overBudget ? null : getCachedSplitBlocks(content);
+  const chunks = blocks ? blocks.map((b) => b.text) : [content];
+  for (const text of chunks) {
+    if (deadline && deadline.timeRemaining() < 3) return;
+    if (text.length > MARKDOWN_BLOCK_CACHE_MAX_CHARS) continue;
+    const needsMath = contentMayContainMath(text);
+    const math = needsMath ? markdownMathPlugins() : null;
+    if (needsMath && !math) continue;
+    const mathTag = math ? markdownMathVersion() : 0;
+    const remarkPlugins = math
+      ? [remarkGfm, math.remark, ...(richLinks ? [remarkRichLinkLimit] : [])]
+      : richLinks
+        ? REMARK_RICH
+        : REMARK_BASE;
+    const rehypePlugins = math ? [math.rehype] : NO_REHYPE_PLUGINS;
+    renderSettledMarkdownTree(text, richLinks, mathTag, {
+      remarkPlugins,
+      rehypePlugins,
+      urlTransform,
+    });
+  }
+}
+
 export const MarkdownContent = React.memo(function MarkdownContent({
   content,
   richLinks = false,
@@ -283,6 +380,12 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   imageScope,
 }: MarkdownContentProps) {
   const plugins = useMarkdownPlugins(content, richLinks, streaming);
+  if (!restricted && !streaming) {
+    const mathTag =
+      contentMayContainMath(content) && markdownMathPlugins() ? markdownMathVersion() : 0;
+    const tree = renderSettledMarkdownTree(content, richLinks, mathTag, plugins);
+    return <React.Fragment key={imageScope}>{tree}</React.Fragment>;
+  }
   return (
     <RestrictedMarkdownContext.Provider value={restricted ?? null}>
       <ReactMarkdown
@@ -331,7 +434,7 @@ export const MarkdownBlocks = React.memo(function MarkdownBlocks({
     [content, richLinks],
   );
   const computedBlocks = React.useMemo(
-    () => (overRichLinkBudget || blocksProp !== undefined ? null : splitMarkdownBlocks(content)),
+    () => (overRichLinkBudget || blocksProp !== undefined ? null : getCachedSplitBlocks(content)),
     [blocksProp, content, overRichLinkBudget],
   );
   const blocks = overRichLinkBudget ? null : blocksProp === undefined ? computedBlocks : blocksProp;
