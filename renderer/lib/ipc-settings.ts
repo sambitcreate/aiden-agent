@@ -426,7 +426,6 @@ export const webFetchApi = {
 export const appProposalsApi = {
   get: (chatId: string, proposalId: string) =>
     invoke<AppProposalView | null>("appProposals:get", chatId, proposalId),
-  list: (chatId: string) => invoke<AppProposalView[]>("appProposals:list", chatId),
   respond: (chatId: string, input: AppProposalDecisionInput) =>
     invoke<AppProposalView>("appProposals:respond", chatId, input),
   onChanged: (

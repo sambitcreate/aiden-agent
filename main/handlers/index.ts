@@ -829,7 +829,7 @@ export function registerHandlers(
     }),
     registerLazyIpcGroup(
       "app-proposals",
-      ["appProposals:get", "appProposals:list", "appProposals:respond"],
+      ["appProposals:get", "appProposals:respond"],
       async () => {
         const { registerAppProposalHandlers } = await import("./app-proposals.js");
         return () =>

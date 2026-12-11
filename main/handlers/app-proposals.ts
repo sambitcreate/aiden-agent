@@ -98,17 +98,6 @@ export function registerAppProposalHandlers(deps: {
     return appProposalService.get(proposalId);
   });
 
-  ipcMain.handle("appProposals:list", async (event, chatIdRaw: unknown) => {
-    const owner = deps.owner(event);
-    const chatId = asString(chatIdRaw, "chatId");
-    if (chatId.length > 128) throw new Error("Invalid chat reference.");
-    const chat = await chatStore.getMeta(chatId);
-    if (!chat || chat.botId || owner.isDestroyed()) {
-      throw new Error("Proposals are unavailable for this chat.");
-    }
-    return appProposalService.list({ chatId });
-  });
-
   ipcMain.handle("appProposals:respond", async (event, chatId: unknown, rawInput: unknown) => {
     const input = parseDecisionInput(rawInput);
     const {
