@@ -42,6 +42,7 @@ export const BOT_SETTINGS_FIELDS = [
   "notifications",
   "model",
   "computer",
+  "schedules",
 ] as const;
 export type BotSettingsField = (typeof BOT_SETTINGS_FIELDS)[number];
 
@@ -62,6 +63,8 @@ export interface BotSettingsValues {
   model: BotSettingsModel | null;
   /** Assigned Linux Bot computer (`"shared"`, existing VM, or newly requested VM), or null when none. */
   computer?: BotComputerAssignTarget | null;
+  /** Whether this Bot can run scheduled routines (always held for explicit user Apply). */
+  schedules?: boolean;
 }
 
 export type BotSettingsPatch = Partial<BotSettingsValues>;
@@ -157,6 +160,7 @@ export function botSettingsPatchWidens(
   ) {
     return true;
   }
+  if (patch.schedules === true && current.schedules !== true) return true;
   if (patch.dailyCheckIns === true && !current.dailyCheckIns) return true;
   if (patch.notifications === undefined) return false;
   if (patch.notifications.dailyLimit > current.notifications.dailyLimit) return true;
@@ -249,6 +253,7 @@ export function botSettingsReceiptLabel(fields: readonly BotSettingsField[]): st
 export function botSettingsHeldTitle(fields: readonly BotSettingsField[]): string {
   if (fields.includes("instructions")) return "Update instructions?";
   if (fields.length === 1 && fields[0] === "computer") return "Change computer?";
+  if (fields.length === 1 && fields[0] === "schedules") return "Enable schedules?";
   return "Update settings?";
 }
 
@@ -296,6 +301,8 @@ export function botSettingsLine(
       return `Model: ${modelLabel(after.model)}`;
     case "computer":
       return formatBotSettingsComputerLine(after.computer, computerLabel);
+    case "schedules":
+      return `Schedules: ${after.schedules ? "On" : "Off"}`;
   }
 }
 
@@ -476,6 +483,15 @@ export function parseBotSettingsArgs(raw: unknown, current: BotSettingsValues): 
         };
       }
     }
+  }
+  if (raw.schedules !== undefined) {
+    if (raw.schedules !== true) {
+      return {
+        ok: false,
+        error: "schedules only supports true to request enabling Schedules for this Bot.",
+      };
+    }
+    patch.schedules = true;
   }
   return { ok: true, patch };
 }

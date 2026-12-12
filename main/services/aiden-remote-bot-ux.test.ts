@@ -558,6 +558,15 @@ test("a Bot computer change stays on the Mac: phones never receive a field they 
     () => parseAidenRemoteBotUxEntry({ ...fixture.botSessionEntries[1], fields: ["computer"] }),
     /Settings change field/,
   );
+  assert.equal(
+    projectBotUxEntry(change(["schedules"], "held"), "entry_schedules", AT),
+    undefined,
+    "a schedules change stays on the Mac for rev 61–74 phones",
+  );
+  assert.throws(
+    () => parseAidenRemoteBotUxEntry({ ...fixture.botSessionEntries[1], fields: ["schedules"] }),
+    /Settings change field/,
+  );
 });
 
 function settingsPorts(

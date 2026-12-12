@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { AppSettings } from "../../../main/services/types.js";
 import { botMessagingEnabled } from "../../../renderer/shared/bot-messages.js";
 import { JsonStore } from "./state.ts";
+import { createBotNotificationFeed } from "../../../main/services/bot-routine-notifications.js";
 import {
   AidenRemoteBotSessionService,
   projectBotSessionState,
@@ -253,6 +254,11 @@ export function createCliRemoteBots(
         bots,
         runtime: async () => runtime.durable!.runtime,
         routines: runtime.routines,
+        proposals: runtime.proposals,
+        routineNotifications: createBotNotificationFeed({
+          log: runtime.deliveryLog,
+          botName: async (botId) => (await runtime.botStore.get(botId))?.name,
+        }),
         presets: runtime.durable.presets,
         approvals: runtime.durable.approvals,
         memory: runtime.durable.memory,

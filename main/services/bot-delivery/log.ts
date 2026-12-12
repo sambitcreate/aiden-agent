@@ -68,10 +68,15 @@ export interface BotDeliveryRow {
   coveredBy?: string;
   /**
    * Kept for the record, never a banner or phone alert: the routine's
-   * notifications are off, the issue is only a heads-up, or the Bot's chat
-   * was open in front of the person when it arrived.
+   * notifications are off or the issue is only a heads-up.
    */
   quiet?: boolean;
+  /**
+   * The Bot's chat was focused on the desktop when the message arrived, so the
+   * redundant desktop banner was skipped while keeping the row visible to
+   * paired phone feeds.
+   */
+  bannerSuppressed?: boolean;
   /** Display-only roots whose original owner must still exist before delayed delivery. */
   peerRootIds?: string[];
   /** Protected publication proofs were settled before this log row may be pruned. */
@@ -195,6 +200,7 @@ function parseRow(value: unknown, botId: string): BotDeliveryRow | undefined {
   if (sentAt === null || peerSettledAt === null) return undefined;
   const coveredBy = optionalText(value.coveredBy, 160);
   const quiet = value.quiet === true;
+  const bannerSuppressed = value.bannerSuppressed === true;
   const peerRootIds = value.peerRootIds;
   if (
     peerRootIds !== undefined &&
@@ -226,6 +232,7 @@ function parseRow(value: unknown, botId: string): BotDeliveryRow | undefined {
     ...(peerSettledAt !== undefined ? { peerSettledAt } : {}),
     ...(coveredBy !== undefined ? { coveredBy } : {}),
     ...(quiet ? { quiet: true } : {}),
+    ...(bannerSuppressed ? { bannerSuppressed: true } : {}),
     ...(peerRootIds ? { peerRootIds: [...peerRootIds] as string[] } : {}),
   };
 }
@@ -319,7 +326,8 @@ export function createBotDeliveryLog(options: {
                 (candidate.peerSettledAt === undefined ||
                   (candidate.sentAt === undefined &&
                     candidate.suppressed !== true &&
-                    candidate.quiet !== true))
+                    candidate.quiet !== true &&
+                    candidate.bannerSuppressed !== true))
               )
             )
               break;
@@ -417,6 +425,7 @@ export function createBotDeliveryLog(options: {
         const complete = (row: BotDeliveryRow) =>
           row.peerSettledAt !== undefined ||
           row.quiet === true ||
+          row.bannerSuppressed === true ||
           row.suppressed === true ||
           (row.sentAt !== undefined &&
             (!row.coveredBy ||

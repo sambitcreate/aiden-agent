@@ -200,8 +200,23 @@ const routineServices = () => import("../scheduled-bot-routines-main.js");
 const proposalServices = () => import("../bot-routine-proposals-main.js");
 const eventRoutineServices = () => import("../bot-routine-events/sources-main.js");
 
-const botRoutineToolDependencies: Parameters<typeof routinesCandidate>[1] = {
+const botRoutineToolDependencies: Omit<
+  Parameters<typeof routinesCandidate>[1],
+  "ownerStarted" | "readOutside"
+> = {
   list: async (botId) => (await routineServices()).botRoutineService.list(botId),
+  create: async (botId, input) =>
+    (await routineServices()).botRoutineService.create({
+      botId,
+      name: input.name,
+      prompt: input.prompt,
+      schedule: input.schedule,
+      enabled: true,
+    }),
+  enable: async (botId, routineId, patch) =>
+    (await routineServices()).botRoutineService.enable(botId, routineId, patch),
+  update: async (botId, routineId, patch) =>
+    (await routineServices()).botRoutineService.updateDirect(botId, routineId, patch),
   pause: async (botId, routineId) =>
     (await routineServices()).botRoutineService.pause(botId, routineId),
   propose: async (botId, input, append, entries) => {
@@ -640,9 +655,22 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           : undefined;
         if (vision) tools.push(vision);
       }
+      const settings = await import("../bot-settings-changes/service-main.js");
+      const { updateBotCandidate, updateBotOwnerStarted, updateBotReadOutside } =
+        await import("../bot-settings-changes/tool.js");
       // Both are always installed; ingress (`botIngressAllowsTool`) keeps
       // `routines` off routine runs and `routine_notes` on routine runs only.
-      tools.push(routinesCandidate(botId, botRoutineToolDependencies));
+      tools.push(
+        routinesCandidate(botId, {
+          ...botRoutineToolDependencies,
+          ownerStarted: async (call) =>
+            updateBotOwnerStarted(
+              botExecutionScope(botId)?.requestIds,
+              call.runRequestIds ? await call.runRequestIds() : undefined,
+            ),
+          readOutside: (call) => updateBotReadOutside(call),
+        }),
+      );
       tools.push(
         proposeSkillCandidate(botId, async (id, input, append) =>
           (await import("../bot-skills/skill-proposals-main.js")).botSkillProposals.propose(
@@ -655,6 +683,23 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
       tools.push(
         routineNotesCandidate(botId, { notes: lazyRoutineNotes, taskIdOf: routineTaskIdOfCall }),
       );
+      const { routineNoUpdateCandidate } = await import("../bot-routine-no-update.js");
+      tools.push(routineNoUpdateCandidate(botId));
+      const [{ botWaits }, { botAwaitEventCandidate }] = await Promise.all([
+        import("../bot-waits/service-main.js"),
+        import("../bot-waits/tool.js"),
+      ]);
+      tools.push(
+        botAwaitEventCandidate(botId, {
+          store: botWaits,
+          ownerStarted: async (call) =>
+            updateBotOwnerStarted(
+              botExecutionScope(botId)?.requestIds,
+              call.runRequestIds ? await call.runRequestIds() : undefined,
+            ),
+          readOutside: (call) => updateBotReadOutside(call),
+        }),
+      );
       const peers = await import("../bot-peers/host-main.js");
       const { botPeerCandidate } = await import("../bot-peers/tool.js");
       tools.push(
@@ -664,9 +709,6 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           wake: peers.wakeBotPeers,
         }),
       );
-      const settings = await import("../bot-settings-changes/service-main.js");
-      const { updateBotCandidate, updateBotOwnerStarted } =
-        await import("../bot-settings-changes/tool.js");
       tools.push(
         updateBotCandidate(botId, {
           service: settings.botSettingsChanges,

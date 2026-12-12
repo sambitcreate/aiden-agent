@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import test from "node:test";
+import type { HostRunSummary } from "../host-run-registry.js";
+import type { PushSendOutcome } from "./push-client.js";
+import { eventForBotRoutineDelivery } from "./push-events.js";
+import type { RelaySendRequest } from "./push-relay-contract.js";
+import { openPushPreview } from "./push-seal.js";
+import { createPushService, type RegisteredPushDevice } from "./push-service.js";
+
+function makeDevice(
+  deviceId: string,
+  platform: "ios" | "android",
+  key: Buffer,
+  overrides: Partial<RegisteredPushDevice> = {},
+): RegisteredPushDevice {
+  return {
+    deviceId,
+    capabilities: ["push:alerts", "chat:read", "bot:read", "schedule:read"],
+    push: {
+      platform,
+      token: platform === "ios" ? "a".repeat(64) : "fcm-token-1",
+      ...(platform === "ios" ? { environment: "production" } : {}),
+      previewKey: key.toString("base64"),
+      preferences: {
+        needsAnswer: true,
+        responseReady: true,
+        runFailed: true,
+        botNeedsMe: true,
+        scheduledTasks: true,
+        showMessageText: true,
+      },
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    ...overrides,
+  };
+}
+
+test("seals per device with its own key and pairing tag, and respects grants and preferences", async () => {
+  const keyA = randomBytes(32);
+  const keyB = randomBytes(32);
+  const keyC = randomBytes(32);
+  const sent: RelaySendRequest[] = [];
+  const devices: RegisteredPushDevice[] = [
+    makeDevice("dev-a", "ios", keyA),
+    makeDevice("dev-b", "android", keyB, {
+      push: {
+        ...makeDevice("dev-b", "android", keyB).push,
+        preferences: {
+          needsAnswer: true,
+          responseReady: true,
+          runFailed: true,
+          botNeedsMe: true,
+          scheduledTasks: true,
+          showMessageText: false,
+        },
+      },
+    }),
+    makeDevice("dev-c", "ios", keyC, { capabilities: ["push:alerts"] }),
+  ];
+
+  const service = createPushService({
+    registry: {
+      listPushDevices: () => devices,
+      clearDevicePush: async () => undefined,
+    },
+    sender: {
+      send: async (req) => {
+        sent.push(req);
+        return "sent";
+      },
+    },
+  });
+
+  const event = eventForBotRoutineDelivery({
+    id: "run-1",
+    botId: "bot-cos",
+    botName: "Chief of Staff",
+    routineName: "Morning Roundup",
+    body: "2 urgent emails waiting.",
+    instanceId: "mac-1",
+  })!;
+  await service.notify(event);
+  // Dedupe: sending the same event again is ignored.
+  await service.notify(event);
+
+  assert.equal(sent.length, 2, "dev-c lacks bot:read and chat:read so it is skipped");
+  const iosReq = sent.find((r) => r.platform === "ios")!;
+  const androidReq = sent.find((r) => r.platform === "android")!;
+  assert.ok(iosReq.kind === "scheduled_run" && androidReq.kind === "scheduled_run");
+  assert.notEqual(iosReq.sealed, androidReq.sealed);
+  assert.equal(
+    openPushPreview(keyA, "scheduled_run", iosReq.sealed)?.body,
+    "2 urgent emails waiting.",
+  );
+  assert.equal(openPushPreview(keyB, "scheduled_run", iosReq.sealed), null);
+  assert.equal(
+    openPushPreview(keyB, "scheduled_run", androidReq.sealed)?.body,
+    "Scheduled task finished",
+  );
+});
+
+test("forgets a token the relay reports as gone", async () => {
+  const key = randomBytes(32);
+  const devices = [makeDevice("dev-gone", "ios", key)];
+  const cleared: string[] = [];
+  const service = createPushService({
+    registry: {
+      listPushDevices: () => devices.filter((d) => !cleared.includes(d.deviceId)),
+      clearDevicePush: async (deviceId) => {
+        cleared.push(deviceId);
+      },
+    },
+    sender: {
+      send: async (): Promise<PushSendOutcome> => "gone",
+    },
+  });
+  await service.notify(
+    eventForBotRoutineDelivery({
+      id: "r-1",
+      botId: "bot-1",
+      botName: "Scout",
+      routineName: "Check",
+      body: "Update",
+      instanceId: "mac-1",
+    })!,
+  );
+  assert.deepEqual(cleared, ["dev-gone"]);
+});
+
+test("pushes live activity update and end, and skips duplicate completion alert for the live activity device", async () => {
+  const key = randomBytes(32);
+  const sent: RelaySendRequest[] = [];
+  const service = createPushService({
+    registry: {
+      listPushDevices: () => [makeDevice("dev-ios", "ios", key)],
+      clearDevicePush: async () => undefined,
+    },
+    sender: {
+      send: async (req) => {
+        sent.push(req);
+        return "sent";
+      },
+    },
+    now: () => 1_795_327_700_000,
+  });
+
+  service.registerLiveActivity("dev-ios", "run-42", "b".repeat(64));
+  const lookup = {
+    instanceId: "mac-1",
+    chatTitle: () => "Build fix",
+    prompt: () => undefined,
+  };
+  const base: HostRunSummary = {
+    runId: "run-42",
+    chatId: "chat-9",
+    origin: "renderer",
+    state: "working",
+    startedAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:00:05.000Z",
+    lastSequence: 1,
+    pendingApprovalIds: [],
+    pendingQuestionIds: [],
+  };
+  await service.noteRunChange(base, false, lookup);
+  await service.noteRunChange(
+    { ...base, state: "needs_approval", pendingApprovalIds: ["ap-1"] },
+    false,
+    lookup,
+  );
+  assert.ok(sent.some((r) => r.kind === "live_activity" && r.event === "update"));
+  assert.ok(sent.some((r) => r.kind === "approval"));
+
+  sent.length = 0;
+  await service.noteRunChange({ ...base, state: "done", pendingApprovalIds: [] }, false, lookup);
+  assert.equal(
+    sent.length,
+    1,
+    "only live_activity end is sent; duplicate completed alert is skipped",
+  );
+  assert.equal(sent[0]?.kind, "live_activity");
+  if (sent[0]?.kind === "live_activity") {
+    assert.equal(sent[0].event, "end");
+    assert.equal(sent[0].alertKind, "completed");
+  }
+});

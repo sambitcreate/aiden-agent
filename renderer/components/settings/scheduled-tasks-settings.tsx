@@ -240,6 +240,23 @@ export function ScheduledTasksSettings() {
             </div>
           </Field>
         ) : null}
+        {showKeepAwake && (value?.keepAwakeWhileWorking ?? true) ? (
+          <Field
+            label="Keep awake for upcoming Bot routines"
+            description="When plugged in, hold idle sleep within an hour of a scheduled Bot routine so recurring briefings run on time."
+          >
+            <div className="flex justify-end">
+              <Switch
+                checked={value?.keepAwakeForBotRoutines === true}
+                onCheckedChange={(keepAwakeForBotRoutines) =>
+                  void save({ keepAwakeForBotRoutines })
+                }
+                disabled={settings.isLoading || saving || authoritativeError}
+                aria-label="Keep awake for upcoming Bot routines"
+              />
+            </div>
+          </Field>
+        ) : null}
         <Field
           label="Let chats check back later"
           description="Aiden can promise to look again later in a chat, such as checking a deploy in 20 minutes, and posts its note there at that time. Turning this off cancels every pending check-back."

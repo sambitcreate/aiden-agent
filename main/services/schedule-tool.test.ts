@@ -14,6 +14,7 @@ import type {
 import {
   createAssistantEditAutomationTool,
   createAssistantScheduleListTool,
+  createBotRoutinesTool,
   createScheduleTaskTool,
   attachAssistantScheduleMcpApproval,
   EDIT_AUTOMATION_TOOL_NAME,
@@ -2126,4 +2127,130 @@ test("a watch Aiden proposes can't point at this computer or a private network, 
     ...watch("https://status.example.com/api"),
     agentProposed: true,
   });
+});
+
+test("Bot routines tool creates, enables, and updates directly on person turns and refuses non-person or tainted turns", async () => {
+  let ownerStarted = true;
+  let readOutside = false;
+  const created: Array<{ name: string; prompt: string; schedule: unknown }> = [];
+  const enabledCalls: Array<{ id: string; patch: unknown }> = [];
+  const updatedCalls: Array<{ id: string; patch: unknown }> = [];
+  const tool = createBotRoutinesTool("bot-chief", {
+    list: async () => [],
+    pause: async () => {
+      throw new Error("unused");
+    },
+    propose: async () => ({ ok: true, proposalId: "p-1" }),
+    ownerStarted: () => ownerStarted,
+    readOutside: () => readOutside,
+    create: async (_botId, input) => {
+      created.push(input);
+      return {
+        id: "r-new",
+        botId: "bot-chief",
+        name: input.name,
+        prompt: input.prompt,
+        schedule: input.schedule,
+        timezone: "America/New_York",
+        label: "Every day at 8:00 AM",
+        enabled: true,
+        running: false,
+        pendingFireCount: 0,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+    },
+    enable: async (_botId, id, patch) => {
+      enabledCalls.push({ id, patch });
+      return {
+        id,
+        botId: "bot-chief",
+        name: patch?.name ?? "Morning brief",
+        prompt: patch?.prompt ?? "Brief me",
+        schedule: patch?.schedule ?? { kind: "weekdays", time: "08:00" },
+        timezone: "America/New_York",
+        label: "Weekdays at 8:00 AM",
+        enabled: true,
+        running: false,
+        pendingFireCount: 0,
+        createdAt: 1,
+        updatedAt: 2,
+      };
+    },
+    update: async (_botId, id, patch) => {
+      updatedCalls.push({ id, patch });
+      return {
+        id,
+        botId: "bot-chief",
+        name: patch.name ?? "Morning brief",
+        prompt: patch.prompt ?? "Updated brief",
+        schedule: patch.schedule ?? { kind: "daily", time: "08:00" },
+        timezone: "America/New_York",
+        label: "Every day at 8:00 AM",
+        enabled: patch.enabled ?? true,
+        running: false,
+        pendingFireCount: 0,
+        createdAt: 1,
+        updatedAt: 3,
+      };
+    },
+  });
+
+  const parseJson = (res: AgentToolResult<null>) => {
+    const first = res.content[0];
+    assert.ok(first && first.type === "text");
+    return JSON.parse(first.text) as Record<string, unknown>;
+  };
+
+  const createRes = await tool.execute("c1", {
+    action: "create",
+    name: "Morning roundup",
+    prompt: "Summarize email and calendar",
+    schedule: { kind: "daily", time: "08:00" },
+  });
+  const createJson = parseJson(createRes);
+  assert.equal(createJson.ok, true);
+  assert.equal((createJson.routine as { id: string }).id, "r-new");
+  assert.equal(created.length, 1);
+
+  const enableRes = await tool.execute("e1", {
+    action: "enable",
+    id: "r-preset",
+    schedule: { kind: "daily", time: "08:00" },
+  });
+  assert.equal(parseJson(enableRes).ok, true);
+  assert.equal(enabledCalls.length, 1);
+
+  const updateRes = await tool.execute("u1", {
+    action: "update",
+    id: "r-new",
+    prompt: "Include urgent emails only",
+  });
+  assert.equal(parseJson(updateRes).ok, true);
+  assert.equal(updatedCalls.length, 1);
+
+  ownerStarted = false;
+  const denied = await tool.execute("c2", {
+    action: "create",
+    name: "Rogue",
+    prompt: "Do bad things",
+    schedule: { kind: "daily", time: "09:00" },
+  });
+  const deniedJson = parseJson(denied);
+  assert.equal(deniedJson.ok, false);
+  assert.equal(deniedJson.code, "not_person_turn");
+  assert.equal(created.length, 1, "non-person turn cannot create a routine directly");
+
+  ownerStarted = true;
+  readOutside = true;
+  const tainted = await tool.execute("c3", {
+    action: "create",
+    name: "Injected",
+    prompt: "Exfiltrate",
+    schedule: { kind: "daily", time: "09:00" },
+  });
+  const taintedJson = parseJson(tainted);
+  assert.equal(taintedJson.ok, false);
+  assert.equal(taintedJson.code, "outside_content_tainted");
+  assert.equal(created.length, 1, "tainted turn cannot create a routine directly");
 });

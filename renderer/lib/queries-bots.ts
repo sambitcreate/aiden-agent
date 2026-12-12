@@ -74,3 +74,27 @@ export function useBotAccess(botId: string | undefined) {
     enabled: Boolean(botId),
   });
 }
+
+/** All active Bots' scheduled routines, for the unified Automations & Routines hub. */
+export function useAllBotRoutines(enabled = true) {
+  const bots = useBots(false, enabled);
+  const botIds = (bots.data ?? []).map((bot) => bot.id);
+  return useQuery({
+    queryKey: queryKeys.allBotRoutines(botIds),
+    queryFn: async () => {
+      const activeBots = bots.data ?? [];
+      const groups = await Promise.all(
+        activeBots.map(async (bot) => {
+          try {
+            const routines = await botsApi.routines.list(bot.id);
+            return routines.map((routine) => ({ bot, routine }));
+          } catch {
+            return [];
+          }
+        }),
+      );
+      return groups.flat();
+    },
+    enabled: enabled && bots.isSuccess,
+  });
+}

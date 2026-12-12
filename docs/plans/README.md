@@ -2,7 +2,7 @@
 
 This directory tracks **genuinely active, unshipped, or partially shipped plans** only. Code and git history are the source of truth for shipped behavior — update a row as milestones land, and when one finishes shipping, update the relevant guide in [`docs/`](../README.md) and delete the plan.
 
-Last refreshed 2026-12-06 against `main` (`v0.73.0`, Remote API revision 74, Pi `1.8.0`).
+Last refreshed 2026-12-12 against `main` (`v0.73.0`, Remote API revision 75, Pi `1.8.0`).
 
 ---
 
@@ -12,7 +12,7 @@ Last refreshed 2026-12-06 against `main` (`v0.73.0`, Remote API revision 74, Pi 
 
 | Plan                                                                                            | Status                                                  | Remaining Scope                                                                                                                                                                                          |
 | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Mobile push and Live Activities over push](mobile-push-relay-plan.md)                          | Planned (no code yet)                                   | Owner-run stateless Cloudflare Worker relay, APNs + Android FCM, AES-256-GCM sealed previews (claims next Remote rev after 74). Needs owner APNs/Firebase/Cloudflare setup first.                        |
+| [Mobile push and Live Activities over push](mobile-push-relay-plan.md)                          | Core, Worker, Remote rev 75 & mobile seals implemented  | Owner APNs/Firebase/Cloudflare secret provisioning, `cf deploy`, setting `AIDEN_PUSH_RELAY_ORIGIN`, and physical-device acceptance (iOS NSE target + Android Firebase Gradle wiring).                    |
 | [Settings deslop](settings-deslop-plan.md) ([prototype](assets/settings-deslop-prototype.html)) | Proposed (no code yet)                                  | Copy budget, title-only headings, shared settings row/sheet kit, disclosure behavioral tests, lint guardrail. 7 owner decisions open.                                                                    |
 | [Renderer custom-protocol compatibility](renderer-protocol-compatibility-plan.md)               | Deferred                                                | Replace `file://` renderer loading and disable `GrantFileProtocolExtraPrivileges` fuse after packaged scheme/preload/worker verification.                                                                |
 | [Form-fill specialist](form-fill-specialist-plan.md)                                            | Blocked upstream                                        | Scorer groundwork exists disabled in `main/services/form-fill/`; blocked on `cua-driver` document-lifetime identity and atomic conditional writes.                                                       |

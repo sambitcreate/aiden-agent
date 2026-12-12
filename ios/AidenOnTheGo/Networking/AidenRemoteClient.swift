@@ -1937,7 +1937,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .botLastActive, .botMemoryText,
             .liveVoice,
             .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1, .agentsAcceptanceV1, .agentsCustomV1, .agentsUsageV1, .agentsWatchdogV1, .agentsWorkflowsV1,
-            .inboxEvents, .runsPromptSnapshot,
+            .inboxEvents, .runsPromptSnapshot, .pushAlerts,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,
@@ -4475,6 +4475,70 @@ final class AidenRemoteClient: @unchecked Sendable {
             throw AidenRemoteClientError.invalidResponse
         }
         return result
+    }
+
+    // MARK: Revision 75 (push:alerts)
+
+    func registerPush(
+        _ registration: AidenRemotePushRegistration,
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushRegistrationResponse {
+        try await send(
+            method: "PUT",
+            path: ["device", "push"],
+            body: registration,
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func unregisterPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushDisableResponse {
+        try await send(
+            method: "DELETE",
+            path: ["device", "push"],
+            headers: idempotencyHeaders(idempotencyKey)
+        )
+    }
+
+    func sendTestPush(
+        idempotencyKey: UUID = UUID()
+    ) async throws -> AidenRemotePushTestResponse {
+        try await send(
+            method: "POST",
+            path: ["device", "push", "test"],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [202]
+        )
+    }
+
+    func registerLiveActivityPushToken(
+        runId: String,
+        token: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        let encoded = try JSONEncoder().encode(AidenRemoteLiveActivityTokenRequest(token: token))
+        try await sendWithoutResponse(
+            method: "PUT",
+            path: ["device", "push", "live-activities", runId],
+            body: encoded,
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
+    }
+
+    func removeLiveActivityPushToken(
+        runId: String,
+        idempotencyKey: UUID = UUID()
+    ) async throws {
+        try validateSafeIdentifier(runId, maximumScalars: AidenRemoteProtocol.maxIdentifierLength)
+        try await sendWithoutResponse(
+            method: "DELETE",
+            path: ["device", "push", "live-activities", runId],
+            headers: idempotencyHeaders(idempotencyKey),
+            acceptedStatus: [204]
+        )
     }
 
     private func eventStream(

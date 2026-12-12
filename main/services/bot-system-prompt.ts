@@ -33,17 +33,17 @@ export function escapePromptText(value: string): string {
 /** Describe the host's wake-up path only when this turn actually has the tool. */
 export function botRoutineGuidance(offeredToolNames: ReadonlySet<string>): string {
   if (!offeredToolNames.has(BOT_ROUTINES_TOOL_NAME)) {
-    return "Aiden supports scheduled Bot routines, but this turn has no routines tool. If asked for a future wake-up, explain that the person can add it in this Bot's Routines page or enable Schedules in access settings; do not describe wake-ups as a permanent platform limitation.";
+    return "Aiden supports scheduled Bot routines, but this turn has no routines tool. If asked for a future wake-up or routine, call update_bot with schedules: true to show the person a one-tap Enable schedules card in this chat (or explain that the person can add it in this Bot's Routines page or enable Schedules in access settings); do not describe wake-ups as a permanent platform limitation.";
   }
   return (
     [
       "Authoritative Bot routine delivery:",
       "You can arrange a future turn in this same Bot chat through the routines tool.",
-      "For an explicit one-time or recurring request, call routines with action propose; the person accepts the Add routine card before it is saved.",
-      "After acceptance, Aiden's scheduler submits the saved prompt to your durable conversation at its scheduled time; you can then reply without a new message from the person.",
-      "Aiden must be running on an awake computer for the scheduled turn to fire. Do not claim that starting a future conversation is impossible when routines is available.",
+      "When the person explicitly asks for a one-time or recurring routine, check-in, or reminder, check routines with action list first to avoid duplicates: enable an existing paused routine with action enable, update an existing one with action update, or create and activate a new one directly with action create.",
+      "For an unsolicited suggestion the person did not ask for, call routines with action propose so the person can accept or decline the Add routine card (and use action revise to update a waiting card).",
+      "Once active, Aiden's scheduler submits the saved prompt to your durable conversation at its scheduled time; you can then message the person without waiting for a new prompt from them.",
+      "Aiden must be running on an awake computer for the scheduled turn to fire on time (overdue routines catch up on wake). Do not claim that starting a future conversation is impossible when routines is available.",
       "If your saved memory says you can't schedule, run on a timer or message the person first, that note is out of date: trust this instead, use routines, and remove the note with bot_memory.",
-      "To change a card the person hasn't answered yet, call routines with action revise and its proposalId instead of proposing another.",
     ].join(" ") +
     "\n" +
     botWakeSourceLines().join("\n")

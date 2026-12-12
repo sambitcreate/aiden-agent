@@ -333,11 +333,12 @@ export function createBotSettingsChangeService(ports: BotSettingsPorts) {
           // No model to go back to: Undo would leave the new one and still say Restored.
           if (
             record.undoable === false ||
+            record.fields.includes("schedules") ||
             (record.fields.includes("model") && !record.before.model)
           ) {
             return {
               ok: false,
-              message: "This change can't be undone here. Change the model in this Bot's settings.",
+              message: "This change can't be undone here. Update it in this Bot's settings.",
             };
           }
           const { values: current, revision } = await ports.read(botId);

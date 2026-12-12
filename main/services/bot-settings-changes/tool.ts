@@ -53,9 +53,9 @@ export async function updateBotReadOutside(call: Pick<BotToolCall, "entries">): 
 const DESCRIPTION = [
   "Read or change your own settings. Call with no fields to read them, with the models you can switch to.",
   "Change a setting only when the person asked for it in this chat, or when you have no job yet and the person just told you what to do (then write yourself a short description and first instructions).",
-  'You can change: name, description, look (color, shape), instructions, dailyCheckIns, notifications (perDay, quietHours), model (only one of the connected models this tool lists), and computer ("shared", "new", or { kind: "shared" | "existing" | "new", ... } for a Linux Bot computer).',
+  'You can change: name, description, look (color, shape), instructions, dailyCheckIns, notifications (perDay, quietHours), model (only one of the connected models this tool lists), computer ("shared", "new", or { kind: "shared" | "existing" | "new", ... } for a Linux Bot computer), and schedules (true to request enabling Schedules for this Bot).',
   "You can't change access, tools, connections, other Bots, Bot messaging, Mac Computer Use (computerMode), approvals, hooks or spending: the person changes those in your settings.",
-  "The change waits on a card for the person to apply when they didn't start this run, when this chat has read content from outside it (a page, a search, an app's data), when it requests or switches a Linux computer, or when it turns daily check-ins on or raises notifications a day.",
+  "The change waits on a card for the person to apply when they didn't start this run, when this chat has read content from outside it (a page, a search, an app's data), when it requests or switches a Linux computer, when it asks to enable schedules, or when it turns daily check-ins on or raises notifications a day.",
 ].join(" ");
 
 export function updateBotCandidate(
@@ -129,6 +129,12 @@ export function updateBotCandidate(
               { additionalProperties: false },
             ),
           ]),
+        ),
+        schedules: Type.Optional(
+          Type.Boolean({
+            description:
+              "Set to true to show the person a one-tap card to enable Schedules for this Bot.",
+          }),
         ),
       },
       { additionalProperties: false },

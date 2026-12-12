@@ -7334,7 +7334,7 @@ test("durable CLI Bot migration preserves history, dedupes across restart, and f
   assert.equal(remoteBots.botSessions.supportsRoutines, true);
   assert.equal(remoteBots.botSessions.supportsPresets, true);
   assert.equal(remoteBots.botSessions.supportsMemory, true);
-  assert.equal(remoteBots.botSessions.supportsProactive, false);
+  assert.equal(remoteBots.botSessions.supportsProactive, true);
   assert.equal(remoteBots.botSessions.supportsAttachments, false);
   assert.equal(remoteBots.botSessions.supportsActivity, false);
   await remoteBots.botSessions.close();

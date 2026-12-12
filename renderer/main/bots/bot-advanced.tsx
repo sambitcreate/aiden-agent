@@ -42,6 +42,7 @@ import {
 import { returnFocus } from "../../lib/focus-return";
 import { rankMatches } from "../../lib/text-match";
 import { botsApi, type BotAccessState } from "../../lib/ipc-bots";
+import { scheduleApi } from "../../lib/ipc-schedule";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { queryKeys, useSettings } from "../../lib/queries";
 import {
@@ -399,9 +400,29 @@ function AccessSection({
   onChange(next: BotAccessDraft): void;
 }) {
   const [picking, setPicking] = React.useState(false);
+  const [enablingSchedules, setEnablingSchedules] = React.useState(false);
+  const queryClient = useQueryClient();
   const { on, off } = botToolsOf(catalog, draft);
   const full = draft.usesFullAccess;
   const computer = localComputerNoun(useAppCapabilities().platform);
+  const schedulesDisabledGlobally = catalog.otherCapabilities.some(
+    (option) => option.id === "other:schedules" && !option.available,
+  );
+  const turnOnGlobalSchedules = async () => {
+    if (enablingSchedules) return;
+    setEnablingSchedules(true);
+    try {
+      const next = await scheduleApi.settings({ enabled: true });
+      queryClient.setQueryData(queryKeys.scheduledSettings, next);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.botCapabilityCatalog });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      toast.success("Scheduled tasks turned on");
+    } catch (error) {
+      toast.error(userFacingErrorMessage(error, "Could not turn on Scheduled tasks."));
+    } finally {
+      setEnablingSchedules(false);
+    }
+  };
   return (
     <>
       <FieldSet
@@ -443,6 +464,23 @@ function AccessSection({
             </div>
           </Field>
         ))}
+        {schedulesDisabledGlobally ? (
+          <Field
+            label="Schedules"
+            description="Scheduled tasks are turned off in Aiden Settings. Turn them on so this Bot can run routines."
+          >
+            <div className="flex justify-end">
+              <Button
+                size="small"
+                variant="filled"
+                disabled={disabled || enablingSchedules}
+                onClick={() => void turnOnGlobalSchedules()}
+              >
+                {enablingSchedules ? "Turning on…" : "Turn on Scheduled tasks"}
+              </Button>
+            </div>
+          </Field>
+        ) : null}
         {!full ? (
           <Field
             label="Use everything"

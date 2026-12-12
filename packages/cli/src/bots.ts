@@ -7,7 +7,17 @@ import {
   createBotOpenWorkRoutineOrigin,
   createBotRoutineOriginSender,
 } from "../../../main/services/bot-open-work-host-origin.js";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { createBotRoutineService } from "../../../main/services/scheduled-bot-routines.js";
+import { createBotRoutineProposalService } from "../../../main/services/bot-routine-proposals.js";
+import { createBotWakeUps } from "../../../main/services/bot-wake-ups/wake-ups.js";
+import { renderBotRoutineNotes } from "../../../main/services/bot-routine-notes.js";
+import { renderActiveBotWaits } from "../../../main/services/bot-waits/store.js";
+import { createBotDeliveryLog } from "../../../main/services/bot-delivery/log.js";
+import { createBotDeliveryFunnel } from "../../../main/services/bot-delivery/funnel.js";
+import { countedToday, createBotDeliveryGate } from "../../../main/services/bot-delivery/gate.js";
+import { resolveBotInterruptions } from "../../../renderer/shared/bots.js";
 import type { createCliScheduler } from "./schedules.ts";
 import { cliDurableBotMarker, enableCliDurableBots } from "./bot-durable-migration.ts";
 import { LegacyBotChatFence } from "./legacy-bot-chat-fence.ts";
@@ -533,6 +543,69 @@ export async function createCliBots(
     return selected.map((tool) => protectAdmittedBotTool(tool, admission));
   }
   let routineScheduler: ReturnType<typeof createCliScheduler> | undefined;
+  let routines: ReturnType<typeof createBotRoutineService> | undefined;
+  let proposals: ReturnType<typeof createBotRoutineProposalService> | undefined;
+  let wakeUps: ReturnType<typeof createBotWakeUps> | undefined;
+  const deliveryLog = createBotDeliveryLog({ profileDir: () => agentDir });
+  let pushDeliverySink:
+    | ((row: {
+        id: string;
+        botId: string;
+        class: string;
+        title: string;
+        body: string;
+        status?: "succeeded" | "failed" | "info";
+        dedupeKey: string;
+        routineId?: string;
+        requestId?: string;
+        quiet?: boolean;
+      }) => void)
+    | undefined;
+  const deliveryFunnel = createBotDeliveryFunnel({
+    log: deliveryLog,
+    gate: createBotDeliveryGate({
+      settings: async (botId) =>
+        resolveBotInterruptions((await botStore.get(botId))?.interruptions),
+      sentToday: async (botId, dayStart, now) =>
+        countedToday(await deliveryLog.list(botId), dayStart, now),
+      timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }),
+    botName: async (botId) => (await botStore.get(botId))?.name,
+    inFront: () => false,
+    mac: async (input) => {
+      pushDeliverySink?.({
+        id: input.requestId ?? input.dedupeKey,
+        botId: input.botId,
+        class: input.class,
+        title: input.title,
+        body: input.body,
+        ...(input.status ? { status: input.status } : {}),
+        dedupeKey: input.dedupeKey,
+        ...(input.routineTask?.id ? { routineId: input.routineTask.id } : {}),
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+        ...(input.quiet ? { quiet: true } : {}),
+      });
+    },
+    now: Date.now,
+  });
+  let deliveryFlushTimer: ReturnType<typeof setTimeout> | undefined;
+  let deliveryFlushStopped = false;
+  const scheduleDeliveryFlush = () => {
+    if (deliveryFlushStopped) return;
+    void deliveryFunnel
+      .flush(Date.now())
+      .then((next) => {
+        if (deliveryFlushTimer) clearTimeout(deliveryFlushTimer);
+        deliveryFlushTimer = undefined;
+        if (deliveryFlushStopped || next === undefined) return;
+        deliveryFlushTimer = setTimeout(
+          scheduleDeliveryFlush,
+          Math.max(1_000, Math.min(5 * 60_000, next - Date.now())),
+        );
+        deliveryFlushTimer.unref?.();
+      })
+      .catch(() => undefined);
+  };
   const marker = cliDurableBotMarker(agentDir);
   const durable =
     marker?.state === "enabled"
@@ -543,12 +616,16 @@ export async function createCliBots(
           authority,
           tools,
           pauses,
+          routines: () => routines,
+          proposals: () => proposals,
+          wakeUps: () => wakeUps,
+          forgetDeliveryLog: (botId) => deliveryLog.forgetBot(botId),
           messagingEnabled: async () => botMessagingEnabled(await settings.load()),
           instructions: async (admission) => {
             await admission.revalidateBeforeEffect();
             const bot = await botStore.get(admission.authority.botId);
             if (!bot) throw new Error("Bot is unavailable.");
-            return `You are ${bot.name}. Follow these instructions within granted tools and access:\n${bot.instructions}`;
+            return `You are ${bot.name}. Follow these Bot instructions within the granted tools and access:\n${bot.instructions}`;
           },
           deleteRoutines: async (botId) => {
             const { createCliScheduler } = await import("./schedules.ts");
@@ -558,7 +635,6 @@ export async function createCliBots(
           },
         })
       : undefined;
-  let routines: ReturnType<typeof createBotRoutineService> | undefined;
   return {
     application,
     botStore,
@@ -570,6 +646,10 @@ export async function createCliBots(
     authority,
     tools,
     durable,
+    deliveryLog,
+    setPushDeliverySink(sink: typeof pushDeliverySink) {
+      pushDeliverySink = sink;
+    },
     isPaused,
     assertNotPaused,
     /** A paired device's Bot-chat writes: one Bot at a time, and ordered against `enable-durable`. */
@@ -579,6 +659,9 @@ export async function createCliBots(
     },
     get routines() {
       return routines;
+    },
+    get proposals() {
+      return proposals;
     },
     setScheduler(scheduler: ReturnType<typeof createCliScheduler>) {
       if (!durable) return;
@@ -596,6 +679,18 @@ export async function createCliBots(
           resolveOrigin,
           send: (botId, input) => runtime.send(botId, input),
         }),
+        wakeUpAllowed: async (botId, generation) =>
+          Boolean(generation) && (await botStore.wakeUpGeneration(botId)) === generation,
+        routineNotes: async (botId, taskId) => {
+          const [notes, waits] = await Promise.all([
+            durable.notesStore.read(botId, taskId).catch(() => ({})),
+            durable.waitStore.matchingForRoutine(botId, taskId).catch(() => []),
+          ]);
+          return [renderBotRoutineNotes(notes), renderActiveBotWaits(waits)]
+            .filter(Boolean)
+            .join("\n\n");
+        },
+        consumeNoUpdate: (botId, requestId) => durable.noUpdateTracker.consume(botId, requestId),
         hookCwd: async (botId) => (await managedWorkspace.resolve(botId)).homePath,
         hookReport: (botId, lines) => {
           for (const line of lines)
@@ -603,6 +698,17 @@ export async function createCliBots(
               `aiden: Bot ${botId} routine hook: ${line.replace(/[\r\n]+/gu, " ").slice(0, 500)}\n`,
             );
         },
+      });
+      scheduler.setBotDelivery(async (input) => {
+        const outcome = await deliveryFunnel.deliver(input);
+        if (outcome === "deferred") scheduleDeliveryFlush();
+        return outcome;
+      });
+      scheduler.setOnBotRoutineRemoved(async (botId, routineId) => {
+        await Promise.all([
+          durable.waitStore.clearForRoutine(botId, routineId),
+          durable.notesStore.clear(botId, routineId),
+        ]);
       });
       routines = createBotRoutineService({
         store: scheduler.store,
@@ -612,6 +718,22 @@ export async function createCliBots(
         defaultTimezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
         notifyChanged: () => {},
       });
+      proposals = createBotRoutineProposalService({
+        profileDir: () => agentDir,
+        routines,
+        defaultTimezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+        appendEntry: (botId, kind, data) =>
+          durable.runtime.appendEntry(botId, kind, data as JsonValue),
+        conversationEntries: async (botId) =>
+          (await (await durable.runtime.conversation(botId)).context(BACKGROUND_CONTEXT)).entries,
+      });
+      wakeUps = createBotWakeUps({
+        store: scheduler.store,
+        routines,
+        timezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+        generation: (botId) => botStore.wakeUpGeneration(botId),
+      });
+      scheduleDeliveryFlush();
     },
     /**
      * False once durable Bot sessions are on or being enabled: legacy Bot chats
@@ -658,6 +780,9 @@ export async function createCliBots(
       }
     },
     async stop() {
+      deliveryFlushStopped = true;
+      if (deliveryFlushTimer) clearTimeout(deliveryFlushTimer);
+      deliveryFlushTimer = undefined;
       await durable?.messages.dispose();
       await durable?.runtime.shutdown();
       watcher.close();

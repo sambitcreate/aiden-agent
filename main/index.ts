@@ -12,7 +12,15 @@ import {
   shell,
   webFrameMain,
 } from "./platform.js";
-import { Menu, Tray, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
+import {
+  Menu,
+  Tray,
+  nativeImage,
+  nativeTheme,
+  net,
+  session,
+  type IpcMainInvokeEvent,
+} from "electron";
 import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
 import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
 import path from "node:path";
@@ -545,10 +553,13 @@ function shutdownHasBegun(): boolean {
 }
 
 let registeredLazyHandlerGroups: LazyIpcGroup[] = [];
+let disposeScheduleResumeWake: (() => void) | undefined;
 
 function cleanupApplication(): void {
   if (cleanupStarted) return;
   cleanupStarted = true;
+  disposeScheduleResumeWake?.();
+  disposeScheduleResumeWake = undefined;
   closeLazyIpcGroups(registeredLazyHandlerGroups);
   disposeAppUpdateStateSubscription();
   appUpdateService.dispose();
@@ -3698,17 +3709,41 @@ if (!ownsSingleInstanceLock) {
         return;
       }
       try {
-        const [{ scheduleService }, { startScheduledTaskTriggers }] = await Promise.all([
-          scheduleModule.load(),
-          scheduledTaskTriggersModule.load(),
-        ]);
+        const [{ scheduleService }, { startScheduledTaskTriggers }, { createScheduleResumeWake }] =
+          await Promise.all([
+            scheduleModule.load(),
+            scheduledTaskTriggersModule.load(),
+            import("./services/schedule-resume-wake.js"),
+          ]);
+        if (shutdownHasBegun()) return;
         // Hold the startup catch-up burst while the screen is locked, and
-        // re-check it whenever the machine wakes or unlocks.
+        // re-scan overdue recurring routines whenever the machine wakes or unlocks.
         scheduleService.setCatchUpDeferPolicy(
           () => powerMonitor.getSystemIdleState(1) === "locked",
         );
-        powerMonitor.on("resume", () => scheduleService.reevaluateCatchUp());
-        powerMonitor.on("unlock-screen", () => scheduleService.reevaluateCatchUp());
+        const resumeWake = createScheduleResumeWake({
+          isOnline: () => net.isOnline(),
+          onReady: () => {
+            if (!shutdownHasBegun()) return scheduleService.handleSystemResume();
+          },
+        });
+        const onSuspend = () => {
+          if (shutdownHasBegun()) return;
+          resumeWake.suspend();
+          scheduleService.handleSystemSuspend();
+        };
+        const onResumeOrUnlock = () => {
+          if (!shutdownHasBegun()) resumeWake.resume();
+        };
+        powerMonitor.on("suspend", onSuspend);
+        powerMonitor.on("resume", onResumeOrUnlock);
+        powerMonitor.on("unlock-screen", onResumeOrUnlock);
+        disposeScheduleResumeWake = () => {
+          resumeWake.dispose();
+          powerMonitor.removeListener("suspend", onSuspend);
+          powerMonitor.removeListener("resume", onResumeOrUnlock);
+          powerMonitor.removeListener("unlock-screen", onResumeOrUnlock);
+        };
         if (!shutdownHasBegun()) await scheduleService.start();
         // Chat tasks that run when something happens; never hold keep-awake.
         if (!shutdownHasBegun()) {

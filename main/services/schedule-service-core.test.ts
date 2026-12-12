@@ -1759,3 +1759,35 @@ test("resuming a script task fails closed when no script check is wired", async 
   await testbed.service.pause(llm.id);
   assert.equal((await testbed.service.resume(llm.id)).enabled, true);
 });
+
+test("handleSystemResume catches up an overdue recurring Bot routine missed during OS sleep", async (t) => {
+  const testbed = harness();
+  t.after(() => testbed.service.stop());
+  const task = await testbed.store.save({
+    name: "Morning brief",
+    mode: "llm",
+    cron: "0 8 * * *",
+    timezone: "UTC",
+    prompt: "Morning roundup",
+    permission: "read-only",
+    botId: "bot-chief",
+    routineSchedule: { kind: "daily", time: "08:00" },
+    enabled: true,
+  });
+  await testbed.service.start();
+  // Simulate the machine sleeping past nextRunAt while the app stayed running.
+  const missedAt = Date.now() - 10 * 60_000;
+  await testbed.store.updateRuntime(task.id, { nextRunAt: missedAt });
+
+  await testbed.service.handleSystemResume();
+  const deadline = Date.now() + 2_000;
+  while (!testbed.hasPending(task.id) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.equal(
+    testbed.hasPending(task.id),
+    true,
+    "overdue recurring routine was dispatched on resume",
+  );
+  testbed.releaseCancellation(task.id);
+});

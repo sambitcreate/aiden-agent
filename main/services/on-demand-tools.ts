@@ -61,7 +61,6 @@ export const ON_DEMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "device_screenshot",
   "device_close",
   "inspect_image",
-  "routines",
   "hooks",
   "design_mode",
   // The rarely used canvas tools; the everyday ones are declared while design mode is on.
