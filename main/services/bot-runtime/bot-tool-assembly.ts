@@ -128,6 +128,8 @@ const BOT_NON_TAINTING_TOOL_NAMES: ReadonlySet<string> = new Set([
   "bot_recall",
   "tidy_memory",
   "routine_notes",
+  "routine_no_update",
+  "await_event",
   "wake_up",
   "ask_user_question",
   "hand_off",

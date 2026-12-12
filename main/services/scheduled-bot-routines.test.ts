@@ -20,8 +20,11 @@ import type {
 import { createScheduleServiceCore, type ScheduledRunTrigger } from "./schedule-service-core.js";
 import { createScheduleStore } from "./schedule-store.js";
 import type { BotDeliveryInput } from "./bot-delivery/funnel.js";
+import { BOT_OPEN_WAITS_HEADER } from "./bot-waits/store.js";
 import {
   BOT_ROUTINE_CATCH_UP_WINDOW_MS,
+  botRoutineMessage,
+  botRoutinePromptOf,
   createBotRoutineCatchUp,
   createBotRoutineCatchUpTrigger,
   createBotRoutineExecutor,
@@ -2226,4 +2229,58 @@ test("aborting during awaitReply keeps an automatic fire receipt unsettled and s
     true,
     "automatic fire receipt stays pending so restart recovery can observe the admitted turn",
   );
+});
+
+test("consumeNoUpdate collapses a non-[SILENT] reply to silent and skips delivery", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-scout",
+    name: "Inbox check",
+    schedule: { kind: "daily", time: "08:00" },
+    prompt: "Check inbox.",
+  });
+  const task = (await h.store.get(routine.id))!;
+  const fireTime = Date.now();
+  const expectedRequestId = botRoutineRequestId(routine.id, { kind: "automatic", fireTime });
+  let consumedRequestId: string | undefined;
+  const executor = createBotRoutineExecutor({
+    store: h.store,
+    ports: () => ({
+      ...h.session,
+      state: (botId) => h.session.state(botId),
+      submissionForRequest: (botId, requestId) => h.session.submissionForRequest(botId, requestId),
+      send: (botId, input) => h.session.send(botId, input),
+      awaitReply: () => h.session.awaitReply(),
+      markSilent: (botId, submissionId) => h.session.markSilent(botId, submissionId),
+      consumeNoUpdate: (botId, requestId) => {
+        if (botId === "bot-scout" && requestId === expectedRequestId) {
+          consumedRequestId = requestId;
+          return true;
+        }
+        return false;
+      },
+    }),
+    deliver: (input) => h.session.deliver(input),
+    broadcast: () => undefined,
+  });
+  h.session.replies.push({ kind: "completed", text: "Checked inbox; nothing urgent." });
+  const recorded = await executor.run(task, {
+    trigger: { kind: "automatic", fireTime },
+    signal: new AbortController().signal,
+  });
+
+  assert.equal(recorded.result, "silent");
+  assert.equal(consumedRequestId, expectedRequestId);
+  assert.deepEqual(h.session.silenced, [{ botId: "bot-scout", submissionId: "sub-1" }]);
+  assert.deepEqual(h.session.deliveries, []);
+});
+
+test("botRoutinePromptOf strips open waits envelope before returning the saved routine prompt", () => {
+  const openWaits = [
+    BOT_OPEN_WAITS_HEADER,
+    "<open_waits>",
+    '- id="wait-1" note="Reply from Alice"',
+    "</open_waits>",
+  ].join("\n");
+  assert.equal(botRoutinePromptOf(botRoutineMessage("Check inbox.", openWaits)), "Check inbox.");
 });

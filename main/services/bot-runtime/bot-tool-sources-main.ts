@@ -683,6 +683,23 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
       tools.push(
         routineNotesCandidate(botId, { notes: lazyRoutineNotes, taskIdOf: routineTaskIdOfCall }),
       );
+      const { routineNoUpdateCandidate } = await import("../bot-routine-no-update.js");
+      tools.push(routineNoUpdateCandidate(botId));
+      const [{ botWaits }, { botAwaitEventCandidate }] = await Promise.all([
+        import("../bot-waits/service-main.js"),
+        import("../bot-waits/tool.js"),
+      ]);
+      tools.push(
+        botAwaitEventCandidate(botId, {
+          store: botWaits,
+          ownerStarted: async (call) =>
+            updateBotOwnerStarted(
+              botExecutionScope(botId)?.requestIds,
+              call.runRequestIds ? await call.runRequestIds() : undefined,
+            ),
+          readOutside: (call) => updateBotReadOutside(call),
+        }),
+      );
       const peers = await import("../bot-peers/host-main.js");
       const { botPeerCandidate } = await import("../bot-peers/tool.js");
       tools.push(

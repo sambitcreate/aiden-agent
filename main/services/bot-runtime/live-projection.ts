@@ -928,6 +928,7 @@ function projectRange(
       const notice = record.data;
       if (notice.notice === "routine") pendingRoutine = notice.label;
       else if (notice.notice === "hidden_input") pendingHidden = true;
+      else if (notice.notice === "silent" && turn) turn.silent = true;
       else if (notice.notice === "interrupted" || notice.notice === "session_reset") {
         mapped.push({ entry: { id, type: "notice", notice: notice.notice }, turn });
       } else if (

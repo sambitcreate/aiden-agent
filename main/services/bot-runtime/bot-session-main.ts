@@ -1856,6 +1856,14 @@ export function botSessionRuntime(): Promise<BotSessionRuntime> {
         await spending.forgetBot(botId);
       },
       deleteRoutines,
+      async (botId) => {
+        const [{ botWaits }, { botRoutineNoUpdateTracker }] = await Promise.all([
+          import("../bot-waits/service-main.js"),
+          import("../bot-routine-no-update.js"),
+        ]);
+        botRoutineNoUpdateTracker.clear(botId);
+        await botWaits.forgetBot(botId);
+      },
       forgetDeliveries,
       (botId) => botMessages().forgetBot(botId),
       (botId) => {

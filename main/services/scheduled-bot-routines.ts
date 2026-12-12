@@ -18,6 +18,7 @@ import { BOT_LIMITS } from "../../renderer/shared/bots.js";
 import { redactCredentialTokens } from "../shared/redaction.js";
 import { botRoutineRetryRequestId } from "./schedule-store-core.js";
 import { BOT_ROUTINE_NOTES_HEADER } from "./bot-routine-notes.js";
+import { BOT_OPEN_WAITS_HEADER } from "./bot-waits/store.js";
 import type { BotDeliveryFunnel } from "./bot-delivery/funnel.js";
 import { botSurfaceHooks } from "./agent-surface-hooks.js";
 import type { HookDispatcher } from "./hooks/hook-types.js";
@@ -89,6 +90,13 @@ export function botRoutinePromptOf(text: string): string {
     const end = prompt.indexOf("\n\n");
     prompt = end < 0 ? "" : prompt.slice(end + 2);
   }
+  if (prompt.startsWith(`${BOT_OPEN_WAITS_HEADER}\n`)) {
+    const closeTag = "</open_waits>";
+    const end = prompt.indexOf(closeTag);
+    if (end >= 0) {
+      prompt = prompt.slice(end + closeTag.length).replace(/^\n+/u, "");
+    }
+  }
   const suffix = `\n\n${BOT_ROUTINE_SILENT_INSTRUCTION}`;
   if (prompt.endsWith(suffix)) return prompt.slice(0, -suffix.length);
   return prompt.endsWith(BOT_ROUTINE_SILENT_INSTRUCTION)
@@ -146,6 +154,8 @@ export interface BotRoutineExecutorPorts extends BotRoutinePorts {
   canRetryRoutineRequest?(botId: string, requestId: string): Promise<boolean>;
   /** The notes this routine kept from earlier runs, rendered; "" when none. */
   routineNotes?(botId: string, taskId: string): Promise<string>;
+  /** True once when the Bot explicitly called `routine_no_update` on this routine run. */
+  consumeNoUpdate?(botId: string, requestId: string): boolean;
   /** True once when the stuck-run watchdog stopped this Bot's current run. */
   consumeStall?(botId: string): boolean;
   /** The Bot's behavior fingerprint now, recorded on the run. */
@@ -531,6 +541,10 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
       if (replayable(trigger)) throw new RoutineOutcomeUnknown(message(error));
       throw error;
     }
+    // Always clear any stale quiet flag on non-completed exits so a later retry/catch-up isn't poisoned.
+    if (outcome.kind !== "completed") {
+      ports.consumeNoUpdate?.(task.botId, requestId);
+    }
     // The watchdog stopped a run that made no progress: a retryable stall,
     // not the person's Stop.
     const stalled = ports.consumeStall?.(task.botId) === true;
@@ -568,7 +582,11 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         return { result: "skipped", reason: "bot_paused", output: "", surface: false };
       throw new Error("The Bot was interrupted while working on this routine.");
     }
-    if (isSilentBotRoutineReply(outcome.text)) {
+    const markedNoUpdate = ports.consumeNoUpdate?.(task.botId, requestId) === true;
+    const claim = ports.checkClaims
+      ? await ports.checkClaims(task.botId).catch(() => undefined)
+      : undefined;
+    if ((isSilentBotRoutineReply(outcome.text) || markedNoUpdate) && !claim?.toolNames.length) {
       try {
         await ports.markSilent(task.botId, submission.submissionId);
       } catch (error) {
@@ -579,9 +597,6 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     // A reply that says a failed step worked still reaches the person, with
     // one fixed line naming the step, and counts toward the failure streak.
-    const claim = ports.checkClaims
-      ? await ports.checkClaims(task.botId).catch(() => undefined)
-      : undefined;
     if (claim?.toolNames.length) {
       return {
         result: "success",

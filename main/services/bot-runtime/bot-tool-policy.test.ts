@@ -713,3 +713,43 @@ test("a turn reporting that started chats ended runs unattended like a routine, 
     "nobody is there to answer",
   );
 });
+
+test("routine_no_update is restricted to real routine turns and await_event refuses chat-ending, peer, and retired turns", async () => {
+  const realRoutine = "routine:task-1:1700000000000";
+  const ending = "routine:chatdone:0123456789abcdef0123456789abcdef";
+
+  assert.equal(botIngressAllowsTool("routine_no_update", [realRoutine]), true);
+  for (const ids of [
+    [DESK],
+    [PHONE],
+    [ending],
+    ["peer:accepted"],
+    [RETIRED],
+    [realRoutine, DESK],
+  ]) {
+    assert.equal(
+      botIngressAllowsTool("routine_no_update", ids),
+      false,
+      `routine_no_update: ${ids}`,
+    );
+  }
+  assert.equal(
+    (await botToolVerdict("routine_no_update", bareFacts(), { routine: true })).allowed,
+    true,
+  );
+  assert.equal((await botToolVerdict("routine_no_update", bareFacts(), {})).allowed, false);
+
+  for (const ids of [[DESK], [PHONE], [realRoutine]]) {
+    assert.equal(botIngressAllowsTool("await_event", ids), true, `await_event: ${ids}`);
+  }
+  for (const ids of [[ending], ["peer:accepted"], [RETIRED], [INTRO], []]) {
+    assert.equal(botIngressAllowsTool("await_event", ids), false, `await_event: ${ids}`);
+  }
+  assert.equal((await botToolVerdict("await_event", bareFacts(), {})).allowed, true);
+  assert.equal((await botToolVerdict("await_event", bareFacts(), { routine: true })).allowed, true);
+  assert.equal((await botToolVerdict("await_event", bareFacts(), { peer: true })).allowed, false);
+  assert.equal(
+    (await botToolVerdict("await_event", bareFacts(), { retiredIngress: true })).allowed,
+    false,
+  );
+});

@@ -328,6 +328,7 @@ export interface ScheduledTaskSettings {
    * `/server/keep-awake` (Aiden Remote contract revision 71).
    */
   keepAwakeWhileWorking: boolean;
+  keepAwakeForBotRoutines?: boolean;
   /** Optional quiet hours for scheduled task OS notifications (defers to a morning digest). */
   quietHours?: ScheduledTaskQuietHours;
   /** Optional daily cap on unprompted scheduled task OS notifications (0 disables cap; default 20). */

@@ -6,6 +6,7 @@
 // else's instructions, so a run that has any of it is never judged.
 
 import { BOT_ROUTINE_NOTES_HEADER } from "../bot-routine-notes.js";
+import { BOT_OPEN_WAITS_HEADER } from "../bot-waits/store.js";
 import { EVENT_TRIGGER_BLOCK_PATTERN } from "../event-trigger-block.js";
 import { botRoutinePromptOf } from "../scheduled-bot-routines.js";
 import {
@@ -66,7 +67,12 @@ export function ownerWordsOf(input: BotRunInputForJudge): string | undefined {
     const origin = parseBotRoutineInputOrigin(data?.routineOrigin);
     // No accepted-routine origin: a wake-up the Bot set, or a labelled input.
     if (!origin || origin.kind === "event") return undefined;
-    if (input.text.startsWith(BOT_ROUTINE_NOTES_HEADER) || EVENT_BLOCK.test(input.text))
+    if (
+      input.text.startsWith(BOT_ROUTINE_NOTES_HEADER) ||
+      input.text.includes(BOT_OPEN_WAITS_HEADER) ||
+      input.text.includes("<open_waits>") ||
+      EVENT_BLOCK.test(input.text)
+    )
       return undefined;
     return botRoutinePromptOf(input.text);
   }

@@ -30,6 +30,8 @@ import {
 // so a connection or skill whose fingerprint changed is refused at call time.
 
 import { botExecutionScope } from "./bot-execution.js";
+import { BOT_ROUTINE_NO_UPDATE_TOOL_NAME } from "../bot-routine-no-update.js";
+import { BOT_AWAIT_EVENT_TOOL_NAME } from "../bot-waits/tool.js";
 import { BOT_PEER_TOOL } from "../bot-peers/tool.js";
 import { botPeerIngress } from "../bot-peers/ingress.js";
 import { BOT_OPEN_WORK_TOOL } from "../bot-open-work/tool.js";
@@ -217,9 +219,9 @@ export function botIngressAllowsTool(
   if (name === BOT_REQUEST_ACCESS_TOOL_NAME)
     return requestIds.length > 0 && requestIds.every((id) => !botTurnOf(id).intro);
   if (name === BOT_MESSAGE_TOOL_NAME) return botMessageChainOf(requestIds).canSend;
-  // A routine's notepad belongs to routine runs alone: a person's turn, or a
-  // run a person's message joined, never sees it.
-  if (name === ROUTINE_NOTES_TOOL) {
+  // A routine's notepad and quiet-turn signal belong to routine runs alone: a person's turn, or a
+  // run a person's message joined, never sees them.
+  if (name === ROUTINE_NOTES_TOOL || name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME) {
     // A turn reporting that started chats ended is no routine's, though it runs like one.
     return (
       requestIds.length > 0 &&
@@ -229,6 +231,21 @@ export function botIngressAllowsTool(
           !botTurnOf(requestId).peer &&
           !requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX),
       )
+    );
+  }
+  if (name === BOT_AWAIT_EVENT_TOOL_NAME) {
+    return (
+      requestIds.length > 0 &&
+      requestIds.every((requestId) => {
+        const turn = botTurnOf(requestId);
+        return (
+          !turn.intro &&
+          !turn.peer &&
+          !turn.botMessage &&
+          !turn.retiredIngress &&
+          !requestId?.startsWith(BOT_CHAT_ENDING_REQUEST_PREFIX)
+        );
+      })
     );
   }
   // A wake-up is the Bot's answer to a person: no routine, event, catch-up or
@@ -284,6 +301,10 @@ export function botIngressRefusal(
   }
   if (name === BOT_PEER_TOOL) return `${unavailable}: a Bot-message turn cannot ask a peer.`;
   if (name === ROUTINE_NOTES_TOOL) return `${unavailable}: only a routine run has a notepad.`;
+  if (name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME)
+    return `${unavailable}: only a routine run can signal a quiet turn.`;
+  if (name === BOT_AWAIT_EVENT_TOOL_NAME)
+    return `${unavailable}: waits are unavailable on intro, peer, or Bot-message turns.`;
   if (name === WAKE_UP_TOOL)
     return `${unavailable}: only a turn that answers the person can set a wake-up.`;
   if (unattended) {
@@ -346,6 +367,8 @@ export async function botToolVerdict(
         BOT_PLAN_STEP_TOOL_NAME,
         WAKE_UP_TOOL,
         ROUTINE_NOTES_TOOL,
+        BOT_ROUTINE_NO_UPDATE_TOOL_NAME,
+        BOT_AWAIT_EVENT_TOOL_NAME,
         "bot_memory",
         SUGGEST_CONNECTION_TOOL_NAME,
       ].includes(name))
@@ -475,6 +498,16 @@ export async function botToolVerdict(
     );
   // Writes only the routine's own notes; ingress (`botIngressAllowsTool`) keeps it to routine runs.
   if (name === ROUTINE_NOTES_TOOL) return { allowed: true };
+  if (name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME)
+    return verdict(
+      turn.routine === true && turn.peer !== true && turn.retiredIngress !== true,
+      "Quiet routine signals are only for routine runs.",
+    );
+  if (name === BOT_AWAIT_EVENT_TOOL_NAME)
+    return verdict(
+      turn.retiredIngress !== true && turn.peer !== true && turn.botMessage !== true,
+      "Waits are off for this Bot turn.",
+    );
   // The one `skill` tool loads only the granted skills it was built from.
   if (name === SKILL_TOOL_NAME) {
     const granted = await facts.skillToolNames();

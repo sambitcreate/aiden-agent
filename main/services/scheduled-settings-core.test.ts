@@ -46,3 +46,14 @@ test("the check-back switch is accepted only as an explicit boolean", () => {
     {},
   );
 });
+
+test("keepAwakeForBotRoutines is accepted only as an explicit boolean", () => {
+  assert.deepEqual(
+    scheduledSettingsPatch({ keepAwakeForBotRoutines: true }, (timezone) => timezone),
+    { keepAwakeForBotRoutines: true },
+  );
+  assert.deepEqual(
+    scheduledSettingsPatch({ keepAwakeForBotRoutines: "yes" }, (timezone) => timezone),
+    {},
+  );
+});
