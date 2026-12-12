@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum AidenRemoteProtocol {
@@ -728,6 +729,7 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:workflows-v1"),
         Self(rawValue: "inbox:events"),
         Self(rawValue: "runs:prompt-snapshot"),
+        Self(rawValue: "push:alerts"),
     ] + botUX
 
     /// Revision 74: phone-only lightweight invalidation hint stream (`GET /inbox/events`).
@@ -735,6 +737,9 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
 
     /// Revision 74: direct pending approval/question snapshot (`GET /chats/{chatId}/runs/current/prompt`).
     static let runsPromptSnapshot = Self(rawValue: "runs:prompt-snapshot")
+
+    /// Revision 75: encrypted mobile push alerts and Live Activity push updates.
+    static let pushAlerts = Self(rawValue: "push:alerts")
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
     /// Bot session entries. It grants no authority.
@@ -990,7 +995,11 @@ struct AidenRemoteErrorCode: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "handoff_expired"),
         Self(rawValue: "access_request_expired"),
         Self(rawValue: "plan_expired"),
+        // Contract revision 75: mobile push alerts.
+        Self(rawValue: "push_not_enabled"),
     ]
+
+    static let pushNotEnabled = Self(rawValue: "push_not_enabled")
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer().decode(String.self)
@@ -4989,4 +4998,80 @@ struct AidenCurrentRunPendingPrompt: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case protocolVersion, chatId, runId, state, approvals, questions
     }
+}
+
+// MARK: - Revision 75: Mobile push alerts and end-to-end sealed previews
+
+struct AidenPushPreview: Codable, Equatable, Sendable {
+    let title: String
+    let body: String
+    let deepLink: String
+    let category: String?
+    let userInfo: [String: String]?
+}
+
+enum AidenPushSeal {
+    static let maxPlaintextBytes = 2_048
+    static let maxSealedChars = 4_096
+
+    static func pairingTag(key: SymmetricKey) -> String {
+        precondition(key.bitCount == 256, "Aiden push preview key must be 256 bits")
+        let keyData = key.withUnsafeBytes { Data($0) }
+        let digest = SHA256.hash(data: keyData)
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func open(key: SymmetricKey, kind: String, sealed: String) -> AidenPushPreview? {
+        guard key.bitCount == 256,
+              !sealed.isEmpty, sealed.count <= maxSealedChars,
+              let combined = Data(base64Encoded: sealed),
+              combined.count >= 28
+        else {
+            return nil
+        }
+        let aad = Data("aiden-push-v1|\(kind)|\(pairingTag(key: key))".utf8)
+        do {
+            let box = try AES.GCM.SealedBox(combined: combined)
+            let plaintext = try AES.GCM.open(box, using: key, authenticating: aad)
+            guard plaintext.count <= maxPlaintextBytes else { return nil }
+            return try JSONDecoder().decode(AidenPushPreview.self, from: plaintext)
+        } catch {
+            return nil
+        }
+    }
+}
+
+struct AidenRemotePushPreferences: Codable, Equatable, Sendable {
+    let needsAnswer: Bool
+    let responseReady: Bool
+    let runFailed: Bool
+    let botNeedsMe: Bool
+    let scheduledTasks: Bool
+    let showMessageText: Bool
+}
+
+struct AidenRemotePushRegistration: Encodable, Equatable, Sendable {
+    let platform: String
+    let token: String
+    let environment: String
+    let previewKey: String
+    let preferences: AidenRemotePushPreferences
+}
+
+struct AidenRemotePushRegistrationResponse: Decodable, Equatable, Sendable {
+    let enabled: Bool
+    let pairing: String
+    let updatedAt: String
+}
+
+struct AidenRemotePushDisableResponse: Decodable, Equatable, Sendable {
+    let enabled: Bool
+}
+
+struct AidenRemotePushTestResponse: Decodable, Equatable, Sendable {
+    let queued: Bool
+}
+
+struct AidenRemoteLiveActivityTokenRequest: Encodable, Equatable, Sendable {
+    let token: String
 }

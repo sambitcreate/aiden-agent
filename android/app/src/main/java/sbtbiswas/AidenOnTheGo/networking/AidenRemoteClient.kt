@@ -3074,6 +3074,71 @@ class AidenRemoteClient(
         json.decodeFromString<AidenScheduledSettings>(String(bytes, Charsets.UTF_8))
     }
 
+    // --- Revision 75: Mobile Push Registration ---
+    @kotlinx.serialization.Serializable
+    data class PushPreferencesRequest(
+        val needsAnswer: Boolean,
+        val responseReady: Boolean,
+        val runFailed: Boolean,
+        val botNeedsMe: Boolean,
+        val scheduledTasks: Boolean,
+        val showMessageText: Boolean
+    )
+
+    @kotlinx.serialization.Serializable
+    data class AndroidPushRegistrationRequest(
+        val platform: String = "android",
+        val token: String,
+        val previewKey: String,
+        val preferences: PushPreferencesRequest
+    )
+
+    @kotlinx.serialization.Serializable
+    data class PushRegistrationResponse(
+        val enabled: Boolean,
+        val pairing: String,
+        val updatedAt: String
+    )
+
+    @kotlinx.serialization.Serializable
+    data class PushDisableResponse(val enabled: Boolean)
+
+    @kotlinx.serialization.Serializable
+    data class PushTestResponse(val queued: Boolean)
+
+    suspend fun registerPush(
+        request: AndroidPushRegistrationRequest,
+        idempotencyKey: UUID = UUID.randomUUID()
+    ): PushRegistrationResponse = executeRequest(
+        "/device/push",
+        method = "PUT",
+        bodyJson = json.encodeToString(AndroidPushRegistrationRequest.serializer(), request),
+        idempotencyKey = idempotencyKey
+    ) { bytes ->
+        json.decodeFromString(PushRegistrationResponse.serializer(), String(bytes, Charsets.UTF_8))
+    }
+
+    suspend fun unregisterPush(
+        idempotencyKey: UUID = UUID.randomUUID()
+    ): PushDisableResponse = executeRequest(
+        "/device/push",
+        method = "DELETE",
+        idempotencyKey = idempotencyKey
+    ) { bytes ->
+        json.decodeFromString(PushDisableResponse.serializer(), String(bytes, Charsets.UTF_8))
+    }
+
+    suspend fun sendTestPush(
+        idempotencyKey: UUID = UUID.randomUUID()
+    ): PushTestResponse = executeRequest(
+        "/device/push/test",
+        method = "POST",
+        idempotencyKey = idempotencyKey,
+        acceptedStatus = setOf(202)
+    ) { bytes ->
+        json.decodeFromString(PushTestResponse.serializer(), String(bytes, Charsets.UTF_8))
+    }
+
     suspend fun scheduledTask(id: String): AidenScheduledTask = executeRequest("/scheduled-tasks/$id") { bytes ->
         decodeScheduledTask(bytes)
     }

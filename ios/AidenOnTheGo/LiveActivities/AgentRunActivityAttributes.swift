@@ -66,18 +66,73 @@ struct AgentRunActivityAttributes: ActivityAttributes {
 
         // iOS persists running activities across app updates, so state encoded
         // by an older build (without `toolCallCount` or `approval`) must still decode.
+        // Also supports the compact APNs Live Activity push payload shape
+        // (`{v, status, approval_id?, run_id?, started_at, updated_at, final?}`).
+        private enum PushCodingKeys: String, CodingKey {
+            case v
+            case status
+            case approvalID = "approval_id"
+            case runID = "run_id"
+            case startedAt = "started_at"
+            case updatedAt = "updated_at"
+            case isFinal = "final"
+        }
+
+        private static func statusFromCompactPush(_ raw: String) -> AgentRunActivityStatus {
+            switch raw {
+            case "working": .thinking
+            case "needs_approval": .waitingForApproval
+            case "needs_input": .waitingForAnswer
+            case "done": .complete
+            case "failed": .failed
+            case "cancelled": .cancelled
+            default: .thinking
+            }
+        }
+
         init(from decoder: Decoder) throws {
+            let push = try decoder.container(keyedBy: PushCodingKeys.self)
+            if let version = try push.decodeIfPresent(Int.self, forKey: .v) {
+                let rawStatus = try push.decodeIfPresent(String.self, forKey: .status) ?? ""
+                let mappedStatus: AgentRunActivityStatus =
+                    version == 1 ? Self.statusFromCompactPush(rawStatus) : .thinking
+                let startedEpoch = try push.decodeIfPresent(Double.self, forKey: .startedAt) ?? 0
+                let updatedEpoch = try push.decodeIfPresent(Double.self, forKey: .updatedAt) ?? startedEpoch
+                let approvalID = try push.decodeIfPresent(String.self, forKey: .approvalID)
+                let runID = try push.decodeIfPresent(String.self, forKey: .runID)
+                let isFinal = try push.decodeIfPresent(Bool.self, forKey: .isFinal)
+                    ?? (mappedStatus == .complete || mappedStatus == .failed || mappedStatus == .cancelled)
+                let approval = approvalID.map { AgentRunApprovalTarget(approvalID: $0, runID: runID) }
+                self.init(
+                    sessionID: "",
+                    sessionTitle: "",
+                    status: mappedStatus,
+                    currentActivity: "",
+                    responseExcerpt: "",
+                    startedAt: Date(timeIntervalSince1970: startedEpoch),
+                    updatedAt: Date(timeIntervalSince1970: updatedEpoch),
+                    isStale: false,
+                    isFinal: isFinal,
+                    errorSummary: nil,
+                    toolCallCount: 0,
+                    approval: approval
+                )
+                // Clear the default sanitizer fallback ("Aiden chat") so
+                // `AgentRunTextPresentation.make` keeps `attributesTitle`.
+                self.sessionTitle = ""
+                return
+            }
             let values = try decoder.container(keyedBy: CodingKeys.self)
             self.init(
                 sessionID: try values.decode(String.self, forKey: .sessionID),
-                sessionTitle: try values.decode(String.self, forKey: .sessionTitle),
+                sessionTitle: try values.decodeIfPresent(String.self, forKey: .sessionTitle) ?? "",
                 status: try values.decode(AgentRunActivityStatus.self, forKey: .status),
-                currentActivity: try values.decode(String.self, forKey: .currentActivity),
-                responseExcerpt: try values.decode(String.self, forKey: .responseExcerpt),
+                currentActivity: try values.decodeIfPresent(String.self, forKey: .currentActivity) ?? "",
+                responseExcerpt: try values.decodeIfPresent(String.self, forKey: .responseExcerpt) ?? "",
                 startedAt: try values.decode(Date.self, forKey: .startedAt),
                 updatedAt: try values.decode(Date.self, forKey: .updatedAt),
-                isStale: try values.decode(Bool.self, forKey: .isStale),
-                isFinal: try values.decode(Bool.self, forKey: .isFinal),
+                isStale: try values.decodeIfPresent(Bool.self, forKey: .isStale) ?? false,
+                isFinal: try values.decodeIfPresent(Bool.self, forKey: .isFinal) ?? false,
                 errorSummary: try values.decodeIfPresent(String.self, forKey: .errorSummary),
                 toolCallCount: try values.decodeIfPresent(Int.self, forKey: .toolCallCount) ?? 0,
                 approval: try values.decodeIfPresent(AgentRunApprovalTarget.self, forKey: .approval)
@@ -399,8 +454,12 @@ struct AgentRunTextPresentation: Equatable {
 
     static func make(
         state: AgentRunActivityAttributes.ContentState,
-        systemMarkedStale: Bool
+        systemMarkedStale: Bool,
+        attributesTitle: String? = nil
     ) -> AgentRunTextPresentation {
+        let resolvedTitle = state.sessionTitle.isEmpty
+            ? AgentRunActivitySanitizer.sessionTitle(attributesTitle ?? "")
+            : state.sessionTitle
         if state.isFinal {
             let word: String
             var detail: String?
@@ -414,7 +473,7 @@ struct AgentRunTextPresentation: Equatable {
                 detail = state.responseExcerpt.isEmpty ? nil : state.responseExcerpt
             }
             return AgentRunTextPresentation(
-                title: state.sessionTitle,
+                title: resolvedTitle,
                 status: word,
                 compactStatus: state.status == .failed ? String(localized: "Failed") : word,
                 detail: detail,
@@ -424,7 +483,7 @@ struct AgentRunTextPresentation: Equatable {
 
         if let stale = AgentRunStalePresentation.copy(for: state, systemMarkedStale: systemMarkedStale) {
             return AgentRunTextPresentation(
-                title: state.sessionTitle,
+                title: resolvedTitle,
                 status: stale.action.map { "\(stale.lead) · \($0)" } ?? stale.lead,
                 compactStatus: String(localized: "Latest"),
                 detail: nil,
@@ -452,7 +511,7 @@ struct AgentRunTextPresentation: Equatable {
             compact = state.status.compactTitle
         }
         return AgentRunTextPresentation(
-            title: state.sessionTitle,
+            title: resolvedTitle,
             status: status,
             compactStatus: compact,
             detail: nil,

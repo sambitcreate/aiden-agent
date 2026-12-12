@@ -204,7 +204,7 @@ export function createBotWaitStore(deps: BotWaitStoreDeps) {
 export type BotWaitStore = ReturnType<typeof createBotWaitStore>;
 
 /** Renders open waits as fenced single-line data injected into a routine turn prompt. */
-export function renderOpenBotWaits(waits: readonly BotWaitRecord[]): string {
+export function renderActiveBotWaits(waits: readonly BotWaitRecord[]): string {
   if (waits.length === 0) return "";
   const escape = (text: string) =>
     text

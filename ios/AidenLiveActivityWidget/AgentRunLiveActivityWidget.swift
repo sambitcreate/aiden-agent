@@ -49,18 +49,26 @@ struct AgentRunLiveActivityWidget: Widget {
     }
 
     private static func presentation(_ context: ActivityViewContext<AgentRunActivityAttributes>) -> AgentRunTextPresentation {
-        AgentRunTextPresentation.make(state: context.state, systemMarkedStale: context.isStale)
+        AgentRunTextPresentation.make(
+            state: context.state,
+            systemMarkedStale: context.isStale,
+            attributesTitle: context.attributes.sessionTitle
+        )
+    }
+
+    private static func effectiveSessionID(_ context: ActivityViewContext<AgentRunActivityAttributes>) -> String {
+        context.state.sessionID.isEmpty ? context.attributes.sessionID : context.state.sessionID
     }
 
     private static func chatURL(_ context: ActivityViewContext<AgentRunActivityAttributes>) -> URL? {
-        AidenDeepLink.chatURL(instanceId: context.attributes.instanceID, chatId: context.state.sessionID)
+        AidenDeepLink.chatURL(instanceId: context.attributes.instanceID, chatId: effectiveSessionID(context))
     }
 
     private static func denyIntent(_ context: ActivityViewContext<AgentRunActivityAttributes>) -> DenyApprovalIntent? {
         guard let target = context.state.approval else { return nil }
         return DenyApprovalIntent(
             instanceID: context.attributes.instanceID,
-            chatID: context.state.sessionID,
+            chatID: effectiveSessionID(context),
             target: target
         )
     }

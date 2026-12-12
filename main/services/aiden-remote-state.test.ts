@@ -1413,3 +1413,45 @@ test("readPersistedApprovedRoots reads approved roots directly and fails closed 
     await rm(userData, { recursive: true, force: true });
   }
 });
+
+test("device push registration persists across reload, skips desktops, and clears on revoke", async () => {
+  const state = fixture();
+  const phone = await state.registry.issueDevice({
+    name: "iPhone",
+    type: "iphone",
+    clientVersion: "1.0",
+  });
+  const mac = await state.registry.issueDevice({
+    name: "Mac",
+    type: "mac",
+    clientVersion: "1.0",
+  });
+  const push = {
+    platform: "ios" as const,
+    environment: "production" as const,
+    token: "c".repeat(64),
+    previewKey: Buffer.alloc(32, 3).toString("base64"),
+    preferences: {
+      needsAnswer: true,
+      responseReady: true,
+      runFailed: true,
+      botNeedsMe: true,
+      scheduledTasks: true,
+      showMessageText: true,
+    },
+  };
+
+  await assert.rejects(() => state.registry.setDevicePush(mac.device.id, push));
+  const saved = await state.registry.setDevicePush(phone.device.id, push);
+  assert.equal(saved.token, push.token);
+
+  const restored = fixture(state.stored());
+  await restored.registry.initialize();
+  const listed = await restored.registry.listPushDevices();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0]?.deviceId, phone.device.id);
+  assert.equal(listed[0]?.push.token, push.token);
+
+  assert.equal(await restored.registry.revokeDevice(phone.device.id), true);
+  assert.deepEqual(await restored.registry.listPushDevices(), []);
+});

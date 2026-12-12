@@ -376,6 +376,206 @@
         }
       }
     },
+    "/device/push": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "put": {
+        "operationId": "registerDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 75. Register or update encrypted mobile push alerts for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["platform", "token", "previewKey", "preferences"],
+                "properties": {
+                  "platform": { "type": "string", "enum": ["ios", "android"] },
+                  "environment": { "type": "string", "enum": ["production", "development"] },
+                  "token": { "type": "string", "minLength": 16, "maxLength": 512 },
+                  "previewKey": { "type": "string", "minLength": 43, "maxLength": 44 },
+                  "preferences": {
+                    "type": "object",
+                    "required": [
+                      "needsAnswer",
+                      "responseReady",
+                      "runFailed",
+                      "botNeedsMe",
+                      "scheduledTasks",
+                      "showMessageText"
+                    ],
+                    "properties": {
+                      "needsAnswer": { "type": "boolean" },
+                      "responseReady": { "type": "boolean" },
+                      "runFailed": { "type": "boolean" },
+                      "botNeedsMe": { "type": "boolean" },
+                      "scheduledTasks": { "type": "boolean" },
+                      "showMessageText": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Push registration saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["enabled", "pairing", "updatedAt"],
+                  "properties": {
+                    "enabled": { "type": "boolean" },
+                    "pairing": { "type": "string" },
+                    "updatedAt": { "type": "string", "format": "date-time" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unregisterDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 75. Remove push registration for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Push registration removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["enabled"],
+                  "properties": {
+                    "enabled": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/test": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "sendDeviceTestPush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 75. Queue a test push notification to this paired phone. Requires push:alerts and Idempotency-Key; returns 409 push_not_enabled when no registration exists.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Test push queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["queued"],
+                  "properties": {
+                    "queued": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/live-activities/{runId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "name": "runId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      ],
+      "put": {
+        "operationId": "registerLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 75. Register an iOS Live Activity push token for an active run. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["token"],
+                "properties": {
+                  "token": { "type": "string", "minLength": 32, "maxLength": 512 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Live Activity token recorded" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "operationId": "removeLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 75. Remove an iOS Live Activity push token for a run. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": { "description": "Live Activity token removed" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/workspaces": {
       "parameters": [
         {
@@ -11113,7 +11313,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11192,7 +11393,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11377,7 +11579,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11465,7 +11668,8 @@
                 "agents:workflows-v1",
                 "agents:workflow-resume-v1",
                 "inbox:events",
-                "runs:prompt-snapshot"
+                "runs:prompt-snapshot",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -18633,6 +18837,7 @@
           "bot_paused",
           "handoff_expired",
           "access_request_expired",
+          "push_not_enabled",
           "plan_expired"
         ]
       },

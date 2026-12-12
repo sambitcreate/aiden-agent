@@ -150,6 +150,9 @@ import {
   AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
   AIDEN_REMOTE_INBOX_EVENTS_CAPABILITIES,
   AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES,
+  AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES,
+  parseAidenRemotePushRegistration,
+  parseAidenRemoteLiveActivityToken,
   parseAidenRemoteAgentSteerRequest,
   parseAidenRemoteAgentDiscardWorktreeRequest,
   parseAidenRemoteAgentQuestionAnswerRequest,
@@ -194,6 +197,8 @@ import {
   type AidenRemoteHostCapability,
   type AidenRemoteHostPlatform,
 } from "./aiden-remote-protocol.js";
+import type { PushService } from "./push/push-service.js";
+import { pushPairingTag } from "./push/push-seal.js";
 import type { AidenRemoteHostRunService } from "./aiden-remote-host-runs.js";
 import type { AidenRemoteHostFeedService } from "./aiden-remote-host-feed.js";
 import type { AidenRemoteInboxHintService } from "./aiden-remote-inbox-hints.js";
@@ -291,6 +296,9 @@ type AidenRemoteRouterDeviceRegistry = {
   acquireDeviceAuthorization: AidenRemoteStateRegistry["acquireDeviceAuthorization"];
   updateDeviceName?: AidenRemoteStateRegistry["updateDeviceName"];
   upgradeDeviceCapabilities?: AidenRemoteStateRegistry["upgradeDeviceCapabilities"];
+  setDevicePush?: AidenRemoteStateRegistry["setDevicePush"];
+  clearDevicePush?: AidenRemoteStateRegistry["clearDevicePush"];
+  listPushDevices?: AidenRemoteStateRegistry["listPushDevices"];
 };
 
 export interface AidenRemoteRouterDependencies {
@@ -832,6 +840,14 @@ export interface AidenRemoteRouterDependencies {
    */
   inboxHints?: Pick<AidenRemoteInboxHintService, "open">;
   /**
+   * Mobile push notifications and Live Activity push token coordination
+   * (`push:alerts`, contract revision 75).
+   */
+  push?: Pick<
+    PushService,
+    "sendTest" | "registerLiveActivity" | "removeLiveActivity" | "revokeDevice"
+  >;
+  /**
    * Host-wide run streams (`runs:observe`) and controls (`runs:control`).
    * Absent: `/runs/*` is `not_found` and neither grant is advertised.
    */
@@ -884,6 +900,9 @@ export type AidenRemoteRouteLabel =
   | "server"
   | "deviceIdentity"
   | "deviceCapabilities"
+  | "devicePush"
+  | "devicePushTest"
+  | "devicePushLiveActivity"
   | "bots"
   | "bot"
   | "botSession"
@@ -1009,6 +1028,9 @@ export const AIDEN_REMOTE_ROUTE_TEMPLATES: Readonly<
   server: ["/server"],
   deviceIdentity: ["/device/identity"],
   deviceCapabilities: ["/device/capabilities"],
+  devicePush: ["/device/push"],
+  devicePushTest: ["/device/push/test"],
+  devicePushLiveActivity: ["/device/push/live-activities/:runId"],
   bots: ["/bots", "/bots/:botId/chats", "/bots/from-preset"],
   bot: ["/bots/:botId"],
   botSession: [
@@ -1551,6 +1573,7 @@ async function readJsonBody(
   request: IncomingMessage,
   maximumBytes = MAX_REQUEST_BODY_BYTES,
   encoding: "identity" | "gzip" = "identity",
+  allowedWireKeys?: ReadonlySet<string>,
 ): Promise<unknown> {
   const contentType = request.headers["content-type"];
   if (
@@ -1596,7 +1619,7 @@ async function readJsonBody(
     );
   }
   try {
-    return parseAidenRemoteJson(serialized, "request JSON data");
+    return parseAidenRemoteJson(serialized, "request JSON data", allowedWireKeys);
   } catch {
     throw new AidenRemoteServiceError(
       "invalid_request",
@@ -3648,6 +3671,10 @@ export function advertisedServerCapabilities(
     ...(runPromptSnapshotWired(dependencies) && !isDesktopDevice(device)
       ? AIDEN_REMOTE_RUN_PROMPT_SNAPSHOT_CAPABILITIES
       : []),
+    // Revision 75: offered to phones while device push registration is wired.
+    ...(Boolean(dependencies.devices.setDevicePush) && !isDesktopDevice(device)
+      ? AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES
+      : []),
     ...(device.acceptsProgressCapabilities === true
       ? AIDEN_REMOTE_PROGRESS_CAPABILITIES.filter((capability) =>
           progressCapabilitySupported(dependencies, capability),
@@ -4090,6 +4117,134 @@ export function createAidenRemoteRequestHandler(
         writeJson(response, 200, { name: updated.name });
         return;
       }
+      if (request.method === "PUT" && path === "/device/push") {
+        requireNoQuery(query);
+        route = "devicePush";
+        const device = await authenticate(request, dependencies.devices, "push:alerts");
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "Mobile push alerts are for paired phones.",
+            403,
+          );
+        }
+        if (!dependencies.devices.setDevicePush) {
+          throw new AidenRemoteServiceError(
+            "not_found",
+            "Mobile push alerts are unavailable on this Aiden installation.",
+            404,
+          );
+        }
+        requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
+        const body = await readJsonBody(request, 8_192, "identity", new Set(["environment"]));
+        let parsed;
+        try {
+          parsed = parseAidenRemotePushRegistration(body);
+        } catch (error) {
+          throw new AidenRemoteServiceError(
+            "invalid_request",
+            error instanceof Error ? error.message : "Invalid push registration.",
+            400,
+          );
+        }
+        const stored = await dependencies.devices.setDevicePush(device.id, parsed);
+        const pairing = pushPairingTag(Buffer.from(stored.previewKey, "base64"));
+        writeJson(response, 200, {
+          enabled: true,
+          pairing,
+          updatedAt: stored.updatedAt,
+        });
+        return;
+      }
+      if (request.method === "DELETE" && path === "/device/push") {
+        requireNoQuery(query);
+        route = "devicePush";
+        const device = await authenticate(request, dependencies.devices, "push:alerts");
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "Mobile push alerts are for paired phones.",
+            403,
+          );
+        }
+        if (!dependencies.devices.clearDevicePush) {
+          throw new AidenRemoteServiceError(
+            "not_found",
+            "Mobile push alerts are unavailable on this Aiden installation.",
+            404,
+          );
+        }
+        requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
+        await dependencies.devices.clearDevicePush(device.id);
+        dependencies.push?.revokeDevice(device.id);
+        writeJson(response, 200, { enabled: false });
+        return;
+      }
+      if (request.method === "POST" && path === "/device/push/test") {
+        requireNoQuery(query);
+        route = "devicePushTest";
+        const device = await authenticate(request, dependencies.devices, "push:alerts");
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "Mobile push alerts are for paired phones.",
+            403,
+          );
+        }
+        requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
+        const registered = (await dependencies.devices.listPushDevices?.())?.some(
+          (entry) => entry.deviceId === device.id,
+        );
+        if (!registered) {
+          throw new AidenRemoteServiceError(
+            "push_not_enabled",
+            "Turn on push notifications for this device before sending a test alert.",
+            409,
+          );
+        }
+        void dependencies.push?.sendTest(device.id, dependencies.instanceId).catch(() => undefined);
+        writeJson(response, 202, { queued: true });
+        return;
+      }
+      const liveActivityMatch = /^\/device\/push\/live-activities\/([A-Za-z0-9._:-]{1,128})$/u.exec(
+        path,
+      );
+      if (liveActivityMatch && (request.method === "PUT" || request.method === "DELETE")) {
+        requireNoQuery(query);
+        route = "devicePushLiveActivity";
+        const device = await authenticate(request, dependencies.devices, "push:alerts");
+        if (isDesktopDevice(device)) {
+          throw new AidenRemoteServiceError(
+            "capability_denied",
+            "Live Activity push updates are for paired phones.",
+            403,
+          );
+        }
+        requiredHeader(request, "idempotency-key", /^[\x21-\x7e]{16,128}$/u);
+        const runId = decodeURIComponent(liveActivityMatch[1]!);
+        if (!runId || runId.length > 128) {
+          throw new AidenRemoteServiceError("invalid_request", "Invalid run id.", 400);
+        }
+        if (request.method === "PUT") {
+          const body = await readJsonBody(request, 2_048);
+          let parsed;
+          try {
+            parsed = parseAidenRemoteLiveActivityToken(body);
+          } catch (error) {
+            throw new AidenRemoteServiceError(
+              "invalid_request",
+              error instanceof Error ? error.message : "Invalid Live Activity token.",
+              400,
+            );
+          }
+          dependencies.push?.registerLiveActivity(device.id, runId, parsed.token);
+        } else {
+          dependencies.push?.removeLiveActivity(device.id, runId);
+        }
+        response.statusCode = 204;
+        response.end();
+        return;
+      }
       if (request.method === "POST" && path === "/device/capabilities") {
         requireNoQuery(query);
         route = "deviceCapabilities";
@@ -4300,6 +4455,24 @@ export function createAidenRemoteRequestHandler(
               throw new AidenRemoteServiceError(
                 "not_found",
                 "Run prompt snapshots are unavailable on this Aiden installation.",
+                404,
+              );
+            }
+          } else if (
+            (AIDEN_REMOTE_PUSH_ALERTS_CAPABILITIES as readonly string[]).includes(capability)
+          ) {
+            // Revision 75: phones only, and only while push registration is wired on this computer.
+            if (isDesktopDevice(device)) {
+              throw new AidenRemoteServiceError(
+                "capability_denied",
+                "Mobile push alerts are for paired phones.",
+                403,
+              );
+            }
+            if (!dependencies.devices.setDevicePush) {
+              throw new AidenRemoteServiceError(
+                "not_found",
+                "Mobile push alerts are unavailable on this Aiden installation.",
                 404,
               );
             }

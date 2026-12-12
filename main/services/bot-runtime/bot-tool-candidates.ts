@@ -12,7 +12,7 @@ import {
 } from "../bot-runtime-tools/suggest-connection.js";
 import { createRoutineNotesTool, type BotRoutineNotesStore } from "../bot-routine-notes.js";
 import type { BotRuntimeEffectiveAuthority } from "../bot-runtime-authority.js";
-import { createBotRoutinesTool, type BotRoutinesToolDependencies } from "../schedule-tool.js";
+import { createBotRoutinesTool, type BotRoutinesToolDependencies } from "../bot-routines-tool.js";
 import { formatBotRoutineTriggerLabel } from "../../../renderer/shared/bot-routine-trigger.js";
 import type { BotEventRoutine, BotEventRoutineStore } from "../bot-routine-events/store.js";
 import { botRoutineTaskIdOf } from "../scheduled-bot-routines.js";

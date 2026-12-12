@@ -12082,7 +12082,7 @@ test("revision 75: agents:acceptance-v1 advertises on /server and negotiates via
     const hostHealth = await (
       await fetch(`${withAcceptance.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withAcceptance.close();
   }
@@ -12104,7 +12104,7 @@ test("revision 76: agents:custom-v1 advertises on /server and negotiates via /de
     const hostHealth = await (
       await fetch(`${withCustom.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withCustom.close();
   }
@@ -12126,7 +12126,7 @@ test("revision 77: agents:usage-v1 advertises on /server and negotiates via /dev
     const hostHealth = await (
       await fetch(`${withUsage.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withUsage.close();
   }
@@ -12148,7 +12148,7 @@ test("revision 78: agents:watchdog-v1 advertises on /server and negotiates via /
     const hostHealth = await (
       await fetch(`${withWatchdog.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWatchdog.close();
   }
@@ -12170,7 +12170,7 @@ test("revision 79: agents:workflows-v1 advertises on /server and negotiates via 
     const hostHealth = await (
       await fetch(`${withWorkflows.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
   } finally {
     await withWorkflows.close();
   }
@@ -12217,7 +12217,7 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     const hostHealth = await (
       await fetch(`${withResume.base}/health?detail=host`, { headers })
     ).json();
-    assert.equal(hostHealth.contractRevision, 74);
+    assert.equal(hostHealth.contractRevision, 75);
 
     const ok = await fetch(`${withResume.base}/chats/chat-1/workflows/wf-pub-1/resume`, {
       method: "POST",
@@ -12231,5 +12231,170 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     );
   } finally {
     await withResume.close();
+  }
+});
+
+test("revision 75 push registration routes require push:alerts, Idempotency-Key, and enforce 409 before registration", async () => {
+  const { AidenRemoteStateRegistry, createDefaultAidenRemoteState } =
+    await import("./aiden-remote-state.js");
+  const { createAidenRemoteRequestHandler } = await import("./aiden-remote-router.js");
+  const http = await import("node:http");
+
+  let persisted = createDefaultAidenRemoteState();
+  let randomCounter = 1;
+  const state = new AidenRemoteStateRegistry(
+    {
+      load: async () => structuredClone(persisted),
+      save: async (doc) => {
+        persisted = structuredClone(doc);
+      },
+    },
+    {
+      now: () => 1_795_327_700_000,
+      randomBytes: (size) => Buffer.alloc(size, ++randomCounter),
+      deriveCredentialDigest: async (credential) =>
+        Buffer.alloc(32, credential.charCodeAt(0) & 0xff),
+    },
+  );
+  await state.initialize();
+  const issued = await state.issueDevice({
+    name: "iPhone",
+    type: "iphone",
+    clientVersion: "1.0",
+  });
+  const liveTokens: string[] = [];
+  let testSentTo: string | undefined;
+  const router = createAidenRemoteRequestHandler({
+    instanceId: "inst-push-1",
+    displayName: () => "Mac Studio",
+    appVersion: "0.73.0",
+    devices: state,
+    pairing: {
+      exchange: async () => {
+        throw new Error("unused");
+      },
+    },
+    push: {
+      sendTest: async (deviceId) => {
+        testSentTo = deviceId;
+        return true;
+      },
+      registerLiveActivity: (deviceId, runId, token) => {
+        liveTokens.push(`put:${deviceId}:${runId}:${token.slice(0, 8)}`);
+      },
+      removeLiveActivity: (deviceId, runId) => {
+        liveTokens.push(`del:${deviceId}:${runId}`);
+      },
+      revokeDevice: (deviceId) => {
+        liveTokens.push(`revoke:${deviceId}`);
+      },
+    },
+    connectionMode: () => "lan",
+    now: () => 1_795_327_700_000,
+    log: () => undefined,
+  });
+  const server = http.createServer((req, res) => void router(req, res));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+  const authHeaders = {
+    authorization: `Bearer ${issued.credential}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const pushBody = {
+    platform: "ios",
+    environment: "production",
+    token: "d".repeat(64),
+    previewKey: Buffer.alloc(32, 9).toString("base64"),
+    preferences: {
+      needsAnswer: true,
+      responseReady: true,
+      runFailed: true,
+      botNeedsMe: true,
+      scheduledTasks: true,
+      showMessageText: true,
+    },
+  };
+  try {
+    // 403 before negotiating push:alerts
+    const denied = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000001" },
+      body: JSON.stringify(pushBody),
+    });
+    assert.equal(denied.status, 403);
+
+    // Negotiate push:alerts
+    const capRes = await fetch(`${base}/device/capabilities`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ accepts: ["push:alerts"] }),
+    });
+    assert.equal(capRes.status, 200);
+
+    // 409 on test before registering
+    const noRegTest = await fetch(`${base}/device/push/test`, {
+      method: "POST",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000002" },
+    });
+    assert.equal(noRegTest.status, 409);
+
+    // 400 without Idempotency-Key
+    const noKey = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify(pushBody),
+    });
+    assert.equal(noKey.status, 400);
+
+    // 200 register
+    const ok = await fetch(`${base}/device/push`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000003" },
+      body: JSON.stringify(pushBody),
+    });
+    const okText = await ok.text();
+    assert.equal(ok.status, 200, okText);
+    const okJson = JSON.parse(okText) as { enabled: boolean; pairing: string; updatedAt: string };
+    assert.equal(okJson.enabled, true);
+    assert.match(okJson.pairing, /^[0-9a-f]{16}$/u);
+
+    // 202 test push
+    const testRes = await fetch(`${base}/device/push/test`, {
+      method: "POST",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000004" },
+    });
+    assert.equal(testRes.status, 202);
+    assert.equal(testSentTo, issued.device.id);
+
+    // Live activity register + remove
+    const laPut = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "PUT",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000005" },
+      body: JSON.stringify({ token: "e".repeat(64) }),
+    });
+    assert.equal(laPut.status, 204);
+    const laDel = await fetch(`${base}/device/push/live-activities/run-99`, {
+      method: "DELETE",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000006" },
+    });
+    assert.equal(laDel.status, 204);
+    assert.deepEqual(liveTokens, [
+      `put:${issued.device.id}:run-99:eeeeeeee`,
+      `del:${issued.device.id}:run-99`,
+    ]);
+
+    // DELETE /device/push clears registration and revokes live activity tokens
+    const del = await fetch(`${base}/device/push`, {
+      method: "DELETE",
+      headers: { ...authHeaders, "idempotency-key": "push-key-00000007" },
+    });
+    assert.equal(del.status, 200);
+    assert.deepEqual(await del.json(), { enabled: false });
+    assert.deepEqual(await state.listPushDevices(), []);
+    assert.equal(liveTokens[liveTokens.length - 1], `revoke:${issued.device.id}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

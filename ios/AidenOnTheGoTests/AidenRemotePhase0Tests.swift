@@ -171,7 +171,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
             from: data
         )
 
-        XCTAssertEqual(fixture.contractRevision, 74)
+        XCTAssertEqual(fixture.contractRevision, 75)
         XCTAssertEqual(fixture.streamRecovery?.capability, .streamSnapshotReasons)
         XCTAssertEqual(fixture.streamRecovery?.gapEvents.first?.payload?.reason, .gap)
         XCTAssertNil(fixture.streamRecovery?.legacyGapSnapshot.payload?.reason)
@@ -2017,7 +2017,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let url = try XCTUnwrap(sharedContractFixtureURL)
         let data = try Data(contentsOf: url)
         let fixture = try AidenRemoteJSONDecoder.decode(AidenRemoteContractFixture.self, from: data)
-        XCTAssertEqual(fixture.contractRevision, 74)
+        XCTAssertEqual(fixture.contractRevision, 75)
         let recovery = try XCTUnwrap(fixture.streamRecovery)
         XCTAssertEqual(recovery.capability, .streamSnapshotReasons)
         XCTAssertEqual(recovery.gapEvents.map(\.sequence), [4097, 4098, 4099])
@@ -2065,7 +2065,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let url = try XCTUnwrap(sharedContractFixtureURL)
         let data = try Data(contentsOf: url)
         let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(raw["contractRevision"] as? Int, 74)
+        XCTAssertEqual(raw["contractRevision"] as? Int, 75)
         let sectionObject = try XCTUnwrap(raw["seamlessSync"])
         let sectionData = try JSONSerialization.data(withJSONObject: sectionObject)
         let section = try AidenRemoteJSONDecoder.decode(SeamlessSyncFixture.self, from: sectionData)
@@ -2393,6 +2393,70 @@ final class AidenRemotePhase0Tests: XCTestCase {
         mutatedRoster["agents"] = agents
         let badData = try JSONSerialization.data(withJSONObject: mutatedRoster)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: badData))
+    }
+
+    func testPushSealOpensCommittedVectorAndFailsClosedOnMismatch() throws {
+        struct PushSealVector: Decodable {
+            let keyBase64: String
+            let kind: String
+            let pairingTag: String
+            let preview: AidenPushPreview
+            let expectedSealed: String
+        }
+
+        let bundle = Bundle(for: Self.self)
+        let vectorURL = try XCTUnwrap(
+            bundle.url(forResource: "AidenPushSealV1", withExtension: "json")
+                ?? sharedContractFixtureURL?.deletingLastPathComponent().appendingPathComponent("push-seal.json")
+        )
+        let data = try Data(contentsOf: vectorURL)
+        let vector = try JSONDecoder().decode(PushSealVector.self, from: data)
+        let keyData = try XCTUnwrap(Data(base64Encoded: vector.keyBase64))
+        let key = SymmetricKey(data: keyData)
+
+        XCTAssertEqual(AidenPushSeal.pairingTag(key: key), vector.pairingTag)
+        let opened = AidenPushSeal.open(key: key, kind: vector.kind, sealed: vector.expectedSealed)
+        XCTAssertEqual(opened, vector.preview)
+
+        XCTAssertNil(AidenPushSeal.open(key: key, kind: "question", sealed: vector.expectedSealed))
+        var wrongBytes = keyData
+        wrongBytes[0] ^= 0x01
+        XCTAssertNil(
+            AidenPushSeal.open(key: SymmetricKey(data: wrongBytes), kind: vector.kind, sealed: vector.expectedSealed)
+        )
+        let shortKey = SymmetricKey(data: Data(repeating: 0x11, count: 16))
+        XCTAssertNil(AidenPushSeal.open(key: shortKey, kind: vector.kind, sealed: vector.expectedSealed))
+        XCTAssertNil(AidenPushSeal.open(key: key, kind: vector.kind, sealed: "not-valid-base64!!!"))
+
+        let decodedCode = try AidenRemoteJSONDecoder.decode(
+            AidenRemoteErrorCode.self,
+            from: Data(#""push_not_enabled""#.utf8)
+        )
+        XCTAssertEqual(decodedCode, .pushNotEnabled)
+    }
+
+    func testCompactPushStateDecodesAndKeepsAttributesTitle() throws {
+        let json = #"{"v":1,"status":"needs_approval","approval_id":"ap","started_at":1795327740,"updated_at":1795327931}"#
+        let state = try JSONDecoder().decode(
+            AgentRunActivityAttributes.ContentState.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertEqual(state.status, .waitingForApproval)
+        XCTAssertEqual(state.approval, AgentRunApprovalTarget(approvalID: "ap", runID: nil))
+        let presentation = AgentRunTextPresentation.make(
+            state: state,
+            systemMarkedStale: false,
+            attributesTitle: "Chief of Staff"
+        )
+        XCTAssertEqual(presentation.title, "Chief of Staff")
+        XCTAssertEqual(presentation.status, String(localized: "Needs your approval"))
+
+        let unknownJson = #"{"v":1,"status":"future_status","started_at":1795327740,"updated_at":1795327931}"#
+        let unknownState = try JSONDecoder().decode(
+            AgentRunActivityAttributes.ContentState.self,
+            from: Data(unknownJson.utf8)
+        )
+        XCTAssertEqual(unknownState.status, .thinking)
     }
 }
 

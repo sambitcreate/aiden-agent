@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { BOT_WAITS_MAX_PER_BOT, createBotWaitStore, renderOpenBotWaits } from "./store.js";
+import { BOT_WAITS_MAX_PER_BOT, createBotWaitStore, renderActiveBotWaits } from "./store.js";
 import { botAwaitEventCandidate } from "./tool.js";
 
 test("bot wait store persists, filters by routineId, expires stale waits, and enforces cap", async (t) => {
@@ -38,7 +38,7 @@ test("bot wait store persists, filters by routineId, expires stale waits, and en
     [w2.id],
     "routine-bound wait does not wake unrelated routine",
   );
-  const rendered = renderOpenBotWaits(morning);
+  const rendered = renderActiveBotWaits(morning);
   assert.match(rendered, /<open_waits>/u);
   assert.match(rendered, /PR #42 merged/u);
 

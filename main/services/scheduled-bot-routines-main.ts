@@ -115,7 +115,7 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
     markSilent: (botId, submissionId) => runtime.markSilent(botId, submissionId),
     // Notes, lessons, and open continuation waits for this routine.
     routineNotes: async (botId, taskId) => {
-      const [{ botLessons }, { renderRoutineLessons }, { botWaits }, { renderOpenBotWaits }] =
+      const [{ botLessons }, { renderRoutineLessons }, { botWaits }, { renderActiveBotWaits }] =
         await Promise.all([
           import("./bot-learning/learning-main.js"),
           import("./bot-lessons/prompt.js"),
@@ -130,7 +130,7 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
         botWaits.matchingForRoutine(botId, taskId).catch(() => []),
       ]);
       const lessons = renderRoutineLessons(lessonsList);
-      const waits = renderOpenBotWaits(matchingWaits);
+      const waits = renderActiveBotWaits(matchingWaits);
       return [await botRoutineNotes.render(botId, taskId), lessons, waits]
         .filter(Boolean)
         .join("\n\n");
