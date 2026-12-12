@@ -1,6 +1,9 @@
 import { withBotConnectorModelEffect } from "../bot-connector-inventory-scope.js";
 import { botExecutionScope } from "./bot-execution.js";
 import { calendarWatchCallAllowed } from "../bot-routine-events/connector-calendar-policy.js";
+import { isComposioServiceToolDescriptor } from "../composio-service-tool.js";
+import { routineApprovedReadCallAllowed } from "../../../renderer/shared/bot-routine-read-scope.js";
+import { botRoutineTaskIdOf } from "../scheduled-bot-routines.js";
 // Turns a Bot's current authority into the `aiden-bot` extension's tool,
 // policy and guidance dependencies.
 //
@@ -265,6 +268,11 @@ export interface BotToolAssemblyPorts {
    * call's cost as "approval-judge" spending. Anything but a clear pass is
    * "defer", which shows the card. Absent: Auto shows the card, as Ask does.
    */
+  /** Optional per-routine list of strictly read-only connector action slugs pre-approved for unattended runs. */
+  routineApprovedReadActions?(
+    botId: string,
+    taskId: string,
+  ): Promise<readonly string[] | undefined>;
   judge?(
     botId: string,
     input: BotApprovalJudgeInput,
@@ -489,16 +497,60 @@ export function createBotToolAssembly(ports: BotToolAssemblyPorts): BotToolAssem
     const live = await ports.sources.approvalFor?.(botId, toolName, call);
     const summary =
       live === undefined ? await botToolApprovalSummary(toolName, call.args, facts) : undefined;
-    const baseline =
-      live === undefined
-        ? summary === undefined
-          ? undefined
-          : { summary }
-        : (live.approval ?? undefined);
     const scopedWatch = botExecutionScope(botId)?.claim.connectorRestriction;
     const calendarRead =
       scopedWatch?.binding.adapter === "composio-calendar-v1" &&
       calendarWatchCallAllowed(scopedWatch, call.args);
+    let routineApprovedRead = false;
+    if (
+      !calendarRead &&
+      live === undefined &&
+      ports.routineApprovedReadActions &&
+      hasMcpAgentToolNameShape(toolName) &&
+      call.requestIds &&
+      call.requestIds.length > 0 &&
+      (await call.hasRoutineInputs?.()) === true
+    ) {
+      const taskIds = call.requestIds.map((id) => botRoutineTaskIdOf(id));
+      const uniqueTaskIds = new Set(taskIds);
+      const singleTaskId =
+        uniqueTaskIds.size === 1 && taskIds[0] !== undefined ? taskIds[0] : undefined;
+      if (
+        singleTaskId &&
+        call.requestIds.every((id) => botTurnOf(id).routine && !botTurnOf(id).peer)
+      ) {
+        const [approved, grant, descriptor] = await Promise.all([
+          ports.routineApprovedReadActions(botId, singleTaskId).catch(() => undefined),
+          facts.mcpTools().then((tools) => tools.get(toolName)),
+          facts.mcpToolDescriptor?.(toolName),
+        ]);
+        const connection =
+          grant &&
+          facts.authority.connections.find((candidate) =>
+            candidate.tools.some((tool) => tool === grant || tool.toolId === grant.toolId),
+          );
+        if (grant) {
+          routineApprovedRead = routineApprovedReadCallAllowed(approved, call.args, {
+            isComposioService: isComposioServiceToolDescriptor(descriptor),
+            serverId: connection?.sourceId,
+            remoteName: grant.name,
+            destructive:
+              (descriptor?.annotations as { destructiveHint?: unknown } | undefined)
+                ?.destructiveHint === true,
+          });
+        }
+      }
+    }
+    const baseline =
+      live === undefined && (calendarRead || routineApprovedRead)
+        ? undefined
+        : live === undefined
+          ? summary === undefined
+            ? undefined
+            : { summary }
+          : (live.approval ?? undefined);
+    // Keep `describeMcpAction` active for `routineApprovedRead` so locked rules
+    // (credentials/money) and user Block/Hand-off/Ask rules always remain enforced.
     const action = structuredClone(
       live !== undefined
         ? live.action

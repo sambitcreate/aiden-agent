@@ -644,3 +644,48 @@ test("update_bot scopes listed computers per calling Bot and refuses attaching t
   );
   assert.match(renameOut, /Settings updated: Name: Chief → Chief 2/u);
 });
+
+test("update_bot schedules: true always holds on a card and enables Schedules when the person applies", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aiden-bot-settings-schedules-"));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  let schedulesEnabled = false;
+  const entries: Array<{ kind: string; data: Record<string, unknown> }> = [];
+  const service = createBotSettingsChangeService({
+    profileDir: () => dir,
+    read: async () => ({
+      values: {
+        name: "Chief",
+        description: "",
+        look: { color: "sky", shape: "orb" },
+        instructions: "Help out.",
+        dailyCheckIns: true,
+        notifications: {
+          dailyLimit: 5,
+          quietHours: { enabled: true, start: "22:00", end: "07:00" },
+        },
+        model: null,
+        schedules: schedulesEnabled,
+      },
+      revision: schedulesEnabled ? "r2" : "r1",
+    }),
+    models: async () => [],
+    write: async (_botId, patch) => {
+      if (patch.schedules === true) schedulesEnabled = true;
+    },
+    appendEntry: async (_botId, kind, data) => {
+      entries.push({ kind, data });
+    },
+    newId: () => "00000000-0000-4000-8000-000000000002",
+  });
+
+  const out = await service.call(BOT, { schedules: true }, { owner: true });
+  assert.match(out, /Enable schedules\?.*waits for them to apply it: Schedules: On/u);
+  assert.equal(schedulesEnabled, false, "never enables Schedules without an explicit Apply");
+  assert.equal(entries[0]?.data.mode, "held");
+  assert.equal(entries[0]?.data.heldReason, "widens");
+  assert.deepEqual(entries[0]?.data.fields, ["schedules"]);
+
+  const applied = await service.respond(BOT, "00000000-0000-4000-8000-000000000002", "apply");
+  assert.equal(applied.ok, true);
+  assert.equal(schedulesEnabled, true);
+});

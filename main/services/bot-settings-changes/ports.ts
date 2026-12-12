@@ -66,6 +66,8 @@ export interface BotSettingsPortDeps {
     computerId: string,
     options?: { force?: boolean; creationToken?: string },
   ): Promise<void>;
+  readSchedules?(botId: string): Promise<boolean>;
+  enableGlobalSchedules?(): Promise<void>;
   broadcastChanged(botId: string): void;
   appendEntry: BotSettingsPorts["appendEntry"];
 }
@@ -101,11 +103,20 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
     return bot;
   }
 
-  async function writeModel(
+  async function writeAccess(
     botId: string,
-    model: NonNullable<BotSettingsPatch["model"]>,
+    model: NonNullable<BotSettingsPatch["model"]> | undefined,
+    enableSchedules: boolean,
     view: BotAccessView,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    if (!model && !(enableSchedules && view.accessMode === "custom")) return false;
+    if (
+      !model &&
+      view.accessMode === "custom" &&
+      view.custom.otherCapabilityIds.includes("other:schedules")
+    ) {
+      return false;
+    }
     const catalog = await deps.capabilityCatalog(botId);
     const access: BotAccessUpdate =
       view.accessMode === "full"
@@ -114,21 +125,29 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
             catalogRevision: catalog.revision,
             // The person asked for it in their own chat, or pressed Apply.
             confirmedForeground: true,
-            providerId: model.providerId,
-            modelId: model.modelId,
+            providerId: model!.providerId,
+            modelId: model!.modelId,
             webSearchEnabled: await deps.botWebSearchEnabled(botId),
           }
         : {
             accessMode: "custom",
             catalogRevision: catalog.revision,
-            custom: { ...view.custom, providerId: model.providerId, modelId: model.modelId },
+            custom: {
+              ...view.custom,
+              ...(model ? { providerId: model.providerId, modelId: model.modelId } : {}),
+              ...(enableSchedules && !view.custom.otherCapabilityIds.includes("other:schedules")
+                ? {
+                    otherCapabilityIds: [...view.custom.otherCapabilityIds, "other:schedules"],
+                  }
+                : {}),
+            },
           };
     await deps
       .updateBotAccess({
         botId,
         expectedRevision: view.revision,
         access,
-        // A model switch never re-grants folders or apps that drifted since.
+        // A model or schedules update never re-grants folders or apps that drifted since.
         refuseDriftedGrants: true,
       })
       .catch((error: unknown) => {
@@ -136,6 +155,7 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
           ? new BotSettingsConflictError()
           : error;
       });
+    return true;
   }
 
   return {
@@ -152,6 +172,9 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
       const computer = deps.readComputer
         ? await deps.readComputer(botId).catch(() => null)
         : undefined;
+      const schedules = deps.readSchedules
+        ? await deps.readSchedules(botId).catch(() => false)
+        : undefined;
       const values: BotSettingsValues = {
         name: bot.name,
         description: bot.description ?? "",
@@ -161,6 +184,7 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
         notifications: resolveBotInterruptions(bot.interruptions),
         model: selection ? { providerId: selection.providerId, modelId: selection.modelId } : null,
         ...(computer !== undefined ? { computer } : {}),
+        ...(schedules !== undefined ? { schedules } : {}),
       };
       return { values, revision: joinRevision(bot.revision, access) };
     },
@@ -188,8 +212,10 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
       : {}),
 
     async write(botId, patch, expectedRevision) {
-      // A Bot's model is never taken away from chat, and Undo never claims it was.
+      // A Bot's model or Schedules grant is never taken away from chat, and Undo never claims it was.
       if (patch.model === null) throw new Error("update_bot can't take a Bot's model away.");
+      if (patch.schedules === false)
+        throw new Error("update_bot can't turn Schedules off from chat.");
       const identity =
         patch.name !== undefined ||
         patch.description !== undefined ||
@@ -202,7 +228,7 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
       // before anything is written: an edit to either since wins, whole.
       const bot = await botOf(botId);
       if (bot.revision !== expected.bot) throw new BotSettingsConflictError();
-      const view = patch.model ? await deps.getBotAccess(botId) : undefined;
+      const view = patch.model || patch.schedules ? await deps.getBotAccess(botId) : undefined;
       if (view && view.revision !== expected.access) throw new BotSettingsConflictError();
 
       // A change is all or nothing. The identity half goes first because it
@@ -319,9 +345,13 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
           // and that edit stands.
           writtenRevision = written.revision;
         }
-        if (patch.model && view) {
+        if ((patch.model || patch.schedules === true) && view) {
           try {
-            await writeModel(botId, patch.model, view);
+            const wrote = await writeAccess(botId, patch.model, patch.schedules === true, view);
+            if (wrote) modelWrote = true;
+            if (patch.schedules === true && deps.enableGlobalSchedules) {
+              await deps.enableGlobalSchedules();
+            }
           } catch (error) {
             if (writtenRevision !== undefined) {
               // Put the identity half back; if someone edited the Bot in the
@@ -347,7 +377,6 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
             await rollbackComputer();
             throw error;
           }
-          modelWrote = true;
         }
         if (identity && patch.dailyCheckIns === false) await deps.cancelWakeUps(botId);
         done = true;

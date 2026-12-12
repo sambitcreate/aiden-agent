@@ -509,6 +509,13 @@ const tools = createBotToolAssembly({
       (rule) =>
         rule.owner.kind === "mac" || (rule.owner.kind === "bot" && rule.owner.botId === botId),
     ),
+  routineApprovedReadActions: async (botId, taskId) => {
+    const { scheduleStore } = await import("../schedule-store.js");
+    const task = await scheduleStore.get(taskId);
+    return task?.botId === botId && task.wakeUp === undefined
+      ? task.approvedReadActions
+      : undefined;
+  },
   judge: botApprovalJudge,
 });
 

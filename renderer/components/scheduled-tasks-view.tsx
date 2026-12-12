@@ -49,7 +49,9 @@ import { Segmented } from "./ui-primitives";
 import { ScheduledTaskEditor } from "./scheduled-task-editor";
 import { requestAssistantAutomationComposer } from "../lib/assistant-dock";
 import { scheduleApi } from "../lib/ipc-schedule";
+import { botsApi } from "../lib/ipc-bots";
 import { queryKeys, useChats, useProviders, useSettings } from "../lib/queries";
+import { useAllBotRoutines } from "../lib/queries-bots";
 import { useMcpServers } from "../lib/queries-settings";
 import { useScheduledTasks, useScheduledTaskSettings } from "../lib/queries-schedule";
 import {
@@ -611,6 +613,8 @@ export function ScheduledTasksView() {
   const queryClient = useQueryClient();
   const { activeId, workspaces } = useActiveWorkspace();
   const tasks = useScheduledTasks();
+  const botRoutines = useAllBotRoutines();
+  const [busyRoutineId, setBusyRoutineId] = React.useState<string | null>(null);
   const settings = useScheduledTaskSettings();
   const appSettings = useSettings();
   const providers = useProviders();
@@ -636,6 +640,19 @@ export function ScheduledTasksView() {
     () => filterScheduledTasks(tasks.data ?? [], query, tab),
     [query, tab, tasks.data],
   );
+  const visibleBotRoutines = React.useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return (botRoutines.data ?? []).filter(({ bot, routine }) => {
+      if (tab === "active" && !routine.enabled) return false;
+      if (tab === "paused" && routine.enabled) return false;
+      if (!needle) return true;
+      return (
+        routine.name.toLowerCase().includes(needle) ||
+        bot.name.toLowerCase().includes(needle) ||
+        routine.label.toLowerCase().includes(needle)
+      );
+    });
+  }, [botRoutines.data, query, tab]);
   const selectedTask = React.useMemo(
     () => tasks.data?.find((task) => task.id === selectedTaskId) ?? null,
     [selectedTaskId, tasks.data],
@@ -893,7 +910,7 @@ export function ScheduledTasksView() {
                     </div>
                   ))}
                 </div>
-              ) : tasks.isError ? null : visible.length === 0 ? (
+              ) : tasks.isError ? null : visible.length === 0 && visibleBotRoutines.length === 0 ? (
                 <div className="rounded-card bg-well">
                   <EmptyState
                     title={
@@ -906,7 +923,7 @@ export function ScheduledTasksView() {
                     }
                   />
                 </div>
-              ) : (
+              ) : visible.length === 0 ? null : (
                 <div className="overflow-visible rounded-card bg-well">
                   {visible.map((task, index) => {
                     const status = statusPresentation(task);
@@ -1017,6 +1034,102 @@ export function ScheduledTasksView() {
                   })}
                 </div>
               )}
+
+              {visibleBotRoutines.length > 0 ? (
+                <section
+                  className={visible.length > 0 ? "mt-8" : undefined}
+                  aria-labelledby="scheduled-bot-routines"
+                >
+                  <Text id="scheduled-bot-routines" as="h2" variant="strong">
+                    Bot routines
+                  </Text>
+                  <div className="mt-3 overflow-hidden rounded-card bg-well">
+                    {visibleBotRoutines.map(({ bot, routine }, index) => (
+                      <React.Fragment key={`${bot.id}:${routine.id}`}>
+                        {index > 0 ? <Separator /> : null}
+                        <div className="flex items-center gap-3 px-4 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void navigate({
+                                to: "/bots/$botId/chat",
+                                params: { botId: bot.id },
+                              })
+                            }
+                            className="min-w-0 flex-1 rounded-control text-left outline-none focus-visible:bg-list-selection focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                          >
+                            <span className="flex flex-wrap items-center gap-2">
+                              <Text variant="strong" truncate>
+                                {routine.name}
+                              </Text>
+                              <Badge>{bot.name}</Badge>
+                              <Badge>{routine.label}</Badge>
+                            </span>
+                          </button>
+                          <Button
+                            size="small"
+                            variant="transparent"
+                            disabled={busyRoutineId === routine.id}
+                            aria-label={`Run ${routine.name} for ${bot.name} now`}
+                            onClick={() => {
+                              setBusyRoutineId(routine.id);
+                              void botsApi.routines
+                                .runNow(bot.id, routine.id, routine.updatedAt)
+                                .then(() => {
+                                  toast.success(`Started ${routine.name}`);
+                                })
+                                .catch((error: unknown) => {
+                                  toast.error(
+                                    error instanceof Error
+                                      ? error.message
+                                      : "Could not start routine.",
+                                  );
+                                })
+                                .finally(() => setBusyRoutineId(null));
+                            }}
+                          >
+                            <Play className="size-3.5" aria-hidden="true" />
+                            Run now
+                          </Button>
+                          <Switch
+                            checked={routine.enabled}
+                            disabled={busyRoutineId === routine.id}
+                            aria-label={`${routine.enabled ? "Pause" : "Resume"} ${routine.name} for ${bot.name}`}
+                            onCheckedChange={(enabled) => {
+                              setBusyRoutineId(routine.id);
+                              void botsApi.routines
+                                .update({
+                                  botId: bot.id,
+                                  id: routine.id,
+                                  expectedUpdatedAt: routine.updatedAt,
+                                  enabled,
+                                })
+                                .then(() =>
+                                  Promise.all([
+                                    queryClient.invalidateQueries({
+                                      queryKey: queryKeys.botRoutines(bot.id),
+                                    }),
+                                    queryClient.invalidateQueries({
+                                      queryKey: queryKeys.allBotRoutinesPrefix,
+                                    }),
+                                  ]),
+                                )
+                                .catch((error: unknown) => {
+                                  toast.error(
+                                    error instanceof Error
+                                      ? error.message
+                                      : "Could not update routine.",
+                                  );
+                                })
+                                .finally(() => setBusyRoutineId(null));
+                            }}
+                          />
+                        </div>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
 
               {tab === "all" && !query.trim() ? (
                 <section className="mt-8" aria-labelledby="scheduled-suggestions">

@@ -45,8 +45,14 @@ export async function invalidateForBotsChanged(
     queryClient.invalidateQueries({
       queryKey: botId ? queryKeys.botRoutines(botId) : ["bot-routines"],
     }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.allBotRoutinesPrefix }),
     // Profile-wide Bot settings can change from a paired phone.
-    ...(!botId ? [queryClient.invalidateQueries({ queryKey: queryKeys.settings })] : []),
+    ...(!botId
+      ? [
+          queryClient.invalidateQueries({ queryKey: queryKeys.settings }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.scheduledSettings }),
+        ]
+      : []),
   ]);
 }
 

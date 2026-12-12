@@ -71,6 +71,28 @@ export const botSettingsChanges = createBotSettingsChangeService(
       if (!botComputersEnabled()) return;
       await botComputers().host.deleteComputer(computerId, options);
     },
+    async readSchedules(botId) {
+      const [{ configStore }, access] = await Promise.all([
+        import("../config-store.js"),
+        botApplicationService.getBotAccess(botId),
+      ]);
+      const settings = await configStore.getSettings();
+      if (settings.scheduledTasksEnabled === false) return false;
+      if (access.accessMode === "full") return true;
+      return access.custom.otherCapabilityIds.includes("other:schedules");
+    },
+    async enableGlobalSchedules() {
+      const [{ configStore }, { scheduleService }] = await Promise.all([
+        import("../config-store.js"),
+        import("../schedule-service.js"),
+      ]);
+      const settings = await configStore.getSettings();
+      if (settings.scheduledTasksEnabled === false) {
+        await configStore.setSettings({ scheduledTasksEnabled: true });
+        await scheduleService.setGlobalEnabled(true);
+        ipcMain.broadcast("bots:changed", {});
+      }
+    },
     broadcastChanged: (botId) => ipcMain.broadcast("bots:changed", { botId }),
     async appendEntry(botId, kind, data) {
       const { botSessionRuntime } = await import("../bot-runtime/bot-session-main.js");

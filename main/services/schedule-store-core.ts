@@ -25,6 +25,7 @@ import type { ScheduledTask as RendererScheduledTask } from "../../renderer/shar
 import { validateScheduledMcpServerBindings } from "./schedule-mcp-binding.js";
 import { acpHarnessUnavailableReason } from "../../renderer/shared/acp-harness.js";
 import { parseBotRoutineFailure } from "../../renderer/shared/bot-routine-failure.js";
+import { parseBotRoutineApprovedReadActions } from "../../renderer/shared/bot-routine-read-scope.js";
 import { parseBotRoutineTiming } from "./bot-routines-port.js";
 import {
   botRoutineCron,
@@ -660,6 +661,16 @@ function normalizeInput(
     ...(botId !== undefined && isWakeUpMarker(existing ? existing.wakeUp : input.wakeUp)
       ? { wakeUp: existing ? existing.wakeUp : input.wakeUp }
       : {}),
+    ...(botId !== undefined && !isWakeUpMarker(existing ? existing.wakeUp : input.wakeUp)
+      ? (() => {
+          const parsedReads = parseBotRoutineApprovedReadActions(
+            input.approvedReadActions !== undefined
+              ? input.approvedReadActions
+              : existing?.approvedReadActions,
+          );
+          return parsedReads ? { approvedReadActions: parsedReads } : {};
+        })()
+      : {}),
     notify: input.notify ?? existing?.notify ?? true,
     lastResult: existing?.lastResult,
     // "Needs its source" belongs to a connected-app task; saving it as anything else clears it.
@@ -967,6 +978,16 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
       ? { sourceProposalId: task.sourceProposalId }
       : {}),
     ...(botId !== undefined && isWakeUpMarker(task.wakeUp) ? { wakeUp: task.wakeUp } : {}),
+    ...(botId !== undefined && !isWakeUpMarker(task.wakeUp)
+      ? (() => {
+          try {
+            const parsedReads = parseBotRoutineApprovedReadActions(task.approvedReadActions);
+            return parsedReads ? { approvedReadActions: parsedReads } : {};
+          } catch {
+            return {};
+          }
+        })()
+      : {}),
     notify: task.notify !== false,
     lastResult: scheduleError
       ? "error"

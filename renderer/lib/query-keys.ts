@@ -23,6 +23,9 @@ export const queryKeys = {
   botLiveSummary: (id: string) => ["bot-live-summary", id] as const,
   /** One Bot's routines (the Routines panel); `["bot-routines"]` matches every Bot's. */
   botRoutines: (id: string) => ["bot-routines", id] as const,
+  /** All active Bots' routines for the Scheduled tasks hub (distinct from `queryKeys.bots`). */
+  allBotRoutinesPrefix: ["bot-routines", "all"] as const,
+  allBotRoutines: (botIds: readonly string[]) => ["bot-routines", "all", ...botIds] as const,
   botCapabilityCatalog: ["bot-capability-catalog"] as const,
   botAccess: (id: string | undefined) => ["bot-access", id ?? "none"] as const,
   chatsIn: (workspaceId: string | undefined) => ["chats", workspaceId ?? "all"] as const,
