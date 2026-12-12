@@ -188,7 +188,8 @@ export function countedToday(
     if (
       !BOT_DELIVERY_COUNTED_CLASSES.has(row.class) ||
       row.suppressed === true ||
-      row.quiet === true
+      row.quiet === true ||
+      row.bannerSuppressed === true
     )
       continue;
     const visibleAt = deliveryVisibleAt(row);

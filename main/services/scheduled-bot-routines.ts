@@ -1206,6 +1206,70 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
       return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
     },
 
+    /** Turn a paused routine on (optionally updating its name, prompt, or schedule). */
+    async enable(
+      botId: string,
+      id: string,
+      patch?: { name?: string; prompt?: string; schedule?: BotRoutineSchedule },
+    ): Promise<BotRoutine> {
+      await requireBot(botId);
+      const existing = await owned(botId, id);
+      if (existing.wakeUp !== undefined) {
+        throw new Error("Wake-ups cannot be enabled or edited as routines.");
+      }
+      const task = await dependencies.service.save(
+        {
+          id: existing.id,
+          name: patch?.name ?? existing.name,
+          mode: "llm",
+          cron: existing.cron,
+          timezone: existing.timezone,
+          prompt: patch?.prompt ?? existing.prompt,
+          permission: "read-only",
+          botId: existing.botId,
+          routineSchedule: patch?.schedule ?? existing.routineSchedule,
+          enabled: true,
+        },
+        { expectedUpdatedAt: existing.updatedAt },
+      );
+      if (!existing.enabled && task.enabled)
+        await dependencies.routineResumed?.(botId, task.id).catch(() => undefined);
+      dependencies.notifyChanged({ botId, routineId: task.id });
+      return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
+    },
+
+    /** Update an existing routine directly without requiring a separate client CAS token. */
+    async updateDirect(
+      botId: string,
+      id: string,
+      patch: { name?: string; prompt?: string; schedule?: BotRoutineSchedule; enabled?: boolean },
+    ): Promise<BotRoutine> {
+      await requireBot(botId);
+      const existing = await owned(botId, id);
+      if (existing.wakeUp !== undefined) {
+        throw new Error("Wake-ups cannot be enabled or edited as routines.");
+      }
+      const task = await dependencies.service.save(
+        {
+          id: existing.id,
+          name: patch.name ?? existing.name,
+          mode: "llm",
+          cron: existing.cron,
+          timezone: existing.timezone,
+          prompt: patch.prompt ?? existing.prompt,
+          permission: "read-only",
+          botId: existing.botId,
+          routineSchedule: patch.schedule ?? existing.routineSchedule,
+          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        },
+        { expectedUpdatedAt: existing.updatedAt },
+      );
+      if (!existing.enabled && task.enabled)
+        await dependencies.routineResumed?.(botId, task.id).catch(() => undefined);
+      dependencies.notifyChanged({ botId, routineId: task.id });
+      return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
+    },
+
     /**
      * Start one manual run of the Bot's own routine and return its run id at
      * once. The run itself reports like any routine run (its turn, notifications

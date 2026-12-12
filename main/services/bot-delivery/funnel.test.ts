@@ -114,7 +114,7 @@ test("sends a routine result to mac and the phone feed once", async (t) => {
   assert.ok(rows[0]!.id.length > 0);
 });
 
-test("a message for a Bot whose chat is in front of the person pings nowhere and does not count toward the day", async (t) => {
+test("a message for a Bot whose chat is in front on desktop skips the Mac banner without silencing paired phones", async (t) => {
   let gateAsked = 0;
   const h = await harness(
     {
@@ -142,22 +142,22 @@ test("a message for a Bot whose chat is in front of the person pings nowhere and
 
   assert.equal(await h.funnel.deliver(issue), "suppressed");
   assert.equal(await h.funnel.deliver(routineResult()), "suppressed");
-  assert.equal(h.calls.mac.length, 0, "no banner");
+  assert.equal(h.calls.mac.length, 0, "no redundant desktop banner");
   assert.deepEqual(
-    (await phones.list(undefined, { issues: true })).notifications,
-    [],
-    "no phone alert",
+    (await phones.list(undefined, { issues: true })).notifications.map((n) => n.botId),
+    ["bot:scout", "bot:scout"],
+    "paired phones still receive the feed entries",
   );
   assert.equal(gateAsked, 0, "nothing was held for quiet hours or spent from the daily limit");
   assert.equal(countedToday(await h.log.list("bot:scout"), NOW - HOUR, NOW), 0);
   assert.equal((await h.log.list("bot:scout")).length, 2, "both stay in the record");
 
-  // Another Bot, whose chat is not the one in front, still reaches the person.
+  // Another Bot, whose chat is not the one in front, still sends its desktop banner.
   assert.equal(await h.funnel.deliver({ ...issue, botId: "bot:ada" }), "sent");
   assert.equal(h.calls.mac.length, 1);
   assert.deepEqual(
-    (await phones.list(undefined, { issues: true })).notifications.map((n) => n.botId),
-    ["bot:ada"],
+    (await phones.list(undefined, { issues: true })).notifications.map((n) => n.botId).sort(),
+    ["bot:ada", "bot:scout", "bot:scout"],
   );
 });
 

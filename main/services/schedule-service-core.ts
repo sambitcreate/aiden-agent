@@ -304,6 +304,8 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   let startupRevision = 0;
   let manualRunSequence = 0;
   const catchUp = createCatchUpQueue(dependencies.catchUp);
+  /** Deduplicates `(taskId -> missedAt)` entries waiting in `catchUp` across repeated wakes. */
+  const queuedCatchUp = new Map<string, number>();
   const pendingRecoveryQueued = new Map<string, symbol>();
   const pendingRetryAt = new Map<string, { at: number; failures: number }>();
   let pendingRetryTimer: ReturnType<typeof setInterval> | undefined;
@@ -1248,6 +1250,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       startupRevision += 1;
       started = false;
       stopPendingRetryTimer();
+      queuedCatchUp.clear();
       catchUp.clear();
       stopAllJobs();
       for (const state of runningTasks.values()) state.cancelRequested = true;
@@ -1556,6 +1559,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       globallyEnabled = enabled;
       if (!enabled) {
         stopPendingRetryTimer();
+        queuedCatchUp.clear();
         stopAllJobs();
         await cancelAndSettle();
       } else {
@@ -1569,6 +1573,70 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     /** Re-check deferred catch-up, for example after resume or unlock. */
     reevaluateCatchUp(): void {
       catchUp.reevaluate();
+    },
+
+    /**
+     * Pause active cron/one-shot timers when the OS suspends so wakes wait for
+     * `handleSystemResume()` (connectivity + screen-lock deferral) instead of
+     * firing immediately on offline Wi-Fi.
+     */
+    handleSystemSuspend(): void {
+      stopAllJobs();
+    },
+
+    /**
+     * Re-arm timers and scan enabled schedules after OS sleep/resume (or unlock)
+     * so recurring cron jobs whose `nextRunAt` passed while asleep are enqueued
+     * for bounded catch-up instead of silently advancing to tomorrow.
+     */
+    async handleSystemResume(): Promise<void> {
+      catchUp.reevaluate();
+      if (!started || !globallyEnabled) return;
+      const revision = startupRevision;
+      const isCurrent = () => started && globallyEnabled && startupRevision === revision;
+      const now = Date.now();
+      const tasks = await store.list();
+      if (!isCurrent()) return;
+      for (const task of tasks) {
+        if (!task.enabled) continue;
+        if (task.pendingRoutineFires?.length) continue;
+        const missed = task.nextRunAt !== undefined && task.nextRunAt < now;
+        if (!jobs.has(task.id) && !oneShotTimers.has(task.id)) {
+          try {
+            await schedule(task, isCurrent, missed);
+          } catch (error) {
+            if (!isCurrent()) return;
+            dependencies.error(`Could not re-arm task ${task.id} after resume.`, error);
+            continue;
+          }
+          if (!isCurrent()) return;
+        }
+        if (!missed || task.nextRunAt === undefined) continue;
+        if (runningTasks.has(task.id)) continue;
+        const missedAt = task.nextRunAt;
+        if (queuedCatchUp.get(task.id) === missedAt) continue;
+        const job = jobs.get(task.id);
+        const oneShot = oneShotTimers.get(task.id);
+        if (!job && !oneShot) continue;
+        const ownsCatchup = () =>
+          isCurrent() && (job ? jobs.get(task.id) === job : oneShotTimers.get(task.id) === oneShot);
+        queuedCatchUp.set(task.id, missedAt);
+        catchUp.enqueue(() => {
+          if (queuedCatchUp.get(task.id) === missedAt) queuedCatchUp.delete(task.id);
+          const result = dispatch(task.id, {
+            automatic: true,
+            isCurrent: ownsCatchup,
+            missedAt,
+          });
+          if (result.kind !== "dispatched") return undefined;
+          return result.completion.catch((error) =>
+            error instanceof UnclaimableScheduledFire
+              ? undefined
+              : recordUnexpectedFailure(task, error, ownsCatchup),
+          );
+        }, ownsCatchup);
+      }
+      void scanPendingRoutines();
     },
 
     setCatchUpDeferPolicy(policy: () => boolean): void {

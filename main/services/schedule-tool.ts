@@ -69,7 +69,11 @@ import {
   type ScheduledTaskApprovalDetails,
 } from "../../renderer/shared/assistant.js";
 import { formatScheduledTaskCadence } from "../../renderer/shared/scheduled-task-presentation.js";
-import { BOT_ROUTINE_MAX_MONTH_DAY } from "../../renderer/shared/bot-routine-schedule.js";
+import {
+  BOT_ROUTINE_MAX_MONTH_DAY,
+  parseBotRoutineSchedule,
+  type BotRoutineSchedule,
+} from "../../renderer/shared/bot-routine-schedule.js";
 import { unattendedFallbackProviderId } from "../../renderer/shared/acp-harness.js";
 import {
   BOT_ROUTINE_PROPOSAL_REASON_LIMIT,
@@ -2404,15 +2408,43 @@ type BotRoutineProposalToolOutcome =
   | { ok: true; proposalId: string }
   | { ok: false; code: string; error: string; until?: number };
 
+export interface BotRoutineDirectCreateInput {
+  name: string;
+  prompt: string;
+  schedule: BotRoutineSchedule;
+}
+
+export interface BotRoutineDirectPatchInput {
+  name?: string;
+  prompt?: string;
+  schedule?: BotRoutineSchedule;
+  enabled?: boolean;
+}
+
 /**
- * What the Bot's `routines` tool may do. Creating, changing or deleting a
- * routine is the person's job: `propose` and `revise` only show an approval
- * card, and `pause` only reduces activity.
+ * What the Bot's `routines` tool may do. On direct person-started turns,
+ * `create`, `enable`, and `update` activate or adjust scheduled routines
+ * immediately; `propose` and `revise` show an approval card for unsolicited
+ * suggestions, and `pause` turns one off.
  */
 export interface BotRoutinesToolDependencies {
   list(botId: string): Promise<BotRoutine[]>;
   /** Turn one of this Bot's routines off. Throws when it is not this Bot's. */
   pause(botId: string, routineId: string): Promise<BotRoutine>;
+  /** Whether the calling turn was started directly by the person (not a routine/peer/Bot message). */
+  ownerStarted?(): Promise<boolean> | boolean;
+  /** Whether the conversation has already read untrusted outside content (requires proposal card instead of direct mutation). */
+  readOutside?(): Promise<boolean> | boolean;
+  /** Create and immediately activate a scheduled routine on a person-started turn. */
+  create?(botId: string, input: BotRoutineDirectCreateInput): Promise<BotRoutine>;
+  /** Enable a paused routine (optionally updating it) on a person-started turn. */
+  enable?(
+    botId: string,
+    routineId: string,
+    patch?: Omit<BotRoutineDirectPatchInput, "enabled">,
+  ): Promise<BotRoutine>;
+  /** Update an existing routine on a person-started turn. */
+  update?(botId: string, routineId: string, patch: BotRoutineDirectPatchInput): Promise<BotRoutine>;
   /** Store the proposal and show its card. */
   propose(
     botId: string,
@@ -2537,6 +2569,32 @@ const BOT_ROUTINE_TRIGGER = Type.Object(
 );
 
 const PROPOSAL_FIELDS = ["name", "schedule", "trigger", "prompt", "reason", "requested"] as const;
+const DIRECT_CREATE_FIELDS = ["name", "schedule", "prompt"] as const;
+const DIRECT_ENABLE_FIELDS = ["id", "name", "schedule", "prompt"] as const;
+const DIRECT_UPDATE_FIELDS = ["id", "name", "schedule", "prompt", "enabled"] as const;
+
+function parseDirectRoutineText(value: unknown, field: string, maxLength: number): string {
+  if (typeof value !== "string") throw new Error(`Invalid routine ${field}.`);
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) throw new Error(`Invalid routine ${field}.`);
+  return trimmed;
+}
+
+function parseDirectRoutinePatch(
+  fields: Record<string, unknown>,
+  allowEnabled: boolean,
+): BotRoutineDirectPatchInput {
+  const patch: BotRoutineDirectPatchInput = {};
+  if (fields.name !== undefined) patch.name = parseDirectRoutineText(fields.name, "name", 120);
+  if (fields.prompt !== undefined)
+    patch.prompt = parseDirectRoutineText(fields.prompt, "prompt", 4000);
+  if (fields.schedule !== undefined) patch.schedule = parseBotRoutineSchedule(fields.schedule);
+  if (allowEnabled && fields.enabled !== undefined) {
+    if (typeof fields.enabled !== "boolean") throw new Error("Invalid routine enabled flag.");
+    patch.enabled = fields.enabled;
+  }
+  return patch;
+}
 
 function proposalInput(fields: Record<string, unknown>): BotRoutineProposalToolInput {
   return {
@@ -2575,28 +2633,55 @@ export function createBotRoutinesTool(
   botId: string,
   routines: BotRoutinesToolDependencies,
 ): AgentTool {
-  const actions = ["list", "propose", "pause", ...(routines.revise ? ["revise"] : [])].map(
-    (action) => Type.Literal(action),
-  );
+  const canCreate = Boolean(routines.create);
+  const canEnable = Boolean(routines.enable);
+  const canUpdate = Boolean(routines.update);
+  const actions = [
+    "list",
+    ...(canCreate ? ["create"] : []),
+    ...(canEnable ? ["enable"] : []),
+    ...(canUpdate ? ["update"] : []),
+    "propose",
+    "pause",
+    ...(routines.revise ? ["revise"] : []),
+  ].map((action) => Type.Literal(action));
   const triggers = Boolean(routines.eventRoutines);
   return {
     name: BOT_ROUTINES_TOOL_NAME,
     label: "Routines",
     description:
       "This Bot's routines: future turns in this same conversation, at a time or when something happens. " +
-      `Actions: list; propose (name, prompt, and a schedule${triggers ? " or a trigger" : ""}, optional reason) shows the person an Add routine card to approve or decline; ` +
+      `Actions: list; ` +
+      (canCreate
+        ? "create (name, prompt, schedule) creates and immediately activates a scheduled routine when the person asks for one; "
+        : "") +
+      (canEnable
+        ? "enable (id from list, optional name/prompt/schedule) activates a paused routine directly without creating a duplicate; "
+        : "") +
+      (canUpdate
+        ? "update (id from list, optional name/prompt/schedule/enabled) updates an existing routine when the person asks; "
+        : "") +
+      `propose (name, prompt, and a schedule${triggers ? " or a trigger" : ""}, optional reason) shows the person an Add routine card to approve or decline; ` +
       (routines.revise
         ? "revise (proposalId from list or propose, plus the same fields) replaces a card that still waits for an answer, without taking another slot; "
         : "") +
       "pause (id from list) turns a routine off. " +
-      "When the person asks for a future wake-up, reminder, check-in, or recurring task, propose it directly. Suggest an unrequested routine only when it would clearly help and the person has not declined it. " +
-      "list also returns pendingSuggestions (cards still waiting) and recentDecisions: what the person accepted or declined, with why when they said. Don't suggest something like a declined routine, and when a reason was wrong_time, a different time may fit. " +
-      "A proposal is not added until the person accepts its card. You cannot create, change or delete routines yourself: the person does that in the Bot's profile.\n" +
+      (canCreate
+        ? "When the person explicitly asks for a scheduled routine, check-in, or reminder, list first to see if a matching paused routine already exists (use enable or update), otherwise call create directly so it starts right away. Use propose for unsolicited suggestions or event triggers. "
+        : "When the person asks for a future wake-up, reminder, check-in, or recurring task, propose it directly. Suggest an unrequested routine only when it would clearly help and the person has not declined it. ") +
+      "list also returns pendingSuggestions (cards still waiting) and recentDecisions: what the person accepted or declined, with why when they said. Don't suggest something like a declined routine, and when a reason was wrong_time, a different time may fit.\n" +
       botWakeSourceLines().join("\n"),
     parameters: Type.Object(
       {
         action: Type.Union(actions),
-        id: Type.Optional(Type.String({ description: "Exact routine id from list (pause)." })),
+        id: Type.Optional(
+          Type.String({
+            description:
+              canEnable || canUpdate
+                ? "Exact routine id from list (pause, enable, or update)."
+                : "Exact routine id from list (pause).",
+          }),
+        ),
         ...(routines.revise
           ? {
               proposalId: Type.Optional(
@@ -2612,6 +2697,13 @@ export function createBotRoutinesTool(
         prompt: Type.Optional(
           Type.String({ description: "What you should do each time the routine runs." }),
         ),
+        ...(canUpdate
+          ? {
+              enabled: Type.Optional(
+                Type.Boolean({ description: "Whether the routine is active (update)." }),
+              ),
+            }
+          : {}),
         reason: Type.Optional(
           Type.String({
             maxLength: BOT_ROUTINE_PROPOSAL_REASON_LIMIT,
@@ -2635,6 +2727,23 @@ export function createBotRoutinesTool(
       const proposalFields = triggers
         ? PROPOSAL_FIELDS
         : PROPOSAL_FIELDS.filter((key) => key !== "trigger");
+      const requireDirectAllowed = async (): Promise<AgentToolResult<null> | undefined> => {
+        if (!routines.ownerStarted || !(await routines.ownerStarted())) {
+          return refused({
+            code: "not_person_turn",
+            error:
+              "Only a turn the person started can create, enable, or update a routine directly.",
+          });
+        }
+        if (routines.readOutside && (await routines.readOutside())) {
+          return refused({
+            code: "outside_content_tainted",
+            error:
+              "This conversation has read outside content, so use routines with action propose so the person can confirm the routine on a card.",
+          });
+        }
+        return undefined;
+      };
       if (action === "list") {
         routinesRequest(fields, []);
         const eventRoutines = (await routines.eventRoutines?.list(botId)) ?? [];
@@ -2653,6 +2762,71 @@ export function createBotRoutinesTool(
             : {}),
           ...(routines.pending ? { pendingSuggestions: await routines.pending(botId) } : {}),
           recentDecisions: (await routines.recentDecisions?.(botId)) ?? [],
+        });
+      }
+      if (action === "create" && routines.create) {
+        routinesRequest(fields, DIRECT_CREATE_FIELDS);
+        const denied = await requireDirectAllowed();
+        if (denied) return denied;
+        const created = await routines.create(botId, {
+          name: parseDirectRoutineText(fields.name, "name", 120),
+          prompt: parseDirectRoutineText(fields.prompt, "prompt", 4000),
+          schedule: parseBotRoutineSchedule(fields.schedule),
+        });
+        return result({
+          ok: true,
+          routine: {
+            id: created.id,
+            name: created.name,
+            label: created.label,
+            enabled: created.enabled,
+          },
+          message:
+            "Routine created and active. The person can pause or edit it anytime in this Bot's Routines.",
+        });
+      }
+      if (action === "enable" && routines.enable) {
+        routinesRequest(fields, DIRECT_ENABLE_FIELDS);
+        if (typeof fields.id !== "string" || !fields.id)
+          throw new Error("Invalid routine request.");
+        const denied = await requireDirectAllowed();
+        if (denied) return denied;
+        const patch = parseDirectRoutinePatch(fields, false);
+        const enabled = await routines.enable(
+          botId,
+          fields.id,
+          Object.keys(patch).length > 0 ? patch : undefined,
+        );
+        return result({
+          ok: true,
+          routine: {
+            id: enabled.id,
+            name: enabled.name,
+            label: enabled.label,
+            enabled: enabled.enabled,
+          },
+          message:
+            "Routine enabled and active. The person can pause or edit it anytime in this Bot's Routines.",
+        });
+      }
+      if (action === "update" && routines.update) {
+        routinesRequest(fields, DIRECT_UPDATE_FIELDS);
+        if (typeof fields.id !== "string" || !fields.id)
+          throw new Error("Invalid routine request.");
+        const denied = await requireDirectAllowed();
+        if (denied) return denied;
+        const patch = parseDirectRoutinePatch(fields, true);
+        if (Object.keys(patch).length === 0) throw new Error("Invalid routine request.");
+        const updated = await routines.update(botId, fields.id, patch);
+        return result({
+          ok: true,
+          routine: {
+            id: updated.id,
+            name: updated.name,
+            label: updated.label,
+            enabled: updated.enabled,
+          },
+          message: "Routine updated.",
         });
       }
       if (action === "pause") {

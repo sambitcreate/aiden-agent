@@ -1278,7 +1278,10 @@ const extension: BotExtensionDeps = {
       .catch(() => undefined);
   }),
   memorySection: async (botId, offer) =>
-    renderBotMemorySection(await memory.snapshot(botId), offer),
+    renderBotMemorySection(await memory.snapshot(botId), {
+      ...offer,
+      canSchedule: await botCanSchedule(botId).catch(() => false),
+    }),
   currentTools: async (bot, turn) => [
     ...(await tools.currentTools(bot.id, turn)),
     botMemoryToolEntry(bot.id, memory, { canSchedule: () => botCanSchedule(bot.id) }),

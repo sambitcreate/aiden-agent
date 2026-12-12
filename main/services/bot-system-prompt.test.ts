@@ -25,8 +25,8 @@ test("Bot wake-up guidance follows the tools offered to this turn", () => {
   assert.match(unavailable, /Routines page or enable Schedules/u);
   assert.doesNotMatch(unavailable, /call routines with action propose/u);
   const guidance = botRoutineGuidance(new Set(["routines"]));
-  assert.match(guidance, /one-time or recurring request.*action propose/u);
-  assert.match(guidance, /accepts the Add routine card/u);
+  assert.match(guidance, /action enable.*action update.*action create/u);
+  assert.match(guidance, /unsolicited suggestion.*action propose/u);
   assert.match(guidance, /same Bot chat/u);
   assert.match(guidance, /running on an awake computer/u);
   assert.match(guidance, /action revise/u);

@@ -3058,6 +3058,22 @@ class AidenRemoteClient(
         AidenScheduledTaskValidation.tasks(resp.tasks)
     }
 
+    suspend fun scheduledSettings(): AidenScheduledSettings = executeRequest("/scheduled-tasks/settings") { bytes ->
+        json.decodeFromString<AidenScheduledSettings>(String(bytes, Charsets.UTF_8))
+    }
+
+    suspend fun updateScheduledSettings(
+        revision: String,
+        mutation: AidenScheduledSettingsMutation
+    ): AidenScheduledSettings = executeRequest(
+        "/scheduled-tasks/settings",
+        method = "PATCH",
+        bodyJson = json.encodeToString(AidenScheduledSettingsMutation.serializer(), mutation),
+        ifMatchRevision = revision
+    ) { bytes ->
+        json.decodeFromString<AidenScheduledSettings>(String(bytes, Charsets.UTF_8))
+    }
+
     suspend fun scheduledTask(id: String): AidenScheduledTask = executeRequest("/scheduled-tasks/$id") { bytes ->
         decodeScheduledTask(bytes)
     }

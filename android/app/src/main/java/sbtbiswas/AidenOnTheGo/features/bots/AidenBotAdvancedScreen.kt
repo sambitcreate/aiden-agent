@@ -551,6 +551,29 @@ private fun AidenBotCustomAccessSections(
                 onToggle = { id, on -> onChange(draft.copy(connectionIDs = if (on) draft.connectionIDs + id else draft.connectionIDs - id)) }
             )
         }
+        val other = catalog.otherCapabilities.filter {
+            it.available || draft.otherCapabilityIDs.contains(it.id) || it.id == "other:schedules"
+        }
+        if (other.isNotEmpty()) {
+            AidenBotToggleGroup(
+                title = "Other",
+                items = other.map { option ->
+                    val label = when {
+                        option.available -> option.label
+                        option.id == "other:schedules" -> "${option.label} — Turn on Scheduled tasks"
+                        else -> "${option.label} — Unavailable"
+                    }
+                    option.id to label
+                },
+                checked = draft.otherCapabilityIDs,
+                onToggle = { id, on ->
+                    val option = other.firstOrNull { it.id == id }
+                    if (option != null && (option.available || !on)) {
+                        onChange(draft.copy(otherCapabilityIDs = if (on) draft.otherCapabilityIDs + id else draft.otherCapabilityIDs - id))
+                    }
+                }
+            )
+        }
     }
 }
 
