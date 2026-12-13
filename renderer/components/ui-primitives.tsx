@@ -293,22 +293,31 @@ export function Tooltip({
 
 export function Disclosure({
   title,
+  open: controlledOpen,
   defaultOpen = false,
+  onOpenChange,
   children,
   className,
   contentClassName,
 }: {
   title: React.ReactNode;
+  open?: boolean;
   defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: React.ReactNode;
   className?: string;
   contentClassName?: string;
 }) {
-  const [open, setOpen] = React.useState(defaultOpen);
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
+  const open = controlledOpen ?? uncontrolledOpen;
+  const handleOpenChange = (next: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
   return (
     <CollapsiblePrimitive.Root
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={handleOpenChange}
       className={cn("flex min-w-0 flex-col gap-1", className)}
     >
       <CollapsiblePrimitive.Trigger asChild>
@@ -316,7 +325,7 @@ export function Disclosure({
           <ChevronRight
             aria-hidden="true"
             className={cn(
-              "size-3.5 transition-transform duration-(--motion-duration) ease-standard",
+              "size-3.5 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none",
               open && "rotate-90",
             )}
           />

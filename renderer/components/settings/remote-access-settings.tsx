@@ -21,6 +21,7 @@ import {
   Button,
   Callout,
   Dialog,
+  Disclosure,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -870,18 +871,15 @@ export function RemoteAccessSettings() {
           </>
         )}
         {groups.previous.length > 0 ? (
-          <details className="group relative before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator">
-            <summary className="flex cursor-default list-none items-center justify-between px-4 py-3 text-small-strong text-secondary outline-none hover:bg-list-hover focus-visible:bg-list-selection [&::-webkit-details-marker]:hidden">
-              <span>Previous connections</span>
-              <span className="flex items-center gap-2 tabular-nums text-tertiary">
-                {groups.previous.length}
-                <ChevronDown className="size-4 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none" />
-              </span>
-            </summary>
+          <SettingsDisclosure
+            variant="inset"
+            title="Previous connections"
+            trailing={<Badge className="tabular-nums">{groups.previous.length}</Badge>}
+          >
             {groups.previous.map((device) => (
               <SettingsDeviceRow key={device.id} device={device} state="previous" />
             ))}
-          </details>
+          </SettingsDisclosure>
         ) : null}
       </FieldSet>
 
@@ -1135,16 +1133,15 @@ export function RemoteAccessSettings() {
           Keep Aiden running. Remove a device’s access here at any time. Closing the code window
           stops pairing; phone access stays on until you turn it off.
         </Text>
-        <details className="mt-3 text-small">
-          <summary className="rounded-xs">Review folder browsing access</summary>
-          <Text as="p" variant="small" color="secondary" className="mt-2">
+        <Disclosure title="Review folder browsing access" className="mt-3">
+          <Text as="p" variant="small" color="secondary" className="mt-1">
             {snapshot.approvedRoots.length
               ? snapshot.approvedRoots.map((root) => root.label).join(", ")
               : "No additional folders approved for browsing."}{" "}
             Existing permitted workspaces{capabilities.bots ? " and Bot access" : ""} stay
             unchanged.
           </Text>
-        </details>
+        </Disclosure>
         {setupError ? (
           <Callout color="red" role="alert" className="mt-3">
             {setupError}

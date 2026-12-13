@@ -7,6 +7,7 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
+import { Collapsible as CollapsiblePrimitive } from "radix-ui";
 import { Badge, Button, Field, FieldSet, Input, Switch, Text } from "../ui";
 import { webFetchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
@@ -100,7 +101,7 @@ export function WebPageSettingsView({
       </Field>
 
       {reading ? (
-        <>
+        <CollapsiblePrimitive.Root open={setupOpen} onOpenChange={toggleSetup}>
           <Field
             label={
               <span className="inline-flex flex-wrap items-center gap-2">
@@ -117,18 +118,15 @@ export function WebPageSettingsView({
                     ? `Add your ${model.accountIdLabel} and an API key below to turn this on.`
                     : `Gets just the values the agent asks for, through your own ${model.vendor} account.`
             }
+            className={!setupOpen ? "after:hidden" : undefined}
           >
             <div className="flex items-center gap-3">
               {setupOpen ? null : (
-                <Button
-                  ref={takeFocus}
-                  variant="muted"
-                  size="small"
-                  disabled={busy}
-                  onClick={() => toggleSetup(true)}
-                >
-                  Set up {model.vendor}…
-                </Button>
+                <CollapsiblePrimitive.Trigger asChild>
+                  <Button ref={takeFocus} variant="muted" size="small" disabled={busy}>
+                    Set up {model.vendor}…
+                  </Button>
+                </CollapsiblePrimitive.Trigger>
               )}
               {/* Shows the saved choice, so a switch left on after its key is removed can still be turned off. */}
               <Switch
@@ -140,91 +138,89 @@ export function WebPageSettingsView({
             </div>
           </Field>
 
-          {setupOpen ? (
-            <>
-              <Field
-                label={model.accountIdLabel}
-                description={
-                  <>
-                    Extract mode runs {model.label} on your own Cloudflare account. The account ID
-                    is the 32-character ID on your Cloudflare dashboard.{" "}
-                    <a
-                      href={model.keyHelpUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 hover:text-primary"
-                    >
-                      How to get an ID and a key{" "}
-                      <ExternalLink aria-hidden="true" className="size-3.5" />
-                    </a>
-                  </>
-                }
-                orientation="vertical"
-              >
-                <form
-                  className="grid gap-2 @[540px]:grid-flow-col @[540px]:grid-cols-[minmax(0,1fr)]"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (!draftValid || !draftChanged) return;
-                    void onSaveAccountId(accountDraft.trim() ? accountDraft.trim() : null);
-                  }}
-                >
-                  <Input
-                    ref={takeFocus}
-                    value={accountDraft}
-                    onChange={(event) => setAccountDraft(event.target.value)}
-                    placeholder="0123456789abcdef0123456789abcdef"
-                    autoComplete="off"
-                    spellCheck={false}
-                    maxLength={64}
-                    aria-label={model.accountIdLabel}
-                    aria-invalid={!draftValid || undefined}
-                    disabled={busy}
-                    className="w-full font-mono"
-                  />
-                  <Button
-                    type="submit"
-                    variant="accent"
-                    size="small"
-                    disabled={busy || !draftValid || !draftChanged}
+          <CollapsiblePrimitive.Content>
+            <Field
+              label={model.accountIdLabel}
+              description={
+                <>
+                  Extract mode runs {model.label} on your own Cloudflare account. The account ID is
+                  the 32-character ID on your Cloudflare dashboard.{" "}
+                  <a
+                    href={model.keyHelpUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-secondary underline decoration-primary/20 underline-offset-2 hover:text-primary"
                   >
-                    {accountDraft.trim() || !savedAccountId ? "Save" : "Remove"}
-                  </Button>
-                  {configured ? null : (
-                    <Button
-                      variant="muted"
-                      size="small"
-                      disabled={busy}
-                      onClick={() => toggleSetup(false)}
-                    >
-                      Cancel
-                    </Button>
-                  )}
-                </form>
-                {!draftValid ? (
-                  <Text as="p" variant="small" color="red">
-                    An account ID is 32 letters and digits (0–9, a–f).
-                  </Text>
-                ) : null}
-              </Field>
-
-              <div className="relative after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">
-                <WebSearchKeyPoolEditor
-                  providerId={model.credentialId}
-                  providerLabel={model.vendor}
-                  use="extraction"
-                  onChanged={onKeysChanged}
+                    How to get an ID and a key{" "}
+                    <ExternalLink aria-hidden="true" className="size-3.5" />
+                  </a>
+                </>
+              }
+              orientation="vertical"
+            >
+              <form
+                className="grid gap-2 @[540px]:grid-flow-col @[540px]:grid-cols-[minmax(0,1fr)]"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!draftValid || !draftChanged) return;
+                  void onSaveAccountId(accountDraft.trim() ? accountDraft.trim() : null);
+                }}
+              >
+                <Input
+                  ref={takeFocus}
+                  value={accountDraft}
+                  onChange={(event) => setAccountDraft(event.target.value)}
+                  placeholder="0123456789abcdef0123456789abcdef"
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={64}
+                  aria-label={model.accountIdLabel}
+                  aria-invalid={!draftValid || undefined}
+                  disabled={busy}
+                  className="w-full font-mono"
                 />
-              </div>
+                <Button
+                  type="submit"
+                  variant="accent"
+                  size="small"
+                  disabled={busy || !draftValid || !draftChanged}
+                >
+                  {accountDraft.trim() || !savedAccountId ? "Save" : "Remove"}
+                </Button>
+                {configured ? null : (
+                  <Button
+                    variant="muted"
+                    size="small"
+                    disabled={busy}
+                    onClick={() => toggleSetup(false)}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </form>
+              {!draftValid ? (
+                <Text as="p" variant="small" color="red">
+                  An account ID is 32 letters and digits (0–9, a–f).
+                </Text>
+              ) : null}
+            </Field>
 
-              <Field
-                label="What leaves this device"
-                description={`In extract mode the page's text and the field names go to ${model.vendor}; your chat does not. Keys stay encrypted on this device and are never passed to the model.`}
-                orientation="vertical"
+            <div className="relative after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator">
+              <WebSearchKeyPoolEditor
+                providerId={model.credentialId}
+                providerLabel={model.vendor}
+                use="extraction"
+                onChanged={onKeysChanged}
               />
-            </>
-          ) : null}
-        </>
+            </div>
+
+            <Field
+              label="What leaves this device"
+              description={`In extract mode the page's text and the field names go to ${model.vendor}; your chat does not. Keys stay encrypted on this device and are never passed to the model.`}
+              orientation="vertical"
+            />
+          </CollapsiblePrimitive.Content>
+        </CollapsiblePrimitive.Root>
       ) : null}
 
       {notice ? (

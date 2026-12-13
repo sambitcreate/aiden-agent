@@ -7,6 +7,7 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { Collapsible as CollapsiblePrimitive } from "radix-ui";
 import {
   ArrowDown,
   ArrowUp,
@@ -30,6 +31,7 @@ import {
   Button,
   Callout,
   Dialog,
+  Disclosure,
   EmptyState,
   Field,
   FieldRowButton,
@@ -1600,6 +1602,7 @@ export function WebSearchSettings() {
                 onClick={() => setShowMoreProviders((value) => !value)}
               >
                 <ChevronDown
+                  aria-hidden="true"
                   className={`size-4 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${showMoreProviders ? "rotate-180" : ""}`}
                 />
                 {showMoreProviders
@@ -1664,123 +1667,123 @@ export function WebSearchSettings() {
         </div>
       </header>
 
-      <section
-        aria-labelledby="web-search-current-setup"
-        className="settings-card mb-7 overflow-visible"
-      >
-        <div className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-control bg-status-accent-surface text-status-accent">
-              <Globe2 aria-hidden="true" className="size-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <Text id="web-search-current-setup" variant="strong">
-                Current search setup
-              </Text>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <Badge color={snapshot.settings.enabled ? "green" : undefined}>
-                  {snapshot.settings.enabled ? "Available" : "Turned off"}
-                </Badge>
-                <Badge color={routeStatusColor} className="tabular-nums">
-                  {routeReadyCount}/{activeRoute.length} ready
-                </Badge>
-                <Badge>{routeCostSummary}</Badge>
+      <CollapsiblePrimitive.Root open={routingExpanded} onOpenChange={setRoutingExpanded}>
+        <section
+          aria-labelledby="web-search-current-setup"
+          className="settings-card mb-7 overflow-visible"
+        >
+          <div className="p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-control bg-status-accent-surface text-status-accent">
+                <Globe2 aria-hidden="true" className="size-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <Text id="web-search-current-setup" variant="strong">
+                  Current search setup
+                </Text>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <Badge color={snapshot.settings.enabled ? "green" : undefined}>
+                    {snapshot.settings.enabled ? "Available" : "Turned off"}
+                  </Badge>
+                  <Badge color={routeStatusColor} className="tabular-nums">
+                    {routeReadyCount}/{activeRoute.length} ready
+                  </Badge>
+                  <Badge>{routeCostSummary}</Badge>
+                </div>
               </div>
             </div>
-          </div>
-          <div className="mt-4 rounded-control bg-well px-3.5 py-3">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <Text variant="small-strong">{routeModeSummary}</Text>
-              {routeProviderLabels.length > 0 ? (
-                <Text variant="small" color="secondary">
-                  {routeProviderLabels.join(" → ")}
+            <div className="mt-4 rounded-control bg-well px-3.5 py-3">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Text variant="small-strong">{routeModeSummary}</Text>
+                {routeProviderLabels.length > 0 ? (
+                  <Text variant="small" color="secondary">
+                    {routeProviderLabels.join(" → ")}
+                  </Text>
+                ) : null}
+              </div>
+              <Text as="p" variant="small" color="secondary" className="mt-1.5 leading-relaxed">
+                {routeRecipientSummary}
+              </Text>
+            </div>
+            {routeReadyCount === 0 ? (
+              <Callout color="red" className="mt-3" role="alert">
+                <Text variant="small-strong" color="status-red">
+                  No listed provider is ready
+                </Text>
+                <Text as="p" variant="small" color="secondary">
+                  Open Routing options or browse providers to finish setup. Searches fail closed
+                  until a destination is ready.
+                </Text>
+              </Callout>
+            ) : null}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <Button
+                ref={browseProvidersTriggerRef}
+                variant="filled"
+                size="small"
+                onClick={openProviderBrowser}
+              >
+                Browse providers
+                <ChevronRight className="size-4" />
+              </Button>
+              <CollapsiblePrimitive.Trigger asChild>
+                <Button
+                  variant="transparent"
+                  size="small"
+                  className="max-w-full min-w-0 shrink flex-wrap whitespace-normal text-left"
+                >
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`size-4 shrink-0 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${routingExpanded ? "rotate-180" : ""}`}
+                  />
+                  Routing options
+                  <Text as="span" variant="small" color="tertiary" className="min-w-0 tabular-nums">
+                    {routeModeSummary} · {routeReadyCount}/{activeRoute.length} ready
+                  </Text>
+                </Button>
+              </CollapsiblePrimitive.Trigger>
+              {mutation ? (
+                <Text role="status" aria-live="polite" variant="small" color="tertiary">
+                  Saving…
                 </Text>
               ) : null}
             </div>
-            <Text as="p" variant="small" color="secondary" className="mt-1.5 leading-relaxed">
-              {routeRecipientSummary}
-            </Text>
           </div>
-          {routeReadyCount === 0 ? (
-            <Callout color="red" className="mt-3" role="alert">
-              <Text variant="small-strong" color="status-red">
-                No listed provider is ready
-              </Text>
-              <Text as="p" variant="small" color="secondary">
-                Open Routing options or browse providers to finish setup. Searches fail closed until
-                a destination is ready.
-              </Text>
-            </Callout>
-          ) : null}
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Button
-              ref={browseProvidersTriggerRef}
-              variant="filled"
-              size="small"
-              onClick={openProviderBrowser}
-            >
-              Browse providers
-              <ChevronRight className="size-4" />
-            </Button>
-            <Button
-              variant="transparent"
-              size="small"
-              aria-expanded={routingExpanded}
-              aria-controls="web-search-routing-options"
-              className="max-w-full min-w-0 shrink flex-wrap whitespace-normal text-left"
-              onClick={() => setRoutingExpanded((value) => !value)}
-            >
-              <ChevronDown
-                className={`size-4 shrink-0 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${routingExpanded ? "rotate-180" : ""}`}
-              />
-              Routing options
-              <Text as="span" variant="small" color="tertiary" className="min-w-0 tabular-nums">
-                {routeModeSummary} · {routeReadyCount}/{activeRoute.length} ready
-              </Text>
-            </Button>
-            {mutation ? (
-              <Text role="status" aria-live="polite" variant="small" color="tertiary">
-                Saving…
-              </Text>
-            ) : null}
-          </div>
-        </div>
-      </section>
+        </section>
 
-      {error ? (
-        <Callout color="red" role="alert" aria-live="assertive" className="mb-7">
-          <div className="flex items-start gap-2">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
-            <Text variant="small" color="status-red">
-              {error}
-            </Text>
-            <Button
-              variant="transparent"
-              iconOnly
-              size="small"
-              className="ml-auto size-7"
-              aria-label="Dismiss Web Search error"
-              onClick={() => setError(null)}
-            >
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        </Callout>
-      ) : null}
-      {notice ? (
-        <Text
-          role="status"
-          aria-live="polite"
-          variant="small"
-          color="secondary"
-          className="mb-4 block px-1"
-        >
-          {notice}
-        </Text>
-      ) : null}
+        {error ? (
+          <Callout color="red" role="alert" aria-live="assertive" className="mb-7">
+            <div className="flex items-start gap-2">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
+              <Text variant="small" color="status-red">
+                {error}
+              </Text>
+              <Button
+                variant="transparent"
+                iconOnly
+                size="small"
+                className="ml-auto size-7"
+                aria-label="Dismiss Web Search error"
+                onClick={() => setError(null)}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+          </Callout>
+        ) : null}
+        {notice ? (
+          <Text
+            role="status"
+            aria-live="polite"
+            variant="small"
+            color="secondary"
+            className="mb-4 block px-1"
+          >
+            {notice}
+          </Text>
+        ) : null}
 
-      {routingExpanded ? (
-        <div id="web-search-routing-options">
+        <CollapsiblePrimitive.Content>
           <FieldSet title="Routing options">
             <Field
               label="Choose a routing policy"
@@ -1880,15 +1883,12 @@ export function WebSearchSettings() {
                     </Text>
                   ) : null}
                 </div>
-                <details className="group mt-3 rounded-control bg-well px-3 py-2">
-                  <summary className="flex cursor-default list-none items-center gap-2 rounded-control text-small-strong text-secondary outline-none marker:hidden focus-visible:text-primary">
-                    <ChevronDown
-                      aria-hidden="true"
-                      className="size-3.5 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none"
-                    />
-                    Fallback conditions
-                  </summary>
-                  <Text as="p" variant="small" color="secondary" className="mt-2 leading-relaxed">
+                <Disclosure
+                  title="Fallback conditions"
+                  className="mt-3 rounded-control bg-well px-2 py-1.5"
+                  contentClassName="px-2 pb-1.5 pt-1"
+                >
+                  <Text as="p" variant="small" color="secondary" className="leading-relaxed">
                     Automatic can continue after these categories. Authentication, invalid
                     configuration, cancellation, and policy failures stop immediately.
                   </Text>
@@ -1897,7 +1897,7 @@ export function WebSearchSettings() {
                       <Badge key={kind}>{FALLBACK_LABELS[kind]}</Badge>
                     ))}
                   </div>
-                </details>
+                </Disclosure>
               </Field>
             ) : (
               <Field
@@ -1948,8 +1948,8 @@ export function WebSearchSettings() {
               </Field>
             )}
           </FieldSet>
-        </div>
-      ) : null}
+        </CollapsiblePrimitive.Content>
+      </CollapsiblePrimitive.Root>
 
       {configuredProviders.length > 0 ? (
         <section aria-labelledby="web-search-connected-providers" className="mb-7">
