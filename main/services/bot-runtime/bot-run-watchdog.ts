@@ -129,13 +129,15 @@ export function createBotRunWatchdog(dependencies: BotRunWatchdogDependencies): 
  * the mark to record the run as `stalled` rather than as an ordinary stop.
  */
 export function createBotRunStalls() {
-  const stalled = new Set<string>();
+  const stalled = new Map<string, string>();
   return {
-    mark(botId: string): void {
-      stalled.add(botId);
+    mark(botId: string, submissionId: string): void {
+      stalled.set(botId, submissionId);
     },
-    consume(botId: string): boolean {
-      return stalled.delete(botId);
+    consume(botId: string, submissionId: string): boolean {
+      if (stalled.get(botId) !== submissionId) return false;
+      stalled.delete(botId);
+      return true;
     },
   };
 }

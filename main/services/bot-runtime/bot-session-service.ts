@@ -277,11 +277,16 @@ export interface BotSessionService {
   dismiss(botId: string, requestId: string): Promise<BotSessionState>;
   /**
    * Stop the reply that is running now (the composer's Stop). What was already
-   * written stays in the transcript and queued follow-ups are withdrawn. A
-   * paused (interrupted) turn is left for Resume or Dismiss. When
+   * written stays in the transcript and queued follow-ups are withdrawn unless
+   * `preserveQueued` is set (used by the stall watchdog to abort only a
+   * single-input stalled turn while letting queued messages run). A paused
+   * (interrupted) turn is left for Resume or Dismiss. When
    * `expectedSubmissionId` is set, a different running submission is spared.
    */
-  stop(botId: string, options?: { expectedSubmissionId?: string }): Promise<BotSessionState>;
+  stop(
+    botId: string,
+    options?: { expectedSubmissionId?: string; preserveQueued?: boolean },
+  ): Promise<BotSessionState>;
   inspectLinkedWork(botId: string, submissionId: string): Promise<BotLinkedWorkInspection>;
   readLinkedWorkEvidence(
     botId: string,
@@ -1763,13 +1768,21 @@ export async function createBotSessionService(
         }
         const { conversation } = await openBot(botId),
           host = await requireHost().open(botId),
-          live = await host.harness.snapshot(LiveDoc, conversation.id, ctx),
-          sources = await Promise.all(
-            (live?.run?.inputs ?? []).map(
-              async (id) =>
-                (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
-            ),
-          );
+          live = await host.harness.snapshot(LiveDoc, conversation.id, ctx);
+        if (options?.preserveQueued) {
+          if (
+            live?.run?.inputs.length !== 1 ||
+            (options.expectedSubmissionId !== undefined &&
+              String(live.run.inputs[0]) !== options.expectedSubmissionId)
+          ) {
+            return currentState(botId);
+          }
+        }
+        const sources = await Promise.all(
+          (live?.run?.inputs ?? []).map(
+            async (id) => (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
+          ),
+        );
         const requestIds = sources.filter((id): id is string => id !== undefined);
         if (
           live?.run &&
@@ -1780,6 +1793,11 @@ export async function createBotSessionService(
             "access_changed",
             "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
           );
+        const mayContinue = async () =>
+          !shuttingDown &&
+          !(await pauses.get(botId)) &&
+          !deleted.has(botId) &&
+          !suspending.has(botId);
         const peer = await deps.onSourceStop?.(botId, requestIds);
         if (peer) {
           if (live?.run?.inputs.length !== 1)
@@ -1787,14 +1805,28 @@ export async function createBotSessionService(
               "access_changed",
               "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
             );
-          await stopLinkedBotWork(host.harness, conversation.id, String(live.run.inputs[0]), {
-            intentId: `peer-source-stop:${live.run.taskId}`,
-            mayContinue: async () =>
-              !shuttingDown &&
-              !(await pauses.get(botId)) &&
-              !deleted.has(botId) &&
-              !suspending.has(botId),
-          });
+          const outcome = await stopLinkedBotWork(
+            host.harness,
+            conversation.id,
+            String(live.run.inputs[0]),
+            {
+              intentId: `peer-source-stop:${live.run.taskId}`,
+              mayContinue,
+            },
+          );
+          if (options?.preserveQueued && outcome !== "stopped") return currentState(botId);
+        } else if (options?.preserveQueued) {
+          const run = live!.run!;
+          const outcome = await stopLinkedBotWork(
+            host.harness,
+            conversation.id,
+            String(run.inputs[0]),
+            {
+              intentId: `stall-stop:${run.taskId}`,
+              mayContinue,
+            },
+          );
+          if (outcome !== "stopped") return currentState(botId);
         } else await conversation.abort(ctx);
         deps.onStopped?.(botId);
         return publish(botId, await currentState(botId));

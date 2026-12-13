@@ -2244,6 +2244,190 @@ test("stop with expectedSubmissionId stops only the intended submission and spar
   }
 });
 
+test("stop with preserveQueued aborts a stalled turn, preserves queued follow-ups, and spares a successor turn", async () => {
+  const stopped: string[] = [];
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "stalled" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Follow-up answer"),
+      fauxAssistantMessage([fauxToolCall("hold", { text: "successor" })], {
+        stopReason: "toolUse",
+      }),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+      onStopped: (botId) => stopped.push(botId),
+    },
+  );
+  try {
+    const stalled = await service.send("bot:a", {
+      text: "Routine run",
+      requestId: "routine-1",
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "stalled turn running" });
+    const followUp = await service.send("bot:a", {
+      text: "User follow-up",
+      requestId: "desk-followup",
+      whenBusy: "followUp",
+    });
+
+    await service.stop("bot:a", {
+      expectedSubmissionId: stalled.submissionId,
+      preserveQueued: true,
+    });
+    assert.deepEqual(stopped, ["bot:a"]);
+
+    const stalledOutcome = await service.awaitReply(
+      "bot:a",
+      stalled.submissionId,
+      new AbortController().signal,
+    );
+    assert.equal(stalledOutcome.kind, "interrupted");
+
+    const followUpOutcome = await service.awaitReply(
+      "bot:a",
+      followUp.submissionId,
+      new AbortController().signal,
+    );
+    assert.deepEqual(followUpOutcome, { kind: "completed", text: "Follow-up answer" });
+
+    // A stale fenced preserveQueued stop leaves a successor turn running.
+    const successor = await service.send("bot:a", {
+      text: "Successor job",
+      requestId: "desk-successor",
+    });
+    await waitFor(() => hold.executions.length === 2, { what: "successor turn running" });
+    const replayed = await service.stop("bot:a", {
+      expectedSubmissionId: stalled.submissionId,
+      preserveQueued: true,
+    });
+    assert.deepEqual(replayed, { kind: "running", submissionId: successor.submissionId });
+    assert.deepEqual(stopped, ["bot:a"]);
+
+    assert.deepEqual(
+      await service.stop("bot:a", { expectedSubmissionId: successor.submissionId }),
+      {
+        kind: "idle",
+      },
+    );
+    assert.deepEqual(stopped, ["bot:a", "bot:a"]);
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("stop with preserveQueued leaves a mixed-input turn running without calling onStopped", async () => {
+  const stopped: string[] = [];
+  let releaseTool!: () => void;
+  const toolGate = new Promise<void>((resolve) => {
+    releaseTool = resolve;
+  });
+  let secondModelEntered = false;
+  let releaseSecondModel!: () => void;
+  const secondModelGate = new Promise<void>((resolve) => {
+    releaseSecondModel = resolve;
+  });
+  const hold = countingTool("hold", async () => {
+    await toolGate;
+    return "tool done";
+  });
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "mixed" })], { stopReason: "toolUse" }),
+      async () => {
+        secondModelEntered = true;
+        await secondModelGate;
+        return fauxAssistantMessage("Both inputs answered");
+      },
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "safe" }] }),
+      onStopped: (botId) => stopped.push(botId),
+    },
+  );
+  try {
+    const first = await service.send("bot:a", {
+      text: "Routine run",
+      requestId: "routine-mixed",
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "first turn in tool" });
+    const steered = await service.send("bot:a", {
+      text: "Steered user message",
+      requestId: "desk-steer",
+      whenBusy: "steer",
+    });
+    releaseTool();
+    await waitFor(() => secondModelEntered, { what: "mixed-input turn in second model call" });
+
+    const state = await service.stop("bot:a", {
+      expectedSubmissionId: first.submissionId,
+      preserveQueued: true,
+    });
+    assert.equal(state.kind, "running");
+    assert.deepEqual(stopped, [], "mixed-input turn is not aborted and does not fire onStopped");
+
+    releaseSecondModel();
+    const firstOutcome = await service.awaitReply(
+      "bot:a",
+      first.submissionId,
+      new AbortController().signal,
+    );
+    const steeredOutcome = await service.awaitReply(
+      "bot:a",
+      steered.submissionId,
+      new AbortController().signal,
+    );
+    assert.deepEqual(firstOutcome, { kind: "completed", text: "Both inputs answered" });
+    assert.deepEqual(steeredOutcome, { kind: "completed", text: "Both inputs answered" });
+  } finally {
+    releaseTool();
+    releaseSecondModel();
+    await service.shutdown();
+  }
+});
+
+test("explicit stop without preserveQueued still withdraws queued follow-ups", async () => {
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "running" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Should not run"),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+    },
+  );
+  try {
+    const first = await service.send("bot:a", { text: "First job", requestId: "desk-explicit-1" });
+    await waitFor(() => hold.executions.length === 1, { what: "first turn running" });
+    const followUp = await service.send("bot:a", {
+      text: "Queued follow-up",
+      requestId: "desk-explicit-2",
+      whenBusy: "followUp",
+    });
+
+    assert.deepEqual(await service.stop("bot:a"), { kind: "idle" });
+    const followUpOutcome = await service.awaitReply(
+      "bot:a",
+      followUp.submissionId,
+      new AbortController().signal,
+    );
+    assert.equal(followUpOutcome.kind, "interrupted");
+    const firstOutcome = await service.awaitReply(
+      "bot:a",
+      first.submissionId,
+      new AbortController().signal,
+    );
+    assert.equal(firstOutcome.kind, "interrupted");
+  } finally {
+    await service.shutdown();
+  }
+});
+
 test("dismiss calls onStopped once after the interrupted turn settles, before publishing, and never on no-op or replay", async () => {
   const profile = tempProfile();
   const submissionId = await killMidStream(profile);

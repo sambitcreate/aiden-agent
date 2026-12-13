@@ -1702,11 +1702,21 @@ const runWatchdog = createBotRunWatchdog({
   // Held back only: a test request already sent can still hang, and the watchdog catches it.
   isWaitingOnUsageLimit: (botId) => usageLimits.gate.isHeld({ kind: "bot", id: botId }),
   stopForStall: async (botId) => {
-    botRunStalls.mark(botId);
+    const submissionId = watchedRuns.get(botId)?.submissionId;
+    if (!submissionId) return;
+    botRunStalls.mark(botId, submissionId);
     try {
-      await (await botSessionRuntime()).stop(botId);
+      const state = await (
+        await botSessionRuntime()
+      ).stop(botId, {
+        expectedSubmissionId: submissionId,
+        preserveQueued: true,
+      });
+      if (state.kind === "running") {
+        botRunStalls.consume(botId, submissionId);
+      }
     } catch (error) {
-      botRunStalls.consume(botId);
+      botRunStalls.consume(botId, submissionId);
       throw error;
     }
   },

@@ -117,11 +117,13 @@ test("progress resets the timer", async () => {
   assert.deepEqual(h.stopped, []);
 });
 
-test("a stall mark is consumed once", () => {
+test("a stall mark is scoped to (botId, submissionId) and consumed once", () => {
   const stalls = createBotRunStalls();
-  stalls.mark("bot-1");
-  assert.equal(stalls.consume("bot-1"), true);
-  assert.equal(stalls.consume("bot-1"), false);
+  stalls.mark("bot-1", "sub-1");
+  assert.equal(stalls.consume("bot-1", "sub-2"), false, "mismatched submissionId does not consume");
+  assert.equal(stalls.consume("bot-2", "sub-1"), false, "mismatched botId does not consume");
+  assert.equal(stalls.consume("bot-1", "sub-1"), true, "matching pair consumes once");
+  assert.equal(stalls.consume("bot-1", "sub-1"), false, "consumed mark cannot be reused");
 });
 
 test("time asleep is not a stall: a run gets a fresh window when the computer wakes", async () => {
