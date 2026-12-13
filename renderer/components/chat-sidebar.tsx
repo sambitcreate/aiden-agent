@@ -2014,13 +2014,13 @@ function WorkspaceChatSidebar({
     if (targets.length > 0) modalsRef.current?.openBulkDelete(targets);
   };
 
-  // Warm the transcript before the click lands so opening a chat does not blank
+  // Warm the newest transcript page before the click lands so opening a chat does not blank
   // the pane on `chat.isLoading`. Cached entries resolve without a second read.
   const prefetchChat = React.useCallback(
     (id: string) => {
       void qc.prefetchQuery({
         queryKey: queryKeys.chat(id),
-        queryFn: () => chatsApi.get(id),
+        queryFn: () => chatsApi.getWindow(id, { edge: "newest" }),
       });
     },
     [qc],

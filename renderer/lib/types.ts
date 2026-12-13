@@ -80,7 +80,10 @@ import type {
   ChatMessage,
   ChatMeta,
   ChatRole,
+  ChatSearchMatch,
+  ChatSearchResponse,
   ChatStartParams,
+  ChatWindowRequest,
   HookBlockedPromptV1,
   ModelCost,
   ModelInfo,
@@ -242,6 +245,9 @@ export type {
   ChatMessage,
   ChatMeta,
   Chat,
+  ChatWindowRequest,
+  ChatSearchMatch,
+  ChatSearchResponse,
   ScheduledTaskMode,
   ScheduledTaskPermission,
   ScheduledTaskExecutionProfile,
@@ -267,6 +273,15 @@ export interface ChatReadResponse {
     chatId: string;
     workspaceId: string;
   } | null;
+}
+
+/** Response envelope for `chats:getWindow`. */
+export interface ChatWindowReadResponse extends ChatReadResponse {
+  hasOlder: boolean;
+  hasNewer: boolean;
+  totalMessageCount: number;
+  windowStartIndex: number;
+  revision: string;
 }
 
 export type ChatMetadataUpdated = ChatMetadataUpdatedPatch;

@@ -132,6 +132,8 @@ export interface ChatStoreDurability {
   imageSweepDelayMs?: number;
   /** Test seam: how long an unused image file is kept. Defaults to a day. */
   imageSweepGraceMs?: number;
+  /** Maximum total estimated bytes retained in `chatCache`. Defaults to 32 MiB. */
+  chatReadCacheMaxBytes?: number;
 }
 
 /** Images read back at once when a chat is returned with its bytes. */
@@ -154,7 +156,33 @@ const STORED_IMAGE_LIST_CACHE = 32;
 const QUARANTINED_PAYLOAD =
   /^\.([A-Za-z0-9._:-]+)\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.corrupt$/u;
 const CHAT_READ_CACHE_LIMIT = 32;
+export const CHAT_READ_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const INDEX_SCAN_CONCURRENCY = 12;
+
+/** Fast upper-bound byte estimate for a cached Chat in main-process memory. */
+export function estimateChatBytes(chat: Chat): number {
+  let bytes = 512 + chat.title.length * 2;
+  for (let i = 0; i < chat.messages.length; i++) {
+    const message = chat.messages[i]!;
+    bytes += 256 + message.content.length * 2;
+    if (message.reasoning) bytes += message.reasoning.length * 2;
+    if (message.attachments) {
+      for (let j = 0; j < message.attachments.length; j++) {
+        const attachment = message.attachments[j]!;
+        bytes += 128 + attachment.name.length * 2;
+        if (attachment.text) bytes += attachment.text.length * 2;
+        if (attachment.data) bytes += attachment.data.length * 2;
+      }
+    }
+    if (message.timeline) {
+      bytes += 256 + message.timeline.steps.length * 256;
+    }
+    if (message.pi !== undefined) {
+      bytes += 512;
+    }
+  }
+  return bytes;
+}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -324,7 +352,12 @@ export function createChatStore(
   let memoStamp: string | null = null;
   let summaryMemo: ChatMeta[] | null = null;
   let summaryMemoStamp: string | null = null;
-  const chatCache = new Map<string, { stamp: string; chat: Chat }>();
+  const chatReadCacheMaxBytes = Math.max(
+    0,
+    durability.chatReadCacheMaxBytes ?? CHAT_READ_CACHE_MAX_BYTES,
+  );
+  const chatCache = new Map<string, { stamp: string; chat: Chat; bytes: number }>();
+  let chatCacheBytes = 0;
   let quarantinedIds: Set<string> | null = null;
   let knownChatsDirStamp: string | null = null;
 
@@ -354,11 +387,23 @@ export function createChatStore(
     knownChatsDirStamp = await statStamp(directory).catch(() => null);
   }
 
-  function touchChatCache(id: string, stamp: string, chat: Chat): void {
+  function deleteChatCache(id: string): void {
+    const existing = chatCache.get(id);
+    if (!existing) return;
     chatCache.delete(id);
-    chatCache.set(id, { stamp, chat: structuredClone(chat) });
-    while (chatCache.size > CHAT_READ_CACHE_LIMIT) {
-      chatCache.delete(chatCache.keys().next().value!);
+    chatCacheBytes = Math.max(0, chatCacheBytes - existing.bytes);
+  }
+
+  function touchChatCache(id: string, stamp: string, chat: Chat): void {
+    deleteChatCache(id);
+    const bytes = estimateChatBytes(chat);
+    if (bytes > chatReadCacheMaxBytes) return;
+    chatCache.set(id, { stamp, chat: structuredClone(chat), bytes });
+    chatCacheBytes += bytes;
+    while (chatCache.size > CHAT_READ_CACHE_LIMIT || chatCacheBytes > chatReadCacheMaxBytes) {
+      const oldestKey = chatCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      deleteChatCache(oldestKey);
     }
   }
 
@@ -916,7 +961,7 @@ export function createChatStore(
   }
 
   async function quarantinePayload(id: string, policy: ReadPolicy): Promise<void> {
-    chatCache.delete(id);
+    deleteChatCache(id);
     const payload = await chatPath(id);
     const directory = path.dirname(payload);
     const quarantine = path.join(directory, `.${path.basename(payload)}.${randomUUID()}.corrupt`);
@@ -987,7 +1032,7 @@ export function createChatStore(
     try {
       data = await readFile(await chatPath(id));
     } catch (error) {
-      chatCache.delete(id);
+      deleteChatCache(id);
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       // An unreadable payload means the verified index may be wrong too; the
       // next index read re-verifies against disk and surfaces the failure.
@@ -1002,7 +1047,7 @@ export function createChatStore(
       // Torn or garbled bytes: move them aside intact rather than leaving a
       // file a later same-ID write could replace.
       if (policy !== "pure") await quarantinePayload(id, policy);
-      else chatCache.delete(id);
+      else deleteChatCache(id);
       return null;
     }
     if (
@@ -1078,7 +1123,7 @@ export function createChatStore(
         (message) => message !== null && typeof message === "object" && !Array.isArray(message),
       )
     ) {
-      chatCache.delete(id);
+      deleteChatCache(id);
       return null;
     }
     return parsed as unknown as Chat;
@@ -1088,7 +1133,7 @@ export function createChatStore(
     if (!durability.readFile) {
       const stamp = await statStamp(await chatPath(id));
       if (stamp === null) {
-        chatCache.delete(id);
+        deleteChatCache(id);
         return null;
       }
       const cached = chatCache.get(id);
@@ -1167,19 +1212,23 @@ export function createChatStore(
     return buildChatMeta(chat, preview, lastAssistant, lastAssistantSequence);
   }
 
-  async function readChat(id: string, policy: ReadPolicy): Promise<Chat | null> {
+  async function readChat(
+    id: string,
+    policy: ReadPolicy,
+    options?: { cloneCached?: boolean },
+  ): Promise<Chat | null> {
     let stamp: string | null = null;
     if (!durability.readFile) {
       stamp = await statStamp(await chatPath(id));
       if (stamp === null) {
-        chatCache.delete(id);
+        deleteChatCache(id);
         return null;
       }
       const cached = chatCache.get(id);
       if (cached && cached.stamp === stamp) {
         chatCache.delete(id);
         chatCache.set(id, cached);
-        return structuredClone(cached.chat);
+        return options?.cloneCached === false ? cached.chat : structuredClone(cached.chat);
       }
     }
     const chat = await readValidatedRawChat(id, policy);
@@ -1267,7 +1316,7 @@ export function createChatStore(
       // Older indented files still parse.
       await writeExclusiveFileAndSync(staged, JSON.stringify(stored));
       beforeRename();
-      chatCache.delete(chat.id);
+      deleteChatCache(chat.id);
       await fs.rename(staged, target);
       await syncDirectoryDurably(directory);
       chat.messages = stored.messages;
@@ -1816,6 +1865,29 @@ export function createChatStore(
      */
     async getWithImageReferences(id: string): Promise<Chat | null> {
       return shared([id], false, () => readChat(id, "owner"));
+    },
+
+    /**
+     * Read-only projection over a chat without cloning cached entries.
+     * `project` MUST NOT mutate the passed `Chat` or its messages.
+     */
+    async readWithImageReferencesReadOnly<T>(
+      id: string,
+      project: (chat: Chat | null) => T,
+    ): Promise<T> {
+      return shared([id], false, async () => {
+        const chat = await readChat(id, "owner", { cloneCached: false });
+        return project(chat);
+      });
+    },
+
+    /** Diagnostic cache stats (entry count and estimated retained bytes). */
+    getCacheStats(): { entries: number; bytes: number; maxBytes: number } {
+      return {
+        entries: chatCache.size,
+        bytes: chatCacheBytes,
+        maxBytes: chatReadCacheMaxBytes,
+      };
     },
 
     /** One chat's index metadata, without reading its transcript. Null when unknown. */
@@ -2717,7 +2789,7 @@ export function createChatStore(
         try {
           await fs.rm(payload);
           removedPayload = true;
-          chatCache.delete(id);
+          deleteChatCache(id);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }

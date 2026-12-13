@@ -213,6 +213,42 @@ export interface Chat extends ChatCore<ChatMessage> {
   imageArtifactRecoveryPending?: boolean;
   /** Main-owned image staging could not be opened or quarantined automatically. */
   imageArtifactRecoveryUnavailable?: boolean;
+  /** True when older messages exist before `messages[0]` in the local store. */
+  windowHasOlder?: boolean;
+  /** True when newer messages exist after the last message in `messages` (user is viewing history). */
+  windowHasNewer?: boolean;
+  /** Total persisted message count for this chat when hydrated via a windowed read. */
+  totalMessageCount?: number;
+  /** Main-process revision token for the chat window read. */
+  windowRevision?: string;
+}
+
+/** Cursor request for `chats:getWindow`. */
+export interface ChatWindowRequest {
+  /** Return up to `limit` messages strictly older than this message ID. */
+  before?: string;
+  /** Return up to `limit` messages strictly newer than this message ID. */
+  after?: string;
+  /** Return a window centered around this message ID (e.g., for search jumps). */
+  around?: string;
+  /** Jump directly to the oldest or newest edge when no cursor ID is provided. */
+  edge?: "oldest" | "newest";
+  /** Maximum number of messages to return (defaults to 50). */
+  limit?: number;
+}
+
+/** One in-chat search hit returned by `chats:search`. */
+export interface ChatSearchMatch {
+  messageId: string;
+  messageIndex: number;
+  matchIndexInMessage: number;
+}
+
+/** Main-process full-transcript search result returned by `chats:search`. */
+export interface ChatSearchResponse {
+  totalMatches: number;
+  truncated: boolean;
+  matches: ChatSearchMatch[];
 }
 
 export type ScheduledTaskMode = "llm" | "script";

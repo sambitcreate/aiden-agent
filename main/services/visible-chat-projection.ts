@@ -1,5 +1,10 @@
 import { persistedChatWorkspaceId } from "../../renderer/shared/chat-workspace.js";
-import type { Attachment, Chat } from "./types.js";
+import type { Attachment, Chat, ChatMessage } from "./types.js";
+import type {
+  ChatSearchMatch,
+  ChatSearchResponse,
+  ChatWindowRequest,
+} from "../../renderer/shared/ipc-chat-schedule-contracts.js";
 import type { SkillProvenanceV1 } from "../../renderer/shared/slash-commands.js";
 import { storedImageHashOf } from "./chat-image-store.js";
 import { imagePixelSize } from "../../renderer/shared/image-dimensions.js";
@@ -78,24 +83,252 @@ function attachmentsForRenderer(
   });
 }
 
+export const DEFAULT_CHAT_WINDOW_LIMIT = 50;
+export const MAX_CHAT_WINDOW_LIMIT = 200;
+const DEFAULT_CHAT_SEARCH_LIMIT = 1_000;
+
+/** Strip private provider protocol and image bytes from a single message. */
+export function chatMessageForRenderer(chatId: string, message: ChatMessage): ChatMessage {
+  const { pi: _privatePiProtocol, ...visible } = message;
+  return {
+    ...visible,
+    attachments: attachmentsForRenderer(chatId, message.attachments),
+    providerFailure:
+      message.role === "assistant" ? parseProviderFailureV1(message.providerFailure) : undefined,
+  };
+}
+
 /** Strip private provider protocol and image bytes before a Chat crosses into the renderer. */
 export function chatForRenderer(chat: Chat | null): Chat | null {
   if (!chat) return null;
   const { firstMessageCommit: _privateFirstMessageCommit, ...visibleChat } = chat;
   return {
     ...visibleChat,
-    messages: chat.messages.map((message) => {
-      const { pi: _privatePiProtocol, ...visible } = message;
-      return {
-        ...visible,
-        attachments: attachmentsForRenderer(chat.id, message.attachments),
-        providerFailure:
-          message.role === "assistant"
-            ? parseProviderFailureV1(message.providerFailure)
-            : undefined,
-      };
-    }),
+    messages: chat.messages.map((message) => chatMessageForRenderer(chat.id, message)),
   };
+}
+
+export interface ChatWindowSliceBounds {
+  startIndex: number;
+  endIndex: number;
+  hasOlder: boolean;
+  hasNewer: boolean;
+}
+
+/** Compute the half-open `[startIndex, endIndex)` slice for a cursor window request. */
+export function computeChatWindowSliceBounds(
+  messages: readonly Pick<ChatMessage, "id">[],
+  request?: ChatWindowRequest,
+): ChatWindowSliceBounds {
+  const total = messages.length;
+  const rawLimit = request?.limit ?? DEFAULT_CHAT_WINDOW_LIMIT;
+  const limit = Math.max(
+    1,
+    Math.min(
+      MAX_CHAT_WINDOW_LIMIT,
+      Number.isFinite(rawLimit) ? Math.floor(rawLimit) : DEFAULT_CHAT_WINDOW_LIMIT,
+    ),
+  );
+  if (total === 0) {
+    return { startIndex: 0, endIndex: 0, hasOlder: false, hasNewer: false };
+  }
+
+  let startIndex: number;
+  let endIndex: number;
+  if (request?.before) {
+    const cursorIndex = messages.findIndex((message) => message.id === request.before);
+    if (cursorIndex <= 0) {
+      return {
+        startIndex: 0,
+        endIndex: 0,
+        hasOlder: false,
+        hasNewer: total > 0,
+      };
+    }
+    endIndex = cursorIndex;
+    startIndex = Math.max(0, endIndex - limit);
+  } else if (request?.after) {
+    const cursorIndex = messages.findIndex((message) => message.id === request.after);
+    if (cursorIndex < 0 || cursorIndex >= total - 1) {
+      return {
+        startIndex: total,
+        endIndex: total,
+        hasOlder: total > 0,
+        hasNewer: false,
+      };
+    }
+    startIndex = cursorIndex + 1;
+    endIndex = Math.min(total, startIndex + limit);
+  } else if (request?.around) {
+    const cursorIndex = messages.findIndex((message) => message.id === request.around);
+    if (cursorIndex < 0) {
+      endIndex = total;
+      startIndex = Math.max(0, endIndex - limit);
+    } else {
+      const halfBefore = Math.floor(limit / 2);
+      startIndex = Math.max(0, cursorIndex - halfBefore);
+      endIndex = Math.min(total, startIndex + limit);
+      if (endIndex - startIndex < limit) {
+        startIndex = Math.max(0, endIndex - limit);
+      }
+    }
+  } else if (request?.edge === "oldest") {
+    startIndex = 0;
+    endIndex = Math.min(total, limit);
+  } else {
+    endIndex = total;
+    startIndex = Math.max(0, endIndex - limit);
+  }
+
+  return {
+    startIndex,
+    endIndex,
+    hasOlder: startIndex > 0,
+    hasNewer: endIndex < total,
+  };
+}
+
+export interface ChatWindowProjection {
+  chat: Chat | null;
+  hasOlder: boolean;
+  hasNewer: boolean;
+  totalMessageCount: number;
+  windowStartIndex: number;
+  revision: string;
+}
+
+/**
+ * Project ONLY the requested message slice of `chat` for the renderer.
+ * Does not map messages outside `[startIndex, endIndex)` and does not mutate `chat`.
+ */
+export function chatWindowForRenderer(
+  chat: Chat | null,
+  request?: ChatWindowRequest,
+): ChatWindowProjection {
+  if (!chat) {
+    return {
+      chat: null,
+      hasOlder: false,
+      hasNewer: false,
+      totalMessageCount: 0,
+      windowStartIndex: 0,
+      revision: "0:0",
+    };
+  }
+  const totalMessageCount = chat.messages.length;
+  const bounds = computeChatWindowSliceBounds(chat.messages, request);
+  const {
+    firstMessageCommit: _privateFirstMessageCommit,
+    messages: _allMessages,
+    ...visibleMeta
+  } = chat;
+  const projectedMessages: ChatMessage[] = [];
+  for (let i = bounds.startIndex; i < bounds.endIndex; i++) {
+    projectedMessages.push(chatMessageForRenderer(chat.id, chat.messages[i]!));
+  }
+  const revision = `${chat.updatedAt}:${totalMessageCount}`;
+  return {
+    chat: {
+      ...visibleMeta,
+      messages: projectedMessages,
+    },
+    hasOlder: bounds.hasOlder,
+    hasNewer: bounds.hasNewer,
+    totalMessageCount,
+    windowStartIndex: bounds.startIndex,
+    revision,
+  };
+}
+
+function isAsciiText(text: string): boolean {
+  for (let at = 0; at < text.length; at += 1) {
+    if (text.charCodeAt(at) > 0x7f) return false;
+  }
+  return true;
+}
+
+function foldSearchText(original: string): string {
+  if (isAsciiText(original)) return original.toLowerCase();
+  let folded = "";
+  for (let at = 0; at < original.length; ) {
+    const ch = String.fromCodePoint(original.codePointAt(at)!);
+    const lower = ch.toLocaleLowerCase();
+    folded += lower === "ς" ? "σ" : lower;
+    at += ch.length;
+  }
+  return folded;
+}
+
+/**
+ * Case-insensitive search across all visible messages in a chat transcript.
+ * Returns message-level match positions without mutating `chat`.
+ */
+export function searchChatMessages(
+  chat: Chat | null,
+  query: string,
+  limit = DEFAULT_CHAT_SEARCH_LIMIT,
+): ChatSearchResponse {
+  const needle = foldSearchText(query);
+  if (!chat || !needle.trim()) {
+    return { totalMatches: 0, truncated: false, matches: [] };
+  }
+  const cap = Math.max(
+    1,
+    Math.min(
+      DEFAULT_CHAT_SEARCH_LIMIT,
+      Number.isFinite(limit) ? Math.floor(limit) : DEFAULT_CHAT_SEARCH_LIMIT,
+    ),
+  );
+  const matches: ChatSearchMatch[] = [];
+  let truncated = false;
+
+  for (let messageIndex = 0; messageIndex < chat.messages.length; messageIndex++) {
+    const message = chat.messages[messageIndex]!;
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    let matchIndexInMessage = 0;
+    const contentFolded = foldSearchText(message.content);
+    for (
+      let at = contentFolded.indexOf(needle);
+      at >= 0;
+      at = contentFolded.indexOf(needle, at + needle.length)
+    ) {
+      if (matches.length >= cap) {
+        truncated = true;
+        return { totalMatches: matches.length, truncated, matches };
+      }
+      matches.push({
+        messageId: message.id,
+        messageIndex,
+        matchIndexInMessage,
+      });
+      matchIndexInMessage += 1;
+    }
+    if (
+      message.role === "assistant" &&
+      typeof message.reasoning === "string" &&
+      message.reasoning
+    ) {
+      const reasoningFolded = foldSearchText(message.reasoning);
+      for (
+        let at = reasoningFolded.indexOf(needle);
+        at >= 0;
+        at = reasoningFolded.indexOf(needle, at + needle.length)
+      ) {
+        if (matches.length >= cap) {
+          truncated = true;
+          return { totalMatches: matches.length, truncated, matches };
+        }
+        matches.push({
+          messageId: message.id,
+          messageIndex,
+          matchIndexInMessage,
+        });
+        matchIndexInMessage += 1;
+      }
+    }
+  }
+
+  return { totalMatches: matches.length, truncated, matches };
 }
 
 function boundedString(

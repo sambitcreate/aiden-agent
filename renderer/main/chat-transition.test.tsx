@@ -904,7 +904,7 @@ test("sidebar prefetches a chat before the click so the pane does not blank", ()
   assert.match(sidebar, /const prefetchChat = React\.useCallback\(/u);
   assert.match(
     sidebar,
-    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.get\(id\),/u,
+    /qc\.prefetchQuery\(\{\s*queryKey: queryKeys\.chat\(id\),\s*queryFn: \(\) => chatsApi\.getWindow\(id, \{ edge: "newest" \}\),/u,
   );
   assert.match(sidebar, /dispatchRef\.current\.prefetchChat\(chat\.id\)/u);
   assert.match(sidebar, /onPointerEnter=\{onPointerEnterOrFocus\}/u);

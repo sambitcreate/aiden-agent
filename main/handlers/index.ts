@@ -87,6 +87,8 @@ const CHAT_READ_CHANNELS = [
   "chats:triage",
   "chats:list",
   "chats:get",
+  "chats:getWindow",
+  "chats:search",
 ] as const;
 
 const CHAT_HISTORY_CHANNELS = [

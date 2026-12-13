@@ -559,3 +559,278 @@ test("AssistantResponse caches activityTimelineFragment for unchanged activity g
   assert.ok(view.container.querySelector(".activity-feed") === firstFeed);
   assert.equal(mutations, 0, "unchanged earlier activity group undergoes zero DOM mutations");
 });
+
+test("MessageList windowed paging loads older/newer pages, preserves PrependScrollAnchor, and handles Home without mounting 1,000 messages", async () => {
+  installBotTestIpc({
+    "settings:get": () => null,
+    "app:renderer-ready": () => null,
+    "shortcut:get": () => null,
+  });
+  const all1000 = longChat(1000);
+  const {
+    LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+    LOCAL_CHAT_WINDOW_PAGE_SIZE,
+    mergeNewerLocalWindow,
+    mergeOlderLocalWindow,
+    replaceLocalWindow,
+    trimChatToTailWindow,
+  } = await import("../lib/chat-window");
+
+  // Verify sliding window eviction at 150-message cap (3 pages of 50).
+  let chatState = replaceLocalWindow({
+    chat: {
+      id: "chat-1000",
+      title: "Long",
+      createdAt: 1,
+      updatedAt: 1000,
+      messages: all1000.slice(950, 1000),
+    },
+    hasOlder: true,
+    hasNewer: false,
+    totalMessageCount: 1000,
+    revision: "1000:1000",
+  });
+  assert.equal(chatState.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE);
+  assert.equal(chatState.windowHasOlder, true);
+  assert.equal(chatState.windowHasNewer, false);
+
+  // Page upward 3 times -> 100, 150, then 150 (evicting newest 50).
+  for (const [start, end] of [
+    [900, 950],
+    [850, 900],
+    [800, 850],
+  ] as const) {
+    chatState = mergeOlderLocalWindow(
+      chatState,
+      {
+        chat: { ...chatState, messages: all1000.slice(start, end) },
+        hasOlder: start > 0,
+        hasNewer: end < 1000,
+        totalMessageCount: 1000,
+        revision: "1000:1000",
+      },
+      LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+    );
+  }
+  assert.equal(chatState.messages.length, LOCAL_CHAT_MAX_WINDOW_MESSAGES);
+  assert.equal(chatState.messages[0]!.id, "msg-800");
+  assert.equal(chatState.messages[chatState.messages.length - 1]!.id, "msg-949");
+  assert.equal(chatState.windowHasNewer, true, "evicting newest page sets windowHasNewer");
+
+  // Page downward -> evicts oldest 50.
+  chatState = mergeNewerLocalWindow(
+    chatState,
+    {
+      chat: { ...chatState, messages: all1000.slice(950, 1000) },
+      hasOlder: true,
+      hasNewer: false,
+      totalMessageCount: 1000,
+      revision: "1000:1000",
+    },
+    LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+  );
+  assert.equal(chatState.messages.length, LOCAL_CHAT_MAX_WINDOW_MESSAGES);
+  assert.equal(chatState.messages[0]!.id, "msg-850");
+  assert.equal(chatState.messages[chatState.messages.length - 1]!.id, "msg-999");
+  assert.equal(chatState.windowHasOlder, true);
+  assert.equal(chatState.windowHasNewer, false);
+
+  // Trimming inactive chat drops to newest 50.
+  const trimmed = trimChatToTailWindow(chatState, LOCAL_CHAT_WINDOW_PAGE_SIZE)!;
+  assert.equal(trimmed.messages.length, LOCAL_CHAT_WINDOW_PAGE_SIZE);
+  assert.equal(trimmed.messages[0]!.id, "msg-950");
+  assert.equal(trimmed.windowHasOlder, true);
+
+  // Verify MessageList scroll-top -> onLoadOlder + PrependScrollAnchor, scroll-bottom -> onLoadNewer, Home -> onJumpToOldest.
+  let olderLoads = 0;
+  let newerLoads = 0;
+  let oldestJumps = 0;
+  const pageNewest = all1000.slice(970, 1000);
+  const pageWithOlder = all1000.slice(950, 1000);
+
+  const view = render(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-windowed-ui"
+        messages={pageNewest}
+        hasOlder
+        hasNewer
+        onLoadOlder={() => {
+          olderLoads += 1;
+        }}
+        onLoadNewer={() => {
+          newerLoads += 1;
+        }}
+        onJumpToOldest={() => {
+          oldestJumps += 1;
+        }}
+        streamingText={null}
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={null}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+
+  const scroller = view.container.querySelector<HTMLElement>("[data-scroll-top]")!;
+  let fakeScrollTop = 100;
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+  Object.defineProperty(scroller, "scrollHeight", {
+    configurable: true,
+    get: () => 1200 + Math.max(0, scroller.querySelectorAll("[data-live-item]").length - 30) * 40,
+  });
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get: () => fakeScrollTop,
+    set: (value: number) => {
+      fakeScrollTop = value;
+    },
+  });
+
+  // Near top triggers onLoadOlder.
+  fireEvent.scroll(scroller);
+  assert.equal(olderLoads, 1);
+
+  // Async prepend of 20 older messages preserves scrollTop via PrependScrollAnchor (+800px).
+  view.rerender(
+    <ScrollArea focusRegion="chat">
+      <MessageList
+        chatId="chat-windowed-ui"
+        messages={pageWithOlder}
+        hasOlder
+        hasNewer
+        onLoadOlder={() => {
+          olderLoads += 1;
+        }}
+        onLoadNewer={() => {
+          newerLoads += 1;
+        }}
+        onJumpToOldest={() => {
+          oldestJumps += 1;
+        }}
+        streamingText={null}
+        streamingReasoning={null}
+        timeline={null}
+        liveSubagents={[]}
+        subagentsEnabled={false}
+        onOpenSubagent={() => undefined}
+        agentActivity={null}
+        error={null}
+      />
+    </ScrollArea>,
+  );
+  assert.equal(
+    fakeScrollTop,
+    900,
+    "PrependScrollAnchor shifts scrollTop by +800px on async prepend",
+  );
+
+  // Near bottom when hasNewer triggers onLoadNewer.
+  fakeScrollTop = 1200 + 20 * 40 - 600 - 50;
+  fireEvent.scroll(scroller);
+  assert.equal(newerLoads, 1);
+
+  // Pressing Home triggers onJumpToOldest without mounting all 1,000 messages.
+  fireEvent.keyDown(scroller, { key: "Home" });
+  assert.equal(oldestJumps, 1);
+  assert.equal(fakeScrollTop, 0);
+  assert.ok(scroller.querySelectorAll("[data-live-item]").length <= 50);
+  cleanup();
+});
+
+test("useChat invokes chats:getWindow and trims inactive chats across 10 long chats", async () => {
+  const { useChat, queryKeys } = await import("../lib/queries");
+  const windowCalls: unknown[][] = [];
+  const full1000 = longChat(1000);
+
+  installBotTestIpc({
+    "chats:getWindow": (id: unknown, req: unknown) => {
+      windowCalls.push([id, req]);
+      const limit = (req as { limit?: number } | undefined)?.limit ?? 50;
+      return {
+        chat: {
+          id: String(id),
+          title: `Chat ${String(id)}`,
+          createdAt: 1,
+          updatedAt: 1000,
+          messages: full1000.slice(1000 - limit, 1000),
+        },
+        hasOlder: true,
+        hasNewer: false,
+        totalMessageCount: 1000,
+        windowStartIndex: 1000 - limit,
+        revision: "1000:1000",
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    },
+  });
+
+  const queryClient = createTestQueryClient();
+  function ChatReader({ id }: { id: string }) {
+    const query = useChat(id);
+    return <div data-count={query.data?.messages.length ?? 0}>{query.data?.id ?? "loading"}</div>;
+  }
+
+  try {
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <ChatReader id="chat-0" />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => assert.equal(view.container.textContent, "chat-0"));
+
+    // Simulate chat-0 having paged to 150 messages, then switch across 10 long chats.
+    for (let i = 0; i < 10; i++) {
+      const id = `chat-${i}`;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <ChatReader id={id} />
+        </QueryClientProvider>,
+      );
+      await waitFor(() => assert.equal(view.container.textContent, id));
+      queryClient.setQueryData(queryKeys.chat(id), {
+        id,
+        title: `Chat ${id}`,
+        createdAt: 1,
+        updatedAt: 1000,
+        messages: full1000.slice(850, 1000),
+        windowHasOlder: true,
+        windowHasNewer: false,
+        totalMessageCount: 1000,
+      });
+    }
+
+    // Switch one more time so chat-0..chat-9 are all inactive and trimmed.
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <ChatReader id="chat-final" />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => assert.equal(view.container.textContent, "chat-final"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    assert.ok(windowCalls.length >= 10, "each chat open invoked chats:getWindow");
+    for (let i = 0; i < 10; i++) {
+      const cached = queryClient.getQueryData<{ messages: unknown[]; windowHasOlder?: boolean }>(
+        queryKeys.chat(`chat-${i}`),
+      );
+      assert.ok(cached, `chat-${i} remains in cache`);
+      assert.ok(
+        cached.messages.length <= 50,
+        `inactive chat-${i} trimmed to <= 50 messages (got ${cached.messages.length})`,
+      );
+      assert.equal(cached.windowHasOlder, true);
+    }
+  } finally {
+    cleanup();
+    queryClient.clear();
+  }
+});

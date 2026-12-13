@@ -182,7 +182,7 @@ function RootContent() {
           // never observe the provisional cache entry.
           await queryClient.fetchQuery({
             queryKey: chatKey,
-            queryFn: () => chatsApi.get(chatId),
+            queryFn: () => chatsApi.getWindow(chatId, { edge: "newest" }),
             staleTime: 0,
           });
         },
@@ -684,7 +684,7 @@ function RootContent() {
             if (isChatCacheDeleted(chatId)) return;
             await queryClient.fetchQuery({
               queryKey: chatKey,
-              queryFn: () => chatsApi.get(chatId),
+              queryFn: () => chatsApi.getWindow(chatId, { edge: "newest" }),
               staleTime: 0,
             });
             await queryClient.invalidateQueries({ queryKey: queryKeys.chats });

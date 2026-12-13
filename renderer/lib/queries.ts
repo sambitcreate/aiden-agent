@@ -7,8 +7,15 @@ import {
   replaceEqualDeep,
   useQueries,
   useQuery,
+  useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
+import {
+  LOCAL_CHAT_INACTIVE_GC_TIME_MS,
+  LOCAL_CHAT_MAX_WINDOW_MESSAGES,
+  LOCAL_CHAT_WINDOW_PAGE_SIZE,
+  trimChatToTailWindow,
+} from "./chat-window";
 import {
   chatsApi,
   gitApi,
@@ -43,7 +50,10 @@ export async function installAppendedChatSnapshot(
 ): Promise<void> {
   const chatKey = queryKeys.chat(chatId);
   await queryClient.cancelQueries({ queryKey: chatKey, exact: true });
-  queryClient.setQueryData(chatKey, updated);
+  queryClient.setQueryData(
+    chatKey,
+    trimChatToTailWindow(updated, LOCAL_CHAT_MAX_WINDOW_MESSAGES) ?? updated,
+  );
 }
 
 /**
@@ -567,6 +577,7 @@ function isChatRecentlyPromoted(chatId: string | undefined): boolean {
 }
 
 export function useChat(id: string | undefined) {
+  const queryClient = useQueryClient();
   useEffect(() => {
     if (!id) return undefined;
     promotedChatSubscribers.set(id, (promotedChatSubscribers.get(id) ?? 0) + 1);
@@ -576,23 +587,39 @@ export function useChat(id: string | undefined) {
       else promotedChatSubscribers.delete(id);
       // Defer one microtask so React StrictMode's simulated unmount -> remount
       // cycle (and secondary `useChat` callers like `useDesignMode`) does not
-      // wipe the marker before the real mount observes it.
+      // wipe the marker or trim the active chat before the real mount observes it.
       queueMicrotask(() => {
-        if (!promotedChatSubscribers.has(id)) recentlyPromotedChats.delete(id);
+        if (!promotedChatSubscribers.has(id)) {
+          recentlyPromotedChats.delete(id);
+          // Trim inactive chats to at most the newest tail page so switching
+          // across long chats does not retain multi-page transcripts in memory.
+          const key = queryKeys.chat(id);
+          const existing = queryClient.getQueryData<Chat | null>(key);
+          if (existing && existing.messages.length > LOCAL_CHAT_WINDOW_PAGE_SIZE) {
+            queryClient.setQueryData<Chat | null>(
+              key,
+              trimChatToTailWindow(existing, LOCAL_CHAT_WINDOW_PAGE_SIZE) ?? null,
+            );
+          }
+        }
       });
     };
-  }, [id]);
+  }, [id, queryClient]);
   const promotedFresh = isChatRecentlyPromoted(id);
   return useQuery({
     queryKey: id ? queryKeys.chat(id) : ["chat", "none"],
-    queryFn: () => (id ? chatsApi.get(id) : Promise.resolve(null)),
+    queryFn: () =>
+      id
+        ? chatsApi.getWindow(id, { edge: "newest", limit: LOCAL_CHAT_WINDOW_PAGE_SIZE })
+        : Promise.resolve(null),
     enabled: Boolean(id),
     // Revisiting a chat re-reads it (the streaming and settlement paths keep
     // the open chat current; focus no longer resends it). Only the immediate
     // draft -> live handoff treats the just-seeded snapshot as fresh so
     // switching `useChat(undefined)` -> `useChat(chatId)` avoids a redundant
-    // `chats:get` IPC. Leaving the chat clears the marker so revisiting re-reads.
+    // `chats:getWindow` IPC. Leaving the chat clears the marker so revisiting re-reads.
     staleTime: promotedFresh ? RECENTLY_PROMOTED_CHAT_TTL_MS : 0,
+    gcTime: LOCAL_CHAT_INACTIVE_GC_TIME_MS,
   });
 }
 

@@ -42,7 +42,7 @@ export function useObservedLocalRun(
           // A competing read cancelling this one rejects; the observer retries.
           const chat = await queryClient.fetchQuery({
             queryKey: chatKey,
-            queryFn: () => chatsApi.get(target.chatId),
+            queryFn: () => chatsApi.getWindow(target.chatId, { edge: "newest" }),
             staleTime: 0,
           });
           void queryClient.invalidateQueries({ queryKey: queryKeys.chats });

@@ -2573,3 +2573,137 @@ test("listSummaryMetadata returns defensive copies across cached reads and refre
   const third = await store.listSummaryMetadata();
   assert.equal(third[0]?.title, "Updated summary");
 });
+
+test("chatCache enforces configured byte budget across 10 long chats and readWithImageReferencesReadOnly avoids cloning cached chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-cache-bytes-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const maxBytes = 60_000;
+  const store = createChatStore(async () => directory, undefined, {
+    chatReadCacheMaxBytes: maxBytes,
+  });
+
+  const payloadText = "x".repeat(6_000);
+  const ids: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const created = await store.create({ title: `Long chat ${i}` });
+    await store.appendMessage(created.id, {
+      id: `m-${i}`,
+      role: "user",
+      content: payloadText,
+      createdAt: 1000 + i,
+    });
+    ids.push(created.id);
+  }
+
+  for (const id of ids) {
+    assert.ok(await store.getWithImageReferences(id));
+    const stats = store.getCacheStats();
+    assert.ok(
+      stats.bytes <= maxBytes,
+      `chatCache retained ${stats.bytes} bytes which exceeds maxBytes=${maxBytes}`,
+    );
+  }
+  assert.ok(
+    store.getCacheStats().entries < 10,
+    "byte budget evicted earlier chats well below the 32-entry count limit",
+  );
+
+  // Verify readWithImageReferencesReadOnly reuses the exact cached object without structuredClone.
+  const hotId = ids[ids.length - 1]!;
+  let ref1: unknown = null;
+  let ref2: unknown = null;
+  await store.readWithImageReferencesReadOnly(hotId, (chat) => {
+    ref1 = chat;
+  });
+  await store.readWithImageReferencesReadOnly(hotId, (chat) => {
+    ref2 = chat;
+  });
+  assert.ok(ref1 !== null);
+  assert.equal(ref1, ref2, "readWithImageReferencesReadOnly avoids structuredClone on cache hits");
+});
+
+test("readChatWindowForRenderer and searchChatForRenderer slice and search a 1,000-message chat without mapping the full transcript", async (t) => {
+  const { readChatWindowForRenderer, searchChatForRenderer } = await import("./chat-read.js");
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-window-1000-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const created = await store.create({ title: "1000-turn chat" });
+  const chatPath = path.join(directory, `${created.id}.json`);
+  const raw = JSON.parse(await fs.readFile(chatPath, "utf8")) as Record<string, unknown>;
+  const messages = Array.from({ length: 1_000 }, (_, i) => ({
+    id: `msg-${i}`,
+    role: i % 2 === 0 ? "user" : "assistant",
+    content: i === 12 ? "Early turn contains NEEDLE_ALPHA token" : `Turn ${i} body`,
+    createdAt: 10_000 + i,
+  }));
+  await fs.writeFile(chatPath, JSON.stringify({ ...raw, updatedAt: 20_000, messages }));
+
+  const deps = {
+    chatStore: store,
+    llmClient: {
+      isChatOwnedByInactiveRenderer: () => false,
+      isChatBusy: () => false,
+      waitForChatIdle: async () => true,
+    },
+    displayImageArtifactStore: {
+      availability: () => ({ available: true as const }),
+      hasPending: async () => false,
+    },
+    generativeUiArtifactStore: {
+      availability: () => ({ available: true as const }),
+      hasPending: async () => false,
+    },
+  };
+
+  // Initial newest window returns at most 50 messages (950..999).
+  const newest = await readChatWindowForRenderer(deps, created.id);
+  assert.equal(newest.chat?.messages.length, 50);
+  assert.equal(newest.chat?.messages[0]?.id, "msg-950");
+  assert.equal(newest.chat?.messages[49]?.id, "msg-999");
+  assert.equal(newest.hasOlder, true);
+  assert.equal(newest.hasNewer, false);
+  assert.equal(newest.totalMessageCount, 1_000);
+
+  // Page older with before cursor -> 900..949.
+  const older = await readChatWindowForRenderer(deps, created.id, {
+    before: "msg-950",
+    limit: 50,
+  });
+  assert.equal(older.chat?.messages.length, 50);
+  assert.equal(older.chat?.messages[0]?.id, "msg-900");
+  assert.equal(older.chat?.messages[49]?.id, "msg-949");
+  assert.equal(older.hasOlder, true);
+  assert.equal(older.hasNewer, true);
+
+  // Page newer with after cursor -> 950..999.
+  const newer = await readChatWindowForRenderer(deps, created.id, {
+    after: "msg-949",
+    limit: 50,
+  });
+  assert.equal(newer.chat?.messages.length, 50);
+  assert.equal(newer.chat?.messages[0]?.id, "msg-950");
+  assert.equal(newer.hasNewer, false);
+
+  // Edge oldest (Home jump) -> 0..49.
+  const oldest = await readChatWindowForRenderer(deps, created.id, { edge: "oldest", limit: 50 });
+  assert.equal(oldest.chat?.messages.length, 50);
+  assert.equal(oldest.chat?.messages[0]?.id, "msg-0");
+  assert.equal(oldest.hasOlder, false);
+  assert.equal(oldest.hasNewer, true);
+
+  // Search finds unloaded match in msg-12, then around cursor loads window containing msg-12.
+  const search = await searchChatForRenderer({ chatStore: store }, created.id, "needle_alpha");
+  assert.equal(search.totalMatches, 1);
+  assert.equal(search.truncated, false);
+  assert.deepEqual(search.matches, [
+    { messageId: "msg-12", messageIndex: 12, matchIndexInMessage: 0 },
+  ]);
+
+  const jumped = await readChatWindowForRenderer(deps, created.id, {
+    around: "msg-12",
+    limit: 50,
+  });
+  assert.equal(jumped.chat?.messages.length, 50);
+  assert.ok(jumped.chat?.messages.some((m) => m.id === "msg-12"));
+});
