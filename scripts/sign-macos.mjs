@@ -42,6 +42,7 @@ const MINIMAL_ENTITLEMENT_HELPERS = Object.freeze([
   "aiden-subagent-run-store",
   "aiden-worktree-remover",
   "aiden-worktree-file-io",
+  "opencode-pty",
 ]);
 
 function minimalEntitlementHelperPaths(app) {

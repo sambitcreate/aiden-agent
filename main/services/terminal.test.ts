@@ -19,6 +19,16 @@ import {
   type ForegroundState,
 } from "./terminal.js";
 import type { RendererDocumentOwner } from "./renderer-document-owner.js";
+import {
+  OpencodePtyDaemonError,
+  type DaemonAttachment,
+  type DaemonHandoffDescriptor,
+  type DaemonProcessInfo,
+  type DaemonSnapshotResult,
+  type DaemonStreamEvent,
+  type DaemonSubscribeInput,
+  type OpencodePtyDaemonClient,
+} from "./opencode-pty-daemon.js";
 import { deferred } from "../shared/async-test-support.js";
 
 function ownerState(documentId = "document-1", id = 42) {
@@ -1097,7 +1107,10 @@ test("bursty pty output reaches the renderer in few ordered messages and a bound
   const snapshot = service.snapshot(session.id, owner.owner);
   assert.equal(snapshot.buffer.length, 200_000);
   assert.ok(snapshot.buffer.endsWith("END"));
-  const last = owner.sent[owner.sent.length - 1]!.payload as { sequence: number; data: string };
+  const last = owner.sent[owner.sent.length - 1]!.payload as {
+    sequence: number;
+    data: string;
+  };
   assert.equal(snapshot.sequence, last.sequence);
   assert.ok(last.data.endsWith("END"));
 
@@ -1520,7 +1533,12 @@ test("the foreground state comes from ps, with Linux CPU time from /proc", async
       throw new Error("/proc read on macOS");
     }),
   );
-  assert.deepEqual(mac, { group: 4242, running: false, children: 0, cpuMs: 500 });
+  assert.deepEqual(mac, {
+    group: 4242,
+    running: false,
+    children: 0,
+    cpuMs: 500,
+  });
   assert.deepEqual(
     await readForegroundState(
       4242,
@@ -1719,4 +1737,380 @@ test("foregroundTimer pauses when no owner window is active and resumes/polls pr
   service.close(info.id, owner);
   child.emitExit(0);
   assert.equal(activityListenersRemoved, 1);
+});
+
+function createFakeDaemon() {
+  let nextId = 1;
+  let nextPid = 50_000;
+  let handoffAdopted = false;
+  let handoffPrepared = 0;
+  let shutdownCalled = 0;
+  let createError: Error | null = null;
+  const processes = new Map<number, DaemonProcessInfo>();
+  const checkpoints = new Map<number, Buffer>();
+  const subscribers = new Map<number, Set<DaemonSubscribeInput>>();
+  const inputs: Array<{ id: number; data: string }> = [];
+  const resizes: Array<{
+    id: number;
+    cols: number;
+    rows: number;
+    attachmentId?: string;
+  }> = [];
+  const terminated: number[] = [];
+
+  const daemon: OpencodePtyDaemonClient = {
+    adoptHandoffIfPresent: async () => {
+      handoffAdopted = true;
+      return true;
+    },
+    createPty: async (options) => {
+      if (createError) throw createError;
+      const id = nextId++;
+      const pid = nextPid++;
+      const record: DaemonProcessInfo = {
+        id,
+        mode: "pty",
+        group_id: options.groupId,
+        command: [options.program, ...options.args],
+        cwd: options.cwd,
+        pid,
+        lifecycle: { status: "running" },
+        output_head: 0,
+        output_tail: 0,
+        started_at: Date.now(),
+        pty: {
+          title: options.title,
+          user_title: null,
+          cols: options.cols,
+          rows: options.rows,
+          foreground_process: null,
+        },
+      };
+      processes.set(id, record);
+      checkpoints.set(id, Buffer.alloc(0));
+      return record;
+    },
+    listPtys: async (groupId) =>
+      [...processes.values()].filter((p) => !groupId || p.group_id === groupId),
+    getPty: async (id) => processes.get(id) ?? null,
+    input: async (id, _attachmentId, _cols, _rows, data) => {
+      inputs.push({ id, data: data.toString("utf8") });
+    },
+    resize: async (id, cols, rows, attachmentId) => {
+      resizes.push({ id, cols, rows, attachmentId });
+      const proc = processes.get(id);
+      if (proc?.pty) {
+        processes.set(id, { ...proc, pty: { ...proc.pty, cols, rows } });
+      }
+    },
+    snapshot: async (id): Promise<DaemonSnapshotResult> => {
+      const proc = processes.get(id);
+      if (!proc) throw new Error(`Unknown PTY ${id}`);
+      const checkpoint = checkpoints.get(id) ?? Buffer.alloc(0);
+      return {
+        process: proc,
+        text: checkpoint.toString("utf8"),
+        checkpoint,
+        cursorX: 0,
+        cursorY: 0,
+      };
+    },
+    subscribe: async (id, input): Promise<DaemonAttachment> => {
+      const proc = processes.get(id);
+      if (!proc) throw new Error(`Unknown PTY ${id}`);
+      const set = subscribers.get(id) ?? new Set<DaemonSubscribeInput>();
+      set.add(input);
+      subscribers.set(id, set);
+      return {
+        process: proc,
+        role: input.role,
+        generation: 1,
+        replay: {
+          requestedOffset: input.cursor,
+          availableOffset: 0,
+          endOffset: proc.output_tail,
+          truncated: false,
+          data: Buffer.alloc(0),
+        },
+        activate: () => {},
+        detach: () => {
+          set.delete(input);
+        },
+      };
+    },
+    terminate: async (id) => {
+      terminated.push(id);
+      const proc = processes.get(id);
+      if (proc) {
+        processes.set(id, {
+          ...proc,
+          lifecycle: { status: "exited", exit_code: 0 },
+        });
+      }
+      const event: DaemonStreamEvent = {
+        type: "exited",
+        exitCode: 0,
+        signal: null,
+        finalOffset: proc?.output_tail ?? 0,
+      };
+      for (const h of [...(subscribers.get(id) ?? [])]) {
+        h.onEvent(event);
+        h.onEnd();
+      }
+    },
+    prepareHandoff: async (): Promise<DaemonHandoffDescriptor | null> => {
+      handoffPrepared += 1;
+      return {
+        version: 1,
+        directory: "/tmp/fake-daemon",
+        instanceId: "fake-instance",
+        ticket: "fake-ticket",
+        expiresAt: Date.now() + 120_000,
+      };
+    },
+    shutdown: async () => {
+      shutdownCalled += 1;
+      for (const [id, proc] of [...processes.entries()]) {
+        processes.set(id, {
+          ...proc,
+          lifecycle: { status: "exited", exit_code: 0 },
+        });
+      }
+    },
+  };
+
+  return {
+    daemon,
+    processes,
+    checkpoints,
+    inputs,
+    resizes,
+    terminated,
+    setCreateError: (err: Error | null) => {
+      createError = err;
+    },
+    wasHandoffAdopted: () => handoffAdopted,
+    handoffPreparedCount: () => handoffPrepared,
+    shutdownCount: () => shutdownCalled,
+    emitOutput: (id: number, text: string) => {
+      const buf = Buffer.from(text, "utf8");
+      const prev = checkpoints.get(id) ?? Buffer.alloc(0);
+      const next = Buffer.concat([prev, buf]);
+      checkpoints.set(id, next);
+      const proc = processes.get(id);
+      if (proc) {
+        processes.set(id, { ...proc, output_tail: next.length });
+      }
+      const event: DaemonStreamEvent = {
+        type: "output",
+        start: prev.length,
+        end: next.length,
+        data: buf,
+      };
+      for (const h of [...(subscribers.get(id) ?? [])]) {
+        h.onEvent(event);
+      }
+    },
+    emitForeground: (id: number, foregroundProcess: string | null) => {
+      const proc = processes.get(id);
+      if (proc?.pty) {
+        processes.set(id, {
+          ...proc,
+          pty: { ...proc.pty, foreground_process: foregroundProcess },
+        });
+      }
+      const event: DaemonStreamEvent = {
+        type: "foreground_process_changed",
+        process: foregroundProcess,
+      };
+      for (const h of [...(subscribers.get(id) ?? [])]) {
+        h.onEvent(event);
+      }
+    },
+  };
+}
+
+test("daemon-backed terminal creates, streams output, handles foreground events, resizes, and closes cleanly", async () => {
+  const fake = createFakeDaemon();
+  const observed: Array<{ workspaceId: string; data: string }> = [];
+  const owner = ownerState("doc-daemon-1", 101);
+  const service = new TerminalService({
+    prepareSpawnHelper: async () => undefined,
+    shellCandidates: () => ["/bin/sh"],
+    shellIsExecutable: () => true,
+    spawnPty: (() => {
+      throw new Error("node-pty should not be used when daemon is healthy");
+    }) as typeof spawn,
+  });
+  service.installDaemon(fake.daemon);
+  service.setOutputObserver((workspaceId, data) => observed.push({ workspaceId, data }));
+  assert.equal(await service.adoptHandoff(), true);
+  assert.equal(fake.wasHandoffAdopted(), true);
+
+  const info = await service.create("ws-daemon", "/tmp", owner.owner);
+  assert.ok(info.id.startsWith("pty-"));
+  assert.equal(info.workspaceId, "ws-daemon");
+  assert.equal(service.shellPids().length, 1);
+
+  const daemonId = Number(info.id.slice("pty-".length));
+  fake.emitOutput(daemonId, "hello from daemon\r\n");
+  await new Promise((r) => setTimeout(r, 40));
+
+  const snap = service.snapshot(info.id, owner.owner);
+  assert.match(snap.buffer, /hello from daemon/u);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0]?.workspaceId, "ws-daemon");
+
+  await service.write(info.id, "ls -la\r", owner.owner);
+  assert.deepEqual(fake.inputs, [{ id: daemonId, data: "ls -la\r" }]);
+
+  await service.resize(info.id, 140, 40, owner.owner);
+  assert.equal(fake.resizes[0]?.cols, 140);
+  assert.equal(fake.resizes[0]?.rows, 40);
+
+  fake.emitForeground(daemonId, "/usr/bin/vite");
+  assert.equal(await service.foregroundCommand(info.id, owner.owner), "vite");
+  assert.ok(
+    owner.sent.some(
+      (entry) =>
+        entry.channel === "terminal:activity" &&
+        (entry.payload as { command: string | null }).command === "vite",
+    ),
+  );
+
+  fake.emitForeground(daemonId, "/bin/sh");
+  assert.equal(await service.foregroundCommand(info.id, owner.owner), null);
+
+  service.close(info.id, owner.owner);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(fake.terminated, [daemonId]);
+  assert.ok(owner.sent.some((entry) => entry.channel === "terminal:exit"));
+});
+
+test("renderer reload or crash detaches daemon PTY without killing it, and reattaches with VT checkpoint", async () => {
+  const fake = createFakeDaemon();
+  const owner1 = ownerState("doc-1", 201);
+  const service = new TerminalService({
+    prepareSpawnHelper: async () => undefined,
+    shellCandidates: () => ["/bin/sh"],
+    shellIsExecutable: () => true,
+  });
+  service.installDaemon(fake.daemon);
+
+  const info = await service.create("ws-reload", "/tmp", owner1.owner);
+  const daemonId = Number(info.id.slice("pty-".length));
+  fake.emitOutput(daemonId, "dev server ready on :5173\r\n");
+
+  // Simulate renderer reload / crash: detachForWebContents must NOT terminate daemon PTY.
+  service.detachForWebContents(owner1.owner.id);
+  assert.equal(fake.terminated.length, 0);
+
+  // Also verify surviving sessions can be listed.
+  const surviving = await service.listForWorkspace("ws-reload");
+  assert.equal(surviving.length, 1);
+  assert.equal(surviving[0]?.id, info.id);
+
+  // Reattach from a fresh renderer document.
+  const owner2 = ownerState("doc-2", 202);
+  const attached = await service.attach(info.id, "ws-reload", owner2.owner);
+  assert.equal(attached.session.id, info.id);
+  assert.match(attached.snapshot.buffer, /dev server ready on :5173/u);
+
+  // Subsequent live output flows to owner2.
+  fake.emitOutput(daemonId, "GET / 200 OK\r\n");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.match(service.snapshot(info.id, owner2.owner).buffer, /GET \/ 200 OK/u);
+
+  // Invalid attach requests fail cleanly.
+  await assert.rejects(() => service.attach("not-a-daemon-id", "ws-reload", owner2.owner));
+  await assert.rejects(() => service.attach(info.id, "wrong-workspace", owner2.owner));
+  owner2.destroy();
+  await assert.rejects(() => service.attach(info.id, "ws-reload", owner2.owner));
+  assert.equal(fake.terminated.length, 0);
+});
+
+test("closeForWorkspaceAndWait terminates detached daemon PTYs, while prepareRestartHandoff preserves them and shutdown stops daemon", async () => {
+  const fake = createFakeDaemon();
+  const owner = ownerState("doc-ws", 301);
+  const service = new TerminalService({
+    prepareSpawnHelper: async () => undefined,
+    shellCandidates: () => ["/bin/sh"],
+    shellIsExecutable: () => true,
+  });
+  service.installDaemon(fake.daemon);
+
+  const info = await service.create("ws-cleanup", "/tmp", owner.owner);
+  const daemonId = Number(info.id.slice("pty-".length));
+  service.detachForWebContents(owner.owner.id);
+
+  await service.closeForWorkspaceAndWait("ws-cleanup");
+  assert.deepEqual(fake.terminated, [daemonId]);
+
+  // Restart handoff preserves daemon PTYs; full quit shutdown stops daemon.
+  const info2 = await service.create("ws-handoff", "/tmp", owner.owner);
+  const handoff = await service.prepareRestartHandoff();
+  assert.equal(handoff?.ticket, "fake-ticket");
+  assert.equal(fake.handoffPreparedCount(), 1);
+  assert.equal(fake.shutdownCount(), 0);
+  assert.equal((await service.listForWorkspace("ws-handoff")).length, 1);
+
+  await service.shutdown();
+  assert.equal(fake.shutdownCount(), 1);
+  assert.equal((await service.listForWorkspace("ws-handoff")).length, 0);
+  void info2;
+});
+
+test("daemon startup or protocol failure falls back cleanly to in-process node-pty with diagnostics", async () => {
+  const fake = createFakeDaemon();
+  fake.setCreateError(
+    new OpencodePtyDaemonError(
+      "protocol",
+      "opencode-pty daemon protocol mismatch: expected 9, got 8",
+    ),
+  );
+  const fallbacks: unknown[] = [];
+  const child = fakePty(77_777);
+  const owner = ownerState("doc-fallback", 401);
+  const service = new TerminalService({
+    prepareSpawnHelper: async () => undefined,
+    shellCandidates: () => ["/bin/sh"],
+    shellIsExecutable: () => true,
+    spawnPty: (() => child.pty) as typeof spawn,
+  });
+  service.installDaemon(fake.daemon, (error) => fallbacks.push(error));
+
+  const info = await service.create("ws-fallback", "/tmp", owner.owner);
+  assert.ok(!info.id.startsWith("pty-"));
+  assert.equal(fallbacks.length, 1);
+  assert.match(String(fallbacks[0]), /protocol mismatch/u);
+
+  service.write(info.id, "echo hi\r", owner.owner);
+  assert.deepEqual(child.writes, ["echo hi\r"]);
+  service.close(info.id, owner.owner);
+  assert.equal(child.killed(), true);
+});
+
+test("daemon helpers behave cleanly without a daemon and when reattaching or closing a workspace", async () => {
+  const plain = new TerminalService({
+    prepareSpawnHelper: async () => undefined,
+    shellCandidates: () => ["/bin/sh"],
+    shellIsExecutable: () => true,
+  });
+  const owner = ownerState("doc-plain", 501);
+  assert.equal(await plain.adoptHandoff(), false);
+  assert.deepEqual(await plain.listForWorkspace("ws-none"), []);
+  await assert.rejects(() => plain.attach("pty-1", "ws-none", owner.owner));
+  assert.equal(await plain.prepareRestartHandoff(), null);
+  await plain.shutdown();
+
+  const fake = createFakeDaemon();
+  plain.installDaemon(fake.daemon);
+  const info = await plain.create("ws-close", "/tmp", owner.owner);
+  const owner2 = ownerState("doc-plain-2", 502);
+  // Reattaching an already-attached session detaches the previous owner cleanly.
+  const reattached = await plain.attach(info.id, "ws-close", owner2.owner);
+  assert.equal(reattached.session.id, info.id);
+  plain.closeForWorkspace("ws-close");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fake.terminated.length, 1);
 });

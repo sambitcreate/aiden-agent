@@ -137,7 +137,10 @@ export function registerTerminalHandlers(): void {
     const onDestroyed = () =>
       lifecycle.abort(new Error("The renderer document is no longer active."));
     if (admission.signal.aborted) onWorkspaceMutation();
-    else admission.signal.addEventListener("abort", onWorkspaceMutation, { once: true });
+    else
+      admission.signal.addEventListener("abort", onWorkspaceMutation, {
+        once: true,
+      });
     const removeOwnerInvalidation = owner.onInvalidated(onDestroyed);
     try {
       const workspace = await workspaceFolder(workspaceId);
@@ -159,6 +162,27 @@ export function registerTerminalHandlers(): void {
     } finally {
       admission.signal.removeEventListener("abort", onWorkspaceMutation);
       removeOwnerInvalidation();
+      admission.release();
+    }
+  });
+  ipcMain.handle("terminal:list", async (_event, workspaceId: unknown) => {
+    const workspace = await workspaceFolder(workspaceId);
+    return terminalService.listForWorkspace(workspace.id);
+  });
+  ipcMain.handle("terminal:attach", async (event, workspaceId: unknown, sessionId: unknown) => {
+    const owner = terminalOwner(event);
+    const id = asSessionId(sessionId);
+    if (typeof workspaceId !== "string" || workspaceId.length === 0) {
+      throw new Error("Expected a workspace id.");
+    }
+    const admission = workspaceMutationGate.admit(workspaceId);
+    try {
+      const workspace = await workspaceFolder(workspaceId);
+      if (admission.signal.aborted) {
+        throw new Error("The workspace is changing; terminal attach is paused.");
+      }
+      return await terminalService.attach(id, workspace.id, owner);
+    } finally {
       admission.release();
     }
   });

@@ -5,6 +5,7 @@
 import * as path from "path";
 import * as fs from "fs/promises";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { createRequire } from "module";
 import { spawn, type IPty } from "node-pty";
@@ -14,6 +15,13 @@ import { resolveNodePtySpawnHelperPaths } from "./terminal-spawn-helper.js";
 import { agentCommandEnvironment } from "./agent-command-environment.js";
 import { ManagedWorktreeProcessActiveError } from "./managed-worktree-cleanup-errors.js";
 import { managedWorktreeSessionHasMembers } from "./managed-worktree-remover.js";
+import {
+  OpencodePtyDaemonError,
+  type DaemonAttachment,
+  type DaemonHandoffDescriptor,
+  type DaemonProcessInfo,
+  type OpencodePtyDaemonClient,
+} from "./opencode-pty-daemon.js";
 import { isTerminalReport } from "../../renderer/shared/terminal-reports.js";
 
 const MAX_INPUT_CHARS = 64_000;
@@ -61,13 +69,24 @@ export interface TerminalSnapshot {
   sequence: number;
 }
 
+export interface TerminalAttachResult {
+  session: TerminalSessionInfo;
+  snapshot: TerminalSnapshot;
+}
+
 interface TerminalSession extends TerminalSessionInfo {
-  pty: IPty;
+  pty?: IPty;
+  pid: number;
+  daemonPtyId?: number;
+  attachmentId?: string;
+  daemonAttachment?: DaemonAttachment;
+  cols: number;
+  rows: number;
   exited: Promise<void>;
   settleExit: () => void;
-  ownerWebContentsId: number;
-  ownerDocumentId: string;
-  owner: RendererDocumentOwner;
+  ownerWebContentsId: number | null;
+  ownerDocumentId: string | null;
+  owner: RendererDocumentOwner | null;
   removeOwnerInvalidation: () => void;
   removeActivityListener?: () => void;
   /** Replay tail; may exceed MAX_BUFFER_CHARS until compaction. */
@@ -86,6 +105,10 @@ interface TerminalSession extends TerminalSessionInfo {
 }
 
 export interface TerminalServiceOptions {
+  /** Optional opencode-pty daemon client for persistent workspace terminals. */
+  daemon?: OpencodePtyDaemonClient;
+  /** Diagnostic callback invoked if opencode-pty fails to start and falls back to node-pty. */
+  onDaemonFallback?: (error: unknown) => void;
   prepareSpawnHelper?: () => Promise<void>;
   spawnPty?: typeof spawn;
   /**
@@ -260,6 +283,26 @@ export async function readForegroundState(
 
 function terminalId(): string {
   return `term-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function daemonSessionId(daemonPtyId: number): string {
+  return `pty-${daemonPtyId}`;
+}
+
+function parseDaemonSessionId(id: string): number | undefined {
+  if (!id.startsWith("pty-")) return undefined;
+  const parsed = Number(id.slice("pty-".length));
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
+}
+
+function isDaemonFallbackError(error: unknown): boolean {
+  return (
+    error instanceof OpencodePtyDaemonError &&
+    (error.kind === "binary" ||
+      error.kind === "spawn" ||
+      error.kind === "protocol" ||
+      error.kind === "connect")
+  );
 }
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {
@@ -443,10 +486,26 @@ export class TerminalService {
   private readonly webContentsEpochs = new Map<number, number>();
   private spawnHelperReady: Promise<void> | undefined;
   private historyStore: TerminalHistoryStoreLike | undefined;
+  private daemon: OpencodePtyDaemonClient | undefined;
+  private onDaemonFallback: ((error: unknown) => void) | undefined;
   private foregroundTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly options: TerminalServiceOptions = {}) {
     this.historyStore = options.historyStore;
+    this.daemon = options.daemon;
+    this.onDaemonFallback = options.onDaemonFallback;
+  }
+
+  /** Install the opencode-pty daemon client for persistent terminals. */
+  installDaemon(daemon: OpencodePtyDaemonClient, onFallback?: (error: unknown) => void): void {
+    this.daemon = daemon;
+    this.onDaemonFallback = onFallback;
+  }
+
+  /** Attempt to adopt a handed-off opencode-pty daemon on startup. */
+  async adoptHandoff(): Promise<boolean> {
+    if (!this.daemon) return false;
+    return await this.daemon.adoptHandoffIfPresent();
   }
 
   /** Install the production history store before any renderer can open a terminal. */
@@ -497,7 +556,10 @@ export class TerminalService {
       admissionSignal?.aborted ||
       owner.isDestroyed() ||
       (this.webContentsEpochs.get(owner.id) ?? 0) !== ownerEpoch;
-    await this.ensureSpawnHelperExecutable();
+    const useDaemon = Boolean(this.daemon);
+    if (!useDaemon) {
+      await this.ensureSpawnHelperExecutable();
+    }
     if (ownerInvalidated()) {
       throw new Error("The workspace changed before the terminal could start.");
     }
@@ -511,9 +573,6 @@ export class TerminalService {
     if (ownerInvalidated()) {
       throw new Error("The workspace changed before the terminal could start.");
     }
-    // Keep admission, spawn, ownership, and listener registration synchronous.
-    // An await here would allow concurrent creates to pass the same cap check
-    // or leave a live PTY without output/exit listeners during initialization.
     const sessionsForOwner = [...this.sessions.values()].filter(
       (session) =>
         session.ownerWebContentsId === owner.id && session.ownerDocumentId === owner.documentId,
@@ -523,7 +582,6 @@ export class TerminalService {
         `A maximum of ${MAX_SESSIONS_PER_WEB_CONTENTS} terminal sessions can be open at once.`,
       );
     }
-    const id = terminalId();
     const candidates = (this.options.shellCandidates ?? defaultShellCandidates)();
     // Verify each candidate exists+is executable before spawning, so the retry
     // loop below only fights launch failures (not obvious "no such file" ones).
@@ -536,6 +594,29 @@ export class TerminalService {
           .join(", ")}). Set $SHELL to an installed executable shell.`,
       );
     }
+
+    if (useDaemon && this.daemon) {
+      try {
+        return await this.createDaemonSession({
+          daemon: this.daemon,
+          workspaceId,
+          cwd,
+          owner,
+          executableCandidates,
+          restoredHistory: restoredHistory ?? "",
+          ownerInvalidated,
+        });
+      } catch (error) {
+        if (!isDaemonFallbackError(error)) throw error;
+        this.onDaemonFallback?.(error);
+        await this.ensureSpawnHelperExecutable();
+        if (ownerInvalidated()) {
+          throw new Error("The workspace changed before the terminal could start.");
+        }
+      }
+    }
+
+    const id = terminalId();
     const {
       pty,
       shell: resolvedShell,
@@ -552,14 +633,7 @@ export class TerminalService {
       this.terminatePty(pty);
       throw new Error("The terminal process identity could not be verified.");
     }
-    let sessionIds = this.workspaceSessionIds.get(workspaceId);
-    if (!sessionIds) {
-      sessionIds = new Set();
-      this.workspaceSessionIds.set(workspaceId, sessionIds);
-    }
-    // forkpty makes its shell the POSIX session leader. Job-control background
-    // groups retain that session ID even when the shell and PTY have exited.
-    sessionIds.add(pty.pid);
+    this.recordWorkspaceSessionPid(workspaceId, pty.pid);
     const invalidatedAtSpawnBoundary = ownerInvalidated();
     let settleExit: () => void = () => undefined;
     const exited = new Promise<void>((resolve) => {
@@ -572,6 +646,9 @@ export class TerminalService {
       resolvedShell,
       preferredShellSkipped,
       pty,
+      pid: pty.pid,
+      cols: 120,
+      rows: 30,
       exited,
       settleExit,
       ownerWebContentsId: owner.id,
@@ -591,50 +668,10 @@ export class TerminalService {
     // Observe exit before any owner callback can synchronously terminate the
     // session. A retained pending exit must always have a way to settle.
     pty.onExit(({ exitCode, signal }) => {
-      session.settleExit();
-      this.forgetEmptySession(workspaceId, pty.pid);
-      const current = this.sessions.get(id);
-      if (current !== session) return;
-      // Deliver the final output before the exit notification.
-      this.flushOutput(id, current);
-      this.sessions.delete(id);
-      current.removeOwnerInvalidation();
-      current.removeActivityListener?.();
-      current.removeActivityListener = undefined;
-      this.syncForegroundPolling(false);
-      // Flush the final chunk before the session goes away.
-      void this.historyStore?.flush(workspaceId);
-      try {
-        owner.send("terminal:exit", { sessionId: id, exitCode, signal });
-      } catch {
-        // The exact renderer document already disappeared.
-      }
+      this.handleSessionExit(id, session, exitCode, signal);
     });
     pty.onData((data) => {
-      const current = this.sessions.get(id);
-      if (!current) return;
-      // Appending is amortized O(1); the tail is trimmed only once it doubles.
-      current.buffer += data;
-      if (current.buffer.length > MAX_BUFFER_CHARS * 2) {
-        current.buffer = current.buffer.slice(-MAX_BUFFER_CHARS);
-      }
-      // Persist new output (the store sanitizes and debounces the disk write).
-      this.historyStore?.append(workspaceId, data);
-      try {
-        this.outputObserver?.(workspaceId, data);
-      } catch {
-        /* Browser suggestions cannot interrupt terminal output. */
-      }
-      current.pendingOutput += data;
-      if (current.pendingOutput.length >= OUTPUT_COALESCE_MAX_CHARS) {
-        this.flushOutput(id, current);
-      } else if (!current.outputTimer) {
-        current.outputTimer = setTimeout(() => {
-          current.outputTimer = undefined;
-          if (this.sessions.get(id) === current) this.flushOutput(id, current);
-        }, OUTPUT_COALESCE_MS);
-        current.outputTimer.unref?.();
-      }
+      this.handleSessionOutput(id, session, data);
     });
 
     let invalidatedDuringSubscription = false;
@@ -669,6 +706,411 @@ export class TerminalService {
     return { id, workspaceId, cwd, resolvedShell, preferredShellSkipped };
   }
 
+  private recordWorkspaceSessionPid(workspaceId: string, pid: number): void {
+    let sessionIds = this.workspaceSessionIds.get(workspaceId);
+    if (!sessionIds) {
+      sessionIds = new Set();
+      this.workspaceSessionIds.set(workspaceId, sessionIds);
+    }
+    // forkpty makes its shell the POSIX session leader. Job-control background
+    // groups retain that session ID even when the shell and PTY have exited.
+    sessionIds.add(pid);
+  }
+
+  private handleSessionOutput(id: string, session: TerminalSession, data: string): void {
+    const current = this.sessions.get(id);
+    if (current !== session || !data) return;
+    // Appending is amortized O(1); the tail is trimmed only once it doubles.
+    current.buffer += data;
+    if (current.buffer.length > MAX_BUFFER_CHARS * 2) {
+      current.buffer = current.buffer.slice(-MAX_BUFFER_CHARS);
+    }
+    // Persist new output (the store sanitizes and debounces the disk write).
+    this.historyStore?.append(current.historyWorkspaceId, data);
+    try {
+      this.outputObserver?.(current.workspaceId, data);
+    } catch {
+      /* Browser suggestions cannot interrupt terminal output. */
+    }
+    if (!current.owner) return;
+    current.pendingOutput += data;
+    if (current.pendingOutput.length >= OUTPUT_COALESCE_MAX_CHARS) {
+      this.flushOutput(id, current);
+    } else if (!current.outputTimer) {
+      current.outputTimer = setTimeout(() => {
+        current.outputTimer = undefined;
+        if (this.sessions.get(id) === current) this.flushOutput(id, current);
+      }, OUTPUT_COALESCE_MS);
+      current.outputTimer.unref?.();
+    }
+  }
+
+  private handleSessionExit(
+    id: string,
+    session: TerminalSession,
+    exitCode: number | null,
+    signal: number | string | null | undefined,
+  ): void {
+    session.settleExit();
+    this.forgetEmptySession(session.workspaceId, session.pid);
+    const current = this.sessions.get(id);
+    if (current !== session) return;
+    // Deliver the final output before the exit notification.
+    this.flushOutput(id, current);
+    this.sessions.delete(id);
+    current.daemonAttachment?.detach();
+    current.daemonAttachment = undefined;
+    current.removeOwnerInvalidation();
+    current.removeActivityListener?.();
+    current.removeActivityListener = undefined;
+    this.syncForegroundPolling(false);
+    // Flush the final chunk before the session goes away.
+    void this.historyStore?.flush(session.historyWorkspaceId);
+    try {
+      current.owner?.send("terminal:exit", { sessionId: id, exitCode, signal });
+    } catch {
+      // The exact renderer document already disappeared.
+    }
+  }
+
+  private async createDaemonSession(params: {
+    daemon: OpencodePtyDaemonClient;
+    workspaceId: string;
+    cwd: string;
+    owner: RendererDocumentOwner;
+    executableCandidates: string[];
+    restoredHistory: string;
+    ownerInvalidated: () => boolean;
+  }): Promise<TerminalSessionInfo> {
+    const {
+      daemon,
+      workspaceId,
+      cwd,
+      owner,
+      executableCandidates,
+      restoredHistory,
+      ownerInvalidated,
+    } = params;
+    const env = {
+      ...agentCommandEnvironment(),
+      TERM: "xterm-256color",
+    } as Record<string, string>;
+    let created: DaemonProcessInfo | undefined;
+    let resolvedShell = "";
+    let preferredShellSkipped = false;
+    let lastError: unknown = null;
+
+    for (let index = 0; index < executableCandidates.length; index += 1) {
+      const shell = executableCandidates[index];
+      if (!shell) continue;
+      try {
+        created = await daemon.createPty({
+          program: shell,
+          args: [],
+          cwd,
+          env,
+          groupId: workspaceId,
+          title: path.basename(cwd) || "terminal",
+          cols: 120,
+          rows: 30,
+        });
+        resolvedShell = shell;
+        preferredShellSkipped = index > 0;
+        break;
+      } catch (error) {
+        lastError = error;
+        if (isDaemonFallbackError(error)) throw error;
+        if (!isRetryableShellSpawnError(error)) throw error;
+      }
+    }
+    if (!created) {
+      const attempted = executableCandidates.map((s) => JSON.stringify(s)).join(", ");
+      const causeMessage =
+        lastError instanceof Error ? lastError.message : String(lastError ?? "unknown error");
+      throw new Error(
+        `Could not launch any shell (tried ${attempted}). Last failure: ${causeMessage}. Set $SHELL to an installed executable shell.`,
+      );
+    }
+
+    const pid = created.pid;
+    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
+      this.unverifiableWorkspaces.add(workspaceId);
+      await daemon.terminate(created.id).catch(() => undefined);
+      throw new Error("The terminal process identity could not be verified.");
+    }
+    this.recordWorkspaceSessionPid(workspaceId, pid);
+
+    if (ownerInvalidated()) {
+      await daemon.terminate(created.id).catch(() => undefined);
+      throw new Error("The workspace changed before the terminal could start.");
+    }
+
+    const id = daemonSessionId(created.id);
+    const attachmentId = randomUUID();
+    let settleExit: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => {
+      settleExit = resolve;
+    });
+    const session: TerminalSession = {
+      id,
+      workspaceId,
+      cwd,
+      resolvedShell,
+      preferredShellSkipped,
+      pid,
+      daemonPtyId: created.id,
+      attachmentId,
+      cols: created.pty?.cols ?? 120,
+      rows: created.pty?.rows ?? 30,
+      exited,
+      settleExit,
+      ownerWebContentsId: owner.id,
+      ownerDocumentId: owner.documentId,
+      owner,
+      removeOwnerInvalidation: () => {},
+      buffer: restoredHistory,
+      sequence: restoredHistory ? 1 : 0,
+      historyWorkspaceId: workspaceId,
+      pendingOutput: "",
+      foregroundCommand: foregroundCommandName(created.pty?.foreground_process, resolvedShell),
+      foregroundCandidate: null,
+      typed: false,
+    };
+    this.sessions.set(id, session);
+
+    await this.bindDaemonSubscription(daemon, id, session, 0, owner);
+    reportAnalyticsEvent("terminal_opened", {});
+    return { id, workspaceId, cwd, resolvedShell, preferredShellSkipped };
+  }
+
+  private async bindDaemonSubscription(
+    daemon: OpencodePtyDaemonClient,
+    id: string,
+    session: TerminalSession,
+    cursor: number,
+    owner: RendererDocumentOwner,
+  ): Promise<DaemonAttachment> {
+    const attachmentId = randomUUID();
+    session.attachmentId = attachmentId;
+    const attachment = await daemon.subscribe(session.daemonPtyId!, {
+      cursor,
+      attachmentId,
+      role: "controller",
+      takeover: true,
+      onEvent: (event) => {
+        if (event.type === "output") {
+          this.handleSessionOutput(id, session, event.data.toString("utf8"));
+        } else if (event.type === "foreground_process_changed") {
+          const command = foregroundCommandName(event.process, session.resolvedShell);
+          if (command !== session.foregroundCommand) {
+            session.foregroundCommand = command;
+            try {
+              session.owner?.send("terminal:activity", {
+                sessionId: id,
+                command,
+              });
+            } catch {
+              // The exact renderer document already disappeared.
+            }
+          }
+        } else if (event.type === "resized") {
+          session.cols = event.cols;
+          session.rows = event.rows;
+        } else if (event.type === "exited") {
+          this.handleSessionExit(id, session, event.exitCode, event.signal);
+        }
+      },
+      onEnd: () => {
+        if (session.daemonAttachment === attachment) {
+          session.daemonAttachment = undefined;
+        }
+      },
+    });
+
+    session.daemonAttachment = attachment;
+    session.owner = owner;
+    session.ownerWebContentsId = owner.id;
+    session.ownerDocumentId = owner.documentId;
+    session.removeOwnerInvalidation();
+    session.removeActivityListener?.();
+    session.removeActivityListener = undefined;
+
+    // Daemon PTYs outlive renderer documents: invalidation detaches the
+    // subscription instead of terminating the shell.
+    session.removeOwnerInvalidation = owner.onInvalidated(() => {
+      if (this.sessions.get(id) === session) {
+        this.detachSession(id, session);
+      }
+    });
+    attachment.activate();
+    return attachment;
+  }
+
+  /** List surviving daemon PTYs tagged with `group_id = workspaceId`. */
+  async listForWorkspace(workspaceId: string): Promise<TerminalSessionInfo[]> {
+    if (!this.daemon) return [];
+    const processes = await this.daemon.listPtys(workspaceId);
+    const result: TerminalSessionInfo[] = [];
+    for (const proc of processes) {
+      if (proc.lifecycle.status !== "running") continue;
+      if (typeof proc.pid === "number" && Number.isSafeInteger(proc.pid) && proc.pid > 0) {
+        this.recordWorkspaceSessionPid(workspaceId, proc.pid);
+      }
+      result.push({
+        id: daemonSessionId(proc.id),
+        workspaceId: proc.group_id,
+        cwd: proc.cwd,
+        resolvedShell: proc.command[0] ?? "",
+        preferredShellSkipped: false,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Reattach a renderer owner to a surviving daemon PTY using its authoritative
+   * `libghostty-vt` checkpoint and a replay-to-live `subscribe` stream.
+   */
+  async attach(
+    id: string,
+    workspaceId: string,
+    owner: RendererDocumentOwner,
+  ): Promise<TerminalAttachResult> {
+    if (!this.daemon) {
+      throw new Error("Persistent terminal daemon is unavailable.");
+    }
+    const daemonPtyId = parseDaemonSessionId(id);
+    if (daemonPtyId === undefined) {
+      throw new Error("Terminal session is unavailable.");
+    }
+    const proc = await this.daemon.getPty(daemonPtyId);
+    if (!proc || proc.group_id !== workspaceId || proc.lifecycle.status !== "running") {
+      throw new Error("Terminal session is unavailable.");
+    }
+    if (owner.isDestroyed()) {
+      throw new Error("The renderer document is no longer active.");
+    }
+    const sessionsForOwner = [...this.sessions.values()].filter(
+      (s) =>
+        s.id !== id && s.ownerWebContentsId === owner.id && s.ownerDocumentId === owner.documentId,
+    );
+    if (sessionsForOwner.length >= MAX_SESSIONS_PER_WEB_CONTENTS) {
+      throw new Error(
+        `A maximum of ${MAX_SESSIONS_PER_WEB_CONTENTS} terminal sessions can be open at once.`,
+      );
+    }
+
+    const existing = this.sessions.get(id);
+    if (existing) {
+      this.detachSession(id, existing);
+    }
+
+    const snap = await this.daemon.snapshot(daemonPtyId);
+    if (owner.isDestroyed()) {
+      throw new Error("The renderer document is no longer active.");
+    }
+    const resolvedShell = snap.process.command[0] ?? "";
+    const pid = snap.process.pid ?? 0;
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      this.recordWorkspaceSessionPid(workspaceId, pid);
+    }
+
+    let settleExit: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => {
+      settleExit = resolve;
+    });
+    const checkpointText = snap.checkpoint.toString("utf8");
+    const session: TerminalSession = existing ?? {
+      id,
+      workspaceId,
+      cwd: snap.process.cwd,
+      resolvedShell,
+      preferredShellSkipped: false,
+      pid,
+      daemonPtyId,
+      cols: snap.process.pty?.cols ?? 120,
+      rows: snap.process.pty?.rows ?? 30,
+      exited,
+      settleExit,
+      ownerWebContentsId: owner.id,
+      ownerDocumentId: owner.documentId,
+      owner,
+      removeOwnerInvalidation: () => {},
+      buffer: checkpointText,
+      sequence: checkpointText ? 1 : 0,
+      historyWorkspaceId: workspaceId,
+      pendingOutput: "",
+      foregroundCommand: foregroundCommandName(snap.process.pty?.foreground_process, resolvedShell),
+      foregroundCandidate: null,
+      typed: true,
+    };
+    session.pid = pid;
+    session.cwd = snap.process.cwd;
+    session.cols = snap.process.pty?.cols ?? session.cols;
+    session.rows = snap.process.pty?.rows ?? session.rows;
+    session.buffer = checkpointText;
+    session.sequence = checkpointText ? 1 : 0;
+    session.pendingOutput = "";
+    session.foregroundCommand = foregroundCommandName(
+      snap.process.pty?.foreground_process,
+      resolvedShell,
+    );
+    this.sessions.set(id, session);
+
+    const attachment = await this.bindDaemonSubscription(
+      this.daemon,
+      id,
+      session,
+      snap.process.output_tail,
+      owner,
+    );
+    const replayDelta = attachment.replay.data.toString("utf8");
+    if (replayDelta) {
+      session.buffer += replayDelta;
+      session.sequence = Math.max(1, session.sequence);
+    }
+
+    const info: TerminalSessionInfo = {
+      id: session.id,
+      workspaceId: session.workspaceId,
+      cwd: session.cwd,
+      resolvedShell: session.resolvedShell,
+      preferredShellSkipped: false,
+    };
+    return {
+      session: info,
+      snapshot: {
+        buffer:
+          session.buffer.length > MAX_BUFFER_CHARS
+            ? session.buffer.slice(-MAX_BUFFER_CHARS)
+            : session.buffer,
+        sequence: session.sequence,
+      },
+    };
+  }
+
+  private detachSession(id: string, session: TerminalSession): void {
+    if (session.outputTimer) clearTimeout(session.outputTimer);
+    session.outputTimer = undefined;
+    session.pendingOutput = "";
+    session.daemonAttachment?.detach();
+    session.daemonAttachment = undefined;
+    session.removeOwnerInvalidation();
+    session.removeOwnerInvalidation = () => {};
+    session.removeActivityListener?.();
+    session.removeActivityListener = undefined;
+    session.owner = null;
+    session.ownerWebContentsId = null;
+    session.ownerDocumentId = null;
+    this.syncForegroundPolling(false);
+    void this.historyStore?.flush(session.historyWorkspaceId);
+    // Keep detached daemon sessions in `this.sessions`? Remove the local wrapper
+    // so `attach` rebuilds cleanly from the daemon's authoritative VT checkpoint.
+    if (this.sessions.get(id) === session) {
+      this.sessions.delete(id);
+    }
+  }
+
   snapshot(id: string, owner: RendererDocumentOwner): TerminalSnapshot {
     const session = this.getOwned(id, owner);
     // Deliver pending output first so the snapshot's sequence covers its buffer.
@@ -680,13 +1122,22 @@ export class TerminalService {
     return { buffer, sequence: session.sequence };
   }
 
-  write(id: string, data: unknown, owner: RendererDocumentOwner): void {
+  write(id: string, data: unknown, owner: RendererDocumentOwner): void | Promise<void> {
     if (typeof data !== "string" || data.length === 0 || data.length > MAX_INPUT_CHARS) {
       throw new Error("Terminal input must be a non-empty message smaller than 64 KB.");
     }
     const session = this.getOwned(id, owner);
     if (!session.typed && !isTerminalReport(data)) session.typed = true;
-    session.pty.write(data);
+    if (session.daemonPtyId !== undefined && this.daemon) {
+      return this.daemon.input(
+        session.daemonPtyId,
+        session.attachmentId ?? randomUUID(),
+        session.cols,
+        session.rows,
+        Buffer.from(data, "utf8"),
+      );
+    }
+    session.pty!.write(data);
     if (this.isSessionOwnerActive(session)) {
       this.syncForegroundPolling(true);
     } else {
@@ -694,11 +1145,26 @@ export class TerminalService {
     }
   }
 
-  resize(id: string, cols: unknown, rows: unknown, owner: RendererDocumentOwner): void {
-    this.getOwned(id, owner).pty.resize(
-      clamp(cols, MIN_COLS, MAX_COLS, 120),
-      clamp(rows, MIN_ROWS, MAX_ROWS, 30),
-    );
+  resize(
+    id: string,
+    cols: unknown,
+    rows: unknown,
+    owner: RendererDocumentOwner,
+  ): void | Promise<void> {
+    const session = this.getOwned(id, owner);
+    const clampedCols = clamp(cols, MIN_COLS, MAX_COLS, 120);
+    const clampedRows = clamp(rows, MIN_ROWS, MAX_ROWS, 30);
+    session.cols = clampedCols;
+    session.rows = clampedRows;
+    if (session.daemonPtyId !== undefined && this.daemon) {
+      return this.daemon.resize(
+        session.daemonPtyId,
+        clampedCols,
+        clampedRows,
+        session.attachmentId,
+      );
+    }
+    session.pty!.resize(clampedCols, clampedRows);
   }
 
   close(id: string, owner: RendererDocumentOwner): void {
@@ -718,13 +1184,13 @@ export class TerminalService {
     // keystrokes, which take places of their own.
     await this.input.settled(id);
     if (!open()) return null;
-    const command = this.readForegroundCommand(session);
+    const command = await this.readForegroundCommandFresh(session);
     if (command !== null) return command;
     // A script run by the shell's own interpreter (`./deploy.sh` under bash)
     // reads as the shell by name, so its process group tells them apart: one
     // reading is proof. A loop of builtins or `$(...)` runs in the shell's
     // own group, so only watching the shell for a moment shows it.
-    const shellPid = session.pty.pid;
+    const shellPid = session.pid;
     const shellName = commandBaseName(session.resolvedShell);
     const read = this.options.readForegroundState ?? readForegroundState;
     const first = await read(shellPid);
@@ -741,7 +1207,7 @@ export class TerminalService {
       second.children > 0 ||
       (first.cpuMs !== null && second.cpuMs !== null && second.cpuMs > first.cpuMs);
     // A program may have taken the terminal during the wait.
-    return busy ? (this.readForegroundCommand(session) ?? shellName) : null;
+    return busy ? ((await this.readForegroundCommandFresh(session)) ?? shellName) : null;
   }
 
   /** Resolves true after `ms`, or false as soon as the shell exits. */
@@ -756,17 +1222,69 @@ export class TerminalService {
     });
   }
 
+  /**
+   * Detach renderer subscriptions on reload, crash, or window close without
+   * terminating persistent daemon PTYs. Legacy node-pty fallback sessions are
+   * still terminated because they cannot outlive their renderer owner.
+   */
+  detachForWebContents(webContentsId: number): void {
+    this.webContentsEpochs.set(webContentsId, (this.webContentsEpochs.get(webContentsId) ?? 0) + 1);
+    for (const [id, session] of [...this.sessions]) {
+      if (session.ownerWebContentsId !== webContentsId) continue;
+      if (session.daemonPtyId !== undefined) {
+        this.detachSession(id, session);
+      } else {
+        this.terminate(id, session);
+      }
+    }
+  }
+
   closeForWebContents(webContentsId: number): void {
     this.webContentsEpochs.set(webContentsId, (this.webContentsEpochs.get(webContentsId) ?? 0) + 1);
-    for (const [id, session] of this.sessions) {
+    for (const [id, session] of [...this.sessions]) {
       if (session.ownerWebContentsId !== webContentsId) continue;
       this.terminate(id, session);
     }
   }
 
+  /**
+   * Prepare for an app restart (e.g. auto-update): flush history, detach live
+   * subscriptions, and persist a 120-second daemon handoff descriptor.
+   */
+  async prepareRestartHandoff(): Promise<DaemonHandoffDescriptor | null> {
+    await this.flushHistory();
+    for (const [id, session] of [...this.sessions]) {
+      if (session.daemonPtyId !== undefined) {
+        this.detachSession(id, session);
+      } else {
+        this.terminate(id, session);
+      }
+    }
+    if (!this.daemon) return null;
+    return await this.daemon.prepareHandoff();
+  }
+
+  /**
+   * Full user quit without restart: flush history, terminate any fallback
+   * sessions, and shut down the opencode-pty daemon so no shells linger.
+   */
+  async shutdown(): Promise<void> {
+    await this.flushHistory();
+    for (const [id, session] of [...this.sessions]) {
+      if (session.daemonPtyId !== undefined) {
+        this.detachSession(id, session);
+      } else {
+        this.terminate(id, session);
+      }
+    }
+    if (this.daemon) {
+      await this.daemon.shutdown();
+    }
+  }
+
   /** The open terminal shells' pids: their subtrees are the person's own processes, not Aiden's (design mode 2c, D6). */
   shellPids(): number[] {
-    return [...this.sessions.values()].map((session) => session.pty.pid);
+    return [...this.sessions.values()].map((session) => session.pid);
   }
 
   /** Whether a shell is open in this workspace, so removing it would end that shell. */
@@ -775,9 +1293,25 @@ export class TerminalService {
   }
 
   closeForWorkspace(workspaceId: string): void {
-    for (const [id, session] of this.sessions) {
+    for (const [id, session] of [...this.sessions]) {
       if (session.workspaceId !== workspaceId) continue;
       this.terminate(id, session);
+    }
+    if (this.daemon) {
+      void this.terminateDaemonWorkspacePtys(workspaceId).catch(() => undefined);
+    }
+  }
+
+  private async terminateDaemonWorkspacePtys(workspaceId: string): Promise<void> {
+    if (!this.daemon) return;
+    const processes = await this.daemon.listPtys(workspaceId);
+    for (const proc of processes) {
+      if (typeof proc.pid === "number" && Number.isSafeInteger(proc.pid) && proc.pid > 0) {
+        this.recordWorkspaceSessionPid(workspaceId, proc.pid);
+      } else {
+        this.unverifiableWorkspaces.add(workspaceId);
+      }
+      await this.daemon.terminate(proc.id).catch(() => undefined);
     }
   }
 
@@ -787,6 +1321,9 @@ export class TerminalService {
       ([, session]) => session.workspaceId === workspaceId,
     );
     for (const [id, session] of sessions) this.terminate(id, session);
+    if (this.daemon) {
+      await this.terminateDaemonWorkspacePtys(workspaceId);
+    }
     const pending = [...(this.pendingWorkspaceExits.get(workspaceId) ?? [])];
     if (this.unverifiableWorkspaces.has(workspaceId)) {
       throw new ManagedWorktreeProcessActiveError(
@@ -853,20 +1390,34 @@ export class TerminalService {
   }
 
   private readForegroundCommand(session: TerminalSession): string | null {
+    if (session.daemonPtyId !== undefined) return session.foregroundCommand;
     try {
-      return foregroundCommandName(session.pty.process, session.resolvedShell);
+      return foregroundCommandName(session.pty?.process, session.resolvedShell);
     } catch {
       // The PTY can close between the lookup and the read.
       return null;
     }
   }
 
+  private async readForegroundCommandFresh(session: TerminalSession): Promise<string | null> {
+    if (session.daemonPtyId !== undefined && this.daemon) {
+      try {
+        const proc = await this.daemon.getPty(session.daemonPtyId);
+        return foregroundCommandName(proc?.pty?.foreground_process, session.resolvedShell);
+      } catch {
+        return null;
+      }
+    }
+    return this.readForegroundCommand(session);
+  }
+
   private isSessionOwnerActive(session: TerminalSession): boolean {
-    return session.owner.isActive?.() ?? true;
+    return session.owner?.isActive?.() ?? Boolean(session.owner);
   }
 
   private hasActiveSession(): boolean {
     for (const session of this.sessions.values()) {
+      if (session.daemonPtyId !== undefined) continue;
       if (this.isSessionOwnerActive(session)) return true;
     }
     return false;
@@ -899,7 +1450,7 @@ export class TerminalService {
     if (!settled || command === session.foregroundCommand) return;
     session.foregroundCommand = command;
     try {
-      session.owner.send("terminal:activity", { sessionId: id, command });
+      session.owner?.send("terminal:activity", { sessionId: id, command });
     } catch {
       // The exact renderer document already disappeared.
     }
@@ -920,6 +1471,7 @@ export class TerminalService {
       return;
     }
     for (const [id, session] of this.sessions) {
+      if (session.daemonPtyId !== undefined) continue;
       if (this.isSessionOwnerActive(session)) {
         this.pollSessionForeground(id, session);
       }
@@ -933,13 +1485,20 @@ export class TerminalService {
       session.outputTimer = undefined;
     }
     const data = session.pendingOutput;
-    if (!data) return;
+    if (!data || !session.owner) return;
     session.pendingOutput = "";
     session.sequence += 1;
     try {
-      session.owner.send("terminal:data", { sessionId: id, sequence: session.sequence, data });
+      session.owner.send("terminal:data", {
+        sessionId: id,
+        sequence: session.sequence,
+        data,
+      });
     } catch {
-      if (this.sessions.get(id) === session) this.terminate(id, session);
+      if (this.sessions.get(id) === session) {
+        if (session.daemonPtyId !== undefined) this.detachSession(id, session);
+        else this.terminate(id, session);
+      }
     }
   }
 
@@ -948,6 +1507,8 @@ export class TerminalService {
     session.outputTimer = undefined;
     session.pendingOutput = "";
     this.sessions.delete(id);
+    session.daemonAttachment?.detach();
+    session.daemonAttachment = undefined;
     session.removeOwnerInvalidation();
     session.removeActivityListener?.();
     session.removeActivityListener = undefined;
@@ -962,12 +1523,24 @@ export class TerminalService {
       pending.delete(session.exited);
       if (pending.size === 0) this.pendingWorkspaceExits.delete(session.workspaceId);
     });
-    this.terminatePty(session.pty, session);
+    if (session.daemonPtyId !== undefined && this.daemon) {
+      void this.daemon
+        .terminate(session.daemonPtyId)
+        .catch(() => undefined)
+        .finally(() => {
+          session.settleExit();
+          this.forgetEmptySession(session.workspaceId, session.pid);
+        });
+    } else if (session.pty) {
+      this.terminatePty(session.pty, session);
+    } else {
+      session.settleExit();
+    }
     // Best-effort flush so the last output chunk is on disk before the session
     // is torn down (window close, workspace switch, quit). Never block on it.
     void this.historyStore?.flush(session.historyWorkspaceId);
     try {
-      session.owner.send("terminal:exit", {
+      session.owner?.send("terminal:exit", {
         sessionId: id,
         exitCode: null,
         signal: "SIGHUP",

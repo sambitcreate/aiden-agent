@@ -56,23 +56,26 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
     Readonly<Record<string, string>>
   >({});
   const [activeId, setActiveId] = React.useState<string>();
-  const [layout, setLayout] = React.useState<TerminalLayout>({ direction: "single", ids: [] });
+  const [layout, setLayout] = React.useState<TerminalLayout>({
+    direction: "single",
+    ids: [],
+  });
   const sessionsRef = React.useRef<TerminalSession[]>([]);
   const workspaceRef = React.useRef(active?.id);
   const creatingRef = React.useRef<Promise<TerminalSession | undefined> | null>(null);
   sessionsRef.current = sessions;
 
   const clearSessions = React.useCallback(() => {
-    const previous = sessionsRef.current;
     sessionsRef.current = [];
     setSessions([]);
     setActiveId(undefined);
     setLayout({ direction: "single", ids: [] });
-    for (const session of previous) void terminalApi.close(session.id).catch(() => undefined);
+    setForegroundCommands({});
   }, []);
 
-  // A terminal belongs to its workspace. Switching folders never leaves an
-  // invisible shell running in the previous folder.
+  // A terminal belongs to its workspace. Switching folders clears the local
+  // drawer view without terminating persistent daemon-backed PTYs so dev
+  // servers and shells survive workspace switches, reloads, and restarts.
   React.useLayoutEffect(() => {
     if (workspaceRef.current !== active?.id) {
       workspaceRef.current = active?.id;
@@ -82,6 +85,46 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
   }, [active?.id, clearSessions]);
 
   React.useEffect(() => () => clearSessions(), [clearSessions]);
+
+  const canOpen = Boolean(active?.folderPath && active.permission !== "none");
+
+  React.useEffect(() => {
+    const workspaceId = active?.id;
+    if (!workspaceId || !canOpen) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const surviving = await terminalApi.list(workspaceId);
+        if (cancelled || workspaceRef.current !== workspaceId || surviving.length === 0) return;
+        const attached: TerminalSession[] = [];
+        for (const item of surviving) {
+          if (cancelled || workspaceRef.current !== workspaceId) return;
+          try {
+            const result = await terminalApi.attach(workspaceId, item.id);
+            attached.push(result.session);
+          } catch {
+            // Skip sessions that exited before reattachment completed.
+          }
+        }
+        if (cancelled || workspaceRef.current !== workspaceId || attached.length === 0) return;
+        setSessions((previous) => {
+          const existingIds = new Set(previous.map((s) => s.id));
+          const merged = [...attached.filter((s) => !existingIds.has(s.id)), ...previous];
+          return merged;
+        });
+        setActiveId((previous) => previous ?? attached[0]?.id);
+        setLayout((previous) =>
+          previous.ids.length > 0 ? previous : { direction: "single", ids: [attached[0]!.id] },
+        );
+        setOpen(true);
+      } catch {
+        // Ignore listing failures during startup or workspace transitions.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [active?.id, canOpen]);
 
   React.useEffect(() => {
     const removeExited = ({ sessionId }: { sessionId: string }) => {
@@ -188,7 +231,9 @@ export function WorkspaceTerminalProvider({ children }: { children: React.ReactN
       localStorage.setItem(PLACEMENT_KEY, next);
       setOpen(true);
       window.dispatchEvent(
-        new CustomEvent(TERMINAL_PANEL_EVENT, { detail: next === "side" ? "show" : "bottom" }),
+        new CustomEvent(TERMINAL_PANEL_EVENT, {
+          detail: next === "side" ? "show" : "bottom",
+        }),
       );
       if (!sessionsRef.current.length) void newTerminal();
     },

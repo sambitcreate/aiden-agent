@@ -595,7 +595,11 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --l
     const parsed = extractJsCargoSurface(payloadFile, mutatedSource);
     return surfaces.map((surface) =>
       surface.id === payloadFile
-        ? { id: payloadFile, references: parsed.stringLiterals, invocations: parsed.invocations }
+        ? {
+            id: payloadFile,
+            references: parsed.stringLiterals,
+            invocations: parsed.invocations,
+          }
         : surface,
     );
   };
@@ -615,7 +619,11 @@ test("every native Rust crate enforces cargo fmt -- --check and cargo clippy --l
     );
 
   assert.throws(
-    () => assertRustCrateGuardrails({ crates: [...crates, "unguarded-crate"], surfaces }),
+    () =>
+      assertRustCrateGuardrails({
+        crates: [...crates, "unguarded-crate"],
+        surfaces,
+      }),
     /native\/unguarded-crate\/Cargo\.toml is not covered/u,
   );
   assert.throws(
@@ -1254,21 +1262,34 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
     if (file in syntheticFiles) return syntheticFiles[file];
     throw new Error(`missing ${file}`);
   };
-  assert.equal(isDarwinDivergentE2ESpec("skip-darwin.spec.ts", { readFile: readSynthetic }), true);
   assert.equal(
-    isDarwinDivergentE2ESpec("native-branch.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("skip-darwin.spec.ts", {
+      readFile: readSynthetic,
+    }),
     true,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("spread-darwin.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("native-branch.spec.ts", {
+      readFile: readSynthetic,
+    }),
     true,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("shared-modifier.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("spread-darwin.spec.ts", {
+      readFile: readSynthetic,
+    }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentE2ESpec("shared-modifier.spec.ts", {
+      readFile: readSynthetic,
+    }),
     false,
   );
   assert.equal(
-    isDarwinDivergentE2ESpec("both-desktop.spec.ts", { readFile: readSynthetic }),
+    isDarwinDivergentE2ESpec("both-desktop.spec.ts", {
+      readFile: readSynthetic,
+    }),
     false,
   );
 });
@@ -1832,7 +1853,9 @@ test("publish Linux staging selects each architecture's highest attempt across p
 
     const dupWorkspace = path.join(errorRoot, "dup-ws");
     const dupTemp = path.join(errorRoot, "dup-temp");
-    await mkdir(path.join(dupWorkspace, "release", "distribution"), { recursive: true });
+    await mkdir(path.join(dupWorkspace, "release", "distribution"), {
+      recursive: true,
+    });
     await writeFile(
       path.join(dupWorkspace, "release", "distribution", "latest-linux.yml"),
       "preexisting",
@@ -3600,7 +3623,7 @@ test("workflows and repository shell scripts contain zero standalone ! commands 
   }
 });
 
-test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF helpers fail-closed", async () => {
+test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
   const [ciRaw, releaseRaw, installersRaw] = await Promise.all([
     readFile(workflowUrl, "utf8"),
     readFile(releaseWorkflowUrl, "utf8"),
@@ -3644,7 +3667,7 @@ test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF help
     "/opt/Aiden Agent/aiden-agent",
     ...REQUIRED_HELPERS.map((helper) => `/opt/Aiden Agent/Helpers/${helper}`),
   ];
-  assert.equal(expectedBinaries.length, 8);
+  assert.equal(expectedBinaries.length, 9);
 
   for (const [label, runScript] of targets) {
     assert.equal(typeof runScript, "string", `${label}: missing packaging verification step`);
@@ -3716,7 +3739,9 @@ test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF help
       );
 
       for (const missingTarget of ["aiden-agent", "Helpers/aiden-subagent-shell-runner"]) {
-        const missingRun = runHarness({ MOCK_LDD_MISSING_TARGET: missingTarget });
+        const missingRun = runHarness({
+          MOCK_LDD_MISSING_TARGET: missingTarget,
+        });
         assert.equal(missingRun.status, 1, `${label} missing library on ${missingTarget}`);
         assert.match(missingRun.stderr, /libmissing\.so\.1 => not found/u);
       }
@@ -3777,7 +3802,11 @@ test("iOS failure summary steps fail closed without || true while skipping absen
       const runStep = (extraEnv = {}) =>
         spawnSync("bash", [scriptPath], {
           encoding: "utf8",
-          env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ...extraEnv },
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH}`,
+            ...extraEnv,
+          },
         });
 
       assert.equal(
@@ -3789,7 +3818,12 @@ test("iOS failure summary steps fail closed without || true while skipping absen
       await mkdir(path.join(bundlesDir, "AidenOnTheGoSimulator.xcresult"));
       const valid = runStep({
         MOCK_XCRUN_STDOUT: JSON.stringify({
-          testFailures: [{ testName: "AidenTests.testExample", failureText: "Expected 1\nGot 2" }],
+          testFailures: [
+            {
+              testName: "AidenTests.testExample",
+              failureText: "Expected 1\nGot 2",
+            },
+          ],
         }),
       });
       assert.equal(valid.status, 0, valid.stderr);
