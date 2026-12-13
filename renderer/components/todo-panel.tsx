@@ -95,6 +95,7 @@ export function ComposerFloatingRow({
   return (
     <div
       ref={rowRef}
+      data-composer-banner-overlay=""
       className="aiden-dock-inset chat-content-column pointer-events-none absolute inset-x-0 bottom-full z-20 mb-2 @container"
     >
       <div ref={chipsRef} className="flex items-end justify-center gap-2 @max-[24rem]:flex-wrap">
