@@ -23,6 +23,7 @@ import { readRegularUtf8File } from "./regular-file-read.js";
 import { mutatePortableConfigAndSync } from "./portable-credential-snapshot.js";
 import type { McpServer } from "./types.js";
 import { mcpConfigurationLeases } from "./mcp-config-lease.js";
+import { mcpToolCatalogCache } from "./mcp-tool-catalog-cache.js";
 import { syncDirectory } from "./durable-fs.js";
 import {
   createMcpAdmissionQueue,
@@ -128,6 +129,7 @@ async function reconcileNow(
     // Supersede anything that acquired a generation during the disk reload
     // immediately before committing credential deletion.
     invalidateMcpOAuthOperation(pending.serverId);
+    void mcpToolCatalogCache.evict(pending.serverId);
     assertCurrent(isCurrent);
     if (cleanup.clearOAuth) {
       await clearOAuth(pending.serverId, isCurrent);
@@ -163,6 +165,7 @@ export function cleanupRetiredMcpServerCredentials(): Promise<void> {
     for (const id of retired) {
       if (live.has(id)) continue;
       invalidateMcpOAuthOperation(id);
+      void mcpToolCatalogCache.evict(id);
       await clearOAuth(id);
       await pruneStoredMcpFieldSecrets(id, undefined);
       logger.info("mcp", `Removed stored credentials of retired SSE MCP server "${id}".`);
@@ -292,6 +295,7 @@ export function reconcileExternalMcpCredentialChanges(
       // snapshot becomes visible. Repeat at reconciliation admission so a
       // lease acquired during the publication/reconciliation gap is fenced.
       mcpConfigurationLeases.invalidate(before.id);
+      void mcpToolCatalogCache.evict(before.id);
       const release = suspendMcpOAuthOperations(before.id);
       try {
         await disconnect(before.id);
