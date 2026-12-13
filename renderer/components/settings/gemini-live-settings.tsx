@@ -6,17 +6,17 @@ import { LiveAppControlSettings } from "./live-app-control-settings";
 import { LiveVoiceApprovalSettings } from "./live-voice-approval-settings";
 import { useNavigate } from "@tanstack/react-router";
 import { settingsLocation } from "../../lib/settings-section";
-import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Clock3, Mic, MousePointer2, Server, TriangleAlert } from "lucide-react";
 import { assistantLiveApi } from "../../lib/ipc-bots";
-import { settingsApi } from "../../lib/ipc";
 import { useAppCapabilities } from "../../lib/app-capabilities";
-import { queryKeys, useSettings, useShortcuts } from "../../lib/queries";
+import { useSettings, useShortcuts } from "../../lib/queries";
 import { useComputerUseStatus } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import type { AppSettings } from "../../lib/types";
 import type { AssistantLiveSnapshot } from "../../shared/assistant-live";
 import { AidenLiveMark } from "../assistant/aiden-live-mark";
-import { Badge, Button, Callout, Field, FieldSet, Switch, Text, toast } from "../ui";
+import { Badge, Button, Callout, Field, FieldSet, Switch, Text } from "../ui";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 function StateBadge({
   ready,
@@ -81,22 +81,12 @@ export function AidenLiveSettings(): React.ReactElement {
   const computerUse = useComputerUseStatus();
   const settings = useSettings();
   const shortcuts = useShortcuts();
-  const queryClient = useQueryClient();
-  const [saving, setSaving] = React.useState(false);
+  const settingsSave = useSettingsSave();
   const liveEnabled = settings.data?.aidenLiveEnabled !== false;
   // Main runs scheduled tasks unless the setting is explicitly false.
   const scheduledTasksOn = settings.data?.scheduledTasksEnabled !== false;
-  const saveSwitches = async (patch: AidenLiveSwitchPatch) => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const saved = await settingsApi.set(patch);
-      queryClient.setQueryData<AppSettings>(queryKeys.settings, saved);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn’t update Aiden Live settings.");
-    } finally {
-      setSaving(false);
-    }
+  const saveSwitches = (patch: AidenLiveSwitchPatch) => {
+    void settingsSave.save(patch, "Couldn’t update Aiden Live settings.");
   };
   const [live, setLive] = React.useState<AssistantLiveSnapshot | null>(null);
   const [microphone, setMicrophone] = React.useState<string | null>(null);
@@ -151,11 +141,18 @@ export function AidenLiveSettings(): React.ReactElement {
         </div>
       </Callout>
 
+      <SettingsSaveBanner
+        error={settingsSave.error}
+        onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
+        onDismiss={settingsSave.dismiss}
+        retrying={settingsSave.saving}
+      />
+
       <AidenLiveSwitches
         enabled={liveEnabled}
         buttonVisible={settings.data?.aidenLiveButtonVisible !== false}
-        disabled={settings.isLoading || saving}
-        onChange={(patch) => void saveSwitches(patch)}
+        disabled={settings.isLoading}
+        onChange={saveSwitches}
       />
 
       {liveEnabled ? (

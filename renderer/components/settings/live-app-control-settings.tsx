@@ -3,6 +3,7 @@ import { useSettings } from "../../lib/queries";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import { aidenLivePreferences } from "../../shared/aiden-live-settings";
 import { Field, FieldSet, Switch } from "../ui";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 export const LIVE_APP_CONTROL_LABEL = "Let Live move through Aiden";
 
@@ -10,10 +11,12 @@ export const LIVE_APP_CONTROL_LABEL = "Let Live move through Aiden";
 export function LiveAppControlSwitch({
   checked,
   disabled = false,
+  busy = false,
   onChange,
 }: {
   checked: boolean;
   disabled?: boolean;
+  busy?: boolean;
   onChange(checked: boolean): void;
 }): React.ReactElement {
   return (
@@ -27,6 +30,7 @@ export function LiveAppControlSwitch({
           aria-label={LIVE_APP_CONTROL_LABEL}
           checked={checked}
           disabled={disabled}
+          aria-busy={busy}
           onCheckedChange={onChange}
         />
       </Field>
@@ -36,14 +40,21 @@ export function LiveAppControlSwitch({
 
 export function LiveAppControlSettings(): React.ReactElement {
   const settings = useSettings();
-  const { saving, save } = useSettingsSave({ guard: "state" });
+  const saveState = useSettingsSave({ guard: "state" });
   return (
-    <LiveAppControlSwitch
-      checked={aidenLivePreferences(settings.data).appControl}
-      disabled={settings.isLoading || saving}
-      onChange={(checked) =>
-        void save({ aidenLiveAppControl: checked }, "Couldn’t update Aiden Live settings.")
-      }
-    />
+    <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
+      <LiveAppControlSwitch
+        checked={aidenLivePreferences(settings.data).appControl}
+        disabled={settings.isLoading}
+        busy={saveState.saving}
+        onChange={(checked) =>
+          void saveState.save(
+            { aidenLiveAppControl: checked },
+            "Couldn’t update Aiden Live settings.",
+          )
+        }
+      />
+    </>
   );
 }

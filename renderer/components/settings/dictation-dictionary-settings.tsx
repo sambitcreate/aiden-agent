@@ -3,11 +3,11 @@
 // transcript, from the global shortcut and the composer microphone alike.
 
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Plus, Trash2 } from "lucide-react";
-import { Button, Field, Input, Text, toast } from "../ui";
-import { settingsApi } from "../../lib/ipc";
-import { queryKeys, useSettings } from "../../lib/queries";
+import { Button, Field, Input, Text } from "../ui";
+import { useSettings } from "../../lib/queries";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import {
   addDictationDictionaryEntry,
   parseDictationDictionary,
@@ -127,8 +127,8 @@ export function DictationDictionaryView({
 }
 
 export function DictationDictionarySettings() {
-  const qc = useQueryClient();
   const settings = useSettings();
+  const settingsSave = useSettingsSave();
   const entries = React.useMemo(
     () => parseDictationDictionary(settings.data?.dictationDictionary),
     [settings.data?.dictationDictionary],
@@ -136,21 +136,11 @@ export function DictationDictionarySettings() {
   const [heard, setHeard] = React.useState("");
   const [replacement, setReplacement] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
-  const [saving, setSaving] = React.useState(false);
 
-  const save = async (next: DictationDictionaryEntry[]): Promise<boolean> => {
-    setSaving(true);
-    try {
-      await settingsApi.set({ dictationDictionary: next });
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-      return true;
-    } catch {
-      toast.error("Aiden couldn’t save the custom dictionary.");
-      return false;
-    } finally {
-      setSaving(false);
-    }
-  };
+  const save = (next: DictationDictionaryEntry[]): Promise<boolean> =>
+    settingsSave.save({ dictationDictionary: next }, "Aiden couldn’t save the custom dictionary.", {
+      errorText: false,
+    });
 
   const add = async () => {
     const edit = addDictationDictionaryEntry(entries, heard, replacement);
@@ -166,19 +156,32 @@ export function DictationDictionarySettings() {
   };
 
   return (
-    <DictationDictionaryView
-      entries={entries}
-      heard={heard}
-      replacement={replacement}
-      error={error}
-      saving={saving}
-      onHeardChange={(value) => {
-        setHeard(value);
-        setError(null);
-      }}
-      onReplacementChange={setReplacement}
-      onAdd={() => void add()}
-      onRemove={(index) => void save(entries.filter((_, position) => position !== index))}
-    />
+    <>
+      {settingsSave.error ? (
+        <div className="px-4 pt-3">
+          <SettingsSaveBanner
+            error={settingsSave.error}
+            onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
+            onDismiss={settingsSave.dismiss}
+            retrying={settingsSave.saving}
+            className="mb-0"
+          />
+        </div>
+      ) : null}
+      <DictationDictionaryView
+        entries={entries}
+        heard={heard}
+        replacement={replacement}
+        error={error}
+        saving={settingsSave.saving}
+        onHeardChange={(value) => {
+          setHeard(value);
+          setError(null);
+        }}
+        onReplacementChange={setReplacement}
+        onAdd={() => void add()}
+        onRemove={(index) => void save(entries.filter((_, position) => position !== index))}
+      />
+    </>
   );
 }

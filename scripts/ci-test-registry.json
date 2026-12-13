@@ -1221,6 +1221,7 @@
         "renderer/components/settings/mcp-preset-icons.test.ts",
         "renderer/components/settings/mcp-settings.test.tsx",
         "renderer/components/settings/limits-settings.test.tsx",
+        "renderer/lib/use-settings-save.test.tsx",
         "renderer/components/settings/chat-check-backs-settings.test.tsx",
         "renderer/components/settings/memory-settings.test.tsx",
         "renderer/components/settings/remote-access-settings.test.tsx",

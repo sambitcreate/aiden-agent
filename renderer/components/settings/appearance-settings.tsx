@@ -2,10 +2,10 @@ import { handleRadioNavigation } from "./radio-navigation";
 import { InboxDockBadgeSetting, SidebarViewPicker } from "./sidebar-view-picker";
 import { LinksSettings } from "./links-settings";
 import { QuickChatSettings } from "./quick-chat-settings";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import * as React from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import {
-  Button,
   Field,
   FieldSet,
   Select,
@@ -20,6 +20,7 @@ import { isInlineVisualsMode, type InlineVisualsMode } from "../../shared/appear
 import type { LinuxTitleBarPreference, WindowChrome } from "../../shared/window-chrome";
 import { settingsApi } from "../../lib/ipc";
 import { errorMessage } from "../../lib/ipc-error";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import { useBots } from "../../lib/queries-bots";
 import { showsBotToolActivity } from "../../shared/bots";
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -344,7 +345,6 @@ export function AppearanceSettings() {
   const bots = useBots(false, config.showToolActivity === undefined);
   const showToolActivity = showsBotToolActivity(config.showToolActivity, bots.data ?? []);
   const [hydrated, setHydrated] = React.useState(false);
-  const [saveError, setSaveError] = React.useState<string | null>(null);
   // The mode just chosen, shown at once while the native change runs. The radios never disable for it: that would
   // drop keyboard focus mid-arrow. A newer choice supersedes an older one still in flight (latest wins).
   const [requestedMode, setRequestedMode] = React.useState<AppearanceMode | null>(null);
@@ -357,48 +357,68 @@ export function AppearanceSettings() {
   const requestedModeRef = React.useRef<{ mode: AppearanceMode; revision: number } | null>(null);
   const configRef = React.useRef(config);
   const nativeInfoRef = React.useRef<NativeThemeInfo | null>(null);
-  const saveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSaveRef = React.useRef<{
     config: AppearanceConfig;
     revision: number;
   } | null>(null);
   const dirtyRef = React.useRef(false);
-  const mountedRef = React.useRef(true);
+  const appearanceSave = useSettingsSave({
+    debounceMs: 220,
+    optimistic: false,
+    formatError: errorMessage,
+  });
   const hasSafetyIssues = React.useMemo(() => appearanceSafetyIssues(config).length > 0, [config]);
   configRef.current = config;
 
-  const queueSave = React.useCallback((next: AppearanceConfig, revision: number) => {
-    void runAppearanceIntent(revision, async (isCurrent) => {
-      if (!isCurrent()) return;
-      try {
-        await settingsApi.set({ appearance: next });
-        if (isCurrent() && pendingSaveRef.current?.revision === revision) {
-          pendingSaveRef.current = null;
-          dirtyRef.current = false;
-          if (mountedRef.current) setSaveError(null);
-        }
-      } catch (error) {
-        if (isCurrent() && pendingSaveRef.current?.revision === revision) {
-          dirtyRef.current = true;
-          if (mountedRef.current) {
-            setSaveError(errorMessage(error, "Aiden could not save appearance settings."));
+  const {
+    save: saveAppearance,
+    cancelPending: cancelPendingSave,
+    dismiss: dismissSaveError,
+  } = appearanceSave;
+
+  const queueSave = React.useCallback(
+    (next: AppearanceConfig, revision: number) => {
+      void saveAppearance({ appearance: next }, "Aiden could not save appearance settings.", {
+        debounceMs: 0,
+        revision,
+        run: (task) => runAppearanceIntent(revision, task),
+        onSuccess: () => {
+          if (pendingSaveRef.current?.revision === revision) {
+            pendingSaveRef.current = null;
+            dirtyRef.current = false;
           }
-        }
-      }
-    });
-  }, []);
+        },
+        onError: () => {
+          if (pendingSaveRef.current?.revision === revision) {
+            dirtyRef.current = true;
+          }
+        },
+      });
+    },
+    [saveAppearance],
+  );
 
   const scheduleSave = React.useCallback(
     (next: AppearanceConfig, revision: number) => {
       pendingSaveRef.current = { config: next, revision };
       dirtyRef.current = true;
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => {
-        saveTimerRef.current = null;
-        queueSave(next, revision);
-      }, 220);
+      void saveAppearance({ appearance: next }, "Aiden could not save appearance settings.", {
+        revision,
+        run: (task) => runAppearanceIntent(revision, task),
+        onSuccess: () => {
+          if (pendingSaveRef.current?.revision === revision) {
+            pendingSaveRef.current = null;
+            dirtyRef.current = false;
+          }
+        },
+        onError: () => {
+          if (pendingSaveRef.current?.revision === revision) {
+            dirtyRef.current = true;
+          }
+        },
+      });
     },
-    [queueSave],
+    [saveAppearance],
   );
 
   const apply = React.useCallback((next: AppearanceConfig) => {
@@ -424,13 +444,14 @@ export function AppearanceSettings() {
         // durable settings write remains intentionally debounced.
         void settingsApi.previewAppearance(next).catch(() => {});
         scheduleSave(next, revision);
-      } else if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
+      } else {
+        cancelPendingSave();
       }
     },
-    [apply, scheduleSave],
+    [apply, cancelPendingSave, scheduleSave],
   );
+
+  const mountedRef = React.useRef(true);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -490,11 +511,10 @@ export function AppearanceSettings() {
         readAppearanceIntentRevision(),
       );
       if (reconciled.supersedesPending) {
-        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
+        cancelPendingSave();
         pendingSaveRef.current = null;
         dirtyRef.current = false;
-        setSaveError(null);
+        dismissSaveError();
       }
       configRef.current = reconciled.config;
       setConfig(reconciled.config);
@@ -520,16 +540,16 @@ export function AppearanceSettings() {
     window.addEventListener(APPEARANCE_CHANGE_EVENT, handleRuntimeChange);
     window.addEventListener(APPEARANCE_INTENT_FAILED_EVENT, handleIntentFailure);
     return () => {
-      cancelled = true;
       mountedRef.current = false;
+      cancelled = true;
       unsubscribe();
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, handleRuntimeChange);
       window.removeEventListener(APPEARANCE_INTENT_FAILED_EVENT, handleIntentFailure);
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      cancelPendingSave();
       const pending = pendingSaveRef.current;
       if (dirtyRef.current && pending) queueSave(pending.config, pending.revision);
     };
-  }, [queueSave, scheduleSave]);
+  }, [cancelPendingSave, dismissSaveError, queueSave, scheduleSave]);
 
   const changeMode = (mode: AppearanceMode) => {
     const shown = requestedModeRef.current?.mode ?? configRef.current.mode;
@@ -608,26 +628,13 @@ export function AppearanceSettings() {
         </p>
       </div>
 
-      {saveError ? (
-        <div className="appearance-page-status" data-kind="error" role="alert">
-          <div>
-            <strong>Appearance changes are not saved.</strong>
-            <div>{saveError}</div>
-          </div>
-          <Button
-            variant="transparent"
-            size="small"
-            onClick={() => {
-              const pending = pendingSaveRef.current;
-              if (!pending) return;
-              setSaveError(null);
-              queueSave(pending.config, pending.revision);
-            }}
-          >
-            Retry
-          </Button>
-        </div>
-      ) : null}
+      <SettingsSaveBanner
+        error={appearanceSave.error}
+        title="Appearance changes are not saved."
+        onRetry={appearanceSave.canRetry ? appearanceSave.retry : undefined}
+        onDismiss={appearanceSave.dismiss}
+        retrying={appearanceSave.saving}
+      />
 
       <section className="appearance-theme-section" aria-labelledby="appearance-theme-title">
         <h2 id="appearance-theme-title">Theme</h2>

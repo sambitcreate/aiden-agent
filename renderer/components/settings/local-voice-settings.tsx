@@ -20,12 +20,14 @@ import {
   toast,
 } from "../ui";
 import { Download, Settings2 } from "lucide-react";
-import { localVoiceApi, onNotification, settingsApi } from "../../lib/ipc";
+import { localVoiceApi, onNotification } from "../../lib/ipc";
 import type { ModelDownloadProgress } from "../../lib/ipc";
 import type { LocalVoiceModel } from "../../lib/types";
 import { queryKeys, useSettings } from "../../lib/queries";
 import { useEngineStatus, useLocalModels } from "../../lib/queries-settings";
+import { useSettingsSave, type SettingsSaveController } from "../../lib/use-settings-save";
 import { ModelManagerView } from "./model-manager-view";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { effectiveLocalModelId } from "../../shared/voice-provider";
 import {
   DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES,
@@ -40,8 +42,9 @@ function idleUnloadLabel(minutes: number): string {
   return `After ${minutes} minutes`;
 }
 
-export function IdleUnload() {
-  const qc = useQueryClient();
+export function IdleUnload({ saveController }: { saveController?: SettingsSaveController } = {}) {
+  const localSave = useSettingsSave();
+  const controller = saveController ?? localSave;
   const settings = useSettings();
   const stored = settings.data?.localVoiceIdleUnloadMinutes;
   const minutes = isLocalVoiceIdleUnloadMinutes(stored)
@@ -51,52 +54,59 @@ export function IdleUnload() {
     ? LOCAL_VOICE_IDLE_UNLOAD_CHOICES
     : [...LOCAL_VOICE_IDLE_UNLOAD_CHOICES, minutes].sort((a, b) => a - b);
 
-  const change = async (value: string) => {
-    try {
-      await settingsApi.set({ localVoiceIdleUnloadMinutes: Number(value) });
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch {
-      toast.error("Aiden couldn’t change when the on-device model unloads.");
-    }
+  const change = (value: string) => {
+    void controller.save(
+      { localVoiceIdleUnloadMinutes: Number(value) },
+      "Aiden couldn’t change when the on-device model unloads.",
+      { errorText: false },
+    );
   };
 
   return (
-    <Field
-      label="Free memory when idle"
-      description={
-        minutes === 0
-          ? "The model stays loaded after first use for the fastest start. It is loaded again automatically when you dictate."
-          : "Unloads the model after this long without dictation. It is loaded again automatically when you press the shortcut or start the mic."
-      }
-    >
-      <Select value={String(minutes)} onValueChange={(value) => void change(value)}>
-        <SelectTrigger size="small" aria-label="Unload the on-device model">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {choices.map((choice) => (
-            <SelectItem key={choice} value={String(choice)}>
-              {idleUnloadLabel(choice)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </Field>
+    <>
+      {!saveController ? (
+        <SettingsSaveBanner
+          error={localSave.error}
+          onRetry={localSave.canRetry ? localSave.retry : undefined}
+          onDismiss={localSave.dismiss}
+          retrying={localSave.saving}
+        />
+      ) : null}
+      <Field
+        label="Free memory when idle"
+        description={
+          minutes === 0
+            ? "The model stays loaded after first use for the fastest start. It is loaded again automatically when you dictate."
+            : "Unloads the model after this long without dictation. It is loaded again automatically when you press the shortcut or start the mic."
+        }
+      >
+        <Select value={String(minutes)} onValueChange={change}>
+          <SelectTrigger size="small" aria-label="Unload the on-device model">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {choices.map((choice) => (
+              <SelectItem key={choice} value={String(choice)}>
+                {idleUnloadLabel(choice)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+    </>
   );
 }
 
-function LoadInAdvance() {
-  const qc = useQueryClient();
+function LoadInAdvance({ saveController }: { saveController: SettingsSaveController }) {
   const settings = useSettings();
   const enabled = localVoicePreloadEnabled(settings.data?.localVoicePreload);
 
-  const change = async (value: boolean) => {
-    try {
-      await settingsApi.set({ localVoicePreload: value });
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch {
-      toast.error("Aiden couldn’t change when the on-device model loads.");
-    }
+  const change = (value: boolean) => {
+    void saveController.save(
+      { localVoicePreload: value },
+      "Aiden couldn’t change when the on-device model loads.",
+      { errorText: false },
+    );
   };
 
   return (
@@ -104,27 +114,21 @@ function LoadInAdvance() {
       label="Load in advance"
       description="Loads the model when Aiden starts and when you choose one, so the first dictation starts instantly. Off loads it when you start dictating."
     >
-      <Switch
-        aria-label="Load in advance"
-        checked={enabled}
-        onCheckedChange={(value) => void change(value)}
-      />
+      <Switch aria-label="Load in advance" checked={enabled} onCheckedChange={change} />
     </Field>
   );
 }
 
-function TrimSilence() {
-  const qc = useQueryClient();
+function TrimSilence({ saveController }: { saveController: SettingsSaveController }) {
   const settings = useSettings();
   const enabled = voiceTrimSilenceEnabled(settings.data?.voiceTrimSilence);
 
-  const change = async (value: boolean) => {
-    try {
-      await settingsApi.set({ voiceTrimSilence: value });
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch {
-      toast.error("Aiden couldn’t change silence trimming.");
-    }
+  const change = (value: boolean) => {
+    void saveController.save(
+      { voiceTrimSilence: value },
+      "Aiden couldn’t change silence trimming.",
+      { errorText: false },
+    );
   };
 
   return (
@@ -132,11 +136,7 @@ function TrimSilence() {
       label="Trim silence"
       description="Skips silence and splits long recordings so every model can transcribe them."
     >
-      <Switch
-        aria-label="Trim silence"
-        checked={enabled}
-        onCheckedChange={(value) => void change(value)}
-      />
+      <Switch aria-label="Trim silence" checked={enabled} onCheckedChange={change} />
     </Field>
   );
 }
@@ -190,11 +190,13 @@ function FasterModelOffer({
   faster,
   chosen,
   onBusyChange,
+  saveController,
 }: {
   inUse: LocalVoiceModel;
   faster: LocalVoiceModel;
   chosen: boolean;
   onBusyChange: (busy: boolean) => void;
+  saveController: SettingsSaveController;
 }) {
   const qc = useQueryClient();
   const [percentage, setPercentage] = React.useState<number | null>(null);
@@ -214,12 +216,25 @@ function FasterModelOffer({
       await localVoiceApi.downloadModel(faster.id);
       // Read the new model list before choosing the download, so the page never sees a chosen model it doesn't list.
       await qc.invalidateQueries({ queryKey: queryKeys.localModels });
-      if (chosen) await settingsApi.set({ localVoiceModel: faster.id });
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: queryKeys.settings }),
-        qc.invalidateQueries({ queryKey: queryKeys.voiceResolution }),
-        qc.invalidateQueries({ queryKey: queryKeys.engineStatus }),
-      ]);
+      if (chosen) {
+        const ok = await saveController.save(
+          { localVoiceModel: faster.id },
+          "Aiden couldn’t switch to the faster on-device model.",
+          {
+            afterSave: () =>
+              Promise.all([
+                qc.invalidateQueries({ queryKey: queryKeys.voiceResolution }),
+                qc.invalidateQueries({ queryKey: queryKeys.engineStatus }),
+              ]),
+          },
+        );
+        if (!ok) return;
+      } else {
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: queryKeys.voiceResolution }),
+          qc.invalidateQueries({ queryKey: queryKeys.engineStatus }),
+        ]);
+      }
       toast.success(`${faster.name} is ready. You can remove ${inUse.name} in Manage Models.`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -258,8 +273,13 @@ function FasterModelOffer({
   );
 }
 
-function ActiveModel({ onManage }: { onManage: () => void }) {
-  const qc = useQueryClient();
+function ActiveModel({
+  onManage,
+  saveController,
+}: {
+  onManage: () => void;
+  saveController: SettingsSaveController;
+}) {
   const models = useLocalModels();
   const settings = useSettings();
   const activeId = settings.data?.localVoiceModel ?? "";
@@ -286,11 +306,12 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
     // A choice is cleared only against a settled model list: one still loading may not list a model just downloaded.
     if (upgrading || models.isFetching) return;
     if (activeId && models.data && !models.data.some((m) => m.id === activeId && m.installed)) {
-      void settingsApi
-        .set({ localVoiceModel: "" })
-        .then(() => qc.invalidateQueries({ queryKey: queryKeys.settings }));
+      void saveController.save(
+        { localVoiceModel: "" },
+        "Aiden couldn’t clear the missing speech model selection.",
+      );
     }
-  }, [activeId, models.data, models.isFetching, upgrading, qc]);
+  }, [activeId, models.data, models.isFetching, upgrading, saveController]);
 
   return (
     <>
@@ -318,6 +339,7 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
           faster={faster}
           chosen={active !== undefined}
           onBusyChange={setUpgrading}
+          saveController={saveController}
         />
       ) : null}
       <Field
@@ -335,16 +357,25 @@ function ActiveModel({ onManage }: { onManage: () => void }) {
 
 export function LocalVoiceSettings() {
   const [managing, setManaging] = React.useState(false);
+  const saveController = useSettingsSave();
 
   if (managing) return <ModelManagerView onBack={() => setManaging(false)} />;
 
   return (
-    <FieldSet title="On-device engine">
-      <EngineStatus />
-      <ActiveModel onManage={() => setManaging(true)} />
-      <LoadInAdvance />
-      <IdleUnload />
-      <TrimSilence />
-    </FieldSet>
+    <>
+      <SettingsSaveBanner
+        error={saveController.error}
+        onRetry={saveController.canRetry ? saveController.retry : undefined}
+        onDismiss={saveController.dismiss}
+        retrying={saveController.saving}
+      />
+      <FieldSet title="On-device engine">
+        <EngineStatus />
+        <ActiveModel onManage={() => setManaging(true)} saveController={saveController} />
+        <LoadInAdvance saveController={saveController} />
+        <IdleUnload saveController={saveController} />
+        <TrimSilence saveController={saveController} />
+      </FieldSet>
+    </>
   );
 }

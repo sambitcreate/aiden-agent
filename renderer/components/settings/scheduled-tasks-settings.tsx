@@ -41,23 +41,53 @@ export function ScheduledTasksSettings() {
   const [saving, setSaving] = React.useState(false);
   const [removing, setRemoving] = React.useState<ScheduledTask | null>(null);
   const [timezone, setTimezone] = React.useState("");
+  const [timezoneError, setTimezoneError] = React.useState<string | null>(null);
+  const [timezoneSaved, setTimezoneSaved] = React.useState(false);
+  const timezoneFeedbackId = React.useId();
 
   React.useEffect(() => {
-    if (settings.data?.defaultTimezone) setTimezone(settings.data.defaultTimezone);
+    if (settings.data?.defaultTimezone) {
+      setTimezone(settings.data.defaultTimezone);
+      setTimezoneError(null);
+    }
   }, [settings.data?.defaultTimezone]);
 
-  const save = async (patch: Partial<ScheduledTaskSettings>) => {
-    if (saving) return;
+  const save = async (
+    patch: Partial<ScheduledTaskSettings>,
+    options?: { suppressToast?: boolean },
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (saving) return { ok: false };
     setSaving(true);
     try {
       const next = await scheduleApi.settings(patch);
       queryClient.setQueryData(queryKeys.scheduledSettings, next);
       // The switch is stored in app settings too, where Aiden Live reads it.
       void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+      return { ok: true };
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Couldn't update scheduled tasks.");
+      const message = error instanceof Error ? error.message : "Couldn't update scheduled tasks.";
+      if (!options?.suppressToast) toast.error(message);
+      return { ok: false, error: message };
     } finally {
       setSaving(false);
+    }
+  };
+
+  const commitTimezone = async () => {
+    const next = timezone.trim();
+    if (!next) {
+      setTimezoneSaved(false);
+      setTimezoneError("Enter an IANA timezone such as America/New_York.");
+      return;
+    }
+    setTimezoneError(null);
+    if (next === value?.defaultTimezone) return;
+    const result = await save({ defaultTimezone: next }, { suppressToast: true });
+    if (result.ok) {
+      setTimezoneSaved(true);
+    } else if (result.error) {
+      setTimezoneSaved(false);
+      setTimezoneError(result.error);
     }
   };
 
@@ -182,19 +212,39 @@ export function ScheduledTasksSettings() {
           </div>
         </Field>
         <Field label="Default timezone" description="An IANA timezone such as America/New_York.">
-          <Input
-            value={timezone}
-            onChange={(event) => setTimezone(event.target.value)}
-            onBlur={() => {
-              const next = timezone.trim();
-              if (next && next !== value?.defaultTimezone) void save({ defaultTimezone: next });
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-            }}
-            disabled={settings.isLoading || saving || authoritativeError}
-            placeholder="America/New_York"
-          />
+          <div className="flex w-full flex-col gap-1">
+            <Input
+              aria-label="Default timezone"
+              aria-invalid={timezoneError ? true : undefined}
+              aria-describedby={timezoneError || timezoneSaved ? timezoneFeedbackId : undefined}
+              value={timezone}
+              onChange={(event) => {
+                setTimezone(event.target.value);
+                if (timezoneError) setTimezoneError(null);
+                if (timezoneSaved) setTimezoneSaved(false);
+              }}
+              onBlur={() => void commitTimezone()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+              disabled={settings.isLoading || authoritativeError}
+              aria-busy={saving}
+              placeholder="America/New_York"
+            />
+            {timezoneError ? (
+              <Text id={timezoneFeedbackId} as="p" role="alert" variant="small" color="red">
+                {timezoneError}
+              </Text>
+            ) : timezoneSaved ? (
+              <Text id={timezoneFeedbackId} as="p" role="status" variant="small" color="tertiary">
+                Saved
+              </Text>
+            ) : timezone.trim() !== (value?.defaultTimezone ?? "") && timezone.trim().length > 0 ? (
+              <Text as="p" variant="small" color="tertiary">
+                Press Enter or leave the field to save.
+              </Text>
+            ) : null}
+          </div>
         </Field>
         <Field
           label="Script folders"

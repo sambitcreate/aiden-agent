@@ -4,6 +4,7 @@ import { useSettingsSave } from "../../lib/use-settings-save";
 import { aidenLivePreferences } from "../../shared/aiden-live-settings";
 import { LIVE_VOICE_LANGUAGES, liveVoicePhrases } from "../../shared/live-voice-phrases";
 import { Field, FieldSet, SettingsDisclosure, Switch, Text } from "../ui";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 /** "English, Spanish … and Chinese". */
 export function liveVoiceLanguageList(): string {
@@ -45,10 +46,11 @@ export function LiveVoicePhraseList(): React.ReactElement {
 /** Settings → Aiden Live → Answer approvals by voice. */
 export function LiveVoiceApprovalSettings(): React.ReactElement {
   const settings = useSettings();
-  const { saving, save } = useSettingsSave({ guard: "state" });
+  const saveState = useSettingsSave({ guard: "state" });
   const enabled = aidenLivePreferences(settings.data).voiceApprovals;
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       <FieldSet title="Approvals">
         <Field
           label="Answer approvals by voice"
@@ -64,9 +66,10 @@ export function LiveVoiceApprovalSettings(): React.ReactElement {
           <Switch
             aria-label="Answer approvals by voice"
             checked={enabled}
-            disabled={settings.isLoading || saving}
+            disabled={settings.isLoading}
+            aria-busy={saveState.saving}
             onCheckedChange={(checked) =>
-              void save(
+              void saveState.save(
                 { aidenLiveVoiceApprovals: checked },
                 "Couldn’t update Aiden Live settings.",
               )

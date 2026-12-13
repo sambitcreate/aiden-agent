@@ -23,6 +23,7 @@ import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { ProviderIcon } from "../provider-icon";
 import { InfoHint } from "../ui-info-hint";
 import { SettingsPageHeading } from "./settings-page";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { ProviderEditor } from "./provider-editor";
 import { ProviderEditorFocusTarget } from "./provider-editor-focus";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
@@ -43,6 +44,7 @@ import {
   useSettings,
 } from "../../lib/queries";
 import { useFoundationModelsConnection } from "../../lib/queries-settings";
+import { useSettingsSave } from "../../lib/use-settings-save";
 import {
   OPENAI_CODEX_PROVIDER_ID,
   type AppSettings,
@@ -150,7 +152,7 @@ export function ProvidersSettings() {
   const [removing, setRemoving] = React.useState<Provider | null>(null);
   const [removeBusy, setRemoveBusy] = React.useState(false);
   const [removeError, setRemoveError] = React.useState<string | null>(null);
-  const [savingTitleProvider, setSavingTitleProvider] = React.useState(false);
+  const titleProviderSave = useSettingsSave();
   const [refreshingFoundationModels, setRefreshingFoundationModels] = React.useState(false);
   const [refreshingProviders, setRefreshingProviders] = React.useState(false);
   const [catalogOutcome, setCatalogOutcome] = React.useState<string | null>(null);
@@ -221,19 +223,11 @@ export function ProvidersSettings() {
     setSettingUp(google);
   };
 
-  const setTitleProvider = async (value: ChatTitleProviderId) => {
-    setSavingTitleProvider(true);
-    try {
-      await settingsApi.set({ chatTitleProviderId: value });
-      await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Couldn't save the chat title provider.",
-      );
-    } finally {
-      setSavingTitleProvider(false);
-    }
-  };
+  const setTitleProvider = (value: ChatTitleProviderId) =>
+    titleProviderSave.save(
+      { chatTitleProviderId: value },
+      "Couldn't save the chat title provider.",
+    );
 
   const refreshFoundationModels = async () => {
     setRefreshingFoundationModels(true);
@@ -522,6 +516,7 @@ export function ProvidersSettings() {
         title="Advanced"
         summary="Custom endpoints, chat titles, and model catalogs"
       >
+        <SettingsSaveBanner save={titleProviderSave} className="mx-4 mt-3" />
         <Field
           label="Custom endpoints"
           description="Connect a self-hosted or private OpenAI- or Anthropic-compatible server."
@@ -588,7 +583,6 @@ export function ProvidersSettings() {
             >
               <Select
                 value={titleProviderId}
-                disabled={savingTitleProvider}
                 onValueChange={(value) => void setTitleProvider(value as ChatTitleProviderId)}
               >
                 <SelectTrigger
@@ -617,7 +611,6 @@ export function ProvidersSettings() {
           >
             <Select
               value={titleProviderId}
-              disabled={savingTitleProvider}
               onValueChange={(value) => void setTitleProvider(value as ChatTitleProviderId)}
             >
               <SelectTrigger

@@ -15,6 +15,7 @@ import {
   type CompactionModelBudget,
 } from "../../shared/compaction";
 import { CompactionBudgetSettings } from "./compaction-budget-settings";
+import { SettingsSaveBanner } from "./settings-save-banner";
 
 const ENGINES = [
   [
@@ -31,52 +32,56 @@ const ENGINES = [
 
 export function AutomaticCompactionGroup() {
   const settings = useSettings();
-  const { saving, save } = useSettingsSave({ guard: "ref" });
+  const compactionSave = useSettingsSave({ guard: "ref" });
+  const { saving, save } = compactionSave;
   const engine = compactionEngineFrom(settings.data?.compactionEngine);
 
   const setEngine = (next: CompactionEngine) =>
     save({ compactionEngine: next }, "Couldn't update automatic compaction.", { errorText: false });
 
   return (
-    <FieldSet
-      title="Automatic compaction"
-      hint={
-        <InfoHint topic="automatic compaction">
-          Applies to new runs and /compact. Try /compact-LLM or /compact-VCC in an idle chat for a
-          one-time override.
-        </InfoHint>
-      }
-    >
-      <RadioGroup
-        orientation="vertical"
-        aria-label="Automatic compaction engine"
-        value={engine}
-        onValueChange={(value) => void setEngine(compactionEngineFrom(value))}
-        disabled={settings.isLoading}
-        aria-busy={saving}
-        className="gap-1 p-2"
+    <>
+      <SettingsSaveBanner save={compactionSave} className="mb-4" />
+      <FieldSet
+        title="Automatic compaction"
+        hint={
+          <InfoHint topic="automatic compaction">
+            Applies to new runs and /compact. Try /compact-LLM or /compact-VCC in an idle chat for a
+            one-time override.
+          </InfoHint>
+        }
       >
-        {ENGINES.map(([value, label, description]) => (
-          <RadioChoiceCard
-            key={value}
-            value={value}
-            title={label}
-            description={description}
-            radioProps={{ "aria-label": label }}
-          />
-        ))}
-      </RadioGroup>
-      <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
-        Local compaction can omit details, which Aiden can retrieve from the current chat. That
-        context may be sent to your chat model when the conversation continues. Current-chat recall
-        works even when Memory is off.
-      </Text>
-      <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
-        When you come back to a chat over 100K tokens after its prompt cache expired, pi-vcc
-        compacts it right away. With LLM Compaction, Aiden asks “Compact first?” instead, since
-        summarizing uses model tokens.
-      </Text>
-    </FieldSet>
+        <RadioGroup
+          orientation="vertical"
+          aria-label="Automatic compaction engine"
+          value={engine}
+          onValueChange={(value) => void setEngine(compactionEngineFrom(value))}
+          disabled={settings.isLoading}
+          aria-busy={saving}
+          className="gap-1 p-2"
+        >
+          {ENGINES.map(([value, label, description]) => (
+            <RadioChoiceCard
+              key={value}
+              value={value}
+              title={label}
+              description={description}
+              radioProps={{ "aria-label": label }}
+            />
+          ))}
+        </RadioGroup>
+        <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
+          Local compaction can omit details, which Aiden can retrieve from the current chat. That
+          context may be sent to your chat model when the conversation continues. Current-chat
+          recall works even when Memory is off.
+        </Text>
+        <Text as="p" variant="small" color="secondary" className="px-4 pb-4 text-pretty">
+          When you come back to a chat over 100K tokens after its prompt cache expired, pi-vcc
+          compacts it right away. With LLM Compaction, Aiden asks “Compact first?” instead, since
+          summarizing uses model tokens.
+        </Text>
+      </FieldSet>
+    </>
   );
 }
 
@@ -92,6 +97,7 @@ export function PromptCacheGroup() {
 
   return (
     <>
+      <SettingsSaveBanner save={warming} className="mb-4" />
       <FieldSet title="Prompt cache">
         <Field
           label="Warm caches during active chats"
@@ -100,7 +106,8 @@ export function PromptCacheGroup() {
           <Switch
             aria-label="Warm prompt caches during active chats"
             checked={settings.data?.cacheWarmingEnabled === true}
-            disabled={settings.isLoading || warming.saving}
+            disabled={settings.isLoading}
+            aria-busy={warming.saving}
             onCheckedChange={(enabled) =>
               void warming.save(
                 { cacheWarmingEnabled: enabled },
@@ -118,6 +125,7 @@ export function PromptCacheGroup() {
           needs no refresh then. Does not warm Bots, scheduled tasks, or subagents.
         </Text>
       </FieldSet>
+      <SettingsSaveBanner save={hour} className="mb-4" />
       <FieldSet title="Cache lifetime">
         <Field
           label="Keep chat caches for an hour"
@@ -133,12 +141,8 @@ export function PromptCacheGroup() {
             aria-label="Keep chat caches for an hour"
             checked={keepsHour}
             // Off with no provider to use it, it can't be turned on; once on, it can always be turned off.
-            disabled={
-              settings.isLoading ||
-              providers.isLoading ||
-              hour.saving ||
-              (!hourAvailable && !keepsHour)
-            }
+            disabled={settings.isLoading || providers.isLoading || (!hourAvailable && !keepsHour)}
+            aria-busy={hour.saving}
             onCheckedChange={(enabled) =>
               void hour.save(
                 { longPromptCacheRetention: enabled },

@@ -24,7 +24,14 @@ import { useAppCapabilities } from "../../lib/app-capabilities";
 import { settingsApi } from "../../lib/ipc";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
 import { useLocalModels, useVoiceResolution } from "../../lib/queries-settings";
-import type { GeminiUsageScope, LocalVoiceModel, VoiceProvider } from "../../lib/types";
+import type {
+  AppSettings,
+  GeminiUsageScope,
+  LocalVoiceModel,
+  VoiceProvider,
+} from "../../lib/types";
+import { useSettingsSave } from "../../lib/use-settings-save";
+import { SettingsSaveBanner } from "./settings-save-banner";
 import { GOOGLE_PROVIDER_ID } from "../../shared/google-provider";
 import { defaultGeminiUsageScope } from "../../shared/gemini-usage-scope";
 import {
@@ -180,25 +187,27 @@ export function VoiceInputSettings() {
   const [geminiBusy, setGeminiBusy] = React.useState(false);
   const [geminiError, setGeminiError] = React.useState<string | null>(null);
 
-  const patch = async (next: {
-    voiceProvider?: VoiceProvider | null;
-    voiceModel?: string;
-    voiceLanguage?: string;
-    voiceTranslateToEnglish?: boolean;
-  }) => {
-    await settingsApi.set(next);
-    await qc.invalidateQueries({ queryKey: queryKeys.settings });
-    await qc.invalidateQueries({ queryKey: queryKeys.voiceResolution });
-  };
+  const saveState = useSettingsSave({
+    applyOptimistic: (current, patch) => {
+      const next = { ...(current ?? {}), ...patch } as AppSettings & { voiceProvider?: unknown };
+      if ((patch as { voiceProvider?: unknown }).voiceProvider === null) {
+        delete next.voiceProvider;
+      }
+      return next as AppSettings;
+    },
+    afterSave: () => qc.invalidateQueries({ queryKey: queryKeys.voiceResolution }),
+  });
 
-  /** Saves one voice preference, telling the user when it didn't stick. */
-  const savePreference = async (next: Parameters<typeof patch>[0], failure: string) => {
-    try {
-      await patch(next);
-    } catch {
-      toast.error(failure);
-    }
-  };
+  /** Saves one voice preference, showing an inline retry banner when it didn't stick. */
+  const savePreference = (
+    next: {
+      voiceProvider?: VoiceProvider | null;
+      voiceModel?: string;
+      voiceLanguage?: string;
+      voiceTranslateToEnglish?: boolean;
+    },
+    failure: string,
+  ) => saveState.save(next as Partial<AppSettings>, failure, { errorText: false });
 
   const openGeminiSetup = () => {
     setGeminiScope(
@@ -273,6 +282,7 @@ export function VoiceInputSettings() {
 
   return (
     <>
+      <SettingsSaveBanner save={saveState} className="mb-4" />
       <FieldSet title="Use your voice">
         <Field
           label="Where should your voice be processed?"

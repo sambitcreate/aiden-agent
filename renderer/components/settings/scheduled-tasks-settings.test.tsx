@@ -94,3 +94,24 @@ test("a host that can't keep itself awake shows no keep-awake row", async () => 
     ),
   );
 });
+
+test("clearing Default timezone shows inline validation feedback and valid changes save cleanly", async () => {
+  const page = await mount();
+  const input = await screen.findByRole("textbox", { name: "Default timezone" });
+  await waitFor(() => assert.equal((input as HTMLInputElement).value, "UTC"));
+
+  fireEvent.change(input, { target: { value: "   " } });
+  fireEvent.blur(input);
+
+  const alert = await screen.findByRole("alert");
+  assert.match(alert.textContent ?? "", /Enter an IANA timezone/u);
+  assert.equal(input.getAttribute("aria-invalid"), "true");
+  assert.deepEqual(page.patches, []);
+
+  fireEvent.change(input, { target: { value: "America/New_York" } });
+  assert.equal(screen.queryByRole("alert"), null);
+  fireEvent.blur(input);
+
+  await waitFor(() => assert.deepEqual(page.patches, [{ defaultTimezone: "America/New_York" }]));
+  await screen.findByText("Saved");
+});

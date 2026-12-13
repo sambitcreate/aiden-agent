@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Keyboard, RotateCcw } from "lucide-react";
+import { AlertTriangle, Keyboard, RotateCcw, X } from "lucide-react";
 import { Badge, Button, Callout, FieldSet, Switch, Text, toast } from "../ui";
 import { ListSearchField } from "../list-search-field";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
@@ -219,7 +219,6 @@ export function ShortcutSettings() {
           binding: mutation.binding,
         });
       }
-      toast.error(message);
     } finally {
       savingRef.current = false;
       setSavingId(null);
@@ -238,7 +237,6 @@ export function ShortcutSettings() {
           ? reason.message
           : "Global shortcuts could not be released for recording.";
       setError(message);
-      toast.error(message);
     }
   };
 
@@ -252,7 +250,6 @@ export function ShortcutSettings() {
       const message =
         reason instanceof Error ? reason.message : "Global shortcuts could not be restored.";
       setError(message);
-      toast.error(message);
     }
   };
 
@@ -345,29 +342,47 @@ export function ShortcutSettings() {
       />
 
       {error ? (
-        <Callout role="alert" color="red" className="mb-7">
-          <Text variant="small-strong" color="status-red">
-            Shortcut not changed
-          </Text>
-          <Text as="p" variant="small" color="secondary">
-            {error}
-          </Text>
-          {pendingReplacement ? (
-            <Button
-              size="small"
-              variant="filled"
-              disabled={savingId !== null}
-              onClick={() =>
-                void apply({
-                  ...pendingReplacement,
-                  replace: true,
-                })
-              }
-              className="mt-2"
-            >
-              Replace existing shortcut
-            </Button>
-          ) : null}
+        <Callout
+          role="alert"
+          color="red"
+          className="mb-7 flex-row items-start justify-between gap-3"
+        >
+          <div className="min-w-0 flex-1">
+            <Text variant="small-strong" color="status-red">
+              Shortcut not changed
+            </Text>
+            <Text as="p" variant="small" color="secondary">
+              {error}
+            </Text>
+            {pendingReplacement ? (
+              <Button
+                size="small"
+                variant="filled"
+                disabled={savingId !== null}
+                onClick={() =>
+                  void apply({
+                    ...pendingReplacement,
+                    replace: true,
+                  })
+                }
+                className="mt-2"
+              >
+                Replace existing shortcut
+              </Button>
+            ) : null}
+          </div>
+          <Button
+            size="small"
+            variant="transparent"
+            iconOnly
+            aria-label="Dismiss error"
+            onClick={() => {
+              setError(null);
+              setPendingReplacement(null);
+            }}
+          >
+            <X className="size-4" />
+          </Button>
         </Callout>
       ) : null}
       <div className="sr-only" aria-live="polite">
