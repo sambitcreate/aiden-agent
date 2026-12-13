@@ -1129,7 +1129,8 @@ export function RemoteBotChatView({ hostId, botId }: { hostId: string; botId: st
         <TranscriptEntries
           name={name}
           entries={entries ?? snapshot.entries}
-          partial={snapshot.partial}
+          partial={null}
+          livePartialSource={live.partialSource}
           running={running}
           level={chatActivity.level}
           queued={snapshot.queued}

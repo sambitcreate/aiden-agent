@@ -43,8 +43,9 @@ import { BotPanelActivity } from "./bot-panel-activity";
 import { buildLibrarySections, classifyLibraryFile } from "./bot-panel-library";
 import { botSidebarPreferenceActions } from "./use-bot-sidebar-preferences";
 import { shouldRestoreEnvironmentFocus } from "../../lib/environment-panel-state";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { botFixture } from "./test-fixtures";
-import { mountWithBotRouter } from "./test-providers";
+import { createBotTestQueryClient, mountWithBotRouter } from "./test-providers";
 import { clearHandoffTaken } from "../../components/bots/handoff-taken";
 import { deferred } from "../../../main/shared/async-test-support.js";
 
@@ -1958,6 +1959,71 @@ test("a streamed token leaves a mounted Activity log alone; a new step redraws i
     }),
   );
   await waitFor(() => assert.ok(activityRenders() > before, "an entry does"));
+});
+
+test("BotPanelHandoff and BotComputerSignInReveal do not re-render on repeated partial text updates", async () => {
+  const { BotPanelHandoff } = await import("./bot-panel-handoff");
+  const { BotComputerSignInReveal } = await import("./bot-computer-tab");
+  const handoffRenders = countRenders(BotPanelHandoff);
+  const revealRenders = countRenders(BotComputerSignInReveal);
+
+  installBotTestIpc({
+    "bots:live:subscribe": () => liveSnapshot("bot-1", "Ready"),
+    "bots:live:unsubscribe": () => undefined,
+  });
+  const queryClient = createBotTestQueryClient();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <BotPanelProvider>
+        <BotPanelHandoff botId="bot-1" name="Penny" avatar={botFixture().avatar} />
+        <BotComputerSignInReveal botId="bot-1" controller="bot" onReveal={() => undefined} />
+      </BotPanelProvider>
+    </QueryClientProvider>,
+  );
+
+  // First partial transitions null -> non-empty.
+  act(() =>
+    emitBotTestNotification("bots:live:event", {
+      botId: "bot-1",
+      epoch: "e1",
+      seq: 1,
+      type: "partial",
+      text: "Working",
+    }),
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
+
+  const handoffBefore = handoffRenders();
+  const revealBefore = revealRenders();
+
+  for (let seq = 2; seq <= 4; seq += 1) {
+    act(() =>
+      emitBotTestNotification("bots:live:event", {
+        botId: "bot-1",
+        epoch: "e1",
+        seq,
+        type: "partial",
+        text: `Working ${"more ".repeat(seq)}`,
+      }),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+
+  assert.equal(
+    handoffRenders(),
+    handoffBefore,
+    "BotPanelHandoff must not re-render on repeated partial text updates",
+  );
+  assert.equal(
+    revealRenders(),
+    revealBefore,
+    "BotComputerSignInReveal must not re-render on repeated partial text updates",
+  );
+  queryClient.clear();
 });
 
 test("another Bot's pin or visit leaves the open chat alone; its own pin redraws it", async () => {

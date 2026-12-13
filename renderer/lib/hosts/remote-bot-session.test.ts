@@ -1439,3 +1439,95 @@ test("a page whose entries this Mac can't show still moves Load older past them"
   assert.equal(skipped.olderCursor, "h3", "the next page starts before the entries left out");
   assert.equal(skipped.hasOlder, true);
 });
+
+test("RemoteBotSessionFollower coalesces rapid partial events per frame and flushes non-partial events immediately", async () => {
+  const fake = fakeTransport([session({ seq: 4, state: "running" })]);
+  let scheduled: (() => void) | null = null;
+  let scheduleCount = 0;
+  const frame = (flush: () => void) => {
+    scheduleCount += 1;
+    scheduled = flush;
+    return () => {
+      if (scheduled === flush) scheduled = null;
+    };
+  };
+  const flushFrame = () => {
+    const fn = scheduled;
+    scheduled = null;
+    fn?.();
+  };
+
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1", frame);
+  follower.start();
+  await settle();
+
+  let fullCount = 0;
+  let committedCount = 0;
+  let partialCount = 0;
+  follower.subscribe(() => {
+    fullCount += 1;
+  });
+  follower.subscribeCommitted(() => {
+    committedCount += 1;
+  });
+  follower.subscribePartial(() => {
+    partialCount += 1;
+  });
+
+  // Burst of rapid partial chunks coalesces to a single scheduled frame.
+  fake.push(event(5, { type: "partial", payload: { text: "A" } }));
+  fake.push(event(6, { type: "partial", payload: { text: "AB" } }));
+  fake.push(event(7, { type: "partial", payload: { text: "ABC" } }));
+  fake.push(event(8, { type: "partial", payload: { text: "ABCD" } }));
+
+  assert.equal(scheduleCount, 1, "burst schedules only one frame");
+  assert.equal(fullCount, 0, "no full notification before frame flushes");
+  assert.equal(partialCount, 0, "no partial notification before frame flushes");
+  assert.equal(committedCount, 0, "no committed notification before frame flushes");
+
+  flushFrame();
+  assert.equal(fullCount, 1);
+  assert.equal(partialCount, 1);
+  assert.equal(committedCount, 1, "null -> non-empty partial notifies committed once");
+  assert.equal(follower.getPartial(), "ABCD");
+
+  // Subsequent non-empty partial burst notifies partial channel once per frame and committed zero times.
+  fake.push(event(9, { type: "partial", payload: { text: "ABCDE" } }));
+  fake.push(event(10, { type: "partial", payload: { text: "ABCDEF" } }));
+  assert.equal(scheduleCount, 2);
+  flushFrame();
+  assert.equal(partialCount, 2);
+  assert.equal(committedCount, 1, "repeated non-empty partial updates do not notify committed");
+  assert.equal(follower.getPartial(), "ABCDEF");
+
+  // Pending partial + immediate non-partial entry flushes synchronously without waiting for frame.
+  fake.push(event(11, { type: "partial", payload: { text: "ABCDEFG" } }));
+  assert.equal(scheduleCount, 3);
+  fake.push(
+    event(12, {
+      type: "entry",
+      payload: {
+        entry: {
+          type: "message",
+          id: "m3",
+          role: "assistant",
+          text: "Done.",
+        },
+      },
+    }),
+  );
+  assert.equal(scheduled, null, "non-partial event cancels pending partial frame");
+  assert.equal(committedCount, 2, "entry flushes committed synchronously");
+  assert.equal(
+    follower.getState().view?.snapshot.entries.some((entry) => entry.id === "m3"),
+    true,
+  );
+  assert.equal(follower.getState().view?.snapshot.seq, 12);
+
+  // Empty partial clears synchronously without waiting for a frame.
+  fake.push(event(13, { type: "partial", payload: { text: "" } }));
+  assert.equal(follower.getPartial(), null);
+  assert.equal(committedCount, 3, "clearing partial flushes synchronously");
+
+  follower.stop();
+});

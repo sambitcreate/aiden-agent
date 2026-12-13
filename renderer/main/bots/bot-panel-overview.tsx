@@ -31,7 +31,7 @@ import { returnFocus } from "../../lib/focus-return";
 import { botsApi } from "../../lib/ipc-bots";
 import { userFacingErrorMessage } from "../../lib/ipc-error";
 import { cn } from "../../lib/ui-utils";
-import { useBotLive } from "../../lib/use-bot-live";
+import { useBotLiveCommitted } from "../../lib/use-bot-live";
 import type { BotRoutine } from "../../../main/services/scheduled-bot-routines";
 import type { BotComputerStatus } from "../../shared/bot-computers";
 import type { BotTranscriptEntry } from "../../shared/bot-live";
@@ -704,7 +704,7 @@ function RecentActivitySection({
   liveHere: boolean;
   fallbackFocus(): HTMLElement | null;
 }) {
-  const live = useBotLive(liveHere ? botId : undefined);
+  const live = useBotLiveCommitted(liveHere ? botId : undefined);
   const reload = live.reload;
   const headingId = React.useId();
   const handleRetry = React.useCallback(() => {
