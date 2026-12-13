@@ -6,7 +6,7 @@ import {
   test,
   waitForToastsToClear,
 } from "./fixtures";
-import type { LmStudioEndpoint } from "./fixtures";
+import type { CapturedLmStudioRequest, LmStudioEndpoint } from "./fixtures";
 
 test.use({ workspaceSeed: true });
 
@@ -22,11 +22,25 @@ async function ipc<T>(page: Page, channel: string, ...args: unknown[]): Promise<
   ) as Promise<T>;
 }
 
-/** The last model request that carried `prompt`, as text, or "" before it is sent. */
+function lastUserText(request: CapturedLmStudioRequest): string | undefined {
+  if (request.url !== "/v1/chat/completions") return undefined;
+  const body = request.body as {
+    messages?: Array<{ role: string; content: string | Array<{ text?: string }> }>;
+  } | null;
+  const user = body?.messages
+    ?.slice()
+    .reverse()
+    .find((message) => message.role === "user");
+  return typeof user?.content === "string"
+    ? user.content
+    : user?.content.map((part) => part.text ?? "").join("");
+}
+
+/** The last chat request whose user turn is `prompt`, as text, or "" before it is sent. */
 function requestWith(lmStudio: LmStudioEndpoint, prompt: string): string {
   const matching = lmStudio.requests
-    .map((request) => JSON.stringify(request.body ?? ""))
-    .filter((body) => body.includes(prompt));
+    .filter((request) => lastUserText(request) === prompt)
+    .map((request) => JSON.stringify(request.body ?? ""));
   return matching[matching.length - 1] ?? "";
 }
 
