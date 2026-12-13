@@ -2106,11 +2106,27 @@ test("daemon helpers behave cleanly without a daemon and when reattaching or clo
   const fake = createFakeDaemon();
   plain.installDaemon(fake.daemon);
   const info = await plain.create("ws-close", "/tmp", owner.owner);
+  const detached = await plain.create("ws-close", "/tmp", owner.owner);
+  const alreadyExited = await plain.create("ws-close", "/tmp", owner.owner);
   const owner2 = ownerState("doc-plain-2", 502);
   // Reattaching an already-attached session detaches the previous owner cleanly.
   const reattached = await plain.attach(info.id, "ws-close", owner2.owner);
   assert.equal(reattached.session.id, info.id);
+  // foregroundCommand reads daemon process state directly.
+  assert.equal(await plain.foregroundCommand(info.id, owner2.owner), null);
+  // Invalid attach requests are rejected.
+  await assert.rejects(() => plain.attach("not-a-daemon-id", "ws-close", owner2.owner));
+  await assert.rejects(() => plain.attach(info.id, "ws-other", owner2.owner));
+  // Detach one running PTY and close one PTY before closeForWorkspace.
+  plain.detachForWebContents(owner.owner.id);
+  await fake.daemon.terminate(Number(alreadyExited.id.slice("pty-".length)));
+  const terminatedBeforeWorkspaceClose = fake.terminated.length;
   plain.closeForWorkspace("ws-close");
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(fake.terminated.length, 1);
+  // Terminates the attached PTY and the detached running PTY once each (not twice, not the exited one).
+  const workspaceTerminations = fake.terminated.slice(terminatedBeforeWorkspaceClose);
+  assert.deepEqual(
+    [...workspaceTerminations].sort((a, b) => a - b),
+    [Number(info.id.slice("pty-".length)), Number(detached.id.slice("pty-".length))],
+  );
 });

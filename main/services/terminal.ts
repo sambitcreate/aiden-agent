@@ -467,6 +467,8 @@ export class TerminalInputOrder {
   }
 }
 
+const noop = (): void => {};
+
 export class TerminalService {
   private outputObserver?: (workspaceId: string, data: string) => void;
   /**
@@ -635,7 +637,7 @@ export class TerminalService {
     }
     this.recordWorkspaceSessionPid(workspaceId, pty.pid);
     const invalidatedAtSpawnBoundary = ownerInvalidated();
-    let settleExit: () => void = () => undefined;
+    let settleExit!: () => void;
     const exited = new Promise<void>((resolve) => {
       settleExit = resolve;
     });
@@ -654,7 +656,7 @@ export class TerminalService {
       ownerWebContentsId: owner.id,
       ownerDocumentId: owner.documentId,
       owner,
-      removeOwnerInvalidation: () => {},
+      removeOwnerInvalidation: noop,
       buffer: restoredHistory ?? "",
       sequence: restoredHistory ? 1 : 0,
       historyWorkspaceId: workspaceId,
@@ -835,19 +837,19 @@ export class TerminalService {
     const pid = created.pid;
     if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
       this.unverifiableWorkspaces.add(workspaceId);
-      await daemon.terminate(created.id).catch(() => undefined);
+      await daemon.terminate(created.id).catch(noop);
       throw new Error("The terminal process identity could not be verified.");
     }
     this.recordWorkspaceSessionPid(workspaceId, pid);
 
     if (ownerInvalidated()) {
-      await daemon.terminate(created.id).catch(() => undefined);
+      await daemon.terminate(created.id).catch(noop);
       throw new Error("The workspace changed before the terminal could start.");
     }
 
     const id = daemonSessionId(created.id);
     const attachmentId = randomUUID();
-    let settleExit: () => void = () => undefined;
+    let settleExit!: () => void;
     const exited = new Promise<void>((resolve) => {
       settleExit = resolve;
     });
@@ -867,7 +869,7 @@ export class TerminalService {
       ownerWebContentsId: owner.id,
       ownerDocumentId: owner.documentId,
       owner,
-      removeOwnerInvalidation: () => {},
+      removeOwnerInvalidation: noop,
       buffer: restoredHistory,
       sequence: restoredHistory ? 1 : 0,
       historyWorkspaceId: workspaceId,
@@ -1015,7 +1017,7 @@ export class TerminalService {
       this.recordWorkspaceSessionPid(workspaceId, pid);
     }
 
-    let settleExit: () => void = () => undefined;
+    let settleExit!: () => void;
     const exited = new Promise<void>((resolve) => {
       settleExit = resolve;
     });
@@ -1035,7 +1037,7 @@ export class TerminalService {
       ownerWebContentsId: owner.id,
       ownerDocumentId: owner.documentId,
       owner,
-      removeOwnerInvalidation: () => {},
+      removeOwnerInvalidation: noop,
       buffer: checkpointText,
       sequence: checkpointText ? 1 : 0,
       historyWorkspaceId: workspaceId,
@@ -1096,7 +1098,7 @@ export class TerminalService {
     session.daemonAttachment?.detach();
     session.daemonAttachment = undefined;
     session.removeOwnerInvalidation();
-    session.removeOwnerInvalidation = () => {};
+    session.removeOwnerInvalidation = noop;
     session.removeActivityListener?.();
     session.removeActivityListener = undefined;
     session.owner = null;
@@ -1293,25 +1295,34 @@ export class TerminalService {
   }
 
   closeForWorkspace(workspaceId: string): void {
+    const terminatedDaemonIds = new Set<number>();
     for (const [id, session] of [...this.sessions]) {
       if (session.workspaceId !== workspaceId) continue;
+      if (session.daemonPtyId !== undefined) {
+        terminatedDaemonIds.add(session.daemonPtyId);
+      }
       this.terminate(id, session);
     }
     if (this.daemon) {
-      void this.terminateDaemonWorkspacePtys(workspaceId).catch(() => undefined);
+      void this.terminateDaemonWorkspacePtys(workspaceId, terminatedDaemonIds).catch(noop);
     }
   }
 
-  private async terminateDaemonWorkspacePtys(workspaceId: string): Promise<void> {
+  private async terminateDaemonWorkspacePtys(
+    workspaceId: string,
+    alreadyTerminatedIds: ReadonlySet<number>,
+  ): Promise<void> {
     if (!this.daemon) return;
     const processes = await this.daemon.listPtys(workspaceId);
     for (const proc of processes) {
+      if (alreadyTerminatedIds.has(proc.id)) continue;
       if (typeof proc.pid === "number" && Number.isSafeInteger(proc.pid) && proc.pid > 0) {
         this.recordWorkspaceSessionPid(workspaceId, proc.pid);
       } else {
         this.unverifiableWorkspaces.add(workspaceId);
       }
-      await this.daemon.terminate(proc.id).catch(() => undefined);
+      if (proc.lifecycle.status !== "running") continue;
+      await this.daemon.terminate(proc.id).catch(noop);
     }
   }
 
@@ -1320,9 +1331,15 @@ export class TerminalService {
     const sessions = [...this.sessions].filter(
       ([, session]) => session.workspaceId === workspaceId,
     );
-    for (const [id, session] of sessions) this.terminate(id, session);
+    const terminatedDaemonIds = new Set<number>();
+    for (const [id, session] of sessions) {
+      if (session.daemonPtyId !== undefined) {
+        terminatedDaemonIds.add(session.daemonPtyId);
+      }
+      this.terminate(id, session);
+    }
     if (this.daemon) {
-      await this.terminateDaemonWorkspacePtys(workspaceId);
+      await this.terminateDaemonWorkspacePtys(workspaceId, terminatedDaemonIds);
     }
     const pending = [...(this.pendingWorkspaceExits.get(workspaceId) ?? [])];
     if (this.unverifiableWorkspaces.has(workspaceId)) {
@@ -1526,7 +1543,7 @@ export class TerminalService {
     if (session.daemonPtyId !== undefined && this.daemon) {
       void this.daemon
         .terminate(session.daemonPtyId)
-        .catch(() => undefined)
+        .catch(noop)
         .finally(() => {
           session.settleExit();
           this.forgetEmptySession(session.workspaceId, session.pid);
