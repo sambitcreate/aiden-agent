@@ -26,7 +26,16 @@ async function mount(
   {
     microphone = "granted",
     withScheduledTasks = false,
-  }: { microphone?: string; withScheduledTasks?: boolean } = {},
+    liveStatus = {
+      available: false,
+      reason: "missing-provider",
+      state: "idle",
+    },
+  }: {
+    microphone?: string;
+    withScheduledTasks?: boolean;
+    liveStatus?: Record<string, unknown>;
+  } = {},
 ) {
   let stored = { ...settings };
   installBotTestIpc({
@@ -43,11 +52,7 @@ async function mount(
     },
     "schedule:list": () => [],
     "mcp:list": () => [],
-    "assistant-live:status": () => ({
-      available: false,
-      reason: "missing-provider",
-      state: "idle",
-    }),
+    "assistant-live:status": () => liveStatus,
     "computerUse:status": () => ({ ready: false, detail: "Computer Use is off." }),
     "shortcut:get": () => ({ global: [] }),
   });
@@ -141,4 +146,99 @@ test("Scheduled tasks reads On on a fresh install and follows the Scheduled task
 
   await within(row).findByText("Off");
   assert.equal(within(row).queryByText("On"), null);
+});
+
+test("Live readiness folds with a Ready badge when required checks pass, and opens when attention is needed", async () => {
+  await mount(
+    {},
+    { ...DISABLED_APP_CAPABILITIES, geminiLive: true },
+    {
+      microphone: "granted",
+      liveStatus: {
+        available: true,
+        reason: "available",
+        model: "gemini-2.5-flash-native-audio",
+        state: "idle",
+      },
+    },
+  );
+  const readyTitle = await screen.findByText("Live readiness");
+  const readyDetails = readyTitle.closest("details") as HTMLDetailsElement | null;
+  assert.ok(readyDetails);
+  await waitFor(() => assert.equal(readyDetails.open, false));
+  const readySummary = readyTitle.closest("summary");
+  assert.ok(readySummary);
+  await within(readySummary).findByText("Ready");
+  cleanup();
+
+  await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true }, { microphone: "granted" });
+  const missingTitle = await screen.findByText("Live readiness");
+  const missingDetails = missingTitle.closest("details") as HTMLDetailsElement | null;
+  assert.ok(missingDetails);
+  await waitFor(() => assert.equal(missingDetails.open, true));
+});
+
+test("Permissions consolidates chat, voice approval, and app control switches, while Audio devices and Voice and look fold", async () => {
+  const originalMediaDevices = navigator.mediaDevices;
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      enumerateDevices: async () => [],
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+  });
+  try {
+    await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true });
+    const permissionsHeading = await screen.findByText("Permissions");
+    const permissionsSection = permissionsHeading.closest("section");
+    assert.ok(permissionsSection);
+    within(permissionsSection).getByRole("switch", { name: "Let Live use the open chat" });
+    within(permissionsSection).getByRole("switch", { name: "Answer approvals by voice" });
+    within(permissionsSection).getByRole("switch", { name: "Let Live move through Aiden" });
+
+    const audioTitle = screen.getByText("Audio devices");
+    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement | null;
+    assert.ok(audioDetails);
+    assert.equal(audioDetails.open, false);
+    screen.getByText("Input: System default · Output: System default");
+
+    const voiceTitle = screen.getByText("Voice and look");
+    const voiceDetails = voiceTitle.closest("details") as HTMLDetailsElement | null;
+    assert.ok(voiceDetails);
+    assert.equal(voiceDetails.open, false);
+    screen.getByText("Puck · 1× · Spectrum");
+  } finally {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: originalMediaDevices,
+    });
+  }
+});
+
+test("Audio devices opens automatically when listing audio devices fails", async () => {
+  const originalMediaDevices = navigator.mediaDevices;
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      enumerateDevices: async () => {
+        throw new Error("permission denied");
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+  });
+  try {
+    await mount({}, { ...DISABLED_APP_CAPABILITIES, geminiLive: true });
+    const audioTitle = await screen.findByText("Audio devices");
+    const audioDetails = audioTitle.closest("details") as HTMLDetailsElement | null;
+    assert.ok(audioDetails);
+    await waitFor(() => assert.equal(audioDetails.open, true));
+    await screen.findByRole("alert");
+  } finally {
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: originalMediaDevices,
+    });
+  }
 });

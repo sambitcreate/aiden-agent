@@ -284,3 +284,21 @@ test("choosing Super+V saves super-v and describes Omarchy universal paste", asy
     "Puts the transcript on the clipboard, presses Super+V (Omarchy universal paste), then puts your previous clipboard text back.",
   );
 });
+
+test("Capture options folds secondary switches behind a live summary and opens when cleanup is active", async () => {
+  await mount({});
+  const summary = await screen.findByText("Silence stop off · Cleanup off · Sounds off");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+
+  fireEvent.click(screen.getByRole("switch", { name: "Stop after silence" }));
+  await screen.findByText("Silence stop on · Cleanup off · Sounds off");
+  cleanup();
+
+  await mount({}, { dictationCleanup: true });
+  const activeSummary = await screen.findByText("Silence stop off · Cleanup on · Sounds off");
+  const activeDetails = activeSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(activeDetails);
+  assert.equal(activeDetails.open, true);
+});

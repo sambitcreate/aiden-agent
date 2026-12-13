@@ -42,37 +42,43 @@ export function LiveVoicePhraseList(): React.ReactElement {
   );
 }
 
-/** Settings → Aiden Live → Answer approvals by voice. */
-export function LiveVoiceApprovalSettings(): React.ReactElement {
+/** Row-only voice approval switch for consolidated Permissions FieldSet. */
+export function LiveVoiceApprovalField(): React.ReactElement {
   const settings = useSettings();
   const { saving, save } = useSettingsSave({ guard: "state" });
   const enabled = aidenLivePreferences(settings.data).voiceApprovals;
   return (
+    <Field
+      label="Answer approvals by voice"
+      description={
+        <>
+          When the chat on screen asks to run or change something, Live reads it out and you can say
+          allow or deny. Voice allows once only; passwords, payments and similar requests still need
+          a tap.
+          <span className="mt-1 block">Works in {liveVoiceLanguageList()}.</span>
+        </>
+      }
+    >
+      <Switch
+        aria-label="Answer approvals by voice"
+        checked={enabled}
+        disabled={settings.isLoading || saving}
+        onCheckedChange={(checked) =>
+          void save({ aidenLiveVoiceApprovals: checked }, "Couldn’t update Aiden Live settings.")
+        }
+      />
+    </Field>
+  );
+}
+
+/** Settings → Aiden Live → Answer approvals by voice. */
+export function LiveVoiceApprovalSettings(): React.ReactElement {
+  const settings = useSettings();
+  const enabled = aidenLivePreferences(settings.data).voiceApprovals;
+  return (
     <>
       <FieldSet title="Approvals">
-        <Field
-          label="Answer approvals by voice"
-          description={
-            <>
-              When the chat on screen asks to run or change something, Live reads it out and you can
-              say allow or deny. Voice allows once only; passwords, payments and similar requests
-              still need a tap.
-              <span className="mt-1 block">Works in {liveVoiceLanguageList()}.</span>
-            </>
-          }
-        >
-          <Switch
-            aria-label="Answer approvals by voice"
-            checked={enabled}
-            disabled={settings.isLoading || saving}
-            onCheckedChange={(checked) =>
-              void save(
-                { aidenLiveVoiceApprovals: checked },
-                "Couldn’t update Aiden Live settings.",
-              )
-            }
-          />
-        </Field>
+        <LiveVoiceApprovalField />
       </FieldSet>
       {enabled ? <LiveVoicePhraseList /> : null}
     </>

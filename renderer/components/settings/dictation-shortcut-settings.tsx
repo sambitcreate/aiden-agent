@@ -17,6 +17,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
@@ -281,109 +282,116 @@ export function DictationShortcutSettings() {
     }
   };
 
+  const captureSummary = `Silence stop ${silenceStop ? "on" : "off"} · Cleanup ${cleanup ? "on" : "off"} · Sounds ${sounds ? "on" : "off"}`;
+
   return (
-    <FieldSet title="Dictation shortcut">
-      <DictationHotkey />
-      {capabilities.accessibilityPaste ? (
-        <AccessibilityAccess />
-      ) : capabilities.linuxPaste ? (
-        <DictationLinuxPasteSettings />
-      ) : (
-        <div className="px-4 py-3">
-          <Callout color="blue">
-            <Text variant="small">
-              Completed transcripts are copied to the clipboard so you can paste them into any app.
-            </Text>
-          </Callout>
-        </div>
-      )}
-      {canChooseHold ? (
-        <Field
-          label="Shortcut behavior"
-          description={[
-            ACTIVATION_DESCRIPTION[activationMode],
-            setupOnly
-              ? "Choose Hold to dictate to let your desktop assign a hold shortcut for this session."
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          <Select
-            value={activationMode}
-            onValueChange={(value) => {
-              // Not `disabled`: the trigger gets focus back as the list closes, and a
-              // disabled trigger would drop it to the page while this saves.
-              if (!holdBusy && isDictationActivationMode(value))
-                void patch({ dictationActivationMode: value });
-            }}
+    <>
+      <FieldSet title="Dictation shortcut">
+        <DictationHotkey />
+        {capabilities.accessibilityPaste ? (
+          <AccessibilityAccess />
+        ) : capabilities.linuxPaste ? (
+          <DictationLinuxPasteSettings />
+        ) : (
+          <div className="px-4 py-3">
+            <Callout color="blue">
+              <Text variant="small">
+                Completed transcripts are copied to the clipboard so you can paste them into any
+                app.
+              </Text>
+            </Callout>
+          </div>
+        )}
+        {canChooseHold ? (
+          <Field
+            label="Shortcut behavior"
+            description={[
+              ACTIVATION_DESCRIPTION[activationMode],
+              setupOnly
+                ? "Choose Hold to dictate to let your desktop assign a hold shortcut for this session."
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" ")}
           >
-            <SelectTrigger
-              size="small"
-              className="w-44 max-w-full"
-              aria-label="Dictation shortcut behavior"
-              aria-busy={holdBusy}
+            <Select
+              value={activationMode}
+              onValueChange={(value) => {
+                // Not `disabled`: the trigger gets focus back as the list closes, and a
+                // disabled trigger would drop it to the page while this saves.
+                if (!holdBusy && isDictationActivationMode(value))
+                  void patch({ dictationActivationMode: value });
+              }}
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {DICTATION_ACTIVATION_MODES.map((mode) => (
-                <SelectItem key={mode} value={mode}>
-                  {ACTIVATION_LABEL[mode]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-      ) : (
-        <Field
-          label="Shortcut behavior"
-          description="Press the global dictation shortcut once to start and again to stop."
-        >
-          <Text
-            as="p"
-            variant="small"
-            color="secondary"
-            className="text-right @max-[540px]:text-left"
+              <SelectTrigger
+                size="small"
+                className="w-44 max-w-full"
+                aria-label="Dictation shortcut behavior"
+                aria-busy={holdBusy}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {DICTATION_ACTIVATION_MODES.map((mode) => (
+                  <SelectItem key={mode} value={mode}>
+                    {ACTIVATION_LABEL[mode]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        ) : (
+          <Field
+            label="Shortcut behavior"
+            description="Press the global dictation shortcut once to start and again to stop."
           >
-            {ACTIVATION_LABEL.toggle}
-          </Text>
+            <Text
+              as="p"
+              variant="small"
+              color="secondary"
+              className="text-right @max-[540px]:text-left"
+            >
+              {ACTIVATION_LABEL.toggle}
+            </Text>
+          </Field>
+        )}
+      </FieldSet>
+      <SettingsDisclosure title="Capture options" summary={captureSummary} defaultOpen={cleanup}>
+        <Field
+          label="Stop after silence"
+          description={
+            capabilities.dictationHoldToTalk
+              ? "Applies to every shortcut behavior. Release or press the shortcut again to stop manually."
+              : "Press the shortcut again to stop manually."
+          }
+        >
+          <Switch
+            aria-label="Stop after silence"
+            checked={silenceStop}
+            onCheckedChange={(value) => void patch({ dictationSilenceStop: value })}
+          />
         </Field>
-      )}
-      <Field
-        label="Stop after silence"
-        description={
-          capabilities.dictationHoldToTalk
-            ? "Applies to every shortcut behavior. Release or press the shortcut again to stop manually."
-            : "Press the shortcut again to stop manually."
-        }
-      >
-        <Switch
-          aria-label="Stop after silence"
-          checked={silenceStop}
-          onCheckedChange={(value) => void patch({ dictationSilenceStop: value })}
-        />
-      </Field>
-      <Field
-        label="Clean up transcript"
-        description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
-      >
-        <Switch
-          aria-label="Clean up transcript"
-          checked={cleanup}
-          onCheckedChange={(value) => void patch({ dictationCleanup: value })}
-        />
-      </Field>
-      <Field
-        label="Play sounds"
-        description="Short start, stop, and done cues from the dictation pill. Off by default."
-      >
-        <Switch
-          aria-label="Play sounds"
-          checked={sounds}
-          onCheckedChange={(value) => void patch({ dictationSounds: value })}
-        />
-      </Field>
-    </FieldSet>
+        <Field
+          label="Clean up transcript"
+          description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
+        >
+          <Switch
+            aria-label="Clean up transcript"
+            checked={cleanup}
+            onCheckedChange={(value) => void patch({ dictationCleanup: value })}
+          />
+        </Field>
+        <Field
+          label="Play sounds"
+          description="Short start, stop, and done cues from the dictation pill. Off by default."
+        >
+          <Switch
+            aria-label="Play sounds"
+            checked={sounds}
+            onCheckedChange={(value) => void patch({ dictationSounds: value })}
+          />
+        </Field>
+      </SettingsDisclosure>
+    </>
   );
 }

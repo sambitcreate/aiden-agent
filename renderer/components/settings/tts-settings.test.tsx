@@ -258,3 +258,29 @@ test("each setup and reading switch is named by its row and saves its own settin
     { reading: { ...reading, fencedCode: !reading.fencedCode } },
   ]);
 });
+
+test("when Read aloud is disabled, secondary controls fold while Cloud processing and Clear generated audio stay visible", () => {
+  render(<TtsSettingsView {...props(withSettings({ enabled: false }))} />);
+  screen.getByRole("switch", { name: "Read aloud" });
+  screen.getByText(/Connected · Saved Google key/u);
+  screen.getByText(/Read aloud sends the selected response text to Google/u);
+  screen.getByRole("button", { name: "Clear generated audio" });
+
+  const optionsSummary = screen.getByText("Voice and model options");
+  const details = optionsSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+});
+
+test("when Read aloud is enabled, Delivery & code reading folds behind a live summary and Speech model exposes an InfoHint", async () => {
+  render(<TtsSettingsView {...props()} />);
+  const summary = screen.getByText("No note · Inline code on · Code blocks off");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+
+  const hint = screen.getByRole("button", { name: "About speech model" });
+  fireEvent.click(hint);
+  const tooltip = await screen.findByRole("tooltip");
+  assert.match(tooltip.textContent ?? "", /Flash-Lite/u);
+});

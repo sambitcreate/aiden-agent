@@ -170,3 +170,31 @@ test("Download and Use keeps the faster build chosen when the model list answers
   assert.deepEqual(patches, [{ localVoiceModel: "parakeet-v3-metal" }]);
   screen.getByText("Parakeet TDT 0.6B v3 · Metal");
 });
+
+test("Engine performance folds preload, idle unload, and trim silence behind a live summary", async () => {
+  mount({});
+  const summary = await screen.findByText("Preload on · Unload after 10m · Trim silence on");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details, "Engine performance renders a <details> disclosure");
+  assert.equal(details.open, false);
+
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+
+  fireEvent.click(screen.getByRole("switch", { name: "Load in advance" }));
+  await screen.findByText("Preload off · Unload after 10m · Trim silence on");
+
+  fireEvent.click(screen.getByRole("switch", { name: "Trim silence" }));
+  await screen.findByText("Preload off · Unload after 10m · Trim silence off");
+});
+
+test("Engine performance rows expose accessible InfoHint triggers", async () => {
+  mount({});
+  for (const topic of ["loading in advance", "freeing memory when idle", "trim silence"]) {
+    const trigger = await screen.findByRole("button", { name: `About ${topic}` });
+    fireEvent.click(trigger);
+    const tooltip = await screen.findByRole("tooltip");
+    assert.ok((tooltip.textContent ?? "").trim().length > 0);
+    fireEvent.click(trigger);
+  }
+});

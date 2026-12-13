@@ -6,20 +6,46 @@ import {
   type LiveAudioDevices,
 } from "../../lib/live-audio-devices";
 import {
+  Badge,
   Button,
   Callout,
   Field,
-  FieldSet,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Text,
 } from "../ui";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
+
+function describeAudioDevice(
+  direction: "input" | "output",
+  selectedId: string,
+  devices: MediaDeviceInfo[],
+): { label: string; missing: boolean; available: MediaDeviceInfo[] } {
+  const available = devices.filter(
+    (device) =>
+      device.kind === `audio${direction}` &&
+      device.deviceId &&
+      !["default", "communications"].includes(device.deviceId),
+  );
+  const missing =
+    selectedId !== "default" && !available.some((device) => device.deviceId === selectedId);
+  const selectedIndex = available.findIndex((device) => device.deviceId === selectedId);
+  const label =
+    selectedId === "default"
+      ? "System default"
+      : missing
+        ? "Selected device unavailable"
+        : available[selectedIndex].label ||
+          `${direction === "input" ? "Microphone" : "Speaker"} ${selectedIndex + 1}`;
+  return { label, missing, available };
+}
+
 // Extend the existing quiet settings rows; routing is local to Live and session-scoped.
 export function LiveAudioDeviceFields({
   value,
@@ -35,23 +61,11 @@ export function LiveAudioDeviceFields({
   return (
     <>
       {(["input", "output"] as const).map((direction) => {
-        const available = devices.filter(
-          (device) =>
-            device.kind === `audio${direction}` &&
-            device.deviceId &&
-            !["default", "communications"].includes(device.deviceId),
-        );
-        const missing =
-          value[direction] !== "default" &&
-          !available.some((device) => device.deviceId === value[direction]);
-        const selectedIndex = available.findIndex((device) => device.deviceId === value[direction]);
-        const selectedLabel =
-          value[direction] === "default"
-            ? "System default"
-            : missing
-              ? "Selected device unavailable"
-              : available[selectedIndex].label ||
-                `${direction === "input" ? "Microphone" : "Speaker"} ${selectedIndex + 1}`;
+        const {
+          label: selectedLabel,
+          missing,
+          available,
+        } = describeAudioDevice(direction, value[direction], devices);
         return (
           <Field
             key={direction}
@@ -154,46 +168,56 @@ export function LiveAudioSettings(): React.ReactElement {
       if (mounted.current) setTesting(false);
     }
   };
+  const inputInfo = describeAudioDevice("input", value.input, devices);
+  const outputInfo = describeAudioDevice("output", value.output, devices);
+  const hasIssue = Boolean(error) || inputInfo.missing || outputInfo.missing;
+  const audioSummary = `Input: ${inputInfo.label} · Output: ${outputInfo.label}`;
+
   return (
-    <>
-      <FieldSet title="Audio devices">
-        <LiveAudioDeviceFields
-          value={value}
-          devices={devices}
-          onChange={change}
-          outputSupported={outputSupported}
-        />
-        <Field
-          label="Check audio"
-          description={`Saved on this ${localComputerNoun(platform)}. Changes apply the next time you start Live. Allow microphone access to see available device names.`}
-        >
-          <div className="flex flex-wrap gap-2">
-            <Button size="small" variant="filled" onClick={() => void refresh()}>
-              Refresh devices
-            </Button>
-            <Button
-              size="small"
-              variant="filled"
-              disabled={testing}
-              onClick={() => void testOutput()}
-            >
-              {testing ? "Playing…" : "Test speaker"}
-            </Button>
-          </div>
-        </Field>
-        {!outputSupported && (
-          <Text as="p" variant="small" color="secondary" className="px-4 pb-3">
-            This runtime supports system-default output only.
-          </Text>
-        )}
-      </FieldSet>
-      {error && (
-        <Callout color="red" role="alert" className="mb-7">
-          <Text variant="small" color="status-red">
-            {error}
-          </Text>
-        </Callout>
+    <SettingsDisclosure
+      title="Audio devices"
+      summary={audioSummary}
+      badge={hasIssue ? <Badge color="red">Needs attention</Badge> : undefined}
+      defaultOpen={hasIssue}
+    >
+      <LiveAudioDeviceFields
+        value={value}
+        devices={devices}
+        onChange={change}
+        outputSupported={outputSupported}
+      />
+      <Field
+        label="Check audio"
+        description={`Saved on this ${localComputerNoun(platform)}. Changes apply the next time you start Live. Allow microphone access to see available device names.`}
+      >
+        <div className="flex flex-wrap gap-2">
+          <Button size="small" variant="filled" onClick={() => void refresh()}>
+            Refresh devices
+          </Button>
+          <Button
+            size="small"
+            variant="filled"
+            disabled={testing}
+            onClick={() => void testOutput()}
+          >
+            {testing ? "Playing…" : "Test speaker"}
+          </Button>
+        </div>
+      </Field>
+      {!outputSupported && (
+        <Text as="p" variant="small" color="secondary" className="px-4 pb-3">
+          This runtime supports system-default output only.
+        </Text>
       )}
-    </>
+      {error && (
+        <div className="px-4 pb-4">
+          <Callout color="red" role="alert">
+            <Text variant="small" color="status-red">
+              {error}
+            </Text>
+          </Callout>
+        </div>
+      )}
+    </SettingsDisclosure>
   );
 }

@@ -5,7 +5,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClientProvider } from "@tanstack/react-query";
 import { emitBotTestNotification, installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
-import { VoiceInputSettings } from "./voice-settings";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { VoiceInputSettings, VoiceSettings } from "./voice-settings";
 import { Toaster } from "../ui";
 import { localModelsTestCatalog } from "./local-models-test-catalog";
 import type { AppSettings } from "../../lib/types";
@@ -299,4 +305,50 @@ test("a provider change that fails to save tells the user", async () => {
     await screen.findByText("Aiden couldn’t change where your voice is processed.");
     cleanup();
   }
+});
+
+test("VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved counts and keeps Custom words InfoHint", async () => {
+  const renderFull = async (settings: Partial<AppSettings>) => {
+    installBotTestIpc({
+      "settings:get": () => settings,
+      "providers:list": () => [],
+      "localModels:list": () => localModelsTestCatalog(["parakeet-v3"]),
+      "localVoice:status": () => ({ ready: true, error: null }),
+      "voice:resolveProvider": () => localReady("parakeet-v3", true),
+      "shortcut:get": () => ({ effective: {}, global: [] }),
+    });
+    const root = createRootRoute({
+      component: () => (
+        <QueryClientProvider client={createBotTestQueryClient()}>
+          <VoiceSettings />
+        </QueryClientProvider>
+      ),
+    });
+    const router = createRouter({
+      routeTree: root,
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    await router.load();
+    render(<RouterProvider router={router} />);
+  };
+
+  await renderFull({});
+  const zeroSummary = await screen.findByText("0 custom words · 0 replacements");
+  const zeroDetails = zeroSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(zeroDetails);
+  assert.equal(zeroDetails.open, false);
+  screen.getByRole("button", { name: "About custom words" });
+  cleanup();
+
+  await renderFull({
+    dictationVocabulary: ["Kubernetes"],
+    dictationDictionary: [
+      { from: "aiden", to: "Aiden" },
+      { from: "k8s", to: "Kubernetes" },
+    ],
+  });
+  const populatedSummary = await screen.findByText("1 custom word · 2 replacements");
+  const populatedDetails = populatedSummary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(populatedDetails);
+  assert.equal(populatedDetails.open, false);
 });
