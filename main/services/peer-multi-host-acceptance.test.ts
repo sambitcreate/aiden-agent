@@ -463,22 +463,16 @@ test("a Mac paired by setup code finds, follows and controls another Mac's work,
   assert.equal(studio.chats.get(botChat)?.botId, "bot-reviewer");
   assert.equal(await starter.openBotChat("bot-reviewer"), botChat, "the Bot's chat is reused");
 
-  // The link drops: this Mac shows B offline, then resumes the feed from its cursor.
+  // The link drops: the host feed retries locally from its cursor without dropping the supervisor.
   const sequenceBefore = supervisor.feedSnapshot(paired.id)!.sequence;
   const receivedBefore = host.received.length;
   host.dropConnections();
-  await until(() => status()?.kind !== "connected", undefined, "the dropped link");
-  assert.equal((await sidebar()).host.availability === "online", false);
-  // The host is connected once its identity checks out; the feed request follows.
   const feedResume = () =>
     host.received
       .slice(receivedBefore)
       .find((entry) => entry.line.startsWith("GET /api/aiden/v1/host/events"));
-  await until(
-    () => status()?.kind === "connected" && feedResume() !== undefined,
-    timers,
-    "the reconnect",
-  );
+  await until(() => feedResume() !== undefined, timers, "the local feed resume");
+  assert.equal(status()?.kind, "connected");
   const resume = feedResume();
   assert.equal(
     resume?.headers["last-event-id"],
@@ -487,7 +481,10 @@ test("a Mac paired by setup code finds, follows and controls another Mac's work,
   );
   // B has nothing new to send, and its heartbeat is an hour away: the resumed feed is live at once.
   await until(
-    () => status()?.kind === "connected" && supervisor.feedSnapshot(paired.id)?.stale === false,
+    () =>
+      status()?.kind === "connected" &&
+      supervisor.statuses().find((entry) => entry.hostId === paired.id)?.feed === "live" &&
+      supervisor.feedSnapshot(paired.id)?.stale === false,
     undefined,
     "the live feed",
   );

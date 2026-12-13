@@ -43,6 +43,11 @@ export interface PeerRequest {
    * A resumed feed may legitimately send nothing until something changes.
    */
   onOpen?(): void;
+  /**
+   * Streams only: called inside `frameBoundary` on every completed SSE frame
+   * and heartbeat comment.
+   */
+  onActivity?(): void;
 }
 
 /** A picture upload's bytes (revision 50). */
@@ -560,14 +565,22 @@ export class PeerTransport {
             return;
           }
           const frames = streaming ? new PeerEventFrames() : undefined;
-          const frameBoundary = () => {
+          const resetDeadline = () => {
             clearTimeout(deadline);
             deadline = setTimeout(timedOut, DEADLINE_MS);
+          };
+          const frameBoundary = () => {
+            resetDeadline();
+            try {
+              input.onActivity?.();
+            } catch {
+              // An observer must not break the stream.
+            }
           };
           if (streaming) {
             // The quiet time before the first frame starts once the stream is accepted,
             // so a slow connect does not shorten it.
-            frameBoundary();
+            resetDeadline();
             try {
               input.onOpen?.();
             } catch {

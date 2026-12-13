@@ -27,6 +27,7 @@ import {
   requestPeerPairing,
 } from "./peer-pairing-client.js";
 import { PeerLanAddresses, peerLanAddresses } from "./peer-lan-addresses.js";
+import { PeerRoutePolicy } from "./peer-route-policy.js";
 import { parsePeerRoutes, peerRoute, type PeerRoute } from "./peer-routes.js";
 import {
   createPeerAgent,
@@ -270,7 +271,7 @@ export class PeerHostRegistry {
   private stateOverride: ((id: string) => PeerHostView["state"] | undefined) | undefined;
   private states = new Map<string, PeerHostView["state"]>();
   private activeRoutes = new Map<string, PeerRoute>();
-  private routeSwitchedAt = new Map<string, number>();
+  private readonly routePolicy = new PeerRoutePolicy();
   private epochs = new Map<string, number>();
   private verified = new Set<string>();
   private pairings = new Map<string, AbortController>();
@@ -381,7 +382,7 @@ export class PeerHostRegistry {
         this.agents.delete(key);
       }
     this.activeRoutes.delete(id);
-    this.routeSwitchedAt.delete(id);
+    this.routePolicy.clear(id);
   }
   private clearVerification(id: string): void {
     for (const key of this.verified) if (key.startsWith(`${id}:`)) this.verified.delete(key);
@@ -1033,13 +1034,15 @@ export class PeerHostRegistry {
       try {
         await this.run(id, admitted, signal, async () => undefined);
         const latest = this.hosts?.find((entry) => entry.id === id);
-        this.activeRoutes.set(
+        const resolvedRoute = latest
+          ? (this.routes(latest).find((candidate) => candidate.id === route.id) ?? route)
+          : route;
+        this.activeRoutes.set(id, resolvedRoute);
+        this.routePolicy.recordConnectedRoute(
           id,
-          latest
-            ? (this.routes(latest).find((candidate) => candidate.id === route.id) ?? route)
-            : route,
+          resolvedRoute.kind,
+          this.options.now?.() ?? Date.now(),
         );
-        this.routeSwitchedAt.set(id, this.options.now?.() ?? Date.now());
         connected = true;
         this.notify();
         break;
@@ -1153,19 +1156,15 @@ export class PeerHostRegistry {
     }
   }
 
-  /** A fallback checks a better route at most once per 30 seconds; failures do not disturb it. */
+  /** A fallback checks a better route subject to PeerRoutePolicy floor and failed-switch cooldown; failures do not disturb it. */
   async preferReachableRoute(id: string, signal?: AbortSignal): Promise<boolean> {
     const active = this.activeRoutes.get(id);
-    if (
-      !active ||
-      active.kind === "lan" ||
-      (this.options.now?.() ?? Date.now()) - (this.routeSwitchedAt.get(id) ?? 0) < 30_000
-    )
-      return false;
+    const now = this.options.now?.() ?? Date.now();
+    if (!active || active.kind === "lan" || !this.routePolicy.canProbe(id, now)) return false;
     const host = (await this.load()).find((entry) => entry.id === id);
     const preferred = host && this.routes(host).find((route) => route.kind === "lan");
     if (!host || !preferred) return false;
-    this.routeSwitchedAt.set(id, this.options.now?.() ?? Date.now());
+    this.routePolicy.recordProbeStart(id, now);
     if (preferred.addresses?.length) this.lanAddresses.rememberAll(id, preferred.addresses);
     try {
       const server = peerRecord(
@@ -1176,8 +1175,12 @@ export class PeerHostRegistry {
           signal,
         }),
       );
-      return server.protocolVersion === 1 && server.instanceId === id;
+      const reachable = server.protocolVersion === 1 && server.instanceId === id;
+      if (reachable) this.routePolicy.recordSwitchAttempt(id);
+      else this.routePolicy.recordUnreachable(id);
+      return reachable;
     } catch (error) {
+      this.routePolicy.recordUnreachable(id);
       if (
         preferred.addresses?.length &&
         error instanceof PeerTransportError &&
