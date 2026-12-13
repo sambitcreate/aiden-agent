@@ -101,16 +101,31 @@ export function assertCapturedChannelsMatch<TListener>(
   }
 }
 
+export interface LazyIpcGroupDescriptor {
+  readonly name: string;
+  readonly channels: readonly AnyInvokeChannel[];
+}
+
+export type LazyIpcGroupArgs =
+  | readonly [descriptor: LazyIpcGroupDescriptor, loadRegistrar: () => Promise<() => void>]
+  | readonly [
+      name: string,
+      channels: readonly AnyInvokeChannel[],
+      loadRegistrar: () => Promise<() => void>,
+    ];
+
 /**
  * Registers all `channels` synchronously via `ports.handle` while deferring
  * module `import()` evaluation until the first invoke of any channel in the group.
  */
 export function createLazyIpcGroup<TEvent = unknown>(
   ports: LazyIpcPorts<TEvent>,
-  name: string,
-  channels: readonly AnyInvokeChannel[],
-  loadRegistrar: () => Promise<() => void>,
+  ...args: LazyIpcGroupArgs
 ): LazyIpcGroup<TEvent> {
+  const [name, channels, loadRegistrar] =
+    typeof args[0] === "string"
+      ? [args[0], args[1] as readonly AnyInvokeChannel[], args[2] as () => Promise<() => void>]
+      : [args[0].name, args[0].channels, args[1] as () => Promise<() => void>];
   let resolved: ReadonlyMap<string, IpcInvokeHandler<TEvent>> | null = null;
   let inFlight: Promise<ReadonlyMap<string, IpcInvokeHandler<TEvent>>> | null = null;
   let closed = false;

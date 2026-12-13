@@ -13,13 +13,19 @@ import {
   type BotMemoryView,
 } from "../../renderer/shared/bot-memory.js";
 import type { BotMemoryService } from "../services/bot-memory/service.js";
+import { bindTrustedHandlers, singleArg } from "../trusted-ipc-core.js";
+import type { BotMemoryEndpoints } from "./bot-lazy-groups.js";
+import type { GroupHandlers } from "./define-ipc-group.js";
 import { parseBotId, parseBotMemoryEdit } from "./bot-params.js";
 
-export interface BotMemoryHandlerDependencies {
-  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
+export interface BotMemoryHandlerPorts {
   memory: Pick<BotMemoryService, "view" | "edit">;
   /** Whether the Bot exists; memory of an unknown Bot is refused. */
   botExists(botId: string): Promise<boolean>;
+}
+
+export interface BotMemoryHandlerDependencies extends BotMemoryHandlerPorts {
+  handle(channel: string, handler: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
 /**
@@ -42,19 +48,27 @@ export function requireBot(
   };
 }
 
-export function registerBotMemoryHandlers(dependencies: BotMemoryHandlerDependencies): void {
+export function createBotMemoryHandlers<Event = unknown>(
+  dependencies: BotMemoryHandlerPorts,
+): GroupHandlers<BotMemoryEndpoints, Event> {
   const knownBot = requireBot(dependencies.botExists);
 
-  dependencies.handle(BOT_MEMORY_CHANNELS.get, async (_event, rawBotId): Promise<BotMemoryView> => {
-    return dependencies.memory.view(await knownBot(rawBotId));
-  });
-
-  dependencies.handle(
-    BOT_MEMORY_CHANNELS.edit,
-    async (_event, input): Promise<BotMemoryEditResult> => {
-      const parsed = parseBotMemoryEdit(input);
-      await knownBot(parsed.botId);
-      return dependencies.memory.edit(parsed);
+  return {
+    [BOT_MEMORY_CHANNELS.get]: {
+      decode: singleArg(parseBotId),
+      handle: async (_event, botId): Promise<BotMemoryView> =>
+        dependencies.memory.view(await knownBot(botId)),
     },
-  );
+    [BOT_MEMORY_CHANNELS.edit]: {
+      decode: singleArg(parseBotMemoryEdit),
+      handle: async (_event, parsed): Promise<BotMemoryEditResult> => {
+        await knownBot(parsed.botId);
+        return dependencies.memory.edit(parsed);
+      },
+    },
+  };
+}
+
+export function registerBotMemoryHandlers(dependencies: BotMemoryHandlerDependencies): void {
+  bindTrustedHandlers(dependencies.handle, createBotMemoryHandlers(dependencies));
 }

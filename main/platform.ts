@@ -35,6 +35,11 @@ import {
 } from "./native-ipc-core.js";
 import { rendererDocumentOwner } from "./services/renderer-document-owner.js";
 import { createIpcCaptureScope } from "./handlers/lazy-ipc-core.js";
+import {
+  createTrustedIpcRegistrar,
+  type TrustedIpcRegistrar,
+  type TrustedIpcSenderGuards,
+} from "./trusted-ipc-core.js";
 
 type LogValue = unknown;
 
@@ -158,6 +163,60 @@ export const ipcMain = {
 /** Registers an invoke handler; the shared `handle` registrar for register functions. */
 export const handleIpc: IpcMain["handle"] = (channel, listener) =>
   ipcMain.handle(channel, listener);
+
+const unconfiguredTrustedIpcGuards: TrustedIpcSenderGuards<IpcMainInvokeEvent> = {
+  assertMainWindow: () => {
+    throw new Error("Untrusted IPC sender.");
+  },
+};
+
+let activeTrustedIpcGuards: TrustedIpcSenderGuards<IpcMainInvokeEvent> =
+  unconfiguredTrustedIpcGuards;
+
+/**
+ * Installs the active main-window and bubble-overlay sender guards used by
+ * `createTrustedIpc`. Before configuration, all trusted IPC calls fail closed.
+ */
+export function configureTrustedIpcGuards(
+  guards: TrustedIpcSenderGuards<IpcMainInvokeEvent>,
+): void {
+  activeTrustedIpcGuards = guards;
+}
+
+/**
+ * Returns a centralized trusted IPC registrar wired through `ipcMain.handle`
+ * (preserving `captureIpcHandlers` semantics) that enforces sender policy
+ * before payload decoding and before handler execution.
+ */
+export function createTrustedIpc(
+  overrides?: Partial<TrustedIpcSenderGuards<IpcMainInvokeEvent>>,
+): TrustedIpcRegistrar<IpcMainInvokeEvent> {
+  return createTrustedIpcRegistrar<IpcMainInvokeEvent>(
+    (channel, listener) => ipcMain.handle(channel, listener),
+    {
+      assertMainWindow: (event) =>
+        (overrides?.assertMainWindow ?? activeTrustedIpcGuards.assertMainWindow)(event),
+      bubbleOverlay: {
+        isOverlayEvent: (event) =>
+          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.isOverlayEvent(
+            event,
+          ) ?? false,
+        isTrustedOverlayEvent: (event) =>
+          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.isTrustedOverlayEvent(
+            event,
+          ) ?? false,
+        bubbledBotIds: (event) =>
+          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.bubbledBotIds(
+            event,
+          ) ?? new Set(),
+        approvalBotId: (waitId) =>
+          (overrides?.bubbleOverlay ?? activeTrustedIpcGuards.bubbleOverlay)?.approvalBotId(
+            waitId,
+          ) ?? null,
+      },
+    },
+  );
+}
 
 let nativeHandlersRegistered = false;
 const ACCESSIBILITY_SETTINGS_URL =

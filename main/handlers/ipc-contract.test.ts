@@ -285,6 +285,28 @@ function collectChannelConstants(sourceFiles: readonly ts.SourceFile[]): Map<str
     };
     visit(sourceFile);
   }
+  for (const sourceFile of sourceFiles) {
+    for (const statement of sourceFile.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause?.namedBindings) continue;
+      if (!ts.isNamedImports(statement.importClause.namedBindings)) continue;
+      for (const element of statement.importClause.namedBindings.elements) {
+        if (!element.propertyName) continue;
+        const exported = element.propertyName.text;
+        const local = element.name.text;
+        if (exported.endsWith("_CHANNEL") && constants.has(exported)) {
+          constants.set(local, constants.get(exported)!);
+        }
+        if (exported.endsWith("_CHANNELS")) {
+          const prefix = `${exported}.`;
+          for (const [key, value] of [...constants.entries()]) {
+            if (key.startsWith(prefix)) {
+              constants.set(`${local}.${key.slice(prefix.length)}`, value);
+            }
+          }
+        }
+      }
+    }
+  }
   return constants;
 }
 
@@ -305,6 +327,18 @@ function collectInventory(
         if (name === "handle") {
           for (const channel of channelValues(node.arguments[0], channelConstants))
             inventory.handlers.add(channel);
+        } else if (name === "defineIpcGroup") {
+          const policyMap = node.arguments[1] ? unwrapConstAssertion(node.arguments[1]) : undefined;
+          if (policyMap && ts.isObjectLiteralExpression(policyMap)) {
+            for (const property of policyMap.properties) {
+              if (
+                ts.isPropertyAssignment(property) &&
+                (ts.isStringLiteralLike(property.name) || ts.isIdentifier(property.name))
+              ) {
+                inventory.handlers.add(property.name.text);
+              }
+            }
+          }
         } else if (name === "send" || name === "broadcast") {
           const channel = literalValue(node.arguments[0], channelConstants);
           if (channel) inventory.notifications.add(channel);

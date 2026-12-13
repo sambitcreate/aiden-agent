@@ -6,9 +6,17 @@ import {
   settleInFlightLazyIpcGroups,
   type AnyInvokeChannel,
   type LazyIpcGroup as CoreLazyIpcGroup,
+  type LazyIpcGroupArgs,
+  type LazyIpcGroupDescriptor,
 } from "./lazy-ipc-core.js";
 
-export { closeLazyIpcGroups, settleInFlightLazyIpcGroups, type AnyInvokeChannel };
+export {
+  closeLazyIpcGroups,
+  settleInFlightLazyIpcGroups,
+  type AnyInvokeChannel,
+  type LazyIpcGroupArgs,
+  type LazyIpcGroupDescriptor,
+};
 export type LazyIpcGroup = CoreLazyIpcGroup<IpcMainInvokeEvent>;
 
 /**
@@ -16,18 +24,10 @@ export type LazyIpcGroup = CoreLazyIpcGroup<IpcMainInvokeEvent>;
  * admission opens) while deferring module `import()` evaluation until the
  * first invoke of any channel in the group.
  */
-export function registerLazyIpcGroup(
-  name: string,
-  channels: readonly AnyInvokeChannel[],
-  loadRegistrar: () => Promise<() => void>,
-): LazyIpcGroup {
-  return createLazyIpcGroup<IpcMainInvokeEvent>(
-    {
-      handle: handleIpc,
-      capture: captureIpcHandlers,
-    },
-    name,
-    channels,
-    loadRegistrar,
-  );
+export function registerLazyIpcGroup(...args: LazyIpcGroupArgs): LazyIpcGroup {
+  const ports = {
+    handle: handleIpc,
+    capture: captureIpcHandlers,
+  };
+  return createLazyIpcGroup<IpcMainInvokeEvent>(ports, ...args);
 }
