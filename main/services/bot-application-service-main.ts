@@ -2,6 +2,9 @@ import { lstat, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { app, logger } from "../platform.js";
+import { isShutdownCommitted } from "../process-quit-fence.js";
+import { registerTeardownStep, TEARDOWN_ORDER } from "../teardown-registry.js";
+import { createBotApplicationLifecycle } from "./bot-startup-core.js";
 import { createBotApplicationService } from "./bot-application-service.js";
 import {
   botCapabilityCatalog,
@@ -52,25 +55,36 @@ async function hasPersistedBotSessionState(userDataPath: string): Promise<boolea
   return filesExist.some(Boolean);
 }
 
-let sessionRuntimeStart: Promise<void> | undefined;
+const botLifecycle = createBotApplicationLifecycle({
+  isShutdownCommitted,
+  prepareStorage: prepareBotServiceStorage,
+  initializeService: () => botApplicationService.initialize(),
+  listBots: () => botApplicationService.list(),
+  hasPersistedSessionState: () => hasPersistedBotSessionState(app.getPath("userData")),
+  loadBotSessionRuntime: () => import("./bot-runtime/bot-session-main.js"),
+  loadStartupModules: async () => {
+    const [{ installElectronConnectorWatchTransport }, { trackConnectionSetupFocus }] =
+      await Promise.all([
+        import("./bot-routine-events/connector-watch-startup.js"),
+        import("./bot-connection-setup.js"),
+      ]);
+    return { installElectronConnectorWatchTransport, trackConnectionSetupFocus };
+  },
+  logWarn: (message, error) => logger.warn("bots", message, error),
+  logError: (message, error) => logger.error("bots", message, error),
+});
 
 function startBotSessionRuntimeInBackground(): void {
-  sessionRuntimeStart ??= import("./bot-runtime/bot-session-main.js")
-    .then(async ({ initializeBotSessionRuntime, reconcileBotAllowList }) => {
-      // Journal recovery is complete. Reconcile historical obligations,
-      // without publishing new consent or restoring ephemeral run access.
-      try {
-        await reconcileBotAllowList();
-      } catch (error) {
-        logger.warn("bots", "Bot approval history could not be reconciled.", error);
-      }
-      await initializeBotSessionRuntime();
-    })
-    .catch((error: unknown) => {
-      sessionRuntimeStart = undefined;
-      logger.error("bots", "The Bot runtime could not start.", error);
-    });
+  botLifecycle.startBotSessionRuntimeInBackground();
 }
+
+registerTeardownStep({
+  order: TEARDOWN_ORDER.BOT_STARTUP_DRAIN,
+  scope: "bots",
+  label: "In-flight Bot startup",
+  budgetMs: 2_000,
+  run: () => botLifecycle.drainBotStartupForShutdown(),
+});
 
 const approvedFolderRuntime = async () =>
   (await import("./aiden-remote-service-main.js")).getAidenRemoteRuntime();
@@ -130,33 +144,12 @@ export const botApplicationService = createBotApplicationService({
   onBotCreated: () => startBotSessionRuntimeInBackground(),
 });
 
-let initialization: Promise<void> | undefined;
-
 export function initializeBotApplicationService(): Promise<void> {
-  initialization ??= prepareBotServiceStorage()
-    .then(async () => {
-      await botApplicationService.initialize();
-      // The durable Bot runtime starts once Bot identity is restored: it sweeps
-      // orphaned sessions and records interrupted turns, and never resumes one.
-      // Zero-bot profiles without persisted Bot session state defer this until a
-      // Bot or session runtime is actually accessed.
-      const bots = await botApplicationService.list();
-      if (bots.length > 0 || (await hasPersistedBotSessionState(app.getPath("userData")))) {
-        startBotSessionRuntimeInBackground();
-      }
-    })
-    .catch((error) => {
-      initialization = undefined;
-      throw error;
-    });
-  return initialization;
+  return botLifecycle.initializeBotApplicationService();
 }
 
-let botApplicationStarted = false;
-let botApplicationStartup: Promise<void> | undefined;
-
 export function markBotApplicationStarted(): void {
-  botApplicationStarted = true;
+  botLifecycle.markBotApplicationStarted();
 }
 
 /**
@@ -165,35 +158,13 @@ export function markBotApplicationStarted(): void {
  * startup skipped Bots on a zero-bot profile).
  */
 export function ensureBotApplicationStarted(): Promise<void> {
-  if (botApplicationStarted) return Promise.resolve();
-  botApplicationStartup ??= Promise.all([
-    import("./bot-routine-events/connector-watch-startup.js"),
-    import("./bot-connection-setup.js"),
-    import("./bot-startup-core.js"),
-  ])
-    .then(
-      async ([
-        { installElectronConnectorWatchTransport },
-        { trackConnectionSetupFocus },
-        { startBotApplication },
-      ]) => {
-        installElectronConnectorWatchTransport(true);
-        const outcome = await startBotApplication({
-          supported: true,
-          initialize: initializeBotApplicationService,
-          trackConnectionSetupFocus,
-          logError: (message, error) => logger.error("bots", message, error),
-        });
-        if (outcome === "started") {
-          botApplicationStarted = true;
-        } else {
-          botApplicationStartup = undefined;
-        }
-      },
-    )
-    .catch((error: unknown) => {
-      botApplicationStartup = undefined;
-      logger.error("bots", "Bot application startup could not complete.", error);
-    });
-  return botApplicationStartup;
+  return botLifecycle.ensureBotApplicationStarted();
+}
+
+/**
+ * Awaits any in-flight Bot application startup or background `sessionRuntimeStart`
+ * import so shutdown never races ahead of a mid-quit Bot runtime load.
+ */
+export function drainBotStartupForShutdown(): Promise<void> {
+  return botLifecycle.drainBotStartupForShutdown();
 }
