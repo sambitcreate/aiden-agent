@@ -1047,3 +1047,51 @@ test("onNotification multiplexes concurrent subscribers per channel onto a singl
     restore();
   }
 });
+
+test("chat:done forwards cancelled, cancellationOrigin, and emptyOutput to StreamCallbacks.onDone", async () => {
+  const { bridge, restore } = installFakeBridge();
+  const received: Array<{ content: string; meta: unknown }> = [];
+  try {
+    const generation = startGeneration(
+      {
+        chatId: "chat-early-stop",
+        workspaceId: "workspace-1",
+        providerId: "openai",
+        model: "gpt-5",
+      },
+      {
+        onDelta: () => {},
+        onDone: (content, _timeline, _chat, _reasoning, meta) => {
+          received.push({ content, meta });
+        },
+        onError: (message) => {
+          assert.fail(`unexpected error: ${message}`);
+        },
+      },
+      "turn-early-stop",
+    );
+    await generation.started;
+    for (const handler of bridge.listeners.get("chat:done") ?? []) {
+      handler({
+        streamId: generation.streamId,
+        content: "",
+        cancelled: true,
+        cancellationOrigin: "user_stop",
+        emptyOutput: true,
+      });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(received, [
+      {
+        content: "",
+        meta: {
+          cancelled: true,
+          cancellationOrigin: "user_stop",
+          emptyOutput: true,
+        },
+      },
+    ]);
+  } finally {
+    restore();
+  }
+});

@@ -2835,6 +2835,44 @@ export function createChatStore(
       );
     },
 
+    /**
+     * Pop the trailing user message when it still matches `messageId` (used to
+     * take back an unanswered prompt stopped before any assistant output).
+     */
+    async removeTrailingUserMessage(
+      id: string,
+      messageId: string,
+      options?: {
+        rejectFeatureOwned?: boolean;
+        isCurrent?: () => boolean;
+      },
+    ): Promise<Chat | null> {
+      return shared([id], true, async () => {
+        const chat = await readChat(id, "owner");
+        if (!chat) return null;
+        if (options?.rejectFeatureOwned && chat.owner !== undefined) {
+          throw new Error(
+            "This conversation belongs to another Aiden feature and cannot be written from chat.",
+          );
+        }
+        if (options?.isCurrent && !options.isCurrent()) {
+          throw new Error("The renderer document is no longer active.");
+        }
+        const last = chat.messages[chat.messages.length - 1];
+        if (!last || last.role !== "user" || last.id !== messageId) {
+          return null;
+        }
+        chat.messages.pop();
+        chat.updatedAt = Date.now();
+        await writeChatAndMeta(chat, () => {
+          if (options?.isCurrent && !options.isCurrent()) {
+            throw new Error("The renderer document is no longer active.");
+          }
+        });
+        return chat;
+      });
+    },
+
     /** Replace only the untouched first-message seed, preserving any manual rename. */
     async replaceAutoTitle(id: string, expectedSeed: string, title: string): Promise<Chat | null> {
       return replaceChatTitleIf(id, title, (chat) =>

@@ -15,7 +15,11 @@ import type { ChatUiVisualV1 } from "../shared/aiden-ui/types";
 import { reduceUiVisuals } from "./ui-visual-transcript";
 import { parseChatContextPressureNotification } from "../shared/context-pressure";
 import { parseModelCallRetryView } from "../shared/model-call-retry";
-import type { ChatTimelineNotification, GenerationTimeline } from "../shared/generation-timeline";
+import type {
+  ChatTimelineNotification,
+  GenerationCancellationOrigin,
+  GenerationTimeline,
+} from "../shared/generation-timeline";
 import { parseSubagentRunSnapshot, type SubagentRunSnapshot } from "../shared/subagent-runs";
 import {
   foldLiveSubagentTranscript,
@@ -30,7 +34,13 @@ import {
   restoreUndeliveredGuidance,
   undeliveredGuidanceFromTerminal,
 } from "./composer-draft-store";
-import type { ApprovalPrompt, ChatStatusPhase, StreamCallbacks, ToolPhase } from "./ipc";
+import type {
+  ApprovalPrompt,
+  ChatStatusPhase,
+  StreamCallbacks,
+  StreamDoneMeta,
+  ToolPhase,
+} from "./ipc";
 import { onNotification } from "./ipc-bridge";
 import { mergeSubagentSnapshots } from "./subagent-view-state";
 import type { Chat } from "./types";
@@ -81,6 +91,9 @@ interface ChatDone {
   timeline?: GenerationTimeline;
   chat?: Chat;
   undeliveredGuidance?: string[];
+  cancelled?: boolean;
+  cancellationOrigin?: GenerationCancellationOrigin;
+  emptyOutput?: boolean;
 }
 interface ChatError {
   streamId: string;
@@ -317,8 +330,18 @@ export function subscribeGenerationStream(
     if (p.streamId !== streamId || terminalSeen) return;
     terminalSeen = true;
     restoreUndeliveredGuidance(scope.chatId, undeliveredGuidanceFromTerminal(p));
+    const meta: StreamDoneMeta | undefined =
+      p.cancelled !== undefined || p.cancellationOrigin !== undefined || p.emptyOutput !== undefined
+        ? {
+            ...(p.cancelled !== undefined ? { cancelled: p.cancelled } : {}),
+            ...(p.cancellationOrigin !== undefined
+              ? { cancellationOrigin: p.cancellationOrigin }
+              : {}),
+            ...(p.emptyOutput !== undefined ? { emptyOutput: p.emptyOutput } : {}),
+          }
+        : undefined;
     void new Promise((resolve) => {
-      resolve(callbacks.onDone(p.content, p.timeline, p.chat, p.reasoning));
+      resolve(callbacks.onDone(p.content, p.timeline, p.chat, p.reasoning, meta));
     })
       .catch((error: unknown) =>
         callbacks.onError(error instanceof Error ? error.message : String(error)),

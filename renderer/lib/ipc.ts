@@ -1123,6 +1123,8 @@ export const chatsApi = {
       inputSource?: ChatInputSourceV1;
     },
   ) => invokeChatMutation<Chat>("chats:appendMessage", id, message, meta),
+  takeBackUserMessage: (id: string, messageId: string) =>
+    invokeChatMutation<Chat | null>("chats:takeBackUserMessage", id, messageId),
   approve: (
     approvalId: string,
     decision: ApprovalDecision,
@@ -1200,6 +1202,12 @@ export function admitChatRunInput(
 
 export type GenerationStartResult = { ok: true } | { ok: false; error: Error };
 
+export interface StreamDoneMeta {
+  cancelled?: boolean;
+  cancellationOrigin?: import("../shared/generation-timeline").GenerationCancellationOrigin;
+  emptyOutput?: boolean;
+}
+
 export interface StreamCallbacks {
   onDelta: (delta: string) => void;
   onReset?: () => void;
@@ -1209,6 +1217,7 @@ export interface StreamCallbacks {
     timeline?: GenerationTimeline,
     chat?: Chat,
     reasoning?: string,
+    meta?: StreamDoneMeta,
   ) => void | Promise<void>;
   onError: (
     message: string,

@@ -55,6 +55,7 @@ import { workspaceChangeBusyReason } from "../lib/workspace-busy";
 import {
   discardComposerDraft,
   getActiveWorktreeGrabbedElements,
+  getComposerDraftRevision,
   loadComposerDraft,
   restoreUnsentMessage,
   saveComposerDraftText,
@@ -948,17 +949,32 @@ export function ChatPane({ chatId }: { chatId: string }) {
     text: string;
     attachments: Attachment[];
     grabbedElements: GrabbedElementContextV1[];
-  }>({ text: "", attachments: [], grabbedElements: [] });
+    hasExtraDraft: boolean;
+  }>({ text: "", attachments: [], grabbedElements: [], hasExtraDraft: false });
+  const pendingTakeBackRef = React.useRef<{
+    chatId: string;
+    streamId: string;
+    messageId: string;
+    draftRevision: number;
+  } | null>(null);
+  React.useEffect(() => {
+    pendingTakeBackRef.current = null;
+    return () => {
+      pendingTakeBackRef.current = null;
+    };
+  }, [chatId]);
   const onDraftContextChange = React.useCallback(
     (
       value: string,
       draftAttachments: Attachment[],
       draftGrabbedElements: GrabbedElementContextV1[] = [],
+      hasExtraDraft = false,
     ) => {
       cloneDraftRef.current = {
         text: value,
         attachments: draftAttachments,
         grabbedElements: draftGrabbedElements,
+        hasExtraDraft,
       };
       const draftText = value.trim() ? value : undefined;
       const attachments = draftAttachments.length ? draftAttachments : undefined;
@@ -966,7 +982,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       // New-chat entry points reuse only a draft whose composer is empty.
       setChatDraftHasContent(
         chatId,
-        Boolean(draftText || attachments || draftGrabbedElements.length),
+        Boolean(draftText || attachments || draftGrabbedElements.length || hasExtraDraft),
       );
     },
     [chatId, contextFeed],
@@ -2229,7 +2245,10 @@ export function ChatPane({ chatId }: { chatId: string }) {
             setTodoSnapshot(snapshot);
           }
         },
-        onDone: async (full, finalTimeline, updatedChat, finalReasoning) => {
+        onDone: async (full, finalTimeline, updatedChat, finalReasoning, doneMeta) => {
+          const completedStreamId = generationRef.current?.streamId;
+          const pendingTakeBack = pendingTakeBackRef.current;
+          pendingTakeBackRef.current = null;
           if (generationIntentRef.current !== generationIntent) return;
           generationRef.current = null;
           generationChatIdRef.current = null;
@@ -2259,6 +2278,58 @@ export function ChatPane({ chatId }: { chatId: string }) {
             await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
             qc.setQueryData(queryKeys.chat(chatId), updatedChat);
             void qc.invalidateQueries({ queryKey: queryKeys.chats });
+          } else if (
+            pendingTakeBack &&
+            pendingTakeBack.chatId === chatId &&
+            pendingTakeBack.streamId === completedStreamId &&
+            doneMeta?.emptyOutput === true &&
+            doneMeta?.cancellationOrigin === "user_stop" &&
+            getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision
+          ) {
+            try {
+              const latestChat = qc.getQueryData<Chat>(queryKeys.chat(chatId)) ?? chat.data;
+              const trailingMessage = latestChat?.messages[latestChat.messages.length - 1];
+              if (
+                trailingMessage &&
+                trailingMessage.role === "user" &&
+                trailingMessage.id === pendingTakeBack.messageId
+              ) {
+                const hydratedAttachments = await attachmentsWithBytes(
+                  chatId,
+                  trailingMessage.attachments ?? [],
+                  chatsApi.imageData,
+                );
+                if (
+                  generationIntentRef.current === generationIntent &&
+                  getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision
+                ) {
+                  const rolledBackChat = await chatsApi.takeBackUserMessage(
+                    chatId,
+                    pendingTakeBack.messageId,
+                  );
+                  if (rolledBackChat) {
+                    await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
+                    qc.setQueryData(queryKeys.chat(chatId), rolledBackChat);
+                    void qc.invalidateQueries({ queryKey: queryKeys.chats });
+                    if (getComposerDraftRevision(chatId) === pendingTakeBack.draftRevision) {
+                      restoreUnsentMessage(
+                        chatId,
+                        trailingMessage.content,
+                        hydratedAttachments,
+                        trailingMessage.grabbedElements ?? [],
+                      );
+                      if (mountedRef.current) {
+                        requestAnimationFrame(() =>
+                          composerRef.current?.focus({ preventScroll: true }),
+                        );
+                      }
+                    }
+                  }
+                }
+              }
+            } catch {
+              // Keep the committed user message if take-back fails.
+            }
           }
           await waitForStreamHandoff(Boolean(full.trim()));
           if (generationIntentRef.current !== generationIntent) return;
@@ -2290,6 +2361,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
           }
         },
         onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {
+          pendingTakeBackRef.current = null;
           chatMessageQueue(chatId).pause();
           void (async () => {
             if (generationIntentRef.current !== generationIntent) return;
@@ -2925,15 +2997,34 @@ export function ChatPane({ chatId }: { chatId: string }) {
       return true;
     }
     if (!generationRef.current || !canStopGeneration) return false;
+    const composerDraftEmpty =
+      !(composerRef.current?.value ?? "").trim() &&
+      !cloneDraftRef.current.text.trim() &&
+      cloneDraftRef.current.attachments.length === 0 &&
+      cloneDraftRef.current.grabbedElements.length === 0 &&
+      !cloneDraftRef.current.hasExtraDraft;
+    const latestChat = qc.getQueryData<Chat>(queryKeys.chat(chatId)) ?? chat.data;
+    const trailingMessage = latestChat?.messages[latestChat.messages.length - 1];
+    pendingTakeBackRef.current =
+      composerDraftEmpty && trailingMessage?.role === "user"
+        ? {
+            chatId,
+            streamId: generationRef.current.streamId,
+            messageId: trailingMessage.id,
+            draftRevision: getComposerDraftRevision(chatId),
+          }
+        : null;
     liveTurnStore.update({ isStoppingGeneration: true, canStopGeneration: false });
     generationRef.current.cancel("user_stop");
     return true;
   }, [
     canStopGeneration,
+    chat.data,
     chatControl,
     chatId,
     isStoppingGeneration,
     liveTurnStore,
+    qc,
     visibleDetachedProjection,
   ]);
 

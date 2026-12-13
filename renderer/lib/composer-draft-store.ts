@@ -51,7 +51,20 @@ function writeStored(chatId: string, record: StoredComposerDraft): void {
 export const COMPOSER_DRAFT_WRITE_DELAY_MS = 400;
 export const COMPOSER_DRAFT_WRITE_MAX_WAIT_MS = 2_000;
 const pendingDrafts = new Map<string, StoredComposerDraft>();
+const draftRevisions = new Map<string, number>();
 let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Current monotonic edit revision for a chat's composer draft. */
+export function getComposerDraftRevision(chatId: string): number {
+  return draftRevisions.get(chatId) ?? 0;
+}
+
+/** Record a draft mutation (text, attachment, grabbed element, mention, or skill). */
+export function bumpComposerDraftRevision(chatId: string): number {
+  const next = (draftRevisions.get(chatId) ?? 0) + 1;
+  draftRevisions.set(chatId, next);
+  return next;
+}
 let pendingMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let unloadListenersInstalled = false;
 
@@ -110,6 +123,7 @@ export function loadComposerDraft(chatId: string): StoredComposerDraft {
 export function saveComposerDraftText(chatId: string, text: string): void {
   const current = pendingDrafts.get(chatId) ?? readStored(chatId);
   if (pendingDrafts.has(chatId) && current.text === text) return;
+  bumpComposerDraftRevision(chatId);
   pendingDrafts.set(chatId, { ...current, text });
   installUnloadFlush();
   if (pendingTimer !== null) {
@@ -148,6 +162,7 @@ export function settleComposerSubmission(
 }
 
 export function discardComposerDraft(chatId: string): void {
+  bumpComposerDraftRevision(chatId);
   attachmentSeeds.delete(chatId);
   grabbedElementDrafts.delete(chatId);
   pendingDrafts.delete(chatId);
@@ -179,6 +194,7 @@ export function saveComposerDraftGrabbedElements(
   elements: readonly GrabbedElementContextV1[],
   thumbnails: readonly Attachment[] = [],
 ): void {
+  bumpComposerDraftRevision(chatId);
   if (elements.length === 0) {
     grabbedElementDrafts.delete(chatId);
     return;
@@ -240,6 +256,7 @@ export function getActiveWorktreeGrabbedElements(
 }
 
 export function seedComposerAttachments(chatId: string, attachments: readonly Attachment[]): void {
+  bumpComposerDraftRevision(chatId);
   const usable = attachments.filter((attachment) =>
     attachment.kind === "image" ? Boolean(attachment.data) : attachment.text !== undefined,
   );
@@ -296,6 +313,7 @@ export function mergeRestoredGuidance(current: string, guidance: readonly string
  */
 export function restoreUndeliveredGuidance(chatId: string, guidance: readonly string[]): void {
   if (guidance.length === 0) return;
+  bumpComposerDraftRevision(chatId);
   const listeners = restoreListeners.get(chatId);
   if (listeners?.size) {
     for (const listener of [...listeners]) listener(guidance);
@@ -338,6 +356,7 @@ export function stageComposerText(
   options: StageComposerTextOptions = {},
 ): void {
   if (!text.trim()) return;
+  bumpComposerDraftRevision(chatId);
   const listeners = stagedTextListeners.get(chatId);
   if (listeners?.size) {
     for (const listener of [...listeners]) listener(text, options);
@@ -405,6 +424,7 @@ export function restoreUnsentMessage(
   attachments: readonly Attachment[],
   grabbedElements: readonly GrabbedElementContextV1[] = [],
 ): void {
+  bumpComposerDraftRevision(chatId);
   const copy = attachments.map((attachment) => ({ ...attachment }));
   const elementsCopy = grabbedElements.map((element) => structuredClone(element));
   const listeners = restoredMessageListeners.get(chatId);

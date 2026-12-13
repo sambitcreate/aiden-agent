@@ -2573,3 +2573,75 @@ test("listSummaryMetadata returns defensive copies across cached reads and refre
   const third = await store.listSummaryMetadata();
   assert.equal(third[0]?.title, "Updated summary");
 });
+
+test("removeTrailingUserMessage rolls back a matching trailing user prompt and preserves workspace and model", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const created = await store.create({
+    title: "New chat",
+    workspaceId: "ws-keep",
+    providerId: "openai",
+    model: "gpt-5",
+  });
+  const afterAppend = await store.appendMessage(
+    created.id,
+    { role: "user", content: "First prompt to take back" },
+    { providerId: "openai", model: "gpt-5" },
+  );
+  const userMessageId = afterAppend.messages[0]!.id;
+
+  // Mismatched message ID leaves the chat unchanged.
+  assert.equal(await store.removeTrailingUserMessage(created.id, "wrong-id"), null);
+  assert.equal((await store.get(created.id))?.messages.length, 1);
+
+  // Matching trailing user message is popped and written durably.
+  const rolledBack = await store.removeTrailingUserMessage(created.id, userMessageId);
+  assert.ok(rolledBack);
+  assert.equal(rolledBack.messages.length, 0);
+  assert.equal(rolledBack.workspaceId, "ws-keep");
+  assert.equal(rolledBack.providerId, "openai");
+  assert.equal(rolledBack.model, "gpt-5");
+  assert.ok(rolledBack.updatedAt >= afterAppend.updatedAt);
+
+  // Fresh store instance sees the durable rollback.
+  const reloaded = await createChatStore(async () => directory).get(created.id);
+  assert.equal(reloaded?.messages.length, 0);
+  assert.equal(reloaded?.workspaceId, "ws-keep");
+  assert.equal(reloaded?.model, "gpt-5");
+});
+
+test("removeTrailingUserMessage retains partial assistant replies and refuses feature-owned chats", async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-chat-takeback-guard-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createChatStore(async () => directory);
+
+  const regular = await store.create({ title: "Partial reply" });
+  const afterUser = await store.appendMessage(regular.id, { role: "user", content: "Prompt" });
+  const userMessageId = afterUser.messages[0]!.id;
+  await store.appendMessage(regular.id, { role: "assistant", content: "Partial answer" });
+
+  // Once an assistant reply exists, rollback returns null and retains both messages.
+  assert.equal(await store.removeTrailingUserMessage(regular.id, userMessageId), null);
+  const retained = await store.get(regular.id);
+  assert.equal(retained?.messages.length, 2);
+  assert.equal(retained?.messages[1]?.content, "Partial answer");
+
+  // Feature-owned chats reject renderer take-back.
+  const owned = await store.create({
+    title: "Design chat",
+    owner: { kind: "design-project", projectId: "proj-1" },
+  });
+  const ownedWithUser = await store.appendMessage(owned.id, {
+    role: "user",
+    content: "Design prompt",
+  });
+  await assert.rejects(
+    store.removeTrailingUserMessage(owned.id, ownedWithUser.messages[0]!.id, {
+      rejectFeatureOwned: true,
+    }),
+    /belongs to another Aiden feature/u,
+  );
+  assert.equal((await store.get(owned.id))?.messages.length, 1);
+});

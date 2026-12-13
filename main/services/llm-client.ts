@@ -5163,12 +5163,17 @@ export const llmClient = {
       );
     } catch (error) {
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        const isLocalUserStop =
+          initialization.cancellationOrigin === "user_stop" && currentOwner().kind !== "remote";
+        if (!isLocalUserStop) {
+          await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        }
         sendGeneration(streamId, "chat:done", {
           streamId,
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
+          ...(isLocalUserStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -5603,19 +5608,30 @@ export const llmClient = {
       const mergedSnapshots = [...foregroundSnapshots, ...backgroundSnapshots];
       const subagents = subagentMessageReference(streamId, mergedSnapshots);
       const assistantAttachments = uniqueResponseImages(sharedImages, displayedImages);
+      const hasVisibleOutput =
+        Boolean(content.trim()) ||
+        finalTimeline.steps.length > 0 ||
+        Boolean(subagents) ||
+        Boolean(providerFailure) ||
+        assistantAttachments.length > 0 ||
+        displayedHtmlArtifacts.length > 0 ||
+        displayedUiVisuals.length > 0 ||
+        appPanels.length > 0;
+      const isEmptyLocalUserStop =
+        !hasVisibleOutput &&
+        finalTimeline.status === "cancelled" &&
+        finalTimeline.cancellationOrigin === "user_stop" &&
+        currentOwner().kind !== "remote";
       if (
-        !content.trim() &&
-        !reasoning.trim() &&
-        finalTimeline.steps.length === 0 &&
-        finalTimeline.status !== "cancelled" &&
-        !subagents &&
-        !providerFailure &&
-        assistantAttachments.length === 0 &&
-        displayedHtmlArtifacts.length === 0 &&
-        displayedUiVisuals.length === 0 &&
-        appPanels.length === 0
+        isEmptyLocalUserStop ||
+        (!hasVisibleOutput && !reasoning.trim() && finalTimeline.status !== "cancelled")
       ) {
-        return { chat: undefined, error: undefined, messageId: undefined };
+        return {
+          chat: undefined,
+          error: undefined,
+          messageId: undefined,
+          ...(isEmptyLocalUserStop ? { emptyOutput: true as const } : {}),
+        };
       }
       try {
         // The inspector store is authoritative. Never announce terminal chat
@@ -8263,12 +8279,17 @@ export const llmClient = {
       formFill?.revoke();
       await computerUse?.close().catch(() => {});
       if (initialization.cancelRequested || initialization.controller.signal.aborted) {
-        await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        const isLocalUserStop =
+          initialization.cancellationOrigin === "user_stop" && currentOwner().kind !== "remote";
+        if (!isLocalUserStop) {
+          await persistInitializationTerminal("cancelled", initialization.cancellationOrigin);
+        }
         sendGeneration(streamId, "chat:done", {
           streamId,
           content: "",
           cancelled: true,
           cancellationOrigin: initialization.cancellationOrigin,
+          ...(isLocalUserStop ? { emptyOutput: true } : {}),
         });
         settleGeneration(streamId, params, initialization, initializing);
         return false;
@@ -8597,10 +8618,15 @@ export const llmClient = {
     active.set(streamId, activeGeneration);
     initializing.delete(streamId);
     let promotedRunAbandoned: Promise<void> | undefined;
-    const abandonPromotedRun = (status: "failed" | "cancelled"): Promise<void> => {
+    const abandonPromotedRun = (
+      status: "failed" | "cancelled",
+      options?: { skipPersistTerminal?: boolean },
+    ): Promise<void> => {
       // One teardown per run: the escape path may follow a teardown that failed.
       promotedRunAbandoned ??= (async () => {
-        await persistInitializationTerminal(status, activeGeneration.cancellationOrigin);
+        if (!options?.skipPersistTerminal) {
+          await persistInitializationTerminal(status, activeGeneration.cancellationOrigin);
+        }
         await piTurnLease?.rollback().catch((error) => {
           logger.error(
             "pi",
@@ -8631,12 +8657,17 @@ export const llmClient = {
       }
     };
     if (initialization.cancelRequested || activeGeneration.cancelRequested) {
-      await abandonPromotedRun("cancelled");
+      const cancellationOrigin =
+        activeGeneration.cancellationOrigin ?? initialization.cancellationOrigin;
+      const isLocalUserStop =
+        cancellationOrigin === "user_stop" && currentOwner().kind !== "remote";
+      await abandonPromotedRun("cancelled", { skipPersistTerminal: isLocalUserStop });
       sendGeneration(streamId, "chat:done", {
         streamId,
         content: "",
         cancelled: true,
-        cancellationOrigin: activeGeneration.cancellationOrigin,
+        cancellationOrigin,
+        ...(isLocalUserStop ? { emptyOutput: true } : {}),
       });
       settleRun([], true);
       return false;
@@ -8973,6 +9004,15 @@ export const llmClient = {
                 reasoning: reasoning || undefined,
                 timeline: finalTimeline,
                 chat: chatForRenderer(persisted.chat ?? null) ?? undefined,
+                ...(wasCancelled
+                  ? {
+                      cancelled: true,
+                      cancellationOrigin: activeGeneration.cancellationOrigin,
+                      ...("emptyOutput" in persisted && persisted.emptyOutput
+                        ? { emptyOutput: true }
+                        : {}),
+                    }
+                  : {}),
               }),
             );
             replyDelivered = !wasCancelled;

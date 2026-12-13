@@ -200,6 +200,7 @@ import { claimCompactionCommand } from "../lib/compaction-command-admission";
 import { useDesignModeControls } from "../lib/design-mode";
 import { useExpiredCacheReturn } from "../lib/use-expired-cache-return";
 import {
+  bumpComposerDraftRevision,
   flushComposerDraft,
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
@@ -414,6 +415,7 @@ interface ComposerProps {
     text: string,
     attachments: Attachment[],
     grabbedElements?: GrabbedElementContextV1[],
+    hasExtraDraft?: boolean,
   ) => void;
   currentChatTitle?: string;
   latestAssistantResponse?: string;
@@ -694,6 +696,7 @@ export const Composer = React.memo(function Composer({
       };
       slashInteractionRevisionRef.current += 1;
       textRevisionRef.current += 1;
+      bumpComposerDraftRevision(chatId);
       dispatchDraft({ type: "update", value: text });
       if (options?.persist !== false) saveComposerDraftText(chatId, text);
     },
@@ -814,11 +817,13 @@ export const Composer = React.memo(function Composer({
         let nextAttachments = attachmentsRef.current;
         if (restored.attachments.length > 0) {
           attachmentRevisionRef.current += 1;
+          bumpComposerDraftRevision(chatId);
           nextAttachments = failedSendAttachments(restored.attachments, attachmentsRef.current);
           updateAttachments(nextAttachments);
         }
         if (restored.grabbedElements && restored.grabbedElements.length > 0) {
           grabbedElementsRevisionRef.current += 1;
+          bumpComposerDraftRevision(chatId);
           updateGrabbedElements(
             (current) => mergeFailedSendGrabbedElements(restored.grabbedElements!, current),
             nextAttachments,
@@ -832,14 +837,19 @@ export const Composer = React.memo(function Composer({
   React.useLayoutEffect(() => {
     onDraftChangeRef.current = onDraftChange;
   }, [onDraftChange]);
-  React.useEffect(() => {
-    onDraftChangeRef.current?.(text, attachments, grabbedElements);
-  }, [text, attachments, grabbedElements]);
   const [skillSelection, dispatchSkillSelection] = React.useReducer(selectedSkillComposerReducer, {
     selected: undefined,
     revision: 0,
   });
   const selectedSkill = skillSelection.selected;
+  React.useEffect(() => {
+    onDraftChangeRef.current?.(
+      text,
+      attachments,
+      grabbedElements,
+      mentions.length > 0 || Boolean(selectedSkill),
+    );
+  }, [text, attachments, grabbedElements, mentions, selectedSkill]);
   const steerEligible =
     Boolean(onSteer) && attachments.length === 0 && grabbedElements.length === 0 && !selectedSkill;
   const busyMode = effectiveBusySendMode(busyChoice ?? busyDefault, steerEligible);
@@ -889,6 +899,7 @@ export const Composer = React.memo(function Composer({
       setText((current) => [(base ?? current).trimEnd(), addition].filter(Boolean).join("\n\n"));
       if (result.attachments.length) {
         attachmentRevisionRef.current += 1;
+        bumpComposerDraftRevision(chatId);
         updateAttachments((current) => [...current, ...result.attachments]);
       }
       setAttachmentStatus(
@@ -908,6 +919,7 @@ export const Composer = React.memo(function Composer({
       );
       if (!attachment) return false;
       attachmentRevisionRef.current += 1;
+      bumpComposerDraftRevision(chatId);
       updateAttachments((current) => [...current, attachment]);
       setAttachmentStatus("Terminal selection added to this message.");
       inputRef?.current?.focus({ preventScroll: true });
@@ -931,6 +943,7 @@ export const Composer = React.memo(function Composer({
       }
       grabbedElementsRevisionRef.current += 1;
       attachmentRevisionRef.current += 1;
+      bumpComposerDraftRevision(chatId);
       updateAttachments(result.attachments);
       updateGrabbedElements(result.elements, result.attachments);
       setAttachmentStatus(
@@ -1750,6 +1763,7 @@ export const Composer = React.memo(function Composer({
     setMentions((current) =>
       addMention(current, { path: candidate.entry.path, kind: candidate.entry.kind }),
     );
+    bumpComposerDraftRevision(chatId);
     setMentionAnnouncement(`Mentioned ${candidate.entry.path}.`);
     requestAnimationFrame(() => {
       const textarea = inputRef?.current;
@@ -1760,6 +1774,7 @@ export const Composer = React.memo(function Composer({
   };
   const removeMention = (path: string) => {
     setMentions((current) => current.filter((mention) => mention.path !== path));
+    bumpComposerDraftRevision(chatId);
     setMentionAnnouncement(`Removed ${path}.`);
   };
 
@@ -2045,7 +2060,10 @@ export const Composer = React.memo(function Composer({
 
       setText("");
       const submittedMentions = payload.mentions ?? [];
-      if (submittedMentions.length) setMentions([]);
+      if (submittedMentions.length) {
+        setMentions([]);
+        bumpComposerDraftRevision(chatId);
+      }
       const submittedGrabbedElements = payload.grabbedElements ?? [];
       const optimisticTextRevision = textRevisionRef.current;
       attachmentRevisionRef.current += 1;
@@ -2059,6 +2077,7 @@ export const Composer = React.memo(function Composer({
         type: "send-started",
         submittedRevision: payload.skillRevision,
       });
+      bumpComposerDraftRevision(chatId);
 
       try {
         let submit: ComposerProps["onSend"];
@@ -2135,6 +2154,7 @@ export const Composer = React.memo(function Composer({
           restoredAttachments.length !== currentAttachments.length
         ) {
           attachmentRevisionRef.current += 1;
+          bumpComposerDraftRevision(chatId);
           finalAttachments = restoredAttachments;
           updateAttachments(restoredAttachments);
         }
@@ -2149,18 +2169,21 @@ export const Composer = React.memo(function Composer({
             restoredGrabbed.length !== currentGrabbed.length
           ) {
             grabbedElementsRevisionRef.current += 1;
+            bumpComposerDraftRevision(chatId);
             updateGrabbedElements(restoredGrabbed, finalAttachments);
           }
         }
         // Chips, not `@path` text: as text the `@` would reopen the picker.
         if (submittedMentions.length) {
           setMentions((current) => current.reduce(addMention, [...submittedMentions]));
+          bumpComposerDraftRevision(chatId);
         }
         dispatchSkillSelection({
           type: "send-failed",
           optimisticRevision: optimisticSkillRevision,
           submitted: payload.selectedSkill,
         });
+        if (payload.selectedSkill) bumpComposerDraftRevision(chatId);
         // Any failed IPC acknowledgement may have an unknown delivery outcome.
         // Keep the marker until another deliberate submission settles it.
         throw error;
@@ -2234,6 +2257,7 @@ export const Composer = React.memo(function Composer({
             },
           },
         });
+        bumpComposerDraftRevision(chatId);
         setText(nextText);
         dismissSlash();
         setActiveSlashId(undefined);
@@ -2596,6 +2620,7 @@ export const Composer = React.memo(function Composer({
       return 0;
     }
     attachmentRevisionRef.current += 1;
+    bumpComposerDraftRevision(chatId);
     updateAttachments((current) => [...current, ...added]);
     setAttachmentStatus(
       `${added.length} ${added.length === 1 ? "attachment is" : "attachments are"} ready.`,
@@ -2883,6 +2908,7 @@ export const Composer = React.memo(function Composer({
   const removeAttachment = (id: string) => {
     if (firstSendPendingRef.current) return;
     attachmentRevisionRef.current += 1;
+    bumpComposerDraftRevision(chatId);
     updateAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
@@ -2893,6 +2919,7 @@ export const Composer = React.memo(function Composer({
     const thumbId = removed.thumbnailAttachmentId ?? grabbedElementThumbnailId(removed.id);
     attachmentRevisionRef.current += 1;
     grabbedElementsRevisionRef.current += 1;
+    bumpComposerDraftRevision(chatId);
     const nextAttachments = attachmentsRef.current.filter(
       (attachment) => attachment.id !== thumbId,
     );
@@ -3720,6 +3747,7 @@ export const Composer = React.memo(function Composer({
                     disabled={composerInputLocked}
                     onClick={() => {
                       dispatchSkillSelection({ type: "remove" });
+                      bumpComposerDraftRevision(chatId);
                       requestAnimationFrame(() =>
                         inputRef?.current?.focus({ preventScroll: true }),
                       );

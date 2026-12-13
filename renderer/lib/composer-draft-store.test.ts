@@ -2,17 +2,20 @@ import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import {
+  bumpComposerDraftRevision,
   COMPOSER_DRAFT_WRITE_DELAY_MS,
   COMPOSER_DRAFT_WRITE_MAX_WAIT_MS,
   discardComposerDraft,
   flushComposerDraft,
   flushComposerDrafts,
+  getComposerDraftRevision,
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
   loadComposerDraftGrabbedThumbnails,
   restoreUnsentMessage,
   saveComposerDraftGrabbedElements,
   saveComposerDraftText,
+  seedComposerAttachments,
   stageComposerText,
   subscribeRestoredUnsentMessage,
   subscribeStagedComposerText,
@@ -251,4 +254,51 @@ test("sustained typing flushes at COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/dis
   } finally {
     writes.restore();
   }
+});
+
+test("per-chat draft revision increments on text, attachment, grabbed-element, and manual edits", () => {
+  const chatA = "chat-rev-a";
+  const chatB = "chat-rev-b";
+  const initialA = getComposerDraftRevision(chatA);
+  const initialB = getComposerDraftRevision(chatB);
+
+  saveComposerDraftText(chatA, "hello");
+  const afterText = getComposerDraftRevision(chatA);
+  assert.ok(afterText > initialA);
+  assert.equal(getComposerDraftRevision(chatB), initialB, "other chats stay isolated");
+
+  seedComposerAttachments(chatA, [
+    {
+      id: "att-1",
+      kind: "text",
+      name: "note.txt",
+      mimeType: "text/plain",
+      size: 5,
+      text: "hello",
+    },
+  ]);
+  const afterAttachment = getComposerDraftRevision(chatA);
+  assert.ok(afterAttachment > afterText);
+
+  saveComposerDraftGrabbedElements(chatA, [
+    {
+      version: GRABBED_ELEMENT_SCHEMA_VERSION,
+      id: "el-1",
+      label: "Button",
+      framework: "react",
+      tagName: "button",
+      selector: "button.save",
+      htmlSnippet: "<button>Save</button>",
+      boundingBox: { x: 0, y: 0, width: 80, height: 32 },
+      pageUrl: "https://example.com",
+      capturedAt: 1,
+    },
+  ]);
+  const afterGrabbed = getComposerDraftRevision(chatA);
+  assert.ok(afterGrabbed > afterAttachment);
+
+  const afterManualBump = bumpComposerDraftRevision(chatA);
+  assert.equal(afterManualBump, afterGrabbed + 1);
+  assert.equal(getComposerDraftRevision(chatA), afterManualBump);
+  assert.equal(getComposerDraftRevision(chatB), initialB);
 });

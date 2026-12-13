@@ -2,16 +2,20 @@
 import { installBotTestIpc } from "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Composer } from "./composer";
 import { Toaster, TooltipProvider } from "./ui";
 import { CommandSystemProvider } from "../lib/command-system";
 import {
+  discardComposerDraft,
+  getComposerDraftRevision,
   restoreUnsentMessage,
   stageComposerText,
   takeComposerAttachmentSeed,
 } from "../lib/composer-draft-store";
+import { attachmentsWithBytes } from "../lib/stored-attachments";
+import { GRABBED_ELEMENT_SCHEMA_VERSION } from "../shared/browser-element-grab";
 import type { Attachment, Chat } from "../lib/types";
 import { TEST_WORKSPACE, createTestQueryClient, settle } from "../lib/test-harness";
 
@@ -50,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  discardComposerDraft(DRAFT.id);
   takeComposerAttachmentSeed(DRAFT.id);
 });
 
@@ -141,4 +146,70 @@ test("with no composer open, the message waits for the next one", async () => {
   await settle();
   assert.equal((screen.getByRole("textbox") as HTMLTextAreaElement).value, "Fix the login bug");
   assert.ok(screen.queryAllByText("notes.txt").length > 0);
+});
+
+test("hydrating image attachment bytes before restoreUnsentMessage restores text, image, and grabbed elements", async () => {
+  render(<Harness saving={false} />);
+  await settle();
+
+  const storedImage: Attachment = {
+    id: "att-img-1",
+    kind: "image",
+    name: "screenshot.png",
+    mimeType: "image/png",
+    size: 4,
+    url: "aiden-attachment://image/draft-restore/abc123",
+  };
+  const hydrated = await attachmentsWithBytes(DRAFT.id, [storedImage], async () => ({
+    data: "iVBORw0KGgo=",
+  }));
+  assert.equal(hydrated[0]?.data, "iVBORw0KGgo=");
+
+  await act(async () => {
+    restoreUnsentMessage(DRAFT.id, "Check this layout", hydrated, [
+      {
+        version: GRABBED_ELEMENT_SCHEMA_VERSION,
+        id: "el-nav",
+        label: "Header nav",
+        framework: "react",
+        tagName: "nav",
+        selector: "header nav",
+        htmlSnippet: "<nav></nav>",
+        boundingBox: { x: 0, y: 0, width: 320, height: 48 },
+        pageUrl: "https://example.com",
+        capturedAt: 1,
+      },
+    ]);
+  });
+  await settle();
+
+  assert.equal((screen.getByRole("textbox") as HTMLTextAreaElement).value, "Check this layout");
+  assert.ok(
+    screen.queryAllByText("screenshot.png").length > 0 ||
+      screen.queryAllByAltText("screenshot.png").length > 0,
+    "the hydrated image attachment is restored",
+  );
+  assert.ok(screen.queryAllByText("Header nav").length > 0, "the grabbed element chip is restored");
+});
+
+test("typing in the composer bumps the draft revision so late take-back does not overwrite new input", async () => {
+  render(<Harness saving={false} />);
+  await settle();
+
+  const stopRevision = getComposerDraftRevision(DRAFT.id);
+  const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+  await act(async () => {
+    fireEvent.change(textbox, { target: { value: "New prompt typed while stopping" } });
+  });
+  await settle();
+
+  assert.ok(
+    getComposerDraftRevision(DRAFT.id) > stopRevision,
+    "typing bumps the per-chat draft revision",
+  );
+  // Guarded take-back skips restoreUnsentMessage when revision no longer matches.
+  if (getComposerDraftRevision(DRAFT.id) === stopRevision) {
+    restoreUnsentMessage(DRAFT.id, "Old stopped prompt", [NOTES]);
+  }
+  assert.equal(textbox.value, "New prompt typed while stopping");
 });
