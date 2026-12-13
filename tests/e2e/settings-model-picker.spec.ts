@@ -7,20 +7,17 @@ import {
 } from "./fixtures";
 
 const SETTINGS_SECTIONS = [
-  "Providers",
-  "Agent Slider",
-  "Skills",
-  "Connectors",
-  "Web Search",
-  "Connections",
-  "Scheduled tasks",
-  ...(process.platform === "darwin"
-    ? ([process.arch === "arm64" ? "Computers & VMs" : "Computer Use"] as const)
-    : []),
+  "Models & Providers",
+  "Subagents",
+  "Memory",
+  "Skills & Connectors",
+  "Web & Media",
   "Voice & Speech",
-  "Keyboard shortcuts",
-  "Appearance",
-  "About",
+  "Approvals & Automation",
+  ...(process.platform === "darwin" ? (["Devices & Bots"] as const) : (["Bots"] as const)),
+  "Connections",
+  "Preferences",
+  "Storage & About",
 ] as const;
 
 async function assertRenderedSettingsDestination(
@@ -28,30 +25,45 @@ async function assertRenderedSettingsDestination(
   section: (typeof SETTINGS_SECTIONS)[number],
 ): Promise<void> {
   switch (section) {
-    case "Providers":
-      await expect(page.getByRole("button", { name: "Connect another AI" })).toBeVisible();
-      return;
-    case "Agent Slider":
+    case "Models & Providers":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Agent Slider", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Models & Providers", exact: true }),
       ).toBeVisible();
+      await expect(page.getByRole("button", { name: "Connect another AI" })).toBeVisible();
+      await page.getByRole("tab", { name: "Agent Slider", exact: true }).click();
       // Onboarding seeded the slider, so the editor shows its preview.
       await expect(page.getByRole("slider", { name: "Agent Slider" })).toBeVisible();
+      await page.getByRole("tab", { name: "Providers", exact: true }).click();
       return;
-    case "Skills":
+    case "Subagents":
       await expect(
-        page.getByText(/Reusable instruction sets the assistant can invoke/u),
+        page.getByRole("heading", { level: 1, name: "Subagents", exact: true }),
       ).toBeVisible();
       return;
-    case "Connectors":
+    case "Memory":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Connectors", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Memory", exact: true }),
+      ).toBeVisible();
+      return;
+    case "Skills & Connectors":
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Skills & Connectors", exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { level: 2, name: "Skills", exact: true }),
+      ).toBeVisible();
+      await page.getByRole("tab", { name: "Connectors", exact: true }).click();
+      await expect(
+        page.getByRole("heading", { level: 2, name: "Connectors", exact: true }),
       ).toBeVisible();
       await expect(page.getByRole("searchbox", { name: "Search connectors" })).toBeVisible();
       return;
-    case "Web Search":
+    case "Web & Media":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Web Search", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Web & Media", exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { level: 2, name: "Web Search", exact: true }),
       ).toBeVisible();
       return;
     case "Connections":
@@ -82,29 +94,35 @@ async function assertRenderedSettingsDestination(
           .getByText("Off", { exact: true }),
       ).toBeVisible();
       return;
-    case "Scheduled tasks":
+    case "Approvals & Automation":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Scheduled tasks", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Approvals & Automation", exact: true }),
+      ).toBeVisible();
+      await page.getByRole("tab", { name: "Scheduled tasks", exact: true }).click();
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Approvals & Automation", exact: true }),
       ).toBeVisible();
       return;
-    case "Computer Use":
+    case "Bots":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Computer Use", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Bots", exact: true }),
       ).toBeVisible();
-      await expect(page.getByRole("tablist", { name: "Computer Use" })).toHaveCount(0);
+      await expect(page.getByRole("tablist", { name: "Bots" })).toHaveCount(0);
       return;
-    case "Computers & VMs":
+    case "Devices & Bots":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Computers & VMs", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Devices & Bots", exact: true }),
       ).toBeVisible();
       await expect(page.getByRole("tab", { name: "Computer Use", exact: true })).toHaveAttribute(
         "aria-selected",
         "true",
       );
-      await page.getByRole("tab", { name: "Bot computers", exact: true }).click();
-      await expect(
-        page.getByRole("heading", { level: 1, name: "Computers & VMs", exact: true }),
-      ).toBeVisible();
+      if (process.arch === "arm64") {
+        await page.getByRole("tab", { name: "Bot computers", exact: true }).click();
+        await expect(
+          page.getByRole("heading", { level: 1, name: "Devices & Bots", exact: true }),
+        ).toBeVisible();
+      }
       return;
     case "Voice & Speech":
       await expect(
@@ -116,19 +134,23 @@ async function assertRenderedSettingsDestination(
       ).toBeVisible();
       await expect(page.getByText("Beta", { exact: true })).toBeVisible();
       return;
-    case "Keyboard shortcuts":
+    case "Preferences":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Keyboard shortcuts", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Preferences", exact: true }),
       ).toBeVisible();
-      return;
-    case "Appearance":
+      await page.getByRole("tab", { name: "Keyboard shortcuts", exact: true }).click();
       await expect(
-        page.getByRole("heading", { level: 1, name: "Appearance", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Preferences", exact: true }),
       ).toBeVisible();
+      await page.getByRole("tab", { name: "Appearance", exact: true }).click();
       return;
-    case "About":
+    case "Storage & About":
       await expect(
-        page.getByRole("heading", { level: 1, name: "About", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Storage & About", exact: true }),
+      ).toBeVisible();
+      await page.getByRole("tab", { name: "About", exact: true }).click();
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Storage & About", exact: true }),
       ).toBeVisible();
   }
 }
@@ -154,11 +176,11 @@ test("every Settings destination renders and a one-model local inventory stays u
   await settingsSearch.press("Escape");
   await expect(settingsSearch).toHaveValue("");
   await expect(
-    settingsNavigation.getByRole("button", { name: "Providers", exact: true }),
+    settingsNavigation.getByRole("button", { name: "Models & Providers", exact: true }),
   ).toBeVisible();
   if (process.platform === "linux") {
     await expect(
-      settingsNavigation.getByRole("button", { name: /^Computer(s & VMs| Use)$/u }),
+      settingsNavigation.getByRole("button", { name: "Devices & Bots", exact: true }),
     ).toHaveCount(0);
   }
 
@@ -168,7 +190,7 @@ test("every Settings destination renders and a one-model local inventory stays u
     await expect(destination).toHaveAttribute("aria-current", "page");
     await assertRenderedSettingsDestination(page, section);
     await expectSquircleButtons(page);
-    if (section === "Appearance") {
+    if (section === "Preferences") {
       const light = page.locator('.appearance-mode-preview-light [data-preview-scheme="light"]');
       const dark = page.locator('.appearance-mode-preview-dark [data-preview-scheme="dark"]');
       const colors = async () => [
@@ -176,7 +198,7 @@ test("every Settings destination renders and a one-model local inventory stays u
         await dark.evaluate((el) => getComputedStyle(el).backgroundColor),
       ];
       const assertRestingPreviews = async () => {
-        await page.getByRole("heading", { level: 1, name: "Appearance", exact: true }).click();
+        await page.getByRole("heading", { level: 1, name: "Preferences", exact: true }).click();
         for (const preview of await page
           .locator(".appearance-mode-preview, .appearance-mode-scene")
           .all()) {
@@ -212,7 +234,7 @@ test("every Settings destination renders and a one-model local inventory stays u
       expect(await colors()).toEqual(before);
       await assertRestingPreviews();
     }
-    if (section === "Web Search") {
+    if (section === "Web & Media") {
       await expect(page.getByText("Current search setup", { exact: true })).toBeVisible();
       await expect(page.getByRole("radiogroup", { name: "Web Search routing policy" })).toHaveCount(
         0,
@@ -232,11 +254,11 @@ test("every Settings destination renders and a one-model local inventory stays u
       const browseProviders = page.getByRole("button", { name: /Browse providers/u });
       await browseProviders.click();
       await expect(
-        page.getByRole("heading", { level: 1, name: "Browse providers", exact: true }),
+        page.getByRole("heading", { level: 2, name: "Browse providers", exact: true }),
       ).toBeFocused();
       const exaProvider = page.getByRole("button", { name: /^Exa/u });
       await exaProvider.click();
-      await expect(page.getByRole("heading", { level: 1, name: "Exa", exact: true })).toBeFocused();
+      await expect(page.getByRole("heading", { level: 2, name: "Exa", exact: true })).toBeFocused();
       await page.getByRole("button", { name: "All providers", exact: true }).click();
       await expect(exaProvider).toBeFocused();
       await page.getByRole("button", { name: "Back to Web Search", exact: true }).click();
@@ -245,12 +267,14 @@ test("every Settings destination renders and a one-model local inventory stays u
   }
 
   if (process.platform === "linux") {
-    await settingsNavigation.getByRole("button", { name: "Providers", exact: true }).click();
+    await settingsNavigation
+      .getByRole("button", { name: "Models & Providers", exact: true })
+      .click();
     await expect(
       page.getByRole("button", { name: "Refresh Apple Foundation Models status" }),
     ).toHaveCount(0);
 
-    await settingsNavigation.getByRole("button", { name: "Appearance", exact: true }).click();
+    await settingsNavigation.getByRole("button", { name: "Preferences", exact: true }).click();
     await expect(page.getByText("Dock icon", { exact: true })).toHaveCount(0);
 
     await settingsNavigation.getByRole("button", { name: "Voice & Speech", exact: true }).click();
@@ -271,11 +295,15 @@ test("every Settings destination renders and a one-model local inventory stays u
       }),
     ).toBeVisible();
 
-    await settingsNavigation.getByRole("button", { name: "About", exact: true }).click();
+    await settingsNavigation.getByRole("button", { name: "Storage & About", exact: true }).click();
+    await page.getByRole("tab", { name: "About", exact: true }).click();
     await expect(page.getByRole("link", { name: "Open releases", exact: true })).toBeVisible();
   }
 
-  const providers = settingsNavigation.getByRole("button", { name: "Providers", exact: true });
+  const providers = settingsNavigation.getByRole("button", {
+    name: "Models & Providers",
+    exact: true,
+  });
   await providers.click();
   const lmStudioRow = page
     .getByText("LM Studio (local)", { exact: true })
@@ -326,7 +354,7 @@ test("every Settings destination renders and a one-model local inventory stays u
   );
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const appearance = settingsNavigation.getByRole("button", { name: "Appearance", exact: true });
+  const appearance = settingsNavigation.getByRole("button", { name: "Preferences", exact: true });
   await appearance.click();
   const dark = page.getByRole("radio", { name: "Dark", exact: true });
   await dark.click();

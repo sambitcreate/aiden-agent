@@ -620,10 +620,11 @@ live(
     await offPage.getByRole("button", { name: "Settings", exact: true }).click();
     await offPage
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Keyboard shortcuts", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
+    await offPage.getByRole("tab", { name: "Keyboard shortcuts", exact: true }).click();
     await expect(
-      offPage.getByRole("heading", { level: 1, name: "Keyboard shortcuts", exact: true }),
+      offPage.getByRole("heading", { level: 1, name: "Preferences", exact: true }),
     ).toBeVisible();
     await expect(offPage.getByText("Find a frame", { exact: true })).toHaveCount(0);
   },
@@ -637,8 +638,9 @@ live(
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .getByRole("button", { name: "Keyboard shortcuts", exact: true })
+      .getByRole("button", { name: "Preferences", exact: true })
       .click();
+    await page.getByRole("tab", { name: "Keyboard shortcuts", exact: true }).click();
     await page.getByRole("searchbox", { name: "Search keyboard shortcuts" }).fill("frame");
     await expect(
       page.getByRole("button", { name: "Change shortcut for Find a frame" }),
