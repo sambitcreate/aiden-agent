@@ -19,6 +19,7 @@ import {
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
 import { SettingsPageHeading } from "./settings-page";
+import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
 import { LIST_SEARCH_THRESHOLD, ListSearchField } from "../list-search-field";
 import { FolderGit2, Plus, Trash2 } from "lucide-react";
 import { skillsApi } from "../../lib/ipc-settings";
@@ -98,7 +99,7 @@ export function SkillsSettings() {
     <div>
       <SettingsPageHeading
         title="Skills"
-        description="Reusable instruction sets the assistant can invoke as tools when a task matches."
+        description={SETTINGS_DESCRIPTIONS.skills}
         actions={
           <Button
             className="shrink-0"

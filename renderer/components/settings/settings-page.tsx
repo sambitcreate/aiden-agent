@@ -39,22 +39,27 @@ export function SettingsPage({
 
 /** Shared heading layout for settings destinations that render their own title, hint, or trailing actions. */
 export function SettingsPageHeading({
-  as: Wrapper = "div",
+  as: Wrapper = "header",
   title,
   description,
-  descriptionAs = "span",
+  descriptionId,
+  descriptionAs = "p",
   descriptionVariant = "small",
   hint,
   hintContainerAs: HintContainer = "span",
   hintGap = "gap-1.5",
   actions,
   headingId,
+  headingRef,
 }: {
   as?: "header" | "div";
   title: string;
   /** Gives the heading an id and lets the page move focus to it, e.g. after its subpage closes. */
   headingId?: string;
+  /** Ref for moving focus to the heading programmatically, e.g. on subpages. */
+  headingRef?: React.Ref<HTMLHeadingElement>;
   description: React.ReactNode;
+  descriptionId?: string;
   descriptionAs?: "p" | "span";
   descriptionVariant?: "small" | "regular";
   hint?: React.ReactNode;
@@ -62,11 +67,14 @@ export function SettingsPageHeading({
   hintGap?: "gap-1" | "gap-1.5";
   actions?: React.ReactNode;
 }) {
+  const focusableHeading = Boolean(headingId || headingRef);
   const heading = (
     <Text
       as="h1"
       variant="heading1"
-      {...(headingId ? { id: headingId, tabIndex: -1, className: "outline-none" } : {})}
+      ref={headingRef as React.Ref<HTMLElement> | undefined}
+      {...(headingId ? { id: headingId } : {})}
+      {...(focusableHeading ? { tabIndex: -1, className: "outline-none" } : {})}
     >
       {title}
     </Text>
@@ -83,6 +91,7 @@ export function SettingsPageHeading({
           heading
         )}
         <Text
+          id={descriptionId}
           as={descriptionAs}
           variant={descriptionVariant}
           color="secondary"

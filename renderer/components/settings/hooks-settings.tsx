@@ -31,6 +31,7 @@ import { errorMessage } from "../../lib/ipc-error";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { HookScriptCoverage } from "../hook-script-coverage";
 import { SettingsPageHeading } from "./settings-page";
+import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
 import { cn } from "../../lib/ui-utils";
 import {
   groupHooksByScope,
@@ -1219,10 +1220,8 @@ export interface HooksSettingsViewProps {
 function HooksHeading({ canAdd, onAdd }: { canAdd: boolean; onAdd: () => void }) {
   return (
     <SettingsPageHeading
-      as="header"
       title="Hooks"
-      description="Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it."
-      descriptionAs="p"
+      description={SETTINGS_DESCRIPTIONS.hooks}
       actions={
         <Button
           variant="filled"

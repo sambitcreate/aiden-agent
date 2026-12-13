@@ -308,7 +308,7 @@ Every UI text step scales from the user's `--ui-font-size` (`12–18px`, default
 - **`text-regular-strong` does NOT exist** in `@theme inline` — always use `text-strong font-medium`.
 - **Never use `text-strong` as a color utility:** It sets `font-size`, not color (use `text-primary`).
 - **Use `tabular-nums`** on all changing counters, file sizes, diff totals (`+12 −4`), percentages, timers, and table numeric columns.
-- **Settings H1 scaling:** `.settings-page-heading h1` and `.appearance-heading h1` scale dynamically with `--ui-font-size` via `clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)` at `line-height: 1.25` (`letter-spacing: -0.025em`, `renderer/styles.css:1229`).
+- **Settings H1 scaling:** `.settings-page-heading h1` scales dynamically with `--ui-font-size` via `clamp(20px, calc(var(--ui-font-size) * 1.85), 32px)` at `line-height: 1.25` (`letter-spacing: -0.025em`, `renderer/styles.css:1229`).
 
 ---
 

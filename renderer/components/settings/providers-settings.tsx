@@ -23,6 +23,7 @@ import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { ProviderIcon } from "../provider-icon";
 import { InfoHint } from "../ui-info-hint";
 import { SettingsPageHeading } from "./settings-page";
+import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
 import { ProviderEditor } from "./provider-editor";
 import { ProviderEditorFocusTarget } from "./provider-editor-focus";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
@@ -382,7 +383,7 @@ export function ProvidersSettings() {
     <div className="providers-settings flex flex-col gap-6">
       <SettingsPageHeading
         title="Providers"
-        description="Choose which AI services Aiden can use for chat."
+        description={SETTINGS_DESCRIPTIONS.providers}
         hintContainerAs="div"
         hintGap="gap-1"
         hint={

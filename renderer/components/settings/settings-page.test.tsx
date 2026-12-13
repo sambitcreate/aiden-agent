@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test";
 import * as React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { availableSettingsPages, pageFor, type SettingsSection } from "../../lib/settings-section";
-import { SettingsPageTabs } from "./settings-page";
+import { SettingsPageHeading, SettingsPageTabs } from "./settings-page";
 
 afterEach(cleanup);
 
@@ -84,4 +84,31 @@ test("a page with one tab shows its content with no tab strip", () => {
   assert.equal(screen.queryByRole("tablist"), null);
   assert.equal(screen.queryByRole("tabpanel"), null);
   assert.ok(screen.getByText("Content for memory"));
+});
+
+test("SettingsPageHeading defaults to header, h1, and small p with optional descriptionId and headingRef", () => {
+  const headingRef = React.createRef<HTMLHeadingElement>();
+  const { container } = render(
+    <SettingsPageHeading
+      title="Web Search"
+      description="Search current information in attended conversations."
+      descriptionId="web-search-desc"
+      headingId="web-search-heading"
+      headingRef={headingRef}
+    />,
+  );
+  const header = container.querySelector("header.settings-page-heading");
+  assert.ok(header, "renders <header class='settings-page-heading'> by default");
+
+  const heading = screen.getByRole("heading", { level: 1, name: "Web Search" });
+  assert.equal(heading.id, "web-search-heading");
+  assert.equal(heading.getAttribute("tabindex"), "-1");
+  assert.equal(headingRef.current, heading);
+  headingRef.current?.focus();
+  assert.equal(document.activeElement, heading);
+
+  const description = header.querySelector("p");
+  assert.ok(description, "renders description as <p> by default");
+  assert.equal(description.id, "web-search-desc");
+  assert.ok(description.classList.contains("text-small"));
 });

@@ -47,6 +47,8 @@ import {
   Text,
 } from "../ui";
 import { ProviderIcon } from "../provider-icon";
+import { SettingsPageHeading } from "./settings-page";
+import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
 import { webSearchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys } from "../../lib/queries";
@@ -301,18 +303,7 @@ function ProviderSubpage({
         <ChevronLeft className="size-4" />
         {backLabel}
       </Button>
-      <header className="settings-page-heading px-1">
-        <h1
-          ref={headingRef}
-          tabIndex={-1}
-          className="text-heading1 font-semibold text-primary outline-none"
-        >
-          {title}
-        </h1>
-        <Text as="p" variant="regular" color="secondary" className="mt-1 max-w-xl">
-          {description}
-        </Text>
-      </header>
+      <SettingsPageHeading title={title} description={description} headingRef={headingRef} />
       {children}
     </div>
   );
@@ -1634,35 +1625,28 @@ export function WebSearchSettings() {
 
   return (
     <div>
-      <header className="settings-page-heading flex items-start justify-between gap-4 px-1">
-        <div className="min-w-0">
-          <Text as="h1" variant="heading1">
-            Web Search
-          </Text>
-          <Text
-            id="web-search-master-description"
-            as="p"
-            variant="regular"
-            color="secondary"
-            className="mt-1 max-w-xl leading-relaxed"
-          >
-            Search current information in attended conversations. No startup or background search
-            occurs.
-          </Text>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Text variant="small-strong" color={snapshot.settings.enabled ? "primary" : "secondary"}>
-            {snapshot.settings.enabled ? "On" : "Off"}
-          </Text>
-          <Switch
-            checked={snapshot.settings.enabled}
-            onCheckedChange={setEnabled}
-            disabled={Boolean(mutation)}
-            aria-label="Allow Web Search"
-            aria-describedby="web-search-master-description"
-          />
-        </div>
-      </header>
+      <SettingsPageHeading
+        title="Web Search"
+        description={SETTINGS_DESCRIPTIONS.websearch}
+        descriptionId="web-search-master-description"
+        actions={
+          <div className="flex shrink-0 items-center gap-2">
+            <Text
+              variant="small-strong"
+              color={snapshot.settings.enabled ? "primary" : "secondary"}
+            >
+              {snapshot.settings.enabled ? "On" : "Off"}
+            </Text>
+            <Switch
+              checked={snapshot.settings.enabled}
+              onCheckedChange={setEnabled}
+              disabled={Boolean(mutation)}
+              aria-label="Allow Web Search"
+              aria-describedby="web-search-master-description"
+            />
+          </div>
+        }
+      />
 
       <section
         aria-labelledby="web-search-current-setup"

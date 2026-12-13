@@ -72,6 +72,7 @@ import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpSignInControls } from "./mcp-sign-in-controls";
 import { McpConnectorDetail } from "./mcp-connector-detail";
 import { SettingsOpenContext, SettingsPageHeading } from "./settings-page";
+import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
 import type { McpAccessPatch } from "./mcp-exposure-controls";
 import { McpSecretFields, mcpSecretFieldDrafts, mcpSecretFieldRecord } from "./mcp-secret-fields";
 import { McpProviderAuthFields, mcpShareableProviders } from "./mcp-provider-auth-fields";
@@ -511,7 +512,7 @@ export function McpSettings() {
           <SettingsPageHeading
             title="Connectors"
             headingId="connectors-heading"
-            description="Connect apps and tool servers the assistant can use."
+            description={SETTINGS_DESCRIPTIONS.mcp}
             hint={
               <InfoHint topic="connectors">
                 <p>
