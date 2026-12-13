@@ -700,9 +700,10 @@ test("removing a device asks first and moves it to previous connections", async 
   });
   assert.match(row.textContent ?? "", /Active/u);
   assert.ok(screen.getByText("Previous connections"));
-  // With a saved device, both the setup card and the device list offer to add another.
-  assert.equal(screen.getAllByRole("button", { name: "Add device" }).length, 2);
+  // With a saved device, Phone setup is replaced by a single Add device header action.
+  assert.equal(screen.getAllByRole("button", { name: "Add device" }).length, 1);
   assert.ok(absent(screen.queryByRole("button", { name: "Connect a device" })));
+  assert.ok(absent(screen.queryByText("Phone setup")));
 
   fireEvent.click(within(row).getByRole("button", { name: "Remove access" }));
   const review = await screen.findByRole("alertdialog", { name: "Remove this device’s access?" });
@@ -760,13 +761,15 @@ test("Tailscale pairing requires the local service to be running, even when Serv
   );
   mount();
 
-  const buttons = await screen.findAllByRole("button", { name: "Add device" });
-  assert.equal(buttons.length, 2);
-  // The Mobile devices shortcut stays disabled until a transport listener is actually running.
-  assert.equal((buttons[1] as HTMLButtonElement).disabled, true);
+  const addButton = (await screen.findByRole("button", {
+    name: "Add device",
+  })) as HTMLButtonElement;
+  assert.equal(screen.getAllByRole("button", { name: "Add device" }).length, 1);
+  assert.ok(absent(screen.queryByText("Phone setup")));
+  assert.equal(addButton.disabled, false);
 
-  // Phone setup goes through guided setup (which starts the service) instead of calling beginPairing directly.
-  fireEvent.click(buttons[0]!);
+  // When the local service is stopped, Add device opens guided setup instead of calling beginPairing directly.
+  fireEvent.click(addButton);
   const review = await screen.findByRole("dialog", { name: "Connect your phone to this Mac?" });
   assert.equal(server.calls("remote:beginPairing").length, 0);
 
@@ -782,4 +785,130 @@ test("Tailscale pairing requires the local service to be running, even when Serv
       ],
     ],
   );
+});
+
+function disclosureFor(title: string): HTMLDetailsElement {
+  for (const details of document.querySelectorAll("details")) {
+    const summary = details.querySelector(":scope > summary");
+    if (summary?.textContent?.includes(title)) return details;
+  }
+  throw new Error(`Expected disclosure titled "${title}"`);
+}
+
+test("the master switch, connection method, and service error are visible without opening a disclosure", async () => {
+  remoteServer(
+    snapshotWith({
+      status: status({
+        enabled: true,
+        running: false,
+        connectionMode: "both",
+        error: "Remote Access could not bind to its port.",
+      }),
+    }),
+  );
+  mount();
+
+  const toggle = await screen.findByRole("switch", { name: "Enable Aiden Remote Access" });
+  const modePicker = screen.getByRole("combobox", { name: "Remote Access connection mode" });
+  const alert = screen.getByRole("alert");
+
+  assert.equal(toggle.closest("details"), null);
+  assert.equal(modePicker.closest("details"), null);
+  assert.equal(alert.closest("details"), null);
+  assert.match(alert.textContent ?? "", /Remote Access could not bind to its port\./u);
+
+  // Computer identity is folded behind its own disclosure summarizing the computer name.
+  const identity = disclosureFor("Computer identity");
+  assert.equal(identity.open, false);
+  assert.match(identity.querySelector("summary")?.textContent ?? "", /Studio Mac/u);
+});
+
+test("Phone setup uses standardized transport labels before first pairing and disappears once a device is saved", async () => {
+  remoteServer(snapshotWith({ status: status({ enabled: false, running: false }) }));
+  mount();
+
+  assert.ok(await screen.findByText("Phone setup"));
+  const tailscaleRadio = screen.getByRole("radio", { name: /Tailscale.*Away from home/u });
+  const lanRadio = screen.getByRole("radio", { name: /Local Network.*On the same Wi-Fi/u });
+  assert.ok(tailscaleRadio);
+  assert.ok(lanRadio);
+  assert.equal(screen.getAllByRole("button", { name: "Connect a device" }).length, 1);
+  assert.ok(absent(screen.queryByRole("button", { name: "Add device" })));
+  cleanup();
+
+  remoteServer(
+    snapshotWith({
+      status: status({
+        connectionMode: "both",
+        tailscaleConnected: true,
+        tailscaleRouteState: "owned",
+      }),
+      devices: [device()],
+    }),
+  );
+  mount();
+
+  await screen.findByText("Sam's iPhone");
+  assert.ok(absent(screen.queryByText("Phone setup")));
+  assert.equal(screen.getAllByRole("button", { name: /Add device/u }).length, 1);
+});
+
+test("Technical details stays collapsed when healthy and auto-opens with a badge on port or Tailscale issues", async () => {
+  remoteServer(
+    snapshotWith({
+      status: status({
+        connectionMode: "both",
+        tailscaleConnected: true,
+        tailscaleRouteState: "owned",
+      }),
+    }),
+  );
+  mount();
+  await screen.findByText("Technical details");
+  assert.equal(disclosureFor("Technical details").open, false);
+  cleanup();
+
+  remoteServer(
+    snapshotWith({
+      status: status({
+        running: false,
+        errorCode: "remote_port_in_use",
+        error: "Remote Access couldn't start because its saved port is in use.",
+      }),
+    }),
+  );
+  mount();
+  await screen.findByText("Technical details");
+  const portDisclosure = disclosureFor("Technical details");
+  assert.equal(portDisclosure.open, true);
+  assert.match(portDisclosure.querySelector("summary")?.textContent ?? "", /Port in use/u);
+  cleanup();
+
+  for (const tailscaleRouteState of [
+    "other_aiden_stale",
+    "reconciliation_required",
+    "funnel_conflict",
+    "unrelated_conflict",
+    "other_aiden_live",
+    "unavailable",
+  ] as const) {
+    remoteServer(
+      snapshotWith({
+        status: status({
+          connectionMode: "tailscale",
+          tailscaleRouteState,
+        }),
+      }),
+    );
+    mount();
+    await screen.findByText("Technical details");
+    const details = disclosureFor("Technical details");
+    assert.equal(
+      details.open,
+      true,
+      `Technical details should auto-open for tailscaleRouteState=${tailscaleRouteState}`,
+    );
+    assert.match(details.querySelector("summary")?.textContent ?? "", /Needs attention/u);
+    cleanup();
+  }
 });
