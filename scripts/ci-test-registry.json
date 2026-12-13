@@ -1667,6 +1667,7 @@
         "renderer/lib/model-preferences.test.tsx",
         "renderer/lib/reduced-motion.test.ts",
         "renderer/lib/use-presence.test.tsx",
+        "renderer/lib/use-stable-callback.test.tsx",
         "renderer/components/reasoning-block.test.tsx",
         "renderer/components/reasoning-visibility-control.test.tsx",
         "renderer/components/chat-task-chips.test.ts",

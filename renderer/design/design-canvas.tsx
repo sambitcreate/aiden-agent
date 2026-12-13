@@ -13,6 +13,7 @@ import type { CanvasKeyEvent } from "../canvas/canvas-keymap-core";
 import { CANVAS_MIN_ZOOM } from "../canvas/canvas-viewport-core";
 import { Button, EmptyState, toast } from "../components/ui";
 import { isMacPlatform } from "../lib/ghostty-terminal/host-platform";
+import { useStableCallback } from "../lib/use-stable-callback";
 import { prefersReducedMotion } from "../lib/appearance-runtime";
 import { noteDesignCanvasView } from "../lib/design-mode";
 import { focusRegionEntry } from "../lib/focus-regions";
@@ -354,7 +355,9 @@ function LoadedDesignCanvas({
   const visible = !hidden;
   const pageId = view.pageId;
   const latestPage = React.useRef(pageId);
-  latestPage.current = pageId;
+  React.useInsertionEffect(() => {
+    latestPage.current = pageId;
+  }, [pageId]);
   const { undo, redo, flush } = canvas;
   // A recorded change on the canvas comes after any words written into a
   // page's file, so ⌘Z undoes the canvas change before those.
@@ -408,7 +411,9 @@ function LoadedDesignCanvas({
   );
   React.useEffect(() => writePanelState(panel), [panel]);
   const presentingRef = React.useRef(false);
-  presentingRef.current = presentation !== null;
+  React.useInsertionEffect(() => {
+    presentingRef.current = presentation !== null;
+  }, [presentation]);
   // The canvas's polite live region (S210): Find, Tidy up, Copy as image and removals.
   const [announcement, setAnnouncement] = React.useState("");
   const announce = React.useCallback((text: string) => {
@@ -422,7 +427,9 @@ function LoadedDesignCanvas({
   const moveFrame = React.useRef<number | null>(null);
   const gesture = React.useRef(false);
   const latestDoc = React.useRef(doc);
-  latestDoc.current = doc;
+  React.useInsertionEffect(() => {
+    latestDoc.current = doc;
+  }, [doc]);
 
   // 3c (S89): which control each live app frame is being resized by. The ref
   // is read synchronously by onNodesChange; the state drives the readout.
@@ -720,9 +727,8 @@ function LoadedDesignCanvas({
     },
     [versions],
   );
-  // Read when a delayed picture is taken, so it sees the file as it is then.
-  const latestFrameVersionOf = React.useRef(frameVersionOf);
-  latestFrameVersionOf.current = frameVersionOf;
+  // Read when a delayed picture is taken or live frames recompute, so they see the latest version.
+  const readFrameVersion = useStableCallback(frameVersionOf);
 
   // Another page on screen (the picker, Aiden's canvas_focus, or the page
   // being deleted): go to where the chat left that page, with nothing
@@ -746,13 +752,13 @@ function LoadedDesignCanvas({
   }, [pageId]);
 
   const missingRef = React.useRef(missing);
-  missingRef.current = missing;
-  const frameVersionOfRef = React.useRef(frameVersionOf);
-  frameVersionOfRef.current = frameVersionOf;
   const selectionRef = React.useRef(selection);
-  selectionRef.current = selection;
   const enteredRef = React.useRef(entered);
-  enteredRef.current = entered;
+  React.useInsertionEffect(() => {
+    missingRef.current = missing;
+    selectionRef.current = selection;
+    enteredRef.current = entered;
+  }, [missing, selection, entered]);
 
   const recomputeLiveFrames = React.useCallback(() => {
     if (!visibleRef.current) {
@@ -762,7 +768,6 @@ function LoadedDesignCanvas({
     const currentDoc = latestDoc.current;
     const currentPageId = latestPage.current;
     const currentMissing = missingRef.current;
-    const readFrameVersion = frameVersionOfRef.current;
     // A hidden frame is not drawn, so it never runs its page.
     const frames = framesOnPage(currentDoc, currentPageId).filter(
       (frame) => !frame.hidden && currentMissing.get(frame.id) !== readFrameVersion(frame),
@@ -779,7 +784,7 @@ function LoadedDesignCanvas({
       });
       return sameSet(previous, next) ? previous : next;
     });
-  }, []);
+  }, [readFrameVersion]);
 
   // At most six frames run a real page; the rest show their snapshots.
   // When stacked under the chat column, suspend live iframes so none burn VRAM while hidden.
@@ -1148,13 +1153,12 @@ function LoadedDesignCanvas({
           ),
     [fileLastChangedAt, appLastSavedAt],
   );
-  const lastSavedAtForFrameRef = React.useRef(lastSavedAtForFrame);
-  lastSavedAtForFrameRef.current = lastSavedAtForFrame;
+  const readLastSavedAtForFrame = useStableCallback(lastSavedAtForFrame);
   // H8: one-click Implement & Open PR adds/refreshes a handoff chip; never auto-sends or pushes.
   const handoffToPr = React.useCallback(
     (frameId: string) => {
       const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
-      const lastSavedAtMs = frame ? lastSavedAtForFrameRef.current(frame) : null;
+      const lastSavedAtMs = frame ? readLastSavedAtForFrame(frame) : null;
       const answer = addHandoffChip({
         chatId,
         workspaceId,
@@ -1165,10 +1169,12 @@ function LoadedDesignCanvas({
       });
       return answer === "added" || answer === "replaced";
     },
-    [chatId, workspaceId, announce],
+    [chatId, workspaceId, announce, readLastSavedAtForFrame],
   );
   const adoptRef = React.useRef(adopt);
-  adoptRef.current = adopt;
+  React.useInsertionEffect(() => {
+    adoptRef.current = adopt;
+  }, [adopt]);
   const openAdopt = React.useCallback<NonNullable<DesignNodeActions["adoptDirection"]>>(
     (id, opener) => adoptRef.current.openAdopt(id, opener),
     [],
@@ -1181,7 +1187,9 @@ function LoadedDesignCanvas({
     }),
     [],
   );
-  forgetTextEdits.current = textEdits.forget;
+  React.useInsertionEffect(() => {
+    forgetTextEdits.current = textEdits.forget;
+  }, [textEdits.forget]);
   const toggleComments = () => {
     const next = !comments.active;
     comments.setActive(next);
@@ -1634,9 +1642,11 @@ function LoadedDesignCanvas({
 
   // 3b (S87): Add ▸ Page from app…; main places on the page on screen, after the pending save lands.
   const pageIdRef = React.useRef(pageId);
-  pageIdRef.current = pageId;
   const viewSizeRef = React.useRef(viewSize);
-  viewSizeRef.current = viewSize;
+  React.useInsertionEffect(() => {
+    pageIdRef.current = pageId;
+    viewSizeRef.current = viewSize;
+  }, [pageId, viewSize]);
   const appRoutes = React.useMemo<AppRouteSource>(
     () => ({
       load: (appRoot) =>
@@ -1788,7 +1798,9 @@ function LoadedDesignCanvas({
   const [checking, setChecking] = React.useState(false);
   const latestCheck = React.useRef<ConsistencyTicket | null>(null);
   const latestLive = React.useRef(live);
-  latestLive.current = live;
+  React.useInsertionEffect(() => {
+    latestLive.current = live;
+  }, [live]);
   // Check again repeats the page's last check (S224): one frame's, or the page's.
   const lastCheck = React.useRef(new Map<string, readonly string[] | "page">());
   const checkConsistency = (frameIds: readonly string[] | "page") => {
@@ -1825,11 +1837,10 @@ function LoadedDesignCanvas({
       },
     );
   };
-  const checkConsistencyRef = React.useRef(checkConsistency);
-  checkConsistencyRef.current = checkConsistency;
+  const stableCheckConsistency = useStableCallback(checkConsistency);
   const checkFrameConsistency = React.useCallback(
-    (id: string) => checkConsistencyRef.current([id]),
-    [],
+    (id: string) => stableCheckConsistency([id]),
+    [stableCheckConsistency],
   );
   const checkAgain = () => {
     const last = lastCheck.current.get(latestPage.current) ?? "page";
@@ -1886,9 +1897,8 @@ function LoadedDesignCanvas({
       stopWaiting,
     };
   };
-  const clearHighlightRef = React.useRef(clearHighlight);
-  clearHighlightRef.current = clearHighlight;
-  React.useEffect(() => () => clearHighlightRef.current(), []);
+  const stableClearHighlight = useStableCallback(clearHighlight);
+  React.useEffect(() => () => stableClearHighlight(), [stableClearHighlight]);
   const titleOfFrame = (frameId: string) => {
     const frame = latestDoc.current.frames.find((entry) => entry.id === frameId);
     return frame ? designItemName(frame) : "a frame";
@@ -2159,8 +2169,7 @@ function LoadedDesignCanvas({
     });
   }
 
-  const presentRef = React.useRef(present);
-  presentRef.current = present;
+  const stablePresent = useStableCallback(present);
 
   function step(to: "next" | "previous" | "first" | "last") {
     setPresentation((current) => {
@@ -2479,7 +2488,7 @@ function LoadedDesignCanvas({
       pictureVersion: (frameId, versionId, delay) =>
         takeDesignTweakVersionPicture(frameId, versionId, delay, {
           frameNow: (id) => latestDoc.current.frames.find((entry) => entry.id === id),
-          fileVersion: (frame) => latestFrameVersionOf.current(frame),
+          fileVersion: (frame) => readFrameVersion(frame),
           capture: async (id) => {
             const picture = await captureFrame(id);
             return picture ? shrinkDesignPicture(picture) : null;
@@ -2494,6 +2503,7 @@ function LoadedDesignCanvas({
       comments.queueOnFrame,
       makeTweaksDefault,
       captureFrame,
+      readFrameVersion,
       showTweakVersions,
       frameVersionOf,
     ],
@@ -2522,13 +2532,15 @@ function LoadedDesignCanvas({
     if (wasInFrame)
       wrapper.current?.querySelector<HTMLElement>(".studio-canvas")?.focus({ preventScroll: true });
   }, []);
-  leaveFrameRef.current = leaveFrame;
   const pageActionsRef = React.useRef(pageActions);
-  pageActionsRef.current = pageActions;
   const commentsRef = React.useRef(comments);
-  commentsRef.current = comments;
   const textEditsRef = React.useRef(textEdits);
-  textEditsRef.current = textEdits;
+  React.useInsertionEffect(() => {
+    leaveFrameRef.current = leaveFrame;
+    pageActionsRef.current = pageActions;
+    commentsRef.current = comments;
+    textEditsRef.current = textEdits;
+  }, [leaveFrame, pageActions, comments, textEdits]);
 
   const openInBrowser = React.useCallback<DesignNodeActions["openInBrowser"]>(
     (url) => {
@@ -2579,8 +2591,8 @@ function LoadedDesignCanvas({
     [],
   );
   const openFullWindow = React.useCallback<DesignNodeActions["openFullWindow"]>(
-    (id) => presentRef.current(id, { single: true }),
-    [],
+    (id) => stablePresent(id, { single: true }),
+    [stablePresent],
   );
   const onPageEdit = React.useCallback<DesignNodeActions["onPageEdit"]>(
     (frameId, message) => textEditsRef.current.onMessage(frameId, message),

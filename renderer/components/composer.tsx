@@ -1,4 +1,5 @@
 import { readCachedAppearance } from "../lib/appearance-runtime";
+import { useStableCallback } from "../lib/use-stable-callback";
 import {
   compactionEngineFrom,
   compactionEngineLabel,
@@ -999,7 +1000,9 @@ export const Composer = React.memo(function Composer({
   /** Set while a send's design comments are being marked sent, before the send itself claims `sendPendingRef`. */
   const commentSendPendingRef = React.useRef(false);
   const firstSendPending = firstMessageSaving || (freezeWhileSending && sending);
-  firstSendPendingRef.current = firstSendPending;
+  React.useInsertionEffect(() => {
+    firstSendPendingRef.current = firstSendPending;
+  }, [firstSendPending]);
   const [permissionSaving, setPermissionSaving] = React.useState(false);
   const [permissionMenuState, setPermissionMenuOpen] = React.useState(false);
   const permissionOptionsId = React.useId();
@@ -1127,7 +1130,9 @@ export const Composer = React.memo(function Composer({
   }, [chatId, workspaceIdForChips]);
   // Read at transcript time so dictionary edits apply to an in-flight recording.
   const dictationDictionaryRef = React.useRef<unknown>(undefined);
-  dictationDictionaryRef.current = settings.data?.dictationDictionary;
+  React.useInsertionEffect(() => {
+    dictationDictionaryRef.current = settings.data?.dictationDictionary;
+  }, [settings.data?.dictationDictionary]);
   /**
    * Where dictation lands, fixed when recording starts. Live words show at this
    * spot in a read-only draft until the final text replaces them.
@@ -1137,7 +1142,9 @@ export const Composer = React.memo(function Composer({
     end: number;
   } | null>(null);
   const dictationAnchorRef = React.useRef(dictationAnchor);
-  dictationAnchorRef.current = dictationAnchor;
+  React.useInsertionEffect(() => {
+    dictationAnchorRef.current = dictationAnchor;
+  }, [dictationAnchor]);
   const insertDictation = React.useCallback(
     (transcript: string) => {
       const input = inputRef?.current;
@@ -1898,7 +1905,9 @@ export const Composer = React.memo(function Composer({
       });
     },
   });
-  settleExpiredCacheRef.current = expiredCacheReturn.settle;
+  React.useInsertionEffect(() => {
+    settleExpiredCacheRef.current = expiredCacheReturn.settle;
+  }, [expiredCacheReturn.settle]);
   React.useEffect(() => {
     // Starting to type is a return too, unless it is a slash command or transient history browsing.
     if (historyOpen) return;
@@ -2799,8 +2808,7 @@ export const Composer = React.memo(function Composer({
       finishAttachmentRead(token);
     }
   };
-  const readClipboardImagesRef = React.useRef(readClipboardImages);
-  readClipboardImagesRef.current = readClipboardImages;
+  const stableReadClipboardImages = useStableCallback(readClipboardImages);
   React.useEffect(
     () =>
       composerImageAttach.register({
@@ -2815,9 +2823,9 @@ export const Composer = React.memo(function Composer({
             !sendPendingRef.current,
           );
         },
-        receive: (files) => void readClipboardImagesRef.current(files),
+        receive: (files) => void stableReadClipboardImages(files),
       }),
-    [chatId, inputRef],
+    [chatId, inputRef, stableReadClipboardImages],
   );
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {

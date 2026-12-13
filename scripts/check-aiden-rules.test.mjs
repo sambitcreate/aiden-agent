@@ -558,3 +558,117 @@ test("design mode sources skip only the unification rules; older rules and other
     "renderer/designer/panel.tsx:3 literal-motion",
   ]);
 });
+
+test("no-render-ref-write reports top-level render-phase .current mutations in components and hooks, while allowing effects and handlers", () => {
+  const problems = check({
+    "renderer/components/pane.tsx": [
+      'import * as React from "react";',
+      "export function Pane({ value }: { value: string }) {",
+      "  const ref = React.useRef(value);",
+      "  ref.current = value;",
+      "  const counter = React.useRef(0);",
+      "  counter.current++;",
+      "  React.useInsertionEffect(() => {",
+      "    ref.current = value;",
+      "  }, [value]);",
+      "  const onClick = () => {",
+      "    ref.current = value;",
+      "  };",
+      "  return <button onClick={onClick} />;",
+      "}",
+      "export const MemoPane = React.memo((props: { value: string }) => {",
+      "  const ref = React.useRef(props.value);",
+      "  ref.current = props.value;",
+      "  return null;",
+      "});",
+      "export function useTracked(value: string) {",
+      "  const ref = React.useRef(value);",
+      "  ref.current = value;",
+      "  return ref;",
+      "}",
+      "function plainHelper(ref: { current: number }) {",
+      "  ref.current = 1;",
+      "}",
+    ].join("\n"),
+    "renderer/components/pane.test.tsx": [
+      'import * as React from "react";',
+      "export function TestPane({ value }: { value: string }) {",
+      "  const ref = React.useRef(value);",
+      "  ref.current = value;",
+      "  return null;",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/pane.tsx:4 no-render-ref-write",
+    "renderer/components/pane.tsx:6 no-render-ref-write",
+    "renderer/components/pane.tsx:17 no-render-ref-write",
+    "renderer/components/pane.tsx:22 no-render-ref-write",
+  ]);
+});
+
+test("no-unreasoned-state-sync reports synchronous setState in effects, allows async/subscription callbacks, and requires a reason for inline allowances", () => {
+  const problems = check({
+    "renderer/components/sync.tsx": [
+      'import * as React from "react";',
+      "export function Sync({ prop }: { prop: string }) {",
+      "  const [value, setValue] = React.useState(prop);",
+      "  const [count, dispatch] = React.useReducer((n: number) => n + 1, 0);",
+      "  React.useEffect(() => {",
+      "    setValue(prop);",
+      "  }, [prop]);",
+      "  React.useLayoutEffect(() => dispatch(), [prop]);",
+      "  // check-aiden-rules: allow no-unreasoned-state-sync measures DOM box after resize",
+      "  React.useLayoutEffect(() => {",
+      "    setValue(prop);",
+      "  }, [prop]);",
+      "  // check-aiden-rules: allow no-unreasoned-state-sync",
+      "  React.useEffect(() => {",
+      "    setValue(prop);",
+      "  }, [prop]);",
+      "  React.useEffect(() => {",
+      '    const onResize = () => setValue("resized");',
+      '    window.addEventListener("resize", onResize);',
+      '    return () => window.removeEventListener("resize", onResize);',
+      "  }, []);",
+      "  React.useEffect(() => {",
+      "    const timer = window.setTimeout(() => setValue(prop), 10);",
+      "    return () => window.clearTimeout(timer);",
+      "  }, [prop]);",
+      "  return <div>{value}:{count}</div>;",
+      "}",
+    ].join("\n"),
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/components/sync.tsx:5 no-unreasoned-state-sync",
+    "renderer/components/sync.tsx:8 no-unreasoned-state-sync",
+    "renderer/components/sync.tsx:14 no-unreasoned-state-sync",
+  ]);
+  assert.match(problems[2].message, /needs a reason/u);
+});
+
+test("no-hookless-use-function reports use* functions that call no hooks and allows real hooks", () => {
+  const problems = check({
+    "renderer/lib/helpers.ts": [
+      'import * as React from "react";',
+      "export function useFormatLabel(label: string) {",
+      "  return label.trim();",
+      "}",
+      "export const useComputeTotal = (a: number, b: number) => a + b;",
+      "export function useWindowTitle(title: string) {",
+      "  React.useEffect(() => {",
+      "    document.title = title;",
+      "  }, [title]);",
+      "}",
+      "export const useContextValue = (ctx: React.Context<string>) => React.use(ctx);",
+      "export function userLabel(name: string) {",
+      "  return name;",
+      "}",
+    ].join("\n"),
+    "renderer/lib/helpers.test.ts": "export function useFakeHelper() { return 1; }",
+  });
+  assert.deepEqual(summary(problems), [
+    "renderer/lib/helpers.ts:2 no-hookless-use-function",
+    "renderer/lib/helpers.ts:5 no-hookless-use-function",
+  ]);
+});

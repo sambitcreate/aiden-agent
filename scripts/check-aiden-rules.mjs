@@ -1077,6 +1077,300 @@ function noRawColorLiteral(file, text) {
   return hits;
 }
 
+// no-render-ref-write — mutating a React ref's `.current` during render makes renders impure,
+// retains stale closures, and breaks concurrent rendering. Use `useStableCallback` for handlers
+// or synchronize non-callable refs in a commit-phase effect (`useInsertionEffect`/`useLayoutEffect`).
+const COMPONENT_OR_HOOK_NAME = /^(?:[A-Z]|use[A-Z0-9])/u;
+const REF_WRITE_ASSIGNMENT_OPS = new Set([
+  ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.PlusEqualsToken,
+  ts.SyntaxKind.MinusEqualsToken,
+  ts.SyntaxKind.AsteriskEqualsToken,
+  ts.SyntaxKind.SlashEqualsToken,
+  ts.SyntaxKind.PercentEqualsToken,
+  ts.SyntaxKind.BarBarEqualsToken,
+  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+  ts.SyntaxKind.QuestionQuestionEqualsToken,
+]);
+
+function isFunctionLikeNode(node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node) ||
+    ts.isConstructorDeclaration(node)
+  );
+}
+
+function declaredFunctionName(node) {
+  if (node.name && ts.isIdentifier(node.name)) return node.name.text;
+  let parent = node.parent;
+  while (parent && ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (parent && ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+    return parent.name.text;
+  }
+  return "";
+}
+
+function isMemoWrappedComponent(node) {
+  let parent = node.parent;
+  while (parent && ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (!parent || !ts.isCallExpression(parent) || parent.arguments[0] !== node) return false;
+  return calleeName(parent) === "memo";
+}
+
+function isComponentOrHookFunction(node) {
+  if (
+    !ts.isFunctionDeclaration(node) &&
+    !ts.isFunctionExpression(node) &&
+    !ts.isArrowFunction(node)
+  )
+    return false;
+  const name = declaredFunctionName(node);
+  return COMPONENT_OR_HOOK_NAME.test(name) || isMemoWrappedComponent(node);
+}
+
+function isCurrentPropertyAccess(node) {
+  while (
+    ts.isParenthesizedExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isAsExpression(node)
+  ) {
+    node = node.expression;
+  }
+  return ts.isPropertyAccessExpression(node) && node.name.text === "current";
+}
+
+function noRenderRefWrite(file, text) {
+  if (!isRendererSource(file) || !text.includes(".current")) return [];
+  const sourceFile = parse(file, text);
+  const hits = [];
+
+  function visit(node, inRenderBody) {
+    if (isFunctionLikeNode(node)) {
+      const nextInRender = isComponentOrHookFunction(node);
+      if (node.body) {
+        ts.forEachChild(node.body, (child) => visit(child, nextInRender));
+      }
+      return;
+    }
+    if (inRenderBody) {
+      if (
+        ts.isBinaryExpression(node) &&
+        REF_WRITE_ASSIGNMENT_OPS.has(node.operatorToken.kind) &&
+        isCurrentPropertyAccess(node.left)
+      ) {
+        hits.push({
+          line: lineOf(sourceFile, node),
+          message:
+            "mutates a ref (.current) during render; use useStableCallback for handlers or sync refs in commit-phase effects",
+        });
+      } else if (
+        (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+          node.operator === ts.SyntaxKind.MinusMinusToken) &&
+        isCurrentPropertyAccess(node.operand)
+      ) {
+        hits.push({
+          line: lineOf(sourceFile, node),
+          message:
+            "mutates a ref (.current) during render; use useStableCallback for handlers or sync refs in commit-phase effects",
+        });
+      }
+    }
+    ts.forEachChild(node, (child) => visit(child, inRenderBody));
+  }
+
+  visit(sourceFile, false);
+  return hits;
+}
+
+// no-unreasoned-state-sync — calling a React state setter synchronously at the top level of
+// `useEffect` or `useLayoutEffect` causes extra render passes and stale intermediate frames.
+// Derive state during render, or document the external system being synchronized with
+// `// check-aiden-rules: allow no-unreasoned-state-sync <external system>`.
+const EFFECT_HOOK_NAMES = new Set(["useEffect", "useLayoutEffect"]);
+const STATE_HOOK_NAMES = new Set(["useState", "useReducer"]);
+
+function isReactHookCall(call, allowedNames) {
+  const callee = call.expression;
+  if (ts.isIdentifier(callee)) return allowedNames.has(callee.text);
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === "React"
+  ) {
+    return allowedNames.has(callee.name.text);
+  }
+  return false;
+}
+
+function collectScopeStateSetters(body) {
+  const setters = new Set();
+  function visit(node) {
+    if (isFunctionLikeNode(node)) return;
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isArrayBindingPattern(node.name) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer) &&
+      isReactHookCall(node.initializer, STATE_HOOK_NAMES)
+    ) {
+      const second = node.name.elements[1];
+      if (second && ts.isBindingElement(second) && ts.isIdentifier(second.name)) {
+        setters.add(second.name.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  ts.forEachChild(body, visit);
+  return setters;
+}
+
+function noUnreasonedStateSync(file, text) {
+  if (!isRendererSource(file) || !/\buse(?:Layout)?Effect\b/u.test(text)) return [];
+  const sourceFile = parse(file, text);
+  const hits = [];
+
+  function inspectBody(body, inheritedSetters) {
+    const scopeSetters = new Set([...inheritedSetters, ...collectScopeStateSetters(body)]);
+
+    function visit(node) {
+      if (isFunctionLikeNode(node)) {
+        if (node.body) inspectBody(node.body, scopeSetters);
+        return;
+      }
+      if (ts.isCallExpression(node) && isReactHookCall(node, EFFECT_HOOK_NAMES)) {
+        const effectName = calleeName(node);
+        const callback = node.arguments[0];
+        if (
+          callback &&
+          (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) &&
+          callback.body
+        ) {
+          const syncSetters = [];
+          const setterLines = [];
+          const scanEffect = (child) => {
+            if (isFunctionLikeNode(child)) return;
+            if (
+              ts.isCallExpression(child) &&
+              ts.isIdentifier(child.expression) &&
+              scopeSetters.has(child.expression.text)
+            ) {
+              syncSetters.push(child.expression.text);
+              setterLines.push(lineOf(sourceFile, child));
+            }
+            ts.forEachChild(child, scanEffect);
+          };
+          if (ts.isBlock(callback.body)) {
+            ts.forEachChild(callback.body, scanEffect);
+          } else {
+            scanEffect(callback.body);
+          }
+          if (syncSetters.length > 0) {
+            const uniqueNames = [...new Set(syncSetters)];
+            hits.push({
+              line: lineOf(sourceFile, node),
+              allowLines: setterLines,
+              message: `calls state setter (${uniqueNames.join(", ")}) synchronously in ${effectName}; derive during render or document the external system with // check-aiden-rules: allow no-unreasoned-state-sync <why>`,
+            });
+          }
+          // Still inspect nested functions inside the effect callback in case of inline components/hooks.
+          ts.forEachChild(callback.body, (child) => {
+            if (isFunctionLikeNode(child) && child.body) inspectBody(child.body, scopeSetters);
+          });
+          return;
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+
+    ts.forEachChild(body, visit);
+  }
+
+  inspectBody(sourceFile, new Set());
+  return hits;
+}
+
+// no-hookless-use-function — functions named `use[A-Z]*` are treated as React hooks by ESLint
+// and React Compiler. A `use*` helper that calls no hooks should be renamed so it is not
+// misclassified as a hook.
+const USE_HOOK_PREFIX = /^use[A-Z]/u;
+
+function isHookInvocation(call) {
+  const callee = call.expression;
+  if (ts.isIdentifier(callee)) {
+    return callee.text === "use" || USE_HOOK_PREFIX.test(callee.text);
+  }
+  if (ts.isPropertyAccessExpression(callee)) {
+    const prop = callee.name.text;
+    if (USE_HOOK_PREFIX.test(prop)) return true;
+    if (
+      prop === "use" &&
+      ts.isIdentifier(callee.expression) &&
+      callee.expression.text === "React"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function bodyCallsAnyHook(body) {
+  let found = false;
+  function visit(node) {
+    if (found) return;
+    if (ts.isCallExpression(node) && isHookInvocation(node)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(body);
+  return found;
+}
+
+function noHooklessUseFunction(file, text) {
+  if (!isRendererSource(file) || !/\buse[A-Z]/u.test(text)) return [];
+  const sourceFile = parse(file, text);
+  const hits = [];
+
+  walk(sourceFile, (node) => {
+    if (
+      ts.isFunctionDeclaration(node) &&
+      node.body &&
+      node.name &&
+      USE_HOOK_PREFIX.test(node.name.text)
+    ) {
+      if (!bodyCallsAnyHook(node.body)) {
+        hits.push({
+          line: lineOf(sourceFile, node),
+          message: `declares "${node.name.text}" with a "use" prefix but calls no React hooks; rename it to a plain helper`,
+        });
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      USE_HOOK_PREFIX.test(node.name.text) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) &&
+      node.initializer.body
+    ) {
+      if (!bodyCallsAnyHook(node.initializer.body)) {
+        hits.push({
+          line: lineOf(sourceFile, node),
+          message: `declares "${node.name.text}" with a "use" prefix but calls no React hooks; rename it to a plain helper`,
+        });
+      }
+    }
+  });
+
+  return hits;
+}
+
 export const RULES = {
   "no-brain-icon": noBrainIcon,
   "text-input-focus-ring": textInputFocusRing,
@@ -1091,6 +1385,9 @@ export const RULES = {
   "no-decorative-status-border": noDecorativeStatusBorder,
   "no-stacked-focus-ring": noStackedFocusRing,
   "no-raw-color-literal": noRawColorLiteral,
+  "no-render-ref-write": noRenderRefWrite,
+  "no-unreasoned-state-sync": noUnreasonedStateSync,
+  "no-hookless-use-function": noHooklessUseFunction,
 };
 
 // Ends as a line comment, a CSS comment, or a JSX `{/* ... */}` comment.
