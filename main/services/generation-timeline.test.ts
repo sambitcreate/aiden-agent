@@ -13,6 +13,7 @@ import { activityLineText } from "../../renderer/lib/agent-steps.js";
 import {
   isToolStep,
   parseGenerationTimeline,
+  type AgentStep,
   type AgentToolStep,
   type GenerationTimeline,
 } from "../../renderer/shared/generation-timeline.js";
@@ -1551,4 +1552,62 @@ test("toolDetail throttles rapid burst emissions while preserving latest detail 
   const completed = projector.finish("completed");
   assert.equal(snapshots.length, preFinishCount + 1);
   assert.equal(toolSteps(completed)[0]?.detail, "step-final");
+});
+
+test("updateTool on a 50-step timeline emits single-step deltas without cloning steps via map", () => {
+  let now = 1_000;
+  const snapshots: Array<{ revision: number; timeline: GenerationTimeline }> = [];
+  const deltas: Array<{ revision: number; step: AgentStep }> = [];
+  const projector = new GenerationTimelineProjector(
+    "generation-50-steps",
+    (timeline, revision) => snapshots.push({ revision, timeline }),
+    () => now,
+    (delta) => deltas.push({ revision: delta.revision, step: delta.step }),
+  );
+
+  for (let i = 1; i <= 50; i += 1) {
+    now += 10;
+    projector.toolStarted(`raw-${i}`, i === 50 ? "run_command" : "read_file", {
+      path: `src/file-${i}.ts`,
+    });
+  }
+  const snapshotCountBeforeUpdate = snapshots.length;
+  const revisionBeforeUpdate = projector.currentRevision();
+
+  // Spy on Array.prototype.map on the internal steps array to verify updateTool does not clone all steps.
+  const internalSteps = (projector as unknown as { timeline: { steps: AgentStep[] } }).timeline
+    .steps;
+  let mapCalls = 0;
+  const originalMap = internalSteps.map;
+  internalSteps.map = function <U>(
+    callbackfn: (value: AgentStep, index: number, array: AgentStep[]) => U,
+    thisArg?: unknown,
+  ): U[] {
+    mapCalls += 1;
+    return originalMap.call(this, callbackfn, thisArg) as U[];
+  };
+
+  try {
+    now += 10;
+    projector.toolRunning("raw-50");
+    now += 10;
+    projector.toolFinished("raw-50", "completed");
+  } finally {
+    internalSteps.map = originalMap;
+  }
+
+  assert.equal(mapCalls, 0, "updateTool must not call this.timeline.steps.map");
+  assert.equal(snapshots.length, snapshotCountBeforeUpdate, "no full snapshot emitted");
+  assert.equal(deltas.length, 2);
+  assert.equal(deltas[0]!.revision, revisionBeforeUpdate + 1);
+  assert.equal(deltas[0]!.step.kind, "tool");
+  assert.equal((deltas[0]!.step as AgentToolStep).status, "running");
+  assert.equal(deltas[1]!.revision, revisionBeforeUpdate + 2);
+  assert.equal((deltas[1]!.step as AgentToolStep).status, "completed");
+
+  // Terminal finish still emits a full snapshot with the next monotonic revision.
+  now += 10;
+  projector.finish("completed");
+  assert.equal(snapshots.length, snapshotCountBeforeUpdate + 1);
+  assert.equal(snapshots[snapshots.length - 1]!.revision, revisionBeforeUpdate + 3);
 });

@@ -403,3 +403,17 @@ test("successful produced files render explicit host provenance", () => {
   assert.match(markup, /report.txt/u);
   assert.match(markup, /title="out\/report.txt"/u);
 });
+
+test("run_command rows stay collapsed by default with a non-details output toggle when streamId is present", () => {
+  const markup = renderToStaticMarkup(
+    <ActivityFeed
+      timeline={timeline("running", [
+        step(0, "run_command", "running", { detail: "npm test", toolCallId: "tool-cmd-1" }),
+      ])}
+    />,
+  );
+  assert.match(markup, /aria-expanded="false"/u);
+  assert.match(markup, /aria-label="Show command output"/u);
+  assert.doesNotMatch(markup, /role="log"/u);
+  assert.equal((markup.match(/<details/gu) ?? []).length, 1);
+});

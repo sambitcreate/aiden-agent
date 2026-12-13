@@ -4786,3 +4786,49 @@ test("stat-sized read allocation reads both small and multi-chunk files accurate
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("run_command streams stdout/stderr chunks via onUpdate before exit", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-run-cmd-stream-"));
+  try {
+    const tools = buildCodingTools(dir);
+    const runCommand = tools.find((tool) => tool.name === "run_command")!;
+    const updates: Array<{ stream: string; text: string }> = [];
+    const result = await runCommand.execute(
+      "call-stream-1",
+      {
+        command: `${JSON.stringify(process.execPath)} -e "process.stdout.write('hello-out\\n'); process.stderr.write('hello-err\\n');"`,
+      },
+      undefined,
+      (partial) => {
+        const details = partial.details as
+          | { kind?: unknown; stream?: unknown; text?: unknown }
+          | undefined;
+        if (
+          details?.kind === "command_output_chunk" &&
+          typeof details.stream === "string" &&
+          typeof details.text === "string"
+        ) {
+          updates.push({ stream: details.stream, text: details.text });
+        }
+      },
+    );
+    const combinedStdout = updates
+      .filter((u) => u.stream === "stdout")
+      .map((u) => u.text)
+      .join("");
+    const combinedStderr = updates
+      .filter((u) => u.stream === "stderr")
+      .map((u) => u.text)
+      .join("");
+    assert.match(combinedStdout, /hello-out/u);
+    assert.match(combinedStderr, /hello-err/u);
+    const finalText = result.content
+      .filter((item): item is { type: "text"; text: string } => item.type === "text")
+      .map((item) => item.text)
+      .join("");
+    assert.match(finalText, /hello-out/u);
+    assert.match(finalText, /hello-err/u);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

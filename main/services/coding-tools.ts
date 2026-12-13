@@ -2456,7 +2456,7 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
         description: RUN_COMMAND_DESCRIPTION_GUIDANCE,
       }),
     }),
-    execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
+    execute: async (_id, params, signal, onUpdate): Promise<AgentToolResult<null>> => {
       const { command, description } = params as { command: string; description?: string };
       if (signal?.aborted) {
         throw signal.reason instanceof Error ? signal.reason : new Error("Command cancelled.");
@@ -2473,6 +2473,20 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
           timeoutMs: options.commandTimeoutMs ?? COMMAND_TIMEOUT_MS,
           maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
           signal,
+          ...(onUpdate
+            ? {
+                onChunk: ({ stream, text }) => {
+                  onUpdate({
+                    content: [{ type: "text", text }],
+                    details: {
+                      kind: "command_output_chunk",
+                      stream,
+                      text,
+                    },
+                  });
+                },
+              }
+            : {}),
           ...(leftovers ? { releaseLeftoversAfterMs: LEFTOVER_RELEASE_MS } : {}),
         });
         if (result.aborted) {

@@ -320,6 +320,62 @@ test("a valid timeline projects a running timeline event and an invalid one is i
   );
 });
 
+test("chat:command-output is ignored and never enters durable run journals", () => {
+  const state = createRunProjectionState();
+  assert.deepEqual(
+    projectRunContentNotification(
+      state,
+      "chat:command-output",
+      {
+        streamId: "stream-1",
+        toolCallId: "call-1",
+        kind: "append",
+        text: "secret stdout output",
+        truncated: false,
+        finished: false,
+      },
+      context(),
+    ),
+    { kind: "ignored" },
+  );
+});
+
+test("chat:timeline-step projects a validated timeline_step event with monotonic revision", () => {
+  const step = {
+    id: "tool-1",
+    order: 0,
+    kind: "tool",
+    toolCallId: "call-1",
+    toolName: "run_command",
+    label: "Run command",
+    status: "running",
+    startedAt: 1_000,
+    updatedAt: 1_010,
+    rawOutput: "must be stripped",
+  };
+  const projected = projectRunContentNotification(
+    createRunProjectionState(),
+    "chat:timeline-step",
+    { revision: 3, step },
+    context(),
+  );
+  assert.equal(projected.kind, "event");
+  if (projected.kind === "event") {
+    assert.equal(projected.type, "timeline_step");
+    assert.equal(projected.payload.revision, 3);
+    assert.equal((projected.payload.step as Record<string, unknown>).rawOutput, undefined);
+  }
+  assert.deepEqual(
+    projectRunContentNotification(
+      createRunProjectionState(),
+      "chat:timeline-step",
+      { revision: -1, step },
+      context(),
+    ),
+    { kind: "ignored" },
+  );
+});
+
 test("approval, questionnaire and unknown channels are left to the caller", () => {
   const state = createRunProjectionState();
   for (const channel of ["chat:approval", "chat:questionnaire", "chat:todo"] as const) {

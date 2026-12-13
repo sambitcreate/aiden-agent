@@ -282,6 +282,7 @@
         "main/services/hooks-tool.test.ts",
         "main/services/agent-surface-hooks.test.ts",
         "main/services/bounded-shell-command.test.ts",
+        "main/services/command-output-hub.test.ts",
         "main/services/hook-blocked-prompt.test.ts",
         "main/services/hooks/hook-dispatcher.test.ts",
         "main/services/hooks/hook-script-files.test.ts",
