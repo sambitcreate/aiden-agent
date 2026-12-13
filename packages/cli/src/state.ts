@@ -305,11 +305,13 @@ export class JsonStore<T> {
   private lastCorrupt = false;
   private lastUnsafe = false;
   private lastFallbackIsolated = false;
+  private lastTargetFile: string;
 
   constructor(file: string, fallback: T, options: JsonStoreOptions<T> = {}) {
     this.file = file;
     this.fallback = fallback;
     this.options = options;
+    this.lastTargetFile = file;
   }
 
   private hasHardening(): boolean {
@@ -351,6 +353,10 @@ export class JsonStore<T> {
 
   private loadState(): LoadedJsonState<T> {
     if (!this.hasHardening()) {
+      this.lastCorrupt = false;
+      this.lastUnsafe = false;
+      this.lastFallbackIsolated = false;
+      this.lastTargetFile = this.file;
       return {
         value: readJson(this.file, this.fallback),
         targetFile: this.file,
@@ -408,6 +414,7 @@ export class JsonStore<T> {
     this.lastCorrupt = state.corrupt;
     this.lastUnsafe = state.unsafe;
     this.lastFallbackIsolated = state.fallbackIsolated;
+    this.lastTargetFile = state.targetFile;
     return state;
   }
 
@@ -444,14 +451,16 @@ export class JsonStore<T> {
       .then(async () => {
         const release = acquireLease(this.file);
         try {
-          const state = this.loadState();
-          if (this.options.rejectCorruptWrite && state.corrupt) {
+          const draft = await this.load();
+          const targetFile = this.lastTargetFile;
+          const wasCorrupt = this.lastCorrupt;
+          const wasUnsafe = this.lastUnsafe;
+          if (this.options.rejectCorruptWrite && wasCorrupt) {
             throw new JsonStoreCorruptWriteError();
           }
-          if (this.options.rejectUnsafeWrite && state.unsafe) {
+          if (this.options.rejectUnsafeWrite && wasUnsafe) {
             throw new JsonStoreUnsafeWriteError();
           }
-          const draft = state.value;
           const result = await mutation(draft);
           if (isCurrent && !isCurrent()) throw new Error("The operation was cancelled.");
           const nextValue = (replace ? result : draft) as T;
@@ -465,13 +474,13 @@ export class JsonStore<T> {
           ) {
             throw new JsonStoreUnsafeWriteError();
           }
-          if (state.corrupt && this.options.preserveCorruptFile !== false) {
-            preserveCorruptFileSync(state.targetFile);
+          if (wasCorrupt && this.options.preserveCorruptFile !== false) {
+            preserveCorruptFileSync(targetFile);
           }
-          writeAtomicUtf8(state.targetFile, serialized);
+          writeAtomicUtf8(targetFile, serialized);
           if (this.options.lastGoodBackup) {
             try {
-              writeAtomicUtf8(`${state.targetFile}.last-good`, serialized);
+              writeAtomicUtf8(`${targetFile}.last-good`, serialized);
             } catch {
               // Backup failure does not undo a committed primary write.
             }
