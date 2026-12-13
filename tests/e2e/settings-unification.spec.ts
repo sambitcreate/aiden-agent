@@ -794,6 +794,7 @@ test("the Bot messaging switch persists through the real settings handler", asyn
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Approvals", exact: true })
     .click();
+  await page.locator("summary", { hasText: "Advanced" }).click();
   const toggle = () => page.getByRole("switch", { name: "Bot messaging", exact: true });
   await expect(toggle()).toBeChecked();
   await toggle().click();
@@ -813,6 +814,7 @@ test("the Bot messaging switch persists through the real settings handler", asyn
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Approvals", exact: true })
     .click();
+  await page.locator("summary", { hasText: "Advanced" }).click();
   await expect(toggle()).not.toBeChecked();
   const invalid = await page.evaluate(async () => {
     try {
