@@ -342,9 +342,11 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "bots",
     title: "Bot messaging",
+    tabLabel: "General",
     keywords: [
       "bot",
       "bots",
+      "general",
       "message each other",
       "other bots",
       "bot to bot",
@@ -355,6 +357,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "botComputers",
     title: "Bot computers",
+    tabLabel: "Computers",
     keywords: [
       "virtual machine",
       "vm",
@@ -369,7 +372,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   },
   {
     id: "botBubbles",
-    title: "Bots",
+    title: "Bot bubbles",
     keywords: [
       "bubble",
       "bubbles",
@@ -538,7 +541,7 @@ export type SettingsPageId =
   | "approvals"
   | "scheduledTasks"
   | "computers"
-  | "botBubbles"
+  | "bots"
   | "simulator"
   | "voiceSpeech"
   | "connections"
@@ -584,7 +587,6 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     title: "Approvals",
     group: "Autonomy & Devices",
     tabs: ["approvals", "appControls"],
-    anchors: ["bots"],
   },
   {
     id: "scheduledTasks",
@@ -594,11 +596,17 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   },
   {
     id: "computers",
-    title: "Computers & VMs",
+    title: "Computer Use",
     group: "Autonomy & Devices",
-    tabs: ["computerUse", "botComputers"],
+    tabs: ["computerUse"],
   },
-  { id: "botBubbles", title: "Bots", group: "Autonomy & Devices", tabs: ["botBubbles"] },
+  {
+    id: "bots",
+    title: "Bots",
+    group: "Autonomy & Devices",
+    tabs: ["bots", "botComputers"],
+    anchors: ["botBubbles"],
+  },
   { id: "simulator", title: "Simulator", group: "Autonomy & Devices", tabs: ["simulator"] },
   {
     id: "voiceSpeech",
@@ -642,10 +650,11 @@ function isSettingsSectionAvailable(
   return (
     (section !== "computerUse" || capabilities.computerUse) &&
     (section !== "simulator" || capabilities.devices) &&
-    (section !== "botComputers" || capabilities.botComputers) &&
+    (section !== "botComputers" || (capabilities.bots !== false && capabilities.botComputers)) &&
     (section !== "hooks" || capabilities.hooks) &&
     (section !== "otherApps" || capabilities.mcpServer) &&
     (section !== "geminiLive" || capabilities.geminiLive !== false) &&
+    (section !== "bots" || capabilities.bots !== false) &&
     (section !== "botBubbles" || capabilities.bots !== false)
   );
 }
@@ -703,8 +712,19 @@ export function availableSettingsPages(capabilities: SettingsCapabilities): Sett
   return SETTINGS_PAGES.flatMap((page) => {
     const tabs = page.tabs.filter((tab) => isSettingsSectionAvailable(tab, capabilities));
     if (tabs.length === 0) return [];
+    const anchors = page.anchors?.filter((anchor) =>
+      isSettingsSectionAvailable(anchor, capabilities),
+    );
     const merged = page.tabs.length > 1 && tabs.length === 1;
-    return [{ ...page, tabs, title: merged ? settingsTabLabel(tabs[0]!) : page.title }];
+    const sole = destinationFor(tabs[0]!);
+    return [
+      {
+        ...page,
+        tabs,
+        ...(anchors ? { anchors } : {}),
+        title: merged && !sole.tabLabel ? sole.title : page.title,
+      },
+    ];
   });
 }
 
