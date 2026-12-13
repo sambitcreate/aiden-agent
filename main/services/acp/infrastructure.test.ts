@@ -16,6 +16,7 @@ import { aidenLoopbackPorts } from "../loopback-ports.js";
 import { buildChildEnvironment } from "./environment.js";
 import { AcpConnection } from "./connection.js";
 import { redactSecrets } from "./errors.js";
+import { replaceSecretGroup } from "../../shared/redaction.js";
 import { AcpMcpBridge, sanitizeSchema } from "./mcp-bridge.js";
 import { AcpPidLedger } from "./pid-ledger.js";
 import { AcpProcess } from "./process.js";
@@ -44,11 +45,53 @@ test("child environment keeps PATH but strips credentials, Electron switches and
   }
 });
 
-test("redaction removes tokens, keys and OAuth parameters", () => {
+test("redaction removes tokens, keys and OAuth parameters", (t) => {
+  const group = "test:acp-errors-opaque";
+  const opaque = "acp-opaque-runtime-secret-5519";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
   const redacted = redactSecrets(
-    'Bearer abcdefghijklmnop ya29.a0AbC AIzaSyD-abcdefghijklmnopqrstu https://x/?code=4/abc&state=xyz refresh_token":"1//0gAbCdEfGhIjKlMnOpQrStUv',
+    `Bearer abcdefghijklmnop ya29.a0AbC AIzaSyD-abcdefghijklmnopqrstu https://u:pw@x/?code=4/abc&state=xyz refresh_token":"1//0gAbCdEfGhIjKlMnOpQrStUv eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36 -----BEGIN PRIVATE KEY-----\nSECRETKEYBODY\n-----END PRIVATE KEY----- ${opaque}`,
   );
-  assert.doesNotMatch(redacted, /abcdefghijklmnop|ya29\.a0|AIzaSyD|4\/abc|state=xyz|1\/\/0gAb/u);
+  assert.doesNotMatch(
+    redacted,
+    /abcdefghijklmnop|ya29\.a0|AIzaSyD|u:pw|4\/abc|state=xyz|1\/\/0gAb|SflKxwRJSMeKKF2QT4fwpMeJf36|SECRETKEYBODY|acp-opaque-runtime-secret-5519/u,
+  );
+});
+
+test("AcpProcess frames multiline ANSI stderr and redacts onStderrLine/stderrTail while preserving onRawStderrLine", async (t) => {
+  const group = "test:acp-process-stderr-framing";
+  const opaque = "acp-stderr-opaque-secret-9921";
+  t.after(() => replaceSecretGroup(group, []));
+  replaceSecretGroup(group, [opaque]);
+
+  const framedLines: string[] = [];
+  const rawLines: string[] = [];
+  const authLine =
+    "__AIDEN_ANTIGRAVITY_AUTH_URL__https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=raw-state-123&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Fcb";
+  const child = new AcpProcess({
+    command: process.execPath,
+    args: [
+      "-e",
+      `process.stderr.write(${JSON.stringify(`\x1b[31m{\x1b[0m\n  "err": "${opaque}"\n}\n${authLine}\n`)});`,
+    ],
+    cwd: tempDir(),
+    env: { PATH: process.env.PATH ?? "" },
+    onStderrLine: (line) => framedLines.push(line),
+    onRawStderrLine: (line) => rawLines.push(line),
+  });
+  const exit = await child.exited;
+  assert.equal(exit.code, 0);
+  assert.equal(framedLines.length, 2);
+  assert.equal(framedLines[0]!.includes("\x1b["), false);
+  assert.equal(framedLines[0]!.includes(opaque), false);
+  assert.ok(framedLines[0]!.startsWith("{\n") && framedLines[0]!.endsWith("\n}"));
+  assert.equal(framedLines[1]!.includes("raw-state-123"), false);
+  assert.equal(exit.stderrTail.includes(opaque), false);
+  assert.equal(exit.stderrTail.includes("raw-state-123"), false);
+  assert.equal(exit.stderrTail.includes("\x1b["), false);
+  assert.ok(rawLines.includes(authLine), "raw observer receives intact OAuth sign-in URL");
 });
 
 test("the process wrapper keeps protocol lines, drops stdout noise, and reports stderr lines", async () => {

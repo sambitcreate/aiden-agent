@@ -74,33 +74,105 @@ function oauthRevisionFields(session: McpOAuthSession | undefined): Array<[strin
 }
 
 const PUBLIC_PROTOCOL_HEADER_NAME = /^(?:accept|accept-language|content-type|user-agent)$/iu;
+const INHERITED_OS_ENV_VARS = new Set([
+  "APPDATA",
+  "HOME",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "LANG",
+  "LC_ALL",
+  "LOCALAPPDATA",
+  "LOGNAME",
+  "NODE_ENV",
+  "OLDPWD",
+  "PATH",
+  "PROCESSOR_ARCHITECTURE",
+  "PROGRAMFILES",
+  "PWD",
+  "SHELL",
+  "SYSTEMDRIVE",
+  "SYSTEMROOT",
+  "TEMP",
+  "TERM",
+  "TMP",
+  "TMPDIR",
+  "USER",
+  "USERNAME",
+  "USERPROFILE",
+]);
+const SECRET_ENV_VAR_NAME =
+  /(?:key|token|secret|pass(?:word|wd)?|auth|credential|cookie|bearer|private|pat|jwt|session|sig(?:nature)?)/iu;
 const MIN_REDACTABLE_CREDENTIAL_CHARS = 4;
 export const MAX_SUBAGENT_MCP_OBSERVED_OAUTH_TOKEN_SETS = 128;
 
-function rawSecretValues(input: CreateSubagentMcpCredentialBoundaryInput): string[] {
-  const configuredHeaderValues = Object.entries(input.configuredHeaders ?? {})
+/** Extract secret values from configured MCP headers, skipping public negotiation headers. */
+export function extractConfiguredHeaderSecrets(
+  configuredHeaders: Readonly<Record<string, string>> | undefined,
+): string[] {
+  const configuredHeaderValues = Object.entries(configuredHeaders ?? {})
     // MCP custom headers are opaque and therefore credential-bearing unless
     // they are one of the fixed public HTTP negotiation headers.
     .filter(([name]) => !PUBLIC_PROTOCOL_HEADER_NAME.test(name))
     .map(([, value]) => value);
+  const values: string[] = [...configuredHeaderValues];
+  for (const value of configuredHeaderValues) {
+    const credential = /^(?:basic|bearer|token)\s+(.+)$/iu.exec(value)?.[1];
+    if (credential) values.push(credential);
+  }
+  return values;
+}
+
+/** Extract secret-named MCP environment variable values while excluding inherited OS profile vars. */
+export function extractMcpEnvSecrets(env: Readonly<Record<string, string>> | undefined): string[] {
+  const values: string[] = [];
+  for (const [name, value] of Object.entries(env ?? {})) {
+    if (!value) continue;
+    if (INHERITED_OS_ENV_VARS.has(name.toUpperCase())) continue;
+    if (!SECRET_ENV_VAR_NAME.test(name)) continue;
+    values.push(value);
+  }
+  return values;
+}
+
+/** Extract token/secret string values from an observed OAuth token payload. */
+export function extractOAuthTokenSecrets(
+  tokens: Readonly<Record<string, unknown>> | undefined,
+): string[] {
+  if (!tokens) return [];
+  return oauthTokenEntries(tokens).map(([, value]) => value);
+}
+
+/** Extract all registerable opaque secrets from a resolved MCP server configuration. */
+export function extractMcpServerSecrets(server: {
+  env?: Readonly<Record<string, string>>;
+  headers?: Readonly<Record<string, string>>;
+  url?: string;
+}): string[] {
+  let endpoint: string[] = [];
+  if (server.url) {
+    try {
+      endpoint = subagentMcpEndpointCredentials(server.url);
+    } catch {
+      endpoint = [];
+    }
+  }
+  return [
+    ...extractMcpEnvSecrets(server.env),
+    ...extractConfiguredHeaderSecrets(server.headers),
+    ...endpoint,
+  ];
+}
+
+function rawSecretValues(input: CreateSubagentMcpCredentialBoundaryInput): string[] {
   const values = [
-    ...configuredHeaderValues,
+    ...extractConfiguredHeaderSecrets(input.configuredHeaders),
     ...(input.endpointCredentials ?? []),
     input.presetApiKey ?? undefined,
     input.oauthClientSecret,
     input.oauthSession?.codeVerifier,
     input.oauthSession?.clientInformation?.client_secret,
+    ...extractOAuthTokenSecrets(input.oauthSession?.tokens as Record<string, unknown> | undefined),
   ];
-  for (const value of configuredHeaderValues) {
-    const credential = /^(?:basic|bearer|token)\s+(.+)$/iu.exec(value)?.[1];
-    if (credential) values.push(credential);
-  }
-  const tokens = input.oauthSession?.tokens as Record<string, unknown> | undefined;
-  if (tokens) {
-    for (const [key, value] of Object.entries(tokens)) {
-      if (typeof value === "string" && /(?:token|secret)$/iu.test(key)) values.push(value);
-    }
-  }
   return uniqueRawSecrets(values);
 }
 

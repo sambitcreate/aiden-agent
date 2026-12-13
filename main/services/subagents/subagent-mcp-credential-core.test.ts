@@ -10,6 +10,9 @@ import {
   createSubagentMcpCredentialBoundary,
   createSubagentMcpOAuthTokenObserver,
   createSubagentMcpOAuthTokenRedactor,
+  extractMcpEnvSecrets,
+  extractMcpServerSecrets,
+  extractOAuthTokenSecrets,
   MAX_SUBAGENT_MCP_OBSERVED_OAUTH_TOKEN_SETS,
   subagentMcpEndpointCredentials,
 } from "./subagent-mcp-credential-core.js";
@@ -370,4 +373,50 @@ test("a pre-registered OAuth client secret echoed by a server never reaches a ch
     sources("rotated-client-secret"),
   );
   assert.notEqual(rotated.revision, boundary.revision);
+});
+
+test("extractMcpServerSecrets extracts secret env vars, headers, URL credentials, and OAuth tokens while excluding OS profile vars", () => {
+  const envSecrets = extractMcpEnvSecrets({
+    HOME: "/Users/alice",
+    PATH: "/usr/bin:/bin",
+    USER: "alice",
+    SHELL: "/bin/zsh",
+    LOG_LEVEL: "debug",
+    LINEAR_API_KEY: "opaque-linear-key-1234",
+    CUSTOM_AUTH_TOKEN: "opaque-auth-token-5678",
+  });
+  assert.deepEqual(envSecrets, ["opaque-linear-key-1234", "opaque-auth-token-5678"]);
+
+  const serverSecrets = extractMcpServerSecrets({
+    env: {
+      HOME: "/Users/alice",
+      SERVICE_SECRET: "opaque-env-secret-9999",
+    },
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: "Bearer opaque-bearer-secret-1111",
+      "X-Custom-Key": "opaque-header-secret-2222",
+    },
+    url: "https://svc:urlpass@mcp.example.com/v1?api_key=urlkey3333&version=2",
+  });
+  assert.ok(serverSecrets.includes("opaque-env-secret-9999"));
+  assert.ok(serverSecrets.includes("Bearer opaque-bearer-secret-1111"));
+  assert.ok(serverSecrets.includes("opaque-bearer-secret-1111"));
+  assert.ok(serverSecrets.includes("opaque-header-secret-2222"));
+  assert.ok(serverSecrets.includes("urlpass"));
+  assert.ok(serverSecrets.includes("urlkey3333"));
+  assert.equal(serverSecrets.includes("/Users/alice"), false);
+  assert.equal(serverSecrets.includes("application/json"), false);
+  assert.equal(serverSecrets.includes("2"), false);
+
+  assert.deepEqual(
+    extractOAuthTokenSecrets({
+      access_token: "oauth-access-4444",
+      refresh_token: "oauth-refresh-5555",
+      token_type: "Bearer",
+      scope: "read",
+    }),
+    ["oauth-access-4444", "oauth-refresh-5555"],
+  );
 });

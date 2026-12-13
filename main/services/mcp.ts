@@ -106,8 +106,11 @@ import { createBoundedSubagentMcpFetch } from "./subagents/subagent-mcp-bounded-
 import { resolveProductionSubagentMcpCredentialBoundary } from "./subagents/subagent-mcp-credential-production.js";
 import {
   createSubagentMcpOAuthTokenObserver,
+  extractMcpServerSecrets,
+  extractOAuthTokenSecrets,
   type SubagentMcpCredentialRedactor,
 } from "./subagents/subagent-mcp-credential-core.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 import type {
   SubagentMcpClientPort,
   SubagentMcpReadHost,
@@ -175,6 +178,19 @@ async function resolveAuth(
   });
 }
 
+function mcpServerSecretGroup(serverId: string): string {
+  return `mcp:${serverId}`;
+}
+
+function mcpServerOAuthSecretGroup(serverId: string): string {
+  return `mcp:${serverId}:oauth`;
+}
+
+function clearMcpServerRegisteredSecrets(serverId: string): void {
+  replaceSecretGroup(mcpServerSecretGroup(serverId), []);
+  replaceSecretGroup(mcpServerOAuthSecretGroup(serverId), []);
+}
+
 function makeTransport(
   server: McpServer,
   isCurrent: () => boolean = () => true,
@@ -185,12 +201,17 @@ function makeTransport(
     registerCredentialRedactor?: (redactor: SubagentMcpCredentialRedactor) => void;
   } = {},
 ): McpTransport {
+  replaceSecretGroup(mcpServerSecretGroup(server.id), extractMcpServerSecrets(server));
   if (server.transport === "stdio") {
     // Only the safe default environment plus the server's declared env:
     // Aiden's own environment (tokens, proxy secrets) never reaches the child.
     return createMcpStdioTransport({
       ...desktopStdioLaunch(server, imcpLauncherPath),
       maxBufferSize: MAX_MCP_RESPONSE_BYTES,
+      stderr: "pipe",
+      onStderrRecord: (record) => {
+        logger.debug(`mcp:${server.id}:stderr`, record);
+      },
     });
   }
   if (!server.url) throw new Error("This MCP server needs a URL.");
@@ -204,9 +225,11 @@ function makeTransport(
     ? createSubagentMcpOAuthTokenObserver(options.registerCredentialRedactor)
     : undefined;
   const authProvider = server.oauth
-    ? oauthProviderFor(server, isCurrent, (tokens) =>
-        observeOAuthTokens?.(tokens as unknown as Readonly<Record<string, unknown>>),
-      )
+    ? oauthProviderFor(server, isCurrent, (tokens) => {
+        const record = tokens as unknown as Readonly<Record<string, unknown>>;
+        replaceSecretGroup(mcpServerOAuthSecretGroup(server.id), extractOAuthTokenSecrets(record));
+        observeOAuthTokens?.(record);
+      })
     : undefined;
   return createMcpRemoteTransport({
     signal: options.signal,
@@ -786,6 +809,7 @@ class McpManager {
 
   disconnect(id: string): Promise<void> {
     // Save, sign-in, key changes and external edits all disconnect: retry at once.
+    clearMcpServerRegisteredSecrets(id);
     this.failures.clear(id);
     this.built.delete(id);
     const closing = Promise.all([
@@ -799,6 +823,7 @@ class McpManager {
 
   /** Disconnect a removed server and drop its per-id bookkeeping. */
   async forget(id: string): Promise<void> {
+    clearMcpServerRegisteredSecrets(id);
     this.failures.clear(id);
     this.built.delete(id);
     await Promise.all([this.clients.forget(id), this.statusClients.forget(id)]);

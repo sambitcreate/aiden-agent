@@ -12,6 +12,7 @@ import {
   watchMcpProcessGroups,
   type McpProcessGroupRecord,
 } from "./mcp-stdio-transport.js";
+import { replaceSecretGroup } from "../shared/redaction.js";
 
 /**
  * A wrapper-shaped server (like `npx`/`uvx`): it starts a long-lived
@@ -497,5 +498,56 @@ test(
       /closed/iu,
     );
     assert.ok(Date.now() - started < 5_000, "the call failed when the oversized reply arrived");
+  },
+);
+
+test(
+  "createMcpStdioTransport defaults stderr to piped framed diagnostics that strip ANSI, group blocks, redact secrets, and flush on close",
+  { timeout: 15_000 },
+  async (t) => {
+    const group = "test:stdio-transport-stderr";
+    const opaqueSecret = "stdio-mcp-opaque-secret-6060";
+    t.after(() => replaceSecretGroup(group, []));
+    replaceSecretGroup(group, [opaqueSecret]);
+
+    const stderrServer = `
+process.stderr.write("\\x1b[31m{\\x1b[0m\\n  \\"error\\": \\"${opaqueSecret}\\"\\n}\\n");
+process.stderr.write("trailing stderr without newline Bearer supersecrettoken12345");
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let index;
+  while ((index = buffer.indexOf("\\n")) >= 0) {
+    const message = JSON.parse(buffer.slice(0, index));
+    buffer = buffer.slice(index + 1);
+    if (message.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {
+        protocolVersion: message.params.protocolVersion, capabilities: {}, serverInfo: { name: "stderr-test", version: "1" },
+      } }) + "\\n");
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+    const records: string[] = [];
+    const transport = createMcpStdioTransport({
+      command: process.execPath,
+      args: ["-e", stderrServer],
+      closeGraceMs: 300,
+      onStderrRecord: (record) => records.push(record),
+    });
+    const client = new McpClient({ name: "stdio-stderr", version: "1" });
+    await client.connect(transport);
+    await client.close();
+
+    assert.equal(records.length, 2);
+    assert.equal(records[0]!.includes("\x1b["), false);
+    assert.equal(records[0]!.includes(opaqueSecret), false);
+    assert.ok(records[0]!.startsWith("{\n") && records[0]!.endsWith("\n}"));
+    assert.equal(records[1]!.includes("supersecrettoken12345"), false);
+    assert.ok(records[1]!.includes("trailing stderr without newline Bearer [redacted]"));
+    const tail = (transport as unknown as { stderr?: string }).stderr ?? "";
+    assert.equal(tail.includes(opaqueSecret), false);
+    assert.equal(tail.includes("supersecrettoken12345"), false);
   },
 );

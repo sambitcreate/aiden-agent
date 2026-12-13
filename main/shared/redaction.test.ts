@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { redactCredentialTokens, redactUrlCredentials } from "./redaction.js";
+import {
+  redactCredentialTokens,
+  redactModelText,
+  redactText,
+  redactUrlCredentials,
+  registerSecretValues,
+  replaceSecretGroup,
+} from "./redaction.js";
 
 const MARK = "[x]";
 
@@ -9,6 +16,7 @@ test("redactCredentialTokens removes every known credential shape", () => {
     "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----",
     "Authorization: Bearer abc.def-123",
     "authorization: bearer: abc123",
+    "Basic YWxpY2U6cGFzc3dvcmQ=",
     "api_key=s3cr3t",
     'access-token: "quoted-value"',
     '"password":"hunter2"',
@@ -22,6 +30,8 @@ test("redactCredentialTokens removes every known credential shape", () => {
     "xoxb-1234567890-abcdef",
     "AKIAABCDEFGHIJKLMNOP",
     "AIzaSyA-1234567890abcdefghij",
+    "ya29.a0AbCdEf",
+    "1//0gAbCdEfGhIjKlMnOpQrStUv",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36",
   ];
   for (const secret of secrets) {
@@ -31,6 +41,7 @@ test("redactCredentialTokens removes every known credential shape", () => {
       "b3BlbnNzaC1rZXktdjEAAAAA",
       "abc.def-123",
       "abc123",
+      "YWxpY2U6cGFzc3dvcmQ=",
       "s3cr3t",
       "quoted-value",
       "hunter2",
@@ -39,6 +50,8 @@ test("redactCredentialTokens removes every known credential shape", () => {
       "abcdef",
       "ABCDEFGHIJKLMNOP",
       "1234567890abcdefghij",
+      "a0AbCdEf",
+      "0gAbCdEfGhIjKlMnOpQrStUv",
       "SflKxwRJSMeKKF2QT4fwpMeJf36",
     ]) {
       if (secret.includes(fragment))
@@ -54,6 +67,7 @@ test("redactCredentialTokens leaves ordinary prose and short look-alikes alone",
     "Use sk-short or ghp_tiny in docs.",
     "AKIA is the access-key prefix.",
     "Token budget exceeded; retry with a smaller prompt.",
+    "Your api key: ****d974 is invalid.",
   ]) {
     assert.equal(redactCredentialTokens(text, MARK), text);
   }
@@ -71,4 +85,54 @@ test("redactUrlCredentials masks userinfo and secret query values only", () => {
     "ssh://***@host/repo and https://host/a?Signature=***&KEY=***&page=2",
   );
   assert.equal(redactUrlCredentials("https://host/path?monkey=1"), "https://host/path?monkey=1");
+});
+
+test("runtime secret registry redacts raw, JSON-escaped, and URI-encoded opaque secrets and replaces stale groups", (t) => {
+  const group = "test:redaction-registry-lifecycle";
+  const secretV1 = 'opaque/secret"value+123&ok';
+  const secretV2 = "rotated-opaque-credential-999";
+  t.after(() => {
+    replaceSecretGroup(group, []);
+  });
+
+  replaceSecretGroup(group, [secretV1]);
+  const jsonForm = JSON.stringify(secretV1).slice(1, -1);
+  const uriForm = encodeURIComponent(secretV1);
+  const lowerUriForm = uriForm.toLowerCase();
+
+  const sample = `raw=${secretV1} json="${jsonForm}" uri=${uriForm} lower=${lowerUriForm}`;
+  const redacted = redactText(sample, { placeholder: MARK, redactUrls: false });
+  assert.equal(redacted.includes(secretV1), false);
+  assert.equal(redacted.includes(jsonForm), false);
+  assert.equal(redacted.includes(uriForm), false);
+  assert.equal(redacted.includes(lowerUriForm), false);
+  assert.ok(redacted.includes(MARK));
+
+  // Replacing the group drops stale secrets and indexes the new value.
+  replaceSecretGroup(group, [secretV2]);
+  assert.equal(
+    redactText(`old ${secretV1} new ${secretV2}`, { placeholder: MARK }),
+    `old ${secretV1} new ${MARK}`,
+  );
+
+  // Clearing the group removes all entries.
+  replaceSecretGroup(group, []);
+  assert.equal(
+    redactText(`after clear ${secretV2}`, { placeholder: MARK }),
+    `after clear ${secretV2}`,
+  );
+});
+
+test("runtime secret registry ignores short values and common config literals", (t) => {
+  const group = "test:redaction-ignored-literals";
+  t.after(() => {
+    replaceSecretGroup(group, []);
+  });
+
+  registerSecretValues(
+    ["abc", "12", "", "   ", "true", "FALSE", "null", "None", "undefined", null, undefined],
+    group,
+  );
+  const prose = "flag=true mode=false empty=null opt=none short=abc";
+  assert.equal(redactModelText(prose), prose);
 });

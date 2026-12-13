@@ -23,6 +23,11 @@ import {
   type McpTransport,
   type StdioTransportOptions,
 } from "@earendil-works/pi-mcp";
+import {
+  createStderrDiagnosticFramer,
+  DEFAULT_STDERR_MAX_BUFFER_BYTES,
+  type StderrDiagnosticFramer,
+} from "../shared/stderr-diagnostics.js";
 
 export interface McpProcessGroupRecord {
   pgid: number;
@@ -49,11 +54,13 @@ export interface McpStdioTransportOptions {
   /** Wait after closing stdin, and again after SIGTERM, before escalating. */
   closeGraceMs?: number;
   /**
-   * `inherit` (default) forwards the server's stderr to Aiden's; `pipe` keeps
-   * a bounded tail in the transport instead, so the headless server's own log
-   * and terminal output are not interleaved with every MCP server's.
+   * `pipe` (default) captures child stderr through the shared bounded
+   * diagnostic framer (ANSI-stripped, multiline-grouped, and redacted);
+   * `inherit` forwards the server's raw stderr directly to Aiden's.
    */
   stderr?: "inherit" | "pipe";
+  /** Receives each ANSI-stripped, redacted, framed stderr record when `stderr` is `"pipe"`. */
+  onStderrRecord?: (record: string) => void;
 }
 
 const DEFAULT_CLOSE_GRACE_MS = 2_000;
@@ -260,6 +267,8 @@ class AidenStdioTransport extends StdioTransport {
   private trackedChild?: ChildProcess;
   private readonly customGroupProbe: boolean;
   private readonly groupStillRuns: (pid: number) => Promise<boolean>;
+  private readonly stderrFramer?: StderrDiagnosticFramer;
+  private framedStderrTail = "";
   /** The process group's teardown, which runs exactly once. */
   private reaping?: Promise<void>;
 
@@ -268,19 +277,52 @@ class AidenStdioTransport extends StdioTransport {
     private readonly graceMs: number,
     private readonly processGroups: boolean,
     groupStillRuns?: (pid: number) => Promise<boolean>,
+    onStderrRecord?: (record: string) => void,
   ) {
-    super(options);
+    let framer: StderrDiagnosticFramer | undefined;
+    const pipedStderr = options.stderr !== "inherit";
+    const resolvedOptions: StdioTransportOptions = pipedStderr
+      ? {
+          ...options,
+          onStderr: (chunk) => {
+            framer?.push(chunk);
+          },
+        }
+      : options;
+    super(resolvedOptions);
+    if (pipedStderr) {
+      framer = createStderrDiagnosticFramer({
+        onRecord: (record) => {
+          this.framedStderrTail = (
+            this.framedStderrTail ? `${this.framedStderrTail}\n${record}` : record
+          ).slice(-DEFAULT_STDERR_MAX_BUFFER_BYTES);
+          try {
+            onStderrRecord?.(record);
+          } catch {
+            // Observer failures must never break transport I/O.
+          }
+        },
+      });
+      this.stderrFramer = framer;
+    }
     this.customGroupProbe = groupStillRuns !== undefined;
     this.groupStillRuns = groupStillRuns ?? processGroupStillRuns;
     // Every pipe is closed, so nothing left in the group can reach Aiden. A
     // wrapper that exited on its own may still have left its server there.
-    this.onClose(() => void this.reapGroup());
+    this.onClose(() => {
+      this.stderrFramer?.flush();
+      void this.reapGroup();
+    });
     // Pi drops an oversized line but keeps the connection, so a request it
     // answered would wait out its whole timeout. Close instead: pending
     // requests fail at once.
     this.onError((error) => {
       if (OVERSIZED_MESSAGE.test(error.message)) void this.close().catch(() => undefined);
     });
+  }
+
+  override get stderr(): string {
+    return this.stderrFramer ? this.framedStderrTail : super.stderr;
   }
 
   private observePreExitMembers(): void {
@@ -297,11 +339,15 @@ class AidenStdioTransport extends StdioTransport {
 
   override async start(): Promise<void> {
     await super.start();
+    const child = (this as unknown as { child?: ChildProcess }).child;
+    if (this.stderrFramer && child?.stderr) {
+      child.stderr.once("end", () => this.stderrFramer?.flush());
+      child.stderr.once("close", () => this.stderrFramer?.flush());
+    }
     const pid = this.pid;
     if (pid === undefined || !this.processGroups) return;
     this.groupPid = pid;
     installExitHook();
-    const child = (this as unknown as { child?: ChildProcess }).child;
     this.trackedChild = child;
     const leaderStartId = readProcessStartId(pid);
     const record: TrackedMcpGroupRecord = {
@@ -370,6 +416,7 @@ class AidenStdioTransport extends StdioTransport {
     }
     // A wrapper that already exited while its server holds the pipes never
     // reports a pipe close; the group is still reaped here.
+    this.stderrFramer?.flush();
     await this.reapGroup();
   }
 
@@ -482,7 +529,7 @@ export function createMcpStdioTransport(options: McpStdioTransportOptions): McpT
     env: { ...defaultMcpStdioEnvironment(), ...options.env },
     inheritEnv: false,
     cwd: options.cwd,
-    stderr: options.stderr ?? "inherit",
+    stderr: options.stderr ?? "pipe",
     ...(options.maxBufferSize === undefined ? {} : { maxMessageBytes: options.maxBufferSize }),
     closeTimeoutMs: graceMs,
   };
@@ -491,5 +538,6 @@ export function createMcpStdioTransport(options: McpStdioTransportOptions): McpT
     graceMs,
     process.platform !== "win32",
     options.groupStillRuns,
+    options.onStderrRecord,
   );
 }
