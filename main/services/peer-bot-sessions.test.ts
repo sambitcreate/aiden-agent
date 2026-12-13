@@ -59,9 +59,12 @@ function snapshot(epoch: string, text: string): string {
 
 interface OpenStream {
   path: string;
+  lastEventId: string | undefined;
   send(frame: string): void;
   /** The host ends the stream cleanly, as it does when the session closes. */
   end(): void;
+  /** The transport's 5-minute session cap ended the stream cleanly. */
+  cap(): void;
   /** The host refuses the stream. */
   refuse(status: number): void;
   aborted: boolean;
@@ -71,9 +74,11 @@ function harness(view: PeerHostView = VIEW) {
   const timers = new FakeTimers(1_000_000);
   const streams: OpenStream[] = [];
   const messages: PeerBotSessionMessage[] = [];
+  let onChangedListener: (() => void) | undefined;
+  let currentView = view;
   const registry: PeerManagerRegistry = {
-    list: async () => [view],
-    connect: async () => view,
+    list: async () => [currentView],
+    connect: async () => currentView,
     request: (
       _id: string,
       input: Omit<PeerRequest, "credential">,
@@ -82,9 +87,11 @@ function harness(view: PeerHostView = VIEW) {
       new Promise<unknown>((resolve, reject) => {
         const stream: OpenStream = {
           path: input.path,
+          lastEventId: input.lastEventId,
           aborted: false,
           send: (text) => onFrame?.(text),
           end: () => resolve({ reason: "eof" } satisfies PeerStreamEnd),
+          cap: () => resolve({ reason: "capped" } satisfies PeerStreamEnd),
           refuse: (status) => reject(new PeerTransportError("request_failed", status)),
         };
         input.signal?.addEventListener("abort", () => {
@@ -94,9 +101,17 @@ function harness(view: PeerHostView = VIEW) {
         streams.push(stream);
         input.onOpen?.();
       }),
-    setEnabled: async () => undefined,
+    setEnabled: async (_id, enabled) => {
+      currentView = { ...currentView, enabled };
+      onChangedListener?.();
+    },
     remove: async () => undefined,
-    onChanged: () => () => undefined,
+    onChanged: (listener) => {
+      onChangedListener = listener;
+      return () => {
+        onChangedListener = undefined;
+      };
+    },
     attachConnectionState: () => undefined,
   };
   const manager = new PeerHostManager({
@@ -340,6 +355,84 @@ test("a frame that is not a Bot session event at all still fails the stream", as
     );
     await settle();
     assert.equal(streams[0]!.aborted, true);
+  } finally {
+    manager.close();
+  }
+});
+
+test("capped stream rotation reconnects with Last-Event-ID and accepts a caught-up state frame", async () => {
+  const { manager, streams, messages } = harness();
+  try {
+    await manager.whenReady();
+    await settle();
+    await manager.botSessionSubscribe("host_a", "bot_1", "window-a");
+    await settle();
+    assert.equal(streams.length, 1);
+    assert.equal(streams[0]!.lastEventId, undefined);
+
+    streams[0]!.send(snapshot("e1", "hello"));
+    streams[0]!.send(frame("state", 1, { state: "running", interrupted: false }));
+    streams[0]!.send(frame("partial", 2, { text: "working" }));
+    streams[0]!.cap();
+    await settle();
+
+    assert.equal(streams.length, 2, "capped stream reconnects immediately");
+    assert.equal(streams[1]!.lastEventId, "e1:2");
+
+    // Caught-up host sends a single lightweight state frame at seq 2 instead of a snapshot.
+    streams[1]!.send(frame("state", 2, { state: "running", interrupted: false }));
+    streams[1]!.send(frame("partial", 3, { text: "working hard" }));
+    await settle();
+    assert.deepEqual(
+      events(messages).map((event) => [event.type, event.seq]),
+      [
+        ["snapshot", 0],
+        ["state", 1],
+        ["partial", 2],
+        ["state", 2],
+        ["partial", 3],
+      ],
+    );
+    streams[1]!.cap();
+    await settle();
+    assert.equal(streams.length, 3);
+    assert.equal(streams[2]!.lastEventId, "e1:3");
+  } finally {
+    manager.close();
+  }
+});
+
+test("closed event and host disconnect clear the SSE cursor before reconnecting", async () => {
+  const { manager, streams } = harness();
+  try {
+    await manager.whenReady();
+    await settle();
+    await manager.botSessionSubscribe("host_a", "bot_1", "window-a");
+    await settle();
+
+    streams[0]!.send(snapshot("e1", "before"));
+    streams[0]!.send(frame("state", 1, { state: "idle", interrupted: false }));
+    streams[0]!.send(frame("closed", 2, {}));
+    streams[0]!.end();
+    await settle();
+
+    assert.equal(streams.length, 2);
+    assert.equal(streams[1]!.lastEventId, undefined, "closed event clears cursor");
+
+    // Advance cursor on the new epoch, then simulate a host disconnect/reconnect.
+    streams[1]!.send(snapshot("e2", "after"));
+    streams[1]!.send(frame("state", 1, { state: "idle", interrupted: false }));
+    await settle();
+
+    await manager.setEnabled("host_a", false);
+    await settle();
+    await manager.setEnabled("host_a", true);
+    await settle();
+
+    // Resubscribe after host was disabled and re-enabled; cursor must not carry over.
+    await manager.botSessionSubscribe("host_a", "bot_1", "window-a");
+    await settle();
+    assert.equal(streams[streams.length - 1]!.lastEventId, undefined);
   } finally {
     manager.close();
   }

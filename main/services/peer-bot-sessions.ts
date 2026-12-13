@@ -48,8 +48,21 @@ interface Stream {
   readonly holders: Set<string>;
   state: PeerBotSessionStreamState;
   stopped: boolean;
+  lastEventId?: string;
   controller?: AbortController;
   waiter?: () => void;
+}
+
+const VALID_CURSOR_RE = /^[\x21-\x7e]{1,128}$/u;
+
+function cursorForFrame(
+  frameId: string | undefined,
+  epoch: string,
+  seq: number,
+): string | undefined {
+  if (frameId !== undefined && VALID_CURSOR_RE.test(frameId)) return frameId;
+  const fallback = `${epoch}:${seq}`;
+  return VALID_CURSOR_RE.test(fallback) ? fallback : undefined;
 }
 
 /** Bounds what one window can hold open. */
@@ -66,8 +79,9 @@ function refused(error: unknown, status: number): boolean {
 /**
  * Live Bot conversations on paired hosts. One stream per host and Bot is
  * shared by every window that follows it, and closes with its last holder.
- * The host opens every connection with a full snapshot, so a reconnect needs
- * no cursor: the renderer replaces its view with that snapshot.
+ * Each stream tracks its latest `(epoch, seq)` cursor and sends `Last-Event-ID`
+ * on reconnects (such as the 5-minute session cap) so the host can replay
+ * lightweight `state` or delta frames instead of a full snapshot.
  */
 export class PeerBotSessionStreams {
   private readonly streams = new Map<string, Stream>();
@@ -123,7 +137,11 @@ export class PeerBotSessionStreams {
 
   /** The host connected, reconnected or failed: streams waiting on it look again. */
   wakeHost(hostId: string): void {
-    for (const stream of this.streams.values()) if (stream.hostId === hostId) stream.waiter?.();
+    for (const stream of this.streams.values()) {
+      if (stream.hostId !== hostId) continue;
+      stream.lastEventId = undefined;
+      stream.waiter?.();
+    }
   }
 
   /** The host was disabled or removed: its streams end for good. */
@@ -187,6 +205,7 @@ export class PeerBotSessionStreams {
     while (alive()) {
       const connection = this.options.connection(stream.hostId);
       if (!connection) {
+        stream.lastEventId = undefined;
         this.setState(stream, "waiting");
         await this.wait(stream);
         continue;
@@ -204,6 +223,7 @@ export class PeerBotSessionStreams {
           {
             path: `/bots/${encodeURIComponent(stream.botId)}/session/events`,
             signal: controller.signal,
+            ...(stream.lastEventId === undefined ? {} : { lastEventId: stream.lastEventId }),
             onOpen: () => {
               if (alive() && connection.current()) this.setState(stream, "streaming");
             },
@@ -211,14 +231,20 @@ export class PeerBotSessionStreams {
           (frame) => {
             if (failure !== undefined || !alive() || !connection.current()) return;
             try {
+              const parsedFrame = parsePeerSseFrame(frame);
               const event = parsePeerBotSessionEvent(
-                parseAidenRemoteJson(parsePeerSseFrame(frame).data, "Bot session event"),
+                parseAidenRemoteJson(parsedFrame.data, "Bot session event"),
               );
               if (event.botId !== stream.botId) throw new PeerTransportError("invalid_response");
-              // Every connection opens with a snapshot; only later frames prove it stays up.
+              // Every fresh connection opens with a snapshot; later or replayed frames prove it stays up.
               if (event.type !== "snapshot") failures = 0;
-              if (event.type === "closed") closed = true;
-              else if (event.type !== "snapshot") reopened = 0;
+              if (event.type === "closed") {
+                closed = true;
+                stream.lastEventId = undefined;
+              } else {
+                if (event.type !== "snapshot") reopened = 0;
+                stream.lastEventId = cursorForFrame(parsedFrame.id, event.epoch, event.seq);
+              }
               if (event.type === "resync") {
                 // Newer than this Mac understands: read the whole session again.
                 this.options.broadcast(PEER_BOT_SESSION_CHANNEL, {
@@ -247,8 +273,8 @@ export class PeerBotSessionStreams {
         if (failure !== undefined) throw failure;
         if (end.reason === "capped") continue;
         // The host ended the stream: the session closed (a reset or a reopen)
-        // or the connection dropped. A new connection starts from a snapshot;
-        // after a clean close the session is already open again.
+        // or the connection dropped. A new connection starts from a snapshot
+        // after a close, or resumes from its cursor after a transient drop.
         if (closed && reopened++ < 2) continue;
         this.setState(stream, "waiting");
         failures += 1;
@@ -256,10 +282,17 @@ export class PeerBotSessionStreams {
       } catch (error) {
         const cause = failure ?? error;
         if (!alive()) return;
-        if (!connection.current()) continue;
-        if (connection.fail(cause)) continue;
+        if (!connection.current()) {
+          stream.lastEventId = undefined;
+          continue;
+        }
+        if (connection.fail(cause)) {
+          stream.lastEventId = undefined;
+          continue;
+        }
         if (refused(cause, 409)) {
           // The session was closing while this attached: try again shortly.
+          stream.lastEventId = undefined;
           this.setState(stream, "waiting");
           failures += 1;
           await this.wait(stream, this.options.backoff(failures));

@@ -1439,3 +1439,96 @@ test("a page whose entries this Mac can't show still moves Load older past them"
   assert.equal(skipped.olderCursor, "h3", "the next page starts before the entries left out");
   assert.equal(skipped.hasOlder, true);
 });
+
+test("mounting a new Bot chat skips transport.read() when the stream starts waiting, and reads when joining a streaming stream", async () => {
+  // 1. Newly created / waiting stream: opening SSE snapshot populates the view with zero HTTP reads.
+  const waiting = fakeTransport([session()]);
+  waiting.transport.subscribe = async () => ({ subscriptionId: "sub_wait", state: "waiting" });
+  const followerA = new RemoteBotSessionFollower(waiting.transport, "host_a", "bot_1");
+  followerA.start();
+  await settle();
+  assert.equal(waiting.reads(), 0, "no duplicate HTTP read when stream starts waiting");
+  assert.equal(followerA.getState().stream, "waiting");
+  assert.equal(followerA.getState().view, null);
+
+  waiting.state("streaming");
+  waiting.push(
+    event(4, {
+      type: "snapshot",
+      payload: { session: session({ seq: 4 }) },
+    }),
+  );
+  assert.equal(waiting.reads(), 0, "opening SSE snapshot satisfies initial mount");
+  assert.equal(followerA.getState().view?.snapshot.entries.length, 2);
+  followerA.stop();
+
+  // 2. Already-streaming shared stream: follower calls transport.read() once after subscribe resolves.
+  const streaming = fakeTransport([session()]);
+  const followerB = new RemoteBotSessionFollower(streaming.transport, "host_a", "bot_1");
+  followerB.start();
+  await settle();
+  assert.equal(streaming.reads(), 1, "joining an already-streaming stream reads once");
+  assert.equal(followerB.getState().view?.snapshot.entries.length, 2);
+  followerB.stop();
+});
+
+test("a capped reconnect delivering a state or delta frame does not trigger rereadCarried()", async () => {
+  const message = (id: string, text: string) => ({
+    type: "message" as const,
+    id,
+    role: "assistant" as const,
+    text,
+  });
+  let olderCalls = 0;
+  const fake = fakeTransport([
+    session({
+      seq: 5,
+      hasOlder: true,
+      entries: [message("m3", "Three"), message("m4", "Four")],
+    }),
+  ]);
+  fake.transport.older = async () => {
+    olderCalls += 1;
+    return {
+      ok: true,
+      value: {
+        botId: "bot_1",
+        epoch: "e1",
+        entries: [message("m1", "One"), message("m2", "Two")],
+        hasOlder: false,
+      },
+    };
+  };
+  const follower = new RemoteBotSessionFollower(fake.transport, "host_a", "bot_1");
+  follower.start();
+  await settle();
+  assert.equal(olderCalls, 0);
+
+  // User loads one older page so carried older history exists.
+  await follower.loadOlder();
+  assert.equal(olderCalls, 1);
+  assert.deepEqual(
+    follower.getState().view?.snapshot.entries.map((entry) => entry.id),
+    ["m1", "m2", "m3", "m4"],
+  );
+
+  // Capped reconnect when caught up: host sends a state frame at seq 5 (same seq).
+  fake.push(event(5, { type: "state", payload: { state: "idle", interrupted: false } }));
+  await settle();
+  assert.equal(olderCalls, 1, "caught-up state frame must not re-read carried pages");
+
+  // Capped reconnect with a delta frame at seq 6: applies cleanly without re-reading carried pages.
+  fake.push(
+    event(6, {
+      type: "entry",
+      payload: { entry: message("m5", "Five") },
+    }),
+  );
+  await settle();
+  assert.equal(olderCalls, 1, "delta frame must not re-read carried pages");
+  assert.deepEqual(
+    follower.getState().view?.snapshot.entries.map((entry) => entry.id),
+    ["m1", "m2", "m3", "m4", "m5"],
+  );
+  follower.stop();
+});
