@@ -301,14 +301,14 @@ function ProviderSubpage({
         <ChevronLeft className="size-4" />
         {backLabel}
       </Button>
-      <header className="settings-page-heading px-1">
-        <h1
+      <header className="mb-5 px-1">
+        <h2
           ref={headingRef}
           tabIndex={-1}
-          className="text-heading1 font-semibold text-primary outline-none"
+          className="text-heading2 font-semibold text-primary outline-none"
         >
           {title}
-        </h1>
+        </h2>
         <Text as="p" variant="regular" color="secondary" className="mt-1 max-w-xl">
           {description}
         </Text>
@@ -1634,15 +1634,15 @@ export function WebSearchSettings() {
 
   return (
     <div>
-      <header className="settings-page-heading flex items-start justify-between gap-4 px-1">
+      <header className="mb-5 flex items-start justify-between gap-4 px-1">
         <div className="min-w-0">
-          <Text as="h1" variant="heading1">
+          <Text as="h2" variant="heading2">
             Web Search
           </Text>
           <Text
             id="web-search-master-description"
             as="p"
-            variant="regular"
+            variant="small"
             color="secondary"
             className="mt-1 max-w-xl leading-relaxed"
           >

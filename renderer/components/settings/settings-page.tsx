@@ -22,13 +22,21 @@ export function SettingsPage({
   title,
   description,
   heading = true,
+  headingRef,
   children,
-}: React.PropsWithChildren<{ title: string; description: string; heading?: boolean }>) {
+}: React.PropsWithChildren<{
+  title: string;
+  description: string;
+  heading?: boolean;
+  headingRef?: React.Ref<HTMLHeadingElement>;
+}>) {
   return (
     <div className="settings-page">
       {heading ? (
         <header className="settings-page-heading">
-          <h1>{title}</h1>
+          <h1 ref={headingRef} tabIndex={-1} className="outline-none">
+            {title}
+          </h1>
           <p>{description}</p>
         </header>
       ) : null}

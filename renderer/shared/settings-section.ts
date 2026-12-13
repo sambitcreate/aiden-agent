@@ -509,43 +509,27 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   },
 ];
 
-export type SettingsGroup =
-  | "Models & Context"
-  | "Capabilities"
-  | "Autonomy & Devices"
-  | "Voice & Connections"
-  | "App";
+export type SettingsGroup = "Models & AI" | "Tools & Extensions" | "Automation & Devices" | "App";
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  "Models & Context",
-  "Capabilities",
-  "Autonomy & Devices",
-  "Voice & Connections",
+  "Models & AI",
+  "Tools & Extensions",
+  "Automation & Devices",
   "App",
 ];
 
 export type SettingsPageId =
-  | "providers"
-  | "agentSlider"
-  | "limits"
+  | "models"
   | "subagents"
-  | "skills"
-  | "mcp"
-  | "hooks"
-  | "websearch"
-  | "imageGeneration"
   | "memory"
-  | "approvals"
-  | "scheduledTasks"
-  | "computers"
-  | "botBubbles"
-  | "simulator"
+  | "skillsConnectors"
+  | "webMedia"
   | "voiceSpeech"
+  | "approvals"
+  | "devicesBots"
   | "connections"
-  | "appearance"
-  | "shortcut"
-  | "storage"
-  | "about";
+  | "preferences"
+  | "storageAbout";
 
 export type SettingsPageEntry = {
   id: SettingsPageId;
@@ -559,63 +543,69 @@ export type SettingsPageEntry = {
 
 /** The sidebar. `section` stays the only URL state; these pages group sections into tabs. */
 export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
-  { id: "providers", title: "Providers", group: "Models & Context", tabs: ["providers"] },
-  { id: "agentSlider", title: "Agent Slider", group: "Models & Context", tabs: ["agentSlider"] },
-  { id: "limits", title: "Context & Limits", group: "Models & Context", tabs: ["limits"] },
+  {
+    id: "models",
+    title: "Models & Providers",
+    group: "Models & AI",
+    tabs: ["providers", "agentSlider", "limits"],
+  },
   {
     id: "subagents",
     title: "Subagents",
-    group: "Models & Context",
+    group: "Models & AI",
     tabs: ["subagentModels", "subagents", "subagentWatchdog"],
   },
-  { id: "skills", title: "Skills", group: "Capabilities", tabs: ["skills"] },
-  { id: "mcp", title: "Connectors", group: "Capabilities", tabs: ["mcp"] },
-  { id: "hooks", title: "Hooks", group: "Capabilities", tabs: ["hooks"] },
-  { id: "websearch", title: "Web Search", group: "Capabilities", tabs: ["websearch"] },
+  { id: "memory", title: "Memory", group: "Models & AI", tabs: ["memory"] },
   {
-    id: "imageGeneration",
-    title: "Image Generation",
-    group: "Capabilities",
-    tabs: ["imageGeneration"],
-  },
-  { id: "memory", title: "Memory", group: "Capabilities", tabs: ["memory"] },
-  {
-    id: "approvals",
-    title: "Approvals",
-    group: "Autonomy & Devices",
-    tabs: ["approvals", "appControls"],
-    anchors: ["bots"],
+    id: "skillsConnectors",
+    title: "Skills & Connectors",
+    group: "Tools & Extensions",
+    tabs: ["skills", "mcp", "hooks"],
   },
   {
-    id: "scheduledTasks",
-    title: "Scheduled tasks",
-    group: "Autonomy & Devices",
-    tabs: ["scheduledTasks"],
+    id: "webMedia",
+    title: "Web & Media",
+    group: "Tools & Extensions",
+    tabs: ["websearch", "imageGeneration"],
   },
-  {
-    id: "computers",
-    title: "Computers & VMs",
-    group: "Autonomy & Devices",
-    tabs: ["computerUse", "botComputers"],
-  },
-  { id: "botBubbles", title: "Bots", group: "Autonomy & Devices", tabs: ["botBubbles"] },
-  { id: "simulator", title: "Simulator", group: "Autonomy & Devices", tabs: ["simulator"] },
   {
     id: "voiceSpeech",
     title: "Voice & Speech",
-    group: "Voice & Connections",
+    group: "Tools & Extensions",
     tabs: ["voice", "tts", "geminiLive"],
+  },
+  {
+    id: "approvals",
+    title: "Approvals & Automation",
+    group: "Automation & Devices",
+    tabs: ["approvals", "appControls", "scheduledTasks"],
+    anchors: ["bots"],
+  },
+  {
+    id: "devicesBots",
+    title: "Devices & Bots",
+    group: "Automation & Devices",
+    tabs: ["computerUse", "botComputers", "botBubbles", "simulator"],
   },
   {
     id: "connections",
     title: "Connections",
-    group: "Voice & Connections",
+    group: "Automation & Devices",
     tabs: ["remoteAccess", "peerHosts", "otherApps"],
   },
-  { id: "appearance", title: "Appearance", group: "App", tabs: ["appearance"], anchors: ["links"] },
-  { id: "shortcut", title: "Keyboard shortcuts", group: "App", tabs: ["shortcut"] },
-  { id: "storage", title: "Storage", group: "App", tabs: ["storage"] },
-  { id: "about", title: "About", group: "App", tabs: ["about"] },
+  {
+    id: "preferences",
+    title: "Preferences",
+    group: "App",
+    tabs: ["appearance", "shortcut"],
+    anchors: ["links"],
+  },
+  {
+    id: "storageAbout",
+    title: "Storage & About",
+    group: "App",
+    tabs: ["storage", "about"],
+  },
 ];
 
 /** The host features that hide sections. */

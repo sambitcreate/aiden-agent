@@ -364,7 +364,7 @@ test("with no hooks the page explains them in one line and offers Add hook; AIDE
     1,
     "one Add hook, in the page heading",
   );
-  assert.ok(screen.getByRole("heading", { level: 1, name: "Hooks" }));
+  assert.ok(screen.getByRole("heading", { level: 2, name: "Hooks" }));
 });
 
 test("the first read shows a skeleton under the heading, and Add hook waits for the hook service", async () => {
@@ -374,7 +374,7 @@ test("the first read shows a skeleton under the heading, and Add hook waits for 
   });
   mount(overview(), { "hooks:list": () => pending });
   await screen.findByRole("status", { name: "Reading your hooks" });
-  screen.getByRole("heading", { level: 1, name: "Hooks" });
+  screen.getByRole("heading", { level: 2, name: "Hooks" });
   assert.equal(screen.getByRole("button", { name: "Add hook" }).hasAttribute("disabled"), true);
   answer(overview());
   await screen.findByText("No hooks yet");

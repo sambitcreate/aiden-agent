@@ -30,7 +30,6 @@ import { hooksApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { HookScriptCoverage } from "../hook-script-coverage";
-import { SettingsPageHeading } from "./settings-page";
 import { cn } from "../../lib/ui-utils";
 import {
   groupHooksByScope,
@@ -1215,27 +1214,18 @@ export interface HooksSettingsViewProps {
   children?: React.ReactNode;
 }
 
-/** The page's one heading, with Add hook trailing it as on Connectors and Providers. */
+/** The tab's content header, with Add hook trailing it. */
 function HooksHeading({ canAdd, onAdd }: { canAdd: boolean; onAdd: () => void }) {
   return (
-    <SettingsPageHeading
-      as="header"
-      title="Hooks"
-      description="Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it."
-      descriptionAs="p"
-      actions={
-        <Button
-          variant="filled"
-          size="small"
-          className="shrink-0"
-          disabled={!canAdd}
-          onClick={onAdd}
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          Add hook
-        </Button>
-      }
-    />
+    <div className="mb-5 flex items-center justify-between gap-4 px-1">
+      <Text as="h2" variant="heading2">
+        Hooks
+      </Text>
+      <Button variant="filled" size="small" className="shrink-0" disabled={!canAdd} onClick={onAdd}>
+        <Plus className="size-4" aria-hidden="true" />
+        Add hook
+      </Button>
+    </div>
   );
 }
 
