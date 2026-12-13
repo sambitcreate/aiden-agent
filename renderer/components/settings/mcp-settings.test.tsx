@@ -2106,9 +2106,25 @@ test("Umami Analytics sets up on Umami Cloud or Self-hosted and normalizes bare 
   // Switch to Self-hosted: Server address appears directly and help links update.
   fireEvent.click(selfHostedRadio);
   await waitFor(() => assert.equal(selfHostedRadio.getAttribute("aria-checked"), "true"));
-  const urlInput = within(dialog).getByPlaceholderText(
-    "https://analytics.example.com/mcp",
-  ) as HTMLInputElement;
+  const urlInput = within(dialog).getByRole("textbox", {
+    name: "Server address",
+  }) as HTMLInputElement;
+  assert.equal(urlInput.placeholder, "https://analytics.example.com/mcp");
+  const urlDescribedBy = urlInput.getAttribute("aria-describedby") ?? "";
+  assert.ok(
+    urlDescribedBy
+      .split(/\s+/u)
+      .some((id) => Boolean(document.getElementById(id)?.textContent?.trim())),
+    "Server address input is described by its Field description",
+  );
+  const nameInput = within(dialog).getByRole("textbox", {
+    name: "Name",
+    hidden: true,
+  }) as HTMLInputElement;
+  assert.ok(
+    document.querySelector(`label[for="${nameInput.id}"]`)?.textContent === "Name",
+    "Name input is wired to its Field label",
+  );
   assert.equal(
     within(dialog)
       .getByRole("link", { name: /How to create a self-hosted API key/u })

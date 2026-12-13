@@ -2,10 +2,11 @@ import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { emitBotTestNotification, installBotTestIpc } from "../../main/bots/test-dom";
 import { createBotTestQueryClient } from "../../main/bots/test-providers";
+import { TooltipProvider } from "../ui";
 import type { HookListing, HookProposal, HooksOverview } from "../../shared/hooks-settings";
 
 registerHooks({
@@ -110,9 +111,11 @@ function mount(
     ...handlers,
   });
   render(
-    <QueryClientProvider client={createBotTestQueryClient()}>
-      <HooksSettings />
-    </QueryClientProvider>,
+    <TooltipProvider delayDuration={0}>
+      <QueryClientProvider client={createBotTestQueryClient()}>
+        <HooksSettings />
+      </QueryClientProvider>
+    </TooltipProvider>,
   );
   const callsTo = (channel: string) =>
     calls.filter((call) => call.channel === channel).map((call) => call.args);
@@ -538,7 +541,35 @@ test("the detail sheet tests only on the Test press, and asks first for a hook t
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lint on edit" }));
   const sheet = await screen.findByRole("dialog");
-  within(sheet).getByText(digest("b").slice(0, 12));
+  const digestButton = within(sheet).getByRole("button", {
+    name: `Copy full digest ${digest("b")}`,
+  });
+  assert.equal(digestButton.textContent, digest("b").slice(0, 12));
+  assert.equal(digestButton.hasAttribute("title"), false);
+  const copied: string[] = [];
+  const originalClipboard = navigator.clipboard;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copied.push(text);
+      },
+    },
+  });
+  try {
+    act(() => digestButton.focus());
+    const tooltip = await screen.findByRole("tooltip");
+    assert.equal(tooltip.textContent, digest("b"));
+    fireEvent.keyDown(digestButton, { key: "Escape" });
+    await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
+    fireEvent.click(digestButton);
+    await waitFor(() => assert.deepEqual(copied, [digest("b")]));
+  } finally {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: originalClipboard,
+    });
+  }
   within(sheet).getByText("From the repo’s .aiden/hooks.json");
   assert.deepEqual(callsTo("hooks:test"), [], "opening the sheet runs nothing");
   fireEvent.click(within(sheet).getByRole("button", { name: "Test" }));

@@ -80,11 +80,95 @@ export function Button({
   );
 }
 
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+
+interface RegisteredFieldControl {
+  key: string;
+  id?: string;
+}
+
+interface FieldControlContextValue {
+  controlId: string;
+  labelId?: string;
+  descriptionId?: string;
+  controlCount: number;
+  singleControlKey?: string;
+  registerControl: (key: string, id?: string) => () => void;
+}
+
+const FieldControlContext = React.createContext<FieldControlContextValue | null>(null);
+
+function mergeDescribedBy(
+  explicit: string | undefined,
+  fallback: string | undefined,
+): string | undefined {
+  if (!fallback) return explicit;
+  if (!explicit) return fallback;
+  const tokens = explicit.trim().split(/\s+/u).filter(Boolean);
+  if (tokens.includes(fallback)) return explicit;
+  return [...tokens, fallback].join(" ");
+}
+
+/**
+ * Connects a single labelable form control (`Input`, `Textarea`, `SelectTrigger`, `Switch`)
+ * to its enclosing `Field` label and description unless the caller provides explicit overrides.
+ */
+export function useFieldControl(props: {
+  id?: string;
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+  "aria-describedby"?: string;
+}): {
+  id?: string;
+  "aria-labelledby"?: string;
+  "aria-describedby"?: string;
+} {
+  const field = React.useContext(FieldControlContext);
+  const controlKey = React.useId();
+
+  useIsomorphicLayoutEffect(() => {
+    if (!field) return undefined;
+    return field.registerControl(controlKey, props.id);
+  }, [field, controlKey, props.id]);
+
+  if (!field) {
+    return {
+      id: props.id,
+      "aria-labelledby": props["aria-labelledby"],
+      "aria-describedby": props["aria-describedby"],
+    };
+  }
+
+  const isSingleControl = field.singleControlKey === controlKey;
+  const isMultiControl = field.controlCount > 1;
+  const hasExplicitLabel =
+    props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
+
+  return {
+    id: props.id ?? (isSingleControl ? field.controlId : undefined),
+    "aria-labelledby":
+      props["aria-labelledby"] ??
+      (!hasExplicitLabel && !isMultiControl ? field.labelId : undefined),
+    "aria-describedby": mergeDescribedBy(props["aria-describedby"], field.descriptionId),
+  };
+}
+
 export function Input({
   className,
   ref,
+  id,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: React.InputHTMLAttributes<HTMLInputElement> & { ref?: React.Ref<HTMLInputElement> }) {
+  const fieldProps = useFieldControl({
+    id,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
+  });
   return (
     <input
       ref={ref}
@@ -93,6 +177,10 @@ export function Input({
         className,
       )}
       {...props}
+      id={fieldProps.id}
+      aria-label={ariaLabel}
+      aria-labelledby={fieldProps["aria-labelledby"]}
+      aria-describedby={fieldProps["aria-describedby"]}
     />
   );
 }
@@ -102,7 +190,22 @@ type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
   density?: "default" | "compact";
 };
 
-export function Textarea({ className, density = "default", ref, ...props }: TextareaProps) {
+export function Textarea({
+  className,
+  density = "default",
+  ref,
+  id,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
+  ...props
+}: TextareaProps) {
+  const fieldProps = useFieldControl({
+    id,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
+  });
   return (
     <textarea
       ref={ref}
@@ -112,6 +215,10 @@ export function Textarea({ className, density = "default", ref, ...props }: Text
         className,
       )}
       {...props}
+      id={fieldProps.id}
+      aria-label={ariaLabel}
+      aria-labelledby={fieldProps["aria-labelledby"]}
+      aria-describedby={fieldProps["aria-describedby"]}
     />
   );
 }
@@ -354,6 +461,24 @@ export function FieldSet({
   );
 }
 
+function hasInteractiveElement(node: React.ReactNode): boolean {
+  if (Array.isArray(node)) return node.some(hasInteractiveElement);
+  if (!React.isValidElement(node)) return false;
+  const type = node.type;
+  if (
+    type === "button" ||
+    type === "a" ||
+    type === "input" ||
+    type === "select" ||
+    type === "textarea" ||
+    type === Button
+  ) {
+    return true;
+  }
+  const props = node.props as { children?: React.ReactNode };
+  return props.children !== undefined && hasInteractiveElement(props.children);
+}
+
 export function Field({
   label,
   hint,
@@ -369,40 +494,91 @@ export function Field({
   orientation?: "horizontal" | "vertical";
   className?: string;
 }>) {
+  const controlId = React.useId();
   const labelId = React.useId();
   const descriptionId = React.useId();
+  const [registeredControls, setRegisteredControls] = React.useState<RegisteredFieldControl[]>([]);
+
+  const registerControl = React.useCallback((key: string, id?: string) => {
+    setRegisteredControls((prev) => {
+      const existing = prev.find((entry) => entry.key === key);
+      if (existing && existing.id === id) return prev;
+      return existing
+        ? prev.map((entry) => (entry.key === key ? { key, id } : entry))
+        : [...prev, { key, id }];
+    });
+    return () => {
+      setRegisteredControls((prev) => prev.filter((entry) => entry.key !== key));
+    };
+  }, []);
+
+  const singleControl = registeredControls.length === 1 ? registeredControls[0] : undefined;
+  const canRenderLabelElement = Boolean(singleControl) && !hasInteractiveElement(label);
+  const fieldContext = React.useMemo<FieldControlContextValue>(
+    () => ({
+      controlId,
+      labelId: label ? labelId : undefined,
+      descriptionId: description ? descriptionId : undefined,
+      controlCount: registeredControls.length,
+      singleControlKey: singleControl?.key,
+      registerControl,
+    }),
+    [
+      controlId,
+      label,
+      labelId,
+      description,
+      descriptionId,
+      registeredControls.length,
+      singleControl?.key,
+      registerControl,
+    ],
+  );
+
   return (
-    <div
-      role={label ? "group" : undefined}
-      aria-labelledby={label ? labelId : undefined}
-      aria-describedby={description ? descriptionId : undefined}
-      className={cn(
-        "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
-        orientation === "horizontal"
-          ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:grid-cols-1 @max-[540px]:items-start @max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:has-[[role=switch]]:items-center @max-[540px]:gap-2"
-          : "flex flex-col gap-3",
-        className,
-      )}
-    >
-      {label || description || orientation === "horizontal" ? (
-        <div className="min-w-0">
-          {label ? (
-            <div className="flex items-center gap-1.5">
-              <div id={labelId} className="min-w-0 text-strong text-primary">
-                {label}
+    <FieldControlContext.Provider value={fieldContext}>
+      <div
+        role={label ? "group" : undefined}
+        aria-labelledby={label ? labelId : undefined}
+        aria-describedby={description ? descriptionId : undefined}
+        className={cn(
+          "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
+          orientation === "horizontal"
+            ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:grid-cols-1 @max-[540px]:items-start @max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:has-[[role=switch]]:items-center @max-[540px]:gap-2"
+            : "flex flex-col gap-3",
+          className,
+        )}
+      >
+        {label || description || orientation === "horizontal" ? (
+          <div className="min-w-0">
+            {label ? (
+              <div className="flex items-center gap-1.5">
+                {canRenderLabelElement && singleControl ? (
+                  <label
+                    htmlFor={singleControl.id ?? controlId}
+                    id={labelId}
+                    className="min-w-0 text-strong text-primary"
+                  >
+                    {label}
+                  </label>
+                ) : (
+                  <div id={labelId} className="min-w-0 text-strong text-primary">
+                    {label}
+                  </div>
+                )}
+                {hint}
               </div>
-              {hint}
-            </div>
-          ) : null}
-          {description ? (
-            <div id={descriptionId} className="mt-0.5 max-w-[34rem] text-small text-secondary">
-              {description}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      <div className="settings-field-control min-w-0">{children}</div>
-    </div>
+            ) : null}
+            {description ? (
+              <div id={descriptionId} className="mt-0.5 max-w-[34rem] text-small text-secondary">
+                {description}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="settings-field-control min-w-0">{children}</div>
+      </div>
+    </FieldControlContext.Provider>
   );
 }
 

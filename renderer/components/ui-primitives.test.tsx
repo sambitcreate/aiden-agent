@@ -12,6 +12,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  Field,
   FieldRowButton,
   FieldSet,
   Input,
@@ -26,6 +27,7 @@ import {
   Switch,
   Text,
   Textarea,
+  Tooltip,
   TooltipProvider,
 } from "./ui";
 import { ListSearchField } from "./list-search-field";
@@ -39,7 +41,6 @@ import {
   Slider,
   Stat,
   Tabs,
-  Tooltip,
 } from "./ui-primitives";
 
 afterEach(() => cleanup());
@@ -427,4 +428,72 @@ test("Badge compact size, Status error, Text scale variants, and Tooltip content
     tooltip.closest("[data-slot='tooltip-content']")?.getAttribute("data-slot"),
     "tooltip-content",
   );
+});
+
+test("Field wires label, id, and merged description via context for single controls and falls back to div for groups", () => {
+  render(
+    <div>
+      <Field label="Name" description="Shown in your connector list.">
+        <Input defaultValue="Umami Analytics" aria-describedby="extra-hint" />
+      </Field>
+      <span id="extra-hint">Extra hint</span>
+
+      <Field label="Notes" description="Optional details.">
+        <Textarea defaultValue="Hello" />
+      </Field>
+
+      <Field label="Region" description="Closest cluster.">
+        <Select defaultValue="us">
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+        </Select>
+      </Field>
+
+      <Field label="Auto-sync" description="Sync on startup.">
+        <Switch />
+      </Field>
+
+      <Field label="Custom" description="Preserves explicit attributes.">
+        <Input id="explicit-id" aria-label="Override name" />
+      </Field>
+
+      <Field label="Range" description="Two inputs stay a group.">
+        <Input aria-label="Min" />
+        <Input aria-label="Max" />
+      </Field>
+    </div>,
+  );
+
+  const nameInput = screen.getByRole("textbox", { name: "Name" });
+  assert.equal(nameInput.tagName, "INPUT");
+  const nameLabel = document.querySelector(`label[for="${nameInput.id}"]`);
+  assert.equal(nameLabel?.textContent, "Name");
+  const nameDescribedBy = (nameInput.getAttribute("aria-describedby") ?? "").split(/\s+/u);
+  assert.equal(nameDescribedBy.includes("extra-hint"), true);
+  assert.ok(
+    nameDescribedBy.some(
+      (id) => document.getElementById(id)?.textContent === "Shown in your connector list.",
+    ),
+  );
+
+  const notesTextarea = screen.getByRole("textbox", { name: "Notes" });
+  assert.equal(notesTextarea.tagName, "TEXTAREA");
+  assert.equal(document.querySelector(`label[for="${notesTextarea.id}"]`)?.textContent, "Notes");
+
+  const regionTrigger = screen.getByRole("combobox", { name: "Region" });
+  assert.equal(document.querySelector(`label[for="${regionTrigger.id}"]`)?.textContent, "Region");
+
+  const syncSwitch = screen.getByRole("switch", { name: "Auto-sync" });
+  assert.equal(document.querySelector(`label[for="${syncSwitch.id}"]`)?.textContent, "Auto-sync");
+
+  const customInput = screen.getByRole("textbox", { name: "Override name" });
+  assert.equal(customInput.id, "explicit-id");
+  assert.equal(customInput.hasAttribute("aria-labelledby"), false);
+  assert.equal(document.querySelector('label[for="explicit-id"]')?.textContent, "Custom");
+
+  const rangeGroup = screen.getByRole("group", { name: "Range" });
+  assert.equal(rangeGroup.querySelector("label"), null);
+  assert.equal(screen.getByRole("textbox", { name: "Min" }).id, "");
+  assert.equal(screen.getByRole("textbox", { name: "Max" }).id, "");
 });

@@ -1,12 +1,24 @@
+import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
-import test from "node:test";
+import { afterEach, test } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderDom,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
+import { TooltipProvider } from "../ui";
 import { WebSearchKeyPoolList, webSearchKeyPoolEntryStatus } from "./web-search-key-pool";
 import type {
   WebSearchKeyPoolRendererEntry,
   WebSearchKeyPoolRendererState,
 } from "../../shared/web-search-key-pool";
+
+afterEach(cleanup);
 
 const NOW = 1_000_000;
 const noop = () => undefined;
@@ -25,14 +37,16 @@ function state(entries: WebSearchKeyPoolRendererEntry[]): WebSearchKeyPoolRender
 
 function render(entries: WebSearchKeyPoolRendererEntry[]) {
   const html = renderToStaticMarkup(
-    <WebSearchKeyPoolList
-      providerLabel="Tavily"
-      state={state(entries)}
-      now={NOW}
-      onMove={noop}
-      onRemove={noop}
-      onResetCooldown={noop}
-    />,
+    <TooltipProvider>
+      <WebSearchKeyPoolList
+        providerLabel="Tavily"
+        state={state(entries)}
+        now={NOW}
+        onMove={noop}
+        onRemove={noop}
+        onResetCooldown={noop}
+      />
+    </TooltipProvider>,
   );
   return html;
 }
@@ -95,4 +109,40 @@ test("an empty pool explains how to add a key", () => {
 test("an expired cooldown is shown as active again without a refresh from main", () => {
   const expired = entry("a", "Key", { reason: "quota", until: NOW - 1 });
   assert.deepEqual(webSearchKeyPoolEntryStatus(expired, NOW), { label: "Active", color: "green" });
+});
+
+test("key pool actions expose keyboard focus tooltips without native title and hide decorative icons", async () => {
+  renderDom(
+    <TooltipProvider delayDuration={0}>
+      <WebSearchKeyPoolList
+        providerLabel="Tavily"
+        state={state([
+          entry("primary", "Personal", { reason: "quota", until: NOW + 45_000 }),
+          entry("backup", "Backup"),
+        ])}
+        now={NOW}
+        onMove={noop}
+        onRemove={noop}
+        onResetCooldown={noop}
+      />
+    </TooltipProvider>,
+  );
+
+  for (const button of screen.getAllByRole("button")) {
+    assert.equal(button.hasAttribute("title"), false);
+    for (const icon of button.querySelectorAll("svg")) {
+      assert.equal(icon.getAttribute("aria-hidden"), "true");
+    }
+  }
+
+  const retryButton = screen.getByRole("button", { name: "Retry Personal now" });
+  act(() => retryButton.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, "Clear the cooldown so the next search may use this key");
+  fireEvent.keyDown(retryButton, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
+
+  const removeButton = screen.getByRole("button", { name: "Remove Personal" });
+  act(() => removeButton.focus());
+  assert.equal((await screen.findByRole("tooltip")).textContent, "Remove key");
 });
