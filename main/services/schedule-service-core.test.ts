@@ -3,10 +3,11 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test, { type TestContext } from "node:test";
-import { scheduledJobs, type Cron } from "croner";
 import {
+  CATCH_UP_STAGGER_MS,
   createCatchUpQueue,
   createScheduleServiceCore,
+  WALL_CLOCK_MAX_SLICE_MS,
   type ScheduledRunTrigger,
 } from "./schedule-service-core.js";
 import { assertScheduledScriptBinding, bindScheduledScript } from "./schedule-script.js";
@@ -120,12 +121,17 @@ async function addTask(store: ReturnType<typeof harness>["store"]) {
 const mockedClocks = new WeakSet<TestContext>();
 
 /**
- * Cron fires a job only once its next fire time arrives, and an automatic run
- * never claims a future fire: move the mocked clock to that time, then fire.
+ * Move the mocked clock to a task's persisted `nextRunAt` and reconcile via the
+ * wall-clock scheduler (never calling croner `job.trigger()`).
  */
-function fireWhenDue(t: TestContext, job: Cron): Promise<void> {
-  const due = job.nextRun()?.getTime();
-  if (due !== undefined && due > Date.now()) {
+async function advanceToDueAndReconcile(
+  t: TestContext,
+  testbed: ReturnType<typeof harness>,
+  taskId: string,
+): Promise<void> {
+  const due = (await testbed.store.get(taskId))?.nextRunAt;
+  assert.ok(due !== undefined, `expected scheduled nextRunAt for ${taskId}`);
+  if (due > Date.now()) {
     if (mockedClocks.has(t)) {
       t.mock.timers.setTime(due);
     } else {
@@ -133,7 +139,7 @@ function fireWhenDue(t: TestContext, job: Cron): Promise<void> {
       mockedClocks.add(t);
     }
   }
-  return job.trigger();
+  testbed.service.resume();
 }
 
 test("global kill switch cancels and settles live runs without deleting or pausing tasks", async () => {
@@ -188,16 +194,17 @@ for (const action of ["pause", "remove"] as const) {
       (await testbed.store.get(task.id))!.updatedAt > previousRevision,
       "settling the cancelled run advances the persisted runtime revision",
     );
-    const rearmed = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`);
-    assert.ok(rearmed, "the rejected operation must leave a live Cron");
+    assert.ok(
+      (await testbed.store.get(task.id))!.nextRunAt !== undefined,
+      "the rejected operation must keep nextRunAt armed",
+    );
     admitted = new Promise<void>((resolve) => {
       signalStart = resolve;
     });
-    const completion = fireWhenDue(t, rearmed);
+    await advanceToDueAndReconcile(t, testbed, task.id);
     await admitted;
-    assert.equal(testbed.hasPending(task.id), true, "the rearmed Cron must still execute");
+    assert.equal(testbed.hasPending(task.id), true, "the rearmed schedule must still execute");
     await testbed.service.stopAndSettle();
-    await completion;
   });
 }
 
@@ -502,7 +509,7 @@ test("rolling back a pause keeps the run that settled during cancellation", asyn
   assert.equal(current.lastResult, "blocked");
   assert.equal(current.lastRunAt, settled.finishedAt);
   assert.equal((await h.store.runs(task.id))[0]?.id, settled.id);
-  assert.ok(scheduledJobs.some((entry) => entry.name === `scheduled:${task.id}`));
+  assert.ok(current.nextRunAt !== undefined, "rolled back pause keeps nextRunAt scheduled");
 });
 
 test("a cancelled pause leaves a newer runtime revision in place", async (t) => {
@@ -760,56 +767,42 @@ test("stopping while startup stages a missed-run claim preserves its due time", 
   assert.equal(testbed.hasPending(task.id), false);
 });
 
-for (const boundary of ["lookup", "run publication", "runtime publication"] as const) {
-  test(`obsolete Cron errors cannot publish after restart during ${boundary}`, async (t) => {
+for (const boundary of ["run publication", "runtime publication"] as const) {
+  test(`obsolete automatic execution errors cannot publish after restart during ${boundary}`, async (t) => {
     const testbed = harness();
     t.after(() => testbed.service.stop());
     const task = await addTask(testbed.store);
+    testbed.execution.run = async () => {
+      throw new Error("obsolete scheduler failure");
+    };
     await testbed.service.start();
-    const job = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-    const catchError = job.options.catch;
-    assert.equal(typeof catchError, "function");
-    if (typeof catchError !== "function") return;
     const entered = deferred<void>();
     const release = deferred<void>();
-    if (boundary === "lookup") {
-      const get = testbed.store.get.bind(testbed.store);
-      let hold = true;
-      testbed.store.get = async (id) => {
-        const latest = await get(id);
-        if (hold) {
-          hold = false;
-          entered.resolve();
-          await release.promise;
-        }
-        return latest;
-      };
-    } else if (boundary === "run publication") {
+    if (boundary === "run publication") {
       testbed.runPersistence.beforeCommit = async () => {
         entered.resolve();
         await release.promise;
       };
     } else {
       testbed.taskPersistence.beforeCommit = async (draft) => {
-        if ((draft[0] as ScheduledTask).lastError === "obsolete cron failure") {
+        if ((draft[0] as ScheduledTask).lastError === "obsolete scheduler failure") {
           entered.resolve();
           await release.promise;
         }
       };
     }
-    const recording = Promise.resolve(catchError(new Error("obsolete cron failure"), job));
+    await advanceToDueAndReconcile(t, testbed, task.id);
     await entered.promise;
     testbed.service.stop();
     await testbed.service.start();
     const newer = await testbed.store.updateRuntime(task.id, {
       lastResult: "success",
       lastRunAt: Date.now(),
-      chatId: "newer-cron-chat",
+      chatId: "newer-scheduler-chat",
     });
     const broadcasts = testbed.broadcasts.length;
     release.resolve();
-    await recording;
-    await new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 
     assert.deepEqual(await testbed.store.get(task.id), newer);
     assert.equal(testbed.broadcasts.length, broadcasts);
@@ -820,37 +813,38 @@ for (const boundary of ["lookup", "run publication", "runtime publication"] as c
   });
 }
 
-test("a current Cron error still records and broadcasts the failure", async (t) => {
+test("a current automatic execution error still records and broadcasts the failure", async (t) => {
   const testbed = harness();
   t.after(() => testbed.service.stop());
   const task = await addTask(testbed.store);
+  testbed.execution.run = async () => {
+    throw new Error("current scheduler failure");
+  };
   await testbed.service.start();
-  const job = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-  const catchError = job.options.catch;
-  assert.equal(typeof catchError, "function");
-  if (typeof catchError !== "function") return;
-  await catchError(new Error("current cron failure"), job);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal((await testbed.store.get(task.id))?.lastError, "current cron failure");
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal((await testbed.store.get(task.id))?.lastError, "current scheduler failure");
   assert.equal((await testbed.store.runs(task.id)).length, 1);
   assert.deepEqual(testbed.broadcasts[testbed.broadcasts.length - 1], { taskId: task.id });
 });
 
-test("an error from a replaced Cron job cannot update the current task", async (t) => {
+test("an error from a replaced schedule cannot update the current task", async (t) => {
   const testbed = harness();
   t.after(() => testbed.service.stop());
   const task = await addTask(testbed.store);
+  const failRun = deferred<ScheduledRun>();
+  testbed.execution.run = () => failRun.promise;
   await testbed.service.start();
-  const oldJob = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-  const catchError = oldJob.options.catch;
-  assert.equal(typeof catchError, "function");
-  if (typeof catchError !== "function") return;
-  await testbed.service.pause(task.id);
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(testbed.service.isRunning(task.id), true);
+
+  const pausing = testbed.service.pause(task.id);
+  failRun.reject(new Error("replaced schedule failure"));
+  await pausing;
   const resumed = await testbed.service.resume(task.id);
   const broadcasts = testbed.broadcasts.length;
-
-  await catchError(new Error("replaced cron failure"), oldJob);
-  await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(await testbed.store.get(task.id), resumed);
   assert.deepEqual(await testbed.store.runs(task.id), []);
@@ -926,22 +920,20 @@ test("cancelling a catch-up claim leaves the durable missed-run timestamp unchan
   assert.deepEqual(testbed.errors, []);
 });
 
-test("a current Cron trigger still claims and executes the scheduled task", async (t) => {
+test("a current wall-clock trigger still claims and executes the scheduled task", async (t) => {
   const testbed = harness();
   t.after(() => testbed.service.stop());
   const task = await addTask(testbed.store);
   await testbed.service.start();
   const before = (await testbed.store.get(task.id))!;
-  const job = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-  const triggering = fireWhenDue(t, job);
-  await new Promise((resolve) => setImmediate(resolve));
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(testbed.hasPending(task.id), true);
   const claimed = (await testbed.store.get(task.id))!;
   assert.ok(claimed.updatedAt > before.updatedAt);
   assert.ok(claimed.nextRunAt! > Date.now());
-  testbed.service.stop();
-  await triggering;
+  await testbed.service.stopAndSettle();
   assert.deepEqual(testbed.errors, []);
 });
 
@@ -961,62 +953,48 @@ test("explicit manual runs still work while scheduling and the task are paused",
   assert.equal((await run).result, "blocked");
 });
 
-for (const staleOnArrival of [true, false]) {
-  test(`replacement Cron can run when predecessor ${staleOnArrival ? "arrives stale" : "loses ownership during lookup"}`, async (t) => {
-    const testbed = harness();
-    t.after(() => testbed.service.stop());
-    const task = await addTask(testbed.store);
-    await testbed.service.start();
-    const oldJob = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-    const entered = deferred<void>();
-    const release = deferred<void>();
-    const get = testbed.store.get.bind(testbed.store);
-    let invokingOld = false;
-    let oldLookups = 0;
-    testbed.store.get = async (id) => {
-      const hold = invokingOld;
-      const latest = await get(id);
-      if (hold) {
-        oldLookups += 1;
-        entered.resolve();
-        await release.promise;
-      }
-      return latest;
-    };
-    if (staleOnArrival) await testbed.service.resume(task.id);
-    invokingOld = true;
-    const obsolete = fireWhenDue(t, oldJob);
-    invokingOld = false;
-    if (!staleOnArrival) {
-      await entered.promise;
-      assert.throws(() => testbed.service.runNow(task.id), /already running/u);
-      await testbed.service.resume(task.id);
+test("replacement schedule can run when predecessor loses ownership during lookup", async (t) => {
+  const testbed = harness();
+  t.after(() => testbed.service.stop());
+  const task = await addTask(testbed.store);
+  await testbed.service.start();
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  const get = testbed.store.get.bind(testbed.store);
+  let holdFirst = true;
+  testbed.store.get = async (id) => {
+    const latest = await get(id);
+    if (holdFirst && testbed.service.isRunning(task.id)) {
+      holdFirst = false;
+      entered.resolve();
+      await release.promise;
     }
-    const currentJob = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-    const current = fireWhenDue(t, currentJob);
-    await new Promise((resolve) => setImmediate(resolve));
+    return latest;
+  };
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  await entered.promise;
+  assert.throws(() => testbed.service.runNow(task.id), /already running/u);
+  await testbed.service.resume(task.id);
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 
-    assert.equal(
-      testbed.hasPending(task.id),
-      true,
-      "obsolete lookup must not block replacement execution",
-    );
-    release.resolve();
-    await obsolete;
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      testbed.service.isRunning(task.id),
-      true,
-      "obsolete cleanup must preserve the replacement slot",
-    );
-    assert.throws(() => testbed.service.runNow(task.id), /already running/u);
-    assert.deepEqual(testbed.errors, []);
-    assert.deepEqual(await testbed.store.runs(task.id), []);
-    if (staleOnArrival) assert.equal(oldLookups, 0);
-    testbed.service.stop();
-    await current;
-  });
-}
+  assert.equal(
+    testbed.hasPending(task.id),
+    true,
+    "obsolete lookup must not block replacement execution",
+  );
+  release.resolve();
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    testbed.service.isRunning(task.id),
+    true,
+    "obsolete cleanup must preserve the replacement slot",
+  );
+  assert.throws(() => testbed.service.runNow(task.id), /already running/u);
+  assert.deepEqual(testbed.errors, []);
+  assert.deepEqual(await testbed.store.runs(task.id), []);
+  await testbed.service.stopAndSettle();
+});
 
 test("delayed workspace cancellation cannot cancel a replacement run through the old slot", async (t) => {
   const testbed = harness();
@@ -1030,31 +1008,29 @@ test("delayed workspace cancellation cannot cancel a replacement run through the
     prompt: "Summarize changes.",
   });
   await testbed.service.start();
-  const oldJob = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
   const entered = deferred<void>();
   const release = deferred<void>();
   const get = testbed.store.get.bind(testbed.store);
   let hold = true;
   testbed.store.get = async (id) => {
     const latest = await get(id);
-    if (hold) {
+    if (hold && testbed.service.isRunning(task.id)) {
       hold = false;
       entered.resolve();
       await release.promise;
     }
     return latest;
   };
-  const obsolete = fireWhenDue(t, oldJob);
+  await advanceToDueAndReconcile(t, testbed, task.id);
   await entered.promise;
   const cancelling = testbed.service.cancelWorkspace("workspace-handoff");
   await new Promise((resolve) => setImmediate(resolve));
   await testbed.service.resumeWorkspace("workspace-handoff");
-  const currentJob = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-  const current = fireWhenDue(t, currentJob);
-  await new Promise((resolve) => setImmediate(resolve));
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(testbed.hasPending(task.id), true);
   release.resolve();
-  await Promise.all([obsolete, cancelling]);
+  await cancelling;
 
   assert.equal(
     testbed.hasPending(task.id),
@@ -1064,27 +1040,24 @@ test("delayed workspace cancellation cannot cancel a replacement run through the
   assert.equal(testbed.service.isRunning(task.id), true);
   assert.deepEqual(testbed.errors, []);
   assert.deepEqual(await testbed.store.runs(task.id), []);
-  testbed.service.stop();
-  await current;
+  await testbed.service.stopAndSettle();
 });
 
-test("a replaced job keeps its run slot once execution has started", async (t) => {
+test("a replaced schedule keeps its run slot once execution has started", async (t) => {
   const testbed = harness();
   t.after(() => testbed.service.stop());
   const task = await addTask(testbed.store);
   await testbed.service.start();
-  const job = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-  const running = fireWhenDue(t, job);
-  await new Promise((resolve) => setImmediate(resolve));
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(testbed.hasPending(task.id), true);
   await testbed.service.resume(task.id);
   assert.throws(() => testbed.service.runNow(task.id), /already running/u);
   assert.equal(testbed.hasPending(task.id), true);
-  testbed.service.stop();
-  await running;
+  await testbed.service.stopAndSettle();
 });
 
-test("a pending manual run keeps its reservation when Cron ownership changes", async (t) => {
+test("a pending manual run keeps its reservation when schedule ownership changes", async (t) => {
   const testbed = harness();
   t.after(() => testbed.service.stop());
   const task = await addTask(testbed.store);
@@ -1113,12 +1086,11 @@ test("a pending manual run keeps its reservation when Cron ownership changes", a
   await running;
 });
 
-test("replacement Cron reclaims an obsolete pending claim without stale publication or cleanup", async (t) => {
+test("replacement schedule reclaims an obsolete pending claim without stale publication or cleanup", async (t) => {
   const testbed = harness();
   t.after(() => testbed.service.stop());
   const task = await addTask(testbed.store);
   await testbed.service.start();
-  const oldJob = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
   const entered = deferred<void>();
   const release = deferred<void>();
   let hold = true;
@@ -1129,32 +1101,30 @@ test("replacement Cron reclaims an obsolete pending claim without stale publicat
       await release.promise;
     }
   };
-  const obsolete = fireWhenDue(t, oldJob);
+  await advanceToDueAndReconcile(t, testbed, task.id);
   await entered.promise;
   await testbed.service.resume(task.id);
-  const currentJob = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-  const current = fireWhenDue(t, currentJob);
-  await new Promise((resolve) => setImmediate(resolve));
+  await advanceToDueAndReconcile(t, testbed, task.id);
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(testbed.hasPending(task.id), true);
   const newer = await testbed.store.get(task.id);
   release.resolve();
-  await obsolete;
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(await testbed.store.get(task.id), newer);
   assert.equal(testbed.service.isRunning(task.id), true);
   assert.equal(testbed.hasPending(task.id), true);
   assert.deepEqual(testbed.errors, []);
   assert.deepEqual(await testbed.store.runs(task.id), []);
-  testbed.service.stop();
-  await current;
+  await testbed.service.stopAndSettle();
 });
 
-for (const automaticSource of ["Cron", "startup catch-up"] as const) {
+for (const automaticSource of ["wall-clock", "startup catch-up"] as const) {
   test(`${automaticSource} skips overlap with an active manual run without a synthetic failure`, async (t) => {
     const testbed = harness();
     t.after(() => testbed.service.stop());
     const task = await addTask(testbed.store);
-    if (automaticSource === "Cron") await testbed.service.start();
+    if (automaticSource === "wall-clock") await testbed.service.start();
     else await testbed.store.updateRuntime(task.id, { nextRunAt: Date.now() - 60_000 });
     const manual = testbed.service.runNow(task.id);
     await new Promise((resolve) => setImmediate(resolve));
@@ -1162,9 +1132,8 @@ for (const automaticSource of ["Cron", "startup catch-up"] as const) {
     const before = await testbed.store.get(task.id);
     const broadcasts = testbed.broadcasts.length;
 
-    if (automaticSource === "Cron") {
-      const job = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-      await job.trigger();
+    if (automaticSource === "wall-clock") {
+      await advanceToDueAndReconcile(t, testbed, task.id);
     } else {
       await testbed.service.start();
     }
@@ -1188,15 +1157,14 @@ for (const automaticSource of ["Cron", "startup catch-up"] as const) {
     testbed.execution.run = async () => {
       throw new Error("This scheduled task is already running.");
     };
-    if (automaticSource === "Cron") {
+    if (automaticSource === "wall-clock") {
       await testbed.service.start();
-      const job = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
-      await fireWhenDue(t, job);
+      await advanceToDueAndReconcile(t, testbed, task.id);
     } else {
       await testbed.store.updateRuntime(task.id, { nextRunAt: Date.now() - 60_000 });
       await testbed.service.start();
     }
-    await new Promise((resolve) => setImmediate(resolve));
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 
     const runs = await testbed.store.runs(task.id);
     assert.equal(runs.length, 1);
@@ -1271,8 +1239,8 @@ test("catch-up waits while deferred and resumes when re-evaluated; stale entries
   queue.clear();
 });
 
-test("a deferred startup catch-up does not re-run a fire the Cron already claimed", async (t) => {
-  // Yesterday's 09:00 fire was missed while the app was closed; it restarts at 08:59:59.
+test("lock-screen deferral holds overdue catch-up until unlock and never double-fires", async (t) => {
+  // Yesterday's 09:00 fire was missed while the app was closed; it restarts locked at 08:59:59.
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.UTC(2026, 0, 5, 8, 59, 59) });
   const store = createScheduleStore(
     new MemoryPersistence<unknown[]>([]),
@@ -1310,21 +1278,28 @@ test("a deferred startup catch-up does not re-run a fire the Cron already claime
   await store.updateRuntime(task.id, { nextRunAt: missedAt });
   await service.start();
 
-  // The screen is locked, so the catch-up waits while today's 09:00 fire lands.
+  // While the screen is locked, even across the next day's 09:00 boundary, nothing dispatches.
   t.mock.timers.tick(1_000);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(triggers.length, 1, "the Cron fire runs the task and claims the missed fire");
+  assert.equal(triggers.length, 0, "overdue catch-up stays deferred while the screen is locked");
+
+  // Unlocking reconciles and runs once, advancing nextRunAt to tomorrow 09:00.
+  locked = false;
+  service.resume();
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+
   const next = (await store.get(task.id))!.nextRunAt!;
   assert.equal(next, Date.UTC(2026, 0, 6, 9, 0));
 
-  locked = false;
+  // A redundant resume/reevaluate must not fire again or claim tomorrow's fire early.
   service.reevaluateCatchUp();
-  await new Promise((resolve) => setImmediate(resolve));
+  service.resume();
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(
     triggers.map((entry) => entry.trigger),
     [{ kind: "automatic", fireTime: missedAt }],
-    "the superseded catch-up must not run again or claim tomorrow's fire",
+    "unlock must run the missed fire once and never claim tomorrow's fire early",
   );
   assert.ok(
     triggers.every(({ trigger, at }) => trigger?.kind !== "automatic" || trigger.fireTime <= at),
@@ -1386,11 +1361,11 @@ function lateHarness(
     for (let index = 0; index < 20; index += 1)
       await new Promise((resolve) => setImmediate(resolve));
   };
-  const job = (taskId: string) => {
-    const jobs = scheduledJobs.filter((entry) => entry.name === `scheduled:${taskId}`);
-    return jobs[jobs.length - 1]!;
+  const fireDue = async () => {
+    service.resume();
+    await settle();
   };
-  return { store, service, ran, cards, errors, settle, job };
+  return { store, service, ran, cards, errors, settle, fireDue };
 }
 
 const JAN_5_9AM = Date.UTC(2026, 0, 5, 9, 0);
@@ -1433,10 +1408,9 @@ test("a chat task more than 12 hours late at startup records a skip and waits fo
   assert.equal(current?.enabled, true);
   assert.equal(current?.nextRunAt, JAN_5_9AM + 24 * HOUR);
 
-  // Its next time runs as usual.
+  // Its next time runs as usual on wake/clock arrival.
   t.mock.timers.setTime(JAN_5_9AM + 24 * HOUR);
-  await late.job(task.id).trigger();
-  await late.settle();
+  await late.fireDue();
   assert.deepEqual(late.ran, [{ kind: "automatic", fireTime: JAN_5_9AM + 24 * HOUR }]);
 });
 
@@ -1444,17 +1418,17 @@ for (const [hoursAsleep, runs] of [
   [4, true],
   [13, false],
 ] as const) {
-  test(`a chat task's timer waking ${hoursAsleep} hours after its time ${runs ? "still runs" : "records a skip"}`, async (t) => {
+  test(`a chat task waking ${hoursAsleep} hours after its time ${runs ? "still runs" : "records a skip"}`, async (t) => {
     const late = lateHarness(t, JAN_5_9AM - 60_000);
     const task = await addTask(late.store);
     assert.equal(task.nextRunAt, JAN_5_9AM);
     await late.service.start();
     await late.settle();
 
-    // The computer slept through 09:00; the timer fires when it wakes.
+    // The computer slept through 09:00 and resumes hours later.
+    late.service.suspend();
     t.mock.timers.setTime(JAN_5_9AM + hoursAsleep * HOUR);
-    await late.job(task.id).trigger();
-    await late.settle();
+    await late.fireDue();
 
     assert.deepEqual(late.ran, runs ? [{ kind: "automatic", fireTime: JAN_5_9AM }] : []);
     const [latest] = await late.store.runs(task.id);
@@ -1498,8 +1472,7 @@ test("three failed scheduled runs in a row pause a chat task with one card; turn
   await late.service.start();
   const fireNext = async () => {
     t.mock.timers.setTime((await late.store.get(task.id))!.nextRunAt!);
-    await late.job(task.id).trigger();
-    await late.settle();
+    await late.fireDue();
   };
 
   // A success in between breaks the run of failures.
@@ -1551,8 +1524,7 @@ test("failed runs you started by hand don't add to the count, but a refused run 
   await late.service.start();
   const fireNext = async () => {
     t.mock.timers.setTime((await late.store.get(task.id))!.nextRunAt!);
-    await late.job(task.id).trigger();
-    await late.settle();
+    await late.fireDue();
   };
   for (let index = 0; index < 2; index += 1) {
     t.mock.timers.setTime(Date.now() + 1_000);
@@ -1579,8 +1551,7 @@ test("turning a chat task off and on by hand starts a new count of failed runs",
   await late.service.start();
   const fireNext = async () => {
     t.mock.timers.setTime((await late.store.get(task.id))!.nextRunAt!);
-    await late.job(task.id).trigger();
-    await late.settle();
+    await late.fireDue();
   };
   await fireNext();
   await fireNext();
@@ -1654,8 +1625,9 @@ test("pause rolls back durable pause and rearms the cron job when caller aborts 
   };
 
   await assert.rejects(h.service.pause(task.id, { signal: controller.signal }), /cancelled/u);
-  assert.equal((await h.store.get(task.id))?.enabled, true);
-  assert.ok(scheduledJobs.some((job) => job.name === `scheduled:${task.id}`));
+  const restored = await h.store.get(task.id);
+  assert.equal(restored?.enabled, true);
+  assert.ok(restored?.nextRunAt !== undefined);
 });
 
 for (const kind of ["script task", "script watch"] as const) {
@@ -1758,4 +1730,301 @@ test("resuming a script task fails closed when no script check is wired", async 
   const llm = await addTask(testbed.store);
   await testbed.service.pause(llm.id);
   assert.equal((await testbed.service.resume(llm.id)).enabled, true);
+});
+
+test("OS suspend pauses timer arming and resume reconciles overdue recurring, one-shot, and pendingRoutineFires without restart", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 0);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const runs: Array<{ taskId: string; runId?: string; trigger?: ScheduledRunTrigger }> = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task, runId, trigger) => {
+        runs.push({ taskId: task.id, runId, trigger });
+        if (task.botId && runId) {
+          await store.settleRoutineFire(task.id, runId);
+        }
+        return {
+          id: runId ?? `run-${runs.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "ok",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  const recurring = await store.save({
+    name: "Morning recurring",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    prompt: "Check morning status.",
+  });
+  const oneShot = await store.save({
+    name: "One-shot reminder",
+    mode: "llm",
+    cron: "",
+    timezone: "UTC",
+    prompt: "Ping once.",
+    runAt: startMs + 30 * 60_000,
+  });
+  const botRoutine = await store.save({
+    botId: "bot-chef",
+    name: "Pending retry routine",
+    mode: "llm",
+    cron: "0 18 * * *",
+    timezone: "UTC",
+    routineSchedule: { kind: "daily", time: "18:00" },
+    prompt: "Check pending fire.",
+  });
+  const pendingFireTime = startMs + 45 * 60_000;
+  await store.updateRuntime(botRoutine.id, { nextRunAt: pendingFireTime });
+  await store.claimRoutineFire(botRoutine.id, pendingFireTime, Date.UTC(2026, 0, 5, 18, 0));
+
+  await service.start();
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await settle();
+  assert.equal(runs.length, 0, "nothing should fire before due times");
+
+  // Simulate OS sleep across all three due times.
+  service.suspend();
+  t.mock.timers.setTime(Date.UTC(2026, 0, 5, 10, 0));
+  t.mock.timers.tick(WALL_CLOCK_MAX_SLICE_MS * 2);
+  await settle();
+  assert.equal(runs.length, 0, "suspended scheduler must not fire timers while asleep");
+
+  // Simulate OS resume / unlock-screen without restarting the service.
+  service.resume();
+  await settle();
+  t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+  await settle();
+  t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+  await settle();
+
+  assert.deepEqual(
+    runs.map((entry) => entry.taskId).sort(),
+    [botRoutine.id, oneShot.id, recurring.id].sort(),
+    "resume must reconcile overdue recurring, one-shot, and pendingRoutineFires",
+  );
+  assert.equal((await store.get(recurring.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+  assert.equal((await store.get(oneShot.id))?.enabled, false);
+  assert.ok((await store.get(oneShot.id))?.completedAt !== undefined);
+  assert.deepEqual((await store.get(botRoutine.id))?.pendingRoutineFires ?? [], []);
+});
+
+test("silent wall-clock jump without a power event reconciles overdue tasks on the next 60-second slice", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 7, 0);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const ran: Array<{ taskId: string; trigger?: ScheduledRunTrigger }> = [];
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: async (task, _runId, trigger) => {
+        ran.push({ taskId: task.id, trigger });
+        return {
+          id: `run-${ran.length}`,
+          taskId: task.id,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "success",
+          output: "",
+        };
+      },
+      cancel: () => false,
+      cancelAll: () => undefined,
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stop());
+
+  const task = await addTask(store);
+  assert.equal(task.nextRunAt, Date.UTC(2026, 0, 5, 9, 0));
+  await service.start();
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(ran, []);
+
+  // Jump the system clock forward past 09:00 without any OS power event.
+  t.mock.timers.setTime(Date.UTC(2026, 0, 5, 10, 30));
+  t.mock.timers.tick(WALL_CLOCK_MAX_SLICE_MS);
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(ran, [
+    { taskId: task.id, trigger: { kind: "automatic", fireTime: Date.UTC(2026, 0, 5, 9, 0) } },
+  ]);
+  assert.equal((await store.get(task.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+});
+
+test("two slow turns in flight do not block a third overdue routine from claiming and starting after the stagger interval", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 0);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: startMs });
+  const store = createScheduleStore(
+    new MemoryPersistence<unknown[]>([]),
+    new MemoryPersistence<unknown[]>([]),
+  );
+  const startedOrder: string[] = [];
+  const inFlight = new Map<string, ReturnType<typeof deferred<ScheduledRun>>>();
+  const service = createScheduleServiceCore({
+    store,
+    execution: {
+      run: (task) => {
+        startedOrder.push(task.id);
+        const handle = deferred<ScheduledRun>();
+        inFlight.set(task.id, handle);
+        return handle.promise;
+      },
+      cancel: (taskId) => {
+        inFlight.get(taskId)?.resolve({
+          id: `cancelled-${taskId}`,
+          taskId,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+          result: "blocked",
+          output: "",
+          cancelled: true,
+        });
+        return inFlight.delete(taskId);
+      },
+      cancelAll: () => {
+        for (const [taskId, handle] of [...inFlight]) {
+          handle.resolve({
+            id: `cancelled-${taskId}`,
+            taskId,
+            startedAt: Date.now(),
+            finishedAt: Date.now(),
+            result: "blocked",
+            output: "",
+            cancelled: true,
+          });
+          inFlight.delete(taskId);
+        }
+      },
+    },
+    globallyEnabled: async () => true,
+    broadcast: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  });
+  t.after(() => service.stopAndSettle());
+
+  const first = await store.save({
+    botId: "bot-a",
+    name: "Slow routine 1",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    routineSchedule: { kind: "daily", time: "09:00" },
+    prompt: "Long research 1.",
+  });
+  const second = await store.save({
+    botId: "bot-b",
+    name: "Slow routine 2",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    routineSchedule: { kind: "daily", time: "09:00" },
+    prompt: "Long research 2.",
+  });
+  const third = await store.save({
+    botId: "bot-c",
+    name: "Fast status check",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    routineSchedule: { kind: "daily", time: "09:00" },
+    prompt: "Quick check.",
+  });
+
+  await service.start();
+  service.suspend();
+  t.mock.timers.setTime(Date.UTC(2026, 0, 5, 9, 5));
+  service.resume();
+
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  await settle();
+  assert.deepEqual(startedOrder, [first.id], "first overdue routine claims and starts immediately");
+  assert.equal((await store.get(first.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+
+  // Advance one stagger interval while first turn is still running.
+  t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+  await settle();
+  assert.deepEqual(startedOrder, [first.id, second.id]);
+  assert.equal((await store.get(second.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+
+  // Both slow turns remain in flight; third overdue routine still claims and starts after stagger.
+  assert.equal(service.isRunning(first.id), true);
+  assert.equal(service.isRunning(second.id), true);
+  t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+  await settle();
+  assert.deepEqual(
+    startedOrder,
+    [first.id, second.id, third.id],
+    "two slow turns in flight must not block a third overdue routine from admitting",
+  );
+  assert.equal((await store.get(third.id))?.nextRunAt, Date.UTC(2026, 0, 6, 9, 0));
+  assert.equal((await store.get(third.id))?.pendingRoutineFires?.length, 1);
+  assert.equal(service.isRunning(third.id), true);
+});
+
+test("waking days late records too_late for chat tasks while coalescing Bot routines to the latest due occurrence", async (t) => {
+  const startMs = Date.UTC(2026, 0, 5, 8, 0);
+  const late = lateHarness(t, startMs);
+  const chatTask = await addTask(late.store);
+  const botTask = await late.store.save({
+    botId: "bot-chef",
+    name: "Daily check",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    routineSchedule: { kind: "daily", time: "09:00" },
+    prompt: "Check the inbox.",
+  });
+  await late.service.start();
+  await late.settle();
+
+  // Sleep for 3 days + 14 hours: chat task is >12h late (most recent 09:00 was 14h ago),
+  // Bot routine coalesces missed occurrences to Jan 8 09:00.
+  late.service.suspend();
+  t.mock.timers.setTime(Date.UTC(2026, 0, 8, 23, 0));
+  late.service.resume();
+  await late.settle();
+  t.mock.timers.tick(CATCH_UP_STAGGER_MS);
+  await late.settle();
+
+  const [chatRun] = await late.store.runs(chatTask.id);
+  assert.equal(chatRun?.result, "skipped");
+  assert.equal(chatRun?.reason, "too_late");
+  assert.equal((await late.store.get(chatTask.id))?.nextRunAt, Date.UTC(2026, 0, 9, 9, 0));
+
+  assert.equal(late.ran.length, 1);
+  assert.deepEqual(late.ran[0], {
+    kind: "automatic",
+    fireTime: Date.UTC(2026, 0, 8, 9, 0),
+    routineTiming: { scheduledFor: Date.UTC(2026, 0, 8, 9, 0), timezone: "UTC" },
+  });
+  assert.equal((await late.store.get(botTask.id))?.nextRunAt, Date.UTC(2026, 0, 9, 9, 0));
 });

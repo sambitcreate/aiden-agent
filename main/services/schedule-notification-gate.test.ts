@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scheduledJobs } from "croner";
 import { SCHEDULED_TASK_TIME_LIMITS } from "../../renderer/shared/scheduled-task-trigger.js";
 import {
   createScheduledNotificationGate,
@@ -728,7 +727,7 @@ test("expired task records skipped (expired), cron finishing past expiresAt comp
   const finalRunTask = await store.save({
     name: "Last valid brief",
     mode: "llm",
-    cron: "0 9 * * *",
+    cron: "30 59 8 * * *",
     timezone: "UTC",
     prompt: "Check.",
     expiresAt: jan5At900 + 60_000,
@@ -737,27 +736,30 @@ test("expired task records skipped (expired), cron finishing past expiresAt comp
   const selfStopping = await store.save({
     name: "PR watcher",
     mode: "llm",
-    cron: "0 9 * * *",
+    cron: "0 10 * * *",
     timezone: "UTC",
     prompt: "Watch PR.",
   });
 
   await service.start();
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
 
-  // Trigger Task B at 09:00:00 (valid final run).
-  t.mock.timers.setTime(jan5At900);
-  const jobB = scheduledJobs.find((job) => job.name === `scheduled:${finalRunTask.id}`)!;
-  await jobB.trigger();
+  // Reconcile Task B at 08:59:30 (valid final run).
+  t.mock.timers.setTime(jan5At859 + 30_000);
+  service.resume();
+  await settle();
   assert.deepEqual(ranIds, [finalRunTask.id]);
   const updatedB = await store.get(finalRunTask.id);
   assert.equal(updatedB?.enabled, false);
   assert.equal(updatedB?.nextRunAt, undefined);
-  assert.equal(updatedB?.completedAt, jan5At900);
+  assert.equal(updatedB?.completedAt, jan5At859 + 30_000);
 
-  // Trigger Task A at 09:00:30 (past its 09:00:10 expiresAt).
+  // Reconcile Task A at 09:00:30 (past its 09:00:10 expiresAt).
   t.mock.timers.setTime(jan5At900 + 30_000);
-  const jobA = scheduledJobs.find((job) => job.name === `scheduled:${expiredTask.id}`)!;
-  await jobA.trigger();
+  service.resume();
+  await settle();
   assert.deepEqual(ranIds, [finalRunTask.id], "expired task must not execute");
   const updatedA = await store.get(expiredTask.id);
   assert.equal(updatedA?.enabled, false);
@@ -834,12 +836,15 @@ test("precheck_silent and silent runs never trigger 3-failure auto-pause", async
     precheck: { code: "return {};" },
   });
   await service.start();
-  const job = scheduledJobs.find((entry) => entry.name === `scheduled:${task.id}`)!;
 
   for (let i = 0; i < outcomes.length; i += 1) {
     const due = (await store.get(task.id))!.nextRunAt!;
     t.mock.timers.setTime(due);
-    await job.trigger();
+    service.resume();
+    for (let step = 0; step < 20; step += 1) {
+      if (!service.isRunning(task.id) && (await store.get(task.id))?.nextRunAt !== due) break;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   }
 
   assert.equal(
