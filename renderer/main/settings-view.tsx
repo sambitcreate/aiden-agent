@@ -8,6 +8,8 @@ import { Button, ScrollArea, Sidebar, SplitView } from "../components/ui";
 import { ListSearchField } from "../components/list-search-field";
 import {
   ChevronLeft,
+  Hash,
+  PanelTop,
   Server,
   Palette,
   Plug,
@@ -30,6 +32,8 @@ import {
   Webhook,
   Users,
 } from "lucide-react";
+import { MatchText } from "../components/match-text";
+import { titleRanges } from "../lib/text-match";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
@@ -72,11 +76,13 @@ import { SubagentModelsSettings } from "../components/settings/subagent-models-s
 import { SubagentWatchdogSettings } from "../components/settings/subagent-watchdog-settings";
 import {
   availableSettingsPages,
-  firstMatchingSettingsSection,
   isSettingsAnchor,
+  matchingSettingsSections,
   pageFor,
   resolveSettingsSection,
   SETTINGS_GROUPS,
+  settingsTabLabel,
+  type SettingsPageEntry,
   type SettingsPageId,
   type SettingsSection,
   settingsLocation,
@@ -117,6 +123,24 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   storage: <HardDrive className="size-5" />,
   about: <Info className="size-5" />,
 };
+
+/** Quiet context cues shown in search mode so similar page titles read clearly at a glance. */
+const SEARCH_SUBTITLES: Partial<Record<SettingsPageId, string>> = {
+  mcp: "MCP tools & integrations",
+  connections: "Paired devices & local apps",
+};
+
+interface SettingsSearchRow {
+  page: SettingsPageEntry;
+  targets: SettingsSection[];
+  showSubTargets: boolean;
+}
+
+interface SettingsSearchOption {
+  id: string;
+  pageId: SettingsPageId;
+  target: SettingsSection;
+}
 
 /** These pages draw their own heading. */
 const OWN_HEADING = new Set<SettingsPageId>([
@@ -262,6 +286,337 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   about: "App information, updates, and diagnostics.",
 });
 
+export interface SettingsSidebarProps {
+  pages: readonly SettingsPageEntry[];
+  activePage: SettingsPageEntry;
+  section: SettingsSection;
+  descriptions: Record<SettingsSection, string>;
+  onOpen: (next: SettingsSection) => void;
+  onBack: () => void;
+}
+
+export function SettingsSidebar({
+  pages,
+  activePage,
+  section,
+  descriptions,
+  onOpen,
+  onBack,
+}: SettingsSidebarProps) {
+  const [search, setSearch] = React.useState("");
+  const [activeOptionIndex, setActiveOptionIndex] = React.useState(0);
+  const listboxId = React.useId();
+
+  const query = search.trim().toLocaleLowerCase();
+  const isSearching = query.length > 0;
+  const rows: SettingsSearchRow[] = pages.flatMap((page) => {
+    const targets = matchingSettingsSections(page, query, (item) => descriptions[item]);
+    if (targets.length === 0) return [];
+    const showSubTargets =
+      isSearching &&
+      targets.some((target) => isSettingsAnchor(target) || settingsTabLabel(target) !== page.title);
+    return [{ page, targets, showSubTargets }];
+  });
+  const groupedRows = SETTINGS_GROUPS.map((group) => ({
+    group,
+    items: rows.filter((row) => row.page.group === group),
+  })).filter((entry) => entry.items.length > 0);
+  const searchOptions: SettingsSearchOption[] = isSearching
+    ? groupedRows.flatMap(({ items }) =>
+        items.flatMap(({ page, targets, showSubTargets }) =>
+          showSubTargets
+            ? targets.map((target) => ({
+                id: `${listboxId}-option-${page.id}-${target}`,
+                pageId: page.id,
+                target,
+              }))
+            : [
+                {
+                  id: `${listboxId}-option-${page.id}-${targets[0]!}`,
+                  pageId: page.id,
+                  target: targets[0]!,
+                },
+              ],
+        ),
+      )
+    : [];
+  const optionIndexByKey = new Map<string, number>();
+  searchOptions.forEach((option, index) => {
+    optionIndexByKey.set(`${option.pageId}:${option.target}`, index);
+  });
+  const clampedActiveIndex =
+    isSearching && searchOptions.length > 0
+      ? Math.min(activeOptionIndex, searchOptions.length - 1)
+      : -1;
+  const activeOption = clampedActiveIndex >= 0 ? searchOptions[clampedActiveIndex] : undefined;
+  const handleSearchChange = (next: string) => {
+    setSearch(next);
+    setActiveOptionIndex(0);
+  };
+
+  React.useEffect(() => {
+    if (!activeOption) return;
+    document.getElementById(activeOption.id)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeOption]);
+
+  const liveAnnouncement = !isSearching
+    ? ""
+    : searchOptions.length === 0
+      ? `No settings match “${search.trim()}”.`
+      : searchOptions.length === 1
+        ? "1 matching setting"
+        : `${searchOptions.length} matching settings`;
+
+  return (
+    <div className="flex min-h-full flex-col px-3 pb-4">
+      <Button
+        variant="transparent"
+        className="mb-2 min-h-10 justify-start gap-3 px-2 text-regular font-normal text-secondary"
+        onClick={onBack}
+      >
+        <ChevronLeft className="size-5 shrink-0" />
+        Back to app
+      </Button>
+
+      <div className="mb-4 flex min-h-10 items-center gap-3 px-2 text-primary">
+        <ListFilter className="size-5 shrink-0" />
+        <span className="text-large-strong font-medium">All settings</span>
+      </div>
+
+      <div
+        className="mb-6"
+        onKeyDownCapture={(event) => {
+          if (isEscapeKey(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            handleSearchChange("");
+            if (event.target instanceof HTMLElement) event.target.blur();
+            return;
+          }
+          if (!isSearching || searchOptions.length === 0) return;
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setActiveOptionIndex((current) => (current + 1) % searchOptions.length);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActiveOptionIndex(
+              (current) => (current - 1 + searchOptions.length) % searchOptions.length,
+            );
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            setActiveOptionIndex(0);
+          } else if (event.key === "End") {
+            event.preventDefault();
+            setActiveOptionIndex(searchOptions.length - 1);
+          } else if (event.key === "Enter" && activeOption) {
+            event.preventDefault();
+            onOpen(activeOption.target);
+          }
+        }}
+      >
+        <ListSearchField
+          noun="settings"
+          value={search}
+          onChange={handleSearchChange}
+          placeholder="Search settings…"
+          fullWidth
+          clearable
+          inputRole={isSearching ? "combobox" : undefined}
+          ariaAutocomplete={isSearching ? "list" : undefined}
+          ariaExpanded={isSearching ? searchOptions.length > 0 : undefined}
+          ariaControls={isSearching ? listboxId : undefined}
+          ariaActiveDescendant={activeOption?.id}
+        />
+      </div>
+
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {liveAnnouncement}
+      </div>
+
+      <nav aria-label="Settings" className="space-y-5">
+        {isSearching ? (
+          <div
+            id={listboxId}
+            role="listbox"
+            aria-label="Settings search results"
+            className="space-y-5"
+          >
+            {groupedRows.map(({ group, items }) => (
+              <div key={group} role="group" aria-label={group}>
+                <div className="mb-2 px-3 text-small-strong font-medium text-tertiary">{group}</div>
+                <div className="space-y-0.5">
+                  {items.map(({ page, targets, showSubTargets }) => {
+                    const subtitle = SEARCH_SUBTITLES[page.id];
+                    const titleMatchRanges = titleRanges(page.title, query);
+
+                    if (!showSubTargets) {
+                      const target = targets[0]!;
+                      const optionIndex = optionIndexByKey.get(`${page.id}:${target}`) ?? -1;
+                      const optionId = searchOptions[optionIndex]?.id;
+                      const isKeyboardActive = optionIndex === clampedActiveIndex;
+                      const selected = activePage.id === page.id;
+
+                      return (
+                        <button
+                          key={page.id}
+                          id={optionId}
+                          type="button"
+                          role="option"
+                          aria-selected={isKeyboardActive}
+                          aria-current={selected ? "page" : undefined}
+                          onMouseEnter={() => {
+                            if (optionIndex >= 0) setActiveOptionIndex(optionIndex);
+                          }}
+                          onClick={() => onOpen(target)}
+                          className={`flex min-h-10 w-full items-center gap-3 rounded-menu px-3 py-2 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection ${
+                            isKeyboardActive
+                              ? "bg-list-selection text-primary hover:bg-list-selection"
+                              : "text-primary"
+                          }`}
+                        >
+                          <span className="shrink-0 text-secondary">{NAV_ICONS[page.id]}</span>
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="min-w-0 truncate" title={page.title}>
+                              <MatchText text={page.title} ranges={titleMatchRanges} />
+                            </span>
+                            {subtitle ? (
+                              <span
+                                className="min-w-0 truncate text-small text-secondary"
+                                title={subtitle}
+                              >
+                                {subtitle}
+                              </span>
+                            ) : null}
+                          </span>
+                        </button>
+                      );
+                    }
+
+                    return (
+                      <div key={page.id} className="space-y-0.5">
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => onOpen(targets[0]!)}
+                          className="flex min-h-10 w-full items-center gap-3 rounded-menu px-3 py-2 text-left text-regular text-primary outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection"
+                        >
+                          <span className="shrink-0 text-secondary">{NAV_ICONS[page.id]}</span>
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="min-w-0 truncate" title={page.title}>
+                              <MatchText text={page.title} ranges={titleMatchRanges} />
+                            </span>
+                            {subtitle ? (
+                              <span
+                                className="min-w-0 truncate text-small text-secondary"
+                                title={subtitle}
+                              >
+                                {subtitle}
+                              </span>
+                            ) : null}
+                          </span>
+                        </button>
+                        <div className="space-y-0.5 pl-5">
+                          {targets.map((target) => {
+                            const optionIndex = optionIndexByKey.get(`${page.id}:${target}`) ?? -1;
+                            const optionId = searchOptions[optionIndex]?.id;
+                            const isKeyboardActive = optionIndex === clampedActiveIndex;
+                            const isCurrent = section === target;
+                            const label = settingsTabLabel(target);
+                            const isAnchor = isSettingsAnchor(target);
+
+                            return (
+                              <button
+                                key={target}
+                                id={optionId}
+                                type="button"
+                                role="option"
+                                aria-selected={isKeyboardActive}
+                                aria-current={isCurrent ? "page" : undefined}
+                                onMouseEnter={() => {
+                                  if (optionIndex >= 0) setActiveOptionIndex(optionIndex);
+                                }}
+                                onClick={() => onOpen(target)}
+                                className={`flex min-h-8 w-full items-center justify-between gap-2 rounded-menu px-2.5 py-1.5 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection ${
+                                  isKeyboardActive
+                                    ? "bg-list-selection text-primary hover:bg-list-selection"
+                                    : "text-primary"
+                                }`}
+                              >
+                                <span className="flex min-w-0 flex-1 items-center gap-2">
+                                  {isAnchor ? (
+                                    <Hash
+                                      aria-hidden="true"
+                                      className={`size-3.5 shrink-0 ${
+                                        isKeyboardActive ? "text-accent-text" : "text-tertiary"
+                                      }`}
+                                    />
+                                  ) : (
+                                    <PanelTop
+                                      aria-hidden="true"
+                                      className={`size-3.5 shrink-0 ${
+                                        isKeyboardActive ? "text-accent-text" : "text-tertiary"
+                                      }`}
+                                    />
+                                  )}
+                                  <span className="min-w-0 truncate" title={label}>
+                                    <MatchText text={label} ranges={titleRanges(label, query)} />
+                                  </span>
+                                </span>
+                                <span className="shrink-0 whitespace-nowrap text-mini text-tertiary">
+                                  {isAnchor ? "Section" : "Tab"}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          groupedRows.map(({ group, items }) => (
+            <div key={group}>
+              <div className="mb-2 px-3 text-small-strong font-medium text-tertiary">{group}</div>
+              <div className="space-y-0.5">
+                {items.map(({ page, targets }) => {
+                  const selected = activePage.id === page.id;
+                  return (
+                    <button
+                      key={page.id}
+                      type="button"
+                      aria-current={selected ? "page" : undefined}
+                      onClick={() => onOpen(targets[0]!)}
+                      className={`flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection ${
+                        selected
+                          ? "bg-list-selection text-primary hover:bg-list-selection"
+                          : "text-primary"
+                      }`}
+                    >
+                      <span className="shrink-0 text-secondary">{NAV_ICONS[page.id]}</span>
+                      <span className="min-w-0 truncate" title={page.title}>
+                        {page.title}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+
+        {rows.length === 0 ? (
+          <p className="px-3 py-2 text-small leading-relaxed text-tertiary">
+            No settings match “{search.trim()}”.
+          </p>
+        ) : null}
+      </nav>
+    </div>
+  );
+}
+
 export function SettingsView({ initialSection }: { initialSection?: SettingsSection }) {
   const router = useRouter();
   const navigate = useNavigate();
@@ -270,7 +625,6 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
     () => settingsDescriptions(localComputerNoun(capabilities.platform)),
     [capabilities.platform],
   );
-  const [search, setSearch] = React.useState("");
 
   // The location changes a moment before the page's search does, so for one render the page
   // still shows the last section under the next location. A request counts only for the
@@ -284,7 +638,6 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
     select: (location) =>
       location.search.section === initialSection ? (location.state.aidenSettingsOpen ?? 0) : 0,
   });
-  const query = search.trim().toLocaleLowerCase();
   const section = resolveSettingsSection(initialSection, capabilities);
   const anchor = React.useMemo(
     () =>
@@ -295,10 +648,6 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   );
   const pages = availableSettingsPages(capabilities);
   const activePage = pages.find((page) => page.id === pageFor(section).id)!;
-  const rows = pages.flatMap((page) => {
-    const target = firstMatchingSettingsSection(page, query, (item) => descriptions[item]);
-    return target ? [{ page, target }] : [];
-  });
   const open = (next: SettingsSection) =>
     void navigate({ ...settingsLocation(next), replace: true });
   const ActiveSection = CONTENT[section];
@@ -329,84 +678,14 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
             </SplitView.SidebarToggle>
           }
         >
-          <div className="flex min-h-full flex-col px-3 pb-4">
-            <Button
-              variant="transparent"
-              className="mb-2 min-h-10 justify-start gap-3 px-2 text-regular font-normal text-secondary"
-              onClick={() => router.history.back()}
-            >
-              <ChevronLeft className="size-5 shrink-0" />
-              Back to app
-            </Button>
-
-            <div className="mb-4 flex min-h-10 items-center gap-3 px-2 text-primary">
-              <ListFilter className="size-5 shrink-0" />
-              <span className="text-large-strong font-medium">All settings</span>
-            </div>
-
-            <div
-              className="mb-6"
-              onKeyDownCapture={(event) => {
-                if (isEscapeKey(event)) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setSearch("");
-                  if (event.target instanceof HTMLElement) event.target.blur();
-                }
-              }}
-            >
-              <ListSearchField
-                noun="settings"
-                value={search}
-                onChange={setSearch}
-                placeholder="Search settings…"
-                fullWidth
-                clearable
-              />
-            </div>
-
-            <nav aria-label="Settings" className="space-y-5">
-              {SETTINGS_GROUPS.map((group) => {
-                const items = rows.filter((row) => row.page.group === group);
-                if (items.length === 0) return null;
-
-                return (
-                  <div key={group}>
-                    <div className="mb-2 px-3 text-small-strong font-medium text-tertiary">
-                      {group}
-                    </div>
-                    <div className="space-y-0.5">
-                      {items.map(({ page, target }) => {
-                        const selected = activePage.id === page.id;
-                        return (
-                          <button
-                            key={page.id}
-                            type="button"
-                            aria-current={selected ? "page" : undefined}
-                            onClick={() => open(target)}
-                            className={`flex min-h-10 w-full items-center gap-3 px-3 py-2 text-left text-regular outline-none transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover active:bg-list-selection focus-visible:bg-list-selection ${
-                              selected
-                                ? "bg-list-selection text-primary hover:bg-list-selection"
-                                : "text-primary"
-                            }`}
-                          >
-                            <span className="shrink-0 text-secondary">{NAV_ICONS[page.id]}</span>
-                            <span className="min-w-0 truncate">{page.title}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {rows.length === 0 ? (
-                <p role="status" className="px-3 py-2 text-small leading-relaxed text-tertiary">
-                  No settings match “{search.trim()}”.
-                </p>
-              ) : null}
-            </nav>
-          </div>
+          <SettingsSidebar
+            pages={pages}
+            activePage={activePage}
+            section={section}
+            descriptions={descriptions}
+            onOpen={open}
+            onBack={() => router.history.back()}
+          />
         </Sidebar>
       }
     >

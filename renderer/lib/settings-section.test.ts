@@ -7,6 +7,7 @@ import {
   firstMatchingSettingsSection,
   isSettingsAnchor,
   matchesSettingsSearch,
+  matchingSettingsSections,
   pageFor,
   parseSettingsSearch,
   parseSettingsSection,
@@ -524,4 +525,44 @@ test("Bots → Bubbles is its own page under Autonomy & Devices, found by bubble
     false,
   );
   assert.equal(resolveSettingsSection("botBubbles", noBots), "providers");
+});
+
+test("matchingSettingsSections returns all matching tabs and anchors in priority order", () => {
+  const connections = pageFor("remoteAccess");
+  assert.deepEqual(matchingSettingsSections(connections, "connect"), [
+    "remoteAccess",
+    "otherApps",
+    "peerHosts",
+  ]);
+  assert.deepEqual(matchingSettingsSections(connections, "other devices"), ["peerHosts"]);
+  assert.deepEqual(matchingSettingsSections(connections, ""), ["remoteAccess"]);
+
+  const approvals = pageFor("approvals");
+  assert.deepEqual(matchingSettingsSections(approvals, "bot"), ["bots"]);
+  assert.deepEqual(matchingSettingsSections(approvals, "controls"), ["appControls"]);
+
+  const computers = pageFor("botComputers");
+  assert.deepEqual(matchingSettingsSections(computers, "bot"), ["botComputers"]);
+  assert.deepEqual(matchingSettingsSections(computers, "computers"), [
+    "botComputers",
+    "computerUse",
+  ]);
+
+  const appearance = pageFor("appearance");
+  assert.deepEqual(matchingSettingsSections(appearance, "open links"), ["links"]);
+
+  // Hidden capabilities never appear in matchingSettingsSections.
+  const intelComputers = availableSettingsPages(INTEL_MAC).find((page) => page.id === "computers")!;
+  assert.deepEqual(matchingSettingsSections(intelComputers, "lume"), []);
+
+  // firstMatchingSettingsSection always agrees with the first element of matchingSettingsSections.
+  for (const query of ["", "bot", "connect", "open links", "chat controls", "voice & speech"]) {
+    for (const page of availableSettingsPages(APPLE_SILICON)) {
+      assert.equal(
+        firstMatchingSettingsSection(page, query),
+        matchingSettingsSections(page, query)[0],
+        `${page.id} (${query})`,
+      );
+    }
+  }
 });

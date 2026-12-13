@@ -1568,6 +1568,7 @@
         "renderer/main/remote-chat-view.test.tsx",
         "renderer/main/remote-new-chat-view.test.tsx",
         "renderer/main/live-chat-controller.test.ts",
+        "renderer/main/settings-view.test.tsx",
         "renderer/main/studio-capability-route.test.tsx",
         "renderer/pill/pill-copied-notice.test.tsx",
         "renderer/pill/pill-error-notice.test.tsx",
