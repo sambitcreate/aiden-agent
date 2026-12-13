@@ -1,7 +1,6 @@
-// Short-lived loopback listener that receives the OAuth authorization code
-// (RFC 8252 native-app flow). Every MCP server shares one fixed redirect port,
-// so only one sign-in can wait in the browser at a time; a second one gets a
-// clear error naming the sign-in that holds the port.
+// Short-lived loopback listener that receives OAuth authorization codes
+// (RFC 8252 native-app flow). Multiple concurrent sign-ins share one fixed
+// redirect port and multiplex incoming `GET /callback` requests by `state`.
 //
 // The browser tab that delivered the code is answered only once the sign-in
 // has an outcome (`finish`), so it never says "Connected" before the code
@@ -9,6 +8,7 @@
 // failure page at once.
 
 import * as http from "node:http";
+import type * as net from "node:net";
 import { registerListeningPort } from "./loopback-ports.js";
 
 /** Outcome shown in the browser tab after the redirect. */
@@ -21,8 +21,9 @@ export interface McpOAuthLoopback {
   /** Answer the browser tab that delivered the code. Only the first answer counts. */
   finish(page: McpOAuthCallbackPage): void;
   /**
-   * Stop listening and free the port. A browser tab still waiting for an
-   * answer gets a failure page. Safe to call more than once.
+   * Release this sign-in attempt. A browser tab still waiting for an answer
+   * gets a failure page, and the shared listener closes once the last active
+   * attempt finishes, times out, or cancels. Safe to call more than once.
    */
   close(): void;
 }
@@ -31,22 +32,54 @@ export interface McpOAuthLoopbackOptions {
   /** 0 binds any free port (tests); the redirect URI then names the bound one. */
   port: number;
   redirectUri: string;
-  /** Names the sign-in in the error another sign-in sees while this one waits. */
+  /** Names the sign-in for diagnostics. */
   label: string;
   timeoutMs: number;
-  authorization: { callback(url: URL): { code: string } | { error: Error } };
-  /** Aborting rejects the pending code and frees the port at once. */
+  authorization: {
+    readonly state?: string;
+    callback(url: URL): { code: string } | { error: Error };
+  };
+  /** Aborting rejects the pending code and releases this attempt at once. */
   signal?: AbortSignal;
   host?: string;
   /** Browser page for an outcome; defaults to Aiden's page. */
   renderPage?: (page: McpOAuthCallbackPage) => string;
 }
 
-/** Process-wide owner of each loopback port: one waiting sign-in per port. */
-const holders = new Map<number, { label: string }>();
+interface LoopbackAttempt {
+  readonly label: string;
+  readonly state: string | undefined;
+  readonly authorization: McpOAuthLoopbackOptions["authorization"];
+  readonly render: (page: McpOAuthCallbackPage) => string;
+  deliver(url: URL, res: http.ServerResponse): boolean;
+  fail(error: Error): void;
+  close(): void;
+}
 
-export function mcpOAuthLoopbackHolder(port: number): string | undefined {
-  return holders.get(port)?.label;
+interface SharedLoopbackListener {
+  readonly key: string | undefined;
+  readonly server: http.Server;
+  readonly attempts: Set<LoopbackAttempt>;
+  readonly attemptsByState: Map<string, LoopbackAttempt>;
+  readonly unkeyedAttempts: Set<LoopbackAttempt>;
+  readonly ready: Promise<number>;
+  listening: boolean;
+  closed: boolean;
+  boundPort: number;
+  unregisterPort?: () => void;
+  releaseAttempt(attempt: LoopbackAttempt): void;
+}
+
+/** Reference-counted shared listeners keyed by `<bindHost>:<port>` for fixed ports. */
+const sharedListeners = new Map<string, SharedLoopbackListener>();
+
+export function mcpOAuthLoopbackHolder(port: number, host = "127.0.0.1"): string | undefined {
+  const listener = sharedListeners.get(`${host}:${port}`);
+  if (!listener) return undefined;
+  for (const attempt of listener.attempts) {
+    return attempt.label;
+  }
+  return undefined;
 }
 
 function abortReason(signal: AbortSignal): Error {
@@ -74,143 +107,284 @@ h1{font-size:17px;font-weight:600;margin:0 0 6px}p{font-size:13px;color:var(--te
 <body><div><h1>${title}</h1><p>${escapeHtml(detail)}</p></div></body></html>`;
 }
 
+function isAllowedLoopbackHostHeader(hostHeader: string | undefined, boundPort: number): boolean {
+  if (typeof hostHeader !== "string") return false;
+  const normalized = hostHeader.trim().toLowerCase();
+  return normalized === `127.0.0.1:${boundPort}` || normalized === `localhost:${boundPort}`;
+}
+
+function answerPage(
+  res: http.ServerResponse,
+  render: (page: McpOAuthCallbackPage) => string,
+  page: McpOAuthCallbackPage,
+): void {
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    connection: "close",
+  });
+  res.end(render(page));
+}
+
+function createSharedLoopbackListener(
+  port: number,
+  bindHost: string,
+  key: string | undefined,
+): SharedLoopbackListener {
+  let resolveReady!: (boundPort: number) => void;
+  let rejectReady!: (error: Error) => void;
+  const ready = new Promise<number>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  void ready.catch(() => undefined);
+
+  const shutdown = (): void => {
+    if (listener.closed) return;
+    listener.closed = true;
+    if (key !== undefined && sharedListeners.get(key) === listener) {
+      sharedListeners.delete(key);
+    }
+    listener.unregisterPort?.();
+    listener.unregisterPort = undefined;
+    if (listener.listening) {
+      // Stop listening now (the port is free at once); a tab still being
+      // answered gets its page before its connection closes.
+      server.close();
+      server.closeIdleConnections?.();
+      setTimeout(() => server.closeAllConnections?.(), 1_000).unref?.();
+    }
+  };
+
+  const server = http.createServer((req, res) => {
+    const rawHost = req.headers.host;
+    if (!isAllowedLoopbackHostHeader(rawHost, listener.boundPort)) {
+      res.writeHead(403, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+      res.end("Forbidden");
+      return;
+    }
+    const url = new URL(req.url ?? "/", `http://${rawHost!.trim().toLowerCase()}`);
+    if (req.method !== "GET" || url.pathname !== "/callback") {
+      res.writeHead(404, { connection: "close" });
+      res.end();
+      return;
+    }
+    const states = url.searchParams.getAll("state");
+    const matched =
+      states.length === 1 && states[0] ? listener.attemptsByState.get(states[0]) : undefined;
+    if (matched) {
+      if (matched.deliver(url, res)) return;
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+      res.end("Invalid OAuth callback. Return to the sign-in window and try again.");
+      return;
+    }
+    for (const candidate of [...listener.unkeyedAttempts]) {
+      if (candidate.deliver(url, res)) return;
+    }
+    res.writeHead(400, { "content-type": "text/plain; charset=utf-8", connection: "close" });
+    res.end("Invalid OAuth callback. Return to the sign-in window and try again.");
+  });
+
+  const listener: SharedLoopbackListener = {
+    key,
+    server,
+    attempts: new Set(),
+    attemptsByState: new Map(),
+    unkeyedAttempts: new Set(),
+    ready,
+    listening: false,
+    closed: false,
+    boundPort: port,
+    releaseAttempt(attempt) {
+      this.attempts.delete(attempt);
+      if (attempt.state !== undefined && this.attemptsByState.get(attempt.state) === attempt) {
+        this.attemptsByState.delete(attempt.state);
+      }
+      this.unkeyedAttempts.delete(attempt);
+      if (this.attempts.size === 0) {
+        shutdown();
+      }
+    },
+  };
+
+  server.once("error", (err: NodeJS.ErrnoException) => {
+    if (listener.listening) return;
+    const error =
+      err.code === "EADDRINUSE"
+        ? new Error(
+            `Port ${port} is in use by another app, so the sign-in callback cannot be received. Close whatever is using it and try again.`,
+          )
+        : err;
+    shutdown();
+    rejectReady(error);
+  });
+
+  server.listen(port, bindHost, () => {
+    listener.listening = true;
+    listener.boundPort = (server.address() as net.AddressInfo).port;
+    if (listener.closed || listener.attempts.size === 0) {
+      listener.closed = true;
+      if (key !== undefined && sharedListeners.get(key) === listener) {
+        sharedListeners.delete(key);
+      }
+      server.close();
+      resolveReady(listener.boundPort);
+      return;
+    }
+    listener.unregisterPort = registerListeningPort(server);
+    // A socket error after listen (for example the interface going away)
+    // ends active sign-ins instead of crashing the main process.
+    server.on("error", (error: Error) => {
+      const active = [...listener.attempts];
+      shutdown();
+      for (const attempt of active) {
+        attempt.fail(error);
+        attempt.close();
+      }
+    });
+    resolveReady(listener.boundPort);
+  });
+
+  if (key !== undefined) {
+    sharedListeners.set(key, listener);
+  }
+  return listener;
+}
+
 export function startMcpOAuthLoopback(options: McpOAuthLoopbackOptions): Promise<McpOAuthLoopback> {
   const { port } = options;
-  let redirectUri = options.redirectUri;
+  const bindHost = options.host ?? "127.0.0.1";
   const render = options.renderPage ?? mcpOAuthCallbackPageHtml;
   if (options.signal?.aborted) return Promise.reject(abortReason(options.signal));
-  const holder = holders.get(port)?.label;
-  if (holder !== undefined) {
-    return Promise.reject(
-      new Error(
-        `Another sign-in (“${holder}”) is waiting in your browser. Finish or cancel it, then try again.`,
-      ),
-    );
+
+  const key = port > 0 ? `${bindHost}:${port}` : undefined;
+  let listener = key !== undefined ? sharedListeners.get(key) : undefined;
+  if (!listener || listener.closed) {
+    listener = createSharedLoopbackListener(port, bindHost, key);
   }
-  const ownership = { label: options.label };
-  holders.set(port, ownership);
 
-  return new Promise((resolve, reject) => {
-    let resolveCode!: (code: string) => void;
-    let rejectCode!: (error: Error) => void;
-    const codePromise = new Promise<string>((res, rej) => {
-      resolveCode = res;
-      rejectCode = rej;
-    });
-    // The callback can arrive while the initial transport is still settling.
-    void codePromise.catch(() => undefined);
+  let resolveCode!: (code: string) => void;
+  let rejectCode!: (error: Error) => void;
+  const codePromise = new Promise<string>((res, rej) => {
+    resolveCode = res;
+    rejectCode = rej;
+  });
+  // The callback can arrive while the initial transport is still settling.
+  void codePromise.catch(() => undefined);
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let closed = false;
-    let listening = false;
-    /** The browser request that delivered the code, answered by `finish`. */
-    let waiting: http.ServerResponse | undefined;
-    let answered = false;
-    let unregisterPort: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  /** The browser request that delivered the code, answered by `finish`. */
+  let waiting: http.ServerResponse | undefined;
+  let answered = false;
 
-    const answer = (res: http.ServerResponse, page: McpOAuthCallbackPage): void => {
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        connection: "close",
-      });
-      res.end(render(page));
-    };
+  const finish = (page: McpOAuthCallbackPage): void => {
+    if (answered) return;
+    answered = true;
+    const res = waiting;
+    waiting = undefined;
+    if (res && !res.writableEnded) answerPage(res, render, page);
+  };
 
-    const finish = (page: McpOAuthCallbackPage): void => {
-      if (answered) return;
-      answered = true;
-      const res = waiting;
-      waiting = undefined;
-      if (res && !res.writableEnded) answer(res, page);
-    };
-
-    const server = http.createServer((req, res) => {
-      const url = new URL(req.url ?? "/", redirectUri);
-      if (req.method !== "GET" || url.pathname !== "/callback") {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
+  const attempt: LoopbackAttempt = {
+    label: options.label,
+    state: options.authorization.state,
+    authorization: options.authorization,
+    render,
+    deliver(url, res) {
+      if (closed || answered || waiting) return false;
       let callback: ReturnType<McpOAuthLoopbackOptions["authorization"]["callback"]>;
       try {
         callback = options.authorization.callback(url);
       } catch {
-        res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
-        res.end("Invalid OAuth callback. Return to the sign-in window and try again.");
-        return;
+        return false;
       }
+      if (attempt.state !== undefined && listener.attemptsByState.get(attempt.state) === attempt) {
+        listener.attemptsByState.delete(attempt.state);
+      }
+      listener.unkeyedAttempts.delete(attempt);
       if ("error" in callback) {
         answered = true;
-        answer(res, { ok: false, message: callback.error.message });
+        answerPage(res, render, { ok: false, message: callback.error.message });
         rejectCode(callback.error);
-        return;
+        return true;
       }
       waiting = res;
       resolveCode(callback.code);
-    });
-
-    const close = (): void => {
+      return true;
+    },
+    fail(error) {
+      rejectCode(error);
+    },
+    close() {
       if (closed) return;
       closed = true;
       if (timer) clearTimeout(timer);
       options.signal?.removeEventListener("abort", onAbort);
-      if (holders.get(port) === ownership) holders.delete(port);
       finish({ ok: false, message: UNFINISHED });
-      unregisterPort?.();
-      if (listening) {
-        // Stop listening now (the port is free at once); a tab still being
-        // answered gets its page before its connection closes.
-        server.close();
-        server.closeIdleConnections?.();
-        setTimeout(() => server.closeAllConnections?.(), 1_000).unref?.();
-      }
-    };
-    const onAbort = (): void => {
-      const reason = abortReason(options.signal!);
-      rejectCode(reason);
-      if (!listening) reject(reason);
-      close();
-    };
-    options.signal?.addEventListener("abort", onAbort, { once: true });
+      listener.releaseAttempt(attempt);
+    },
+  };
 
-    server.once("error", (err: NodeJS.ErrnoException) => {
-      if (listening) return;
-      close();
-      reject(
-        err.code === "EADDRINUSE"
-          ? new Error(
-              `Port ${port} is in use by another app, so the sign-in callback cannot be received. Close whatever is using it and try again.`,
-            )
-          : err,
-      );
-    });
+  listener.attempts.add(attempt);
+  if (attempt.state !== undefined) {
+    listener.attemptsByState.set(attempt.state, attempt);
+  } else {
+    listener.unkeyedAttempts.add(attempt);
+  }
 
-    server.listen(port, options.host ?? "127.0.0.1", () => {
-      listening = true;
-      if (port === 0) {
-        const bound = new URL(options.redirectUri);
-        bound.port = String((server.address() as import("node:net").AddressInfo).port);
-        redirectUri = bound.href;
-      }
-      if (closed) {
-        server.close();
-        return;
-      }
-      unregisterPort = registerListeningPort(server);
-      // A socket error after listen (for example the interface going away)
-      // ends this sign-in instead of crashing the main process.
-      server.on("error", (error: Error) => {
-        rejectCode(error);
-        close();
-      });
-      timer = setTimeout(() => rejectCode(new Error("Sign-in timed out.")), options.timeoutMs);
-      resolve({
-        redirectUri,
-        waitForCode: () => codePromise.finally(() => clearTimeout(timer)),
-        finish,
-        close,
-      });
-    });
+  let settledStart = false;
+  let rejectStart: ((error: Error) => void) | undefined;
+
+  const onAbort = (): void => {
+    const reason = abortReason(options.signal!);
+    rejectCode(reason);
+    if (!settledStart) {
+      settledStart = true;
+      rejectStart?.(reason);
+    }
+    attempt.close();
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+
+  return new Promise<McpOAuthLoopback>((resolve, reject) => {
+    rejectStart = reject;
+    listener.ready.then(
+      (boundPort) => {
+        if (settledStart) return;
+        if (closed || options.signal?.aborted) {
+          settledStart = true;
+          const reason = options.signal?.aborted
+            ? abortReason(options.signal)
+            : new Error("Sign-in was cancelled.");
+          attempt.close();
+          reject(reason);
+          return;
+        }
+        settledStart = true;
+        let redirectUri = options.redirectUri;
+        if (port === 0) {
+          const bound = new URL(options.redirectUri);
+          bound.port = String(boundPort);
+          redirectUri = bound.href;
+        }
+        timer = setTimeout(() => {
+          rejectCode(new Error("Sign-in timed out."));
+          attempt.close();
+        }, options.timeoutMs);
+        resolve({
+          redirectUri,
+          waitForCode: () => codePromise.finally(() => clearTimeout(timer)),
+          finish,
+          close: () => attempt.close(),
+        });
+      },
+      (error: Error) => {
+        if (settledStart) return;
+        settledStart = true;
+        attempt.close();
+        reject(error);
+      },
+    );
   });
 }

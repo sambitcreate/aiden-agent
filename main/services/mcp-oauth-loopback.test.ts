@@ -21,6 +21,7 @@ async function freePort(): Promise<number> {
 function options(
   port: number,
   patch: Partial<McpOAuthLoopbackOptions> = {},
+  state = "expected",
 ): McpOAuthLoopbackOptions {
   return {
     port,
@@ -28,8 +29,9 @@ function options(
     label: "Linear",
     timeoutMs: 5_000,
     authorization: {
+      state,
       callback: (url) => {
-        if (url.searchParams.get("state") !== "expected") throw new Error("bad state");
+        if (url.searchParams.get("state") !== state) throw new Error("bad state");
         const error = url.searchParams.get("error");
         if (error)
           return {
@@ -45,10 +47,14 @@ function options(
   };
 }
 
-function page(port: number, path: string): Promise<{ status: number; body: string }> {
+function page(
+  port: number,
+  path: string,
+  headers?: http.OutgoingHttpHeaders,
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     http
-      .get({ host: "127.0.0.1", port, path, agent: false }, (res) => {
+      .get({ host: "127.0.0.1", port, path, headers, agent: false }, (res) => {
         let body = "";
         res.setEncoding("utf8");
         res.on("data", (chunk: string) => {
@@ -60,8 +66,12 @@ function page(port: number, path: string): Promise<{ status: number; body: strin
   });
 }
 
-async function get(port: number, path: string): Promise<number> {
-  return (await page(port, path)).status;
+async function get(
+  port: number,
+  path: string,
+  headers?: http.OutgoingHttpHeaders,
+): Promise<number> {
+  return (await page(port, path, headers)).status;
 }
 
 test("the browser callback delivers the code, waits for the outcome, and closing frees the port", async () => {
@@ -85,16 +95,84 @@ test("the browser callback delivers the code, waits for the outcome, and closing
   again.close();
 });
 
-test("a second sign-in while one waits names the waiting one instead of a port error", async () => {
+test("concurrent sign-ins share one loopback listener, route by state, and close only after the last attempt finishes", async () => {
   const port = await freePort();
-  const first = await startMcpOAuthLoopback(options(port, { label: "Notion" }));
-  await assert.rejects(
-    startMcpOAuthLoopback(options(port, { label: "Linear" })),
-    /Another sign-in \(“Notion”\) is waiting in your browser/u,
-  );
-  first.close();
-  const second = await startMcpOAuthLoopback(options(port, { label: "Linear" }));
+  const [first, second] = await Promise.all([
+    startMcpOAuthLoopback(options(port, { label: "Notion" }, "state-notion")),
+    startMcpOAuthLoopback(options(port, { label: "Linear" }, "state-linear")),
+  ]);
+  assert.equal(aidenLoopbackPorts.has(port), true);
+
+  // Unknown state returns 400 without disturbing waiting attempts.
+  assert.equal(await get(port, "/callback?state=unknown&code=bad"), 400);
+
+  let secondAnswered = false;
+  const secondTab = page(port, "/callback?state=state-linear&code=code-linear", {
+    host: `localhost:${port}`,
+  }).finally(() => {
+    secondAnswered = true;
+  });
+  const firstTab = page(port, "/callback?state=state-notion&code=code-notion", {
+    host: `127.0.0.1:${port}`,
+  });
+
+  assert.equal(await second.waitForCode(), "code-linear");
+  assert.equal(await first.waitForCode(), "code-notion");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(secondAnswered, false, "each tab stays open until its own finish is called");
+
+  second.finish({ ok: true });
+  const secondShown = await secondTab;
+  assert.equal(secondShown.status, 200);
+  assert.match(secondShown.body, /Connected/u);
   second.close();
+  assert.equal(
+    aidenLoopbackPorts.has(port),
+    true,
+    "shared listener stays registered while another attempt is still active",
+  );
+  assert.equal(mcpOAuthLoopbackHolder(port), "Notion");
+
+  first.finish({ ok: false, message: "Token exchange failed." });
+  const firstShown = await firstTab;
+  assert.equal(firstShown.status, 200);
+  assert.match(firstShown.body, /Sign-in failed/u);
+  first.close();
+  assert.equal(aidenLoopbackPorts.has(port), false);
+  assert.equal(mcpOAuthLoopbackHolder(port), undefined);
+});
+
+test("requests with a non-loopback Host header receive HTTP 403 without affecting waiting attempts", async () => {
+  const port = await freePort();
+  const loopback = await startMcpOAuthLoopback(options(port, {}, "state-host"));
+  try {
+    assert.equal(
+      await get(port, "/callback?state=state-host&code=x", { host: `evil.example:${port}` }),
+      403,
+    );
+    assert.equal(await get(port, "/callback?state=state-host&code=x", { host: "127.0.0.1" }), 403);
+    assert.equal(
+      await get(port, "/callback?state=state-host&code=x", { host: `localhost:${port + 1}` }),
+      403,
+    );
+    const tab = page(port, "/callback?state=state-host&code=good", {
+      host: `localhost:${port}`,
+    });
+    assert.equal(await loopback.waitForCode(), "good");
+    loopback.finish({ ok: true });
+    assert.equal((await tab).status, 200);
+  } finally {
+    loopback.close();
+  }
+});
+
+test("timing out the last active attempt closes the shared listener and frees the port", async () => {
+  const port = await freePort();
+  const loopback = await startMcpOAuthLoopback(options(port, { timeoutMs: 30 }, "state-timeout"));
+  assert.equal(aidenLoopbackPorts.has(port), true);
+  await assert.rejects(loopback.waitForCode(), /timed out/u);
+  assert.equal(aidenLoopbackPorts.has(port), false);
+  assert.equal(mcpOAuthLoopbackHolder(port), undefined);
 });
 
 test("a failed exchange answers the waiting tab with a failure page, escaped", async () => {
