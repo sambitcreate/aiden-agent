@@ -15,6 +15,8 @@
 //   wake is noticed from the system's resume event, or from a gap of more than
 //   two intervals between checks, since the timer can't fire while suspended.
 
+import { isTimerOverrun } from "../awake-timer.js";
+
 export const BOT_RUN_STALL_MS = 10 * 60_000;
 export const BOT_RUN_WATCHDOG_INTERVAL_MS = 60_000;
 
@@ -62,6 +64,7 @@ export function createBotRunWatchdog(dependencies: BotRunWatchdogDependencies): 
       return;
     }
     if (!timer) {
+      lastCheckAt = dependencies.now();
       timer = dependencies.setInterval(() => void check(), BOT_RUN_WATCHDOG_INTERVAL_MS);
     }
   }
@@ -70,7 +73,12 @@ export function createBotRunWatchdog(dependencies: BotRunWatchdogDependencies): 
     const now = dependencies.now();
     // The interval can't fire while the computer sleeps: a long gap means it
     // just woke, whether or not the system reported the resume.
-    if (lastCheckAt !== undefined && now - lastCheckAt > 2 * BOT_RUN_WATCHDOG_INTERVAL_MS) resume();
+    if (
+      lastCheckAt !== undefined &&
+      isTimerOverrun(now - lastCheckAt, BOT_RUN_WATCHDOG_INTERVAL_MS, BOT_RUN_WATCHDOG_INTERVAL_MS)
+    ) {
+      resume();
+    }
     lastCheckAt = now;
     const running = new Set(dependencies.running());
     for (const botId of handledUntil.keys()) if (!running.has(botId)) handledUntil.delete(botId);

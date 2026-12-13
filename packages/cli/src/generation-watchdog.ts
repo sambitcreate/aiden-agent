@@ -1,15 +1,35 @@
-/** Provider/tool silence is bounded independently from the total generation lifetime. */
-const INACTIVITY_MS = 5 * 60 * 1000;
-const MAX_DURATION_MS = 6 * 60 * 60 * 1000;
+import {
+  setAwakeTimeout,
+  type AwakeTimeoutOptions,
+  type AwakeTimerHandle,
+} from "../../../main/services/awake-timer.js";
 
-export function createGenerationWatchdog(expired: (reason: "inactive" | "deadline") => void) {
+/** Provider/tool silence is bounded independently from the total generation lifetime. */
+export const INACTIVITY_MS = 5 * 60 * 1000;
+export const MAX_DURATION_MS = 6 * 60 * 60 * 1000;
+
+export interface GenerationWatchdogOptions {
+  inactivityMs?: number;
+  maxDurationMs?: number;
+  /** Optional clock/timer overrides for the awake-time timers (for testing). */
+  timerOptions?: AwakeTimeoutOptions;
+}
+
+export function createGenerationWatchdog(
+  expired: (reason: "inactive" | "deadline") => void,
+  options: GenerationWatchdogOptions = {},
+) {
+  const inactivityMs = options.inactivityMs ?? INACTIVITY_MS;
+  const maxDurationMs = options.maxDurationMs ?? MAX_DURATION_MS;
   let disposed = false;
-  let idle: ReturnType<typeof setTimeout>;
-  let deadline: ReturnType<typeof setTimeout>;
+  let idle: AwakeTimerHandle | undefined;
+  let deadline: AwakeTimerHandle | undefined;
   const dispose = () => {
     disposed = true;
-    clearTimeout(idle);
-    clearTimeout(deadline);
+    idle?.cancel();
+    idle = undefined;
+    deadline?.cancel();
+    deadline = undefined;
   };
   const expire = (reason: "inactive" | "deadline") => {
     if (disposed) return;
@@ -17,13 +37,11 @@ export function createGenerationWatchdog(expired: (reason: "inactive" | "deadlin
     expired(reason);
   };
   const armIdle = () => {
-    clearTimeout(idle);
-    idle = setTimeout(() => expire("inactive"), INACTIVITY_MS);
-    idle.unref?.();
+    idle?.cancel();
+    idle = setAwakeTimeout(() => expire("inactive"), inactivityMs, options.timerOptions);
   };
   armIdle();
-  deadline = setTimeout(() => expire("deadline"), MAX_DURATION_MS);
-  deadline.unref?.();
+  deadline = setAwakeTimeout(() => expire("deadline"), maxDurationMs, options.timerOptions);
   return {
     activity(event: { type: string }) {
       if (

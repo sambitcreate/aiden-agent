@@ -17,6 +17,7 @@ import {
   type AssistantMessage,
   type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
+import { setAwakeTimeout, type AwakeTimeoutOptions } from "../awake-timer.js";
 
 /** Silence after the reply's words before the reply is treated as finished. */
 export const BOT_REPLY_SILENCE_MS = 2 * 60_000;
@@ -24,6 +25,8 @@ export const BOT_REPLY_SILENCE_MS = 2 * 60_000;
 export interface BotReplySilenceOptions {
   silenceMs?: number;
   setTimer?(fn: () => void, ms: number): { cancel(): void };
+  /** Optional clock/timer overrides for the default awake-time timer (for testing). */
+  timerOptions?: AwakeTimeoutOptions;
   /** The reply was ended here; for the log. */
   onSilenced?(message: AssistantMessage): void;
 }
@@ -38,10 +41,12 @@ function hasWordsAndNoToolCall(message: AssistantMessage | undefined): message i
   return words;
 }
 
-function defaultTimer(fn: () => void, ms: number): { cancel(): void } {
-  const timer = setTimeout(fn, ms);
-  timer.unref?.();
-  return { cancel: () => clearTimeout(timer) };
+function defaultTimer(
+  fn: () => void,
+  ms: number,
+  timerOptions?: AwakeTimeoutOptions,
+): { cancel(): void } {
+  return setAwakeTimeout(fn, ms, timerOptions);
 }
 
 /**
@@ -55,7 +60,9 @@ export function withBotReplySilenceLimit(
   options: BotReplySilenceOptions = {},
 ): AssistantMessageEventStream {
   const silenceMs = options.silenceMs ?? BOT_REPLY_SILENCE_MS;
-  const setTimer = options.setTimer ?? defaultTimer;
+  const setTimer =
+    options.setTimer ??
+    ((fn: () => void, ms: number) => defaultTimer(fn, ms, options.timerOptions));
   const controller = new AbortController();
   const forward = () => controller.abort(signal?.reason);
   if (signal?.aborted) forward();

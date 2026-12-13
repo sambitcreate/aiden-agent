@@ -54,7 +54,7 @@ function setup(kind: "routine" | "attended", options: { waiting?: boolean } = {}
 
 test("stops a routine run after 10 minutes without progress", async () => {
   const h = setup("routine");
-  h.at(BOT_RUN_STALL_MS - 1);
+  await h.advance(BOT_RUN_STALL_MS - 1);
   await h.watchdog.check();
   assert.deepEqual(h.stopped, []);
   h.at(BOT_RUN_STALL_MS);
@@ -99,9 +99,9 @@ test("a run the person started is never stopped, however long it is quiet", asyn
 
 test("a snooze gives the run another full window", async () => {
   const h = setup("routine");
-  h.at(BOT_RUN_STALL_MS - 1_000);
+  await h.advance(BOT_RUN_STALL_MS - 1_000);
   h.watchdog.snooze("bot-1");
-  h.at(2 * BOT_RUN_STALL_MS - 1_001);
+  await h.advance(2 * BOT_RUN_STALL_MS - 1_001);
   await h.watchdog.check();
   assert.deepEqual(h.stopped, []);
   h.at(2 * BOT_RUN_STALL_MS - 1_000);
@@ -112,7 +112,7 @@ test("a snooze gives the run another full window", async () => {
 test("progress resets the timer", async () => {
   const h = setup("routine");
   h.progressAt(8 * 60_000);
-  h.at(BOT_RUN_STALL_MS + 60_000);
+  await h.advance(BOT_RUN_STALL_MS + 60_000);
   await h.watchdog.check();
   assert.deepEqual(h.stopped, []);
 });
@@ -202,4 +202,25 @@ test("watchdog arms setInterval only while runs are active and resets sleep trac
   await watchdog.check();
   assert.deepEqual(stopped, ["bot-2"], "disarm cleared stale lastCheckAt before the new run");
   watchdog.dispose();
+});
+
+test("sleep before the first 60-second tick triggers resume without powerMonitor and does not stopForStall", async () => {
+  const routine = setup("routine");
+  // Routine starts at t=0; laptop sleeps before the first 60-second tick and
+  // wakes 15 minutes later without any powerMonitor resume event.
+  routine.at(15 * 60_000);
+  await routine.watchdog.check();
+  assert.deepEqual(
+    routine.stopped,
+    [],
+    "early sleep before the first tick must grant a fresh window instead of stopping for stall",
+  );
+
+  // Staying stalled for a full 10 awake minutes after wake still stops the routine.
+  await routine.advance(15 * 60_000 + BOT_RUN_STALL_MS - 1);
+  await routine.watchdog.check();
+  assert.deepEqual(routine.stopped, []);
+  routine.at(15 * 60_000 + BOT_RUN_STALL_MS);
+  await routine.watchdog.check();
+  assert.deepEqual(routine.stopped, ["bot-1"]);
 });

@@ -8919,6 +8919,13 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
 
 test("generation watchdog resets only on model and tool activity and releases both deadlines", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Node's MockTimers advances the clock to `epoch + ms` before invoking callbacks,
+  // so chained awake-timer slices must be stepped in increments that divide the slice.
+  const tick = (ms) => {
+    for (let left = ms; left > 0; left -= 5_000) {
+      t.mock.timers.tick(Math.min(left, 5_000));
+    }
+  };
   const expired = [];
   for (const type of [
     "message_update",
@@ -8927,31 +8934,107 @@ test("generation watchdog resets only on model and tool activity and releases bo
     "tool_execution_end",
   ]) {
     const watchdog = api.createGenerationWatchdog((reason) => expired.push(reason));
-    t.mock.timers.tick(290_000);
+    tick(290_000);
     watchdog.activity({ type });
-    t.mock.timers.tick(290_000);
+    tick(290_000);
     assert.equal(expired.length, 0, type);
     watchdog.dispose();
   }
   const idle = api.createGenerationWatchdog((reason) => expired.push(reason));
-  t.mock.timers.tick(290_000);
+  tick(290_000);
   idle.activity({ type: "turn_start" });
-  t.mock.timers.tick(10_000);
+  tick(10_000);
   assert.deepEqual(expired, ["inactive"]);
   idle.activity({ type: "message_update" });
-  t.mock.timers.tick(300_000);
+  tick(300_000);
   assert.deepEqual(expired, ["inactive"]);
 
   const bounded = api.createGenerationWatchdog((reason) => expired.push(reason));
   for (let beat = 0; beat < 89; beat += 1) {
-    t.mock.timers.tick(240_000);
+    tick(240_000);
     bounded.activity({ type: "message_update" });
   }
-  t.mock.timers.tick(240_000);
+  tick(240_000);
   assert.deepEqual(expired, ["inactive", "deadline"]);
   bounded.dispose();
   t.mock.timers.tick(24 * 60 * 60 * 1000);
   assert.deepEqual(expired, ["inactive", "deadline"]);
+});
+
+test("generation watchdog excludes OS sleep jumps from both inactivity and max-duration budgets", () => {
+  const createClock = () => {
+    let now = 1_000;
+    const timers = [];
+    const live = () => timers.filter((entry) => !entry.cancelled);
+    return {
+      now: () => now,
+      setTimeout: (fn, ms) => {
+        const entry = { fn, ms, cancelled: false, due: now + ms };
+        timers.push(entry);
+        return {
+          cancel() {
+            entry.cancelled = true;
+          },
+        };
+      },
+      /** Simulate OS sleep: advance wall-clock by `sleepMs` and fire all pending slices once. */
+      sleep(sleepMs) {
+        now += sleepMs;
+        for (const entry of live()) {
+          if (entry.cancelled) continue;
+          entry.cancelled = true;
+          entry.fn();
+        }
+      },
+      /** Advance awake time by firing scheduled slices normally until `ms` awake time has elapsed. */
+      advanceAwake(ms) {
+        const target = now + ms;
+        for (;;) {
+          const active = live().sort((a, b) => a.due - b.due);
+          const next = active[0];
+          if (!next || next.due > target) break;
+          now = next.due;
+          next.cancelled = true;
+          next.fn();
+        }
+        now = target;
+      },
+    };
+  };
+
+  // 1. Sleep jump does not expire the 5-minute inactivity budget, while 5 awake minutes still do.
+  const idleClock = createClock();
+  const idleExpired = [];
+  const idle = api.createGenerationWatchdog((reason) => idleExpired.push(reason), {
+    timerOptions: { now: idleClock.now, setTimeout: idleClock.setTimeout },
+  });
+  idleClock.advanceAwake(2 * 60_000);
+  idleClock.sleep(10 * 60_000);
+  assert.deepEqual(idleExpired, [], "10-minute sleep must not expire 5-minute inactivity timer");
+  idleClock.advanceAwake(2 * 60_000 + 59_000);
+  assert.deepEqual(idleExpired, [], "remaining 3 awake minutes are preserved after wake");
+  idleClock.advanceAwake(1_000);
+  assert.deepEqual(idleExpired, ["inactive"]);
+  idle.dispose();
+
+  // 2. Sleep jump does not expire the 6-hour max-duration budget, while 6 awake hours still do.
+  const deadlineClock = createClock();
+  const deadlineExpired = [];
+  const bounded = api.createGenerationWatchdog((reason) => deadlineExpired.push(reason), {
+    timerOptions: { now: deadlineClock.now, setTimeout: deadlineClock.setTimeout },
+  });
+  // Sleep for 8 hours (longer than the 6-hour max duration).
+  deadlineClock.sleep(8 * 60 * 60 * 1000);
+  assert.deepEqual(deadlineExpired, [], "8-hour sleep must not expire 6-hour max-duration timer");
+  // Stay active for 6 awake hours (activity every 4 minutes keeps idle timer alive).
+  for (let beat = 0; beat < 89; beat += 1) {
+    deadlineClock.advanceAwake(240_000);
+    bounded.activity({ type: "message_update" });
+  }
+  assert.deepEqual(deadlineExpired, []);
+  deadlineClock.advanceAwake(240_000);
+  assert.deepEqual(deadlineExpired, ["deadline"]);
+  bounded.dispose();
 });
 
 test(

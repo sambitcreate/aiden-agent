@@ -125,3 +125,79 @@ test("a tool call being written is never cut off, however quiet", async () => {
   h.outer.abort();
   assert.equal(h.signal().aborted, true, "the person's Stop still reaches the request");
 });
+
+test("a 5-minute clock jump during a 2-minute silence window does not emit stop on wake, while 2 awake minutes still end the reply", async () => {
+  const source = createAssistantMessageEventStream();
+  let now = 1_000;
+  const scheduled: { fn: () => void; ms: number; cancelled: boolean }[] = [];
+  const silenced: AssistantMessage[] = [];
+  let sourceSignal!: AbortSignal;
+  const output = withBotReplySilenceLimit(
+    undefined,
+    (signal) => {
+      sourceSignal = signal;
+      return source;
+    },
+    {
+      timerOptions: {
+        now: () => now,
+        setTimeout: (fn, ms) => {
+          const entry = { fn, ms, cancelled: false };
+          scheduled.push(entry);
+          return {
+            cancel() {
+              entry.cancelled = true;
+            },
+          };
+        },
+      },
+      onSilenced: (m) => silenced.push(m),
+    },
+  );
+  const seen: AssistantMessageEvent[] = [];
+  const reading = (async () => {
+    for await (const event of output) seen.push(event);
+  })();
+  const live = () => scheduled.filter((entry) => !entry.cancelled);
+  const fireNext = (wallElapsedMs?: number) => {
+    const entry = live()[0];
+    assert.ok(entry, "expected an active silence timer slice");
+    entry.cancelled = true;
+    now += wallElapsedMs ?? entry.ms;
+    entry.fn();
+  };
+
+  source.push({
+    type: "text_delta",
+    contentIndex: 0,
+    delta: "Here's where things stand.",
+    partial: words,
+  });
+  await flush();
+  assert.equal(live().length, 1);
+
+  // Laptop sleeps for 5 minutes during the 2-minute silence window.
+  fireNext(5 * 60_000);
+  await flush();
+  assert.equal(silenced.length, 0, "sleep jump must not silence the reply on wake");
+  assert.equal(sourceSignal.aborted, false);
+  assert.equal(
+    seen.some((event) => event.type === "done"),
+    false,
+    "stopReason stop must not be emitted on wake",
+  );
+  assert.equal(live().length, 1);
+
+  // Stay silent for a full 2 awake minutes after wake.
+  let awakeElapsed = 0;
+  while (awakeElapsed < BOT_REPLY_SILENCE_MS) {
+    const nextMs = live()[0]!.ms;
+    fireNext(nextMs);
+    awakeElapsed += nextMs;
+  }
+  await reading;
+  const result = await output.result();
+  assert.equal(result.stopReason, "stop");
+  assert.equal(sourceSignal.aborted, true);
+  assert.equal(silenced.length, 1);
+});
