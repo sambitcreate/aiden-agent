@@ -888,13 +888,14 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       () => loadedSubagentSupervisor.flushPendingSubagentTranscripts(),
     );
   }
-  // Every reply has settled: save the last spending, usage-limit and usage changes.
+  // Every reply has settled: save the last spending, usage-limit, usage, and chat index changes.
   await settleShutdownStep(
     "main",
     "Spending, usage limits and usage",
     SHUTDOWN_BUDGET_MS.spending,
     () =>
       Promise.all([
+        chatStore.flushIndex(),
         peekLoadedSubsystem("spending")?.flush(),
         peekLoadedSubsystem("usageLimits")?.flush(),
         usageStore.flush(),

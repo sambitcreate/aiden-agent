@@ -114,7 +114,8 @@ export interface ChatApplicationDependencies {
     | "beginChatWorkspaceChange"
     | "beginChatDeletion"
     | "cancelChat"
-  >;
+  > &
+    Partial<Pick<typeof llmClient, "drainPostTurnSettlement">>;
   displayImageArtifactStore: Pick<
     typeof displayImageArtifactStore,
     "availability" | "hasPending" | "deleteChat"
@@ -464,6 +465,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         }
         let finishFollowThroughMove: (() => void) | undefined;
         try {
+          await deps.llmClient.drainPostTurnSettlement?.(chatId);
           finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
           const current = await getChatWithReferences(chatId);
           if (!current) throw new Error(`Chat ${chatId} not found`);
@@ -602,6 +604,7 @@ export function createChatApplicationService(deps: ChatApplicationDependencies) 
         let createdNoWorkspace: { workspace: Workspace; release(): void } | undefined;
         let committed = false;
         try {
+          await deps.llmClient.drainPostTurnSettlement?.(chatId);
           finishFollowThroughMove = await deps.followThrough?.beginMove?.(chatId);
           const current = await getChatWithReferences(chatId);
           if (!current) throw new Error(`Chat ${chatId} not found`);

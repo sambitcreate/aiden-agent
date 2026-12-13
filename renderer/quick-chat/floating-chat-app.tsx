@@ -59,6 +59,7 @@ import {
 import { animationFrame } from "../lib/hosts/frame-scheduler";
 import { queryKeys } from "../lib/query-keys";
 import { newChatUuid } from "../shared/chat-identity";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { applyChatMetadataUpdate } from "../shared/chat-metadata-update";
 import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import { isNoWorkspace, noWorkspaceHome, workspaceChoices } from "../lib/no-workspace";
@@ -625,12 +626,20 @@ export function FloatingChatApp() {
             setQuestionnaireSubmitting(false);
             setQuestionnaire(prompt);
           },
-          onDone: async (_full, _finalTimeline, updatedChat) => {
+          onDone: async (_full, _finalTimeline, updatedChat, _finalReasoning, settlement) => {
             if (generationIntentRef.current !== intent) return;
             if (updatedChat) {
               setChat(updatedChat);
               clearStreamingState();
               return;
+            }
+            if (settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                setChat(merged.chat);
+                clearStreamingState();
+                return;
+              }
             }
             try {
               const fresh = await chatsApi.get(activeChat.id);
@@ -643,13 +652,38 @@ export function FloatingChatApp() {
               clearStreamingState();
             }
           },
-          onError: (message, _partial, _finalTimeline, updatedChat) => {
+          onError: (
+            message,
+            _partial,
+            _finalTimeline,
+            updatedChat,
+            _finalReasoning,
+            settlement,
+          ) => {
             if (generationIntentRef.current !== intent) return;
             clearStreamingState();
-            if (updatedChat) setChat(updatedChat);
+            let resolvedChat: Chat | undefined = updatedChat;
+            if (!resolvedChat && settlement) {
+              const merged = applyChatTurnSettlement(chatRef.current, settlement);
+              if (merged.ok) {
+                resolvedChat = merged.chat;
+              } else {
+                void chatsApi
+                  .get(activeChat.id)
+                  .then((fresh) => {
+                    if (generationIntentRef.current !== intent) return;
+                    if (fresh && chatRef.current?.id === activeChat.id) setChat(fresh);
+                  })
+                  .catch(() => {
+                    // Keep existing chat state when refresh fails.
+                  });
+              }
+            }
+            if (resolvedChat) setChat(resolvedChat);
+            const settledAssistant =
+              settlement?.message ?? resolvedChat?.messages[resolvedChat.messages.length - 1];
             const persistedFailure =
-              updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-              updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+              settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
             setError(persistedFailure ? null : message);
           },
         },

@@ -298,6 +298,7 @@ import {
   type StreamCallbacks,
 } from "../lib/ipc";
 import { aidenRemoteApi } from "../lib/ipc-remote";
+import { applyChatTurnSettlement } from "../lib/chat-settlement";
 import { consumePendingChatHandoff, subscribePendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { isNoWorkspace, NO_WORKSPACE_LABEL, noWorkspaceHome } from "../lib/no-workspace";
 import { continueInWorkspaceChoices } from "../lib/new-chat-workspaces";
@@ -2229,7 +2230,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
             setTodoSnapshot(snapshot);
           }
         },
-        onDone: async (full, finalTimeline, updatedChat, finalReasoning) => {
+        onDone: async (full, finalTimeline, updatedChat, finalReasoning, settlement) => {
           if (generationIntentRef.current !== generationIntent) return;
           generationRef.current = null;
           generationChatIdRef.current = null;
@@ -2239,7 +2240,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
           pendingReasoningDeltaRef.current = "";
           streamedTextRef.current = full;
           streamedReasoningRef.current = finalReasoning ?? "";
-          const persistedAssistant = updatedChat?.messages[updatedChat.messages.length - 1];
+          const persistedAssistant =
+            settlement?.message ?? updatedChat?.messages[updatedChat.messages.length - 1];
           const handoffId =
             persistedAssistant?.role === "assistant" && persistedAssistant.content === full
               ? persistedAssistant.id
@@ -2255,9 +2257,24 @@ export function ChatPane({ chatId }: { chatId: string }) {
             streamComplete: true,
             ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
           });
-          if (updatedChat) {
+          let settledChat: Chat | null | undefined = updatedChat;
+          if (!settledChat && settlement) {
+            const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
+            const merged = applyChatTurnSettlement(cached, settlement);
+            if (merged.ok) {
+              settledChat = merged.chat;
+            } else {
+              try {
+                settledChat = await chatsApi.get(chatId);
+              } catch {
+                settledChat = undefined;
+              }
+              if (generationIntentRef.current !== generationIntent) return;
+            }
+          }
+          if (settledChat) {
             await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-            qc.setQueryData(queryKeys.chat(chatId), updatedChat);
+            qc.setQueryData(queryKeys.chat(chatId), settledChat);
             void qc.invalidateQueries({ queryKey: queryKeys.chats });
           }
           await waitForStreamHandoff(Boolean(full.trim()));
@@ -2289,7 +2306,14 @@ export function ChatPane({ chatId }: { chatId: string }) {
             setQuestionnaireSubmitting(false);
           }
         },
-        onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {
+        onError: (
+          message,
+          partialContent,
+          finalTimeline,
+          updatedChat,
+          finalReasoning,
+          settlement,
+        ) => {
           chatMessageQueue(chatId).pause();
           void (async () => {
             if (generationIntentRef.current !== generationIntent) return;
@@ -2308,7 +2332,8 @@ export function ChatPane({ chatId }: { chatId: string }) {
             const resolvedReasoning = finalReasoning ?? bufferedReasoning;
             streamedTextRef.current = resolvedPartialContent;
             streamedReasoningRef.current = resolvedReasoning;
-            const persistedAssistant = updatedChat?.messages[updatedChat.messages.length - 1];
+            const persistedAssistant =
+              settlement?.message ?? updatedChat?.messages[updatedChat.messages.length - 1];
             const handoffId =
               persistedAssistant?.role === "assistant" &&
               persistedAssistant.content === resolvedPartialContent
@@ -2324,14 +2349,30 @@ export function ChatPane({ chatId }: { chatId: string }) {
               streamComplete: true,
               ...(finalTimeline ? { generationTimeline: finalTimeline } : {}),
             });
-            const resolvedProviderId = options.providerId ?? updatedChat?.providerId;
+            const resolvedProviderId =
+              options.providerId ?? updatedChat?.providerId ?? settlement?.meta.providerId;
             if (resolvedProviderId === OPENAI_CODEX_PROVIDER_ID) {
               void refreshCodexProviderState(qc);
             }
             const partial = resolvedPartialContent.trim();
-            if (updatedChat) {
+            let settledChat: Chat | null | undefined = updatedChat;
+            if (!settledChat && settlement) {
+              const cached = qc.getQueryData<Chat | null>(queryKeys.chat(chatId));
+              const merged = applyChatTurnSettlement(cached, settlement);
+              if (merged.ok) {
+                settledChat = merged.chat;
+              } else {
+                try {
+                  settledChat = await chatsApi.get(chatId);
+                } catch {
+                  settledChat = undefined;
+                }
+                if (generationIntentRef.current !== generationIntent) return;
+              }
+            }
+            if (settledChat) {
               await qc.cancelQueries({ queryKey: queryKeys.chat(chatId), exact: true });
-              qc.setQueryData(queryKeys.chat(chatId), updatedChat);
+              qc.setQueryData(queryKeys.chat(chatId), settledChat);
               void qc.invalidateQueries({ queryKey: queryKeys.chats });
             }
             if (partial) {
@@ -2343,21 +2384,23 @@ export function ChatPane({ chatId }: { chatId: string }) {
               if (generationIntentRef.current !== generationIntent) return;
             }
             if (mountedRef.current) {
-              const clearStreaming = !partial || Boolean(updatedChat);
+              const hasPersistedChat = Boolean(settledChat || settlement?.message);
+              const clearStreaming = !partial || hasPersistedChat;
               if (clearStreaming) {
                 streamedTextRef.current = "";
                 streamedReasoningRef.current = "";
                 generationTimelineRef.current = null;
               }
-              if (updatedChat) {
+              if (hasPersistedChat) {
                 streamingArtifactsRef.current = [];
               }
               const hasUnpersistedArtifact = streamingArtifactsRef.current.length > 0;
+              const settledAssistant =
+                settlement?.message ?? settledChat?.messages[settledChat.messages.length - 1];
               const persistedFailure =
-                updatedChat?.messages[updatedChat.messages.length - 1]?.role === "assistant" &&
-                updatedChat.messages[updatedChat.messages.length - 1]?.providerFailure;
+                settledAssistant?.role === "assistant" && settledAssistant.providerFailure;
               liveTurnStore.update({
-                ...(updatedChat || !partial
+                ...(hasPersistedChat || !partial
                   ? {
                       liveSubagents: NO_LIVE_SUBAGENTS,
                       liveSubagentTranscripts: NO_LIVE_SUBAGENT_TRANSCRIPTS,
@@ -2373,9 +2416,9 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     }
                   : {}),
                 hasUnpersistedResponse: Boolean(
-                  (partial || hasUnpersistedArtifact) && !updatedChat,
+                  (partial || hasUnpersistedArtifact) && !hasPersistedChat,
                 ),
-                ...(updatedChat
+                ...(hasPersistedChat
                   ? {
                       streamingArtifacts: NO_STREAMING_ARTIFACTS,
                       visualDrafts: NO_VISUAL_DRAFTS,
