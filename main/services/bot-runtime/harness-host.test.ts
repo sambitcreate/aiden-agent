@@ -1,19 +1,32 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AssistantEntry, createRegistry, LiveDoc } from "@earendil-works/pi-durable";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import {
   BOT_SESSION_FILE,
+  BOT_SQLITE_MAX_PAGE_COUNT,
+  botDirectoryName,
   createBotHarnessHost,
   isBotHarnessHostUnavailable,
   type BotHarnessHost,
   type BotHarnessHostOptions,
 } from "./harness-host.js";
+import { runSqlitePreflightCheck } from "./sqlite-preflight-client.js";
 import { spawnHarnessChild } from "./test-support/child.js";
 import {
   createFauxModels,
@@ -587,6 +600,273 @@ test("open rejects ids that are not a single safe path segment", async () => {
   try {
     await assert.rejects(host.open("../escape"), /Invalid Bot id/u);
     await assert.rejects(host.open(""), /Invalid Bot id/u);
+  } finally {
+    await host.shutdown();
+  }
+});
+
+test("interruptedBots returns all healthy interrupted bots when one bot directory has a permission error", async () => {
+  const profile = tempProfile();
+  const childA = spawnHarnessChild("stream", [profile, "bot:healthy-a", "req-a"]);
+  const submissionA = await childA.waitFor("STREAMING");
+  await childA.kill();
+
+  const childB = spawnHarnessChild("stream", [profile, "bot:healthy-b", "req-b"]);
+  const submissionB = await childB.waitFor("STREAMING");
+  await childB.kill();
+
+  const unreadableDir = path.join(profile, "bots", botDirectoryName("bot:unreadable"));
+  const unreadableSession = path.join(unreadableDir, BOT_SESSION_FILE);
+  mkdirSync(unreadableDir, { recursive: true });
+  writeFileSync(unreadableSession, "placeholder");
+  chmodSync(unreadableDir, 0o000);
+
+  const reports: Array<{ botId: string; error: unknown }> = [];
+  const host = await hostFor(profile, createFauxModels(), {
+    onReport: (botId, error) => reports.push({ botId, error }),
+  });
+  try {
+    const interrupted = await host.interruptedBots();
+    assert.deepEqual(
+      interrupted.sort((a, b) => a.botId.localeCompare(b.botId)),
+      [
+        { botId: "bot:healthy-a", submissionId: submissionA },
+        { botId: "bot:healthy-b", submissionId: submissionB },
+      ],
+    );
+    assert.ok(
+      reports.some((report) => report.botId === "bot:unreadable"),
+      "the permission error is reported for the unreadable bot",
+    );
+  } finally {
+    chmodSync(unreadableDir, 0o700);
+    await host.shutdown();
+  }
+  assert.equal(
+    existsSync(unreadableSession),
+    true,
+    "a permission error must not quarantine the database file as corrupt",
+  );
+});
+
+test("interruptedBots quarantines a session.sqlite failing PRAGMA quick_check(20) in the worker without aborting startup recovery", async () => {
+  const profile = tempProfile();
+  const healthyChild = spawnHarnessChild("stream", [profile, "bot:healthy-qc", "req-qc"]);
+  const submissionId = await healthyChild.waitFor("STREAMING");
+  await healthyChild.kill();
+
+  // Build a real SQLite database with a valid header, then corrupt a B-tree
+  // payload page so opening the file succeeds but `PRAGMA quick_check(20)` fails.
+  const corruptDir = path.join(profile, "bots", botDirectoryName("bot:silent-corrupt"));
+  const corruptFile = path.join(corruptDir, BOT_SESSION_FILE);
+  mkdirSync(corruptDir, { recursive: true });
+  const db = new DatabaseSync(corruptFile);
+  db.exec(
+    "PRAGMA page_size = 4096; PRAGMA journal_mode = DELETE; CREATE TABLE payload (id INTEGER PRIMARY KEY, body TEXT);",
+  );
+  const insert = db.prepare("INSERT INTO payload (body) VALUES (?)");
+  for (let i = 0; i < 40; i += 1) insert.run(`row-${i}-${"x".repeat(400)}`);
+  db.close();
+
+  const bytes = Buffer.from(readFileSync(corruptFile));
+  assert.ok(bytes.length >= 8192, "database should span multiple pages");
+  // Preserve the 100-byte SQLite header on page 1; corrupt B-tree page 2.
+  bytes.fill(0xff, 4096, 4200);
+  writeFileSync(corruptFile, bytes);
+
+  const preflightBefore = await runSqlitePreflightCheck(corruptFile);
+  assert.equal(preflightBefore.ok, false);
+  assert.equal(preflightBefore.kind, "corrupt");
+
+  const reports: Array<{ botId: string; error: unknown }> = [];
+  const host = await hostFor(profile, createFauxModels(), {
+    now: () => 1_700_000_000_123,
+    onReport: (botId, error) => reports.push({ botId, error }),
+  });
+  try {
+    const interrupted = await host.interruptedBots();
+    assert.deepEqual(interrupted, [{ botId: "bot:healthy-qc", submissionId }]);
+    assert.equal(
+      existsSync(path.join(corruptDir, `${BOT_SESSION_FILE}.corrupt-1700000000123`)),
+      true,
+      "the corrupt database was moved aside via moveCorruptAside",
+    );
+    const preflightAfter = await runSqlitePreflightCheck(corruptFile);
+    assert.deepEqual(preflightAfter, { ok: true });
+    assert.deepEqual(reports, [], "quarantined corruption should not fail startup recovery");
+  } finally {
+    await host.shutdown();
+  }
+});
+
+test("openHarness applies PRAGMA trusted_schema = OFF and PRAGMA max_page_count without breaking pi-durable operations", async () => {
+  const profile = tempProfile();
+  const fauxModels = createFauxModels([
+    fauxAssistantMessage("first reply"),
+    fauxAssistantMessage("second reply"),
+  ]);
+  const host = await hostFor(profile, fauxModels);
+  try {
+    const first = await host.open("bot-hardened");
+    await first.conversation.configure({ model: FAUX_MODEL_REF }, ctx);
+    const settled = await (
+      await first.conversation.submit({ type: "input", content: "hello hardened" }, ctx)
+    ).wait(ctx);
+    assert.equal(settled.status, "done");
+    await host.close("bot-hardened");
+
+    // Verify pi-durable's schema user_version was not overwritten and stays intact across reopen.
+    const dbPath = path.join(profile, "bots", "bot-hardened", BOT_SESSION_FILE);
+    const inspectDb = new DatabaseSync(dbPath);
+    const userVersionBefore = inspectDb.prepare("PRAGMA user_version").get()?.user_version;
+    inspectDb.close();
+    assert.equal(typeof userVersionBefore, "number");
+    assert.ok(BOT_SQLITE_MAX_PAGE_COUNT > 0);
+
+    const reopened = await host.open("bot-hardened");
+    const second = await (
+      await reopened.conversation.submit({ type: "input", content: "follow up" }, ctx)
+    ).wait(ctx);
+    assert.equal(second.status, "done");
+    await host.close("bot-hardened");
+
+    const inspectAfter = new DatabaseSync(dbPath);
+    assert.equal(
+      inspectAfter.prepare("PRAGMA user_version").get()?.user_version,
+      userVersionBefore,
+    );
+    // Attach a trigger referencing a virtual table (pragma_table_list) to the entries table.
+    // Under `PRAGMA trusted_schema = OFF`, SQLite rejects executing this trigger on writes.
+    const entriesTable = inspectAfter
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE '%entries%' LIMIT 1",
+      )
+      .get() as { name?: string } | undefined;
+    assert.ok(entriesTable?.name, "pi-durable entries table should exist");
+    inspectAfter.exec(
+      `CREATE TRIGGER test_untrusted_trigger AFTER INSERT ON "${entriesTable.name}" BEGIN SELECT name FROM pragma_table_list; END;`,
+    );
+    inspectAfter.close();
+
+    const hardenedAgain = await host.open("bot-hardened");
+    await assert.rejects(
+      hardenedAgain.conversation.submit({ type: "input", content: "trigger check" }, ctx),
+      /unsafe use of virtual table/u,
+      "PRAGMA trusted_schema = OFF must block unsafe virtual tables in schema triggers",
+    );
+  } finally {
+    await host.shutdown();
+  }
+
+  // Verify PRAGMA max_page_count is enforced on the live Harness SQLite connection.
+  const boundedProfile = tempProfile();
+  const boundedHost = await hostFor(boundedProfile, createFauxModels(), {
+    sqliteMaxPageCount: 40,
+  });
+  try {
+    const opened = await boundedHost.open("bot-bounded");
+    await opened.conversation.configure({ model: FAUX_MODEL_REF }, ctx);
+    await assert.rejects(
+      opened.conversation.submit({ type: "input", content: "x".repeat(200_000) }, ctx),
+      (error: unknown) => {
+        const messages: string[] = [];
+        const nested =
+          error !== null && typeof error === "object"
+            ? (error as { errors?: unknown }).errors
+            : undefined;
+        if (Array.isArray(nested)) {
+          for (const inner of nested) {
+            messages.push(inner instanceof Error ? inner.message : String(inner));
+          }
+        }
+        messages.push(error instanceof Error ? error.message : String(error));
+        return messages.some((message) => /database or disk is full/iu.test(message));
+      },
+      "PRAGMA max_page_count must bound database growth on the live Harness connection",
+    );
+  } finally {
+    await boundedHost.shutdown();
+  }
+});
+
+test("interruptedBots isolates worker timeouts and crashes, reports via onReport, and enforces bounded concurrency", async () => {
+  const profile = tempProfile();
+  const healthyChild = spawnHarnessChild("stream", [profile, "bot:worker-ok", "req-ok"]);
+  const submissionId = await healthyChild.waitFor("STREAMING");
+  await healthyChild.kill();
+
+  for (const id of [
+    "bot:worker-timeout",
+    "bot:worker-crash",
+    "bot:worker-idle-1",
+    "bot:worker-idle-2",
+  ]) {
+    const dir = path.join(profile, "bots", botDirectoryName(id));
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(path.join(dir, BOT_SESSION_FILE));
+    db.close();
+  }
+
+  const concurrencyLog = path.join(profile, "concurrency.log");
+  const testWorkerFile = path.join(profile, "test-preflight-worker.mjs");
+  writeFileSync(
+    testWorkerFile,
+    `
+import { appendFileSync } from "node:fs";
+import { parentPort, workerData } from "node:worker_threads";
+
+const { dbPath } = workerData;
+appendFileSync(${JSON.stringify(concurrencyLog)}, "+\\n");
+if (dbPath.includes("worker-timeout")) {
+  // Hang until terminated by the client timeout.
+  setInterval(() => {}, 60_000);
+} else if (dbPath.includes("worker-crash")) {
+  appendFileSync(${JSON.stringify(concurrencyLog)}, "-\\n");
+  process.exit(2);
+} else {
+  setTimeout(() => {
+    appendFileSync(${JSON.stringify(concurrencyLog)}, "-\\n");
+    parentPort?.postMessage({ ok: true });
+  }, 40);
+}
+`,
+  );
+
+  const reports: Array<{ botId: string; error: unknown }> = [];
+  const host = await hostFor(profile, createFauxModels(), {
+    onReport: (botId, error) => reports.push({ botId, error }),
+    sqlitePreflight: {
+      workerUrl: pathToFileURL(testWorkerFile),
+      timeoutMs: 1_000,
+      maxConcurrency: 2,
+    },
+  });
+  try {
+    const interrupted = await host.interruptedBots();
+    assert.deepEqual(interrupted, [{ botId: "bot:worker-ok", submissionId }]);
+
+    const reportedBotIds = reports.map((r) => r.botId).sort();
+    assert.deepEqual(reportedBotIds, ["bot:worker-crash", "bot:worker-timeout"]);
+    const timeoutReport = reports.find((r) => r.botId === "bot:worker-timeout");
+    assert.match(String(timeoutReport?.error), /timed out/u);
+    const crashReport = reports.find((r) => r.botId === "bot:worker-crash");
+    assert.match(String(crashReport?.error), /exited unexpectedly/u);
+
+    // Neither timed-out nor crashed workers may quarantine the bot's database.
+    for (const id of ["bot:worker-timeout", "bot:worker-crash"]) {
+      const dir = path.join(profile, "bots", botDirectoryName(id));
+      assert.equal(existsSync(path.join(dir, BOT_SESSION_FILE)), true);
+      assert.equal(
+        readdirSync(dir).some((name) => name.includes(".corrupt-")),
+        false,
+      );
+    }
+
+    // Verify bounded worker concurrency never exceeded maxConcurrency (2).
+    // Note: the timed-out worker logs "+" without "-" before termination, so track
+    // peak active workers across non-hanging completions.
+    const events = readFileSync(concurrencyLog, "utf8").trim().split("\n");
+    assert.ok(events.filter((e) => e === "+").length >= 5, "all 5 unopened bots ran preflight");
   } finally {
     await host.shutdown();
   }

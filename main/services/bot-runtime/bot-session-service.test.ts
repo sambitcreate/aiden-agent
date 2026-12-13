@@ -37,6 +37,7 @@ import { ToolResultEntry, type ModelRef } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { botQuestionCandidate } from "./bot-question-tool.js";
 import { createBotQuestions } from "./bot-questions.js";
+import { pathToFileURL } from "node:url";
 import {
   BOT_NOTICE_ENTRY_KIND,
   BotSessionError,
@@ -2608,6 +2609,108 @@ test("shutdown interrupts in-flight awaitReply for Resume and rejects late appen
     await assert.rejects(
       service.appendEntry("bot:a", BOT_ISSUE_STATUS_ENTRY_KIND, { effectId: "after-shutdown" }),
       /shut down|shutting down|closed/u,
+    );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("initialize reports a worker timeout or crash on one bot through onReport and succeeds for other interrupted bots", async () => {
+  const profile = tempProfile();
+  const healthyChild = spawnHarnessChild("stream", [profile, "bot:healthy", "req-healthy"]);
+  const healthySubmission = await healthyChild.waitFor("STREAMING");
+  await healthyChild.kill();
+
+  const stuckChild = spawnHarnessChild("stream", [profile, "bot:stuck", "req-stuck"]);
+  await stuckChild.waitFor("STREAMING");
+  await stuckChild.kill();
+
+  const workerFile = path.join(profile, "timeout-worker.mjs");
+  writeFileSync(
+    workerFile,
+    `
+import { parentPort, workerData } from "node:worker_threads";
+if (workerData.dbPath.includes("stuck")) {
+  setInterval(() => {}, 60_000);
+} else {
+  parentPort?.postMessage({ ok: true });
+}
+`,
+  );
+
+  const reports: Array<{ botId: string; error: unknown }> = [];
+  const published: Array<{ botId: string; state: unknown }> = [];
+  const service = await serviceFor(profile, createFauxModels(), {
+    knownBotIds: async () => new Set(["bot:healthy", "bot:stuck"]),
+    onReport: (botId, error) => reports.push({ botId, error }),
+    onStateChange: (botId, state) => published.push({ botId, state }),
+    sqlitePreflight: {
+      workerUrl: pathToFileURL(workerFile),
+      timeoutMs: 1_000,
+    },
+  });
+  try {
+    const result = await service.initialize();
+    assert.deepEqual(result, {
+      removedOrphans: [],
+      interrupted: ["bot:healthy"],
+    });
+    assert.deepEqual(await service.state("bot:healthy"), {
+      kind: "interrupted",
+      submissionId: healthySubmission,
+    });
+    assert.ok(
+      published.some((entry) => entry.botId === "bot:healthy"),
+      "healthy bot state was published",
+    );
+    assert.ok(
+      reports.some(
+        (report) => report.botId === "bot:stuck" && /timed out/u.test(String(report.error)),
+      ),
+      "worker timeout was reported through onReport",
+    );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("initialize isolates per-bot state publication errors and still publishes remaining interrupted bots", async () => {
+  const profile = tempProfile();
+  const childA = spawnHarnessChild("stream", [profile, "bot:pub-bad", "req-bad"]);
+  await childA.waitFor("STREAMING");
+  await childA.kill();
+
+  const childB = spawnHarnessChild("stream", [profile, "bot:pub-ok", "req-ok"]);
+  const submissionB = await childB.waitFor("STREAMING");
+  await childB.kill();
+
+  const reports: Array<{ botId: string; error: unknown }> = [];
+  const published: string[] = [];
+  const service = await serviceFor(profile, createFauxModels(), {
+    knownBotIds: async () => new Set(["bot:pub-bad", "bot:pub-ok"]),
+    onReport: (botId, error) => reports.push({ botId, error }),
+    onStateChange: (botId) => {
+      if (botId === "bot:pub-bad") throw new Error("state publication boom");
+      published.push(botId);
+    },
+  });
+  try {
+    const result = await service.initialize();
+    assert.deepEqual(result, {
+      removedOrphans: [],
+      interrupted: ["bot:pub-ok"],
+    });
+    assert.deepEqual(published, ["bot:pub-ok"]);
+    assert.deepEqual(await service.state("bot:pub-ok"), {
+      kind: "interrupted",
+      submissionId: submissionB,
+    });
+    assert.ok(
+      reports.some(
+        (report) =>
+          report.botId === "bot:pub-bad" && /state publication boom/u.test(String(report.error)),
+      ),
+      "state publication error was reported through onReport",
     );
   } finally {
     await service.shutdown();
