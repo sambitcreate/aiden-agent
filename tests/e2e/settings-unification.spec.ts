@@ -470,6 +470,7 @@ test("text fields rest on a fill and deepen it on focus without an accent edge",
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Voice & Speech", exact: true })
     .click();
+  await page.locator("summary", { hasText: "Vocabulary" }).click();
   const field = page.getByRole("textbox", { name: "Heard as" });
   await expect(field).toBeVisible();
   const look = () =>
