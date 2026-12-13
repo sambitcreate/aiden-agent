@@ -44,6 +44,19 @@ import {
   MODEL_CALL_TIMEOUT_MAX_RETRIES,
   modelCallRetryDelayMs,
 } from "./model-call-retry.js";
+import {
+  classifyMediaRejection,
+  MAX_MEDIA_RECOVERY_RETRIES,
+  MediaLimitStore,
+  mediaRouteForModel,
+  type MediaRouteKey,
+} from "./media-limit.js";
+import {
+  measureInlineMedia,
+  SCREENSHOT_TOOL_NOTES,
+  trimScreenshots,
+  type ScreenshotTrimLimits,
+} from "./screenshot-trimming.js";
 import { modelRetainsSystemUpdates, retainedTailSystemTokens } from "./generation-context.js";
 import {
   memoryFactLinesInBranch,
@@ -99,6 +112,8 @@ export type PiCompactionEvent =
 export interface PiCompactionCheckResult {
   compacted: boolean;
   shouldRetry: boolean;
+  /** True when staged media recovery tightened learned media bounds for a retry. */
+  mediaRecovery?: boolean;
   /** The checked assistant was removed from the durable branch. */
   assistantAbandoned?: boolean;
   /** Pi-reconstructed state to install on the live Agent after compaction. */
@@ -187,6 +202,18 @@ export interface PiCompactionCoordinatorOptions {
     /** Share of the trigger at which one starts. Defaults to 0.8. */
     fraction?: number;
   };
+  /** In-memory store for learned per-route and per-session media limits. */
+  mediaLimits?: MediaLimitStore;
+  /** Session/chat identifier scoping learned fallback media bounds. */
+  mediaSessionId?: string;
+  /**
+   * Optional projector matching the outbound request transform (defaults to
+   * `trimScreenshots` with the store's current limits).
+   */
+  projectMediaMessages?: (
+    messages: readonly AgentMessage[],
+    limits: ScreenshotTrimLimits,
+  ) => readonly AgentMessage[];
 }
 
 /**
@@ -542,10 +569,14 @@ function withoutRetryableAssistantTail(messages: readonly AgentMessage[]): Agent
  */
 export class PiCompactionCoordinator {
   private readonly settings: CompactionSettings;
+  private readonly mediaLimits: MediaLimitStore;
+  private readonly mediaSessionId: string;
+  private readonly mediaRoute: MediaRouteKey;
   private overflowRecoveryAttempted = false;
   /** Retries in the current run of failures; any answer that succeeds in between starts over. */
   private providerRetries = 0;
   private timeoutRetries = 0;
+  private mediaRetries = 0;
   /**
    * When the failure behind the last retry started. A later answer means the
    * run moved on; timestamps survive compaction, unlike transcript positions.
@@ -554,6 +585,9 @@ export class PiCompactionCoordinator {
   private activeAbortController?: AbortController;
 
   constructor(private readonly options: PiCompactionCoordinatorOptions) {
+    this.mediaLimits = options.mediaLimits ?? new MediaLimitStore();
+    this.mediaSessionId = options.mediaSessionId ?? "default";
+    this.mediaRoute = mediaRouteForModel(options.model);
     this.settings = {
       ...DEFAULT_COMPACTION_SETTINGS,
       ...options.settings,
@@ -891,6 +925,19 @@ export class PiCompactionCoordinator {
     });
   }
 
+  private projectMedia(
+    messages: readonly AgentMessage[],
+    limits: ScreenshotTrimLimits,
+  ): readonly AgentMessage[] {
+    if (this.options.projectMediaMessages) {
+      return this.options.projectMediaMessages(messages, limits);
+    }
+    if (!this.options.model.input.includes("image")) {
+      return [];
+    }
+    return trimScreenshots(messages, SCREENSHOT_TOOL_NOTES, limits);
+  }
+
   private resetProviderRetries(): void {
     this.providerRetries = 0;
     this.timeoutRetries = 0;
@@ -900,6 +947,7 @@ export class PiCompactionCoordinator {
   /** Pi resets overflow recovery when a new user prompt enters the agent; retries start over too. */
   beginPrompt(): void {
     this.overflowRecoveryAttempted = false;
+    this.mediaRetries = 0;
     this.resetProviderRetries();
   }
 
@@ -1057,7 +1105,55 @@ export class PiCompactionCoordinator {
     if (assistantMessage.stopReason !== "error" && assistantMessage.stopReason !== "length") {
       this.overflowRecoveryAttempted = false;
     }
-    if (assistantMessage.stopReason !== "error") this.resetProviderRetries();
+    if (assistantMessage.stopReason !== "error") {
+      this.mediaRetries = 0;
+      this.resetProviderRetries();
+    }
+    // Staged media recovery runs before full text compaction or provider_failed:
+    // tighten learned media bounds and retry only when the next projected
+    // request actually drops inline images or bytes.
+    const mediaRejection =
+      sameModel && options.allowProviderRetry !== false
+        ? classifyMediaRejection(assistantMessage)
+        : undefined;
+    if (mediaRejection) {
+      let liveMessages = options.liveMessages;
+      if (!liveMessages) {
+        try {
+          liveMessages = (await sessionOperation(() => this.options.session.buildContext()))
+            .messages;
+        } catch (error) {
+          return {
+            compacted: false,
+            shouldRetry: false,
+            errorMessage: error instanceof Error ? error.message : "Pi journal read failed.",
+            failureCode: "session-failed",
+          };
+        }
+      }
+      const retryMessages = withoutRetryableAssistantTail(liveMessages);
+      const currentLimits = this.mediaLimits.limitsFor(this.mediaSessionId, this.mediaRoute);
+      const before = measureInlineMedia(this.projectMedia(retryMessages, currentLimits));
+      if (before.imageCount > 0 && this.mediaRetries < MAX_MEDIA_RECOVERY_RETRIES) {
+        const nextLimits = this.mediaLimits.recordRejection(
+          this.mediaSessionId,
+          this.mediaRoute,
+          mediaRejection,
+          before,
+        );
+        const after = measureInlineMedia(this.projectMedia(retryMessages, nextLimits));
+        if (after.imageCount < before.imageCount || after.totalBytes < before.totalBytes) {
+          this.mediaRetries += 1;
+          return {
+            compacted: false,
+            shouldRetry: true,
+            mediaRecovery: true,
+            messages: retryMessages,
+            retryDelayMs: 0,
+          };
+        }
+      }
+    }
     // Output below the current cap does not prove context overflow: the cap
     // may have changed since this response, or the provider may enforce less.
     // Let detected overflow or measured context pressure drive compaction.
@@ -1497,6 +1593,8 @@ export class PiCompactionCoordinator {
         });
         return { compacted: false, shouldRetry: false };
       }
+      // Full compaction shrank the session history; clear session-scoped media bounds.
+      this.mediaLimits.clearSession(this.mediaSessionId);
       const messages = willRetry
         ? withoutRetryableAssistantTail(context.messages)
         : context.messages;

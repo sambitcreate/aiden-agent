@@ -80,6 +80,8 @@ import {
   type ChatTurnState,
 } from "./chat-frozen-state.js";
 import { compileVcc } from "./pi-vcc/compiler.js";
+import { MediaLimitStore, mediaRouteForModel } from "./media-limit.js";
+import { SCREENSHOT_TRIM_LIMITS } from "./screenshot-trimming.js";
 import { rememberStableHead, withPromptCacheBreakpoints } from "./prompt-cache-breakpoints.js";
 import { temporaryDirectory } from "../shared/temp-dir-test-support.js";
 
@@ -4344,4 +4346,163 @@ test("dirCache invalidates per-file metadata when ctime changes with identical i
   const fourth = new PiCompactionSessionStore({ root: async () => root });
   const reopened = await fourth.openChat("chat-legacy-stamp");
   assert.equal((await reopened.buildContext()).messages.length, 1);
+});
+
+test("staged media recovery learns explicit and fallback image caps and retries without compaction", async () => {
+  const session = await memorySession("media-count-recovery");
+  const faux = fauxProvider({
+    models: [{ id: "vision-model", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  for (let index = 0; index < 6; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `mockup ${index}` },
+        { type: "image", data: `img-${index}`, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index,
+    });
+  }
+  const failed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Request may contain at most 4 images.",
+    timestamp: 200,
+  });
+  await session.appendMessage(failed);
+
+  const mediaLimits = new MediaLimitStore();
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-media-1",
+  });
+
+  const result = await coordinator.check(failed);
+  assert.equal(result.compacted, false, "media recovery must not run full compaction");
+  assert.equal(result.shouldRetry, true);
+  assert.equal(result.mediaRecovery, true);
+  assert.equal(result.retryDelayMs, 0);
+  assert.equal(result.messages?.length, 6, "failed assistant tail is removed for retry");
+  assert.equal(faux.state.callCount, 0, "summary model is never invoked");
+
+  const route = mediaRouteForModel(model);
+  const learned = mediaLimits.limitsFor("chat-media-1", route);
+  assert.equal(learned.maxImages, 4);
+  assert.equal(learned.keepImages, 3, "25% headroom window between trigger and target");
+  assert.equal(
+    mediaLimits.limitsFor("chat-other-session", route).maxImages,
+    4,
+    "explicit count cap is shared by route",
+  );
+
+  // Generic image-count error without an explicit number halves the sent count for this session only.
+  const genericFailed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Too many images in request",
+    timestamp: 201,
+  });
+  const second = await coordinator.check(genericFailed, {
+    liveMessages: [...(result.messages ?? []), genericFailed],
+  });
+  assert.equal(second.compacted, false);
+  assert.equal(second.shouldRetry, true);
+  assert.equal(second.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-media-1", route).maxImages, 2);
+  assert.equal(
+    mediaLimits.limitsFor("chat-other-session", route).maxImages,
+    4,
+    "fallback halved cap stays scoped to the session",
+  );
+});
+
+test("HTTP 413 with inline images halves session byte budget, falls back to compaction when no images remain, and clears session bounds after compaction", async () => {
+  const session = await memorySession("media-413-recovery");
+  const faux = fauxProvider({
+    models: [{ id: "vision-413", input: ["text", "image"], contextWindow: 8_000 }],
+  });
+  faux.setResponses([fauxAssistantMessage(structuredSummary("413 fallback"))]);
+  const model = faux.getModel();
+  const models = createModels();
+  models.setProvider(faux.provider);
+
+  const blob = "a".repeat(2 * 1024 * 1024);
+  for (let index = 0; index < 3; index += 1) {
+    await session.appendMessage({
+      role: "user",
+      content: [
+        { type: "text", text: `turn ${index} ${"detail ".repeat(40)}` },
+        { type: "image", data: blob, mimeType: "image/png" },
+      ],
+      timestamp: 100 + index * 2,
+    });
+    await session.appendMessage(
+      assistant(model, {
+        text: `reply ${index} ${"context ".repeat(40)}`,
+        timestamp: 101 + index * 2,
+      }),
+    );
+  }
+  const failed413 = assistant(model, {
+    stopReason: "error",
+    errorMessage: "Anthropic API error (413): request_too_large",
+    timestamp: 200,
+  });
+  await session.appendMessage(failed413);
+
+  const mediaLimits = new MediaLimitStore();
+  const route = mediaRouteForModel(model);
+  const coordinator = new PiCompactionCoordinator({
+    session,
+    models,
+    model,
+    thinkingLevel: "off",
+    mediaLimits,
+    mediaSessionId: "chat-413",
+    settings: { keepRecentTokens: 100, reserveTokens: 200 },
+  });
+
+  // First 413: 3 x 2 MiB = 6 MiB -> halves byte cap to 3 MiB (keepBytes 2.25 MiB) -> keeps 1 image.
+  const first = await coordinator.check(failed413);
+  assert.equal(first.compacted, false);
+  assert.equal(first.shouldRetry, true);
+  assert.equal(first.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-413", route).maxBytes, 3 * 1024 * 1024);
+  assert.equal(faux.state.callCount, 0);
+
+  // Second 413: 1 x 2 MiB = 2 MiB -> halves byte cap to 1 MiB -> drops remaining image (0 images).
+  const secondFailed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "413 Payload Too Large",
+    timestamp: 201,
+  });
+  const second = await coordinator.check(secondFailed, {
+    liveMessages: [...(first.messages ?? []), secondFailed],
+  });
+  assert.equal(second.compacted, false);
+  assert.equal(second.shouldRetry, true);
+  assert.equal(second.mediaRecovery, true);
+  assert.equal(mediaLimits.limitsFor("chat-413", route).maxBytes, 1024 * 1024);
+
+  // Third 413: 0 inline images remain -> falls back cleanly to full text compaction.
+  const thirdFailed = assistant(model, {
+    stopReason: "error",
+    errorMessage: "413 Payload Too Large",
+    timestamp: 202,
+  });
+  const third = await coordinator.check(thirdFailed, {
+    liveMessages: [...(second.messages ?? []), thirdFailed],
+  });
+  assert.equal(third.compacted, true, "falls back to full compaction once no images remain");
+  assert.equal(third.shouldRetry, true);
+  assert.equal(faux.state.callCount, 1);
+
+  // Full compaction clears the session-scoped byte cap.
+  assert.equal(mediaLimits.limitsFor("chat-413", route).maxBytes, SCREENSHOT_TRIM_LIMITS.maxBytes);
 });

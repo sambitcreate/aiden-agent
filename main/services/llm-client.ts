@@ -389,6 +389,7 @@ import {
   createGenerationContextTransform,
   modelRetainsSystemUpdates,
 } from "./generation-context.js";
+import { defaultMediaLimitStore, mediaRouteForModel } from "./media-limit.js";
 import { chatTurnPromptCache, promptCacheTtlMs } from "./prompt-cache-lifetimes.js";
 import {
   chatPromptCacheTelemetry,
@@ -6227,6 +6228,7 @@ export const llmClient = {
         model,
         compactionEngine,
       );
+      const mediaRoute = mediaRouteForModel(model);
       const generationContextOptions = {
         compactionReserveTokens: compactionInputReserveTokens,
         contextWindow: model.contextWindow,
@@ -6238,6 +6240,7 @@ export const llmClient = {
         retainsSystemUpdates: modelRetainsSystemUpdates(model),
         promptSections: contextPromptSections,
         deferredTools,
+        mediaLimits: () => defaultMediaLimitStore.limitsFor(params.chatId, mediaRoute),
         // Every request drops removed memory facts and, after a compaction
         // inside the turn, states the current state again.
         // While the chat has a goal (until it is done or cleared), its
@@ -6322,6 +6325,8 @@ export const llmClient = {
         }),
         model,
         thinkingLevel,
+        mediaLimits: defaultMediaLimitStore,
+        mediaSessionId: params.chatId,
         journalMemoryFacts: async () =>
           memoryFactLinesInBranch(await journalWithForgottenFacts.getBranch()),
         settings: {

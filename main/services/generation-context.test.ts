@@ -25,6 +25,8 @@ import {
 import {
   OLDER_BROWSER_SCREENSHOT_NOTE,
   OLDER_COMPUTER_SCREENSHOT_NOTE,
+  OLDER_TOOL_IMAGE_NOTE,
+  OLDER_USER_IMAGE_NOTE,
 } from "./screenshot-trimming.js";
 import {
   createMcpServersSectionRefresher,
@@ -230,10 +232,10 @@ test("Computer Use screenshots stay until a ninth arrives, then the newest three
     messages.push(assistant("other-image"), otherImage);
     return messages;
   };
-  const eight = conversation(8);
-  assert.equal(trimRequestScreenshots(eight), eight, "eight screenshots are carried as they are");
+  const eight = conversation(7);
+  assert.equal(trimRequestScreenshots(eight), eight, "eight images total are carried as they are");
 
-  const nine = conversation(9);
+  const nine = conversation(8);
   const trimmed = trimRequestScreenshots(nine);
   const captures = trimmed.filter(
     (message): message is ToolResultMessage =>
@@ -241,11 +243,13 @@ test("Computer Use screenshots stay until a ninth arrives, then the newest three
       message.toolName === "computer_use" &&
       message.content.some((part) => part.type === "text" && part.text.startsWith("capture-")),
   );
-  assert.equal(captures.length, 9);
-  const images = captures.flatMap((result) =>
-    result.content.flatMap((part) => (part.type === "image" ? [part.data] : [])),
+  assert.equal(captures.length, 8);
+  const images = trimmed.flatMap((result) =>
+    result.role === "toolResult"
+      ? result.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+      : [],
   );
-  assert.deepEqual(images, ["img-6", "img-7", "img-8"]);
+  assert.deepEqual(images, ["img-6", "img-7", "other"]);
   for (const result of captures.slice(0, 6)) {
     assert.deepEqual(
       result.content.map((part) => (part.type === "text" ? part.text : part.type)),
@@ -256,7 +260,7 @@ test("Computer Use screenshots stay until a ninth arrives, then the newest three
   assert.equal(
     trimmed[trimmed.length - 1],
     nine[nine.length - 1],
-    "another tool's image is neither counted nor cut",
+    "the newest image from another tool stays kept after the cut",
   );
   nine.forEach((message, index) => {
     if (message.role === "toolResult" && message.toolCallId.startsWith("cu-text-")) {
@@ -392,7 +396,7 @@ test("browser screenshot projection counts every image, cuts within a result, an
       ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
       : [],
   );
-  // The ninth image (the first of result 4) cuts the ten down to the newest three; one more follows.
+  // The ninth image (the first of result 4) cuts the ten down to the newest three; two more follow.
   assert.deepEqual(images, ["first-3", "second-3", "first-4", "second-4", "attachment"]);
   const third = projected[6] as ToolResultMessage;
   assert.deepEqual(
@@ -405,6 +409,76 @@ test("browser screenshot projection counts every image, cuts within a result, an
   assert.equal(JSON.stringify(textOnly.messages).includes('"type":"image"'), false);
   assert.match(JSON.stringify(textOnly.messages), /private journal/);
   assert.equal((messages[2] as ToolResultMessage).content.length, 3);
+});
+
+test("compactGenerationContext respects dynamic mediaLimits across user attachments and Design Mode canvas images", () => {
+  const messages: AgentMessage[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Mockup 1" },
+        { type: "image", data: "user-1", mimeType: "image/png" },
+      ],
+      timestamp: 1,
+    },
+    assistant("canvas-1", "canvas_read"),
+    toolResult(
+      "canvas-1",
+      [
+        { type: "text", text: "frame 1" },
+        { type: "image", data: "canvas-1", mimeType: "image/png" },
+      ],
+      "canvas_read",
+    ),
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Mockup 2" },
+        { type: "image", data: "user-2", mimeType: "image/png" },
+      ],
+      timestamp: 2,
+    },
+    assistant("canvas-2", "canvas_read"),
+    toolResult(
+      "canvas-2",
+      [
+        { type: "text", text: "frame 2" },
+        { type: "image", data: "canvas-2", mimeType: "image/png" },
+      ],
+      "canvas_read",
+    ),
+  ];
+  let maxImages = 4;
+  const dynamicOptions = {
+    ...options,
+    mediaLimits: () => ({
+      maxImages,
+      maxBytes: 15 * 1024 * 1024,
+      keepImages: Math.max(1, Math.floor(maxImages * 0.75)),
+      keepBytes: 8 * 1024 * 1024,
+      allowDropAll: true,
+    }),
+  };
+  const first = compactGenerationContext(messages, dynamicOptions);
+  const firstImages = first.messages.flatMap((message) =>
+    (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
+      ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+      : [],
+  );
+  assert.deepEqual(firstImages, ["user-1", "canvas-1", "user-2", "canvas-2"]);
+
+  maxImages = 3;
+  const second = compactGenerationContext(messages, dynamicOptions);
+  const secondImages = second.messages.flatMap((message) =>
+    (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
+      ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+      : [],
+  );
+  assert.deepEqual(secondImages, ["user-2", "canvas-2"]);
+  assert.match(JSON.stringify(second.messages[0]), new RegExp(OLDER_USER_IMAGE_NOTE));
+  assert.match(JSON.stringify(second.messages[2]), new RegExp(OLDER_TOOL_IMAGE_NOTE));
+  // Stored messages are never mutated.
+  assert.equal((messages[0] as { content: Array<{ type: string }> }).content[1]?.type, "image");
 });
 
 test("bounds a Codex-sized discovery loop while preserving recent evidence and tool pairs", () => {

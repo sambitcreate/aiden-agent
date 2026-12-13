@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
+  measureInlineMedia,
   OLDER_BROWSER_SCREENSHOT_NOTE,
   OLDER_COMPUTER_SCREENSHOT_NOTE,
+  OLDER_TOOL_IMAGE_NOTE,
+  OLDER_USER_IMAGE_NOTE,
   SCREENSHOT_TRIM_LIMITS,
   trimScreenshots,
 } from "./screenshot-trimming.js";
@@ -148,7 +151,7 @@ test("the newest screenshot stays even when it alone passes both limits", () => 
   assert.deepEqual(carried(requests[2]!), [huge]);
 });
 
-test("the screenshot tools share one count, and other images are neither counted nor cut", () => {
+test("all inline images (user attachments, screenshot tools, and other tools) share one rolling budget with distinct notes", () => {
   const transcript: Message[] = [
     {
       role: "user",
@@ -159,26 +162,36 @@ test("the screenshot tools share one count, and other images are neither counted
       timestamp: 0,
     },
   ];
-  const tools = ["computer_use", "browser_snapshot", "computer"];
-  for (let index = 0; index < 9; index += 1) {
+  const tools = ["computer_use", "browser_snapshot", "computer", "canvas_read"];
+  for (let index = 0; index < 8; index += 1) {
     const toolName = tools[index % tools.length]!;
     transcript.push(
       call(`shot-${index}`, toolName),
       screenshot(`shot-${index}`, toolName, `png-${index}`),
     );
-    transcript.push(
-      call(`read-${index}`, "read_file"),
-      screenshot(`read-${index}`, "read_file", `file-${index}`),
-    );
   }
+  // 1 user image + 8 tool images = 9 images -> crosses maxImages (8) and cuts to newest 3.
   const request = trimScreenshots(transcript);
-  assert.deepEqual(
-    carried(request).filter((data) => data.startsWith("png-")),
-    ["png-6", "png-7", "png-8"],
-    "nine screenshots across three tools make one cut",
+  const keptImages = request.flatMap((message) =>
+    (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)
+      ? message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+      : [],
   );
-  assert.equal(carried(request).filter((data) => data.startsWith("file-")).length, 9);
-  assert.equal(request[0], transcript[0], "the person's image is untouched");
+  assert.deepEqual(
+    keptImages,
+    ["png-5", "png-6", "png-7"],
+    "nine images across user attachments and tools make one cut keeping the newest three",
+  );
+  assert.deepEqual(request[0], {
+    role: "user",
+    content: [
+      { type: "text", text: "Look." },
+      { type: "text", text: OLDER_USER_IMAGE_NOTE },
+    ],
+    timestamp: 0,
+  });
+  // Stored transcript is never mutated.
+  assert.equal((transcript[0] as { content: Array<{ type: string }> }).content[1]?.type, "image");
   const notes = request.flatMap((message) =>
     message.role === "toolResult"
       ? message.content.flatMap((part) =>
@@ -192,8 +205,36 @@ test("the screenshot tools share one count, and other images are neither counted
     `computer_use: ${OLDER_COMPUTER_SCREENSHOT_NOTE}`,
     `browser_snapshot: ${OLDER_BROWSER_SCREENSHOT_NOTE}`,
     `computer: ${OLDER_COMPUTER_SCREENSHOT_NOTE}`,
+    `canvas_read: ${OLDER_TOOL_IMAGE_NOTE}`,
     `computer_use: ${OLDER_COMPUTER_SCREENSHOT_NOTE}`,
-    `browser_snapshot: ${OLDER_BROWSER_SCREENSHOT_NOTE}`,
-    `computer: ${OLDER_COMPUTER_SCREENSHOT_NOTE}`,
   ]);
+  assert.deepEqual(measureInlineMedia(transcript), {
+    imageCount: 9,
+    totalBytes: "person".length + 8 * "png-0".length,
+  });
+  assert.deepEqual(measureInlineMedia(request), {
+    imageCount: 3,
+    totalBytes: 3 * "png-5".length,
+  });
+});
+
+test("learned limits with allowDropAll can drop even a single oversized image", () => {
+  const transcript: Message[] = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Inspect." },
+        { type: "image", data: "x".repeat(4 * MIB), mimeType: "image/png" },
+      ],
+      timestamp: 0,
+    },
+  ];
+  const trimmed = trimScreenshots(transcript, undefined, {
+    maxImages: 8,
+    maxBytes: 2 * MIB,
+    keepImages: 3,
+    keepBytes: Math.floor(1.5 * MIB),
+    allowDropAll: true,
+  });
+  assert.deepEqual(measureInlineMedia(trimmed), { imageCount: 0, totalBytes: 0 });
 });

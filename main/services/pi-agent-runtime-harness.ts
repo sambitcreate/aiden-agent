@@ -5,6 +5,7 @@ import {
   type PiManagedRunEvent,
 } from "./pi-managed-run-state.js";
 import { MODEL_CALL_RETRY_POLICY } from "./model-call-retry.js";
+import { mediaRouteForModel } from "./media-limit.js";
 import { createSideBySideToolPolicy } from "./side-by-side-tools.js";
 import { cutOffContinuationMessage, keptCutOffReply, type CutOffReason } from "./cut-off-reply.js";
 import { verificationIdentity } from "./pi-verification-store.js";
@@ -1184,6 +1185,9 @@ export class PiAgentRuntimeHarness {
     );
     this.lateDeferredTools = lateDeferredTools;
     if (initialState.model) {
+      const mediaLimitsStore = this.durability?.compaction.mediaLimits;
+      const mediaSessionId = this.durability?.compaction.mediaSessionId ?? this.identity.sessionId;
+      const mediaRoute = mediaRouteForModel(initialState.model);
       this.contextProjectionOptions = {
         compactionReserveTokens: this.durability?.compactionReserveTokens,
         contextWindow: initialState.model.contextWindow,
@@ -1194,6 +1198,9 @@ export class PiAgentRuntimeHarness {
         providerId: initialState.model.provider,
         modelId: initialState.model.id,
         retainsSystemUpdates: modelRetainsSystemUpdates(initialState.model),
+        ...(mediaLimitsStore
+          ? { mediaLimits: () => mediaLimitsStore.limitsFor(mediaSessionId, mediaRoute) }
+          : {}),
         ...(contextPromptSections ? { promptSections: contextPromptSections } : {}),
         ...(this.deferredTools.length ? { deferredTools: this.deferredTools } : {}),
       };
@@ -2743,13 +2750,25 @@ export class PiAgentRuntimeHarness {
           }
           // A stream that dropped after the reply started keeps its text.
           const kept =
-            compactionResult.compacted !== true && continuations < maxContinuations
+            compactionResult.compacted !== true &&
+            compactionResult.mediaRecovery !== true &&
+            continuations < maxContinuations
               ? keptCutOffReply(assistant, "dropped")
               : undefined;
+          const retryAttempt = Math.max(
+            attempts + 1,
+            compactionResult.retryAttempt ?? attempts + 1,
+          );
           const retry: PiRuntimeRetryEvent = {
-            attempt: compactionResult.retryAttempt ?? attempts + 1,
-            maxAttempts: compactionResult.maxAttempts ?? Math.max(2, attempts + 1),
-            reason: compactionResult.compacted === true ? "overflow" : "provider",
+            attempt: retryAttempt,
+            maxAttempts: Math.max(
+              retryAttempt,
+              compactionResult.maxAttempts ?? Math.max(2, retryAttempt),
+            ),
+            reason:
+              compactionResult.compacted === true || compactionResult.mediaRecovery === true
+                ? "overflow"
+                : "provider",
             delayMs: compactionResult.retryDelayMs ?? 0,
             ...(kept ? { keepsPartial: true } : {}),
           };
@@ -3440,6 +3459,7 @@ export class PiAgentRuntimeHarness {
       (session) =>
         new PiCompactionCoordinatorImpl({
           ...durability.compaction,
+          mediaSessionId: durability.compaction.mediaSessionId ?? this.identity.sessionId,
           session,
         }),
     );
