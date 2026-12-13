@@ -2592,12 +2592,16 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const { scripts, dependencies = {}, devDependencies = {} } = manifest;
 
-  const policyCheckoutStep = workflow.jobs.policy.steps.find((step) =>
-    step.uses?.startsWith("actions/checkout@"),
-  );
-  assert.ok(policyCheckoutStep, "jobs.policy must check out source");
-  assert.equal(policyCheckoutStep.with?.["fetch-depth"], 0);
-  assert.equal(policyCheckoutStep.with?.filter, "blob:none");
+  for (const [label, job] of [
+    ["ci.yml jobs.policy", workflow.jobs.policy],
+    ["ci.yml jobs.unit", workflow.jobs.unit],
+    ["release.yml jobs.unit", releaseWorkflow.jobs.unit],
+  ]) {
+    const checkoutStep = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.ok(checkoutStep, `${label} must check out source`);
+    assert.equal(checkoutStep.with?.["fetch-depth"], 0, `${label} must fetch full commit history`);
+    assert.equal(checkoutStep.with?.filter, "blob:none", `${label} must use blobless clone`);
+  }
 
   const extractNpmRunScripts = (job) =>
     job.steps
