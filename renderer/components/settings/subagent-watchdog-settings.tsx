@@ -18,17 +18,19 @@ import {
   Field,
   FieldSet,
   Input,
+  RadioChoiceCard,
   RadioGroup,
-  RadioGroupItem,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { ApprovalCodeWell } from "../approval-code-well";
 import { settingsApi } from "../../lib/ipc";
 import { subagentWatchdogApi } from "../../lib/ipc-subagents";
@@ -268,6 +270,47 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   const failClosedOnError = current.failClosedOnError === true;
   const guidanceItems = guidanceQuery.data?.items ?? [];
 
+  const guidanceCounts = React.useMemo(() => {
+    let approved = 0;
+    let waiting = 0;
+    let changed = 0;
+    let invalid = 0;
+    for (const item of guidanceItems) {
+      if (item.status === "approved") approved += 1;
+      else if (item.status === "waiting-for-approval") waiting += 1;
+      else if (item.status === "changed") changed += 1;
+      else if (item.status === "invalid") invalid += 1;
+    }
+    return { approved, waiting, changed, invalid, attention: waiting + changed };
+  }, [guidanceItems]);
+
+  const guidanceSummary = React.useMemo(() => {
+    if (guidanceItems.length === 0) return "No workspace files found";
+    const parts: string[] = [];
+    if (guidanceCounts.approved > 0) parts.push(`${guidanceCounts.approved} approved`);
+    if (guidanceCounts.waiting > 0) {
+      parts.push(
+        guidanceCounts.waiting === 1
+          ? "1 needs approval"
+          : `${guidanceCounts.waiting} need approval`,
+      );
+    }
+    if (guidanceCounts.changed > 0) parts.push(`${guidanceCounts.changed} changed on disk`);
+    if (guidanceCounts.invalid > 0) parts.push(`${guidanceCounts.invalid} invalid`);
+    return parts.join(" · ");
+  }, [guidanceItems.length, guidanceCounts]);
+
+  const guidanceBadge =
+    guidanceCounts.attention > 0 ? (
+      <Badge color="warning">
+        {guidanceCounts.attention === 1
+          ? guidanceCounts.changed === 1
+            ? "Changed on disk"
+            : "Needs approval"
+          : `${guidanceCounts.attention} need review`}
+      </Badge>
+    ) : null;
+
   const commitToolCount = () => {
     const parsed = Number.parseInt(toolCountDraft.trim(), 10);
     if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 64) {
@@ -286,11 +329,15 @@ export function SubagentWatchdogSettings(): React.ReactElement {
   };
 
   return (
-    <div className="flex flex-col gap-6" aria-busy={saving}>
-      {saveError ? <Callout color="red">{saveError}</Callout> : null}
+    <div aria-busy={saving}>
+      {saveError ? (
+        <Callout color="red" className="mb-7">
+          {saveError}
+        </Callout>
+      ) : null}
 
       {guidanceQuery.data?.enabled === false ? (
-        <Callout color="warning">
+        <Callout color="warning" className="mb-7">
           Subagent watchdog is disabled by environment configuration
           (AIDEN_SUBAGENT_WATCHDOG_ENABLED=0). Your preferences stay saved and apply once
           re-enabled.
@@ -298,7 +345,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
       ) : null}
 
       {guidanceQuery.data?.trustStoreError ? (
-        <Callout color="red">
+        <Callout color="red" className="mb-7">
           Watchdog guidance trust store could not be read: {guidanceQuery.data.trustStoreError}.
           Project WATCHDOG.md files are blocked until repaired.
         </Callout>
@@ -306,11 +353,15 @@ export function SubagentWatchdogSettings(): React.ReactElement {
 
       <FieldSet
         title="Deterministic verification"
-        hint="Runs locally with zero model calls before subagent acceptance."
+        hint={
+          <InfoHint topic="deterministic verification">
+            Runs locally with zero model calls before subagent acceptance.
+          </InfoHint>
+        }
       >
         <Field
           label="Workspace LSP pre-pass"
-          description="In Full-permission chats, check TypeScript and JavaScript edits by implementers with the local language server and block newly introduced errors (baseline errors are ignored)."
+          description="Checks TypeScript and JavaScript edits with the local language server in Full-permission chats, blocking new errors."
         >
           <Switch
             aria-label="Workspace LSP pre-pass"
@@ -328,11 +379,16 @@ export function SubagentWatchdogSettings(): React.ReactElement {
 
       <FieldSet
         title="Second-model subagent watchdog"
-        hint="Optional, tool-free review of subagent edits against their task. Runs for workspace subagents only (never Bots or nested depth-2 children) and never approves or bypasses human tool approvals."
+        hint={
+          <InfoHint topic="second-model watchdog">
+            Runs a tool-free review for workspace subagents only, never Bots or nested subagents. It
+            never approves or bypasses human tool approvals.
+          </InfoHint>
+        }
       >
         <Field
           label="Enable second-model watchdog"
-          description="Off by default. When enabled, runs a bounded tool-free JSON review in an isolated process (30 s cap, up to 4 reviews per run)."
+          description="Runs a bounded tool-free review of subagent edits in an isolated process (30 s cap, up to 4 reviews per run)."
         >
           <Switch
             aria-label="Enable second-model watchdog"
@@ -347,162 +403,185 @@ export function SubagentWatchdogSettings(): React.ReactElement {
           />
         </Field>
 
-        <Field
-          label="Watchdog model"
-          description="Connected non-ACP model used for watchdog reviews. Uses only your locally configured providers."
-        >
-          <Select
-            value={current.model ?? MODEL_INHERIT}
-            disabled={saving}
-            onValueChange={(value) => {
-              const next = { ...current };
-              if (value === MODEL_INHERIT) delete next.model;
-              else next.model = value;
-              void commit(next, "Watchdog model updated.");
-            }}
-          >
-            <SelectTrigger aria-label="Watchdog model" className="w-60">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={MODEL_INHERIT}>Inherit subagent model</SelectItem>
-              {current.model && !modelOptions.some((option) => option.value === current.model) ? (
-                <SelectItem value={current.model}>{current.model}</SelectItem>
-              ) : null}
-              {modelOptions.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+        {watchdogEnabled ? (
+          <>
+            <Field
+              label="Watchdog model"
+              description="Local connected non-ACP model used for watchdog reviews."
+            >
+              <Select
+                value={current.model ?? MODEL_INHERIT}
+                disabled={saving}
+                onValueChange={(value) => {
+                  const next = { ...current };
+                  if (value === MODEL_INHERIT) delete next.model;
+                  else next.model = value;
+                  void commit(next, "Watchdog model updated.");
+                }}
+              >
+                <SelectTrigger size="small" aria-label="Watchdog model" className="w-60 max-w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={MODEL_INHERIT}>Inherit subagent model</SelectItem>
+                  {current.model &&
+                  !modelOptions.some((option) => option.value === current.model) ? (
+                    <SelectItem value={current.model}>{current.model}</SelectItem>
+                  ) : null}
+                  {modelOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
 
-        <Field
-          label="Watchdog reasoning effort"
-          description="Optional reasoning effort override for watchdog checks."
-        >
-          <Select
-            value={current.effort ?? EFFORT_INHERIT}
-            disabled={saving}
-            onValueChange={(value) => {
-              const next = { ...current };
-              if (value === EFFORT_INHERIT) delete next.effort;
-              else next.effort = value as GenerationThinkingLevel;
-              void commit(next, "Watchdog effort updated.");
-            }}
-          >
-            <SelectTrigger aria-label="Watchdog reasoning effort" className="w-44">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {EFFORT_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+            <Field
+              label="Watchdog reasoning effort"
+              description="Optional reasoning effort override for watchdog checks."
+            >
+              <Select
+                value={current.effort ?? EFFORT_INHERIT}
+                disabled={saving}
+                onValueChange={(value) => {
+                  const next = { ...current };
+                  if (value === EFFORT_INHERIT) delete next.effort;
+                  else next.effort = value as GenerationThinkingLevel;
+                  void commit(next, "Watchdog effort updated.");
+                }}
+              >
+                <SelectTrigger
+                  size="small"
+                  aria-label="Watchdog reasoning effort"
+                  className="w-44 max-w-full"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {EFFORT_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
 
-        <div className="px-4 py-3">
-          <Text as="p" variant="small" className="font-medium text-primary">
-            Review cadence
-          </Text>
-          <Text as="p" variant="small" color="secondary" className="mt-0.5 mb-2.5">
-            Choose whether the watchdog reviews only when a subagent finishes or also checks
-            periodically during long runs.
-          </Text>
-          <RadioGroup
-            value={cadence}
-            disabled={saving}
-            onValueChange={(value) => {
-              const nextCadence: SubagentWatchdogCadence =
-                value === "mid_run" ? "mid_run" : "boundary";
-              void commit(
-                { ...current, cadence: nextCadence },
-                nextCadence === "mid_run"
-                  ? "Watchdog cadence set to mid-run and completion."
-                  : "Watchdog cadence set to completion boundary only.",
-              );
-            }}
-            className="flex flex-col gap-1.5"
-          >
-            <label className="flex cursor-pointer items-start gap-3 rounded-lg bg-surface-secondary/50 px-3 py-2.5 transition-colors hover:bg-surface-secondary">
-              <RadioGroupItem value="boundary" id="watchdog-cadence-boundary" className="mt-0.5" />
-              <div className="flex flex-col">
-                <span className="text-sm font-medium text-primary">Completion boundary only</span>
-                <span className="text-xs text-secondary">
-                  Reviews once after a subagent completes when repository changes occurred.
-                </span>
-              </div>
-            </label>
-            <label className="flex cursor-pointer items-start gap-3 rounded-lg bg-surface-secondary/50 px-3 py-2.5 transition-colors hover:bg-surface-secondary">
-              <RadioGroupItem value="mid_run" id="watchdog-cadence-midrun" className="mt-0.5" />
-              <div className="flex flex-col">
-                <span className="text-sm font-medium text-primary">Mid-run and completion</span>
-                <span className="text-xs text-secondary">
-                  Checks periodically after committed file edits or shell commands and steers if
-                  blockers appear (halts after 2 consecutive blockers).
-                </span>
-              </div>
-            </label>
-          </RadioGroup>
-        </div>
+            <Field
+              orientation="vertical"
+              label="Review cadence"
+              description="Choose when the watchdog reviews subagent work."
+            >
+              <RadioGroup
+                orientation="vertical"
+                aria-label="Review cadence"
+                value={cadence}
+                disabled={saving}
+                onValueChange={(value) => {
+                  const nextCadence: SubagentWatchdogCadence =
+                    value === "mid_run" ? "mid_run" : "boundary";
+                  void commit(
+                    { ...current, cadence: nextCadence },
+                    nextCadence === "mid_run"
+                      ? "Watchdog cadence set to mid-run and completion."
+                      : "Watchdog cadence set to completion boundary only.",
+                  );
+                }}
+                className="gap-1.5"
+              >
+                <RadioChoiceCard
+                  value="boundary"
+                  title="Completion boundary only"
+                  description="Reviews once after a subagent finishes with repository changes."
+                  radioProps={{
+                    id: "watchdog-cadence-boundary",
+                    "aria-label": "Completion boundary only",
+                  }}
+                />
+                <RadioChoiceCard
+                  value="mid_run"
+                  title="Mid-run and completion"
+                  description="Checks periodically after committed edits or shell calls and halts after 2 consecutive blockers."
+                  radioProps={{
+                    id: "watchdog-cadence-midrun",
+                    "aria-label": "Mid-run and completion",
+                  }}
+                />
+              </RadioGroup>
+            </Field>
 
-        {cadence === "mid_run" ? (
-          <Field
-            label="Mid-run interval (committed tool calls)"
-            description="Run a mid-run check after every N committed file writes or shell calls (1–64, default 8)."
-          >
-            <Input
-              aria-label="Mid-run interval"
-              type="number"
-              min={1}
-              max={64}
-              value={toolCountDraft}
-              disabled={saving}
-              onChange={(event) => setToolCountDraft(event.target.value)}
-              onBlur={commitToolCount}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitToolCount();
-                }
-              }}
-              className="w-24 tabular-nums"
-            />
-          </Field>
+            {cadence === "mid_run" ? (
+              <Field
+                label="Mid-run interval (committed tool calls)"
+                description="Check after every N committed file writes or shell calls (1–64, default 8)."
+              >
+                <Input
+                  aria-label="Mid-run interval"
+                  type="number"
+                  min={1}
+                  max={64}
+                  value={toolCountDraft}
+                  disabled={saving}
+                  onChange={(event) => setToolCountDraft(event.target.value)}
+                  onBlur={commitToolCount}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      commitToolCount();
+                    }
+                  }}
+                  className="w-24 tabular-nums"
+                />
+              </Field>
+            ) : null}
+
+            <Field
+              label="Fail closed if watchdog is unavailable"
+              hint={
+                <InfoHint topic="fail-closed behavior">
+                  When off, provider outages fall back to deterministic LSP and acceptance checks
+                  with an unavailable badge. Turn on to block acceptance until the watchdog
+                  responds.
+                </InfoHint>
+              }
+              description="Reject subagent acceptance if the watchdog provider times out or fails."
+            >
+              <Switch
+                aria-label="Fail closed if watchdog is unavailable"
+                checked={failClosedOnError}
+                disabled={saving}
+                onCheckedChange={(checked) => {
+                  void commit(
+                    { ...current, failClosedOnError: checked },
+                    checked
+                      ? "Watchdog will fail closed on provider outages."
+                      : "Watchdog will fall back to deterministic checks on provider outages.",
+                  );
+                }}
+              />
+            </Field>
+          </>
         ) : null}
-
-        <Field
-          label="Fail closed if watchdog is unavailable"
-          description="Off by default: a provider timeout or outage falls back to deterministic LSP and acceptance checks with an unavailable badge. Turn on to reject acceptance instead."
-        >
-          <Switch
-            aria-label="Fail closed if watchdog is unavailable"
-            checked={failClosedOnError}
-            disabled={saving}
-            onCheckedChange={(checked) => {
-              void commit(
-                { ...current, failClosedOnError: checked },
-                checked
-                  ? "Watchdog will fail closed on provider outages."
-                  : "Watchdog will fall back to deterministic checks on provider outages.",
-              );
-            }}
-          />
-        </Field>
       </FieldSet>
 
-      <FieldSet
-        title="Trusted workspace WATCHDOG.md guidance"
-        hint="Optional repository checklist (.aiden/WATCHDOG.md or WATCHDOG.md, up to 16 KiB). Ignored until you inspect and approve its exact SHA-256 digest."
+      <SettingsDisclosure
+        title="Workspace WATCHDOG.md guidance"
+        summary={guidanceSummary}
+        badge={guidanceBadge}
+        defaultOpen={watchdogEnabled || guidanceCounts.attention > 0}
       >
+        <div className="flex items-center gap-1.5 px-4 pt-3 text-small text-secondary">
+          <span>Optional repository checklist per workspace.</span>
+          <InfoHint topic="WATCHDOG.md digest approval">
+            Reads .aiden/WATCHDOG.md or WATCHDOG.md (up to 16 KiB) per workspace. Files stay ignored
+            until you inspect and approve their exact SHA-256 digest.
+          </InfoHint>
+        </div>
         {guidanceItems.length === 0 ? (
           <EmptyState
             title="No workspace WATCHDOG.md files found"
-            description="Add .aiden/WATCHDOG.md in a workspace to define project-specific watchdog rules. Every file requires digest-pinned approval before injection."
+            description="Add .aiden/WATCHDOG.md in a workspace to define project-specific watchdog rules."
           />
         ) : (
           guidanceItems.map((item) => (
@@ -515,7 +594,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
             />
           ))
         )}
-      </FieldSet>
+      </SettingsDisclosure>
 
       <Dialog
         open={reviewing !== null}

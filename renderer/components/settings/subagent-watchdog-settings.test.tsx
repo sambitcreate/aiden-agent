@@ -111,8 +111,13 @@ function renderWatchdogSettings(
   };
 }
 
-test("renders LSP pre-pass on and watchdog off by default, toggles settings via settings:setSubagentWatchdog, and switches to mid_run cadence", async () => {
-  const { ipc } = renderWatchdogSettings();
+const EMPTY_GUIDANCE: SubagentWatchdogGuidanceListResponse = {
+  enabled: true,
+  items: [],
+};
+
+test("gates disabled watchdog controls by default, reveals them when enabled, preserves saved values across toggles, and switches to mid_run cadence", async () => {
+  const { ipc } = renderWatchdogSettings({}, EMPTY_GUIDANCE);
 
   const lspSwitch = (await screen.findByRole("switch", {
     name: "Workspace LSP pre-pass",
@@ -120,15 +125,26 @@ test("renders LSP pre-pass on and watchdog off by default, toggles settings via 
   const watchdogSwitch = screen.getByRole("switch", {
     name: "Enable second-model watchdog",
   }) as HTMLButtonElement;
-  const failClosedSwitch = screen.getByRole("switch", {
-    name: "Fail closed if watchdog is unavailable",
-  }) as HTMLButtonElement;
 
   assert.equal(lspSwitch.getAttribute("aria-checked"), "true");
   assert.equal(watchdogSwitch.getAttribute("aria-checked"), "false");
-  assert.equal(failClosedSwitch.getAttribute("aria-checked"), "false");
 
-  // Enable watchdog -> calls dedicated settings:setSubagentWatchdog channel.
+  // Dependent watchdog controls are gated while watchdog is disabled.
+  assert.equal(screen.queryByRole("combobox", { name: "Watchdog model" }), null);
+  assert.equal(screen.queryByRole("combobox", { name: "Watchdog reasoning effort" }), null);
+  assert.equal(screen.queryByRole("radio", { name: /Completion boundary only/i }), null);
+  assert.equal(
+    screen.queryByRole("switch", { name: "Fail closed if watchdog is unavailable" }),
+    null,
+  );
+
+  // Guidance disclosure stays collapsed when watchdog is off and no file needs attention.
+  const guidanceDetails = screen.getByText("Workspace WATCHDOG.md guidance").closest("details");
+  assert.ok(guidanceDetails);
+  assert.equal(guidanceDetails.open, false);
+  screen.getByText("No workspace files found");
+
+  // Enable watchdog -> calls dedicated settings:setSubagentWatchdog channel and reveals dependent controls.
   fireEvent.click(watchdogSwitch);
   await waitFor(() => {
     assert.equal(ipc.callsTo("settings:setSubagentWatchdog").length, 1);
@@ -136,7 +152,14 @@ test("renders LSP pre-pass on and watchdog off by default, toggles settings via 
   assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[0], [{ enabled: true }]);
   assert.equal(ipc.callsTo("settings:set").length, 0);
 
-  // Switch cadence to mid_run -> reveals numeric interval input and persists cadence.
+  const failClosedSwitch = (await screen.findByRole("switch", {
+    name: "Fail closed if watchdog is unavailable",
+  })) as HTMLButtonElement;
+  assert.equal(failClosedSwitch.getAttribute("aria-checked"), "false");
+  screen.getByRole("combobox", { name: "Watchdog model" });
+  screen.getByRole("combobox", { name: "Watchdog reasoning effort" });
+
+  // Switch cadence to mid_run via RadioChoiceCard -> reveals numeric interval input and persists cadence.
   const midRunRadio = screen.getByRole("radio", { name: /Mid-run and completion/i });
   fireEvent.click(midRunRadio);
   await waitFor(() => {
@@ -155,12 +178,37 @@ test("renders LSP pre-pass on and watchdog off by default, toggles settings via 
   assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[2], [
     { enabled: true, cadence: "mid_run", midRunEveryToolCalls: 5 },
   ]);
+
+  // Toggle watchdog off and back on -> dependent controls hide then restore saved cadence & interval.
+  fireEvent.click(watchdogSwitch);
+  await waitFor(() => {
+    assert.equal(ipc.callsTo("settings:setSubagentWatchdog").length, 4);
+  });
+  assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[3], [
+    { cadence: "mid_run", midRunEveryToolCalls: 5 },
+  ]);
+  assert.equal(screen.queryByLabelText("Mid-run interval"), null);
+
+  fireEvent.click(watchdogSwitch);
+  await waitFor(() => {
+    assert.equal(ipc.callsTo("settings:setSubagentWatchdog").length, 5);
+  });
+  assert.deepEqual(ipc.callsTo("settings:setSubagentWatchdog")[4], [
+    { enabled: true, cadence: "mid_run", midRunEveryToolCalls: 5 },
+  ]);
+  const restoredInterval = (await screen.findByLabelText("Mid-run interval")) as HTMLInputElement;
+  assert.equal(restoredInterval.value, "5");
 });
 
-test("inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits exact digest to approve, and revokes", async () => {
+test("auto-opens WATCHDOG.md guidance disclosure with warning badge when a file awaits approval, inspects SHA-256 digest, approves, and revokes", async () => {
   const { ipc } = renderWatchdogSettings();
 
   const inspectBtn = await screen.findByRole("button", { name: "Inspect & approve" });
+  const guidanceDetails = screen.getByText("Workspace WATCHDOG.md guidance").closest("details");
+  assert.ok(guidanceDetails);
+  assert.equal(guidanceDetails.open, true);
+  screen.getByText("1 needs approval");
+
   fireEvent.click(inspectBtn);
 
   // ApprovalCodeWell displays the exact SHA-256 digest and contents.
@@ -193,4 +241,29 @@ test("inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits ex
       digest: DIGEST_A,
     },
   ]);
+});
+
+test("opens InfoHint tooltips for deterministic verification, second-model watchdog, fail-closed behavior, and digest approval", async () => {
+  renderWatchdogSettings({ subagentWatchdog: { enabled: true } });
+
+  const verificationHint = await screen.findByRole("button", {
+    name: "About deterministic verification",
+  });
+  fireEvent.click(verificationHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /zero model calls/i);
+  fireEvent.keyDown(verificationHint, { key: "Escape" });
+
+  const watchdogHint = screen.getByRole("button", { name: "About second-model watchdog" });
+  fireEvent.keyDown(watchdogHint, { key: "Enter" });
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /human tool approvals/i);
+  fireEvent.keyDown(watchdogHint, { key: "Escape" });
+
+  const failClosedHint = screen.getByRole("button", { name: "About fail-closed behavior" });
+  fireEvent.click(failClosedHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /provider outages/i);
+  fireEvent.keyDown(failClosedHint, { key: "Escape" });
+
+  const digestHint = screen.getByRole("button", { name: "About WATCHDOG.md digest approval" });
+  fireEvent.click(digestHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /SHA-256 digest/i);
 });

@@ -95,34 +95,65 @@ function mount(initialSettings: AppSettings = {}) {
   return { callsTo, getSettings: () => currentSettings };
 }
 
-test("renders Defaults, built-in Roles, approved custom agents (excluding unapproved), Allowed models, and collapsed Advanced", async () => {
+test("renders Defaults expanded and folds Role and agent overrides, Allowed models, and Advanced by default", async () => {
   mount();
   await screen.findByText("security-auditor");
 
   screen.getByText("Defaults");
-  screen.getByText("Roles");
+  const rolesDetails = screen.getByText("Role and agent overrides").closest("details");
+  assert.ok(rolesDetails);
+  assert.equal(rolesDetails.open, false);
+  screen.getByText("Using defaults");
+
   screen.getByText("Scout");
   screen.getByText("Planner");
   screen.getByText("Reviewer");
   screen.getByText("Implementer");
   screen.getByText("security-auditor");
   assert.equal(screen.queryByText("unapproved-agent"), null);
-  screen.getByText("Allowed models");
-  screen.getByText("All connected models");
-  screen.getByText("Only matching patterns");
-  screen.getByText("Strict mode");
-  // Advanced starts collapsed (`<details>` is closed until opened).
-  const advancedSummary = screen.getByText("Advanced");
-  const advancedDetails = advancedSummary.closest("details");
+
+  const allowedDetails = screen.getByText("Allowed models").closest("details");
+  assert.ok(allowedDetails);
+  assert.equal(allowedDetails.open, false);
+
+  const advancedDetails = screen.getByText("Advanced").closest("details");
   assert.ok(advancedDetails);
   assert.equal(advancedDetails.open, false);
+});
+
+test("auto-expands Role and agent overrides and Allowed models with dynamic summaries when non-default values exist", async () => {
+  mount({
+    subagentModels: {
+      roles: {
+        scout: { model: "anthropic/claude-haiku-4", locked: true },
+        reviewer: { effort: "high" },
+      },
+      modelScope: {
+        mode: "selected",
+        patterns: ["anthropic/claude-*", "inherit"],
+        strict: true,
+      },
+    },
+  });
+  await screen.findByText("security-auditor");
+
+  const rolesDetails = screen.getByText("Role and agent overrides").closest("details");
+  assert.ok(rolesDetails);
+  assert.equal(rolesDetails.open, true);
+  screen.getByText("2 overrides · 1 locked");
+
+  const allowedDetails = screen.getByText("Allowed models").closest("details");
+  assert.ok(allowedDetails);
+  assert.equal(allowedDetails.open, true);
+  screen.getByText("Only matching patterns · 2 patterns · Strict mode");
 });
 
 test("edits modelScope patterns, strict mode, and Advanced response-model verification + aliases via settings:setSubagentModels", async () => {
   const { callsTo } = mount();
   await screen.findByText("security-auditor");
 
-  // Select "Only matching patterns" radio option.
+  // Open Allowed models disclosure and select "Only matching patterns" RadioChoiceCard.
+  fireEvent.click(screen.getByText("Allowed models"));
   fireEvent.click(screen.getByRole("radio", { name: "Only matching patterns" }));
   await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 1));
   assert.deepEqual(callsTo("settings:setSubagentModels")[0]?.[0], {
@@ -191,6 +222,27 @@ test("edits modelScope patterns, strict mode, and Advanced response-model verifi
   assert.equal(callsTo("providers:refreshModelsDev").length, 0);
 });
 
+test("opens InfoHint tooltips for model lock, allowed model patterns, and strict mode", async () => {
+  mount();
+  await screen.findByText("security-auditor");
+
+  fireEvent.click(screen.getByText("Role and agent overrides"));
+  const lockHint = screen.getByRole("button", { name: "About model lock" });
+  fireEvent.click(lockHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /overriding/i);
+  fireEvent.keyDown(lockHint, { key: "Escape" });
+
+  fireEvent.click(screen.getByText("Allowed models"));
+  const patternHint = screen.getByRole("button", { name: "About allowed model patterns" });
+  fireEvent.keyDown(patternHint, { key: " " });
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /inherit.*slider/i);
+  fireEvent.keyDown(patternHint, { key: "Escape" });
+
+  const strictHint = screen.getByRole("button", { name: "About strict mode" });
+  fireEvent.click(strictHint);
+  assert.match((await screen.findByRole("tooltip")).textContent ?? "", /silent fallback/i);
+});
+
 test("preserves maxEffort across saves in Settings → Subagents → Models & Scope (#181-1)", async () => {
   const { callsTo } = mount({
     subagentModels: {
@@ -200,6 +252,7 @@ test("preserves maxEffort across saves in Settings → Subagents → Models & Sc
   });
   await screen.findByText("security-auditor");
 
+  fireEvent.click(screen.getByText("Allowed models"));
   fireEvent.click(screen.getByRole("switch", { name: "Strict mode" }));
   await waitFor(() => assert.equal(callsTo("settings:setSubagentModels").length, 1));
   assert.deepEqual(callsTo("settings:setSubagentModels")[0]?.[0], {
