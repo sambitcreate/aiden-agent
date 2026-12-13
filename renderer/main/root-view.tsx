@@ -28,6 +28,7 @@ import {
 } from "../lib/ipc";
 import { parseSettingsSection, settingsLocation } from "../lib/settings-section";
 import { isSafeSubagentIdentifier } from "../shared/subagent-runs";
+import { DEEP_LINK_CHAT_NOT_FOUND_PATH } from "../shared/deep-link";
 import { consumePendingChatHandoff, notifyPendingChatHandoff } from "../lib/chat-handoff-bridge";
 import { seedComposerAttachments } from "../lib/composer-draft-store";
 import type { Attachment } from "../lib/types";
@@ -811,6 +812,11 @@ function RootContent() {
         if (current.navigationBlockedReason) {
           toast.info(current.navigationBlockedReason);
           acknowledge("blocked");
+          return;
+        }
+        if (payload.path === DEEP_LINK_CHAT_NOT_FOUND_PATH) {
+          toast.error("Chat not found. It may have been deleted.");
+          acknowledge("opened");
           return;
         }
         const settingsHandoffPrefix = "/quick-chat-handoff/settings/";

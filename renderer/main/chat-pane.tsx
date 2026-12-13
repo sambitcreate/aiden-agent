@@ -86,6 +86,7 @@ import {
   withCommittedRunInput,
 } from "../lib/chat-message-queue";
 import { MAX_RUN_INPUT_TEXT } from "../shared/chat-run-input";
+import { formatChatDeepLink } from "../shared/deep-link";
 import { useChatMessageQueue } from "../lib/use-chat-message-queue";
 // The active chat: transcript (ScrollArea) + composer. Generation runs inline
 // against a concrete chatId in the active workspace, streams tokens via
@@ -3826,6 +3827,25 @@ export function ChatPane({ chatId }: { chatId: string }) {
     "chat.moveToWorkspace",
     () => setAttachDialogOpen(true),
     canAttachChatToWorkspace && !attachWorkspaceBlockedReason,
+  );
+  const activeChatDeepLink =
+    !isNewChat &&
+    Boolean(chat.data) &&
+    !chat.data?.botId &&
+    chat.data?.owner === undefined &&
+    effectiveWorkspaceId !== ASSISTANT_WORKSPACE_ID
+      ? formatChatDeepLink(chatId)
+      : null;
+  useCommandHandler(
+    "chat.copyLink",
+    () => {
+      if (!activeChatDeepLink) return;
+      void navigator.clipboard.writeText(activeChatDeepLink).then(
+        () => toast.success("Chat link copied"),
+        () => toast.error("Could not copy the chat link."),
+      );
+    },
+    activeChatDeepLink !== null,
   );
   const promoteEphemeralChat = React.useCallback(async () => {
     if (promotingEphemeral) return;
