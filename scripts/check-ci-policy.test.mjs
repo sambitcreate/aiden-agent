@@ -36,6 +36,8 @@ const pullfrogWorkflowUrl = new URL("../.github/workflows/pullfrog.yml", import.
 
 const CI_CHECKED_TSCONFIGS = [
   "tsconfig.json",
+  "tsconfig.main.json",
+  "tsconfig.renderer.json",
   "scripts/tsconfig.json",
   "tests/e2e/tsconfig.json",
   "packages/cli/tsconfig.json",
@@ -2557,6 +2559,14 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   assert.match(packageJson.scripts["type-check"], /\btsc --noEmit\b/u);
   assert.match(packageJson.scripts["type-check"], /\bnpm run type-check:scripts\b/u);
   assert.match(
+    packageJson.scripts["type-check:main"],
+    /\btsc --noEmit --project tsconfig\.main\.json$/u,
+  );
+  assert.match(
+    packageJson.scripts["type-check:renderer"],
+    /\btsc --noEmit --project tsconfig\.renderer\.json$/u,
+  );
+  assert.match(
     packageJson.scripts["type-check:scripts"],
     /\btsc --noEmit --project scripts\/tsconfig\.json$/u,
   );
@@ -2634,7 +2644,12 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     /--max-old-space-size=6144/u,
     "type-check must set 6144 MB heap limit",
   );
-  for (const scriptName of ["type-check:scripts", "type-check:e2e"]) {
+  for (const scriptName of [
+    "type-check:main",
+    "type-check:renderer",
+    "type-check:scripts",
+    "type-check:e2e",
+  ]) {
     assert.match(
       scripts[scriptName] ?? "",
       /--max-old-space-size=4096/u,
@@ -2686,6 +2701,7 @@ test("orphan TypeScript policy rejects uncovered tracked .ts and .mts paths", as
     }
     const baselineCovered = [
       "main/covered.ts",
+      "renderer/covered.ts",
       "scripts/covered.mts",
       "docs/research/covered.ts",
       "tests/generative-ui/covered.spec.ts",

@@ -30,7 +30,7 @@ Test behavior, not implementation: no tautologies, change detectors, or regressi
 
 ## Checks
 
-Run `npm run verify:static` (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`; `npm run format` writes oxfmt fixes), plus the narrow `test:*` suite for the code you touched; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically.
+Run `npm run verify:static` (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`; `npm run format` writes oxfmt fixes), plus the narrow `test:*` suite for the code you touched; for faster local iteration, use `npm run type-check:main`, `npm run type-check:renderer`, `npm run test:changed`, or `npm run test:related -- <paths>`; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically.
 
 ## Onboarding
 

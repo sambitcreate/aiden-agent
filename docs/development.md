@@ -91,7 +91,7 @@ npm run build
 
 Configure `git config blame.ignoreRevsFile .git-blame-ignore-revs` once per clone so local `git blame` ignores bulk formatting commits. When updating an open PR branch across `main`, merge `origin/main` rather than rebasing, then run `npm run format`.
 
-For faster local iteration, run a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
+For faster local iteration, run scoped typechecks (`npm run type-check:main`, `npm run type-check:renderer`), related unit tests (`npm run test:changed`, `npm run test:related -- <paths>`), or a scoped lane (`npm run test:ci:core-git`, `npm run test:ci:runtime-subagents`, or `npm run test:ci:renderer-other`).
 
 For Playwright Electron E2E runs:
 
