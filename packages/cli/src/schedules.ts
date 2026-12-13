@@ -30,7 +30,20 @@ import {
 import {
   createScheduleStore,
   nextScheduledRuns,
+  normalizeStoredRun,
+  RUNS_PER_TASK,
 } from "../../../main/services/schedule-store-core.js";
+import { SqliteScheduleRunLedger } from "../../../main/services/schedule-run-ledger.js";
+import {
+  SCHEDULE_TASKS_MAX_BYTES,
+  SCHEDULE_TASKS_SCHEMA_VERSION,
+  createScheduleTasksPersistenceAdapter,
+  defaultScheduleTasksEnvelope,
+  extractScheduleTasksVersion,
+  isSafeScheduleTasksPayload,
+  normalizeScheduleTasksEnvelope,
+  type ScheduleTasksEnvelope,
+} from "../../../main/services/schedule-store-envelope.js";
 import { createScheduleServiceCore } from "../../../main/services/schedule-service-core.js";
 import { scheduledTaskScriptName } from "../../../main/services/schedule-script-policy.js";
 import {
@@ -62,6 +75,81 @@ export interface CodemodeStateEntry {
 
 export type CodemodeStateMap = Record<string, CodemodeStateEntry>;
 
+export const CODEMODE_STATE_SCHEMA_VERSION = 1 as const;
+export const CODEMODE_STATE_MAX_BYTES = 4 * 1024 * 1024;
+
+export interface CodemodeStateEnvelope {
+  version: typeof CODEMODE_STATE_SCHEMA_VERSION;
+  entries: CodemodeStateMap;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function extractCodemodeStateVersion(value: unknown): number | null {
+  if (!isPlainRecord(value)) return null;
+  const version = value.version;
+  return typeof version === "number" && Number.isSafeInteger(version) ? version : null;
+}
+
+export function isSafeCodemodeStatePayload(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if ("version" in value) {
+    return value.version === CODEMODE_STATE_SCHEMA_VERSION && isPlainRecord(value.entries);
+  }
+  // Legacy unversioned CodemodeStateMap: every entry value must be a plain object.
+  return Object.values(value).every((entry) => isPlainRecord(entry));
+}
+
+export function normalizeCodemodeStateEnvelope(value: unknown): CodemodeStateEnvelope {
+  if (!isPlainRecord(value)) {
+    return { version: CODEMODE_STATE_SCHEMA_VERSION, entries: {} };
+  }
+  if ("version" in value) {
+    if (value.version === CODEMODE_STATE_SCHEMA_VERSION && isPlainRecord(value.entries)) {
+      return {
+        version: CODEMODE_STATE_SCHEMA_VERSION,
+        entries: value.entries as CodemodeStateMap,
+      };
+    }
+    return { version: CODEMODE_STATE_SCHEMA_VERSION, entries: {} };
+  }
+  const entries: CodemodeStateMap = {};
+  for (const [taskId, entry] of Object.entries(value)) {
+    if (isPlainRecord(entry)) {
+      entries[taskId] = entry as unknown as CodemodeStateEntry;
+    }
+  }
+  return { version: CODEMODE_STATE_SCHEMA_VERSION, entries };
+}
+
+export function createCliCodemodeStateStore(file: string): JsonStore<CodemodeStateEnvelope> {
+  return new JsonStore<CodemodeStateEnvelope>(
+    file,
+    { version: CODEMODE_STATE_SCHEMA_VERSION, entries: {} },
+    {
+      maxBytes: CODEMODE_STATE_MAX_BYTES,
+      preserveCorruptFile: true,
+      normalize: normalizeCodemodeStateEnvelope,
+      isSafe: isSafeCodemodeStatePayload,
+      rejectCorruptWrite: true,
+      rejectUnsafeWrite: true,
+      lastGoodBackup: true,
+      schemaVersion: CODEMODE_STATE_SCHEMA_VERSION,
+      getSchemaVersion: extractCodemodeStateVersion,
+    },
+  );
+}
+
+function isCodemodeStateEnvelope(value: unknown): value is CodemodeStateEnvelope {
+  return (
+    isPlainRecord(value) &&
+    value.version === CODEMODE_STATE_SCHEMA_VERSION &&
+    isPlainRecord(value.entries)
+  );
+}
+
 export interface CliCodemodeWakeReservation {
   admitted: true;
   dayKey: string;
@@ -77,14 +165,24 @@ export interface CliCodemodeWakeReservation {
  * Reserves the 5-minute gap and 48/day slot BEFORE delivery so a crash during or right
  * after delivery cannot admit duplicate wakes on restart; refunds only known failures.
  */
-export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeStateMap>) {
+export function createCliCodemodeWakeLimiter(
+  stateStore: JsonStore<CodemodeStateEnvelope> | JsonStore<CodemodeStateMap>,
+) {
+  const updateEntries = <R>(mutation: (entries: CodemodeStateMap) => R): Promise<R> =>
+    (stateStore as JsonStore<CodemodeStateEnvelope | CodemodeStateMap>).update((draft) => {
+      if (isCodemodeStateEnvelope(draft)) {
+        return mutation(draft.entries);
+      }
+      return mutation(draft as CodemodeStateMap);
+    });
+
   return {
     async reserve(
       taskId: string,
       now: number,
     ): Promise<{ admitted: false } | CliCodemodeWakeReservation> {
       const dayKey = localDayKey(now);
-      return stateStore.update((draft) => {
+      return updateEntries((draft) => {
         const current = draft[taskId];
         const prevDayKey = current?.dayKey;
         const prevRunsToday = current?.runsToday;
@@ -121,7 +219,7 @@ export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeState
     },
 
     async refund(taskId: string, reservation: CliCodemodeWakeReservation): Promise<void> {
-      await stateStore.update((draft) => {
+      await updateEntries((draft) => {
         const current = draft[taskId];
         if (!current || current.lastWakeAt !== reservation.now) return;
         const next: CodemodeStateEntry = {
@@ -144,7 +242,7 @@ export function createCliCodemodeWakeLimiter(stateStore: JsonStore<CodemodeState
       taskId: string,
       outcome: { hasState: boolean; state?: unknown },
     ): Promise<void> {
-      await stateStore.update((draft) => {
+      await updateEntries((draft) => {
         const current = draft[taskId];
         draft[taskId] = {
           ...(outcome.hasState
@@ -496,24 +594,31 @@ const SCHEDULE_USAGE =
   "Usage: schedule list|status | save <json-file> | validate <json-file> | preview <cron> [timezone] | runs|notifications [since-ms]|test|run|pause|resume|remove <id>";
 
 export function createCliScheduler(agentDir: string) {
-  const persistence = new JsonStore<unknown[]>(join(agentDir, "schedules.json"), []);
-  const codemodeStateStore = new JsonStore<CodemodeStateMap>(
-    join(agentDir, "schedule-codemode-state.json"),
-    {},
-  );
-  const tasks = {
-    load: () => persistence.load(),
-    update<R>(
-      mutation: (draft: unknown[]) => R | Promise<R>,
-      isCurrent?: () => boolean,
-    ): Promise<R> {
-      return persistence.update(mutation, isCurrent);
+  const persistence = new JsonStore<ScheduleTasksEnvelope>(
+    join(agentDir, "schedules.json"),
+    defaultScheduleTasksEnvelope(),
+    {
+      maxBytes: SCHEDULE_TASKS_MAX_BYTES,
+      preserveCorruptFile: true,
+      normalize: normalizeScheduleTasksEnvelope,
+      isSafe: isSafeScheduleTasksPayload,
+      rejectCorruptWrite: true,
+      rejectUnsafeWrite: true,
+      lastGoodBackup: true,
+      schemaVersion: SCHEDULE_TASKS_SCHEMA_VERSION,
+      getSchemaVersion: extractScheduleTasksVersion,
     },
-  };
-  const store = createScheduleStore(
-    tasks,
-    new JsonStore<unknown[]>(join(agentDir, "schedule-runs.json"), []),
   );
+  const codemodeStateStore = createCliCodemodeStateStore(
+    join(agentDir, "schedule-codemode-state.json"),
+  );
+  const tasks = createScheduleTasksPersistenceAdapter(persistence);
+  const runLedger = new SqliteScheduleRunLedger({
+    root: () => agentDir,
+    normalizeRun: normalizeStoredRun,
+    runsPerTask: RUNS_PER_TASK,
+  });
+  const store = createScheduleStore(tasks, runLedger);
   const active = new Map<string, AbortController>();
   let botPorts: BotRoutineExecutorPorts | undefined;
   const routineExecutor = createBotRoutineExecutor({
@@ -623,7 +728,7 @@ export function createCliScheduler(agentDir: string) {
           } else {
             let effectivePrompt = task.prompt ?? "";
             if (task.precheck) {
-              const savedEntry = (await codemodeStateStore.load())[task.id];
+              const savedEntry = (await codemodeStateStore.load()).entries[task.id];
               const outcome = await withCodemodeTools(
                 agentDir,
                 task,
@@ -793,7 +898,7 @@ export function createCliScheduler(agentDir: string) {
           watchEntries.delete(taskId);
           return;
         }
-        const savedEntry = (await codemodeStateStore.load())[task.id];
+        const savedEntry = (await codemodeStateStore.load()).entries[task.id];
         const outcome = await withCodemodeTools(
           agentDir,
           task,
@@ -919,7 +1024,10 @@ export function createCliScheduler(agentDir: string) {
       return;
     }
     const allTasks = await store.list();
-    const persistedCodemode = await codemodeStateStore.load().catch(() => ({}) as CodemodeStateMap);
+    const persistedCodemode = await codemodeStateStore
+      .load()
+      .then((envelope) => envelope.entries)
+      .catch(() => ({}) as CodemodeStateMap);
     const activeIds = new Set<string>();
     const now = Date.now();
     const todayKey = localDayKey(now);
@@ -986,7 +1094,7 @@ export function createCliScheduler(agentDir: string) {
     if (!source) {
       throw new Error("This scheduled task does not have a codemode check or pre-check.");
     }
-    const savedEntry = (await codemodeStateStore.load())[task.id];
+    const savedEntry = (await codemodeStateStore.load()).entries[task.id];
     return withCodemodeTools(agentDir, task, { strictLive: false }, (tools) =>
       testScheduledCodemodeCheck({
         code: source.code,
@@ -1131,6 +1239,7 @@ export function createCliScheduler(agentDir: string) {
     async stopAndSettle() {
       await stopCodemodeWatches();
       await baseService.stopAndSettle();
+      runLedger.close();
     },
     save: saveInput,
     async pause(...args: Parameters<typeof baseService.pause>) {
@@ -1147,7 +1256,7 @@ export function createCliScheduler(agentDir: string) {
       const [id] = args;
       await baseService.remove(...args);
       await codemodeStateStore.update((draft) => {
-        delete draft[id];
+        delete draft.entries[id];
       });
       await syncCodemodeWatches();
     },

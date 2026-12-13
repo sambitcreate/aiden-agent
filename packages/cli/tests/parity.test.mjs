@@ -467,8 +467,9 @@ test("administrative script saves bind selection, reject swapped files, and lega
   assert.equal((await api.scheduleCommand(dir, ["list"]))[0].enabled, false);
   // Legacy unbound persisted tasks load paused and cannot be resumed.
   const persisted = JSON.parse(readFileSync(join(dir, "schedules.json"), "utf8"));
-  delete persisted[0].scriptBinding;
-  persisted[0].enabled = true;
+  const persistedTasks = Array.isArray(persisted) ? persisted : persisted.tasks;
+  delete persistedTasks[0].scriptBinding;
+  persistedTasks[0].enabled = true;
   writeFileSync(join(dir, "schedules.json"), JSON.stringify(persisted));
   const [legacy] = await api.scheduleCommand(dir, ["list"]);
   assert.equal(legacy.enabled, false);
@@ -566,6 +567,61 @@ test("codemode watch wake limiter persists reservations before delivery, survive
   const nextDay = await openLimiter().reserve("task-1", t0 + 26 * 60 * 60_000);
   assert.equal(nextDay.admitted, true);
   assert.equal(nextDay.nextRunsToday, 1);
+});
+
+test("CLI JsonStore enforces version 1 envelopes, .last-good recovery, .v1 isolation, and corrupt-write guards", async (t) => {
+  const root = temporary(t);
+  const statePath = join(root, "schedule-codemode-state.json");
+
+  // 1. Legacy unversioned CodemodeStateMap migrates transparently to v1 envelope.
+  writeFileSync(
+    statePath,
+    JSON.stringify({ "task-1": { runs: 3, updatedAt: 1000, state: { cursor: 7 } } }),
+  );
+  const store = api.createCliCodemodeStateStore(statePath);
+  const limiter = api.createCliCodemodeWakeLimiter(store);
+  await limiter.commitState("task-1", { hasState: true, state: { cursor: 8 } });
+  const upgraded = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(upgraded.version, 1);
+  assert.equal(upgraded.entries["task-1"]?.runs, 4);
+  assert.deepEqual(upgraded.entries["task-1"]?.state, { cursor: 8 });
+  assert.equal(existsSync(`${statePath}.last-good`), true);
+
+  // 2. Corrupt primary restores from `.last-good`.
+  writeFileSync(statePath, "not valid json!!!");
+  const restored = await api.createCliCodemodeStateStore(statePath).load();
+  assert.equal(restored.version, 1);
+  assert.equal(restored.entries["task-1"]?.runs, 4);
+
+  // 3. Corrupt primary with no backup rejects writes.
+  const corruptDir = temporary(t);
+  const corruptFile = join(corruptDir, "schedule-codemode-state.json");
+  writeFileSync(corruptFile, "{bad");
+  const corruptStore = api.createCliCodemodeStateStore(corruptFile);
+  await assert.rejects(() => corruptStore.save({ version: 1, entries: {} }), {
+    name: "JsonStoreCorruptWriteError",
+  });
+
+  // 4. Future v2 file routes writes to `.v1` without modifying primary.
+  const futureDir = temporary(t);
+  const futureFile = join(futureDir, "schedule-codemode-state.json");
+  const v2Raw = JSON.stringify({ version: 2, entries: { future: { runs: 9, updatedAt: 9 } } });
+  writeFileSync(futureFile, v2Raw);
+  const v1Store = api.createCliCodemodeStateStore(futureFile);
+  assert.equal(await v1Store.isFallbackIsolated(), true);
+  await v1Store.save({ version: 1, entries: { local: { runs: 1, updatedAt: 1 } } });
+  assert.equal(readFileSync(futureFile, "utf8"), v2Raw);
+  assert.equal(existsSync(`${futureFile}.v1`), true);
+
+  // 5. Enforce maxBytes on CLI JsonStore.
+  const tinyStore = new api.JsonStore(
+    join(temporary(t), "tiny.json"),
+    { version: 1, tasks: [] },
+    { maxBytes: 48, rejectUnsafeWrite: true },
+  );
+  await assert.rejects(() => tinyStore.save({ version: 1, tasks: ["x".repeat(120)] }), {
+    name: "JsonStoreUnsafeWriteError",
+  });
 });
 
 test(

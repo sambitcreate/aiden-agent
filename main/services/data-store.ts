@@ -79,6 +79,12 @@ export interface DataStoreOptions<T> {
   rejectCorruptWrite?: boolean;
   /** Refuse to replace valid JSON that the tolerant reader could not safely normalize. */
   rejectUnsafeWrite?: boolean;
+  /** Maintain a `.last-good` sibling backup and restore from it when the primary file is missing or corrupt. */
+  lastGoodBackup?: boolean;
+  /** Current schema version; when a newer integer version is found on disk, isolate writes to `.v{N}`. */
+  schemaVersion?: number;
+  /** Extract an integer schema version from parsed JSON (return null for legacy/unversioned payloads). */
+  getSchemaVersion?: (value: unknown) => number | null;
   /** Abort a save based on a stale snapshot when the backing file changed. */
   rejectExternalChanges?: boolean;
   /** Test seam for racing a protected publication after the destination is held. */
@@ -144,6 +150,8 @@ export class DataStore<T> {
   private corrupt = false;
   /** True when valid JSON was normalized for reads but must not be overwritten. */
   private unsafe = false;
+  /** True when the primary file holds a newer schema version and writes are isolated to `.v{N}`. */
+  private fallbackIsolated = false;
   private externalReloadPrevious: T | null | undefined;
 
   constructor(
@@ -188,6 +196,75 @@ export class DataStore<T> {
     return this.beforeAccessPromise;
   }
 
+  /** Active write target: `.v{N}` when isolated from a future schema version, otherwise the primary path. */
+  private activePath(primaryPath: string): string {
+    if (this.fallbackIsolated && this.options.schemaVersion !== undefined) {
+      return `${primaryPath}.v${this.options.schemaVersion}`;
+    }
+    return primaryPath;
+  }
+
+  private lastGoodPath(targetPath: string): string {
+    return `${targetPath}.last-good`;
+  }
+
+  private isFutureVersion(parsed: unknown): boolean {
+    if (this.options.schemaVersion === undefined || !this.options.getSchemaVersion) return false;
+    const detected = this.options.getSchemaVersion(parsed);
+    return (
+      typeof detected === "number" &&
+      Number.isSafeInteger(detected) &&
+      detected > this.options.schemaVersion
+    );
+  }
+
+  private async tryReadLastGood(
+    targetPath: string,
+  ): Promise<{ bytes: Buffer; parsed: unknown } | null> {
+    if (!this.options.lastGoodBackup) return null;
+    try {
+      const bytes = await readRegularFile(this.lastGoodPath(targetPath), this.options.maxBytes);
+      const parsed = JSON.parse(decodeUtf8(bytes)) as unknown;
+      if (this.isFutureVersion(parsed)) return null;
+      if (this.options.isSafe && !this.options.isSafe(parsed)) return null;
+      return { bytes, parsed };
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeLastGoodBackup(targetPath: string, serialized: string): Promise<void> {
+    if (!this.options.lastGoodBackup) return;
+    const backup = this.lastGoodPath(targetPath);
+    const staged = path.join(path.dirname(backup), `.${path.basename(backup)}.${randomUUID()}.tmp`);
+    try {
+      const handle = await fs.open(
+        staged,
+        "wx",
+        this.options.fileMode === undefined ? 0o666 : this.options.fileMode,
+      );
+      try {
+        await handle.writeFile(serialized, "utf-8");
+        if (this.options.fileMode !== undefined) {
+          await handle.chmod(this.options.fileMode);
+        }
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fs.rename(staged, backup);
+      await this.syncDirectory(path.dirname(backup)).catch(() => undefined);
+    } finally {
+      await fs.rm(staged, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /** Whether writes are currently routed to a `.v{N}` fallback file because a newer version exists on disk. */
+  async isFallbackIsolated(): Promise<boolean> {
+    await this.load();
+    return this.fallbackIsolated;
+  }
+
   async load(): Promise<T> {
     await this.runCoalescedBeforeAccess();
     if (this.cache !== null) return this.cache;
@@ -197,48 +274,80 @@ export class DataStore<T> {
         let data: string | undefined;
         let bytes: Buffer | undefined;
         let filePath: string | undefined;
+        this.fallbackIsolated = false;
+        const commitLoaded = (next: T): T => {
+          if (this.externalReloadPrevious !== undefined) {
+            this.options.beforeExternalCacheCommit?.(this.externalReloadPrevious, next);
+          }
+          this.cache = next;
+          return next;
+        };
+        const loadFromTarget = async (targetPath: string): Promise<T> => {
+          try {
+            await this.recoverHeldFiles(targetPath);
+            bytes = await readRegularFile(targetPath, this.options.maxBytes);
+            data = decodeUtf8(bytes);
+            this.diskSnapshot = Buffer.from(bytes);
+            const parsed = JSON.parse(data) as unknown;
+            await this.options.beforeLoadCommit?.();
+            if (!this.fallbackIsolated && this.isFutureVersion(parsed)) {
+              this.fallbackIsolated = true;
+              bytes = undefined;
+              data = undefined;
+              return loadFromTarget(this.activePath(targetPath));
+            }
+            this.unsafe = this.options.isSafe ? !this.options.isSafe(parsed) : false;
+            const next = this.options.normalize ? this.options.normalize(parsed) : (parsed as T);
+            return commitLoaded(next);
+          } catch (error) {
+            // A missing file is the ordinary first-run path. A file that exists
+            // but will not parse is the user's data, and a later write must not
+            // be allowed to quietly destroy it.
+            const code = (error as NodeJS.ErrnoException).code;
+            let fileExists = true;
+            if (code === "ENOENT") {
+              // readFile also reports ENOENT for a dangling symlink. That is an
+              // existing user-owned filesystem object, not the ordinary
+              // first-run "missing file" state, and must stay write-protected.
+              try {
+                await fs.lstat(targetPath);
+                corrupt = true;
+              } catch (lstatError) {
+                fileExists = (lstatError as NodeJS.ErrnoException).code !== "ENOENT";
+                corrupt = fileExists;
+              }
+            } else {
+              corrupt = true;
+            }
+            const restored = await this.tryReadLastGood(targetPath);
+            if (restored !== null) {
+              if (corrupt && this.options.preserveCorruptFile !== false) {
+                await this.preserveCorrupt(targetPath).catch(() => undefined);
+              }
+              corrupt = false;
+              this.diskSnapshot = Buffer.from(restored.bytes);
+              this.unsafe = false;
+              const next = this.options.normalize
+                ? this.options.normalize(restored.parsed)
+                : (restored.parsed as T);
+              return commitLoaded(next);
+            }
+            this.diskSnapshot = corrupt ? bytes : null;
+            this.unsafe = false;
+            return commitLoaded(structuredClone(this.defaultValue));
+          }
+        };
         try {
           filePath = await this.getFilePath();
-          await this.recoverHeldFiles(filePath);
-          bytes = await readRegularFile(filePath, this.options.maxBytes);
-          data = decodeUtf8(bytes);
-          this.diskSnapshot = Buffer.from(bytes);
-          const parsed = JSON.parse(data) as unknown;
-          await this.options.beforeLoadCommit?.();
-          this.unsafe = this.options.isSafe ? !this.options.isSafe(parsed) : false;
-          const next = this.options.normalize ? this.options.normalize(parsed) : (parsed as T);
-          if (this.externalReloadPrevious !== undefined) {
-            this.options.beforeExternalCacheCommit?.(this.externalReloadPrevious, next);
-          }
-          this.cache = next;
-        } catch (error) {
-          // A missing file is the ordinary first-run path. A file that exists
-          // but will not parse is the user's data, and a later write must not
-          // be allowed to quietly destroy it.
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code === "ENOENT" && filePath) {
-            // readFile also reports ENOENT for a dangling symlink. That is an
-            // existing user-owned filesystem object, not the ordinary
-            // first-run "missing file" state, and must stay write-protected.
-            try {
-              await fs.lstat(filePath);
-              corrupt = true;
-            } catch (lstatError) {
-              corrupt = (lstatError as NodeJS.ErrnoException).code !== "ENOENT";
-            }
-          } else {
-            corrupt = true;
-          }
-          this.diskSnapshot = corrupt ? bytes : null;
+          await loadFromTarget(filePath);
+        } catch {
+          corrupt = true;
+          this.diskSnapshot = null;
           this.unsafe = false;
-          const next = structuredClone(this.defaultValue);
-          if (this.externalReloadPrevious !== undefined) {
-            this.options.beforeExternalCacheCommit?.(this.externalReloadPrevious, next);
-          }
-          this.cache = next;
+          commitLoaded(structuredClone(this.defaultValue));
         }
         this.corrupt = corrupt;
-        return this.cache;
+        return this.cache!;
       })();
     }
     return this.loadPromise;
@@ -548,13 +657,23 @@ export class DataStore<T> {
       throw new DataStoreUnsafeWriteError();
     }
     await this.options.beforeAccess?.(this.ownedPublicationPaths);
-    const destination = await this.getFilePath();
-    if (this.options.preserveCorruptFile !== false) {
-      // `corrupt` is only assessed by load(). update() always loads first, but a
-      // bare save() need not have, and overwriting an unread file is precisely
-      // when the user's data is at risk. Assess it before replacing it.
-      if (this.cache === null) await this.load();
-      if (this.corrupt) await this.preserveCorrupt(destination);
+    if (
+      this.cache === null &&
+      (this.options.preserveCorruptFile !== false || this.options.schemaVersion !== undefined)
+    ) {
+      // Assess corruptness and future-version isolation before replacing an unread file.
+      await this.load();
+    }
+    if (this.options.rejectCorruptWrite && this.corrupt) {
+      throw new DataStoreCorruptWriteError();
+    }
+    if (this.options.rejectUnsafeWrite && this.unsafe) {
+      throw new DataStoreUnsafeWriteError();
+    }
+    const primaryDestination = await this.getFilePath();
+    const destination = this.activePath(primaryDestination);
+    if (this.options.preserveCorruptFile !== false && this.corrupt) {
+      await this.preserveCorrupt(destination);
     }
     const staged = path.join(
       path.dirname(destination),
@@ -607,6 +726,7 @@ export class DataStore<T> {
         commitPublished();
         await this.syncDirectory(path.dirname(destination));
       }
+      await this.writeLastGoodBackup(destination, serialized).catch(() => undefined);
       this.options.afterWritePublish?.(previous, data);
     } finally {
       await fs.rm(staged, { force: true }).catch(() => undefined);

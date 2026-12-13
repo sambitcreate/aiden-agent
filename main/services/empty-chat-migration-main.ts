@@ -2,6 +2,8 @@ import * as path from "node:path";
 import { app, logger } from "../platform.js";
 import { DataStore } from "./data-store.js";
 import { readRegularFile, decodeUtf8 } from "./regular-file-read.js";
+import { readScheduledRunChatIdsFromSqlite } from "./schedule-run-ledger.js";
+import { extractScheduledChatIdsFromJson } from "./schedule-store-envelope.js";
 import { chatStore } from "./chat-store.js";
 import { chatApplicationService } from "./chat-application-service-main.js";
 import { configStore } from "./config-store.js";
@@ -33,23 +35,25 @@ const migration = new DataStore<EmptyChatMigrationState>(
 /** Protect even disabled tasks and retained historical runs, without normalizing away invalid records. */
 async function scheduledChatIds(): Promise<Set<string>> {
   const ids = new Set<string>();
-  for (const file of ["schedules.json", "schedule-runs.json"]) {
+  const userData = app.getPath("userData");
+  for (const [file, envelopeKey] of [
+    ["schedules.json", "tasks"],
+    ["schedule-runs.json", "runs"],
+  ] as const) {
     let bytes: Buffer;
     try {
-      bytes = await readRegularFile(path.join(app.getPath("userData"), file), 16 * 1024 * 1024);
+      bytes = await readRegularFile(path.join(userData, file), 16 * 1024 * 1024);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    const records: unknown = JSON.parse(decodeUtf8(bytes));
-    if (!Array.isArray(records))
-      throw new Error("Scheduled chat references could not be read safely.");
-    for (const record of records) {
-      if (!record || typeof record !== "object" || Array.isArray(record)) {
-        throw new Error("Scheduled chat references could not be read safely.");
-      }
-      if (typeof record.chatId === "string") ids.add(record.chatId);
+    const parsed: unknown = JSON.parse(decodeUtf8(bytes));
+    for (const chatId of extractScheduledChatIdsFromJson(parsed, envelopeKey)) {
+      ids.add(chatId);
     }
+  }
+  for (const chatId of readScheduledRunChatIdsFromSqlite(userData)) {
+    ids.add(chatId);
   }
   return ids;
 }

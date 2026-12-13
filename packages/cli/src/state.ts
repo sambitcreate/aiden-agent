@@ -8,6 +8,12 @@ import {
   closeSync,
   fsyncSync,
   existsSync,
+  fstatSync,
+  lstatSync,
+  linkSync,
+  copyFileSync,
+  constants as fsConstants,
+  readSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -159,20 +165,275 @@ export function cliLeaseHelperPath(): string {
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
 }
 
+export interface JsonStoreOptions<T> {
+  /** Refuse reads and writes larger than this byte ceiling. */
+  maxBytes?: number;
+  /** Normalize valid JSON whose runtime shape does not match the typed store. */
+  normalize?: (value: unknown) => T;
+  /** Report whether valid JSON is safe to persist after normalization. */
+  isSafe?: (value: unknown) => boolean;
+  /** Park an unreadable or unparseable file aside before replacing it. */
+  preserveCorruptFile?: boolean;
+  /** Refuse to replace unparseable or unreadable JSON. */
+  rejectCorruptWrite?: boolean;
+  /** Refuse to replace valid JSON that failed `isSafe`. */
+  rejectUnsafeWrite?: boolean;
+  /** Maintain a `.last-good` backup and restore from it when the primary file is damaged or missing. */
+  lastGoodBackup?: boolean;
+  /** Current schema version; when a newer integer version is found on disk, isolate writes to `.v{N}`. */
+  schemaVersion?: number;
+  /** Extract an integer schema version from parsed JSON (return null for legacy/unversioned payloads). */
+  getSchemaVersion?: (value: unknown) => number | null;
+}
+
+export class JsonStoreCorruptWriteError extends Error {
+  constructor() {
+    super("Cannot overwrite a JSON file that does not parse.");
+    this.name = "JsonStoreCorruptWriteError";
+  }
+}
+
+export class JsonStoreUnsafeWriteError extends Error {
+  constructor() {
+    super("Cannot overwrite a JSON file whose schema is not safe for this app version.");
+    this.name = "JsonStoreUnsafeWriteError";
+  }
+}
+
+function readBoundedRegularFileSync(file: string, maxBytes?: number): Buffer {
+  const flags =
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+  const fd = openSync(file, flags);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`${file} is not a regular file.`);
+    }
+    if (maxBytes !== undefined && stat.size > maxBytes) {
+      throw new Error(`${file} exceeds maximum allowed size of ${maxBytes} bytes.`);
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 64 * 1024;
+    while (true) {
+      const buf = Buffer.allocUnsafe(chunkSize);
+      const bytesRead = readSync(fd, buf, 0, chunkSize, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (maxBytes !== undefined && total > maxBytes) {
+        throw new Error(`${file} exceeds maximum allowed size of ${maxBytes} bytes.`);
+      }
+      chunks.push(bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function preserveCorruptFileSync(destination: string): void {
+  let info;
+  try {
+    info = lstatSync(destination);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (info.isDirectory()) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const rescue = `${destination}.invalid-${stamp}-${randomUUID().slice(0, 8)}`;
+  const attempts: Array<() => void> = [];
+  if (!info.isSymbolicLink()) attempts.push(() => linkSync(destination, rescue));
+  if (info.isFile()) {
+    attempts.push(() => copyFileSync(destination, rescue, fsConstants.COPYFILE_EXCL));
+  }
+  attempts.push(() => renameSync(destination, rescue));
+  for (const attempt of attempts) {
+    try {
+      attempt();
+      const parent = openSync(dirname(destination), "r");
+      try {
+        fsyncSync(parent);
+      } finally {
+        closeSync(parent);
+      }
+      return;
+    } catch {
+      rmSync(rescue, { force: true });
+    }
+  }
+  throw new JsonStoreCorruptWriteError();
+}
+
+function writeAtomicUtf8(file: string, serialized: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    const fd = openSync(temporary, "wx", 0o600);
+    try {
+      writeFileSync(fd, serialized);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, file);
+    const parent = openSync(dirname(file), "r");
+    try {
+      fsyncSync(parent);
+    } finally {
+      closeSync(parent);
+    }
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+interface LoadedJsonState<T> {
+  value: T;
+  targetFile: string;
+  corrupt: boolean;
+  unsafe: boolean;
+  fallbackIsolated: boolean;
+}
+
 export class JsonStore<T> {
   readonly file: string;
   readonly fallback: T;
+  readonly options: JsonStoreOptions<T>;
   private tail: Promise<unknown> = Promise.resolve();
-  constructor(file: string, fallback: T) {
+  private lastCorrupt = false;
+  private lastUnsafe = false;
+  private lastFallbackIsolated = false;
+
+  constructor(file: string, fallback: T, options: JsonStoreOptions<T> = {}) {
     this.file = file;
     this.fallback = fallback;
+    this.options = options;
   }
+
+  private hasHardening(): boolean {
+    const o = this.options;
+    return (
+      o.maxBytes !== undefined ||
+      o.normalize !== undefined ||
+      o.isSafe !== undefined ||
+      o.preserveCorruptFile !== undefined ||
+      o.rejectCorruptWrite === true ||
+      o.rejectUnsafeWrite === true ||
+      o.lastGoodBackup === true ||
+      o.schemaVersion !== undefined
+    );
+  }
+
+  private isFutureVersion(parsed: unknown): boolean {
+    if (this.options.schemaVersion === undefined || !this.options.getSchemaVersion) return false;
+    const detected = this.options.getSchemaVersion(parsed);
+    return (
+      typeof detected === "number" &&
+      Number.isSafeInteger(detected) &&
+      detected > this.options.schemaVersion
+    );
+  }
+
+  private tryReadLastGood(targetFile: string): unknown | undefined {
+    if (!this.options.lastGoodBackup) return undefined;
+    try {
+      const bytes = readBoundedRegularFileSync(`${targetFile}.last-good`, this.options.maxBytes);
+      const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
+      if (this.isFutureVersion(parsed)) return undefined;
+      if (this.options.isSafe && !this.options.isSafe(parsed)) return undefined;
+      return parsed;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private loadState(): LoadedJsonState<T> {
+    if (!this.hasHardening()) {
+      return {
+        value: readJson(this.file, this.fallback),
+        targetFile: this.file,
+        corrupt: false,
+        unsafe: false,
+        fallbackIsolated: false,
+      };
+    }
+
+    const loadTarget = (targetFile: string, fallbackIsolated: boolean): LoadedJsonState<T> => {
+      try {
+        const bytes = readBoundedRegularFileSync(targetFile, this.options.maxBytes);
+        const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
+        if (!fallbackIsolated && this.isFutureVersion(parsed)) {
+          const isolatedFile = `${targetFile}.v${this.options.schemaVersion}`;
+          return loadTarget(isolatedFile, true);
+        }
+        const unsafe = this.options.isSafe ? !this.options.isSafe(parsed) : false;
+        const value = this.options.normalize ? this.options.normalize(parsed) : (parsed as T);
+        return { value, targetFile, corrupt: false, unsafe, fallbackIsolated };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        let corrupt = true;
+        if (code === "ENOENT") {
+          try {
+            lstatSync(targetFile);
+            corrupt = true;
+          } catch (lstatError) {
+            corrupt = (lstatError as NodeJS.ErrnoException).code !== "ENOENT";
+          }
+        }
+        const restored = this.tryReadLastGood(targetFile);
+        if (restored !== undefined) {
+          if (corrupt && this.options.preserveCorruptFile !== false) {
+            try {
+              preserveCorruptFileSync(targetFile);
+            } catch {
+              // Best effort before restoring backup.
+            }
+          }
+          const value = this.options.normalize ? this.options.normalize(restored) : (restored as T);
+          return { value, targetFile, corrupt: false, unsafe: false, fallbackIsolated };
+        }
+        return {
+          value: structuredClone(this.fallback),
+          targetFile,
+          corrupt,
+          unsafe: false,
+          fallbackIsolated,
+        };
+      }
+    };
+
+    const state = loadTarget(this.file, false);
+    this.lastCorrupt = state.corrupt;
+    this.lastUnsafe = state.unsafe;
+    this.lastFallbackIsolated = state.fallbackIsolated;
+    return state;
+  }
+
+  async loadedFromCorruptFile(): Promise<boolean> {
+    this.loadState();
+    return this.lastCorrupt;
+  }
+
+  async loadedFromUnsafeFile(): Promise<boolean> {
+    this.loadState();
+    return this.lastUnsafe;
+  }
+
+  async isFallbackIsolated(): Promise<boolean> {
+    this.loadState();
+    return this.lastFallbackIsolated;
+  }
+
   async load(): Promise<T> {
-    return readJson(this.file, this.fallback);
+    return this.loadState().value;
   }
+
   async save(value: T): Promise<void> {
     await this.update(() => value, undefined, true);
   }
+
   update<R>(
     mutation: (draft: T) => R | Promise<R>,
     isCurrent?: () => boolean,
@@ -183,10 +444,40 @@ export class JsonStore<T> {
       .then(async () => {
         const release = acquireLease(this.file);
         try {
-          const draft = await this.load();
+          const state = this.loadState();
+          if (this.options.rejectCorruptWrite && state.corrupt) {
+            throw new JsonStoreCorruptWriteError();
+          }
+          if (this.options.rejectUnsafeWrite && state.unsafe) {
+            throw new JsonStoreUnsafeWriteError();
+          }
+          const draft = state.value;
           const result = await mutation(draft);
           if (isCurrent && !isCurrent()) throw new Error("The operation was cancelled.");
-          atomicJson(this.file, replace ? result : draft);
+          const nextValue = (replace ? result : draft) as T;
+          if (this.options.isSafe && !this.options.isSafe(nextValue)) {
+            throw new JsonStoreUnsafeWriteError();
+          }
+          const serialized = `${JSON.stringify(nextValue, null, 2)}\n`;
+          if (
+            this.options.maxBytes !== undefined &&
+            Buffer.byteLength(serialized, "utf8") > this.options.maxBytes
+          ) {
+            throw new JsonStoreUnsafeWriteError();
+          }
+          if (state.corrupt && this.options.preserveCorruptFile !== false) {
+            preserveCorruptFileSync(state.targetFile);
+          }
+          writeAtomicUtf8(state.targetFile, serialized);
+          if (this.options.lastGoodBackup) {
+            try {
+              writeAtomicUtf8(`${state.targetFile}.last-good`, serialized);
+            } catch {
+              // Backup failure does not undo a committed primary write.
+            }
+          }
+          this.lastCorrupt = false;
+          this.lastUnsafe = false;
           return result;
         } finally {
           release();
