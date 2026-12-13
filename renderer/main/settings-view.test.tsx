@@ -124,7 +124,8 @@ test("searching 'open links' surfaces Links under Appearance and Enter opens it 
 
   const listbox = screen.getByRole("listbox", { name: "Settings search results" });
   assert.ok(listbox);
-  assert.equal(searchInput.getAttribute("role"), "combobox");
+  assert.equal(searchInput.getAttribute("role"), null);
+  assert.equal(screen.getByRole("searchbox", { name: "Search settings" }), searchInput);
   assert.equal(searchInput.getAttribute("aria-controls"), listbox.id);
 
   const options = searchOptions();
@@ -249,4 +250,16 @@ test("pressing Escape clears the query, resets selection, blurs input, and resto
 
   const liveRegion = document.querySelector('[role="status"][aria-live="polite"]');
   assert.equal(liveRegion?.textContent, "");
+});
+
+test("no-match search announces 0 matching settings without duplicating visible empty-state text", async () => {
+  const { searchInput } = await mountSettingsSidebar("providers");
+
+  fireEvent.change(searchInput, { target: { value: "not-a-real-settings-section" } });
+
+  assert.equal(screen.getByRole("searchbox", { name: "Search settings" }), searchInput);
+  assert.equal(screen.getAllByText(/No settings match “not-a-real-settings-section”/u).length, 1);
+
+  const liveRegion = document.querySelector('[role="status"][aria-live="polite"]');
+  assert.equal(liveRegion?.textContent, "0 matching settings");
 });

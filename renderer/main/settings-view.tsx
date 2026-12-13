@@ -362,7 +362,7 @@ export function SettingsSidebar({
   const liveAnnouncement = !isSearching
     ? ""
     : searchOptions.length === 0
-      ? `No settings match “${search.trim()}”.`
+      ? "0 matching settings"
       : searchOptions.length === 1
         ? "1 matching setting"
         : `${searchOptions.length} matching settings`;
@@ -421,9 +421,7 @@ export function SettingsSidebar({
           placeholder="Search settings…"
           fullWidth
           clearable
-          inputRole={isSearching ? "combobox" : undefined}
           ariaAutocomplete={isSearching ? "list" : undefined}
-          ariaExpanded={isSearching ? searchOptions.length > 0 : undefined}
           ariaControls={isSearching ? listboxId : undefined}
           ariaActiveDescendant={activeOption?.id}
         />
