@@ -17,9 +17,13 @@ test("provider explanations open from the keyboard", async ({ aiden }) => {
   await page.keyboard.press("Enter");
   const explanation = page.getByRole("tooltip");
   await expect(explanation).toBeVisible();
-  await expect(info).toHaveAttribute("aria-expanded", "true");
+  const explanationId = await explanation.getAttribute("id");
+  expect(explanationId).toBeTruthy();
+  await expect(info).toHaveAttribute("data-state", "open");
+  await expect(info).toHaveAttribute("aria-describedby", explanationId ?? "");
   await page.keyboard.press("Escape");
   await expect(explanation).toBeHidden();
+  await expect(info).toHaveAttribute("data-state", "closed");
   await expect(info).toBeFocused();
 });
 
