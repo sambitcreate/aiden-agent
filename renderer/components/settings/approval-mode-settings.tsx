@@ -12,6 +12,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
@@ -105,11 +106,43 @@ export function ApprovalModeSettings({
     settings.data?.approvalModeOrigin === "upgrade" && settings.data.approvalChangesSeen !== true;
   const legacyRoutines = botRoutinesGoAhead(settings.data);
   const approvalModel = parseApprovalModel(settings.data?.approvalModel);
+  const approvalModelAvailable = Boolean(
+    approvalModel &&
+    usable.some(
+      (provider) =>
+        provider.id === approvalModel.providerId && provider.models.includes(approvalModel.model),
+    ),
+  );
   const modelChoice = approvalModel
     ? modelValue(approvalModel.providerId, approvalModel.model)
     : CHAT_MODEL;
+  const botMessaging = botMessagingEnabled(settings.data);
+  const childChats = childChatsEnabled(settings.data);
+  const approvalModelSummary = !approvalModel
+    ? "The chat's model"
+    : approvalModelAvailable
+      ? approvalModel.model
+      : `${approvalModel.model} (unavailable)`;
+  const advancedSummary = [
+    approvalModelSummary,
+    botMessaging ? "Bot messaging on" : "Bot messaging off",
+    ...(offersChildChats
+      ? [childChats ? "Chats can start other chats on" : "Chats can start other chats off"]
+      : []),
+    ...(legacyRoutines ? ["Routines go ahead on"] : []),
+  ].join(" · ");
   const anchor = React.useContext(SettingsAnchorContext);
   const scrollRequest = anchor?.section === "bots" ? anchor.request : null;
+  const [advancedOpen, setAdvancedOpen] = React.useState(scrollRequest !== null || legacyRoutines);
+  const [advancedTouched, setAdvancedTouched] = React.useState(false);
+  if (legacyRoutines && !advancedOpen && !advancedTouched) {
+    setAdvancedOpen(true);
+  }
+  React.useEffect(() => {
+    if (scrollRequest !== null) {
+      setAdvancedOpen(true);
+    }
+  }, [scrollRequest]);
   const messagingRow = React.useRef<HTMLDivElement>(null);
   const [childrenSettled, setChildrenSettled] = React.useState(children === undefined);
   const settleChildren = React.useCallback(() => setChildrenSettled(true), []);
@@ -117,9 +150,9 @@ export function ApprovalModeSettings({
   // note (settings), Auto's row (providers) and the rules list.
   const settled = childrenSettled && !settings.isLoading && !providers.isLoading;
   React.useEffect(() => {
-    if (scrollRequest === null || !settled || !messagingRow.current) return;
+    if (scrollRequest === null || !settled || !advancedOpen || !messagingRow.current) return;
     return glideIntoView(messagingRow.current, { animate: !prefersReducedMotion() });
-  }, [scrollRequest, settled]);
+  }, [scrollRequest, settled, advancedOpen]);
 
   const choose = (next: ApprovalMode) => {
     if (next === mode && settings.data?.approvalMode !== undefined) return;
@@ -198,10 +231,24 @@ export function ApprovalModeSettings({
       <ApprovalsContentSettledContext.Provider value={settleChildren}>
         {children}
       </ApprovalsContentSettledContext.Provider>
-      <FieldSet title="Advanced">
+      <SettingsDisclosure
+        title="Advanced"
+        summary={advancedSummary}
+        open={advancedOpen}
+        onOpenChange={(next) => {
+          setAdvancedTouched(true);
+          setAdvancedOpen(next);
+        }}
+      >
         <Field
           label="Approval model"
-          description="The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out."
+          hint={
+            <InfoHint topic="approval model">
+              The model Auto asks before an action runs. By default it uses the chat's or Bot's own
+              model so nothing goes elsewhere.
+            </InfoHint>
+          }
+          description="Each action it reviews is sent to this model, with typed text, passwords and card details left out."
         >
           <Select
             value={modelChoice}
@@ -234,12 +281,7 @@ export function ApprovalModeSettings({
                   </SelectItem>
                 )),
               )}
-              {approvalModel &&
-              !usable.some(
-                (provider) =>
-                  provider.id === approvalModel.providerId &&
-                  provider.models.includes(approvalModel.model),
-              ) ? (
+              {approvalModel && !approvalModelAvailable ? (
                 <SelectItem
                   value={modelChoice}
                 >{`${approvalModel.model} (unavailable)`}</SelectItem>
@@ -249,12 +291,17 @@ export function ApprovalModeSettings({
         </Field>
         <Field
           label="Bot messaging"
-          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab."
+          hint={
+            <InfoHint topic="Bot messaging">
+              Each Bot can still be turned off in its own Settings tab.
+            </InfoHint>
+          }
+          description="Bots can ask each other for help and bring answers back."
         >
           <div ref={messagingRow} className="flex">
             <Switch
               aria-label="Bot messaging"
-              checked={botMessagingEnabled(settings.data)}
+              checked={botMessaging}
               disabled={settings.isLoading || saving}
               onCheckedChange={(next) =>
                 void save({ botMessaging: next }, "Couldn't change Bot messaging.")
@@ -265,11 +312,16 @@ export function ApprovalModeSettings({
         {offersChildChats ? (
           <Field
             label="Chats can start other chats"
-            description="A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you."
+            hint={
+              <InfoHint topic="chats starting other chats">
+                Started chats can't do more than the chat that started them.
+              </InfoHint>
+            }
+            description="A chat can start follow-up chats in its workspace; their approvals still come to you."
           >
             <Switch
               aria-label="Chats can start other chats"
-              checked={childChatsEnabled(settings.data)}
+              checked={childChats}
               disabled={settings.isLoading || saving}
               onCheckedChange={(next) =>
                 void save(
@@ -283,7 +335,13 @@ export function ApprovalModeSettings({
         {legacyRoutines ? (
           <Field
             label="Routines go ahead without asking"
-            description="An older setting you turned on: routines run Ask first steps and connected-app changes without your OK. Once off, it can't be turned back on; use Never ask instead."
+            hint={
+              <InfoHint topic="routines going ahead">
+                An older setting you turned on. Once off, it can't be turned back on; use Never ask
+                instead.
+              </InfoHint>
+            }
+            description="Routines run Ask first steps and connected-app changes without asking."
           >
             <Switch
               aria-label="Let routines go ahead without asking"
@@ -299,7 +357,7 @@ export function ApprovalModeSettings({
             />
           </Field>
         ) : null}
-      </FieldSet>
+      </SettingsDisclosure>
     </>
   );
 }

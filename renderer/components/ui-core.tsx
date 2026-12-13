@@ -482,6 +482,9 @@ export function SettingsDisclosure({
   title,
   summary,
   badge,
+  action,
+  open: controlledOpen,
+  onOpenChange,
   defaultOpen = false,
   className,
   children,
@@ -490,15 +493,37 @@ export function SettingsDisclosure({
   summary: React.ReactNode;
   /** A status chip after the title, shown open or closed. */
   badge?: React.ReactNode;
+  /** An optional trailing action placed before the chevron in the summary row. */
+  action?: React.ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   defaultOpen?: boolean;
   className?: string;
 }>) {
-  const [open, setOpen] = React.useState(defaultOpen);
+  const detailsRef = React.useRef<HTMLDetailsElement>(null);
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
   const [touched, setTouched] = React.useState(false);
-  if (defaultOpen && !open && !touched) setOpen(true);
+  if (controlledOpen === undefined && defaultOpen && !uncontrolledOpen && !touched) {
+    setUncontrolledOpen(true);
+  }
+  const open = controlledOpen ?? uncontrolledOpen;
+  const toggle = () => {
+    const next = !open;
+    if (controlledOpen === undefined) {
+      setTouched(true);
+      setUncontrolledOpen(next);
+    }
+    onOpenChange?.(next);
+  };
   return (
     <details
+      ref={detailsRef}
       open={open}
+      onToggle={(event) => {
+        if (event.currentTarget.open !== open) {
+          event.currentTarget.open = open;
+        }
+      }}
       className={cn(
         "settings-card @container group mb-7 overflow-visible rounded-card bg-well",
         className,
@@ -508,8 +533,11 @@ export function SettingsDisclosure({
         className="flex min-h-14 cursor-default list-none items-center gap-3 rounded-[var(--settings-card-radius,var(--radius-card))] px-4 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-open:rounded-b-none [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden"
         onClick={(event) => {
           event.preventDefault();
-          setTouched(true);
-          setOpen(!open);
+          if (event.target instanceof Element && event.target.closest("[data-disclosure-action]")) {
+            if (detailsRef.current) detailsRef.current.open = open;
+            return;
+          }
+          toggle();
         }}
       >
         <span className="min-w-0 flex-1">
@@ -519,6 +547,11 @@ export function SettingsDisclosure({
           </span>
           <span className="mt-0.5 block truncate text-small text-secondary">{summary}</span>
         </span>
+        {action ? (
+          <span data-disclosure-action="" className="inline-flex shrink-0 items-center">
+            {action}
+          </span>
+        ) : null}
         <ChevronDown
           aria-hidden="true"
           className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180"

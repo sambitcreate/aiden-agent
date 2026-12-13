@@ -316,15 +316,65 @@ const workspace = (fields: Partial<Workspace> = {}): Workspace => ({
   ...fields,
 });
 
-test("a workspace follows the global mode until customized", async () => {
-  mountWorkspace(workspace(), { approvalMode: "never" });
-  await screen.findByText(
+test("Advanced starts collapsed with a dynamic summary and moves secondary rationale into InfoHints", async () => {
+  mount({ approvalModeOrigin: "fresh" });
+  await modeGroup();
+  const summary = screen.getByText(
+    "The chat's model · Bot messaging on · Chats can start other chats on",
+  );
+  const details = summary.closest("details") as HTMLDetailsElement;
+  assert.equal(details.open, false);
+
+  // Expanding Advanced reveals concise controls and InfoHint triggers.
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  fireEvent.click(screen.getByRole("button", { name: "About approval model" }));
+  const hint = await screen.findByRole("tooltip");
+  assert.match(hint.textContent ?? "", /By default it uses the chat's or Bot's own model/u);
+});
+
+test("Advanced opens automatically for the bots anchor or legacy routines switch", async () => {
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = () => undefined;
+  try {
+    mount({ approvalMode: "ask" }, [MODEL], { anchor: "bots" });
+    await modeGroup();
+    const botsDetails = screen
+      .getByText("The chat's model · Bot messaging on · Chats can start other chats on")
+      .closest("details") as HTMLDetailsElement;
+    assert.equal(botsDetails.open, true);
+    cleanup();
+
+    mount({ approvalMode: "ask", botRoutinesGoAhead: true });
+    await modeGroup();
+    const legacySummary = await screen.findByText(
+      "The chat's model · Bot messaging on · Chats can start other chats on · Routines go ahead on",
+    );
+    const legacyDetails = legacySummary.closest("details") as HTMLDetailsElement;
+    await waitFor(() => assert.equal(legacyDetails.open, true));
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original;
+  }
+});
+
+test("a workspace follows the global mode until customized, with all mode descriptions shown inline", async () => {
+  const patches = mountWorkspace(workspace(), { approvalMode: "never" });
+  const group = await screen.findByRole("radiogroup", { name: "Approvals in this workspace" });
+  await waitFor(() => assert.equal(checked(group), "Use Settings (Never ask)"));
+  assert.deepEqual(
+    within(group)
+      .getAllByRole("radio")
+      .map((radio) => radio.getAttribute("aria-label")),
+    ["Use Settings (Never ask)", "Auto", "Ask", "Never ask"],
+  );
+  within(group).getByText(
     /^Follows Settings → Approvals\. Runs commands on your Mac, changes files/u,
   );
-  assert.match(
-    screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "",
-    /Use Settings \(Never ask\)/u,
-  );
+  within(group).getByText("A model approves routine actions and asks you about the rest.");
+  within(group).getByText("Asks before sending, spending or changing anything.");
+
+  fireEvent.click(within(group).getByRole("radio", { name: "Ask" }));
+  assert.deepEqual(patches, [{ approvalMode: "ask" }]);
 });
 
 test("on Linux a workspace on Never ask names the computer it runs commands on", async () => {
@@ -336,12 +386,8 @@ test("on Linux a workspace on Never ask names the computer it runs commands on",
 
 test("a Full workspace reads as Never ask with commands and file changes allowed, each removable", async () => {
   const patches = mountWorkspace(workspace({ permission: "full" }), { approvalMode: "ask" });
-  await waitFor(() =>
-    assert.match(
-      screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "",
-      /^Never ask$/u,
-    ),
-  );
+  const group = await screen.findByRole("radiogroup", { name: "Approvals in this workspace" });
+  await waitFor(() => assert.equal(checked(group), "Never ask"));
   screen.getByText("Run commands");
   screen.getByText("Change files");
   fireEvent.click(screen.getByRole("button", { name: "Remove: Change files" }));

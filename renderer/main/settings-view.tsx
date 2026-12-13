@@ -51,17 +51,27 @@ import { PeerHostsSettingsPage } from "../components/settings/peer-hosts-setting
 import { AidenMcpSettings } from "../components/settings/aiden-mcp-settings";
 import { AppControlSettings } from "../components/settings/app-control-settings";
 import { SimulatorSettingsPage } from "../components/settings/device-workspace-settings";
-import { ApprovalRulesSettings } from "../components/settings/approval-rules-settings";
+import {
+  ApprovalLockedCallout,
+  ApprovalRulesSettings,
+} from "../components/settings/approval-rules-settings";
 import { ApprovalModeSettings } from "../components/settings/approval-mode-settings";
 import { isEscapeKey } from "../lib/dismiss-key";
+import {
+  consumeWorkspaceSettingsReturnContext,
+  getWorkspaceSettingsReturnContext,
+  openWorkspaceSettings,
+  subscribeWorkspaceSettingsReturnContext,
+} from "../lib/workspace-settings-dialog-state";
 
-/** Settings → Approvals: the mode first, then the rules page, then Advanced (which holds Bot messaging). */
+/** Settings → Approvals: the mode first, then the rules page, then Advanced (which holds Bot messaging), then the locked note. */
 function ApprovalsSettings() {
   return (
     <>
       <ApprovalModeSettings>
-        <ApprovalRulesSettings />
+        <ApprovalRulesSettings showLockedNote={false} />
       </ApprovalModeSettings>
+      <ApprovalLockedCallout />
     </>
   );
 }
@@ -271,6 +281,14 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
     [capabilities.platform],
   );
   const [search, setSearch] = React.useState("");
+  const workspaceReturn = React.useSyncExternalStore(
+    subscribeWorkspaceSettingsReturnContext,
+    getWorkspaceSettingsReturnContext,
+    () => null,
+  );
+  const backLabel = workspaceReturn
+    ? `Back to ${workspaceReturn.workspaceName || "workspace"}`
+    : "Back to app";
 
   // The location changes a moment before the page's search does, so for one render the page
   // still shows the last section under the next location. A request counts only for the
@@ -332,11 +350,18 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
           <div className="flex min-h-full flex-col px-3 pb-4">
             <Button
               variant="transparent"
-              className="mb-2 min-h-10 justify-start gap-3 px-2 text-regular font-normal text-secondary"
-              onClick={() => router.history.back()}
+              className="mb-2 min-h-10 max-w-full justify-start gap-3 px-2 text-regular font-normal text-secondary"
+              title={workspaceReturn ? backLabel : undefined}
+              onClick={() => {
+                const returnContext = consumeWorkspaceSettingsReturnContext();
+                router.history.back();
+                if (returnContext) {
+                  openWorkspaceSettings(returnContext.workspaceId, returnContext.tab);
+                }
+              }}
             >
               <ChevronLeft className="size-5 shrink-0" />
-              Back to app
+              <span className="min-w-0 truncate">{backLabel}</span>
             </Button>
 
             <div className="mb-4 flex min-h-10 items-center gap-3 px-2 text-primary">

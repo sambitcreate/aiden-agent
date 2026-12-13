@@ -192,17 +192,46 @@ test("loading and a failed read offer no rule actions; Try again reads again", (
   assert.deepEqual(calls, ["retry"]);
 });
 
-test("the trust links open their pages, and the locked note is always there", () => {
+test("with zero standing rules, Rules and Also decides what runs start collapsed while the locked note stays visible", () => {
   const calls = view({ rows: [] });
-  fireEvent.click(screen.getByRole("button", { name: "Open Hooks" }));
-  fireEvent.click(screen.getByRole("button", { name: "Open Paired devices" }));
-  assert.deepEqual(calls, ["open hooks", "open remoteAccess"]);
-  assert.ok(
-    screen.getByText(
-      /Passwords and two-factor codes always come to you, in every mode\. Purchases and money do too, except in Never ask/u,
-    ),
+  const rulesDetails = screen
+    .getByText("No standing rules yet · Add allow, ask, or block rules")
+    .closest("details") as HTMLDetailsElement;
+  assert.equal(rulesDetails.open, false);
+  // Clicking Add rule in the disclosure header opens the add dialog without expanding the fold.
+  fireEvent.click(within(rulesDetails).getByRole("button", { name: "Add rule" }));
+  assert.equal(rulesDetails.open, false);
+  assert.deepEqual(calls, ["add allow"]);
+
+  const trustDetails = screen
+    .getByText("Hooks, Approved folders, and Paired devices")
+    .closest("details") as HTMLDetailsElement;
+  assert.equal(trustDetails.open, false);
+  fireEvent.click(within(trustDetails).getByText("Also decides what runs"));
+  assert.equal(trustDetails.open, true);
+  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Hooks" }));
+  fireEvent.click(within(trustDetails).getByRole("button", { name: "Open Paired devices" }));
+  assert.deepEqual(calls, ["add allow", "open hooks", "open remoteAccess"]);
+
+  const lockNote = screen.getByText(
+    /Passwords and two-factor codes always come to you, in every mode\. Purchases and money do too, except in Never ask/u,
   );
-  assert.ok(within(group("Always allow")).getByText(/Choose Always on a card/u));
+  assert.equal(lockNote.closest("details"), null, "the locked note stays outside disclosures");
+});
+
+test("when some rule groups are populated, populated groups stay expanded and empty groups fold behind a compact disclosure", () => {
+  const calls = view({ rows: [ROWS[0]!] });
+  assert.ok(within(group("Always allow")).getByText("Gmail"));
+  assert.equal(screen.queryByRole("heading", { name: "Always ask" }), null);
+  assert.equal(screen.queryByRole("heading", { name: "Blocked" }), null);
+  const otherDetails = screen
+    .getByText("Always ask, Blocked · No rules yet")
+    .closest("details") as HTMLDetailsElement;
+  assert.equal(otherDetails.open, false);
+  fireEvent.click(within(otherDetails).getByText("Other rule groups"));
+  assert.equal(otherDetails.open, true);
+  fireEvent.click(within(otherDetails).getByRole("button", { name: "Add a rule to Blocked" }));
+  assert.deepEqual(calls, ["add block"]);
 });
 
 test("what the person types becomes a site or a sentence a Bot is held to", () => {
