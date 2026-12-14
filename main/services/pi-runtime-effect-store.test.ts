@@ -1,7 +1,21 @@
 import { toolOutputScope } from "./tool-output-store.js";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -79,6 +93,19 @@ async function withTempDirectory(run: (directory: string) => Promise<void>): Pro
     openedStores.clear();
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function filesUnder(directory: string): Promise<string[]> {
+  const files: string[] = [];
+  const walk = async (current: string): Promise<void> => {
+    for (const entry of await readdir(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isDirectory()) await walk(entryPath);
+      else files.push(entryPath);
+    }
+  };
+  await walk(directory);
+  return files;
 }
 
 const openedStores = new Set<PiRuntimeEffectStore>();
@@ -174,6 +201,13 @@ test("strict parsers enforce exact schemas and replay argument invariants", () =
       ...base,
       state: "completed",
       terminalDigest: undefined,
+    }),
+    undefined,
+  );
+  assert.equal(
+    parseDurablePiRuntimeEffect({
+      ...base,
+      recoveryRecordedAt: 2,
     }),
     undefined,
   );
@@ -1244,8 +1278,7 @@ test("legacy JSON store migrates atomically into SQLite once and preserves crash
       ],
     };
     const legacyPath = path.join(directory, STORE_NAME);
-    const legacyJson = `${JSON.stringify(legacy, null, 2)}\n`;
-    await writeFile(legacyPath, legacyJson, { mode: 0o600 });
+    await writeFile(legacyPath, `${JSON.stringify(legacy, null, 2)}\n`, { mode: 0o600 });
 
     const store = makeStore(directory, 5_000);
     await store.initialize();
@@ -1253,7 +1286,7 @@ test("legacy JSON store migrates atomically into SQLite once and preserves crash
     const dbPath = path.join(directory, SQLITE_STORE_NAME);
     assert.equal(existsSync(dbPath), true);
     assert.equal((await stat(dbPath)).mode & 0o777, 0o600);
-    assert.equal(await readFile(legacyPath, "utf8"), legacyJson);
+    assert.equal(existsSync(legacyPath), false);
 
     const ops = await store.listOperationsByChat("chat-legacy");
     assert.equal(ops.length, 2);
@@ -1269,11 +1302,186 @@ test("legacy JSON store migrates atomically into SQLite once and preserves crash
     assert.deepEqual(effects.get("eff-dispatched-safe")?.arguments, safeArg.value);
     assert.equal(effects.get("eff-done")?.recoveryRecordedAt, 85);
 
-    // Corrupting legacy JSON after migration must not affect subsequent SQLite startups.
+    // The migration is one-way: a legacy file recreated beside SQLite (for example
+    // by a downgraded build) is never re-imported and is removed on the next startup.
     await writeFile(legacyPath, "{corrupt-after-migration", { mode: 0o600 });
     const reopened = makeStore(directory, 6_000);
     await reopened.initialize();
     assert.equal((await reopened.listOperationsByChat("chat-legacy")).length, 2);
+    assert.equal(existsSync(legacyPath), false);
+  });
+});
+
+test("migrated legacy journal is removed and chat deletion scrubs effect evidence", async () => {
+  await withTempDirectory(async (directory) => {
+    const privateArguments = {
+      path: "/private/chat/secret/UNIQUE_REPLAY_ARGUMENT",
+      query: "UNIQUE_REPLAY_ARGUMENT",
+    };
+    const snapshot = snapshotPiRuntimeEffectArguments(privateArguments);
+    const legacy: DurablePiRuntimeEffectDatabase = {
+      version: 1,
+      revision: 3,
+      operations: [
+        {
+          version: 1,
+          operationId: "op-private",
+          runId: "run-op-private",
+          sessionId: "session-chat-private",
+          chatId: "chat-private",
+          lane: "foreground",
+          contributionRevision: 0,
+          state: "completed",
+          startedAt: 1,
+          updatedAt: 2,
+        },
+      ],
+      effects: [
+        {
+          version: 1,
+          effectId: "effect-private",
+          operationId: "op-private",
+          runId: "run-op-private",
+          sessionId: "session-chat-private",
+          chatId: "chat-private",
+          lane: "foreground",
+          turnId: "turn-private",
+          toolCallId: "call-private",
+          toolName: "read_file",
+          replay: "safe",
+          state: "completed",
+          argumentDigest: snapshot.digest,
+          arguments: snapshot.value,
+          preparedAt: 1,
+          updatedAt: 1,
+          terminalDigest: piRuntimeTerminalDigest("private"),
+          recoveryRecordedAt: 2,
+        },
+      ],
+    };
+    const legacyPath = path.join(directory, STORE_NAME);
+    await writeFile(legacyPath, JSON.stringify(legacy), { mode: 0o600 });
+
+    const store = makeStore(directory, 100);
+    await store.initialize();
+    assert.equal(existsSync(legacyPath), false);
+    await store.deleteChat("chat-private");
+    store.close();
+
+    for (const file of await filesUnder(directory)) {
+      const bytes = await readFile(file);
+      assert.equal(
+        bytes.includes(Buffer.from("UNIQUE_REPLAY_ARGUMENT")),
+        false,
+        `deleted chat arguments survived in ${file}`,
+      );
+      assert.equal(
+        bytes.includes(Buffer.from("effect-private")),
+        false,
+        `deleted chat effect id survived in ${file}`,
+      );
+    }
+    const reopened = makeStore(directory, 200);
+    await reopened.initialize();
+    assert.deepEqual(await reopened.listEffectsByChat("chat-private"), []);
+    assert.deepEqual(await reopened.listOperationsByChat("chat-private"), []);
+  });
+});
+
+test(
+  "an owned symlinked profile root is accepted",
+  { skip: process.platform === "win32" },
+  async () => {
+    await withTempDirectory(async (directory) => {
+      const target = path.join(directory, "real-profile");
+      const root = path.join(directory, "profile-link");
+      await mkdir(target, { mode: 0o700 });
+      await symlink(target, root);
+      const store = makeStore(root);
+      await store.initialize();
+      assert.equal((await lstat(root)).isSymbolicLink(), true);
+      assert.equal(existsSync(path.join(target, SQLITE_STORE_NAME)), true);
+      await store.startOperation(operation());
+      assert.equal((await store.listOperationsByChat("chat-1")).length, 1);
+    });
+  },
+);
+
+test("concurrent migration on a fresh root publishes one database for both stores", async () => {
+  await withTempDirectory(async (directory) => {
+    const legacy: DurablePiRuntimeEffectDatabase = {
+      version: 1,
+      revision: 1,
+      operations: [
+        {
+          version: 1,
+          operationId: "op-shared",
+          runId: "run-op-shared",
+          sessionId: "session-chat-shared",
+          chatId: "chat-shared",
+          lane: "foreground",
+          contributionRevision: 0,
+          state: "completed",
+          startedAt: 1,
+          updatedAt: 2,
+        },
+      ],
+      effects: [],
+    };
+    await writeFile(path.join(directory, STORE_NAME), JSON.stringify(legacy), { mode: 0o600 });
+    let ready = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const makeConcurrent = (): PiRuntimeEffectStore => {
+      const store = new PiRuntimeEffectStore({
+        root: () => directory,
+        now: () => 1_000,
+        beforeInitialize: async () => {
+          ready += 1;
+          if (ready === 2) release();
+          await gate;
+        },
+      });
+      openedStores.add(store);
+      return store;
+    };
+    const first = makeConcurrent();
+    const second = makeConcurrent();
+    await Promise.all([first.initialize(), second.initialize()]);
+    assert.equal((await first.listOperationsByChat("chat-shared")).length, 1);
+    assert.equal((await second.listOperationsByChat("chat-shared")).length, 1);
+    assert.equal(existsSync(path.join(directory, STORE_NAME)), false);
+    assert.equal(
+      (await readdir(directory)).some((entry) => entry.includes(".migrating-")),
+      false,
+    );
+  });
+});
+
+test("startup removes stale SQLite sidecars and sweeps old migration temp files", async () => {
+  await withTempDirectory(async (directory) => {
+    const dbPath = path.join(directory, SQLITE_STORE_NAME);
+    const walPath = `${dbPath}-wal`;
+    const shmPath = `${dbPath}-shm`;
+    const staleTemp = path.join(directory, `.${SQLITE_STORE_NAME}.migrating-old`);
+    await writeFile(walPath, "stale-wal-marker", { mode: 0o600 });
+    await writeFile(shmPath, "stale-shm-marker", { mode: 0o600 });
+    await writeFile(staleTemp, "stale-migrating-marker", { mode: 0o600 });
+    await utimes(staleTemp, new Date(0), new Date(0));
+
+    const store = makeStore(directory);
+    await store.initialize();
+    await store.startOperation(operation());
+    assert.equal(existsSync(staleTemp), false);
+    for (const [file, marker] of [
+      [walPath, "stale-wal-marker"],
+      [shmPath, "stale-shm-marker"],
+    ] as const) {
+      const bytes = existsSync(file) ? await readFile(file) : Buffer.alloc(0);
+      assert.equal(bytes.includes(Buffer.from(marker)), false);
+    }
   });
 });
 
@@ -1287,6 +1495,51 @@ test("corrupt, unsupported, and unsafe legacy JSON or SQLite files fail closed w
     await writeFile(outsideTarget, JSON.stringify(emptyPiRuntimeEffectDatabase()), { mode: 0o600 });
     await symlink(outsideTarget, legacyPath);
     await assert.rejects(() => makeStore(directory).initialize(), /unreadable/u);
+    assert.equal(existsSync(dbPath), false);
+    await rm(legacyPath);
+
+    // A recovery marker on a non-terminal legacy effect is rejected, not migrated.
+    const invalidRecovery = `${JSON.stringify({
+      version: 1,
+      revision: 0,
+      operations: [
+        {
+          version: 1,
+          operationId: "op-invalid",
+          runId: "run-op-invalid",
+          sessionId: "session-chat-invalid",
+          chatId: "chat-invalid",
+          lane: "foreground",
+          contributionRevision: 0,
+          state: "running",
+          startedAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      effects: [
+        {
+          version: 1,
+          effectId: "effect-invalid",
+          operationId: "op-invalid",
+          runId: "run-op-invalid",
+          sessionId: "session-chat-invalid",
+          chatId: "chat-invalid",
+          lane: "foreground",
+          turnId: "turn-invalid",
+          toolCallId: "call-invalid",
+          toolName: "write_file",
+          replay: "never",
+          state: "prepared",
+          argumentDigest: digestPiRuntimeEffectArguments({}),
+          preparedAt: 1,
+          updatedAt: 1,
+          recoveryRecordedAt: 2,
+        },
+      ],
+    })}`;
+    await writeFile(legacyPath, invalidRecovery, { mode: 0o600 });
+    await assert.rejects(() => makeStore(directory).initialize(), /unsupported shape/u);
+    assert.equal(await readFile(legacyPath, "utf8"), invalidRecovery);
     assert.equal(existsSync(dbPath), false);
     await rm(legacyPath);
 
@@ -1320,66 +1573,208 @@ test("corrupt, unsupported, and unsafe legacy JSON or SQLite files fail closed w
   });
 });
 
-test("SQLite WAL persistence scales O(1) from 50 to 1500 retained effects", async () => {
-  const measure20ToolTurn = async (retainedEffects: number): Promise<number> => {
-    let elapsedMs = 0;
-    await withTempDirectory(async (directory) => {
-      const store = makeStore(directory, 10_000);
-      await store.initialize();
-      const opsCount = Math.ceil(retainedEffects / 10);
-      let seeded = 0;
-      for (let opIdx = 0; opIdx < opsCount; opIdx += 1) {
-        const op = operation(`seed-op-${opIdx}`, `seed-chat-${opIdx % 8}`);
-        await store.startOperation(op);
-        for (let effIdx = 0; effIdx < 10 && seeded < retainedEffects; effIdx += 1, seeded += 1) {
-          const eff = effect(op, `seed-eff-${seeded}`, {
-            replay: "safe",
-            arguments: { index: seeded, payload: "x".repeat(512) },
-          });
-          await store.prepareEffect(eff);
-          await store.markEffectDispatchStarted(effectOwner(eff));
-          await store.finishEffect({
-            ...effectOwner(eff),
-            state: "completed",
-            terminalDigest: piRuntimeTerminalDigest(`seed-${seeded}`),
-          });
-        }
-        await store.finishOperation(op.operationId, "completed");
-        await store.acknowledgeChatEffectsDurable(op.chatId);
-      }
-
-      const benchOp = operation("bench-op", "bench-chat");
-      const start = performance.now();
-      await store.startOperation(benchOp);
-      for (let idx = 0; idx < 20; idx += 1) {
-        const eff = effect(benchOp, `bench-eff-${idx}`, {
-          replay: idx % 2 === 0 ? "safe" : "never",
-          arguments: { step: idx, data: "y".repeat(512) },
-        });
-        await store.prepareEffect(eff);
-        await store.markEffectDispatchStarted(effectOwner(eff));
-        await store.finishEffect({
-          ...effectOwner(eff),
+test("a 1,500-effect store keeps a 20-tool turn bounded without rewriting history", async () => {
+  await withTempDirectory(async (directory) => {
+    const operations: DurablePiRuntimeOperation[] = [];
+    const effects: DurablePiRuntimeEffect[] = [];
+    let currentChat = 0;
+    let currentOperation: DurablePiRuntimeOperation | undefined;
+    for (let index = 0; index < 1_500; index += 1) {
+      if (index % 10 === 0) {
+        currentChat += 1;
+        const operationId = `seed-op-${currentChat}`;
+        currentOperation = {
+          version: 1,
+          operationId,
+          runId: `run-${operationId}`,
+          sessionId: `session-seed-chat-${currentChat % 8}`,
+          chatId: `seed-chat-${currentChat % 8}`,
+          lane: "foreground",
+          contributionRevision: 0,
           state: "completed",
-          terminalDigest: piRuntimeTerminalDigest(`bench-${idx}`),
-        });
+          startedAt: index + 1,
+          updatedAt: index + 2,
+        };
+        operations.push(currentOperation);
       }
-      await store.finishOperation(benchOp.operationId, "completed");
-      elapsedMs = performance.now() - start;
-    });
-    return elapsedMs;
-  };
+      const owner = currentOperation!;
+      const argument = { index, payload: "x".repeat(512) };
+      const snapshot = snapshotPiRuntimeEffectArguments(argument);
+      effects.push({
+        version: 1,
+        effectId: `seed-eff-${index}`,
+        operationId: owner.operationId,
+        runId: owner.runId,
+        sessionId: owner.sessionId,
+        chatId: owner.chatId,
+        lane: owner.lane,
+        turnId: `seed-turn-${index}`,
+        toolCallId: `seed-call-${index}`,
+        toolName: "read_file",
+        replay: "safe",
+        state: "completed",
+        argumentDigest: snapshot.digest,
+        arguments: snapshot.value,
+        preparedAt: index + 1,
+        updatedAt: index + 2,
+        terminalDigest: piRuntimeTerminalDigest(`seed-${index}`),
+        recoveryRecordedAt: index + 3,
+      });
+    }
+    const seeded: DurablePiRuntimeEffectDatabase = {
+      version: 1,
+      revision: 1,
+      operations,
+      effects,
+    };
+    assert.ok(parseDurablePiRuntimeEffectDatabase(seeded));
+    await writeFile(path.join(directory, STORE_NAME), JSON.stringify(seeded), { mode: 0o600 });
 
-  const at50 = await measure20ToolTurn(50);
-  const at1500 = await measure20ToolTurn(1500);
-  // At 1,500 effects, a 20-tool turn should complete well under 1 second (vs 8.5s in JSON)
-  // and remain flat relative to 50 effects.
-  assert.ok(
-    at1500 < 1_000,
-    `expected 20-tool turn at 1,500 effects < 1000ms, got ${at1500.toFixed(1)}ms`,
-  );
-  assert.ok(
-    at1500 < Math.max(at50 * 4, 250),
-    `expected O(1) scaling between 50 (${at50.toFixed(1)}ms) and 1,500 (${at1500.toFixed(1)}ms) effects`,
-  );
+    const store = makeStore(directory, 10_000);
+    await store.initialize();
+    const dbPath = path.join(directory, SQLITE_STORE_NAME);
+    const pageStats = (): { pageCount: number; pageSize: number } => {
+      const reader = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const pageCount = (reader.prepare("PRAGMA page_count").get() as { page_count: number })
+          .page_count;
+        const pageSize = (reader.prepare("PRAGMA page_size").get() as { page_size: number })
+          .page_size;
+        return { pageCount: Number(pageCount), pageSize: Number(pageSize) };
+      } finally {
+        reader.close();
+      }
+    };
+    const before = pageStats();
+
+    const benchOp = operation("bench-op", "bench-chat");
+    await store.startOperation(benchOp);
+    for (let idx = 0; idx < 20; idx += 1) {
+      const eff = effect(benchOp, `bench-eff-${idx}`, {
+        replay: idx % 2 === 0 ? "safe" : "never",
+        arguments: { step: idx, data: "y".repeat(512) },
+      });
+      await store.prepareEffect(eff);
+      await store.markEffectDispatchStarted(effectOwner(eff));
+      await store.finishEffect({
+        ...effectOwner(eff),
+        state: "completed",
+        terminalDigest: piRuntimeTerminalDigest(`bench-${idx}`),
+      });
+    }
+    await store.finishOperation(benchOp.operationId, "completed");
+    const after = pageStats();
+    // SQLite updates the touched rows/pages instead of rewriting the 1,500-effect history.
+    assert.ok(
+      after.pageCount - before.pageCount <= 64,
+      `expected a bounded 20-tool turn page delta, got ${after.pageCount - before.pageCount}`,
+    );
+    assert.ok(after.pageCount * after.pageSize < 8 * 1024 * 1024);
+    assert.equal((await store.listOperationsByChat("bench-chat")).length, 1);
+    assert.equal((await store.listEffectsByChat("bench-chat")).length, 20);
+    assert.equal((await store.listEffectsByChat(effects[0]!.chatId)).length >= 1, true);
+  });
 });
+
+test("startup recovery preserves an existing recovery marker on an active effect", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 10);
+    await store.initialize();
+    const activeOperation = operation("op-marker");
+    await store.startOperation(activeOperation);
+    const activeEffect = effect(activeOperation, "effect-marker", {
+      replay: "never",
+      toolName: "write_file",
+    });
+    await store.prepareEffect(activeEffect);
+    store.close();
+
+    const db = new DatabaseSync(path.join(directory, SQLITE_STORE_NAME));
+    try {
+      db.prepare(
+        "UPDATE effects SET recovery_recorded_at = MAX(updated_at, ?) WHERE effect_id = ?",
+      ).run(50, activeEffect.effectId);
+    } finally {
+      db.close();
+    }
+
+    const restarted = makeStore(directory, 1_000);
+    await restarted.initialize();
+    const recovered = await restarted.getEffect(effectOwner(activeEffect));
+    assert.equal(recovered?.state, "cancelled_before_dispatch");
+    assert.equal(recovered?.updatedAt, 1_000);
+    assert.equal(recovered?.recoveryRecordedAt, 1_000);
+  });
+});
+
+test("damaged stored effect arguments fail closed on read", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 10);
+    await store.initialize();
+    const owner = operation();
+    await store.startOperation(owner);
+    const invalidJsonEffect = effect(owner, "invalid-json", {
+      replay: "safe",
+      arguments: { path: "/tmp/invalid" },
+    });
+    const mismatchedDigestEffect = effect(owner, "mismatched-digest", {
+      replay: "safe",
+      arguments: { path: "/tmp/digest" },
+    });
+    for (const input of [invalidJsonEffect, mismatchedDigestEffect]) {
+      await store.prepareEffect(input);
+      await store.cancelEffectBeforeDispatch(effectOwner(input));
+    }
+    store.close();
+
+    const db = new DatabaseSync(path.join(directory, SQLITE_STORE_NAME));
+    try {
+      db.prepare("UPDATE effects SET arguments_json = ? WHERE effect_id = ?").run(
+        "{not-json",
+        invalidJsonEffect.effectId,
+      );
+      db.prepare("UPDATE effects SET arguments_json = ? WHERE effect_id = ?").run(
+        '{"tampered":true}',
+        mismatchedDigestEffect.effectId,
+      );
+    } finally {
+      db.close();
+    }
+
+    const reopened = makeStore(directory, 20);
+    await reopened.initialize();
+    await assert.rejects(() => reopened.getEffect(effectOwner(invalidJsonEffect)), /unreadable/u);
+    await assert.rejects(
+      () => reopened.getEffect(effectOwner(mismatchedDigestEffect)),
+      /unreadable/u,
+    );
+    await assert.rejects(() => reopened.listEffectsByChat(owner.chatId), /unreadable/u);
+  });
+});
+
+test("writes fail closed when the SQLite file is replaced while open", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 10);
+    await store.initialize();
+    const dbPath = path.join(directory, SQLITE_STORE_NAME);
+    await rename(dbPath, path.join(directory, "moved.sqlite"));
+    await writeFile(dbPath, "", { mode: 0o600 });
+    await assert.rejects(() => store.startOperation(operation()), /changed while open/u);
+  });
+});
+
+test(
+  "a read-only database file fails with a classified availability error",
+  { skip: process.platform === "win32" || process.getuid?.() === 0 },
+  async () => {
+    await withTempDirectory(async (directory) => {
+      const store = makeStore(directory, 10);
+      await store.initialize();
+      store.close();
+      const dbPath = path.join(directory, SQLITE_STORE_NAME);
+      await chmod(dbPath, 0o400);
+      const reopened = makeStore(directory, 20);
+      await assert.rejects(() => reopened.initialize(), /storage is unavailable/u);
+    });
+  },
+);

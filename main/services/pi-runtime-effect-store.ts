@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import {
   chmodSync,
   closeSync,
   constants,
   existsSync,
   fstatSync,
+  linkSync,
   lstatSync,
-  mkdirSync,
   openSync,
-  renameSync,
+  readdirSync,
+  realpathSync,
   unlinkSync,
 } from "node:fs";
 import path from "node:path";
@@ -20,6 +22,7 @@ import {
   verificationIdentity,
   verificationSnapshot,
 } from "./pi-verification-store.js";
+import { ensurePrivateDirectory } from "./private-storage.js";
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
 import { initializeSqliteReclamation, reclaimSqlitePages } from "./sqlite-reclamation.js";
 import { WorkflowEvidenceStore } from "./workflow-evidence-store.js";
@@ -60,6 +63,15 @@ const TERMINAL_WRITE_UNKNOWN = piRuntimeTerminalDigest("terminal_persistence_fai
 
 /** SQLITE_CORRUPT (11) and SQLITE_NOTADB (26) indicate a damaged database file. */
 const DAMAGED_SQLITE_CODES = new Set([11, 26]);
+/** Primary SQLite result codes that mean storage is unavailable rather than damaged. */
+const UNAVAILABLE_SQLITE_CODES: Readonly<Record<number, string>> = {
+  5: "SQLITE_BUSY",
+  8: "SQLITE_READONLY",
+  10: "SQLITE_IOERR",
+  13: "SQLITE_FULL",
+  14: "SQLITE_CANTOPEN",
+};
+const MIGRATION_TEMP_STALE_MS = 5 * 60 * 1000;
 
 const SCHEMA_SQL = `
   CREATE TABLE metadata (
@@ -182,6 +194,21 @@ function rowToOperation(row: OperationRow): DurablePiRuntimeOperation {
 }
 
 function rowToEffect(row: EffectRow): DurablePiRuntimeEffect {
+  if ((row.replay === "safe") !== (row.arguments_json !== null)) {
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+  let argumentsValue: PiRuntimeJson | undefined;
+  if (row.arguments_json !== null) {
+    try {
+      const snapshot = snapshotPiRuntimeEffectArguments(JSON.parse(row.arguments_json));
+      if (snapshot.digest !== row.argument_digest) {
+        throw new Error("Pi runtime effect argument digest mismatch.");
+      }
+      argumentsValue = snapshot.value;
+    } catch {
+      throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+    }
+  }
   return {
     version: 1,
     effectId: row.effect_id,
@@ -196,9 +223,7 @@ function rowToEffect(row: EffectRow): DurablePiRuntimeEffect {
     replay: row.replay,
     state: row.state,
     argumentDigest: row.argument_digest,
-    ...(row.arguments_json !== null
-      ? { arguments: JSON.parse(row.arguments_json) as PiRuntimeJson }
-      : {}),
+    ...(argumentsValue !== undefined ? { arguments: argumentsValue } : {}),
     preparedAt: Number(row.prepared_at),
     updatedAt: Number(row.updated_at),
     ...(row.terminal_digest !== null ? { terminalDigest: row.terminal_digest } : {}),
@@ -231,28 +256,93 @@ function operationMatches(
   );
 }
 
-function isDamagedSqliteError(error: unknown): boolean {
+function sqlitePrimaryCode(error: unknown): number | undefined {
   const sqlite = error as { code?: unknown; errcode?: unknown };
-  return (
-    sqlite?.code === "ERR_SQLITE_ERROR" &&
-    typeof sqlite.errcode === "number" &&
-    DAMAGED_SQLITE_CODES.has(sqlite.errcode & 0xff)
-  );
+  if (sqlite?.code !== "ERR_SQLITE_ERROR" || typeof sqlite.errcode !== "number") {
+    return undefined;
+  }
+  return sqlite.errcode & 0xff;
 }
 
-function assertPrivatePath(target: string, directory: boolean): void {
-  let info;
+function isDamagedSqliteError(error: unknown): boolean {
+  const code = sqlitePrimaryCode(error);
+  return code !== undefined && DAMAGED_SQLITE_CODES.has(code);
+}
+
+class StorageUnavailableError extends Error {
+  constructor(
+    readonly sqliteCode: number | undefined,
+    readonly sqliteName: string,
+    detail: string,
+  ) {
+    super(
+      sqliteCode === undefined
+        ? `Pi runtime effect storage is unavailable (${sqliteName}): ${detail}`
+        : `Pi runtime effect storage is unavailable (${sqliteName}, SQLite code ${sqliteCode}): ${detail}`,
+    );
+    this.name = "StorageUnavailableError";
+  }
+}
+
+function isOwned(info: Stats): boolean {
+  return !process.getuid || info.uid === process.getuid();
+}
+
+function lstatIfPresent(target: string): Stats | null {
   try {
-    info = lstatSync(target);
+    return lstatSync(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+}
+
+function privateFileInfo(target: string): Stats {
+  const info = lstatIfPresent(target);
+  if (!info || info.isSymbolicLink() || !info.isFile() || info.nlink !== 1 || !isOwned(info)) {
+    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  }
+  return info;
+}
+
+function assertPrivateFile(target: string): Stats {
+  const info = privateFileInfo(target);
+  chmodSync(target, 0o600);
+  return info;
+}
+
+function sweepStaleMigrationFiles(root: string, dbPath: string): void {
+  const prefix = `.${path.basename(dbPath)}.migrating-`;
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
   } catch {
-    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+    return;
   }
-  const owned = !process.getuid || info.uid === process.getuid();
-  const shaped = directory ? info.isDirectory() : info.isFile() && info.nlink === 1;
-  if (info.isSymbolicLink() || !shaped || !owned) {
-    throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+  const cutoff = Date.now() - MIGRATION_TEMP_STALE_MS;
+  for (const entry of entries) {
+    if (!entry.startsWith(prefix)) continue;
+    const target = path.join(root, entry);
+    try {
+      const info = lstatSync(target);
+      if (!info.isDirectory() && info.mtimeMs <= cutoff) unlinkIfPresent(target);
+    } catch {
+      // A concurrently removed staging file needs no sweep.
+    }
   }
-  chmodSync(target, directory ? 0o700 : 0o600);
+}
+
+function removeStaleSqliteSidecars(dbPath: string): void {
+  for (const suffix of ["-wal", "-shm", "-journal"]) unlinkIfPresent(dbPath + suffix);
+}
+
+function checkpointAndReclaim(db: DatabaseSync): void {
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch {
+    // Housekeeping cannot fail a committed write or prevent closing a handle.
+  }
+  reclaimSqlitePages(db);
 }
 
 function createStatements(db: DatabaseSync) {
@@ -340,21 +430,33 @@ function createStatements(db: DatabaseSync) {
       `UPDATE effects
        SET state = 'cancelled_before_dispatch',
            updated_at = MAX(updated_at, ?),
-           terminal_digest = ?
+           terminal_digest = ?,
+           recovery_recorded_at = CASE
+             WHEN recovery_recorded_at IS NULL THEN NULL
+             ELSE MAX(recovery_recorded_at, MAX(updated_at, ?))
+           END
        WHERE state = 'prepared'`,
     ),
     recoverNeverDispatchedEffects: db.prepare(
       `UPDATE effects
        SET state = 'unknown',
            updated_at = MAX(updated_at, ?),
-           terminal_digest = ?
+           terminal_digest = ?,
+           recovery_recorded_at = CASE
+             WHEN recovery_recorded_at IS NULL THEN NULL
+             ELSE MAX(recovery_recorded_at, MAX(updated_at, ?))
+           END
        WHERE state = 'dispatch_started' AND replay = 'never'`,
     ),
     recoverSafeDispatchedEffects: db.prepare(
       `UPDATE effects
        SET state = 'interrupted',
            updated_at = MAX(updated_at, ?),
-           terminal_digest = ?
+           terminal_digest = ?,
+           recovery_recorded_at = CASE
+             WHEN recovery_recorded_at IS NULL THEN NULL
+             ELSE MAX(recovery_recorded_at, MAX(updated_at, ?))
+           END
        WHERE state = 'dispatch_started' AND replay = 'safe'`,
     ),
     recoverRunningOperations: db.prepare(
@@ -405,11 +507,12 @@ async function readLegacyDatabase(legacyPath: string): Promise<DurablePiRuntimeE
   return database;
 }
 
+/** Returns true when this call published the database, false when another writer won. */
 async function stageLegacyDatabase(
   root: string,
   dbPath: string,
   legacy: DurablePiRuntimeEffectDatabase,
-): Promise<void> {
+): Promise<boolean> {
   const tempPath = path.join(root, `.${path.basename(dbPath)}.migrating-${randomUUID()}`);
   const fd = openSync(
     tempPath,
@@ -422,7 +525,9 @@ async function stageLegacyDatabase(
     tempDb = new DatabaseSync(tempPath);
     tempDb.exec("PRAGMA busy_timeout=100;");
     initializeSqliteReclamation(tempDb);
-    tempDb.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;");
+    tempDb.exec(
+      "PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;",
+    );
     tempDb.exec("BEGIN IMMEDIATE;");
     try {
       tempDb.exec(SCHEMA_SQL);
@@ -485,8 +590,20 @@ async function stageLegacyDatabase(
     tempDb.close();
     tempDb = undefined;
     chmodSync(tempPath, 0o600);
-    renameSync(tempPath, dbPath);
+    try {
+      // Exclusive publication: a concurrent initializer's database is never
+      // replaced out from under its open connection.
+      linkSync(tempPath, dbPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        unlinkIfPresent(tempPath);
+        return false;
+      }
+      throw error;
+    }
+    unlinkIfPresent(tempPath);
     await syncDirectory(root);
+    return true;
   } catch (error) {
     if (tempDb) {
       try {
@@ -524,6 +641,14 @@ export class PiRuntimeEffectStore {
   private initialization?: Promise<void>;
   private quarantinedError?: Error;
   private receiptCatchUp: Promise<void> = Promise.resolve();
+  private storageIdentity?: {
+    rootPath: string;
+    canonicalRootPath: string;
+    root: { dev: number; ino: number };
+    canonicalRoot: { dev: number; ino: number };
+    dbPath: string;
+    db: { dev: number; ino: number };
+  };
 
   constructor(options: PiRuntimeEffectStoreOptions) {
     this.rootResolver = options.root;
@@ -555,11 +680,64 @@ export class PiRuntimeEffectStore {
     return { db: this.db, sql: this.sql };
   }
 
+  private assertStorageIdentity(): void {
+    const identity = this.storageIdentity;
+    if (!identity) {
+      throw new QuarantineError("Pi runtime effect storage changed while open and was preserved.");
+    }
+    try {
+      const root = lstatSync(identity.rootPath);
+      const canonicalRoot = lstatSync(identity.canonicalRootPath);
+      const db = lstatSync(identity.dbPath);
+      if (
+        root.dev !== identity.root.dev ||
+        root.ino !== identity.root.ino ||
+        canonicalRoot.dev !== identity.canonicalRoot.dev ||
+        canonicalRoot.ino !== identity.canonicalRoot.ino ||
+        !canonicalRoot.isDirectory() ||
+        db.dev !== identity.db.dev ||
+        db.ino !== identity.db.ino ||
+        db.isSymbolicLink() ||
+        !db.isFile() ||
+        db.nlink !== 1 ||
+        !isOwned(db)
+      ) {
+        throw new QuarantineError(
+          "Pi runtime effect storage changed while open and was preserved.",
+        );
+      }
+      for (const suffix of ["-wal", "-shm"]) {
+        let sidecar: Stats | null;
+        try {
+          sidecar = lstatSync(identity.dbPath + suffix);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+        if (
+          sidecar.isSymbolicLink() ||
+          !sidecar.isFile() ||
+          sidecar.nlink !== 1 ||
+          !isOwned(sidecar)
+        ) {
+          throw new QuarantineError(
+            "Pi runtime effect storage changed while open and was preserved.",
+          );
+        }
+      }
+    } catch (error) {
+      if (error instanceof QuarantineError) throw error;
+      throw new QuarantineError("Pi runtime effect storage changed while open and was preserved.");
+    }
+  }
+
   private transaction<T>(body: (sql: Statements, db: DatabaseSync) => T): T {
     const { db, sql } = this.requireReady();
+    this.assertStorageIdentity();
     db.exec("BEGIN IMMEDIATE");
     try {
       const result = body(sql, db);
+      this.assertStorageIdentity();
       this.beforeCommit?.();
       db.exec("COMMIT");
       return result;
@@ -609,60 +787,70 @@ export class PiRuntimeEffectStore {
   private async initializeOnce(): Promise<void> {
     await this.beforeInitialize?.();
     const root = await this.resolveRoot();
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    assertPrivatePath(root, true);
+    try {
+      // The profile root may be an owned symlink (for example from a dotfile
+      // manager); this helper verifies ownership/ancestors and hardens the target.
+      ensurePrivateDirectory(root);
+    } catch {
+      throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+    }
+    const canonicalRoot = realpathSync(root);
+    const rootInfo = lstatSync(root);
+    const canonicalRootInfo = lstatSync(canonicalRoot);
 
     const dbPath = path.join(root, this.filename);
     const legacyPath = path.join(root, this.legacyFilename);
 
-    let dbExists = true;
-    try {
-      lstatSync(dbPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        dbExists = false;
-      } else {
-        throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
-      }
-    }
+    sweepStaleMigrationFiles(root, dbPath);
 
+    const dbExists = lstatIfPresent(dbPath) !== null;
+    if (!dbExists) removeStaleSqliteSidecars(dbPath);
+
+    const legacyInfo = lstatIfPresent(legacyPath);
+    const legacyExists = legacyInfo !== null;
     if (!dbExists) {
-      let legacyExists = true;
-      try {
-        lstatSync(legacyPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          legacyExists = false;
-        } else {
-          throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
-        }
-      }
       if (legacyExists) {
         const legacyDatabase = await readLegacyDatabase(legacyPath);
         await stageLegacyDatabase(root, dbPath, legacyDatabase);
       }
+    } else if (legacyExists) {
+      // The migration is one-way. A legacy file beside SQLite (for example one a
+      // downgraded build wrote) has no authority; validate it before removing it.
+      privateFileInfo(legacyPath);
     }
 
     let fd: number;
     try {
       fd = openSync(dbPath, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ELOOP") {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ELOOP") {
         throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+      }
+      if (code === "EACCES" || code === "EPERM" || code === "EROFS" || code === "ENOSPC") {
+        throw new StorageUnavailableError(
+          undefined,
+          code,
+          error instanceof Error ? error.message : String(error),
+        );
       }
       throw error;
     }
+    let openedInfo: Stats;
     try {
-      const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1 || (process.getuid && info.uid !== process.getuid())) {
+      openedInfo = fstatSync(fd);
+      if (!openedInfo.isFile() || openedInfo.nlink !== 1 || !isOwned(openedInfo)) {
         throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
       }
     } finally {
       closeSync(fd);
     }
-    assertPrivatePath(dbPath, false);
+    const dbInfo = assertPrivateFile(dbPath);
+    if (dbInfo.dev !== openedInfo.dev || dbInfo.ino !== openedInfo.ino) {
+      throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
+    }
     for (const suffix of ["-wal", "-shm"]) {
-      if (existsSync(dbPath + suffix)) assertPrivatePath(dbPath + suffix, false);
+      if (existsSync(dbPath + suffix)) assertPrivateFile(dbPath + suffix);
     }
 
     const db = new DatabaseSync(dbPath);
@@ -689,7 +877,9 @@ export class PiRuntimeEffectStore {
         );
       }
 
-      db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+      db.exec(
+        "PRAGMA secure_delete=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256;",
+      );
       if (version === 0) {
         db.exec("BEGIN IMMEDIATE;");
         try {
@@ -726,7 +916,7 @@ export class PiRuntimeEffectStore {
       }
 
       for (const suffix of ["-wal", "-shm"]) {
-        if (existsSync(dbPath + suffix)) assertPrivatePath(dbPath + suffix, false);
+        if (existsSync(dbPath + suffix)) assertPrivateFile(dbPath + suffix);
       }
 
       sql = createStatements(db);
@@ -734,13 +924,13 @@ export class PiRuntimeEffectStore {
       db.exec("BEGIN IMMEDIATE;");
       try {
         const cancelled = Number(
-          sql.recoverPreparedEffects.run(restartAt, STARTUP_CANCELLED).changes,
+          sql.recoverPreparedEffects.run(restartAt, STARTUP_CANCELLED, restartAt).changes,
         );
         const unknown = Number(
-          sql.recoverNeverDispatchedEffects.run(restartAt, STARTUP_UNKNOWN).changes,
+          sql.recoverNeverDispatchedEffects.run(restartAt, STARTUP_UNKNOWN, restartAt).changes,
         );
         const interruptedEffects = Number(
-          sql.recoverSafeDispatchedEffects.run(restartAt, STARTUP_INTERRUPTED).changes,
+          sql.recoverSafeDispatchedEffects.run(restartAt, STARTUP_INTERRUPTED, restartAt).changes,
         );
         const interruptedOperations = Number(sql.recoverRunningOperations.run(restartAt).changes);
         if (cancelled + unknown + interruptedEffects + interruptedOperations > 0) {
@@ -757,10 +947,23 @@ export class PiRuntimeEffectStore {
         throw error;
       }
 
+      checkpointAndReclaim(db);
       for (const suffix of ["-wal", "-shm"]) {
-        if (existsSync(dbPath + suffix)) assertPrivatePath(dbPath + suffix, false);
+        if (existsSync(dbPath + suffix)) assertPrivateFile(dbPath + suffix);
       }
-      reclaimSqlitePages(db);
+      if (legacyExists) {
+        // Remove the legacy journal only after the validated SQLite copy is
+        // durable and startup recovery has committed. A corrupt/unsafe legacy
+        // file never reaches this point, so it stays preserved for quarantine.
+        let removed = false;
+        try {
+          unlinkSync(legacyPath);
+          removed = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        if (removed) await syncDirectory(root);
+      }
     } catch (error) {
       try {
         db.close();
@@ -770,12 +973,28 @@ export class PiRuntimeEffectStore {
       if (isDamagedSqliteError(error)) {
         throw new QuarantineError("Pi runtime effect storage is unreadable and was preserved.");
       }
+      const sqliteCode = sqlitePrimaryCode(error);
+      if (sqliteCode !== undefined && UNAVAILABLE_SQLITE_CODES[sqliteCode]) {
+        throw new StorageUnavailableError(
+          sqliteCode,
+          UNAVAILABLE_SQLITE_CODES[sqliteCode]!,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
       throw error;
     }
 
     this.db = db;
     this.sql = sql;
     this.initialized = true;
+    this.storageIdentity = {
+      rootPath: root,
+      canonicalRootPath: canonicalRoot,
+      root: { dev: rootInfo.dev, ino: rootInfo.ino },
+      canonicalRoot: { dev: canonicalRootInfo.dev, ino: canonicalRootInfo.ino },
+      dbPath,
+      db: { dev: dbInfo.dev, ino: dbInfo.ino },
+    };
 
     // Terminal operations are the durable publication outbox. Retry receipts
     // lost after the effect journal committed, off the startup path: receipts
@@ -792,12 +1011,13 @@ export class PiRuntimeEffectStore {
 
   close(): void {
     if (!this.db) return;
-    reclaimSqlitePages(this.db);
+    checkpointAndReclaim(this.db);
     this.db.close();
     this.db = undefined;
     this.sql = undefined;
     this.initialized = false;
     this.initialization = undefined;
+    this.storageIdentity = undefined;
   }
 
   /** Resolves once startup receipt catch-up has finished; failures are already absorbed. */
@@ -1303,7 +1523,7 @@ export class PiRuntimeEffectStore {
         sql.bumpRevision.run();
       }
     });
-    reclaimSqlitePages(db);
+    checkpointAndReclaim(db);
     for (const [effectId, effect] of this.localUnknown) {
       if (effect.chatId === chatId) this.localUnknown.delete(effectId);
     }
@@ -1330,7 +1550,7 @@ export class PiRuntimeEffectStore {
       }
       if (deleted > 0) sql.bumpRevision.run();
     });
-    reclaimSqlitePages(db);
+    checkpointAndReclaim(db);
     for (const [effectId, effect] of this.localUnknown) {
       if (!valid.has(effect.chatId)) this.localUnknown.delete(effectId);
     }
