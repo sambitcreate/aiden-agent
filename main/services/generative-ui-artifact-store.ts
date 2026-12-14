@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
+import { createSerialQueue } from "../shared/serial-queue.js";
 import { DataStore } from "./data-store.js";
+import { writeFileAtomic } from "./durable-fs.js";
+import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
 import {
   parseChatHtmlArtifactV1,
   type ChatHtmlArtifactV1,
@@ -39,12 +44,26 @@ const REQUIRED_RECORD_KEYS = new Set([
   "chatId",
   "generationId",
   "artifact",
-  "html",
   "committed",
   "stagedAt",
 ]);
-const OPTIONAL_RECORD_KEYS = new Set(["model"]);
+const OPTIONAL_RECORD_KEYS = new Set(["model", "html", "htmlHash"]);
 const DATABASE_KEYS = new Set(["version", "revision", "records"]);
+const HTML_HASH = /^[a-f0-9]{64}$/u;
+
+interface StoredHtmlArtifactRecord {
+  version: typeof STORE_VERSION;
+  chatId: string;
+  generationId: string;
+  model?: string;
+  artifact: ChatHtmlArtifactV1;
+  /** Content-addressed SHA-256 of the HTML body stored in `<stem>-blobs/<htmlHash>.html`. */
+  htmlHash?: string;
+  /** Legacy inline HTML retained for backward-compatible reads of pre-externalized files. */
+  html?: string;
+  committed: boolean;
+  stagedAt: number;
+}
 
 interface StagedHtmlArtifact {
   version: typeof STORE_VERSION;
@@ -60,7 +79,7 @@ interface StagedHtmlArtifact {
 interface GenerativeUiArtifactDatabase {
   version: typeof STORE_VERSION;
   revision: number;
-  records: StagedHtmlArtifact[];
+  records: StoredHtmlArtifactRecord[];
 }
 
 interface StoredArtifactHeight {
@@ -121,8 +140,9 @@ function createHeightsStore(
       maxBytes: MAX_HEIGHTS_BYTES,
       fileMode: 0o600,
       compact: true,
-      // A hint that is rebuilt as visuals are seen again: no rescue copy.
+      // A hint that is rebuilt as visuals are seen again: no rescue copy or fsync.
       preserveCorruptFile: false,
+      fsync: false,
       normalize: parseHeights,
     },
   );
@@ -167,7 +187,15 @@ function copyGenerationId(sourceChatId: string): string {
   return `${COPY_GENERATION_PREFIX}${createHash("sha256").update(sourceChatId).digest("hex")}`;
 }
 
-function parseRecord(value: unknown): StagedHtmlArtifact | undefined {
+function htmlDigest(html: string): string {
+  return createHash("sha256").update(html, "utf8").digest("hex");
+}
+
+function recordHtmlHash(record: StoredHtmlArtifactRecord): string {
+  return record.htmlHash ?? htmlDigest(record.html!);
+}
+
+function parseRecord(value: unknown): StoredHtmlArtifactRecord | undefined {
   if (!isRecord(value)) return undefined;
   const record = value;
   if (
@@ -177,7 +205,6 @@ function parseRecord(value: unknown): StagedHtmlArtifact | undefined {
     !boundedIdentity(record.generationId) ||
     (record.model !== undefined &&
       (typeof record.model !== "string" || record.model.length > 512)) ||
-    typeof record.html !== "string" ||
     typeof record.committed !== "boolean" ||
     typeof record.stagedAt !== "number" ||
     !Number.isFinite(record.stagedAt) ||
@@ -185,19 +212,45 @@ function parseRecord(value: unknown): StagedHtmlArtifact | undefined {
   ) {
     return undefined;
   }
+  const hasInline = record.html !== undefined;
+  const hasHash = record.htmlHash !== undefined;
+  if (hasInline === hasHash) return undefined;
   const artifact = parseChatHtmlArtifactV1(record.artifact);
   if (!artifact) return undefined;
-  if (record.html.includes("\0") || Buffer.byteLength(record.html, "utf8") !== artifact.size) {
+  if (hasInline) {
+    if (
+      typeof record.html !== "string" ||
+      record.html.includes("\0") ||
+      Buffer.byteLength(record.html, "utf8") !== artifact.size ||
+      Buffer.byteLength(record.html, "utf8") > MAX_HTML_ARTIFACT_BYTES
+    ) {
+      return undefined;
+    }
+    return {
+      version: STORE_VERSION,
+      chatId: record.chatId,
+      generationId: record.generationId,
+      ...(record.model === undefined ? {} : { model: record.model }),
+      artifact,
+      html: record.html,
+      committed: record.committed,
+      stagedAt: record.stagedAt,
+    };
+  }
+  if (
+    typeof record.htmlHash !== "string" ||
+    !HTML_HASH.test(record.htmlHash) ||
+    artifact.size > MAX_HTML_ARTIFACT_BYTES
+  ) {
     return undefined;
   }
-  if (Buffer.byteLength(record.html, "utf8") > MAX_HTML_ARTIFACT_BYTES) return undefined;
   return {
     version: STORE_VERSION,
     chatId: record.chatId,
     generationId: record.generationId,
     ...(record.model === undefined ? {} : { model: record.model }),
     artifact,
-    html: record.html,
+    htmlHash: record.htmlHash,
     committed: record.committed,
     stagedAt: record.stagedAt,
   };
@@ -218,7 +271,7 @@ function parseDatabase(value: unknown): GenerativeUiArtifactDatabase | undefined
   }
   const records = database.records.map(parseRecord);
   if (records.some((record) => !record)) return undefined;
-  const parsed = records as StagedHtmlArtifact[];
+  const parsed = records as StoredHtmlArtifactRecord[];
   const ids = new Set(parsed.map(({ artifact }) => artifact.mediaId));
   if (ids.size !== parsed.length) return undefined;
   const bytes = parsed.reduce((total, record) => total + record.artifact.size, 0);
@@ -251,6 +304,8 @@ export class GenerativeUiArtifactStore {
   private heightsLock: Promise<void> = Promise.resolve();
   /** When each visual's height was last written in this run (most recent last). */
   private readonly heightWrittenAt = new Map<string, number>();
+  /** Serializes content-addressed blob writes and orphan sweeps so concurrent stage/delete never race. */
+  private readonly blobQueue = createSerialQueue();
   private readonly now: () => number;
   private initialized = false;
   private unavailableReason: string | null = null;
@@ -376,6 +431,88 @@ export class GenerativeUiArtifactStore {
     if (this.unavailableReason) throw new Error(this.unavailableReason);
   }
 
+  private async blobDir(): Promise<string> {
+    const indexPath = await this.data.path();
+    const stem = path.basename(indexPath, ".json");
+    const dir = path.join(path.dirname(indexPath), `${stem}-blobs`);
+    try {
+      const meta = await fs.lstat(dir);
+      if (meta.isSymbolicLink() || !meta.isDirectory()) {
+        throw new Error("Generative UI artifact blob directory is invalid.");
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    return dir;
+  }
+
+  private async blobPath(hash: string): Promise<string> {
+    if (!HTML_HASH.test(hash)) throw new Error("Invalid generative-ui artifact hash.");
+    return path.join(await this.blobDir(), `${hash}.html`);
+  }
+
+  private async writeHtmlBlob(hash: string, html: string): Promise<void> {
+    const target = await this.blobPath(hash);
+    try {
+      await writeFileAtomic(target, html, {
+        mode: 0o600,
+        mkdirMode: 0o700,
+        exclusive: true,
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const existing = decodeUtf8(await readRegularFile(target, MAX_HTML_ARTIFACT_BYTES));
+      if (htmlDigest(existing) !== hash) {
+        throw new Error("Generative UI artifact blob integrity check failed.");
+      }
+    }
+  }
+
+  private async readHtmlRecord(record: StoredHtmlArtifactRecord): Promise<string | undefined> {
+    if (record.html !== undefined) return record.html;
+    if (!record.htmlHash) return undefined;
+    try {
+      const html = decodeUtf8(
+        await readRegularFile(await this.blobPath(record.htmlHash), MAX_HTML_ARTIFACT_BYTES),
+      );
+      if (
+        html.includes("\0") ||
+        Buffer.byteLength(html, "utf8") !== record.artifact.size ||
+        htmlDigest(html) !== record.htmlHash
+      ) {
+        return undefined;
+      }
+      return html;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Must be called inside `blobQueue` so no concurrent stage() can reuse an unlinking hash. */
+  private async sweepOrphanBlobsLocked(): Promise<void> {
+    const dir = await this.blobDir();
+    let entries: string[];
+    try {
+      entries = await fs.readdir(dir);
+    } catch {
+      return;
+    }
+    const live = new Set(
+      (await this.data.load()).records
+        .map((record) => record.htmlHash)
+        .filter((hash): hash is string => hash !== undefined),
+    );
+    await Promise.all(
+      entries.map((name) => {
+        if (!name.endsWith(".html")) return Promise.resolve();
+        const hash = name.slice(0, -5);
+        if (!HTML_HASH.test(hash)) return Promise.resolve();
+        if (live.has(hash)) return Promise.resolve();
+        return fs.rm(path.join(dir, name), { force: true }).catch(() => undefined);
+      }),
+    );
+  }
+
   async stage(input: {
     chatId: string;
     generationId: string;
@@ -384,61 +521,92 @@ export class GenerativeUiArtifactStore {
     html: string;
   }): Promise<"inserted" | "replaced" | "existing"> {
     this.requireAvailable();
+    if (
+      typeof input.html !== "string" ||
+      input.html.includes("\0") ||
+      Buffer.byteLength(input.html, "utf8") !== input.artifact?.size ||
+      Buffer.byteLength(input.html, "utf8") > MAX_HTML_ARTIFACT_BYTES
+    ) {
+      throw new Error("Invalid generative-ui artifact staging payload.");
+    }
+    const htmlHash = htmlDigest(input.html);
     const parsed = parseRecord({
       version: STORE_VERSION,
-      ...input,
+      chatId: input.chatId,
+      generationId: input.generationId,
+      ...(input.model === undefined ? {} : { model: input.model }),
+      artifact: input.artifact,
+      htmlHash,
       committed: false,
       stagedAt: this.now(),
     });
     if (!parsed) throw new Error("Invalid generative-ui artifact staging payload.");
     const { validateGenerativeUiHtml } = await import("./generative-ui-html.js");
-    validateGenerativeUiHtml(parsed.html);
-    return this.data.update((database) => {
-      const id = parsed.artifact.mediaId;
-      const existingIndex = database.records.findIndex((record) => record.artifact.mediaId === id);
-      if (existingIndex >= 0) {
-        const existing = database.records[existingIndex]!;
-        if (
-          existing.chatId === parsed.chatId &&
-          existing.generationId === parsed.generationId &&
-          existing.artifact.title === parsed.artifact.title &&
-          !existing.committed
-        ) {
-          database.records[existingIndex] = parsed;
+    validateGenerativeUiHtml(input.html);
+    return this.blobQueue.run(async () => {
+      let needsSweep = false;
+      let outcome: "inserted" | "replaced" | "existing";
+      try {
+        await this.writeHtmlBlob(htmlHash, input.html);
+        outcome = await this.data.update((database) => {
+          const id = parsed.artifact.mediaId;
+          const existingIndex = database.records.findIndex(
+            (record) => record.artifact.mediaId === id,
+          );
+          if (existingIndex >= 0) {
+            const existing = database.records[existingIndex]!;
+            if (
+              existing.chatId === parsed.chatId &&
+              existing.generationId === parsed.generationId &&
+              existing.artifact.title === parsed.artifact.title &&
+              !existing.committed
+            ) {
+              if (existing.htmlHash && existing.htmlHash !== htmlHash) needsSweep = true;
+              database.records[existingIndex] = parsed;
+              database.revision += 1;
+              return "replaced" as const;
+            }
+            if (
+              existing.chatId === parsed.chatId &&
+              existing.generationId === parsed.generationId &&
+              recordHtmlHash(existing) === htmlHash &&
+              JSON.stringify(existing.artifact) === JSON.stringify(parsed.artifact)
+            ) {
+              // If the existing match is a legacy inline record, sweep the newly
+              // staged blob so it is not left orphaned.
+              if (existing.htmlHash === undefined) needsSweep = true;
+              return "existing" as const;
+            }
+            throw new Error("Generative UI artifact identity was reused.");
+          }
+          const uncommitted = database.records.filter((record) => !record.committed);
+          if (uncommitted.length >= MAX_UNCOMMITTED_ARTIFACTS) {
+            throw new Error("Generative UI artifact staging is at capacity.");
+          }
+          if (database.records.length >= MAX_STORE_RECORDS) {
+            throw new Error("Generative UI artifact storage is at capacity.");
+          }
+          const chatRecords = database.records.filter((record) => record.chatId === parsed.chatId);
+          if (chatRecords.length >= MAX_HTML_ARTIFACTS_PER_CHAT) {
+            throw new Error("This chat has reached its HTML artifact limit.");
+          }
+          const chatBytes = chatRecords.reduce(
+            (total, record) => total + record.artifact.size,
+            parsed.artifact.size,
+          );
+          if (chatBytes > MAX_HTML_ARTIFACT_BYTES_PER_CHAT) {
+            throw new Error("Generative UI artifact staging reached this chat's storage limit.");
+          }
+          database.records.push(parsed);
           database.revision += 1;
-          return "replaced" as const;
-        }
-        if (
-          existing.chatId === parsed.chatId &&
-          existing.generationId === parsed.generationId &&
-          existing.html === parsed.html &&
-          JSON.stringify(existing.artifact) === JSON.stringify(parsed.artifact)
-        ) {
-          return "existing" as const;
-        }
-        throw new Error("Generative UI artifact identity was reused.");
+          return "inserted" as const;
+        });
+      } catch (error) {
+        await this.sweepOrphanBlobsLocked().catch(() => undefined);
+        throw error;
       }
-      const uncommitted = database.records.filter((record) => !record.committed);
-      if (uncommitted.length >= MAX_UNCOMMITTED_ARTIFACTS) {
-        throw new Error("Generative UI artifact staging is at capacity.");
-      }
-      if (database.records.length >= MAX_STORE_RECORDS) {
-        throw new Error("Generative UI artifact storage is at capacity.");
-      }
-      const chatRecords = database.records.filter((record) => record.chatId === parsed.chatId);
-      if (chatRecords.length >= MAX_HTML_ARTIFACTS_PER_CHAT) {
-        throw new Error("This chat has reached its HTML artifact limit.");
-      }
-      const chatBytes = chatRecords.reduce(
-        (total, record) => total + record.artifact.size,
-        parsed.artifact.size,
-      );
-      if (chatBytes > MAX_HTML_ARTIFACT_BYTES_PER_CHAT) {
-        throw new Error("Generative UI artifact staging reached this chat's storage limit.");
-      }
-      database.records.push(parsed);
-      database.revision += 1;
-      return "inserted" as const;
+      if (needsSweep) await this.sweepOrphanBlobsLocked().catch(() => undefined);
+      return outcome;
     });
   }
 
@@ -468,7 +636,8 @@ export class GenerativeUiArtifactStore {
     const record = (await this.data.load()).records.find(
       (item) => item.chatId === chatId && item.artifact.mediaId === mediaId,
     );
-    return record?.html;
+    if (!record) return undefined;
+    return this.readHtmlRecord(record);
   }
 
   async artifactFor(chatId: string, mediaId: string): Promise<ChatHtmlArtifactV1 | undefined> {
@@ -481,11 +650,34 @@ export class GenerativeUiArtifactStore {
 
   async pending(): Promise<readonly StagedHtmlArtifact[]> {
     this.requireAvailable();
-    return structuredClone((await this.data.load()).records.filter((record) => !record.committed));
+    const uncommitted = (await this.data.load()).records.filter((record) => !record.committed);
+    const hydrated: StagedHtmlArtifact[] = [];
+    for (const record of uncommitted) {
+      const html = await this.readHtmlRecord(record);
+      if (html === undefined) continue;
+      hydrated.push({
+        version: record.version,
+        chatId: record.chatId,
+        generationId: record.generationId,
+        ...(record.model === undefined ? {} : { model: record.model }),
+        artifact: structuredClone(record.artifact),
+        html,
+        committed: record.committed,
+        stagedAt: record.stagedAt,
+      });
+    }
+    return hydrated;
   }
 
   async pendingChatIds(): Promise<string[]> {
-    return [...new Set((await this.pending()).map((record) => record.chatId))];
+    this.requireAvailable();
+    return [
+      ...new Set(
+        (await this.data.load()).records
+          .filter((record) => !record.committed)
+          .map((record) => record.chatId),
+      ),
+    ];
   }
 
   async usageByChat(chatId: string): Promise<{ bytes: number; count: number }> {
@@ -515,10 +707,13 @@ export class GenerativeUiArtifactStore {
     this.requireAvailable();
     if (!boundedIdentity(chatId)) return;
     await this.withHeightsLock(async () => {
-      await this.data.update((database) => {
-        const before = database.records.length;
-        database.records = database.records.filter((record) => record.chatId !== chatId);
-        if (database.records.length !== before) database.revision += 1;
+      await this.blobQueue.run(async () => {
+        await this.data.update((database) => {
+          const before = database.records.length;
+          database.records = database.records.filter((record) => record.chatId !== chatId);
+          if (database.records.length !== before) database.revision += 1;
+        });
+        await this.sweepOrphanBlobsLocked().catch(() => undefined);
       });
       await this.updateHeights((heights) =>
         heights.some((entry) => entry.chatId === chatId)
@@ -676,40 +871,50 @@ export class GenerativeUiArtifactStore {
   ): Promise<void> {
     this.requireAvailable();
     const chatById = new Map(chats.map((chat) => [chat.id, chat]));
-    const records = await this.pending();
-    const recordsByChat = new Map<string, StagedHtmlArtifact[]>();
-    for (const record of records) {
+    const rawPending = (await this.data.load()).records.filter((record) => !record.committed);
+    const recordsByChat = new Map<string, StoredHtmlArtifactRecord[]>();
+    for (const record of rawPending) {
       const group = recordsByChat.get(record.chatId) ?? [];
       group.push(record);
       recordsByChat.set(record.chatId, group);
     }
     let firstError: Error | undefined;
-    for (const [chatId] of recordsByChat) {
+    for (const [chatId, rawGroup] of recordsByChat) {
       try {
         const chat = chatById.get(chatId);
         if (!chat) {
-          if (
-            recordsByChat
-              .get(chatId)
-              ?.every((record) => record.generationId.startsWith(COPY_GENERATION_PREFIX))
-          ) {
+          if (rawGroup.every((record) => record.generationId.startsWith(COPY_GENERATION_PREFIX))) {
             await this.deleteChat(chatId);
           }
           continue;
         }
         await this.reconcilePersisted(chat);
-        const remaining = (await this.pending()).filter((record) => record.chatId === chatId);
-        if (remaining.length === 0) continue;
+        const remainingRaw = (await this.data.load()).records.filter(
+          (record) => record.chatId === chatId && !record.committed,
+        );
+        if (remainingRaw.length === 0) continue;
+        // Validate every remaining staged blob before appending to chat history.
+        for (const record of remainingRaw) {
+          const html = await this.readHtmlRecord(record);
+          if (html === undefined) {
+            throw new Error(
+              `Recovered HTML artifact ${record.artifact.mediaId} for chat ${chatId} is missing or unreadable.`,
+            );
+          }
+        }
         const persistedUsage = displayedAssistantHtmlUsage(chat.messages);
-        const recoveryBytes = remaining.reduce((total, record) => total + record.artifact.size, 0);
+        const recoveryBytes = remainingRaw.reduce(
+          (total, record) => total + record.artifact.size,
+          0,
+        );
         if (
           persistedUsage.bytes + recoveryBytes > MAX_HTML_ARTIFACT_BYTES_PER_CHAT ||
-          persistedUsage.count + remaining.length > MAX_HTML_ARTIFACTS_PER_CHAT
+          persistedUsage.count + remainingRaw.length > MAX_HTML_ARTIFACTS_PER_CHAT
         ) {
           throw new Error(`Recovered HTML artifacts would exceed chat ${chatId}'s limits.`);
         }
-        const byGeneration = new Map<string, StagedHtmlArtifact[]>();
-        for (const record of remaining) {
+        const byGeneration = new Map<string, StoredHtmlArtifactRecord[]>();
+        for (const record of remainingRaw) {
           const generation = byGeneration.get(record.generationId) ?? [];
           generation.push(record);
           byGeneration.set(record.generationId, generation);
@@ -722,7 +927,7 @@ export class GenerativeUiArtifactStore {
         for (const generation of generations) {
           await append({
             chatId,
-            htmlArtifacts: generation.map((record) => record.artifact),
+            htmlArtifacts: generation.map((record) => structuredClone(record.artifact)),
             createdAt: Math.min(...generation.map((record) => record.stagedAt)),
             ...(generation[0]?.model ? { model: generation[0].model } : {}),
           });

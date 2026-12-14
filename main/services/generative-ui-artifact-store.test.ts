@@ -279,7 +279,7 @@ test("a visual's settled height is kept beside it and survives a restart", async
     "chatId",
     "committed",
     "generationId",
-    "html",
+    "htmlHash",
     "stagedAt",
     "version",
   ]);
@@ -387,4 +387,106 @@ test("heights go with their chat and follow a copied visual", async () => {
   await store.deleteChat("chat-1");
   assert.equal(await store.heightFor("chat-1", "media-1"), undefined);
   assert.equal(await store.heightFor("chat-2", copy.mediaId), 700);
+});
+
+test("HTML payloads live in content-addressed blobs shared across copies, cleaned on delete, with legacy inline compatibility", async () => {
+  const root = await storageRoot();
+  const largeHtml = `<!doctype html><html><body>${"<div>visual</div>".repeat(4_000)}</body></html>`;
+  const largeArtifact = {
+    ...artifact("media-large"),
+    size: Buffer.byteLength(largeHtml, "utf8"),
+  };
+
+  // Seed a legacy inline HTML record first to verify backward compatibility.
+  const legacyArtifact = artifact("media-legacy");
+  await fs.writeFile(
+    path.join(root, "generative-ui-artifacts.json"),
+    JSON.stringify({
+      version: 1,
+      revision: 1,
+      records: [
+        {
+          version: 1,
+          chatId: "chat-legacy",
+          generationId: "gen-legacy",
+          artifact: legacyArtifact,
+          html: HTML,
+          committed: true,
+          stagedAt: 1,
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+
+  const store = new GenerativeUiArtifactStore({ root: () => root });
+  await store.initialize();
+  assert.equal(await store.htmlFor("chat-legacy", "media-legacy"), HTML);
+
+  await store.stage({
+    chatId: "chat-1",
+    generationId: "gen-1",
+    artifact: largeArtifact,
+    html: largeHtml,
+  });
+  await store.commit("chat-1", ["media-large"]);
+
+  // The JSON index stays tiny because the 68 KB HTML body lives in a blob file.
+  const indexSize = (await fs.stat(path.join(root, "generative-ui-artifacts.json"))).size;
+  assert.ok(indexSize < 4_000, `expected compact metadata index, got ${indexSize} bytes`);
+  const blobsDir = path.join(root, "generative-ui-artifacts-blobs");
+  assert.equal((await fs.readdir(blobsDir)).length, 1);
+
+  // Duplicating to chat-2 reuses the exact same content-addressed blob.
+  const [copied] = await store.duplicateChat("chat-1", "chat-2");
+  assert.ok(copied);
+  assert.equal((await fs.readdir(blobsDir)).length, 1);
+  assert.equal(await store.htmlFor("chat-2", copied.mediaId), largeHtml);
+
+  // Deleting chat-1 keeps the shared blob alive for chat-2; deleting chat-2 removes it.
+  await store.deleteChat("chat-1");
+  assert.equal((await fs.readdir(blobsDir)).length, 1);
+  assert.equal(await store.htmlFor("chat-2", copied.mediaId), largeHtml);
+
+  await store.deleteChat("chat-2");
+  assert.equal((await fs.readdir(blobsDir)).length, 0);
+});
+
+test("concurrent deleteChat and stage with identical HTML content never deletes the newly committed blob, and missing blobs fail recovery cleanly", async () => {
+  const root = await storageRoot();
+  const store = new GenerativeUiArtifactStore({ root: () => root });
+  await store.initialize();
+
+  await store.stage({
+    chatId: "chat-a",
+    generationId: "gen-a",
+    artifact: artifact("media-a"),
+    html: HTML,
+  });
+  await store.commit("chat-a", ["media-a"]);
+
+  const blobsDir = path.join(root, "generative-ui-artifacts-blobs");
+  const [blobName] = await fs.readdir(blobsDir);
+  assert.ok(blobName);
+  assert.equal((await fs.stat(path.join(blobsDir, blobName))).mode & 0o777, 0o600);
+
+  // Interleave deleting chat-a with staging identical content for chat-b.
+  await Promise.all([
+    store.deleteChat("chat-a"),
+    store.stage({
+      chatId: "chat-b",
+      generationId: "gen-b",
+      artifact: artifact("media-b"),
+      html: HTML,
+    }),
+  ]);
+  assert.equal(await store.htmlFor("chat-b", "media-b"), HTML);
+
+  // Missing blob fails recovery explicitly while still reporting pendingChatIds.
+  await fs.rm(path.join(blobsDir, blobName), { force: true });
+  assert.deepEqual(await store.pendingChatIds(), ["chat-b"]);
+  await assert.rejects(
+    store.recover([{ id: "chat-b", messages: [] }], async () => undefined),
+    /missing or unreadable/u,
+  );
 });
