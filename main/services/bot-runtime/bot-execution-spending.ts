@@ -13,6 +13,7 @@ import {
   type SpendingDispatchInput,
 } from "../spending-dispatch-ledger.js";
 import { createHash } from "node:crypto";
+import { classifyBotProviderError } from "./bot-error-summary.js";
 import { botResponseDigest } from "./bot-response-digest.js";
 type RetiredFinancialRecovery = Pick<
   BotRoutineModelService,
@@ -108,9 +109,14 @@ export async function botExecutionUnknownCostReceipt(
     costReceiptId: `cost_${createHash("sha256").update(JSON.stringify(facts)).digest("hex")}`,
   };
 }
-/** Pi initializes synthetic failures with zeros; that is not a provider cost report. */
+/**
+ * Pi initializes synthetic failures with zeros; that is not a provider cost report.
+ * Only a fresh (non-deferred) synchronous pre-execution rejection (e.g. 401/403/400/404/429
+ * with no streamed content or usage) is definitely unbilled and settles at $0.
+ */
 export function botExecutionAccountableResponse(
   message: AssistantMessage,
+  options?: { deferred?: boolean },
 ): AssistantMessage | undefined {
   if (message.stopReason !== "error" && message.stopReason !== "aborted") return message;
   const usage = message.usage;
@@ -121,11 +127,40 @@ export function botExecutionAccountableResponse(
     usage?.cacheWrite,
     usage?.cost?.total,
   ];
-  return evidence.some(
-    (amount) => typeof amount === "number" && Number.isFinite(amount) && amount > 0,
+  if (
+    evidence.some((amount) => typeof amount === "number" && Number.isFinite(amount) && amount > 0)
   )
-    ? message
-    : undefined;
+    return message;
+  if (options?.deferred === false && classifyBotProviderError(message).unbilledPreExecution) {
+    const total = message.usage?.cost?.total;
+    if (typeof total === "number" && Number.isFinite(total) && total === 0) return message;
+    const baseUsage = message.usage ?? {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    const baseCost = baseUsage.cost ?? {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 0,
+    };
+    return {
+      ...message,
+      usage: {
+        ...baseUsage,
+        cost: {
+          ...baseCost,
+          total: 0,
+        },
+      },
+    };
+  }
+  return undefined;
 }
 export function botExecutionSpendingOwner(claim: BotExecutionClaim): SpendingOwner {
   return botExecutionBudgetOwner(claim);

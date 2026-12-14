@@ -860,7 +860,7 @@ async function finishWithRealFunnel(
   t.after(() => rm(dir, { recursive: true, force: true }));
   const channels: string[] = [],
     log = createBotDeliveryLog({ profileDir: () => dir, now: f.options.now });
-  let failTelegram = false;
+  let failBanner = false;
   const ports = {
     log,
     gate: {
@@ -878,11 +878,8 @@ async function finishWithRealFunnel(
     peerSettled: (bot: string, root: string) => f.current.settleFinalPublication(bot, root),
     peerPending: (bot: string, root: string) => f.current.retainFinalPublication(bot, root),
     mac: async () => {
+      if (failBanner) throw new Error("Temporary banner failure");
       channels.push("mac");
-    },
-    telegram: async () => {
-      if (failTelegram) throw new Error("Temporary Telegram failure");
-      channels.push("telegram");
     },
   };
   let funnel = createBotDeliveryFunnel(ports);
@@ -927,7 +924,7 @@ async function finishWithRealFunnel(
     complete,
     flush: (at: number) => funnel.flush(at),
     fail(value: boolean) {
-      failTelegram = value;
+      failBanner = value;
     },
     reopen() {
       f.reopen();
@@ -938,16 +935,16 @@ async function finishWithRealFunnel(
     },
   };
 }
-for (const partial of [false, true])
-  test(`a ${partial ? "partially sent" : "delayed"} final retains only passive proof after root pruning and settles once after restart`, async (t) => {
+for (const failed of [false, true])
+  test(`a ${failed ? "failed" : "delayed"} final retains only passive proof after root pruning and settles once after restart`, async (t) => {
     const f = await fixture(t),
       delivery = await finishWithRealFunnel(t, f),
       first = await delivery.complete("first-person");
     assert.equal(first.sentAt, undefined);
-    if (partial) {
+    if (failed) {
       delivery.fail(true);
       await delivery.flush(2000);
-      assert.deepEqual(delivery.channels, ["mac"]);
+      assert.deepEqual(delivery.channels, []);
     }
     f.advance(86400001);
     await f.current.accept(f.source("A", undefined, randomUUID(), "next-person").token, {
@@ -969,9 +966,9 @@ for (const partial of [false, true])
     delivery.fail(false);
     delivery.reopen();
     await delivery.flush(86401001);
-    assert.deepEqual(delivery.channels, ["mac", "telegram"]);
+    assert.deepEqual(delivery.channels, ["mac"]);
     await delivery.flush(86401001);
-    assert.equal(delivery.channels.length, 2);
+    assert.equal(delivery.channels.length, 1);
     await f.current.accept(f.source("A", undefined, randomUUID(), "later-person").token, {
       peerId: delivery.pair,
       kind: "request",
@@ -1004,7 +1001,7 @@ test("a completed multi-root digest recovers its proof settlement without resend
     await settle(...args);
   };
   await delivery.flush(86401001);
-  assert.deepEqual(delivery.channels, ["mac", "telegram"]);
+  assert.deepEqual(delivery.channels, ["mac"]);
   f.current.settleFinalPublication = settle;
   await f.current.accept(f.source("A", undefined, randomUUID(), "after-crash-person").token, {
     peerId: delivery.pair,
@@ -1014,7 +1011,7 @@ test("a completed multi-root digest recovers its proof settlement without resend
   });
   delivery.reopen();
   await delivery.flush(86401001);
-  assert.equal(delivery.channels.length, 2);
+  assert.equal(delivery.channels.length, 1);
   const saved = JSON.parse((await f.store.getPeerMessagingState())!);
   for (const rootId of [first.requestId, second.requestId]) {
     const record = saved.publications.find((row: { rootId: string }) => row.rootId === rootId);
@@ -1114,13 +1111,13 @@ for (const retire of [false, true])
     delivery.fail(true);
     const first = await delivery.complete("capped-person");
     assert.equal(first.suppressed, true);
-    assert.deepEqual(delivery.channels, ["mac"]);
+    assert.deepEqual(delivery.channels, []);
     const initial = JSON.parse((await f.store.getPeerMessagingState())!);
     assert.equal(
       initial.publications.find((row: { rootId: string }) => row.rootId === first.requestId)
         .settledAt,
       undefined,
-      "the suppressed row does not settle the still-owed Telegram note",
+      "the suppressed row does not settle the still-owed note",
     );
     f.advance(86400001);
     await f.current.accept(f.source("A", undefined, randomUUID(), "after-cap-person").token, {
@@ -1143,10 +1140,10 @@ for (const retire of [false, true])
     delivery.fail(false);
     delivery.reopen();
     await delivery.flush(86401001);
-    assert.deepEqual(delivery.channels, retire ? ["mac"] : ["mac", "telegram"]);
+    assert.deepEqual(delivery.channels, retire ? [] : ["mac"]);
     if (!retire) {
       await delivery.flush(86401001);
-      assert.equal(delivery.channels.length, 2);
+      assert.equal(delivery.channels.length, 1);
       const rows = await delivery.log.list("A");
       assert.ok(
         rows

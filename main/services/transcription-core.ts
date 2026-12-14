@@ -1,8 +1,5 @@
 import { GEMINI_TRANSCRIPTION_MODEL } from "../../renderer/shared/voice-models.js";
-import {
-  voiceSetupMessage,
-  type VoiceProviderResolution,
-} from "../../renderer/shared/voice-provider.js";
+import type { VoiceProviderResolution } from "../../renderer/shared/voice-provider.js";
 
 export const GEMINI_INTERACTIONS_ENDPOINT =
   "https://generativelanguage.googleapis.com/v1beta/interactions";
@@ -93,41 +90,11 @@ export interface TranscribeInput {
   signal?: AbortSignal;
 }
 
-export interface TranscribeRouterDeps {
+export interface CloudTranscriberDeps {
   resolve(): Promise<VoiceProviderResolution>;
-  local: { oggOpus(bytes: Uint8Array, modelId: string, signal?: AbortSignal): Promise<string> };
   openai(input: TranscribeInput): Promise<string>;
   gemini(input: TranscribeInput): Promise<string>;
 }
-
-/** Ogg/Opus is the only container the on-device path decodes (Telegram voice notes). */
-const LOCAL_AUDIO_MIME = /^audio\/(ogg|opus)\b/i;
-
-/**
- * Routes encoded audio (Telegram voice notes) through the resolved provider.
- * The renderer's recorded-audio path never comes here: it sends PCM to the
- * on-device lane or calls the cloud provider directly.
- */
-export function createTranscribeRouter(
-  deps: TranscribeRouterDeps,
-): (input: TranscribeInput) => Promise<string> {
-  return async (input) => {
-    const resolution = await deps.resolve();
-    if (resolution.kind === "needs-setup") throw new Error(voiceSetupMessage(resolution.reason));
-    if (resolution.provider === "local") {
-      if (!LOCAL_AUDIO_MIME.test(input.mimeType))
-        throw new Error("This audio format needs a cloud voice provider.");
-      return deps.local.oggOpus(
-        Buffer.from(input.audioBase64, "base64"),
-        resolution.modelId,
-        input.signal,
-      );
-    }
-    return resolution.provider === "gemini" ? deps.gemini(input) : deps.openai(input);
-  };
-}
-
-export type CloudTranscriberDeps = Pick<TranscribeRouterDeps, "resolve" | "openai" | "gemini">;
 
 /**
  * Recorded audio from a renderer names the cloud provider it resolved at mic
@@ -176,7 +143,7 @@ export function parseGeminiTranscriptionResponse(value: unknown): {
 
 const TRANSCRIPTION_BASE_TIMEOUT_MS = 120_000;
 const TRANSCRIPTION_MAX_TIMEOUT_MS = 5 * 60_000;
-/** Extra allowance per 128 KiB of audio for long voice notes on slow uplinks. */
+/** Extra allowance per 128 KiB of audio for long recordings on slow uplinks. */
 const TRANSCRIPTION_BYTES_PER_SECOND = 128 * 1024;
 
 /** Deadline for one cloud transcription request, scaled by the audio size. */
@@ -198,7 +165,7 @@ export interface TranscriptionDeadline {
 
 /**
  * Bound a cloud transcription request (upload, response and body read) even
- * when the caller supplies no signal, such as Telegram voice notes.
+ * when the caller supplies no signal.
  */
 export function startTranscriptionDeadline(
   audioBytes: number,
