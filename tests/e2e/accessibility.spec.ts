@@ -44,6 +44,21 @@ async function seedChat({ app, page }: AidenE2e): Promise<void> {
       imageArtifactRecoveryUnavailable: false,
       reconciliation: null,
     }));
+    ipcMain.removeHandler("chats:getWindow");
+    ipcMain.handle("chats:getWindow", (_event, id) => {
+      const matched = id === chat.id ? chat : null;
+      return {
+        chat: matched,
+        hasOlder: false,
+        hasNewer: false,
+        totalMessageCount: matched ? matched.messages.length : 0,
+        windowStartIndex: 0,
+        revision: matched ? `${matched.updatedAt}:${matched.messages.length}` : "0:0",
+        imageArtifactRecoveryPending: false,
+        imageArtifactRecoveryUnavailable: false,
+        reconciliation: null,
+      };
+    });
   }, workspaceId);
   await page.reload();
   await expect(page.locator("textarea")).toBeVisible();

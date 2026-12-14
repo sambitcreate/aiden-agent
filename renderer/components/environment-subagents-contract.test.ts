@@ -572,7 +572,7 @@ test("the shell reconciles lifecycle-detached terminal chats without per-stream 
   assert.match(root, /preferLatestTerminalChat\(current, chat\)/u);
   assert.match(
     root,
-    /queryClient\.fetchQuery\(\{\s+queryKey: chatKey,\s+queryFn: \(\) => chatsApi\.get\(chatId\),\s+staleTime: 0,\s+\}\)/u,
+    /queryClient\.fetchQuery\(\{\s+queryKey: chatKey,\s+queryFn: \(\) => chatsApi\.getWindow\(chatId, \{ edge: "newest" \}\),\s+staleTime: 0,\s+\}\)/u,
   );
   assert.match(pane, /React\.useSyncExternalStore\(\s+subscribeDetachedLifecycleStreams/u);
   assert.match(pane, /detachedLifecycleChatProjection\(chatId, effectiveWorkspaceId\)/u);
