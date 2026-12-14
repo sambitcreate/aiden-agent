@@ -130,7 +130,7 @@ test("Bot creation acts as the desktop audience and refuses a renderer-named aud
 
   calls.length = 0;
   for (const forged of [
-    { bot: BOT_FIELDS, access: FULL_ACCESS, audienceId: "telegram:work:owner:1" },
+    { bot: BOT_FIELDS, access: FULL_ACCESS, audienceId: "device:other" },
     { bot: { ...BOT_FIELDS, systemPrompt: "forged" }, access: FULL_ACCESS },
     { bot: BOT_FIELDS, access: FULL_ACCESS, chatId: "chat-forged" },
   ]) {
@@ -186,7 +186,7 @@ test("Bot access updates are revisioned, desktop-owned, and exact", async () => 
 
   calls.length = 0;
   await assert.rejects(
-    invoke("bots:updateBotAccess", { ...update, audienceId: "telegram:work:owner:1" }),
+    invoke("bots:updateBotAccess", { ...update, audienceId: "device:other" }),
     /Invalid bot access update fields/u,
   );
   await assert.rejects(
@@ -225,7 +225,7 @@ test("the desktop one-time notice is acknowledged only as the desktop audience",
   for (const malformed of [
     { ...ACKNOWLEDGEMENT, confirmedForeground: false },
     { ...ACKNOWLEDGEMENT, version: "bot-full-access-v0" },
-    { ...ACKNOWLEDGEMENT, audienceId: "telegram:work:owner:1" },
+    { ...ACKNOWLEDGEMENT, audienceId: "device:other" },
   ]) {
     await assert.rejects(
       invoke("bots:acknowledgeAccessNotice", malformed),
@@ -451,7 +451,7 @@ test("template Bot creation acknowledges Full access for the active desktop docu
   await assert.rejects(
     invoke("bots:createFromPreset", {
       presetId: mealPlanner.id,
-      audienceId: "telegram:work:owner:1",
+      audienceId: "device:other",
     }),
     /Invalid starter Bot fields/u,
   );
@@ -525,7 +525,7 @@ test("reopened onboarding reads a review-first choice and finishing keeps it ins
   assert.equal(finished.acceptedDecision, "customize_first", "the answer says the choice was kept");
   assert.equal((await store.noticeStatus(DESKTOP)).acceptedDecision, "customize_first");
   await assert.rejects(
-    invoke("bots:getAccessNotice", "telegram:work:owner:1"),
+    invoke("bots:getAccessNotice", "device:other"),
     /Invalid Bot access notice request/u,
   );
 });

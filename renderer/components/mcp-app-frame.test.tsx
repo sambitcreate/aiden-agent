@@ -341,7 +341,7 @@ test("a Bot app taken while nobody watched waits behind Open app", async () => {
   );
 });
 
-test("a Bot app from a routine, Telegram or peer turn waits behind Open app even while its conversation is open", async () => {
+test("a Bot app from a routine or peer turn waits behind Open app even while its conversation is open", async () => {
   let apps: unknown[] = [];
   const calls = ipc(() => apps);
   const view = render(botSlot("bot-routine-open"));

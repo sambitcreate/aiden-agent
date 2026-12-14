@@ -6,9 +6,6 @@ import {
   LOCAL_SPEECH_PROTOCOL_VERSION,
   type LocalSpeechParentMessage,
 } from "./local-speech-protocol.js";
-import { readFile } from "node:fs/promises";
-import { decodeOggOpusToPcm16k, OggOpusTooLongError } from "./local-speech-opus.js";
-import { MAX_PCM_SAMPLES } from "./local-speech-protocol.js";
 import {
   createLocalSpeechMessageHandler,
   createRoutedSpeechEngine,
@@ -174,68 +171,6 @@ test("an engine that cannot load replies engine-unavailable", async () => {
   assert.equal(reply.kind === "failure" && reply.code, "engine-unavailable");
 });
 
-test("without a decoder, ogg-opus audio is reported as unsupported", async () => {
-  const fake = fakeEngine();
-  const reply = await createLocalSpeechMessageHandler(fake.engine)(
-    transcribe(parakeet, {
-      audio: { kind: "ogg-opus", bytes: new Uint8Array([79, 103, 103, 83]) },
-    }),
-  );
-  assert.equal(reply.kind === "failure" && reply.code, "unsupported-audio");
-  assert.equal(fake.requests.length, 0);
-});
-
-test("ogg-opus audio is decoded when a decoder is provided", async () => {
-  const fake = fakeEngine();
-  const decoded = new Float32Array([0.25, -0.25]);
-  const reply = await createLocalSpeechMessageHandler(fake.engine, {
-    decodeOggOpus: async () => decoded,
-  })(transcribe(parakeet, { audio: { kind: "ogg-opus", bytes: new Uint8Array([1]) } }));
-  assert.equal(reply.kind, "result");
-  assert.equal(fake.requests[0]!.samples, decoded);
-});
-
-test("the decoder is given the 30-minute cap and its too-long rejection maps to unsupported audio", async () => {
-  const fake = fakeEngine();
-  const caps: Array<number | undefined> = [];
-  const reply = await createLocalSpeechMessageHandler(fake.engine, {
-    decodeOggOpus: async (_bytes, options) => {
-      caps.push(options?.maxSamples);
-      throw new OggOpusTooLongError();
-    },
-  })(transcribe(parakeet, { audio: { kind: "ogg-opus", bytes: new Uint8Array([1]) } }));
-  assert.deepEqual(caps, [MAX_PCM_SAMPLES]);
-  assert.equal(reply.kind === "failure" && reply.code, "unsupported-audio");
-  assert.equal(
-    reply.kind === "failure" && reply.message,
-    "This voice note is too long for on-device transcription.",
-  );
-  assert.equal(fake.requests.length, 0);
-});
-
-test("an Ogg/Opus note that decodes past 30 minutes fails cleanly without reaching the engine", async () => {
-  const fake = fakeEngine();
-  const tooLong = new Float32Array(16_000 * 60 * 30 + 1);
-  const reply = await createLocalSpeechMessageHandler(fake.engine, {
-    decodeOggOpus: async () => tooLong,
-  })(transcribe(parakeet, { audio: { kind: "ogg-opus", bytes: new Uint8Array([1]) } }));
-  assert.equal(reply.kind, "failure");
-  assert.equal(
-    reply.kind === "failure" && reply.message,
-    "This voice note is too long for on-device transcription.",
-  );
-  assert.equal(reply.kind === "failure" && reply.code, "unsupported-audio");
-  assert.equal(fake.requests.length, 0);
-});
-
-test("an Ogg/Opus note of exactly 30 minutes is still transcribed", async () => {
-  const fake = fakeEngine();
-  const reply = await createLocalSpeechMessageHandler(fake.engine, {
-    decodeOggOpus: async () => new Float32Array(16_000 * 60 * 30),
-  })(transcribe(parakeet, { audio: { kind: "ogg-opus", bytes: new Uint8Array([1]) } }));
-  assert.equal(reply.kind, "result");
-});
-
 test("status, load and release answer with engine results", async () => {
   const fake = fakeEngine();
   const handle = createLocalSpeechMessageHandler(fake.engine);
@@ -264,27 +199,6 @@ test("status, load and release answer with engine results", async () => {
     requestId: "r1",
   });
   assert.equal(fake.releases(), 1);
-});
-
-test("a Telegram-style Ogg/Opus note reaches the engine as 16 kHz samples", async () => {
-  const fake = fakeEngine();
-  const bytes = new Uint8Array(
-    await readFile(new URL("./fixtures/voice-note-440hz-left.ogg", import.meta.url)),
-  );
-  const reply = await createLocalSpeechMessageHandler(fake.engine, {
-    decodeOggOpus: decodeOggOpusToPcm16k,
-  })(transcribe(parakeet, { audio: { kind: "ogg-opus", bytes } }));
-  assert.equal(reply.kind, "result");
-  assert.equal(fake.requests[0]!.samples.length, 16_000);
-});
-
-test("corrupt Ogg/Opus fails the request as decode-failed", async () => {
-  const fake = fakeEngine();
-  const reply = await createLocalSpeechMessageHandler(fake.engine, {
-    decodeOggOpus: decodeOggOpusToPcm16k,
-  })(transcribe(parakeet, { audio: { kind: "ogg-opus", bytes: new Uint8Array(512).fill(3) } }));
-  assert.equal(reply.kind === "failure" && reply.code, "decode-failed");
-  assert.equal(fake.requests.length, 0);
 });
 
 test("an invalid frame that names a request fails at once instead of timing out", async () => {

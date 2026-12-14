@@ -63,14 +63,13 @@ export const HOOKS_TOOL_LOG_EXCERPT_CHARS = 1_000;
 /**
  * Where the `hooks` tool is offered: the surfaces that run workspace chat
  * hooks (an ordinary desktop chat; not a Bot, the Assistant,
- * an ACP harness, a routine, Telegram or a side question), and only while a
+ * an ACP harness, a routine or a side question), and only while a
  * person is there to answer the card. Subagents build their own inventory and
  * never get it.
  */
 export interface HooksToolSurface {
   /** `options.usageSource`; only `"chat"` (the default) runs chat hooks. */
   usageSource?: string;
-  interactionSurface?: string;
   bot: boolean;
   assistant: boolean;
   harnessProvider: boolean;
@@ -90,7 +89,6 @@ export function runsWorkspaceChatHooks(
 ): boolean {
   return (
     (surface.usageSource ?? "chat") === "chat" &&
-    surface.interactionSurface !== "telegram" &&
     !surface.bot &&
     !surface.assistant &&
     !surface.harnessProvider

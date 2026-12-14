@@ -9,7 +9,7 @@
 //   idempotent and an answer is applied exactly once.
 // - Stopped (Stop, Dismiss, delete): the wait rejects, so no answer is
 //   recorded; the harness writes its own `aborted` result.
-// - Not offered on routine or Telegram turns (`bot-tool-policy.ts`): nobody is
+// - Not offered on routine turns (`bot-tool-policy.ts`): nobody is
 //   watching a card there.
 // - Interactive: the call waits for a person, so it holds no authority
 //   admission while it waits (`interactive` on the candidate).

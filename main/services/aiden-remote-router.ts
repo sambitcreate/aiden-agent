@@ -3602,10 +3602,33 @@ const OPT_IN_CAPABILITY_GROUP_BY_CAPABILITY = new Map<
   }),
 );
 
-function advertisedServerCapabilities(
-  device: AidenRemoteRouterAuthenticatedDevice,
+/**
+ * Revision 73 phone-oriented delegated-agent opt-ins. Desktops never negotiate
+ * or read these capabilities, and omitting them for desktop audiences keeps
+ * `/server.serverCapabilities` within `AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES`
+ * (64) so already-shipped `<= 0.73.0` desktop builds can still connect.
+ */
+const AIDEN_REMOTE_PHONE_AGENT_OPT_IN_CAPABILITIES: readonly string[] = [
+  ...AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES,
+  ...AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES,
+];
+
+export function advertisedServerCapabilities(
+  device: Pick<
+    AidenRemoteRouterAuthenticatedDevice,
+    "type" | "acceptsBotCapabilities" | "acceptsProgressCapabilities"
+  >,
   dependencies: AidenRemoteRouterDependencies,
 ): AidenRemoteCapability[] {
+  const phoneAgentOptIns = !isDesktopDevice(device) && device.acceptsProgressCapabilities === true;
   return [
     ...AIDEN_REMOTE_LEGACY_CAPABILITIES,
     ...(device.acceptsBotCapabilities === true ? AIDEN_REMOTE_BOT_CAPABILITIES : []),
@@ -3631,50 +3654,43 @@ function advertisedServerCapabilities(
         )
       : []),
     // Revision 71: display-only worktree metadata on agent roster entries; pairs with agents:read.
-    ...(device.acceptsProgressCapabilities === true &&
-    progressCapabilitySupported(dependencies, "agents:read")
+    ...(phoneAgentOptIns && progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES
       : []),
     // Revision 72: background subagent execution metadata on agent roster entries; pairs with agents:read.
-    ...(device.acceptsProgressCapabilities === true &&
-    progressCapabilitySupported(dependencies, "agents:read")
+    ...(phoneAgentOptIns && progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_BACKGROUND_CAPABILITIES
       : []),
     // Revision 73: live delegated agent controls (steer, retry, detach, discard-worktree); pairs with agents:read & chat:write.
-    ...(device.acceptsProgressCapabilities === true && agentControlSupported(dependencies)
+    ...(phoneAgentOptIns && agentControlSupported(dependencies)
       ? AIDEN_REMOTE_AGENT_CONTROL_CAPABILITIES
       : []),
     // Revision 74: pending delegated agent questions and answers; pairs with agents:read & chat:write.
-    ...(device.acceptsProgressCapabilities === true && agentQuestionsSupported(dependencies)
+    ...(phoneAgentOptIns && agentQuestionsSupported(dependencies)
       ? AIDEN_REMOTE_AGENT_QUESTIONS_CAPABILITIES
       : []),
     // Revision 75: display-only verifying milestone and closed-enum acceptance status; pairs with agents:read.
-    ...(device.acceptsProgressCapabilities === true &&
-    progressCapabilitySupported(dependencies, "agents:read")
+    ...(phoneAgentOptIns && progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_ACCEPTANCE_CAPABILITIES
       : []),
     // Revision 76: display-only sanitized custom agent slug; pairs with agents:read.
-    ...(device.acceptsProgressCapabilities === true &&
-    progressCapabilitySupported(dependencies, "agents:read")
+    ...(phoneAgentOptIns && progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_CUSTOM_CAPABILITIES
       : []),
     // Revision 77: display-only modelLabel, effort, and numeric usage; pairs with agents:read.
-    ...(device.acceptsProgressCapabilities === true &&
-    progressCapabilitySupported(dependencies, "agents:read")
+    ...(phoneAgentOptIns && progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_USAGE_CAPABILITIES
       : []),
     // Revision 78: display-only closed watchdogStatus enum; pairs with agents:read.
-    ...(device.acceptsProgressCapabilities === true &&
-    progressCapabilitySupported(dependencies, "agents:read")
+    ...(phoneAgentOptIns && progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_WATCHDOG_CAPABILITIES
       : []),
     // Revision 79: display-only closed workflow summary & workflow milestones; pairs with agents:read.
-    ...(device.acceptsProgressCapabilities === true &&
-    progressCapabilitySupported(dependencies, "agents:read")
+    ...(phoneAgentOptIns && progressCapabilitySupported(dependencies, "agents:read")
       ? AIDEN_REMOTE_AGENT_WORKFLOWS_CAPABILITIES
       : []),
     // Revision 80: workflow resume & stage_reused milestone; pairs with agents:read, agents:workflows-v1, and chat:write.
-    ...(device.acceptsProgressCapabilities === true && agentWorkflowResumeSupported(dependencies)
+    ...(phoneAgentOptIns && agentWorkflowResumeSupported(dependencies)
       ? AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CAPABILITIES
       : []),
     // Desktop-only: phones and tablets are never told this vocabulary exists.
@@ -4128,6 +4144,15 @@ export function createAidenRemoteRequestHandler(
                 404,
               );
             }
+          } else if (
+            AIDEN_REMOTE_PHONE_AGENT_OPT_IN_CAPABILITIES.includes(capability) &&
+            isDesktopDevice(device)
+          ) {
+            throw new AidenRemoteServiceError(
+              "capability_denied",
+              "Delegated agent mobile opt-in capabilities are for paired phones.",
+              403,
+            );
           } else if (
             (AIDEN_REMOTE_AGENT_WORKTREES_CAPABILITIES as readonly string[]).includes(capability)
           ) {

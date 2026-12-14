@@ -12,7 +12,7 @@
  * generation, gated by the memory settings. The CLI mirrors that by
  * re-checking the setting and re-reading facts at every turn boundary
  * (before_agent_start) instead of freezing a startup snapshot. Unattended
- * daemon chats (scheduled tasks, Telegram) run read-only — matching the
+ * daemon chats (scheduled tasks) run read-only — matching the
  * desktop rule that unattended generations get recall but no durable writes.
  */
 
