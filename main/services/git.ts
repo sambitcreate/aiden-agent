@@ -8641,11 +8641,12 @@ export class GitService {
   async managedWorktreeDirtyState(
     cwd: string,
     worktreePath: string,
+    signal?: AbortSignal,
   ): Promise<ManagedWorktreeDirtyState> {
-    await this.requireRepository(await this.repository(cwd));
+    await this.requireRepository(await this.repository(cwd, signal));
     const [head, status] = await Promise.all([
-      this.run(worktreePath, ["rev-parse", "--verify", "HEAD"]),
-      this.run(worktreePath, [...MANAGED_STATUS_ARGS]),
+      this.run(worktreePath, ["rev-parse", "--verify", "HEAD"], { signal }),
+      this.run(worktreePath, [...MANAGED_STATUS_ARGS], { signal }),
     ]);
     const parsed = parseGitStatus(status.stdout);
     return {
@@ -8708,8 +8709,10 @@ export class GitService {
    * Batched uncommitted/unpushed probe for Settings → Storage. Groups targets
    * by `repositoryPath` so repository discovery and `for-each-ref` run once per
    * repository instead of per worktree, then probes worktrees at bounded
-   * concurrency. Any failed, missing-branch, or aborted target resolves to
-   * `null` so callers fail closed (`unknown-git-state`).
+   * concurrency. If a repository's shared read fails or overflows its output
+   * cap, its targets fall back to per-worktree probes so one bad listing does
+   * not null every worktree in that repository. Any failed, missing-branch, or
+   * aborted target resolves to `null` so callers fail closed.
    */
   async managedWorktreeStates(
     targets: readonly ManagedWorktreeStateTarget[],
@@ -8747,6 +8750,7 @@ export class GitService {
 
     const repoEntries = [...groupsByRepo.entries()];
     const preparedGroups: PreparedRepoGroup[] = [];
+    const fallbackItems: Array<{ index: number; target: ManagedWorktreeStateTarget }> = [];
     let nextRepoIndex = 0;
     const repoLimit = Math.min(concurrency, repoEntries.length);
 
@@ -8760,7 +8764,11 @@ export class GitService {
           const [repositoryPath, items] = repoEntries[groupIndex]!;
           try {
             const repo = await this.repository(repositoryPath, signal);
-            if (!repo || signal?.aborted) continue;
+            if (signal?.aborted) return;
+            if (!repo) {
+              fallbackItems.push(...items);
+              continue;
+            }
             const refsResult = await this.run(
               repo.topLevel,
               [
@@ -8796,23 +8804,40 @@ export class GitService {
               items,
             });
           } catch {
-            // A failed or aborted repository probe leaves its targets as null (fail-closed).
+            if (signal?.aborted) return;
+            // A failed or oversized shared listing falls back to per-worktree
+            // probes rather than nulling every worktree in this repository.
+            fallbackItems.push(...items);
           }
         }
       }),
     );
 
-    if (signal?.aborted || preparedGroups.length === 0) return results;
+    if (signal?.aborted || (preparedGroups.length === 0 && fallbackItems.length === 0)) {
+      return results;
+    }
 
-    const workItems: Array<{
-      group: PreparedRepoGroup;
-      index: number;
-      target: ManagedWorktreeStateTarget;
-    }> = [];
+    type WorkItem =
+      | {
+          kind: "prepared";
+          group: PreparedRepoGroup;
+          index: number;
+          target: ManagedWorktreeStateTarget;
+        }
+      | { kind: "fallback"; index: number; target: ManagedWorktreeStateTarget };
+    const workItems: WorkItem[] = [];
     for (const group of preparedGroups) {
       for (const item of group.items) {
-        workItems.push({ group, index: item.index, target: item.target });
+        workItems.push({
+          kind: "prepared",
+          group,
+          index: item.index,
+          target: item.target,
+        });
       }
+    }
+    for (const item of fallbackItems) {
+      workItems.push({ kind: "fallback", index: item.index, target: item.target });
     }
 
     let nextWorkIndex = 0;
@@ -8824,7 +8849,22 @@ export class GitService {
           const workIndex = nextWorkIndex;
           if (workIndex >= workItems.length) return;
           nextWorkIndex = workIndex + 1;
-          const { group, index, target } = workItems[workIndex]!;
+          const workItem = workItems[workIndex]!;
+          const { index, target } = workItem;
+          if (workItem.kind === "fallback") {
+            try {
+              const [dirty, unpushed] = await Promise.all([
+                this.managedWorktreeDirtyState(target.repositoryPath, target.worktreePath, signal),
+                this.managedWorktreeUnpushedCommits(target.repositoryPath, target.branch, signal),
+              ]);
+              if (signal?.aborted) return;
+              results[index] = { uncommitted: dirty.uncommitted, unpushed };
+            } catch {
+              // Individual failures stay null without affecting neighbouring targets.
+            }
+            continue;
+          }
+          const { group } = workItem;
           const branchRef = `refs/heads/${target.branch}`;
           const branchOid = group.refOids.get(branchRef);
           if (!branchOid) continue;

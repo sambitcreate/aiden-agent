@@ -4,7 +4,8 @@
 // budget, or lets a protected worktree through fails here.
 
 import assert from "node:assert/strict";
-import * as fs from "node:fs/promises";
+import fsPromises, * as fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -27,6 +28,7 @@ import {
   DEFAULT_STORAGE_INACTIVE_DAYS,
   emptyStorageReport,
   formatStorageBytes,
+  STORAGE_PROTECTION_COPY,
   threadProtectionReason,
   worktreeProtectionReason,
   parseStorageCleanupRequest,
@@ -250,6 +252,8 @@ test("the scan budget also expires on elapsed time", () => {
 });
 
 test("measurePathBytes produces identical byte totals, hard-link attribution, and onFile order at concurrency 1 and bounded concurrency", async () => {
+  // The level-by-level walk is breadth-first, so this pins determinism that is
+  // stable under concurrency, not byte-for-byte parity with the old depth-first order.
   const root = await tempRoot();
   try {
     for (let dirIndex = 0; dirIndex < 20; dirIndex += 1) {
@@ -292,6 +296,61 @@ test("measurePathBytes produces identical byte totals, hard-link attribution, an
     assert.ok(boundedFiles.some(([rel]) => rel === path.join("dir-00", "aaa-earliest-link.bin")));
     assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-02", "shared.bin")));
     assert.ok(!boundedFiles.some(([rel]) => rel === path.join("dir-15", "shared-copy.bin")));
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("measurePathBytes defaults bound concurrent directory reads and file stats", async (t) => {
+  const root = await tempRoot();
+  try {
+    for (let dirIndex = 0; dirIndex < 24; dirIndex += 1) {
+      const dir = path.join(root, `dir-${String(dirIndex).padStart(2, "0")}`);
+      await fs.mkdir(dir, { recursive: true });
+      for (let fileIndex = 0; fileIndex < 8; fileIndex += 1) {
+        await fs.writeFile(path.join(dir, `file-${fileIndex}.bin`), "x");
+      }
+    }
+    const originalReaddir = fsPromises.readdir;
+    const originalLstat = fsPromises.lstat;
+    let activeReaddir = 0;
+    let peakReaddir = 0;
+    let activeLstat = 0;
+    let peakLstat = 0;
+    const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
+    t.mock.method(fsPromises, "readdir", (async (...args: unknown[]) => {
+      activeReaddir += 1;
+      peakReaddir = Math.max(peakReaddir, activeReaddir);
+      try {
+        await wait();
+        return await Reflect.apply(originalReaddir, fsPromises, args);
+      } finally {
+        activeReaddir -= 1;
+      }
+    }) as unknown as typeof fsPromises.readdir);
+    t.mock.method(fsPromises, "lstat", (async (...args: unknown[]) => {
+      activeLstat += 1;
+      peakLstat = Math.max(peakLstat, activeLstat);
+      try {
+        await wait();
+        return await Reflect.apply(originalLstat, fsPromises, args);
+      } finally {
+        activeLstat -= 1;
+      }
+    }) as unknown as typeof fsPromises.lstat);
+    syncBuiltinESMExports();
+    try {
+      const measured = await measurePathBytes(root, createStorageScanBudget());
+      assert.equal(measured.truncated, false);
+      assert.equal(measured.files, 24 * 8);
+      assert.ok(peakReaddir > 1, `expected concurrent directory reads, saw peak ${peakReaddir}`);
+      assert.ok(peakReaddir <= 16, `expected default directory bound <= 16, saw ${peakReaddir}`);
+      assert.ok(peakLstat > 1, `expected concurrent file stats, saw peak ${peakLstat}`);
+      assert.ok(peakLstat <= 32, `expected default file bound <= 32, saw ${peakLstat}`);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -411,6 +470,20 @@ test("a worktree whose Git state could not be read is never treated as safe", ()
   assert.equal(
     worktreeProtectionReason(worktreeFacts({ gitStateKnown: false })),
     "unknown-git-state",
+  );
+});
+
+test("a worktree whose Git check was skipped by the budget gets its own kept reason", () => {
+  const view = classifyWorktree(
+    worktreeFacts({ gitStateKnown: false, gitStateSkipped: true }),
+    NOW,
+  );
+  assert.equal(view.protected, true);
+  assert.equal(view.protectionReason, "unchecked-git-state");
+  assert.match(
+    STORAGE_PROTECTION_COPY["unchecked-git-state"],
+    /didn’t check its Git state/u,
+    "a skipped probe must not claim Aiden tried to read and failed",
   );
 });
 

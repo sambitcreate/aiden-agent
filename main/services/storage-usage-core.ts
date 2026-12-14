@@ -29,10 +29,12 @@ export interface StorageScanBudgetLimits {
 }
 
 /**
- * Defaults for one background scan. A large profile can exceed these; the walk
+ * Defaults for one background scan. A large profile can exceed these; the scan
  * then reports `truncated` and the page says the totals are a minimum instead
- * of blocking the app or spinning forever. The walk measures worktrees last, so
- * running out of budget only leaves worktree sizes unfinished.
+ * of blocking the app or spinning forever. The budget is shared across the
+ * profile walk, transcript reads, and worktree Git probes. Running out can
+ * leave sizes unfinished and makes worktrees whose Git probes were skipped
+ * `unchecked-git-state` (kept); cheap per-chat transcript stats still run.
  */
 export const DEFAULT_STORAGE_SCAN_LIMITS: StorageScanBudgetLimits = {
   maxEntries: 1_000_000,

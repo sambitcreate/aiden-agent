@@ -62,9 +62,13 @@ export const STORAGE_SCAN_STALE_MS = 60_000;
 
 /** Longest transcript read to attribute its images; larger files skip that step. */
 const MAX_TRANSCRIPT_ATTRIBUTION_BYTES = 4 * 1024 * 1024;
+/** Cap transcript bytes held in flight across concurrent reads (4 max-size files). */
+const MAX_CONCURRENT_TRANSCRIPT_BYTES = MAX_TRANSCRIPT_ATTRIBUTION_BYTES * 4;
 const RESOLVES_INSIDE_CONCURRENCY = 16;
 const WORKTREE_GIT_FALLBACK_CONCURRENCY = 6;
 const THREAD_READ_CONCURRENCY = 16;
+/** Extra wait after a budget abort for in-flight Git probes to return partial results. */
+const ABORT_SETTLE_GRACE_MS = 1_000;
 
 const IMAGE_HASH = /"sha256"\s*:\s*"([0-9a-f]{64})"/gu;
 const IMAGE_FILE_NAME = /^[0-9a-f]{64}$/u;
@@ -186,6 +190,67 @@ async function resolvesInside(realRoot: string, candidate: string): Promise<bool
   } catch {
     return true;
   }
+}
+
+/** Resolve undefined when `signal` aborts, settling a hung port without dropping completed work. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      resolve(undefined);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * Wait for a batch probe after an abort, but only for a short grace so an
+ * unkillable Git child cannot hold the scan past its budget.
+ */
+function raceBatchWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+      if (graceTimer !== undefined) clearTimeout(graceTimer);
+    };
+    const finish = (value: T | undefined) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const onAbort = () => {
+      graceTimer = setTimeout(() => finish(undefined), ABORT_SETTLE_GRACE_MS);
+      graceTimer.unref?.();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(finish, (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
+  });
 }
 
 /**
@@ -357,13 +422,14 @@ export function createStorageUsageService(
     const gitStates = await readScanWorktreeGitStates(managed, budget);
     const worktreeRoot = path.join(dependencies.profileRoot(), "worktrees");
 
-    // Every worktree is listed even when the walk ran out of time, so it can
-    // still be reviewed and removed; only its size is then a minimum.
+    // Every worktree is listed even when the walk ran out of time. Its size is
+    // then a minimum, and a Git probe the budget skipped is kept as
+    // `unchecked-git-state` rather than reported as a failed read.
     const views: StorageWorktreeView[] = [];
     for (let index = 0; index < managed.length; index += 1) {
       const workspace = managed[index]!;
       const tree = workspace.managedWorktree!;
-      const gitState = gitStates[index] ?? null;
+      const gitState = gitStates.states[index] ?? null;
       const size = sizes.get(workspace.id) ?? {
         bytes: 0,
         complete: !isInside(worktreeRoot, tree.worktreePath),
@@ -391,6 +457,7 @@ export function createStorageUsageService(
             terminalOpen: dependencies.hasOpenTerminal(workspace.id),
             changing: dependencies.isWorkspaceChanging(workspace.id),
             gitStateKnown: gitState !== null,
+            gitStateSkipped: gitStates.skipped[index] === true,
             routineCount: routines === null ? null : (routines.get(workspace.id) ?? 0),
           },
           now(),
@@ -403,9 +470,13 @@ export function createStorageUsageService(
   async function readScanWorktreeGitStates(
     managed: readonly Workspace[],
     budget: StorageScanBudget,
-  ): Promise<Array<WorktreeGitState | null>> {
-    if (managed.length === 0) return [];
-    if (budget.exhausted()) return managed.map(() => null);
+  ): Promise<{ states: Array<WorktreeGitState | null>; skipped: boolean[] }> {
+    if (managed.length === 0) return { states: [], skipped: [] };
+    const allSkipped = () => ({
+      states: managed.map(() => null),
+      skipped: managed.map(() => true),
+    });
+    if (budget.exhausted()) return allSkipped();
 
     const controller = new AbortController();
     const remainingMs = budget.remainingMs?.();
@@ -413,7 +484,7 @@ export function createStorageUsageService(
     if (typeof remainingMs === "number" && Number.isFinite(remainingMs)) {
       if (remainingMs <= 0) {
         budget.exhausted();
-        return managed.map(() => null);
+        return allSkipped();
       }
       timer = setTimeout(() => {
         budget.exhausted();
@@ -433,12 +504,21 @@ export function createStorageUsageService(
           };
         });
         try {
-          const batch = await dependencies.worktreeGitStates(targets, {
-            signal: controller.signal,
-          });
-          return managed.map((_, index) => batch[index] ?? null);
+          const batch = await raceBatchWithAbort(
+            dependencies.worktreeGitStates(targets, { signal: controller.signal }),
+            controller.signal,
+          );
+          if (!batch) return allSkipped();
+          const aborted = controller.signal.aborted;
+          const states = managed.map((_, index) => batch[index] ?? null);
+          return {
+            states,
+            skipped: managed.map((_, index) => aborted && states[index] === null),
+          };
         } catch {
-          return managed.map(() => null);
+          return controller.signal.aborted
+            ? allSkipped()
+            : { states: managed.map(() => null), skipped: managed.map(() => false) };
         }
       }
 
@@ -446,12 +526,22 @@ export function createStorageUsageService(
         managed,
         WORKTREE_GIT_FALLBACK_CONCURRENCY,
         async (workspace) => {
-          if (budget.exhausted() || controller.signal.aborted) return null;
-          return readGitState(workspace.managedWorktree!);
+          if (budget.exhausted() || controller.signal.aborted) {
+            return { state: null, skipped: true };
+          }
+          const pending = readGitState(workspace.managedWorktree!);
+          const state = await raceAbort(pending, controller.signal);
+          if (state === undefined && controller.signal.aborted) {
+            return { state: null, skipped: true };
+          }
+          return { state: state ?? null, skipped: false };
         },
         () => budget.exhausted() || controller.signal.aborted,
       );
-      return fallback.map((state) => state ?? null);
+      return {
+        states: fallback.map((entry) => entry?.state ?? null),
+        skipped: fallback.map((entry) => entry?.skipped ?? true),
+      };
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -470,40 +560,61 @@ export function createStorageUsageService(
     budget: StorageScanBudget,
   ): Promise<StorageThreadView[]> {
     const chatsDir = path.join(profileRoot, "chats");
-    const rawFacts = await mapWithConcurrency(
-      chats,
-      THREAD_READ_CONCURRENCY,
-      async (chat) => {
-        if (budget.exhausted()) {
-          return { chat, transcriptBytes: 0, hashes: null as Set<string> | null };
+    let inFlightTranscriptBytes = 0;
+    const transcriptByteWaiters: Array<() => void> = [];
+    async function withTranscriptBytes<T>(bytes: number, run: () => Promise<T>): Promise<T> {
+      if (bytes > 0) {
+        while (
+          inFlightTranscriptBytes > 0 &&
+          inFlightTranscriptBytes + bytes > MAX_CONCURRENT_TRANSCRIPT_BYTES
+        ) {
+          await new Promise<void>((resolve) => transcriptByteWaiters.push(resolve));
         }
-        const transcript = path.join(chatsDir, `${chat.id}.json`);
-        let transcriptBytes = 0;
-        let size = 0;
-        try {
-          const stats = await fs.lstat(transcript);
-          if (stats.isFile()) {
-            size = stats.size;
-            transcriptBytes = diskBytes(stats);
-          }
-        } catch {
-          // A chat whose file is gone holds no disk; it still lists at zero.
+        inFlightTranscriptBytes += bytes;
+      }
+      try {
+        return await run();
+      } finally {
+        if (bytes > 0) {
+          inFlightTranscriptBytes -= bytes;
+          for (const wake of transcriptByteWaiters.splice(0)) wake();
         }
-        budget.spendEntries(1);
-        let hashes: Set<string> | null = new Set();
-        if (size > 0) {
-          const contents =
-            size <= MAX_TRANSCRIPT_ATTRIBUTION_BYTES && !budget.exhausted()
-              ? await dependencies
-                  .readTranscript(transcript, MAX_TRANSCRIPT_ATTRIBUTION_BYTES)
-                  .catch(() => undefined)
-              : undefined;
+      }
+    }
+
+    // Cheap per-chat facts (one lstat each) always run; only the transcript
+    // read that attributes images is gated by the budget. A spent budget then
+    // leaves each chat's real transcript size with `bytesComplete: false`.
+    const rawFacts = await mapWithConcurrency(chats, THREAD_READ_CONCURRENCY, async (chat) => {
+      const transcript = path.join(chatsDir, `${chat.id}.json`);
+      let transcriptBytes = 0;
+      let size = 0;
+      try {
+        const stats = await fs.lstat(transcript);
+        if (stats.isFile()) {
+          size = stats.size;
+          transcriptBytes = diskBytes(stats);
+        }
+      } catch {
+        // A chat whose file is gone holds no disk; it still lists at zero.
+      }
+      budget.spendEntries(1);
+      let hashes: Set<string> | null = new Set();
+      if (size > 0) {
+        if (size <= MAX_TRANSCRIPT_ATTRIBUTION_BYTES && !budget.exhausted()) {
+          const contents = await withTranscriptBytes(size, async () => {
+            if (budget.exhausted()) return undefined;
+            return dependencies
+              .readTranscript(transcript, MAX_TRANSCRIPT_ATTRIBUTION_BYTES)
+              .catch(() => undefined);
+          });
           hashes = contents ? imageHashes(contents.toString("utf8")) : null;
+        } else {
+          hashes = null;
         }
-        return { chat, transcriptBytes, hashes };
-      },
-      () => budget.exhausted(),
-    );
+      }
+      return { chat, transcriptBytes, hashes };
+    });
 
     const facts = chats.map(
       (chat, index) =>
@@ -679,6 +790,7 @@ export function createStorageUsageService(
       terminalOpen: dependencies.hasOpenTerminal(worktree.workspaceId),
       changing: dependencies.isWorkspaceChanging(worktree.workspaceId),
       gitStateKnown: gitState !== null,
+      gitStateSkipped: false,
       routineCount: routines === null ? null : (routines.get(worktree.workspaceId) ?? 0),
     });
   }

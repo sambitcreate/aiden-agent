@@ -1095,10 +1095,33 @@ test("picture hashes are read once per transcript", () => {
   assert.equal(imageHashes(`"sha256": "short"`).size, 0);
 });
 
-test("an expired scan budget skips remaining Git probes and marks unprobed worktrees unknown-git-state", async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-budget-git-"));
+test("a spent scan budget still measures every chat and marks skipped Git probes unchecked", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-budget-chat-"));
   try {
-    // 1) Pre-exhausted budget (entry cap hit during walk) skips batch worktreeGitStates completely.
+    const hash = "a".repeat(64);
+    const imagePath = path.join(root, "chats", "images", "aa", hash);
+    await fs.mkdir(path.dirname(imagePath), { recursive: true });
+    await fs.writeFile(imagePath, Buffer.alloc(8_192, 0x41));
+    const chats = [
+      chat("chat-a", { updatedAt: NOW - 10 * DAY }),
+      chat("chat-b", { updatedAt: NOW - 20 * DAY }),
+      chat("chat-c", { updatedAt: NOW - 30 * DAY }),
+    ];
+    await fs.writeFile(
+      path.join(root, "chats", "chat-a.json"),
+      JSON.stringify({ sha256: hash, text: "a".repeat(1_000) }),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(root, "chats", "chat-b.json"),
+      JSON.stringify({ text: "b".repeat(2_000) }),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(root, "chats", "chat-c.json"),
+      JSON.stringify({ text: "c".repeat(3_000) }),
+      "utf8",
+    );
     for (let index = 0; index < 20; index += 1) {
       const target = path.join(root, "logs", `entry-${index}.log`);
       await fs.mkdir(path.dirname(target), { recursive: true });
@@ -1106,10 +1129,11 @@ test("an expired scan budget skips remaining Git probes and marks unprobed workt
     }
     let batchCalls = 0;
     let singleCalls = 0;
-    const preExhausted = createStorageUsageService({
+    let transcriptReads = 0;
+    const service = createStorageUsageService({
       profileRoot: () => root,
       listWorkspaces: async () => [workspace("ws-1"), workspace("ws-2")],
-      listChats: async () => [],
+      listChats: async () => chats,
       isChatBusy: () => false,
       isWorkspaceChanging: () => false,
       hasOpenTerminal: () => false,
@@ -1128,28 +1152,134 @@ test("an expired scan budget skips remaining Git probes and marks unprobed workt
           { uncommitted: 0, unpushed: 0 },
         ];
       },
-      readTranscript: async () => undefined,
+      readTranscript: async (filePath) => {
+        transcriptReads += 1;
+        return fs.readFile(filePath);
+      },
       clearLogs: async () => undefined,
       clearBrowserCache: async () => undefined,
       now: () => NOW,
-      limits: { maxEntries: 5, maxDurationMs: 60_000 },
+      limits: { maxEntries: 10, maxDurationMs: 60_000 },
     });
-    const report = await preExhausted.refresh();
-    assert.equal(report.scan.truncated, true);
-    assert.equal(batchCalls, 0, "pre-exhausted budget skips batch Git probes");
-    assert.equal(singleCalls, 0, "pre-exhausted budget skips single Git probes");
-    assert.equal(report.worktrees.length, 2);
-    for (const entry of report.worktrees) {
-      assert.equal(entry.protected, true);
-      assert.equal(entry.protectionReason, "unknown-git-state");
+    try {
+      const report = await service.refresh();
+      assert.equal(report.scan.truncated, true);
+      assert.equal(batchCalls, 0, "pre-exhausted budget skips batch Git probes");
+      assert.equal(singleCalls, 0, "pre-exhausted budget skips single Git probes");
+      assert.equal(transcriptReads, 0, "spent budget skips transcript attribution reads");
+      assert.equal(report.worktrees.length, 2);
+      for (const entry of report.worktrees) {
+        assert.equal(entry.protected, true);
+        assert.equal(entry.protectionReason, "unchecked-git-state");
+      }
+      assert.equal(report.threads.length, 3);
+      for (const id of ["chat-a", "chat-b", "chat-c"]) {
+        const thread = report.threads.find((entry) => entry.chatId === id)!;
+        assert.equal(
+          thread.bytes,
+          await allocated(root, `chats/${id}.json`),
+          `${id} keeps its real transcript size when the budget is spent`,
+        );
+        assert.equal(thread.bytesComplete, false);
+        assert.equal(thread.imageCount, 0, "no image attribution ran after the budget was spent");
+      }
+    } finally {
+      service.dispose();
     }
-    preExhausted.dispose();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
-    // 2) Time budget expiring mid-scan aborts worktreeGitStates signal and marks unprobed worktrees unknown-git-state.
+test("a time budget expiring during the batch Git probe aborts its signal deterministically", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-budget-git-"));
+  try {
+    await fs.mkdir(path.join(root, "chats"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "chats", "chat-0.json"),
+      JSON.stringify({ text: "x".repeat(500) }),
+      "utf8",
+    );
+    let clock = 0;
+    let batchEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      batchEntered = resolve;
+    });
     let signalAborted = false;
-    const timedOut = createStorageUsageService({
+    let singleCalls = 0;
+    let transcriptReads = 0;
+    const service = createStorageUsageService({
       profileRoot: () => root,
       listWorkspaces: async () => [workspace("ws-a"), workspace("ws-b")],
+      listChats: async () => [chat("chat-0")],
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => {
+        singleCalls += 1;
+        return { uncommitted: 0, unpushed: 0 };
+      },
+      worktreeGitStates: async (targets, options) => {
+        batchEntered();
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            signalAborted = true;
+            resolve();
+          };
+          if (options?.signal?.aborted) onAbort();
+          else options?.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+        return targets.map((_, index) => (index === 0 ? { uncommitted: 0, unpushed: 0 } : null));
+      },
+      readTranscript: async (filePath) => {
+        transcriptReads += 1;
+        return fs.readFile(filePath);
+      },
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => clock,
+      limits: { maxEntries: 100_000, maxDurationMs: 25 },
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const pending = service.refresh();
+      await entered;
+      clock = 25;
+      t.mock.timers.tick(25);
+      const report = await pending;
+      assert.equal(signalAborted, true, "maxDurationMs aborts the batch Git probe signal");
+      assert.equal(singleCalls, 0);
+      assert.equal(report.scan.truncated, true);
+      assert.equal(
+        report.worktrees.find((entry) => entry.workspaceId === "ws-a")?.protected,
+        false,
+      );
+      const unprobed = report.worktrees.find((entry) => entry.workspaceId === "ws-b");
+      assert.equal(unprobed?.protected, true);
+      assert.equal(unprobed?.protectionReason, "unchecked-git-state");
+      const thread = report.threads.find((entry) => entry.chatId === "chat-0")!;
+      assert.equal(thread.bytes, await allocated(root, "chats/chat-0.json"));
+      assert.equal(thread.bytesComplete, false);
+      assert.equal(transcriptReads, 0);
+    } finally {
+      t.mock.timers.reset();
+      service.dispose();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed interior batch Git probe stays unknown-git-state without dropping neighbours", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-batch-gap-"));
+  try {
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-1"), workspace("ws-2"), workspace("ws-3")],
       listChats: async () => [],
       isChatBusy: () => false,
       isWorkspaceChanging: () => false,
@@ -1159,41 +1289,93 @@ test("an expired scan budget skips remaining Git probes and marks unprobed workt
       removeWorktree: async () => undefined,
       removeChat: async () => undefined,
       worktreeGitState: async () => ({ uncommitted: 0, unpushed: 0 }),
-      worktreeGitStates: async (targets, options) => {
-        await new Promise<void>((resolve) => {
-          if (options?.signal?.aborted) {
-            signalAborted = true;
-            resolve();
-            return;
-          }
-          options?.signal?.addEventListener(
-            "abort",
-            () => {
-              signalAborted = true;
-              resolve();
-            },
-            { once: true },
-          );
-          setTimeout(resolve, 2_000);
-        });
-        return targets.map((_, index) => (index === 0 ? { uncommitted: 0, unpushed: 0 } : null));
-      },
+      worktreeGitStates: async () => [
+        { uncommitted: 0, unpushed: 0 },
+        null,
+        { uncommitted: 1, unpushed: 0 },
+      ],
       readTranscript: async () => undefined,
       clearLogs: async () => undefined,
       clearBrowserCache: async () => undefined,
-      limits: { maxEntries: 100_000, maxDurationMs: 25 },
+      now: () => NOW,
+      limits: { maxEntries: 100_000, maxDurationMs: 60_000 },
     });
-    const timedReport = await timedOut.refresh();
-    assert.equal(signalAborted, true, "maxDurationMs aborts the batch Git probe signal");
-    assert.equal(timedReport.scan.truncated, true);
-    assert.equal(
-      timedReport.worktrees.find((entry) => entry.workspaceId === "ws-a")?.protected,
-      false,
-    );
-    const unprobed = timedReport.worktrees.find((entry) => entry.workspaceId === "ws-b");
-    assert.equal(unprobed?.protected, true);
-    assert.equal(unprobed?.protectionReason, "unknown-git-state");
-    timedOut.dispose();
+    try {
+      const report = await service.refresh();
+      const first = report.worktrees.find((entry) => entry.workspaceId === "ws-1");
+      const middle = report.worktrees.find((entry) => entry.workspaceId === "ws-2");
+      const last = report.worktrees.find((entry) => entry.workspaceId === "ws-3");
+      assert.equal(first?.protected, false);
+      assert.equal(middle?.protected, true);
+      assert.equal(middle?.protectionReason, "unknown-git-state");
+      assert.equal(last?.protected, true);
+      assert.equal(last?.protectionReason, "uncommitted");
+    } finally {
+      service.dispose();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("transcript reads are bounded by in-flight bytes as well as concurrency", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-transcript-bytes-"));
+  try {
+    await fs.mkdir(path.join(root, "chats"), { recursive: true });
+    const chats: ChatMeta[] = [];
+    const body = JSON.stringify({ text: "x".repeat(3 * 1024 * 1024) });
+    for (let index = 0; index < 6; index += 1) {
+      const id = `chat-large-${index}`;
+      chats.push(chat(id, { updatedAt: NOW - (100 + index) * DAY }));
+      await fs.writeFile(path.join(root, "chats", `${id}.json`), body, "utf8");
+    }
+    let active = 0;
+    let peakReads = 0;
+    let inFlightBytes = 0;
+    let peakBytes = 0;
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [],
+      listChats: async () => chats,
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => ({ uncommitted: 0, unpushed: 0 }),
+      readTranscript: async (filePath) => {
+        const contents = await fs.readFile(filePath);
+        active += 1;
+        peakReads = Math.max(peakReads, active);
+        inFlightBytes += contents.byteLength;
+        peakBytes = Math.max(peakBytes, inFlightBytes);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        try {
+          return contents;
+        } finally {
+          active -= 1;
+          inFlightBytes -= contents.byteLength;
+        }
+      },
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => NOW,
+      limits: { maxEntries: 100_000, maxDurationMs: 60_000 },
+    });
+    try {
+      const report = await service.refresh();
+      assert.equal(report.threads.length, 6);
+      assert.ok(peakReads > 1, `expected concurrent transcript reads, saw ${peakReads}`);
+      assert.ok(peakReads <= 5, `expected 3 MiB reads capped by 16 MiB, saw ${peakReads}`);
+      assert.ok(
+        peakBytes <= 16 * 1024 * 1024,
+        `expected at most 16 MiB in flight, saw ${peakBytes}`,
+      );
+    } finally {
+      service.dispose();
+    }
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -1213,6 +1395,9 @@ test("worktreeGitStates batches scan probes while describeThreads bounds concurr
     // Hard-link shared image into create-images; threads must still win attribution.
     await fs.mkdir(path.join(root, "create-images"), { recursive: true });
     await fs.link(sharedImgPath, path.join(root, "create-images", "dup.bin"));
+    // A sibling inside the same category must not steal the image path's credit.
+    await fs.mkdir(path.join(root, "chats", "zzz", "extra"), { recursive: true });
+    await fs.link(uniqueImgPath, path.join(root, "chats", "zzz", "extra", "dup.bin"));
 
     const chats: ChatMeta[] = [];
     for (let index = 0; index < 24; index += 1) {

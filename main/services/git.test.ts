@@ -296,6 +296,79 @@ test("managedWorktreeStates batches worktrees per repository, matches single-wor
   );
 });
 
+test("managedWorktreeStates isolates an interior worktree probe failure without dropping neighbours", async (t) => {
+  const repository = await createRepository(t);
+  const worktreesDir = await temporaryDirectory(t);
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const firstPath = path.join(worktreesDir, "wt-first");
+  const thirdPath = path.join(worktreesDir, "wt-third");
+  await git(repository, ["worktree", "add", "-b", "feat-first", firstPath, "HEAD"]);
+  await git(repository, ["worktree", "add", "-b", "feat-third", thirdPath, "HEAD"]);
+  await fs.writeFile(path.join(thirdPath, "DIRTY.txt"), "dirty\n", "utf8");
+
+  const service = new GitService({ cacheTtlMs: 0 });
+  const batched = await service.managedWorktreeStates([
+    { repositoryPath: repository, worktreePath: firstPath, branch: "feat-first" },
+    {
+      repositoryPath: repository,
+      worktreePath: path.join(worktreesDir, "wt-missing"),
+      branch: "feat-first",
+    },
+    { repositoryPath: repository, worktreePath: thirdPath, branch: "feat-third" },
+  ]);
+  assert.deepEqual(batched[0], { uncommitted: 0, unpushed: 0 });
+  assert.equal(batched[1], null, "the interior probe failure fails closed");
+  assert.deepEqual(batched[2], { uncommitted: 1, unpushed: 0 });
+});
+
+test("managedWorktreeStates falls back to per-worktree probes when a repository ref listing overflows", async (t) => {
+  const repository = await createRepository(t);
+  const worktreesDir = await temporaryDirectory(t);
+  await git(repository, ["remote", "add", "origin", "https://example.com/repo.git"]);
+  await git(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const cleanPath = path.join(worktreesDir, "wt-clean");
+  const dirtyPath = path.join(worktreesDir, "wt-dirty");
+  await git(repository, ["worktree", "add", "-b", "feat-clean", cleanPath, "HEAD"]);
+  await git(repository, ["worktree", "add", "-b", "feat-dirty", dirtyPath, "HEAD"]);
+  await fs.writeFile(path.join(dirtyPath, "DIRTY.txt"), "dirty\n", "utf8");
+  for (let index = 0; index < 12; index += 1) {
+    await git(repository, ["branch", `extra-${String(index).padStart(2, "0")}`]);
+  }
+  for (let index = 0; index < 6; index += 1) {
+    await git(repository, ["update-ref", `refs/remotes/origin/old-${index}`, "HEAD"]);
+  }
+
+  const spawnLog = path.join(worktreesDir, "git-fallback-spawns.log");
+  const wrapper = path.join(worktreesDir, "git-fallback-wrapper.mjs");
+  await fs.writeFile(
+    wrapper,
+    [
+      "#!/usr/bin/env node",
+      "import { appendFileSync } from 'node:fs';",
+      "import { spawnSync } from 'node:child_process';",
+      `appendFileSync(${JSON.stringify(spawnLog)}, process.argv.slice(2).join(' ') + '\\n');`,
+      "const result = spawnSync('git', process.argv.slice(2), { env: process.env, stdio: 'inherit' });",
+      "if (result.error) throw result.error;",
+      "process.exit(result.status ?? 1);",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  const service = new GitService({ cacheTtlMs: 0, gitBinary: wrapper, maxBufferBytes: 800 });
+  const batched = await service.managedWorktreeStates([
+    { repositoryPath: repository, worktreePath: cleanPath, branch: "feat-clean" },
+    { repositoryPath: repository, worktreePath: dirtyPath, branch: "feat-dirty" },
+  ]);
+  assert.deepEqual(batched[0], { uncommitted: 0, unpushed: 0 });
+  assert.deepEqual(batched[1], { uncommitted: 1, unpushed: 0 });
+  const spawns = (await fs.readFile(spawnLog, "utf8")).trim().split("\n").filter(Boolean);
+  assert.ok(
+    spawns.some((line) => line.startsWith("for-each-ref --format=%(refname) refs/remotes")),
+    "an over-cap repository listing falls back to per-worktree probes",
+  );
+});
+
 async function persistRemovalJournal(
   created: Awaited<ReturnType<GitService["createWorktree"]>>,
   phase:
