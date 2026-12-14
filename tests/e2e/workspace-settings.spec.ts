@@ -22,9 +22,14 @@ async function ipc<T>(page: Page, channel: string, ...args: unknown[]): Promise<
   ) as Promise<T>;
 }
 
-/** The last model request that carried `prompt`, as text, or "" before it is sent. */
+/** The last agent chat request that carried `prompt`, as text, or "" before it is sent. */
 function requestWith(lmStudio: LmStudioEndpoint, prompt: string): string {
   const matching = lmStudio.requests
+    .filter(
+      (request) =>
+        request.url === "/v1/chat/completions" &&
+        Boolean((request.body as { tools?: unknown[] } | null)?.tools?.length),
+    )
     .map((request) => JSON.stringify(request.body ?? ""))
     .filter((body) => body.includes(prompt));
   return matching[matching.length - 1] ?? "";
