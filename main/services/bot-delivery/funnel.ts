@@ -77,6 +77,11 @@ export function createBotDeliveryFunnel(deps: {
   log: BotDeliveryLog;
   gate: BotDeliveryGate;
   mac(input: BotDeliveryInput): Promise<void>;
+  /**
+   * Mobile push fan-out sink. Decoupled from `mac` so focusing the Bot chat on
+   * desktop suppresses the local Mac banner without dropping paired-phone push alerts.
+   */
+  push?(input: BotDeliveryInput): Promise<void> | void;
   now(): number;
   ownsPeerFinal?(botId: string, requestId: string): Promise<boolean>;
   peerPublication?(
@@ -141,6 +146,13 @@ export function createBotDeliveryFunnel(deps: {
     if (row.quiet === true) {
       await settled(row);
       return "suppressed";
+    }
+    if (deps.push) {
+      try {
+        await deps.push(input);
+      } catch {
+        // Push fan-out is best-effort and never blocks local delivery.
+      }
     }
     if (row.bannerSuppressed === true) {
       await deps.log.markSent(row.botId, row.id, at, input.publication);

@@ -2,6 +2,7 @@
 // access stores behind `createBotSettingsPorts`.
 
 import type { JsonValue } from "@earendil-works/chord/json";
+import { BOT_SCHEDULES_CAPABILITY_LABEL } from "../../../renderer/shared/bot-capabilities.js";
 import { BOT_COMPUTER_SHARED_ID } from "../../../renderer/shared/bot-computers.js";
 import { app, ipcMain } from "../../platform.js";
 import { botApplicationService } from "../bot-application-service-main.js";
@@ -72,14 +73,24 @@ export const botSettingsChanges = createBotSettingsChangeService(
       await botComputers().host.deleteComputer(computerId, options);
     },
     async readSchedules(botId) {
-      const [{ configStore }, access] = await Promise.all([
+      const [{ configStore }, access, catalog] = await Promise.all([
         import("../config-store.js"),
         botApplicationService.getBotAccess(botId),
+        botApplicationService.capabilityCatalog(BOT_DESKTOP_AUDIENCE_ID, botId),
       ]);
       const settings = await configStore.getSettings();
       if (settings.scheduledTasksEnabled === false) return false;
       if (access.accessMode === "full") return true;
-      return access.custom.otherCapabilityIds.includes("other:schedules");
+      const schedulesOption = catalog.otherCapabilities.find(
+        (option) => option.label === BOT_SCHEDULES_CAPABILITY_LABEL,
+      );
+      return Boolean(
+        schedulesOption && access.custom.otherCapabilityIds.includes(schedulesOption.id),
+      );
+    },
+    async globalSchedulesEnabled() {
+      const { configStore } = await import("../config-store.js");
+      return (await configStore.getSettings()).scheduledTasksEnabled !== false;
     },
     async enableGlobalSchedules() {
       const [{ configStore }, { scheduleService }] = await Promise.all([
@@ -91,7 +102,18 @@ export const botSettingsChanges = createBotSettingsChangeService(
         await configStore.setSettings({ scheduledTasksEnabled: true });
         await scheduleService.setGlobalEnabled(true);
         ipcMain.broadcast("bots:changed", {});
+        return true;
       }
+      return false;
+    },
+    async disableGlobalSchedules() {
+      const [{ configStore }, { scheduleService }] = await Promise.all([
+        import("../config-store.js"),
+        import("../schedule-service.js"),
+      ]);
+      await configStore.setSettings({ scheduledTasksEnabled: false });
+      await scheduleService.setGlobalEnabled(false);
+      ipcMain.broadcast("bots:changed", {});
     },
     broadcastChanged: (botId) => ipcMain.broadcast("bots:changed", { botId }),
     async appendEntry(botId, kind, data) {

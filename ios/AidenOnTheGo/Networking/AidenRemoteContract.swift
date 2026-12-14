@@ -5053,7 +5053,7 @@ struct AidenRemotePushPreferences: Codable, Equatable, Sendable {
 struct AidenRemotePushRegistration: Encodable, Equatable, Sendable {
     let platform: String
     let token: String
-    let environment: String
+    let apnsEnvironment: String
     let previewKey: String
     let preferences: AidenRemotePushPreferences
 }

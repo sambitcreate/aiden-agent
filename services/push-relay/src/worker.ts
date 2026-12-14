@@ -10,9 +10,17 @@ import {
   buildApnsHeaders,
   buildApnsLiveActivityPayload,
   createApnsJwtCache,
+  type CachedTokenProvider,
 } from "./apns.js";
-import { buildFcmMessage, createFcmAccessTokenCache, parseFcmServiceAccount } from "./fcm.js";
+import {
+  buildFcmMessage,
+  createFcmAccessTokenCache,
+  parseFcmServiceAccount,
+  type CachedFcmTokenProvider,
+} from "./fcm.js";
 import { parseRelaySendRequest } from "./request.js";
+
+const UPSTREAM_TIMEOUT_MS = 10_000;
 
 export interface RateLimiterBinding {
   limit(input: { key: string }): Promise<{ success: boolean }>;
@@ -24,6 +32,8 @@ export interface PushRelayEnv {
   APNS_TEAM_ID?: string;
   APNS_TOPIC?: string;
   FCM_SERVICE_ACCOUNT_JSON?: string;
+  /** Optional shared bearer token required on `POST /v1/send` when configured. */
+  RELAY_AUTH_TOKEN?: string;
   PER_TOKEN?: RateLimiterBinding;
   PER_IP?: RateLimiterBinding;
 }
@@ -73,7 +83,33 @@ async function readBoundedBody(request: Request, maxBytes: number): Promise<stri
     combined.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder("utf-8", { fatal: true }).decode(combined);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(combined);
+  } catch {
+    return null;
+  }
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const maxLen = Math.max(ab.byteLength, bb.byteLength);
+  let diff = ab.byteLength ^ bb.byteLength;
+  for (let i = 0; i < maxLen; i += 1) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+function apnsShouldInvalidateToken(status: number, responseBody: string): boolean {
+  if (status !== 403) return false;
+  try {
+    const parsed = JSON.parse(responseBody) as { reason?: unknown };
+    return parsed.reason === "ExpiredProviderToken" || parsed.reason === "InvalidProviderToken";
+  } catch {
+    return true;
+  }
 }
 
 function apnsIsGone(status: number, responseBody: string): boolean {
@@ -105,14 +141,21 @@ function fcmIsGone(status: number, responseBody: string): boolean {
 export function createPushRelayHandler(deps: PushRelayHandlerDeps = {}) {
   const fetchFn = deps.fetch ?? fetch;
   const now = deps.now ?? Date.now;
-  let apnsJwtCache: { key: string; get: () => Promise<string> } | undefined;
-  let fcmTokenCache: { key: string; projectId: string; get: () => Promise<string> } | undefined;
+  let apnsJwtCache: { key: string; get: CachedTokenProvider } | undefined;
+  let fcmTokenCache: { key: string; projectId: string; get: CachedFcmTokenProvider } | undefined;
 
   return {
     async fetch(request: Request, env: PushRelayEnv): Promise<Response> {
       const url = new URL(request.url);
       if (request.method !== "POST" || url.pathname !== "/v1/send") {
         return jsonResponse(404, { status: "not_found" });
+      }
+      if (env.RELAY_AUTH_TOKEN) {
+        const auth = request.headers.get("authorization") ?? "";
+        const expected = `Bearer ${env.RELAY_AUTH_TOKEN}`;
+        if (!timingSafeStringEqual(auth, expected)) {
+          return jsonResponse(401, { status: "unauthorized" });
+        }
       }
       const contentType = request.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().startsWith("application/json")) {
@@ -139,7 +182,10 @@ export function createPushRelayHandler(deps: PushRelayHandlerDeps = {}) {
       if (!req) return jsonResponse(400, { status: "invalid" });
 
       if (env.PER_TOKEN) {
-        const tokenLimit = await env.PER_TOKEN.limit({ key: `${req.platform}:${req.token}` });
+        const normalizedToken = req.platform === "ios" ? req.token.toLowerCase() : req.token;
+        const tokenLimit = await env.PER_TOKEN.limit({
+          key: `${req.platform}:${normalizedToken}`,
+        });
         if (!tokenLimit.success) return jsonResponse(429, { status: "slow_down" });
       }
 
@@ -170,10 +216,14 @@ export function createPushRelayHandler(deps: PushRelayHandlerDeps = {}) {
               method: "POST",
               headers: buildApnsHeaders(req, env.APNS_TOPIC, jwt),
               body: payloadJson,
+              signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
             },
           );
           if (upstream.ok) return jsonResponse(200, { status: "sent" });
           const text = await upstream.text().catch(() => "");
+          if (apnsShouldInvalidateToken(upstream.status, text)) {
+            apnsJwtCache.get.invalidate();
+          }
           if (apnsIsGone(upstream.status, text)) return jsonResponse(410, { status: "gone" });
           return jsonResponse(502, { status: "upstream" });
         }
@@ -207,10 +257,14 @@ export function createPushRelayHandler(deps: PushRelayHandlerDeps = {}) {
               "content-type": "application/json",
             },
             body: JSON.stringify(fcmMessage),
+            signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
           },
         );
         if (upstream.ok) return jsonResponse(200, { status: "sent" });
         const text = await upstream.text().catch(() => "");
+        if (upstream.status === 401) {
+          fcmTokenCache.get.invalidate();
+        }
         if (fcmIsGone(upstream.status, text)) return jsonResponse(410, { status: "gone" });
         return jsonResponse(502, { status: "upstream" });
       } catch {

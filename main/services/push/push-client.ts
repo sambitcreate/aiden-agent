@@ -11,6 +11,8 @@ export type PushSendOutcome = "sent" | "gone" | "dropped";
 
 export interface PushSender {
   send(request: RelaySendRequest): Promise<PushSendOutcome>;
+  /** False when the push relay origin is unconfigured and sends would always drop. */
+  isConfigured?(): boolean;
 }
 
 export const PUSH_SEND_TIMEOUT_MS = 5_000;
@@ -49,6 +51,7 @@ export function createPushSender(options: {
   }
 
   return {
+    isConfigured: () => Boolean(endpoint),
     async send(request: RelaySendRequest): Promise<PushSendOutcome> {
       if (!endpoint) return "dropped";
       if (options.env.AIDEN_PUSH === "0") return "dropped";

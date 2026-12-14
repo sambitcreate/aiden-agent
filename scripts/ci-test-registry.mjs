@@ -14,7 +14,7 @@ const TEST_FILE_PATTERN = /\.test\.(?:cjs|mjs|js|ts|tsx)$/u;
 // Every test file under these roots must run in CI or be allowlisted as manual.
 // packages/cli/tests, native/*/Package.swift, and ios/AidenOnTheGoUITests are
 // audited by their dedicated manifest parsers below; tests/ holds Playwright specs.
-const DISCOVERY_ROOTS = ["main", "renderer", "scripts"];
+const DISCOVERY_ROOTS = ["main", "renderer", "scripts", "services"];
 // `npm test` runs the registry through scripts/run-ci-tests.mjs. The serial
 // npm graph stays the place new test files are registered, and the registry
 // must assign every file it reaches.

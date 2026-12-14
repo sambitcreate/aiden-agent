@@ -591,10 +591,17 @@ test("a labelled routine turn and a silent reply are recorded as notices", async
     assert.deepEqual(outcome, { kind: "completed", text: "[SILENT]" });
     assert.ok((await entryKinds(service, "bot:a")).includes("aiden.routine-input"));
     await service.markSilent("bot:a", sent.submissionId);
-    assert.deepEqual(await notices(service, "bot:a"), [
-      { notice: "routine", label: "Inbox check", requestId: "routine:t1:1" },
-      { notice: "silent", submissionId: sent.submissionId },
-    ]);
+    const recordedNotices = (await notices(service, "bot:a")) as Array<Record<string, unknown>>;
+    assert.equal(recordedNotices.length, 2);
+    assert.deepEqual(recordedNotices[0], {
+      notice: "routine",
+      label: "Inbox check",
+      requestId: "routine:t1:1",
+    });
+    assert.equal(recordedNotices[1]?.notice, "silent");
+    assert.equal(recordedNotices[1]?.submissionId, sent.submissionId);
+    assert.equal(typeof recordedNotices[1]?.entryId, "string");
+    assert.ok((recordedNotices[1]?.entryId as string).length > 0);
   } finally {
     await service.shutdown();
   }

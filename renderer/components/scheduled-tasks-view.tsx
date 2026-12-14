@@ -68,6 +68,7 @@ import {
 } from "../lib/scheduled-task-view";
 import { readModelSelection } from "../lib/use-model-selection";
 import { useActiveWorkspace } from "../lib/workspace-context";
+import { useAppCapabilities } from "../lib/app-capabilities";
 import type { HiddenModelsByProvider } from "../shared/model-visibility";
 import type {
   McpServer,
@@ -612,8 +613,9 @@ export function ScheduledTasksView() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { activeId, workspaces } = useActiveWorkspace();
+  const capabilities = useAppCapabilities();
   const tasks = useScheduledTasks();
-  const botRoutines = useAllBotRoutines();
+  const botRoutines = useAllBotRoutines(capabilities.bots);
   const [busyRoutineId, setBusyRoutineId] = React.useState<string | null>(null);
   const settings = useScheduledTaskSettings();
   const appSettings = useSettings();

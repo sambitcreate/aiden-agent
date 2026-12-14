@@ -59,6 +59,7 @@ import {
 } from "../../shared/bot-routine-models";
 import {
   BOT_FULL_ACCESS_NOTICE_VERSION,
+  BOT_SCHEDULES_CAPABILITY_LABEL,
   nextBotFileScopeIds,
   type BotCapabilityCatalog,
   type BotCapabilityOption,
@@ -406,7 +407,7 @@ function AccessSection({
   const full = draft.usesFullAccess;
   const computer = localComputerNoun(useAppCapabilities().platform);
   const schedulesDisabledGlobally = catalog.otherCapabilities.some(
-    (option) => option.id === "other:schedules" && !option.available,
+    (option) => option.label === BOT_SCHEDULES_CAPABILITY_LABEL && !option.available,
   );
   const turnOnGlobalSchedules = async () => {
     if (enablingSchedules) return;

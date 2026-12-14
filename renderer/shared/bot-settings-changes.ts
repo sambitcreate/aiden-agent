@@ -280,6 +280,7 @@ export function botSettingsLine(
   after: BotSettingsValues,
   modelLabel: (model: BotSettingsModel | null) => string = (model) => model?.modelId ?? "None",
   computerLabel?: (target: BotComputerAssignTarget) => string,
+  options?: { globalSchedulesDisabled?: boolean },
 ): string {
   switch (field) {
     case "name":
@@ -302,7 +303,9 @@ export function botSettingsLine(
     case "computer":
       return formatBotSettingsComputerLine(after.computer, computerLabel);
     case "schedules":
-      return `Schedules: ${after.schedules ? "On" : "Off"}`;
+      return after.schedules && options?.globalSchedulesDisabled
+        ? "Schedules: On (also enables Scheduled tasks in Aiden Settings)"
+        : `Schedules: ${after.schedules ? "On" : "Off"}`;
   }
 }
 

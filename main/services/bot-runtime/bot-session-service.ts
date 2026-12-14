@@ -139,7 +139,7 @@ export type BotNotice =
   /** Precedes a routine's input: the turn is labelled with the routine name. */
   | { notice: "routine"; label: string; requestId: string }
   /** The answer to this submission was `[SILENT]`: kept, but no bubble, preview or unread. */
-  | { notice: "silent"; submissionId: string }
+  | { notice: "silent"; submissionId: string; entryId?: string }
   /** Precedes an input the person never typed (the self-intro prompt): the input is not shown. */
   | { notice: "hidden_input"; requestId: string }
   /** Written on unpause: the routines that fired while the Bot was paused, with Run now. */
@@ -318,6 +318,8 @@ export interface BotSessionService {
   awaitReply(botId: string, submissionId: string, signal: AbortSignal): Promise<BotReplyOutcome>;
   /** Keep the submission's answer for audit but hide it from the chat, preview and unread. */
   markSilent(botId: string, submissionId: string): Promise<void>;
+  /** True when the durable conversation recorded a `routine_no_update` marker for `requestId`. */
+  hasRoutineNoUpdate(botId: string, requestId: string): Promise<boolean>;
   /**
    * Pause the Bot (idempotent: the first pause's time and origin stay). A
    * running turn is closed and left interrupted, so its questions, hand-offs
@@ -2000,7 +2002,46 @@ export async function createBotSessionService(
     async markSilent(botId, submissionId) {
       // Appended, not submitted: the Bot may have been paused or interrupted
       // since this reply settled, and a write submission would resume it.
-      await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, { notice: "silent", submissionId });
+      const id = Number(submissionId) as SubmissionId;
+      let entryId: string | undefined;
+      if (Number.isSafeInteger(id) && id > 0) {
+        try {
+          const opened = await requireHost().open(botId);
+          const status = await (await opened.harness.submission(id, ctx))?.status(ctx);
+          if (status?.entry !== undefined) entryId = String(status.entry);
+        } catch {
+          // Fall back to submissionId only when the submission lookup is unavailable.
+        }
+      }
+      await service.appendEntry(botId, BOT_NOTICE_ENTRY_KIND, {
+        notice: "silent",
+        submissionId,
+        ...(entryId !== undefined ? { entryId } : {}),
+      });
+    },
+
+    async hasRoutineNoUpdate(botId, requestId) {
+      if (deleted.has(botId) || !requestId) return false;
+      const { conversation } = await openBot(botId);
+      return conversation.commit(async (tx) => {
+        let cursor: Cursor | undefined;
+        do {
+          const page = await tx.scanEntries({ conversationId: conversation.id }, 500, cursor);
+          for (const entry of page.items) {
+            if (
+              entry.kind === "aiden.routine-no-update" &&
+              entry.data &&
+              typeof entry.data === "object" &&
+              !Array.isArray(entry.data) &&
+              (entry.data as { requestId?: unknown }).requestId === requestId
+            ) {
+              return true;
+            }
+          }
+          cursor = page.next;
+        } while (cursor !== undefined);
+        return false;
+      }, ctx);
     },
 
     async appendEntry(botId, kind, data) {

@@ -1176,3 +1176,26 @@ test("a deferred access issue retains its audience gate when flushed from the du
     "bot:access-requests",
   );
 });
+
+test("push fan-out still fires when desktop focus suppresses the local Mac banner", async (t) => {
+  const profile = await temporaryDirectory(t, "aiden-delivery-push-focus-");
+  const log = createBotDeliveryLog({ profileDir: () => profile, now: () => NOW });
+  const macCalls: string[] = [];
+  const pushCalls: string[] = [];
+  const funnel = createBotDeliveryFunnel({
+    log,
+    gate: ALWAYS_NOW_GATE,
+    inFront: () => true,
+    now: () => NOW,
+    mac: async (input) => {
+      macCalls.push(input.dedupeKey);
+    },
+    push: (input) => {
+      pushCalls.push(input.dedupeKey);
+    },
+  });
+  const outcome = await funnel.deliver(routineResult({ dedupeKey: "focused-1" }));
+  assert.equal(outcome, "suppressed");
+  assert.deepEqual(macCalls, [], "Mac banner is suppressed while Bot chat is focused");
+  assert.deepEqual(pushCalls, ["focused-1"], "mobile push still fires while desktop is focused");
+});

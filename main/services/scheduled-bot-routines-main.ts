@@ -135,7 +135,10 @@ export async function botRoutinePorts(): Promise<BotRoutineExecutorPorts> {
         .filter(Boolean)
         .join("\n\n");
     },
-    consumeNoUpdate: (botId, requestId) => botRoutineNoUpdateTracker.consume(botId, requestId),
+    consumeNoUpdate: async (botId, requestId) => {
+      if (botRoutineNoUpdateTracker.consume(botId, requestId)) return true;
+      return runtime.hasRoutineNoUpdate(botId, requestId).catch(() => false);
+    },
     fingerprint: async (botId) =>
       (await import("./bot-learning/learning-main.js")).botFingerprint(botId),
     consumeStall: (botId) => botRunStalls.consume(botId),

@@ -295,7 +295,10 @@ export interface ScheduleServiceDependencies {
 export function createScheduleServiceCore(dependencies: ScheduleServiceDependencies) {
   const { store, execution } = dependencies;
   const jobs = new Map<string, Cron>();
-  const oneShotTimers = new Map<string, { timer?: ReturnType<typeof setTimeout>; token: symbol }>();
+  const oneShotTimers = new Map<
+    string,
+    { timer?: ReturnType<typeof setTimeout>; token: symbol; resume?: () => void }
+  >();
   const runningTasks = new Map<string, RunningTask>();
   const lifecycleTails = new Map<string, Promise<void>>();
   const blockedWorkspaces = new Set<string>();
@@ -338,6 +341,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   function stopJob(taskId: string): void {
     jobs.get(taskId)?.stop();
     jobs.delete(taskId);
+    queuedCatchUp.delete(taskId);
     const oneShot = oneShotTimers.get(taskId);
     if (oneShot) {
       if (oneShot.timer !== undefined) clearTimeout(oneShot.timer);
@@ -348,6 +352,7 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
   function stopAllJobs(): void {
     for (const job of jobs.values()) job.stop();
     jobs.clear();
+    queuedCatchUp.clear();
     for (const oneShot of oneShotTimers.values()) {
       if (oneShot.timer !== undefined) clearTimeout(oneShot.timer);
     }
@@ -844,7 +849,10 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     if (task.trigger) return;
     if (task.runAt !== undefined) {
       const token = Symbol(`oneshot:${task.id}`);
-      const handle: { timer?: ReturnType<typeof setTimeout>; token: symbol } = { token };
+      const handle: { timer?: ReturnType<typeof setTimeout>; token: symbol; resume?: () => void } =
+        {
+          token,
+        };
       const ownsOneShot = () =>
         isCurrent() && started && globallyEnabled && oneShotTimers.get(task.id) === handle;
       oneShotTimers.set(task.id, handle);
@@ -901,6 +909,9 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
         }, delay);
         timer.unref?.();
         handle.timer = timer;
+      };
+      handle.resume = () => {
+        if (handle.timer === undefined) arm();
       };
       arm();
       return;
@@ -1578,10 +1589,17 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
     /**
      * Pause active cron/one-shot timers when the OS suspends so wakes wait for
      * `handleSystemResume()` (connectivity + screen-lock deferral) instead of
-     * firing immediately on offline Wi-Fi.
+     * firing immediately on offline Wi-Fi. Keeps job entries intact so in-flight
+     * runs and queued catch-ups retain their `ownsJob()` identity.
      */
     handleSystemSuspend(): void {
-      stopAllJobs();
+      for (const job of jobs.values()) job.pause();
+      for (const oneShot of oneShotTimers.values()) {
+        if (oneShot.timer !== undefined) {
+          clearTimeout(oneShot.timer);
+          oneShot.timer = undefined;
+        }
+      }
     },
 
     /**
@@ -1598,43 +1616,58 @@ export function createScheduleServiceCore(dependencies: ScheduleServiceDependenc
       const tasks = await store.list();
       if (!isCurrent()) return;
       for (const task of tasks) {
-        if (!task.enabled) continue;
-        if (task.pendingRoutineFires?.length) continue;
-        const missed = task.nextRunAt !== undefined && task.nextRunAt < now;
-        if (!jobs.has(task.id) && !oneShotTimers.has(task.id)) {
-          try {
-            await schedule(task, isCurrent, missed);
-          } catch (error) {
-            if (!isCurrent()) return;
-            dependencies.error(`Could not re-arm task ${task.id} after resume.`, error);
-            continue;
-          }
+        if (!task.enabled && !task.pendingRoutineFires?.length) continue;
+        await withTaskLifecycle(task.id, async () => {
           if (!isCurrent()) return;
-        }
-        if (!missed || task.nextRunAt === undefined) continue;
-        if (runningTasks.has(task.id)) continue;
-        const missedAt = task.nextRunAt;
-        if (queuedCatchUp.get(task.id) === missedAt) continue;
-        const job = jobs.get(task.id);
-        const oneShot = oneShotTimers.get(task.id);
-        if (!job && !oneShot) continue;
-        const ownsCatchup = () =>
-          isCurrent() && (job ? jobs.get(task.id) === job : oneShotTimers.get(task.id) === oneShot);
-        queuedCatchUp.set(task.id, missedAt);
-        catchUp.enqueue(() => {
-          if (queuedCatchUp.get(task.id) === missedAt) queuedCatchUp.delete(task.id);
-          const result = dispatch(task.id, {
-            automatic: true,
-            isCurrent: ownsCatchup,
-            missedAt,
-          });
-          if (result.kind !== "dispatched") return undefined;
-          return result.completion.catch((error) =>
-            error instanceof UnclaimableScheduledFire
-              ? undefined
-              : recordUnexpectedFailure(task, error, ownsCatchup),
-          );
-        }, ownsCatchup);
+          const latest = await store.get(task.id);
+          if (!isCurrent() || !latest || !latest.enabled) return;
+          const missed = latest.nextRunAt !== undefined && latest.nextRunAt < now;
+          const existingJob = jobs.get(latest.id);
+          const existingOneShot = oneShotTimers.get(latest.id);
+          if (existingJob) {
+            existingJob.resume();
+          } else if (existingOneShot) {
+            if (!missed) existingOneShot.resume?.();
+          } else {
+            try {
+              await schedule(latest, isCurrent, missed);
+            } catch (error) {
+              if (!isCurrent()) return;
+              dependencies.error(`Could not re-arm task ${latest.id} after resume.`, error);
+              return;
+            }
+            if (!isCurrent()) return;
+          }
+          // Pending routine fires already had their timer re-armed above; their
+          // recovery/retry queue handles draining them via `scanPendingRoutines()`.
+          if (latest.pendingRoutineFires?.length) return;
+          if (!missed || latest.nextRunAt === undefined) return;
+          if (runningTasks.has(latest.id)) return;
+          const missedAt = latest.nextRunAt;
+          if (queuedCatchUp.get(latest.id) === missedAt) return;
+          const job = jobs.get(latest.id);
+          const oneShot = oneShotTimers.get(latest.id);
+          if (!job && !oneShot) return;
+          const ownsCatchup = () =>
+            isCurrent() &&
+            (job ? jobs.get(latest.id) === job : oneShotTimers.get(latest.id) === oneShot);
+          queuedCatchUp.set(latest.id, missedAt);
+          catchUp.enqueue(() => {
+            if (queuedCatchUp.get(latest.id) === missedAt) queuedCatchUp.delete(latest.id);
+            const result = dispatch(latest.id, {
+              automatic: true,
+              isCurrent: ownsCatchup,
+              missedAt,
+            });
+            if (result.kind !== "dispatched") return undefined;
+            return result.completion.catch((error) =>
+              error instanceof UnclaimableScheduledFire
+                ? undefined
+                : recordUnexpectedFailure(latest, error, ownsCatchup),
+            );
+          }, ownsCatchup);
+        });
+        if (!isCurrent()) return;
       }
       void scanPendingRoutines();
     },

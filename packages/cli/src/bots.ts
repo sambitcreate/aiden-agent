@@ -604,7 +604,12 @@ export async function createCliBots(
         );
         deliveryFlushTimer.unref?.();
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (deliveryFlushStopped) return;
+        if (deliveryFlushTimer) clearTimeout(deliveryFlushTimer);
+        deliveryFlushTimer = setTimeout(scheduleDeliveryFlush, 60_000);
+        deliveryFlushTimer.unref?.();
+      });
   };
   const marker = cliDurableBotMarker(agentDir);
   const durable =
@@ -649,6 +654,7 @@ export async function createCliBots(
     deliveryLog,
     setPushDeliverySink(sink: typeof pushDeliverySink) {
       pushDeliverySink = sink;
+      if (sink && routineScheduler) scheduleDeliveryFlush();
     },
     isPaused,
     assertNotPaused,
@@ -679,8 +685,10 @@ export async function createCliBots(
           resolveOrigin,
           send: (botId, input) => runtime.send(botId, input),
         }),
-        wakeUpAllowed: async (botId, generation) =>
-          Boolean(generation) && (await botStore.wakeUpGeneration(botId)) === generation,
+        wakeUpAllowed: async (botId, generation) => {
+          const current = await botStore.wakeUpGeneration(botId);
+          return current !== null && current === (generation ?? "");
+        },
         routineNotes: async (botId, taskId) => {
           const [notes, waits] = await Promise.all([
             durable.notesStore.read(botId, taskId).catch(() => ({})),
@@ -690,7 +698,10 @@ export async function createCliBots(
             .filter(Boolean)
             .join("\n\n");
         },
-        consumeNoUpdate: (botId, requestId) => durable.noUpdateTracker.consume(botId, requestId),
+        consumeNoUpdate: async (botId, requestId) => {
+          if (durable.noUpdateTracker.consume(botId, requestId)) return true;
+          return runtime.hasRoutineNoUpdate(botId, requestId).catch(() => false);
+        },
         hookCwd: async (botId) => (await managedWorkspace.resolve(botId)).homePath,
         hookReport: (botId, lines) => {
           for (const line of lines)
@@ -733,7 +744,7 @@ export async function createCliBots(
         timezone: () => Intl.DateTimeFormat().resolvedOptions().timeZone,
         generation: (botId) => botStore.wakeUpGeneration(botId),
       });
-      scheduleDeliveryFlush();
+      if (pushDeliverySink) scheduleDeliveryFlush();
     },
     /**
      * False once durable Bot sessions are on or being enabled: legacy Bot chats

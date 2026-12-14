@@ -65,8 +65,9 @@ export function ownerWordsOf(input: BotRunInputForJudge): string | undefined {
   if (input.kind === BOT_ROUTINE_INPUT_KIND) {
     const data = input.data as { routineOrigin?: unknown } | undefined;
     const origin = parseBotRoutineInputOrigin(data?.routineOrigin);
-    // No accepted-routine origin: a wake-up the Bot set, or a labelled input.
-    if (!origin || origin.kind === "event") return undefined;
+    // No accepted-routine origin: a wake-up the Bot set, a model-authored
+    // routine prompt the person never reviewed, or a labelled input.
+    if (!origin || origin.kind === "event" || origin.modelAuthoredPrompt === true) return undefined;
     if (
       input.text.startsWith(BOT_ROUTINE_NOTES_HEADER) ||
       input.text.includes(BOT_OPEN_WAITS_HEADER) ||

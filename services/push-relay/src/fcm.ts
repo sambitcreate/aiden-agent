@@ -78,15 +78,18 @@ export function parseFcmServiceAccount(raw: string): FcmServiceAccount {
   };
 }
 
+const OAUTH_TIMEOUT_MS = 10_000;
+
+export type CachedFcmTokenProvider = (() => Promise<string>) & { invalidate(): void };
+
 export function createFcmAccessTokenCache(
   account: FcmServiceAccount,
   fetchFn: typeof fetch,
   now: () => number,
-): () => Promise<string> {
+): CachedFcmTokenProvider {
   let cachedToken: string | undefined;
   let cachedAt = 0;
   let keyPromise: Promise<CryptoKey> | undefined;
-  let inFlight: Promise<string> | undefined;
 
   const loadKey = () => {
     if (!keyPromise) {
@@ -107,51 +110,52 @@ export function createFcmAccessTokenCache(
     return keyPromise;
   };
 
-  return async () => {
+  // Never share an in-flight fetch Promise across requests: Cloudflare workerd
+  // forbids awaiting an I/O object created by a different request context.
+  const get = async (): Promise<string> => {
     const current = now();
     if (cachedToken && current - cachedAt < OAUTH_TTL_MS) {
       return cachedToken;
     }
-    if (inFlight) return inFlight;
-    const refresh = (async () => {
-      const iat = Math.floor(now() / 1000);
-      const header = base64UrlJson({ alg: "RS256", typ: "JWT" });
-      const claims = base64UrlJson({
-        iss: account.client_email,
-        scope: FCM_SCOPE,
-        aud: OAUTH_TOKEN_URL,
-        iat,
-        exp: iat + 3600,
-      });
-      const signingInput = `${header}.${claims}`;
-      const key = await loadKey();
-      const signature = await crypto.subtle.sign(
-        { name: "RSASSA-PKCS1-v1_5" },
-        key,
-        new TextEncoder().encode(signingInput),
-      );
-      const assertion = `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
-      const response = await fetchFn(OAUTH_TOKEN_URL, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(assertion)}`,
-      });
-      if (!response.ok) {
-        throw new Error("FCM token exchange failed.");
-      }
-      const json = (await response.json()) as { access_token?: unknown };
-      if (typeof json.access_token !== "string" || !json.access_token) {
-        throw new Error("FCM token response missing access_token.");
-      }
-      cachedToken = json.access_token;
-      cachedAt = now();
-      return cachedToken;
-    })();
-    inFlight = refresh;
-    try {
-      return await refresh;
-    } finally {
-      if (inFlight === refresh) inFlight = undefined;
+    const iat = Math.floor(current / 1000);
+    const header = base64UrlJson({ alg: "RS256", typ: "JWT" });
+    const claims = base64UrlJson({
+      iss: account.client_email,
+      scope: FCM_SCOPE,
+      aud: OAUTH_TOKEN_URL,
+      iat,
+      exp: iat + 3600,
+    });
+    const signingInput = `${header}.${claims}`;
+    const key = await loadKey();
+    const signature = await crypto.subtle.sign(
+      { name: "RSASSA-PKCS1-v1_5" },
+      key,
+      new TextEncoder().encode(signingInput),
+    );
+    const assertion = `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+    const response = await fetchFn(OAUTH_TOKEN_URL, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: `grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=${encodeURIComponent(assertion)}`,
+      signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      throw new Error("FCM token exchange failed.");
     }
+    const json = (await response.json()) as { access_token?: unknown };
+    if (typeof json.access_token !== "string" || !json.access_token) {
+      throw new Error("FCM token response missing access_token.");
+    }
+    cachedToken = json.access_token;
+    cachedAt = now();
+    return cachedToken;
   };
+
+  return Object.assign(get, {
+    invalidate() {
+      cachedToken = undefined;
+      cachedAt = 0;
+    },
+  });
 }

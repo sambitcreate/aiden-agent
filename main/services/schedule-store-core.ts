@@ -134,6 +134,8 @@ export function projectScheduledTaskForRenderer(task: ScheduledTask): RendererSc
     routineSchedule: _routineSchedule,
     sourceProposalId: _sourceProposalId,
     wakeUp: _wakeUp,
+    approvedReadActions: _approvedReadActions,
+    modelAuthoredPrompt: _modelAuthoredPrompt,
     failurePausedAt: _failurePausedAt,
     ...projected
   } = task;
@@ -663,12 +665,22 @@ function normalizeInput(
       : {}),
     ...(botId !== undefined && !isWakeUpMarker(existing ? existing.wakeUp : input.wakeUp)
       ? (() => {
-          const parsedReads = parseBotRoutineApprovedReadActions(
+          const promptChanged = existing !== undefined && existing.prompt !== prompt;
+          const nextReads =
             input.approvedReadActions !== undefined
               ? input.approvedReadActions
-              : existing?.approvedReadActions,
-          );
-          return parsedReads ? { approvedReadActions: parsedReads } : {};
+              : promptChanged
+                ? undefined
+                : existing?.approvedReadActions;
+          const parsedReads = parseBotRoutineApprovedReadActions(nextReads);
+          const modelAuthoredPrompt =
+            input.modelAuthoredPrompt !== undefined
+              ? input.modelAuthoredPrompt === true
+              : existing?.modelAuthoredPrompt === true;
+          return {
+            ...(parsedReads ? { approvedReadActions: parsedReads } : {}),
+            ...(modelAuthoredPrompt ? { modelAuthoredPrompt: true } : {}),
+          };
         })()
       : {}),
     notify: input.notify ?? existing?.notify ?? true,
@@ -980,12 +992,16 @@ function normalizeStoredTask(value: unknown): ScheduledTask | null {
     ...(botId !== undefined && isWakeUpMarker(task.wakeUp) ? { wakeUp: task.wakeUp } : {}),
     ...(botId !== undefined && !isWakeUpMarker(task.wakeUp)
       ? (() => {
+          let approvedReadActions: string[] | undefined;
           try {
-            const parsedReads = parseBotRoutineApprovedReadActions(task.approvedReadActions);
-            return parsedReads ? { approvedReadActions: parsedReads } : {};
+            approvedReadActions = parseBotRoutineApprovedReadActions(task.approvedReadActions);
           } catch {
-            return {};
+            approvedReadActions = undefined;
           }
+          return {
+            ...(approvedReadActions ? { approvedReadActions } : {}),
+            ...(task.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true } : {}),
+          };
         })()
       : {}),
     notify: task.notify !== false,

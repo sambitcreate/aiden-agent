@@ -389,6 +389,11 @@ export async function createCliRemote(
     hostFeed = undefined;
     inboxHints?.close();
     inboxHints = undefined;
+    pushAbort?.abort();
+    pushAbort = undefined;
+    pushService?.dispose();
+    pushService = undefined;
+    bots.setPushDeliverySink(undefined);
     chatProgress = undefined;
   };
   const scheduleApplication = createScheduledTaskApplicationService({
@@ -560,6 +565,7 @@ export async function createCliRemote(
               botName: bot.name,
               routineName: row.title,
               body: row.body,
+              ...(row.status ? { status: row.status } : {}),
               quiet: row.quiet,
               instanceId,
             });
@@ -662,13 +668,25 @@ export async function createCliRemote(
         chats.runs.onChange((summary, removed) => {
           feed.noteRun(summary, removed);
           void hintTracker.noteRunChanged(summary.chatId, removed);
+          let cachedFeed:
+            | Promise<{
+                summaries: { id: string; title: string }[];
+                botChatIds: ReadonlySet<string>;
+              }>
+            | undefined;
+          const loadFeed = () => (cachedFeed ??= api.chats.hostFeedChats());
           void push
             .noteRunChange(summary, removed, {
               instanceId,
-              chatTitle: async (chatId) =>
-                (await chats.chatStore.listSummaryMetadata().catch(() => [])).find(
-                  (entry) => entry.id === chatId,
-                )?.title ?? "Aiden",
+              chatAllowed: async (chatId) => {
+                const feedData = await loadFeed();
+                if (feedData.botChatIds.has(chatId)) return false;
+                return feedData.summaries.some((entry) => entry.id === chatId);
+              },
+              chatTitle: async (chatId) => {
+                const feedData = await loadFeed();
+                return feedData.summaries.find((entry) => entry.id === chatId)?.title ?? "Aiden";
+              },
               prompt: (id) => chats.runs.pendingPrompt(id),
             })
             .catch(() => undefined);
@@ -756,6 +774,11 @@ export async function createCliRemote(
         speech: speech.service,
         settle: () => {
           hints.disconnectAll();
+          pushAbort?.abort();
+          pushAbort = undefined;
+          pushService?.dispose();
+          pushService = undefined;
+          bots.setPushDeliverySink(undefined);
           return remoteChats.streams.settlePersistence();
         },
       };

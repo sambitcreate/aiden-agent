@@ -3624,11 +3624,7 @@ function assertNoPrivateSummaryProjectionFields(value: unknown, label: string): 
   });
 }
 
-function assertAidenRemoteJsonValue(
-  value: unknown,
-  location: string,
-  allowedWireKeys?: ReadonlySet<string>,
-): void {
+function assertAidenRemoteJsonValue(value: unknown, location: string): void {
   let objectKeyCount = 0;
   const activeObjects = new WeakSet<object>();
 
@@ -3718,7 +3714,7 @@ function assertAidenRemoteJsonValue(
         }
         if (!isValidJsonString(ownKey))
           fail("object keys must not contain unpaired UTF-16 surrogates.");
-        if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(ownKey) && !allowedWireKeys?.has(ownKey)) {
+        if (AIDEN_REMOTE_FORBIDDEN_WIRE_KEYS.has(ownKey)) {
           throw new Error(`Forbidden Aiden Remote wire key ${ownKey} at ${currentLocation}.`);
         }
         objectKeyCount += 1;
@@ -3784,12 +3780,8 @@ function characterLength(value: string): number {
   return length;
 }
 
-export function assertNoForbiddenWireKeys(
-  value: unknown,
-  location = "fixture",
-  allowedWireKeys?: ReadonlySet<string>,
-): void {
-  assertAidenRemoteJsonValue(value, location, allowedWireKeys);
+export function assertNoForbiddenWireKeys(value: unknown, location = "fixture"): void {
+  assertAidenRemoteJsonValue(value, location);
 }
 
 export const AIDEN_REMOTE_SNAPSHOT_REASONS = ["gap", "reset"] as const;
@@ -13231,11 +13223,7 @@ export interface AidenSseFrame {
  * Keys are decoded while scanning, which also catches escaped-equivalent
  * spellings such as "a" and "\\u0061" at every nesting level.
  */
-export function parseAidenRemoteJson(
-  serialized: string,
-  label = "JSON data",
-  allowedWireKeys?: ReadonlySet<string>,
-): unknown {
+export function parseAidenRemoteJson(serialized: string, label = "JSON data"): unknown {
   scanStrictJson(serialized, {
     maxDepth: AIDEN_REMOTE_MAX_JSON_NESTING_DEPTH,
     maxObjectKeys: AIDEN_REMOTE_MAX_JSON_OBJECT_KEYS,
@@ -13251,7 +13239,7 @@ export function parseAidenRemoteJson(
   } catch {
     throw new Error(`Malformed Aiden Remote ${label}.`);
   }
-  assertNoForbiddenWireKeys(parsed, label, allowedWireKeys);
+  assertNoForbiddenWireKeys(parsed, label);
   return parsed;
 }
 
@@ -13852,7 +13840,7 @@ export interface AidenRemotePushPreferences {
 export interface AidenRemotePushRegistration {
   platform: "ios" | "android";
   token: string;
-  environment?: "production" | "development";
+  apnsEnvironment?: "production" | "development";
   previewKey: string;
   preferences: AidenRemotePushPreferences;
 }
@@ -13881,24 +13869,24 @@ export function parseAidenRemotePushRegistration(value: unknown): AidenRemotePus
   }
   const required =
     platform === "ios"
-      ? (["platform", "token", "environment", "previewKey", "preferences"] as const)
+      ? (["platform", "token", "apnsEnvironment", "previewKey", "preferences"] as const)
       : (["platform", "token", "previewKey", "preferences"] as const);
   if (!hasExactKeys(record, required)) {
     throw new Error("Push registration has missing or unexpected fields.");
   }
   const token = record.token;
-  if (typeof token !== "string" || token.length === 0 || token.length > 4096) {
-    throw new Error("Push token must be a non-empty string up to 4096 characters.");
+  if (typeof token !== "string" || token.length < 16 || token.length > 4096) {
+    throw new Error("Push token must be a string between 16 and 4096 characters.");
   }
   if (platform === "ios" && !PUSH_IOS_HEX_TOKEN.test(token)) {
     throw new Error("iOS push token must be a hexadecimal string.");
   }
-  let environment: "production" | "development" | undefined;
+  let apnsEnvironment: "production" | "development" | undefined;
   if (platform === "ios") {
-    if (record.environment !== "production" && record.environment !== "development") {
-      throw new Error("iOS push registration requires environment production or development.");
+    if (record.apnsEnvironment !== "production" && record.apnsEnvironment !== "development") {
+      throw new Error("iOS push registration requires apnsEnvironment production or development.");
     }
-    environment = record.environment;
+    apnsEnvironment = record.apnsEnvironment;
   }
   const previewKey = record.previewKey;
   if (typeof previewKey !== "string" || !PUSH_PREVIEW_KEY_BASE64.test(previewKey)) {
@@ -13919,7 +13907,7 @@ export function parseAidenRemotePushRegistration(value: unknown): AidenRemotePus
   return {
     platform,
     token,
-    ...(environment !== undefined ? { environment } : {}),
+    ...(apnsEnvironment !== undefined ? { apnsEnvironment } : {}),
     previewKey,
     preferences: {
       needsAnswer: prefsRecord.needsAnswer as boolean,

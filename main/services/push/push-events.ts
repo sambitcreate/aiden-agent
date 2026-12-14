@@ -3,6 +3,9 @@
 // Activity updates.
 
 import type { HostRunPendingPrompt, HostRunSummary } from "../host-run-registry.js";
+import { redactRemoteText } from "../aiden-remote-bot-session.js";
+import { phoneMayAllow } from "../aiden-remote-host-runs.js";
+import { BOT_ROUTINE_FAILED_PREVIEW } from "../scheduled-bot-routines.js";
 import type { PushAlertKind } from "./push-relay-contract.js";
 import type { PushPreview } from "./push-seal.js";
 
@@ -31,6 +34,8 @@ export interface PushEvent {
   category?: string;
 }
 
+const FIXED_TITLE = "Aiden";
+
 const FIXED_BODY: Record<Exclude<PushAlertKind, "test">, string> = {
   approval: "Needs your approval",
   question: "Has a question for you",
@@ -41,8 +46,16 @@ const FIXED_BODY: Record<Exclude<PushAlertKind, "test">, string> = {
   scheduled_run: "Scheduled task finished",
 };
 
-function clip(text: string, maxChars: number): string {
-  const clean = text.replace(/\s+/gu, " ").trim();
+const SAFE_DEEP_LINK_ID = /^[A-Za-z0-9._:-]{1,160}$/u;
+
+/** Preserve `[A-Za-z0-9._:-]` verbatim (including `:` in Bot IDs) so mobile AidenDeepLink parsers accept it. */
+export function encodeSafeDeepLinkId(value: string): string {
+  return SAFE_DEEP_LINK_ID.test(value) ? value : encodeURIComponent(value);
+}
+
+function safeText(text: string, maxChars: number): string {
+  const redacted = redactRemoteText(text, maxChars * 2);
+  const clean = redacted.replace(/\s+/gu, " ").trim();
   const chars = [...clean];
   return chars.length > maxChars
     ? `${chars
@@ -53,11 +66,11 @@ function clip(text: string, maxChars: number): string {
 }
 
 function chatDeepLink(chatId: string, instanceId: string): string {
-  return `aiden-otg://chat/${encodeURIComponent(chatId)}?instance=${encodeURIComponent(instanceId)}`;
+  return `aiden-otg://chat?instance=${encodeSafeDeepLinkId(instanceId)}&chat=${encodeSafeDeepLinkId(chatId)}`;
 }
 
 function botDeepLink(botId: string, instanceId: string): string {
-  return `aiden-otg://bot/${encodeURIComponent(botId)}/chat?instance=${encodeURIComponent(instanceId)}`;
+  return `aiden-otg://bot/${encodeSafeDeepLinkId(botId)}/chat?instance=${encodeSafeDeepLinkId(instanceId)}`;
 }
 
 function approvalPromptText(prompt: HostRunPendingPrompt | undefined): {
@@ -73,8 +86,9 @@ function approvalPromptText(prompt: HostRunPendingPrompt | undefined): {
         : typeof payload?.toolName === "string"
           ? `Allow ${payload.toolName}?`
           : FIXED_BODY.approval;
-  const canAllow = payload?.canAllow !== false;
-  return { summary: clip(rawSummary, 240) || FIXED_BODY.approval, canAllow };
+  // Fail closed: require an explicit positive `canAllow === true` and phone-allowable details.
+  const canAllow = Boolean(payload && payload.canAllow === true && phoneMayAllow(payload));
+  return { summary: safeText(rawSummary, 240) || FIXED_BODY.approval, canAllow };
 }
 
 function questionPromptInfo(prompt: HostRunPendingPrompt | undefined): {
@@ -91,7 +105,7 @@ function questionPromptInfo(prompt: HostRunPendingPrompt | undefined): {
         ? first.header
         : FIXED_BODY.question;
   return {
-    text: clip(raw, 240) || FIXED_BODY.question,
+    text: safeText(raw, 240) || FIXED_BODY.question,
     singleQuestion: questions.length === 1,
   };
 }
@@ -106,8 +120,10 @@ export function eventsForRunChange(
   },
 ): PushEvent[] {
   const events: PushEvent[] = [];
-  const title = clip(lookup.chatTitle(summary.chatId) || "Aiden", 100) || "Aiden";
+  const title = safeText(lookup.chatTitle(summary.chatId) || FIXED_TITLE, 100) || FIXED_TITLE;
   const deepLink = chatDeepLink(summary.chatId, lookup.instanceId);
+  const runGrants: readonly string[] =
+    summary.origin !== "remote" ? ["chat:read", "runs:observe"] : ["chat:read"];
 
   const prevApprovals = new Set(previous?.pendingApprovalIds ?? []);
   for (const approvalId of summary.pendingApprovalIds) {
@@ -127,8 +143,14 @@ export function eventsForRunChange(
       chatId: summary.chatId,
       runId: summary.runId,
       preview: { title, body: bodyText, deepLink, category, userInfo },
-      redactedPreview: { title, body: FIXED_BODY.approval, deepLink, category, userInfo },
-      requiredGrants: ["chat:read"],
+      redactedPreview: {
+        title: FIXED_TITLE,
+        body: FIXED_BODY.approval,
+        deepLink,
+        category,
+        userInfo,
+      },
+      requiredGrants: runGrants,
       preference: "needsAnswer",
       timeSensitive: true,
       category,
@@ -152,8 +174,14 @@ export function eventsForRunChange(
       chatId: summary.chatId,
       runId: summary.runId,
       preview: { title, body: bodyText, deepLink, category, userInfo },
-      redactedPreview: { title, body: FIXED_BODY.question, deepLink, category, userInfo },
-      requiredGrants: ["chat:read"],
+      redactedPreview: {
+        title: FIXED_TITLE,
+        body: FIXED_BODY.question,
+        deepLink,
+        category,
+        userInfo,
+      },
+      requiredGrants: runGrants,
       preference: "needsAnswer",
       timeSensitive: true,
       category,
@@ -169,8 +197,8 @@ export function eventsForRunChange(
         chatId: summary.chatId,
         runId: summary.runId,
         preview: { title, body: FIXED_BODY.completed, deepLink },
-        redactedPreview: { title, body: FIXED_BODY.completed, deepLink },
-        requiredGrants: ["chat:read"],
+        redactedPreview: { title: FIXED_TITLE, body: FIXED_BODY.completed, deepLink },
+        requiredGrants: runGrants,
         preference: "responseReady",
         timeSensitive: false,
       });
@@ -182,8 +210,8 @@ export function eventsForRunChange(
         chatId: summary.chatId,
         runId: summary.runId,
         preview: { title, body: FIXED_BODY.failed, deepLink },
-        redactedPreview: { title, body: FIXED_BODY.failed, deepLink },
-        requiredGrants: ["chat:read"],
+        redactedPreview: { title: FIXED_TITLE, body: FIXED_BODY.failed, deepLink },
+        requiredGrants: runGrants,
         preference: "runFailed",
         timeSensitive: false,
       });
@@ -199,21 +227,15 @@ export function eventForBotHandoff(input: {
   waitId: string;
   instanceId: string;
 }): PushEvent {
-  const title = clip(input.botName || "Aiden", 100) || "Aiden";
+  const title = safeText(input.botName || FIXED_TITLE, 100) || FIXED_TITLE;
   const deepLink = botDeepLink(input.botId, input.instanceId);
-  // Fixed copy even inside the sealed preview per spec.
-  const preview: PushPreview = {
-    title,
-    body: FIXED_BODY.bot_handoff,
-    deepLink,
-    userInfo: { botID: input.botId, waitID: input.waitId },
-  };
+  const userInfo = { botID: input.botId, waitID: input.waitId };
   return {
     kind: "bot_handoff",
     dedupeKey: `handoff:${input.waitId}`,
     thread: `bot:${input.botId}`,
-    preview,
-    redactedPreview: preview,
+    preview: { title, body: FIXED_BODY.bot_handoff, deepLink, userInfo },
+    redactedPreview: { title: FIXED_TITLE, body: FIXED_BODY.bot_handoff, deepLink, userInfo },
     requiredGrants: ["bot:read", "chat:read", "bot:handoffs"],
     preference: "botNeedsMe",
     timeSensitive: true,
@@ -231,20 +253,21 @@ export function eventForBotIssue(input: {
   instanceId: string;
 }): PushEvent | null {
   if (!input.asking) return null;
-  const title = clip(input.botName || "Aiden", 100) || "Aiden";
+  const title = safeText(input.botName || FIXED_TITLE, 100) || FIXED_TITLE;
   const deepLink = botDeepLink(input.botId, input.instanceId);
-  const bodyText = clip(input.body, 240) || FIXED_BODY.bot_needs_you;
+  const bodyText = safeText(input.body, 240) || FIXED_BODY.bot_needs_you;
   const userInfo = { botID: input.botId, issueID: input.id };
+  const baseGrants = ["bot:read", "chat:read", "bot:issues"];
   const requiredGrants =
-    input.requiredCapability && !["bot:read", "chat:read"].includes(input.requiredCapability)
-      ? ["bot:read", "chat:read", input.requiredCapability]
-      : ["bot:read", "chat:read"];
+    input.requiredCapability && !baseGrants.includes(input.requiredCapability)
+      ? [...baseGrants, input.requiredCapability]
+      : baseGrants;
   return {
     kind: "bot_needs_you",
     dedupeKey: input.reminder ? `issue-reminder:${input.id}` : `issue:${input.id}`,
     thread: `bot:${input.botId}`,
     preview: { title, body: bodyText, deepLink, userInfo },
-    redactedPreview: { title, body: FIXED_BODY.bot_needs_you, deepLink, userInfo },
+    redactedPreview: { title: FIXED_TITLE, body: FIXED_BODY.bot_needs_you, deepLink, userInfo },
     requiredGrants,
     preference: "botNeedsMe",
     timeSensitive: true,
@@ -257,14 +280,17 @@ export function eventForBotRoutineDelivery(input: {
   botName: string;
   routineName: string;
   body: string;
+  status?: "succeeded" | "failed" | "info";
   quiet?: boolean;
   instanceId: string;
 }): PushEvent | null {
   if (input.quiet) return null;
-  const title = clip(input.botName || "Aiden", 100) || "Aiden";
+  const title = safeText(input.botName || FIXED_TITLE, 100) || FIXED_TITLE;
   const deepLink = botDeepLink(input.botId, input.instanceId);
   const bodyText =
-    clip(input.body, 240) || clip(input.routineName, 120) || FIXED_BODY.scheduled_run;
+    input.status === "failed"
+      ? BOT_ROUTINE_FAILED_PREVIEW
+      : safeText(input.body, 240) || safeText(input.routineName, 120) || FIXED_BODY.scheduled_run;
   const userInfo = { botID: input.botId };
   return {
     kind: "scheduled_run",
@@ -272,38 +298,12 @@ export function eventForBotRoutineDelivery(input: {
     thread: `bot:${input.botId}`,
     preview: { title, body: bodyText, deepLink, userInfo },
     redactedPreview: {
-      title,
+      title: FIXED_TITLE,
       body: FIXED_BODY.scheduled_run,
       deepLink,
       userInfo,
     },
     requiredGrants: ["bot:read", "chat:read"],
-    preference: "scheduledTasks",
-    timeSensitive: false,
-  };
-}
-
-export function eventForScheduledRun(input: {
-  runId: string;
-  taskName: string;
-  notify: boolean;
-  chatId?: string;
-  instanceId: string;
-}): PushEvent | null {
-  if (!input.notify) return null;
-  const title = "Aiden";
-  const bodyText = clip(input.taskName, 120) || FIXED_BODY.scheduled_run;
-  const deepLink = input.chatId
-    ? chatDeepLink(input.chatId, input.instanceId)
-    : `aiden-otg://schedules?instance=${encodeURIComponent(input.instanceId)}`;
-  return {
-    kind: "scheduled_run",
-    dedupeKey: `schedule:${input.runId}`,
-    thread: input.chatId ?? "schedules",
-    ...(input.chatId ? { chatId: input.chatId } : {}),
-    preview: { title, body: bodyText, deepLink },
-    redactedPreview: { title, body: FIXED_BODY.scheduled_run, deepLink },
-    requiredGrants: ["schedule:read"],
     preference: "scheduledTasks",
     timeSensitive: false,
   };

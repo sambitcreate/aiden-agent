@@ -69,6 +69,8 @@ export interface BotSettingsPorts {
   validateComputer?(botId: string, target: BotComputerAssignTarget): Promise<string | undefined>;
   /** Optional list of available Linux Bot computers shown when `update_bot` is called with no fields. */
   computers?(botId: string): Promise<{ id: string; name: string; kind: "shared" | "dedicated" }[]>;
+  /** Optional check of whether global Scheduled tasks are currently enabled in Aiden Settings. */
+  globalSchedulesEnabled?(): Promise<boolean>;
   /**
    * Writes these values (each field present is set), only while the Bot is
    * still at `expectedRevision`; otherwise throws `BotSettingsConflictError`.
@@ -235,8 +237,14 @@ export function createBotSettingsChangeService(ports: BotSettingsPorts) {
         if (fields.length === 0) return "Nothing changed: those are already this Bot's settings.";
         const next: BotSettingsValues = { ...current, ...parsed.patch };
         const models = parsed.patch.model ? await ports.models(botId) : [];
+        const globalSchedulesDisabled =
+          parsed.patch.schedules === true && ports.globalSchedulesEnabled
+            ? !(await ports.globalSchedulesEnabled().catch(() => true))
+            : false;
         const lines = fields.map((field) =>
-          botSettingsLine(field, current, next, modelText(models)),
+          botSettingsLine(field, current, next, modelText(models), undefined, {
+            globalSchedulesDisabled,
+          }),
         );
         const records = await load(botId);
         // Words from outside the chat may be steering the Bot, and reaching out

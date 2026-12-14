@@ -2253,4 +2253,29 @@ test("Bot routines tool creates, enables, and updates directly on person turns a
   assert.equal(taintedJson.ok, false);
   assert.equal(taintedJson.code, "outside_content_tainted");
   assert.equal(created.length, 1, "tainted turn cannot create a routine directly");
+
+  // Omitting readOutside must fail closed instead of allowing direct routine creation.
+  const failClosedTool = createBotRoutinesTool("bot:1", {
+    list: async () => [],
+    propose: async () => {
+      throw new Error("not used");
+    },
+    pause: async () => {
+      throw new Error("not used");
+    },
+    create: async () => {
+      throw new Error("must not run when readOutside is omitted");
+    },
+    ownerStarted: () => true,
+  });
+  const missingTaintCheck = parseJson(
+    await failClosedTool.execute("c4", {
+      action: "create",
+      name: "Unchecked",
+      prompt: "Run daily",
+      schedule: { kind: "daily", time: "09:00" },
+    }),
+  );
+  assert.equal(missingTaintCheck.ok, false);
+  assert.equal(missingTaintCheck.code, "outside_content_tainted");
 });

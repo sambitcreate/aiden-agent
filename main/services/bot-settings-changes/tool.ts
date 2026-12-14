@@ -10,6 +10,16 @@ import type { BotToolCall } from "../bot-runtime/tool-adapter.js";
 import type { BotSettingsChangeService } from "./service.js";
 import { botRunStartedByOwner } from "../bot-runtime/bot-owner-request.js";
 import { botHistoryToolTaints } from "../bot-runtime/bot-tool-assembly.js";
+import {
+  BOT_MESSAGE_INPUT_KIND,
+  BOT_PEER_INPUT_KIND,
+  BOT_PERSON_INPUT_KIND,
+  BOT_ROUTINE_INPUT_KIND,
+  parseBotRoutineInputOrigin,
+} from "../bot-runtime/bot-input-entry.js";
+import { BOT_ROUTINE_NOTES_HEADER } from "../bot-routine-notes.js";
+import { BOT_OPEN_WAITS_HEADER } from "../bot-waits/store.js";
+import { EVENT_TRIGGER_BLOCK_PATTERN } from "../event-trigger-block.js";
 
 /**
  * Whether the person alone started the calling run: both the run's execution
@@ -26,22 +36,102 @@ export function updateBotOwnerStarted(
   );
 }
 
-/**
- * Whether the calling conversation's committed tool results already brought
- * content from outside the chat (a page, a search, an app's data), earlier
- * turns included, since the model may still hold it. A conversation that
- * can't be read counts as having read it.
- */
-export async function updateBotReadOutside(call: Pick<BotToolCall, "entries">): Promise<boolean> {
-  try {
-    for (const entry of await call.entries()) {
-      for (const message of entry.model ?? []) {
+function extractUserText(model: readonly unknown[] | undefined): string {
+  if (!Array.isArray(model)) return "";
+  const parts: string[] = [];
+  for (const message of model) {
+    if (!message || typeof message !== "object") continue;
+    const typed = message as { role?: unknown; content?: unknown };
+    if (typed.role !== "user") continue;
+    if (typeof typed.content === "string") {
+      parts.push(typed.content);
+    } else if (Array.isArray(typed.content)) {
+      for (const block of typed.content) {
         if (
-          message.role === "toolResult" &&
-          typeof message.toolName === "string" &&
-          botHistoryToolTaints(message.toolName)
-        )
-          return true;
+          block &&
+          typeof block === "object" &&
+          typeof (block as { text?: unknown }).text === "string"
+        ) {
+          parts.push((block as { text: string }).text);
+        }
+      }
+    }
+  }
+  return parts.join("\n");
+}
+
+function entryBringsOutsideContent(entry: {
+  kind?: string;
+  data?: unknown;
+  model?: readonly { role?: string; toolName?: string; content?: unknown }[];
+}): boolean {
+  for (const message of entry.model ?? []) {
+    if (
+      message.role === "toolResult" &&
+      typeof message.toolName === "string" &&
+      botHistoryToolTaints(message.toolName)
+    ) {
+      return true;
+    }
+  }
+  if (entry.kind === BOT_PEER_INPUT_KIND || entry.kind === BOT_MESSAGE_INPUT_KIND) {
+    return true;
+  }
+  if (entry.kind === BOT_ROUTINE_INPUT_KIND) {
+    const data = entry.data as { routineOrigin?: unknown } | undefined;
+    const origin = parseBotRoutineInputOrigin(data?.routineOrigin);
+    if (!origin || origin.kind === "event" || origin.modelAuthoredPrompt === true) {
+      return true;
+    }
+    const text = extractUserText(entry.model);
+    if (
+      text.startsWith(BOT_ROUTINE_NOTES_HEADER) ||
+      text.includes(BOT_OPEN_WAITS_HEADER) ||
+      text.includes("<open_waits>") ||
+      EVENT_TRIGGER_BLOCK_PATTERN.test(text)
+    ) {
+      return true;
+    }
+  }
+  if (
+    entry.kind !== undefined &&
+    entry.kind !== BOT_PERSON_INPUT_KIND &&
+    entry.kind !== "pi.user" &&
+    entry.kind !== BOT_ROUTINE_INPUT_KIND &&
+    (entry.model ?? []).some((message) => message.role === "user")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the current turn's committed entries brought content from outside
+ * the owner's chat (a tainting tool result such as a web page, search, or
+ * connector read, or a non-owner/untrusted input such as a peer message, Bot
+ * message, event block, wake-up, or routine notes). Scans newest-first and
+ * stops once the current owner turn's input boundary has been checked so
+ * unrelated earlier turns do not permanently taint the durable session. A
+ * conversation that can't be read counts as tainted.
+ */
+export async function updateBotReadOutside(
+  call: Pick<BotToolCall, "entries" | "runInputIds">,
+): Promise<boolean> {
+  try {
+    const entries = await call.entries();
+    const runInputIds = call.runInputIds ? await call.runInputIds() : undefined;
+    const remainingRunInputs =
+      runInputIds && runInputIds.length > 0 ? new Set(runInputIds.map(String)) : undefined;
+
+    for (const entry of entries) {
+      if (entryBringsOutsideContent(entry)) return true;
+      if (remainingRunInputs) {
+        if (entry.id !== undefined && remainingRunInputs.has(String(entry.id))) {
+          remainingRunInputs.delete(String(entry.id));
+          if (remainingRunInputs.size === 0) break;
+        }
+      } else if (entry.kind === BOT_PERSON_INPUT_KIND || entry.kind === "pi.user") {
+        break;
       }
     }
     return false;

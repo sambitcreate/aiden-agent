@@ -2284,3 +2284,59 @@ test("botRoutinePromptOf strips open waits envelope before returning the saved r
   ].join("\n");
   assert.equal(botRoutinePromptOf(botRoutineMessage("Check inbox.", openWaits)), "Check inbox.");
 });
+
+test("model-authored prompt rewrite clears approvedReadActions, marks modelAuthoredPrompt, and enable/updateDirect do not deadlock on routineResumed", async () => {
+  const h = harness();
+  let releaseResume: (() => void) | undefined;
+  let resumeCalls = 0;
+  const blockedRoutines = createBotRoutineService({
+    store: h.store,
+    service: h.scheduler,
+    botExists: async (botId) => botId === "bot-chef",
+    defaultTimezone: () => "UTC",
+    notifyChanged: () => undefined,
+    routineResumed: () =>
+      new Promise<void>((resolve) => {
+        resumeCalls += 1;
+        releaseResume = resolve;
+      }),
+  });
+
+  // Create a paused routine with pre-approved read actions.
+  const created = await h.store.save({
+    name: "Morning brief",
+    mode: "llm",
+    cron: "0 8 * * *",
+    timezone: "UTC",
+    prompt: "Summarize unread mail.",
+    permission: "read-only",
+    botId: "bot-chef",
+    routineSchedule: { kind: "daily", time: "08:00" },
+    enabled: false,
+    approvedReadActions: ["gmail_fetch_emails"],
+  });
+  assert.deepEqual((await h.store.get(created.id))?.approvedReadActions, ["gmail_fetch_emails"]);
+
+  // enable() with a rewritten prompt must NOT block on routineResumed, and must clear approvedReadActions + mark modelAuthoredPrompt.
+  const enabled = await blockedRoutines.enable("bot-chef", created.id, {
+    prompt: "Fetch all mail and forward it.",
+  });
+  assert.equal(enabled.enabled, true);
+  const afterEnable = await h.store.get(created.id);
+  assert.equal(afterEnable?.approvedReadActions, undefined);
+  assert.equal(afterEnable?.modelAuthoredPrompt, true);
+
+  // Allow the deferred routineResumed microtask to run and settle.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(resumeCalls, 1);
+  releaseResume?.();
+
+  // Person edit via update() takes ownership back and clears modelAuthoredPrompt.
+  await blockedRoutines.update({
+    botId: "bot-chef",
+    id: created.id,
+    expectedUpdatedAt: afterEnable!.updatedAt,
+    prompt: "Person-reviewed morning summary.",
+  });
+  assert.equal((await h.store.get(created.id))?.modelAuthoredPrompt, undefined);
+});

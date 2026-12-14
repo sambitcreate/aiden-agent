@@ -359,7 +359,7 @@ export function createBotRoutinesTool(
               "Only a turn the person started can create, enable, or update a routine directly.",
           });
         }
-        if (routines.readOutside && (await routines.readOutside())) {
+        if (!routines.readOutside || (await routines.readOutside())) {
           return refused({
             code: "outside_content_tainted",
             error:

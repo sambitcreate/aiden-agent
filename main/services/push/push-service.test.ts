@@ -16,11 +16,18 @@ function makeDevice(
 ): RegisteredPushDevice {
   return {
     deviceId,
-    capabilities: ["push:alerts", "chat:read", "bot:read", "schedule:read"],
+    capabilities: [
+      "push:alerts",
+      "chat:read",
+      "runs:observe",
+      "bot:read",
+      "bot:issues",
+      "schedule:read",
+    ],
     push: {
       platform,
-      token: platform === "ios" ? "a".repeat(64) : "fcm-token-1",
-      ...(platform === "ios" ? { environment: "production" } : {}),
+      token: platform === "ios" ? "a".repeat(64) : "fcm-token-1234567890",
+      ...(platform === "ios" ? { apnsEnvironment: "production" } : {}),
       previewKey: key.toString("base64"),
       preferences: {
         needsAnswer: true,
@@ -183,4 +190,55 @@ test("pushes live activity update and end, and skips duplicate completion alert 
     assert.equal(sent[0].event, "end");
     assert.equal(sent[0].alertKind, "completed");
   }
+});
+
+test("noteRunChange enforces chatAllowed isolation and requires runs:observe for Live Activity pushes", async () => {
+  const key = randomBytes(32);
+  const sent: RelaySendRequest[] = [];
+  const service = createPushService({
+    registry: {
+      listPushDevices: () => [
+        makeDevice("dev-no-observe", "ios", key, { capabilities: ["push:alerts", "chat:read"] }),
+        makeDevice("dev-full", "ios", key),
+      ],
+      clearDevicePush: async () => undefined,
+    },
+    sender: {
+      send: async (req) => {
+        sent.push(req);
+        return "sent";
+      },
+    },
+    now: () => 1_795_327_700_000,
+  });
+
+  const hiddenBase: HostRunSummary = {
+    runId: "run-hidden",
+    chatId: "chat-hidden-workspace",
+    origin: "renderer",
+    state: "done",
+    startedAt: "2026-12-01T12:00:00.000Z",
+    updatedAt: "2026-12-01T12:00:05.000Z",
+    lastSequence: 1,
+    pendingApprovalIds: [],
+    pendingQuestionIds: [],
+  };
+  await service.noteRunChange(hiddenBase, false, {
+    instanceId: "mac-1",
+    chatAllowed: () => false,
+    chatTitle: () => "Private secret",
+    prompt: () => undefined,
+  });
+  assert.equal(sent.length, 0, "hidden workspace or Bot chat must not fan out push alerts");
+
+  service.registerLiveActivity("dev-no-observe", "run-obs", "c".repeat(64));
+  service.registerLiveActivity("dev-full", "run-obs", "d".repeat(64));
+  await service.noteRunChange({ ...hiddenBase, runId: "run-obs", chatId: "chat-visible" }, false, {
+    instanceId: "mac-1",
+    chatAllowed: () => true,
+    chatTitle: () => "Visible chat",
+    prompt: () => undefined,
+  });
+  const liveSends = sent.filter((r) => r.kind === "live_activity");
+  assert.equal(liveSends.length, 1, "only device with runs:observe receives Live Activity push");
 });

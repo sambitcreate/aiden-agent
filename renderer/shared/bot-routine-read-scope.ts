@@ -167,10 +167,16 @@ export function parseBotRoutineApprovedReadActions(value: unknown): string[] | u
     if (!isSafeReadOnlyActionSlug(item)) {
       throw new Error(`Action "${item}" is not an eligible read-only action slug.`);
     }
-    const normalized = item.trim().toLowerCase();
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      out.push(normalized);
+    const trimmed = item.trim();
+    const dedupeKey = trimmed.toLowerCase();
+    // Preserve camelCase boundaries (e.g. `imcp:listEvents`) so re-validating
+    // persisted slugs with `isSafeReadOnlyActionSlug` still recognizes their
+    // read verb tokens, while normalizing non-camelCase slugs (like
+    // `GMAIL_FETCH_EMAILS`) to lowercase.
+    const stored = /[a-z0-9][A-Z]/u.test(trimmed) ? trimmed : dedupeKey;
+    if (!seen.has(dedupeKey)) {
+      seen.add(dedupeKey);
+      out.push(stored);
     }
   }
   return out.length > 0 ? out : undefined;

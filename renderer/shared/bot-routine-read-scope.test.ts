@@ -110,3 +110,30 @@ test("routineApprovedReadCallAllowed verifies the Composio gateway envelope and 
     false,
   );
 });
+
+test("camelCase read-only action slugs survive parse normalization and runtime matching", () => {
+  const parsed = parseBotRoutineApprovedReadActions([
+    "imcp:listMailMessages",
+    "imcp:listMailMessages",
+    "googleCalendar:getEvent",
+  ]);
+  assert.deepEqual(parsed, ["imcp:listMailMessages", "googleCalendar:getEvent"]);
+  // Re-validating persisted output must not reject camelCase slugs.
+  assert.deepEqual(parseBotRoutineApprovedReadActions(parsed), parsed);
+  assert.equal(
+    routineApprovedReadCallAllowed(
+      parsed,
+      { query: "hello" },
+      { isComposioService: false, serverId: "imcp", remoteName: "listMailMessages" },
+    ),
+    true,
+  );
+  assert.equal(
+    routineApprovedReadCallAllowed(
+      parsed,
+      {},
+      { isComposioService: false, serverId: "googleCalendar", remoteName: "getEvent" },
+    ),
+    true,
+  );
+});

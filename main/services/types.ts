@@ -259,6 +259,8 @@ export interface ScheduledTask extends SharedScheduledTask {
   wakeUp?: BotWakeUpMarker;
   /** Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs of this Bot routine. */
   approvedReadActions?: string[];
+  /** Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review. */
+  modelAuthoredPrompt?: boolean;
   /**
    * Main-owned: when repeated failed runs last paused this chat task. Only
    * failures after it count toward the next pause. Never on a Bot routine.
@@ -308,6 +310,8 @@ export interface ScheduledTaskInput extends SharedScheduledTaskInput {
   wakeUp?: BotWakeUpMarker;
   /** Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs of this Bot routine. */
   approvedReadActions?: string[];
+  /** Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review. */
+  modelAuthoredPrompt?: boolean;
 }
 
 export type {

@@ -500,7 +500,9 @@ export async function botToolVerdict(
   if (name === ROUTINE_NOTES_TOOL) return { allowed: true };
   if (name === BOT_ROUTINE_NO_UPDATE_TOOL_NAME)
     return verdict(
-      turn.routine === true && turn.peer !== true && turn.retiredIngress !== true,
+      (turn.offer === true || turn.routine === true) &&
+        turn.peer !== true &&
+        turn.retiredIngress !== true,
       "Quiet routine signals are only for routine runs.",
     );
   if (name === BOT_AWAIT_EVENT_TOOL_NAME)

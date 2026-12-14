@@ -155,7 +155,7 @@ export interface BotRoutineExecutorPorts extends BotRoutinePorts {
   /** The notes this routine kept from earlier runs, rendered; "" when none. */
   routineNotes?(botId: string, taskId: string): Promise<string>;
   /** True once when the Bot explicitly called `routine_no_update` on this routine run. */
-  consumeNoUpdate?(botId: string, requestId: string): boolean;
+  consumeNoUpdate?(botId: string, requestId: string): boolean | Promise<boolean>;
   /** True once when the stuck-run watchdog stopped this Bot's current run. */
   consumeStall?(botId: string): boolean;
   /** The Bot's behavior fingerprint now, recorded on the run. */
@@ -379,6 +379,7 @@ function routineOrigin(
             : trigger.kind === "retry"
               ? "retry"
               : "catch_up",
+    ...(task.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true as const } : {}),
   };
 }
 
@@ -543,7 +544,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     // Always clear any stale quiet flag on non-completed exits so a later retry/catch-up isn't poisoned.
     if (outcome.kind !== "completed") {
-      ports.consumeNoUpdate?.(task.botId, requestId);
+      await ports.consumeNoUpdate?.(task.botId, requestId);
     }
     // The watchdog stopped a run that made no progress: a retryable stall,
     // not the person's Stop.
@@ -582,7 +583,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
         return { result: "skipped", reason: "bot_paused", output: "", surface: false };
       throw new Error("The Bot was interrupted while working on this routine.");
     }
-    const markedNoUpdate = ports.consumeNoUpdate?.(task.botId, requestId) === true;
+    const markedNoUpdate = (await ports.consumeNoUpdate?.(task.botId, requestId)) === true;
     const claim = ports.checkClaims
       ? await ports.checkClaims(task.botId).catch(() => undefined)
       : undefined;
@@ -864,6 +865,8 @@ export interface BotRoutineCreateInput {
   wakeUp?: ScheduledTask["wakeUp"];
   /** Main-only (never parsed from IPC or Remote): false adds it paused (a Template's routine). */
   enabled?: boolean;
+  /** Main-only (never parsed from IPC or Remote): true when written directly by the Bot's `routines` tool without person review. */
+  modelAuthoredPrompt?: boolean;
 }
 
 export interface BotRoutineUpdateInput {
@@ -1164,6 +1167,7 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           : {}),
         ...(input.wakeUp !== undefined ? { wakeUp: input.wakeUp } : {}),
         ...(input.enabled === false ? { enabled: false } : {}),
+        ...(input.modelAuthoredPrompt === true ? { modelAuthoredPrompt: true } : {}),
         notify: true,
       });
       dependencies.notifyChanged({ botId: input.botId, routineId: task.id });
@@ -1188,6 +1192,8 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           botId: existing.botId,
           routineSchedule: input.schedule ?? existing.routineSchedule,
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          // A person editing the prompt in UI/IPC/Remote takes ownership of the prompt text.
+          ...(input.prompt !== undefined ? { modelAuthoredPrompt: false } : {}),
         },
         { expectedUpdatedAt: existing.updatedAt },
       );
@@ -1232,6 +1238,7 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
       if (existing.wakeUp !== undefined) {
         throw new Error("Wake-ups cannot be enabled or edited as routines.");
       }
+      const promptRewritten = patch?.prompt !== undefined && patch.prompt !== existing.prompt;
       const task = await dependencies.service.save(
         {
           id: existing.id,
@@ -1244,11 +1251,17 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           botId: existing.botId,
           routineSchedule: patch?.schedule ?? existing.routineSchedule,
           enabled: true,
+          ...(promptRewritten ? { approvedReadActions: [], modelAuthoredPrompt: true } : {}),
         },
         { expectedUpdatedAt: existing.updatedAt },
       );
-      if (!existing.enabled && task.enabled)
-        await dependencies.routineResumed?.(botId, task.id).catch(() => undefined);
+      if (!existing.enabled && task.enabled && dependencies.routineResumed) {
+        // Defer outside the calling Bot tool task so issue status appends never
+        // re-enter the active session runtime lock and deadlock the turn.
+        void Promise.resolve()
+          .then(() => dependencies.routineResumed?.(botId, task.id))
+          .catch(() => undefined);
+      }
       dependencies.notifyChanged({ botId, routineId: task.id });
       return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
     },
@@ -1264,6 +1277,7 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
       if (existing.wakeUp !== undefined) {
         throw new Error("Wake-ups cannot be enabled or edited as routines.");
       }
+      const promptRewritten = patch.prompt !== undefined && patch.prompt !== existing.prompt;
       const task = await dependencies.service.save(
         {
           id: existing.id,
@@ -1276,11 +1290,15 @@ export function createBotRoutineService(dependencies: BotRoutineServiceDependenc
           botId: existing.botId,
           routineSchedule: patch.schedule ?? existing.routineSchedule,
           ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+          ...(promptRewritten ? { approvedReadActions: [], modelAuthoredPrompt: true } : {}),
         },
         { expectedUpdatedAt: existing.updatedAt },
       );
-      if (!existing.enabled && task.enabled)
-        await dependencies.routineResumed?.(botId, task.id).catch(() => undefined);
+      if (!existing.enabled && task.enabled && dependencies.routineResumed) {
+        void Promise.resolve()
+          .then(() => dependencies.routineResumed?.(botId, task.id))
+          .catch(() => undefined);
+      }
       dependencies.notifyChanged({ botId, routineId: task.id });
       return projectBotRoutine(task as ScheduledTask & { botId: string }, now());
     },

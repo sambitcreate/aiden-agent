@@ -552,7 +552,7 @@ private fun AidenBotCustomAccessSections(
             )
         }
         val other = catalog.otherCapabilities.filter {
-            it.available || draft.otherCapabilityIDs.contains(it.id) || it.id == "other:schedules"
+            it.available || draft.otherCapabilityIDs.contains(it.id) || it.label == "Schedules"
         }
         if (other.isNotEmpty()) {
             AidenBotToggleGroup(
@@ -560,7 +560,7 @@ private fun AidenBotCustomAccessSections(
                 items = other.map { option ->
                     val label = when {
                         option.available -> option.label
-                        option.id == "other:schedules" -> "${option.label} — Turn on Scheduled tasks"
+                        option.label == "Schedules" -> "${option.label} — Turn on Scheduled tasks"
                         else -> "${option.label} — Unavailable"
                     }
                     option.id to label

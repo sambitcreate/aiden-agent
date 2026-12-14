@@ -1428,7 +1428,7 @@ test("device push registration persists across reload, skips desktops, and clear
   });
   const push = {
     platform: "ios" as const,
-    environment: "production" as const,
+    apnsEnvironment: "production" as const,
     token: "c".repeat(64),
     previewKey: Buffer.alloc(32, 3).toString("base64"),
     preferences: {

@@ -2,10 +2,11 @@
 // Bot and access stores. No Electron here: `service-main.ts` injects the real
 // stores, and tests inject fakes.
 
-import type {
-  BotAccessUpdate,
-  BotAccessView,
-  BotCapabilityCatalog,
+import {
+  BOT_SCHEDULES_CAPABILITY_LABEL,
+  type BotAccessUpdate,
+  type BotAccessView,
+  type BotCapabilityCatalog,
 } from "../../../renderer/shared/bot-capabilities.js";
 import {
   BOT_COMPUTER_SHARED_ID,
@@ -37,7 +38,12 @@ export interface BotSettingsPortDeps {
   modelSelection(botId: string): Promise<{ providerId: string; modelId: string } | undefined>;
   /** The Bot's access view (where its model lives); may throw when unreadable. */
   getBotAccess(botId: string): Promise<BotAccessView>;
-  capabilityCatalog(botId: string): Promise<Pick<BotCapabilityCatalog, "revision" | "providers">>;
+  capabilityCatalog(
+    botId: string,
+  ): Promise<
+    Pick<BotCapabilityCatalog, "revision" | "providers"> &
+      Partial<Pick<BotCapabilityCatalog, "otherCapabilities">>
+  >;
   botWebSearchEnabled(botId: string): Promise<boolean>;
   /** Compare-and-swap on `expectedRevision`; throws `BotCapabilityRevisionConflictError` when it moved. */
   updateBotAccess(input: {
@@ -67,7 +73,10 @@ export interface BotSettingsPortDeps {
     options?: { force?: boolean; creationToken?: string },
   ): Promise<void>;
   readSchedules?(botId: string): Promise<boolean>;
-  enableGlobalSchedules?(): Promise<void>;
+  globalSchedulesEnabled?(): Promise<boolean>;
+  /** Enables global Scheduled tasks. Returns true when it changed the setting from off to on. */
+  enableGlobalSchedules?(): Promise<boolean | void>;
+  disableGlobalSchedules?(): Promise<void>;
   broadcastChanged(botId: string): void;
   appendEntry: BotSettingsPorts["appendEntry"];
 }
@@ -110,14 +119,24 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
     view: BotAccessView,
   ): Promise<boolean> {
     if (!model && !(enableSchedules && view.accessMode === "custom")) return false;
+    const catalog = await deps.capabilityCatalog(botId);
+    const schedulesCapabilityId =
+      enableSchedules && view.accessMode === "custom"
+        ? catalog.otherCapabilities?.find(
+            (option) => option.label === BOT_SCHEDULES_CAPABILITY_LABEL,
+          )?.id
+        : undefined;
+    if (enableSchedules && view.accessMode === "custom" && !schedulesCapabilityId) {
+      throw new Error("Schedules capability is not available for this Bot.");
+    }
     if (
       !model &&
       view.accessMode === "custom" &&
-      view.custom.otherCapabilityIds.includes("other:schedules")
+      schedulesCapabilityId &&
+      view.custom.otherCapabilityIds.includes(schedulesCapabilityId)
     ) {
       return false;
     }
-    const catalog = await deps.capabilityCatalog(botId);
     const access: BotAccessUpdate =
       view.accessMode === "full"
         ? {
@@ -135,9 +154,10 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
             custom: {
               ...view.custom,
               ...(model ? { providerId: model.providerId, modelId: model.modelId } : {}),
-              ...(enableSchedules && !view.custom.otherCapabilityIds.includes("other:schedules")
+              ...(schedulesCapabilityId &&
+              !view.custom.otherCapabilityIds.includes(schedulesCapabilityId)
                 ? {
-                    otherCapabilityIds: [...view.custom.otherCapabilityIds, "other:schedules"],
+                    otherCapabilityIds: [...view.custom.otherCapabilityIds, schedulesCapabilityId],
                   }
                 : {}),
             },
@@ -209,6 +229,9 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
     ...(deps.listComputers ? { computers: (botId: string) => deps.listComputers!(botId) } : {}),
     ...(deps.validateComputer
       ? { validateComputer: (botId, target) => deps.validateComputer!(botId, target) }
+      : {}),
+    ...(deps.globalSchedulesEnabled
+      ? { globalSchedulesEnabled: () => deps.globalSchedulesEnabled!() }
       : {}),
 
     async write(botId, patch, expectedRevision) {
@@ -346,13 +369,18 @@ export function createBotSettingsPorts(deps: BotSettingsPortDeps): BotSettingsPo
           writtenRevision = written.revision;
         }
         if ((patch.model || patch.schedules === true) && view) {
+          let enabledGlobalSchedules = false;
           try {
+            if (patch.schedules === true && deps.enableGlobalSchedules) {
+              const changed = await deps.enableGlobalSchedules();
+              enabledGlobalSchedules = changed === true;
+            }
             const wrote = await writeAccess(botId, patch.model, patch.schedules === true, view);
             if (wrote) modelWrote = true;
-            if (patch.schedules === true && deps.enableGlobalSchedules) {
-              await deps.enableGlobalSchedules();
-            }
           } catch (error) {
+            if (enabledGlobalSchedules && deps.disableGlobalSchedules) {
+              await deps.disableGlobalSchedules().catch(() => undefined);
+            }
             if (writtenRevision !== undefined) {
               // Put the identity half back; if someone edited the Bot in the
               // meantime their edit stands and this change still reports refused.

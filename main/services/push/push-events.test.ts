@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HostRunPendingPrompt, HostRunSummary } from "../host-run-registry.js";
+import { BOT_ROUTINE_FAILED_PREVIEW } from "../scheduled-bot-routines.js";
 import {
   eventForBotHandoff,
   eventForBotIssue,
   eventForBotRoutineDelivery,
-  eventForScheduledRun,
   eventsForRunChange,
   liveActivityPushFor,
 } from "./push-events.js";
@@ -41,6 +41,24 @@ test("sends one push per prompt and per terminal state, with runID only on non-r
         payload: { summary: "Blocked command", canAllow: false },
       },
     ],
+    [
+      "ap-3",
+      {
+        type: "approval_required",
+        payload: { summary: "Missing canAllow with omitted details", detailsOmitted: true },
+      },
+    ],
+    [
+      "ap-4",
+      {
+        type: "approval_required",
+        payload: {
+          summary: "Host-only file diff",
+          canAllow: true,
+          details: { kind: "file-diff" },
+        },
+      },
+    ],
   ]);
   const lookup = {
     instanceId: "mac-1",
@@ -53,10 +71,12 @@ test("sends one push per prompt and per terminal state, with runID only on non-r
   assert.equal(e1.length, 1);
   assert.equal(e1[0]?.kind, "approval");
   assert.equal(e1[0]?.preview.body, "Allow Gmail: Send email?");
+  assert.equal(e1[0]?.redactedPreview.title, "Aiden");
   assert.equal(e1[0]?.redactedPreview.body, "Needs your approval");
-  assert.equal(e1[0]?.preview.deepLink, "aiden-otg://chat/chat-1?instance=mac-1");
+  assert.equal(e1[0]?.preview.deepLink, "aiden-otg://chat?instance=mac-1&chat=chat-1");
   assert.equal(e1[0]?.preview.userInfo?.runID, "run-1");
   assert.equal(e1[0]?.category, "aiden.run.approval");
+  assert.deepEqual(e1[0]?.requiredGrants, ["chat:read", "runs:observe"]);
 
   // Replaying the exact same summary produces no new events.
   assert.deepEqual(eventsForRunChange(s1, s1, lookup), []);
@@ -71,34 +91,50 @@ test("sends one push per prompt and per terminal state, with runID only on non-r
   assert.equal(e2.length, 1);
   assert.equal(e2[0]?.category, "aiden.run.approval.deny");
   assert.equal(e2[0]?.preview.userInfo?.runID, undefined);
+  assert.deepEqual(e2[0]?.requiredGrants, ["chat:read"]);
+
+  // Fail closed on missing canAllow and host-only details (phoneMayAllow).
+  const sClosed = summary({
+    state: "needs_approval",
+    pendingApprovalIds: ["ap-1", "ap-2", "ap-3", "ap-4"],
+  });
+  const eClosed = eventsForRunChange(sClosed, s2, lookup);
+  assert.equal(eClosed.length, 2);
+  assert.equal(eClosed[0]?.category, "aiden.run.approval.deny");
+  assert.equal(eClosed[0]?.preview.userInfo?.canAllow, "false");
+  assert.equal(eClosed[1]?.category, "aiden.run.approval.deny");
+  assert.equal(eClosed[1]?.preview.userInfo?.canAllow, "false");
 
   // Moving to done produces one completed event; repeating done produces none.
   const s3 = summary({ state: "done" });
   const e3 = eventsForRunChange(s3, s2, lookup);
   assert.equal(e3.length, 1);
   assert.equal(e3[0]?.kind, "completed");
+  assert.equal(e3[0]?.redactedPreview.title, "Aiden");
   assert.deepEqual(eventsForRunChange(s3, s3, lookup), []);
 
   // Cancelled sends nothing.
   assert.deepEqual(eventsForRunChange(summary({ state: "cancelled" }), s1, lookup), []);
 });
 
-test("bot handoff keeps fixed copy even when sealed, issues push only when asking, and scheduled runs obey notify", () => {
+test("bot handoff keeps fixed copy, issues enforce bot:issues, failed routines use fixed preview, and bot deep links preserve colons", () => {
   const handoff = eventForBotHandoff({
-    botId: "bot-cos",
+    botId: "bot:cos",
     botName: "Chief of Staff",
     waitId: "w-1",
     instanceId: "mac-1",
   });
   assert.equal(handoff.kind, "bot_handoff");
   assert.equal(handoff.preview.body, "A Bot needs you");
+  assert.equal(handoff.preview.deepLink, "aiden-otg://bot/bot:cos/chat?instance=mac-1");
+  assert.equal(handoff.redactedPreview.title, "Aiden");
   assert.equal(handoff.redactedPreview.body, "A Bot needs you");
   assert.deepEqual(handoff.requiredGrants, ["bot:read", "chat:read", "bot:handoffs"]);
 
   assert.equal(
     eventForBotIssue({
       id: "iss-1",
-      botId: "bot-cos",
+      botId: "bot:cos",
       botName: "Chief of Staff",
       body: "Heads up only",
       asking: false,
@@ -108,16 +144,19 @@ test("bot handoff keeps fixed copy even when sealed, issues push only when askin
   );
   const asking = eventForBotIssue({
     id: "iss-1",
-    botId: "bot-cos",
+    botId: "bot:cos",
     botName: "Chief of Staff",
-    body: "Please reconnect Gmail",
+    body: "Please reconnect Gmail sk-secret1234567890abcdef1234567890",
     asking: true,
     instanceId: "mac-1",
   });
   assert.equal(asking?.dedupeKey, "issue:iss-1");
+  assert.deepEqual(asking?.requiredGrants, ["bot:read", "chat:read", "bot:issues"]);
+  assert.equal(asking?.preview.body.includes("sk-secret"), false);
+  assert.equal(asking?.redactedPreview.title, "Aiden");
   const reminder = eventForBotIssue({
     id: "iss-1",
-    botId: "bot-cos",
+    botId: "bot:cos",
     botName: "Chief of Staff",
     body: "Reminder: Please reconnect Gmail",
     asking: true,
@@ -128,7 +167,7 @@ test("bot handoff keeps fixed copy even when sealed, issues push only when askin
 
   const routine = eventForBotRoutineDelivery({
     id: "req-1",
-    botId: "bot-cos",
+    botId: "bot:cos",
     botName: "Chief of Staff",
     routineName: "Morning Roundup",
     body: "3 urgent emails from leadership.",
@@ -136,26 +175,20 @@ test("bot handoff keeps fixed copy even when sealed, issues push only when askin
   });
   assert.equal(routine?.kind, "scheduled_run");
   assert.equal(routine?.preview.body, "3 urgent emails from leadership.");
+  assert.equal(routine?.redactedPreview.title, "Aiden");
   assert.equal(routine?.redactedPreview.body, "Scheduled task finished");
+  assert.equal(routine?.preview.deepLink, "aiden-otg://bot/bot:cos/chat?instance=mac-1");
 
-  assert.equal(
-    eventForScheduledRun({
-      runId: "r-1",
-      taskName: "Nightly",
-      notify: false,
-      instanceId: "mac-1",
-    }),
-    null,
-  );
-  assert.equal(
-    eventForScheduledRun({
-      runId: "r-1",
-      taskName: "Nightly",
-      notify: true,
-      instanceId: "mac-1",
-    })?.dedupeKey,
-    "schedule:r-1",
-  );
+  const failedRoutine = eventForBotRoutineDelivery({
+    id: "req-2",
+    botId: "bot:cos",
+    botName: "Chief of Staff",
+    routineName: "Morning Roundup",
+    body: "Internal provider stack trace with secret details",
+    status: "failed",
+    instanceId: "mac-1",
+  });
+  assert.equal(failedRoutine?.preview.body, BOT_ROUTINE_FAILED_PREVIEW);
 });
 
 test("liveActivityPushFor pushes wait transitions and terminal ends, but never progress inside working", () => {

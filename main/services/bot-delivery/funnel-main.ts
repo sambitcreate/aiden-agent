@@ -78,7 +78,7 @@ export function botDeliveryFunnel(): BotDeliveryFunnel {
     }),
     botName: async (botId) => (await botStore.get(botId))?.name,
     inFront: botChatInFront,
-    mac: async (input) => {
+    push: (input) => {
       try {
         pushSink?.({
           id: input.requestId ?? input.dedupeKey,
@@ -96,6 +96,8 @@ export function botDeliveryFunnel(): BotDeliveryFunnel {
       } catch {
         // Push fan-out is best-effort and never blocks local delivery.
       }
+    },
+    mac: async (input) => {
       // An issue, a digest, or a held routine result sent from the log is the
       // funnel's own banner, following the hand-off notifier: only while no
       // Aiden window has focus, and clicking it opens the Bot's chat. A throw

@@ -734,6 +734,11 @@ test("routine_no_update is restricted to real routine turns and await_event refu
     );
   }
   assert.equal(
+    (await botToolVerdict("routine_no_update", bareFacts(), { offer: true })).allowed,
+    true,
+    "currentTools offer probe must keep routine_no_update available for routine turns",
+  );
+  assert.equal(
     (await botToolVerdict("routine_no_update", bareFacts(), { routine: true })).allowed,
     true,
   );

@@ -401,6 +401,39 @@ test("a routine turn shows as its label, and a [SILENT] answer hides the whole t
   }
 });
 
+test("markSilent targets its own submissionId/entryId and never hides a newer person turn", async () => {
+  const fauxModels = createFauxModels([
+    fauxAssistantMessage("No new mail."),
+    fauxAssistantMessage("Sure, here is your agenda."),
+  ]);
+  const live = await start(fauxModels);
+  try {
+    const quiet = await live.service.send("bot:a", {
+      text: "Anything new?",
+      requestId: "routine:t2:1",
+      label: "Inbox check",
+    });
+    await live.service.awaitReply("bot:a", quiet.submissionId, new AbortController().signal);
+    const person = await live.service.send("bot:a", {
+      text: "What is on my agenda?",
+      requestId: "desk-after-routine",
+    });
+    await live.service.awaitReply("bot:a", person.submissionId, new AbortController().signal);
+    // Late markSilent for the earlier routine submission arrives AFTER the person turn.
+    await live.service.markSilent("bot:a", quiet.submissionId);
+
+    const tape = recorder();
+    const { snapshot, unsubscribe } = await live.projection.subscribe("bot:a", tape.sink);
+    unsubscribe();
+    assert.deepEqual(visibleText(snapshot), [
+      "user:What is on my agenda?",
+      "assistant:Sure, here is your agenda.",
+    ]);
+  } finally {
+    await live.close();
+  }
+});
+
 test("a run that ends while its feed is still opening is reported settled, and never reads running again", async () => {
   const fauxModels = createFauxModels([fauxAssistantMessage("Done already.")]);
   let release: (() => void) | undefined;

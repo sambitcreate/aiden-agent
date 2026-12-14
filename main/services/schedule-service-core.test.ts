@@ -1791,3 +1791,74 @@ test("handleSystemResume catches up an overdue recurring Bot routine missed duri
   );
   testbed.releaseCancellation(task.id);
 });
+
+test("handleSystemResume preserves missed catch-up across locked wake -> re-sleep -> unlock and does not orphan retrying routines", async (t) => {
+  let screenLocked = true;
+  const testbed = harness();
+  testbed.service.setCatchUpDeferPolicy(() => screenLocked);
+  t.after(() => testbed.service.stop());
+
+  const missedTask = await testbed.store.save({
+    name: "Locked wake catch-up",
+    mode: "llm",
+    cron: "0 8 * * *",
+    timezone: "UTC",
+    prompt: "Daily brief",
+    permission: "read-only",
+    botId: "bot-chief",
+    routineSchedule: { kind: "daily", time: "08:00" },
+    enabled: true,
+  });
+  const retryingTask = await testbed.store.save({
+    name: "Retrying routine",
+    mode: "llm",
+    cron: "0 9 * * *",
+    timezone: "UTC",
+    prompt: "Follow up",
+    permission: "read-only",
+    botId: "bot-chief",
+    routineSchedule: { kind: "daily", time: "09:00" },
+    enabled: true,
+  });
+  await testbed.service.start();
+  const missedAt = Date.now() - 10 * 60_000;
+  await testbed.store.updateRuntime(missedTask.id, { nextRunAt: missedAt });
+  const retryingCurrent = await testbed.store.get(retryingTask.id);
+  assert.ok(retryingCurrent?.nextRunAt !== undefined);
+  await testbed.store.claimRoutineFire(
+    retryingTask.id,
+    retryingCurrent.nextRunAt,
+    retryingCurrent.nextRunAt + 86_400_000,
+  );
+
+  const jobsBefore = new Set(scheduledJobs);
+  assert.ok(jobsBefore.size >= 2);
+
+  // Sleep -> wake while screen locked -> re-sleep -> wake and unlock.
+  testbed.service.handleSystemSuspend();
+  for (const job of jobsBefore) assert.equal(job.isRunning(), false, "paused on suspend");
+  await testbed.service.handleSystemResume();
+  assert.equal(testbed.hasPending(missedTask.id), false, "deferred while screen locked");
+  for (const job of jobsBefore) {
+    assert.equal(
+      job.isRunning(),
+      true,
+      "re-armed on resume even when pendingRoutineFires is non-empty",
+    );
+  }
+
+  testbed.service.handleSystemSuspend();
+  screenLocked = false;
+  await testbed.service.handleSystemResume();
+
+  const deadline = Date.now() + 2_000;
+  while (!testbed.hasPending(missedTask.id) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.equal(
+    testbed.hasPending(missedTask.id),
+    true,
+    "missed fire still dispatches after locked wake -> re-sleep -> unlock",
+  );
+  testbed.releaseCancellation(missedTask.id);
+});

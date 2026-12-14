@@ -212,6 +212,7 @@ const botRoutineToolDependencies: Omit<
       prompt: input.prompt,
       schedule: input.schedule,
       enabled: true,
+      modelAuthoredPrompt: true,
     }),
   enable: async (botId, routineId, patch) =>
     (await routineServices()).botRoutineService.enable(botId, routineId, patch),

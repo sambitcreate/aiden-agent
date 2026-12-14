@@ -7792,7 +7792,7 @@ test("revision 75 adds push:alerts opt-in, strict push registration and live act
   const key32 = Buffer.alloc(32, 7).toString("base64");
   const validIos = protocol.parseAidenRemotePushRegistration({
     platform: "ios",
-    environment: "production",
+    apnsEnvironment: "production",
     token: "a".repeat(64),
     previewKey: key32,
     preferences: {
@@ -7805,8 +7805,17 @@ test("revision 75 adds push:alerts opt-in, strict push registration and live act
     },
   });
   assert.equal(validIos.platform, "ios");
-  assert.equal(validIos.environment, "production");
+  assert.equal(validIos.apnsEnvironment, "production");
 
+  assert.throws(() =>
+    protocol.parseAidenRemotePushRegistration({
+      platform: "ios",
+      environment: "production",
+      token: "a".repeat(64),
+      previewKey: key32,
+      preferences: validIos.preferences,
+    }),
+  );
   assert.throws(() =>
     protocol.parseAidenRemotePushRegistration({
       platform: "ios",
@@ -7818,7 +7827,15 @@ test("revision 75 adds push:alerts opt-in, strict push registration and live act
   assert.throws(() =>
     protocol.parseAidenRemotePushRegistration({
       platform: "android",
-      token: "fcm-token",
+      token: "short",
+      previewKey: key32,
+      preferences: validIos.preferences,
+    }),
+  );
+  assert.throws(() =>
+    protocol.parseAidenRemotePushRegistration({
+      platform: "android",
+      token: "fcm-token-1234567890",
       previewKey: Buffer.alloc(16, 1).toString("base64"),
       preferences: validIos.preferences,
     }),

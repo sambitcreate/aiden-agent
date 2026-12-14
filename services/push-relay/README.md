@@ -18,6 +18,8 @@ cf secret put APNS_KEY_P8
 cf secret put APNS_KEY_ID
 cf secret put APNS_TEAM_ID
 cf secret put FCM_SERVICE_ACCOUNT_JSON
+# Optional: require Authorization: Bearer <token> on POST /v1/send
+cf secret put RELAY_AUTH_TOKEN
 cf deploy
 ```
 

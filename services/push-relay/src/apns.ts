@@ -31,12 +31,14 @@ function pemToDer(pem: string): Uint8Array {
   return out;
 }
 
+export type CachedTokenProvider = (() => Promise<string>) & { invalidate(): void };
+
 export function createApnsJwtCache(
   keyP8: string,
   keyId: string,
   teamId: string,
   now: () => number,
-): () => Promise<string> {
+): CachedTokenProvider {
   let cachedToken: string | undefined;
   let cachedAt = 0;
   let keyPromise: Promise<CryptoKey> | undefined;
@@ -60,7 +62,7 @@ export function createApnsJwtCache(
     return keyPromise;
   };
 
-  return async () => {
+  const get = async (): Promise<string> => {
     const current = now();
     if (cachedToken && current - cachedAt < JWT_TTL_MS) {
       return cachedToken;
@@ -78,6 +80,13 @@ export function createApnsJwtCache(
     cachedAt = current;
     return cachedToken;
   };
+
+  return Object.assign(get, {
+    invalidate() {
+      cachedToken = undefined;
+      cachedAt = 0;
+    },
+  });
 }
 
 export function buildApnsAlertPayload(

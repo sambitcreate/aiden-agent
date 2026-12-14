@@ -128,3 +128,81 @@ test("returns 429 when a rate limiter rejects and never echoes request data in e
   assert.equal(invalidText.includes(secretToken), false);
   assert.deepEqual(JSON.parse(invalidText), { status: "invalid" });
 });
+
+test("rejects invalid UTF-8 with 400, normalizes iOS token case in PER_TOKEN, enforces RELAY_AUTH_TOKEN, and evicts expired APNs JWT on 403", async () => {
+  const seenKeys: string[] = [];
+  const seenAuthHeaders: string[] = [];
+  let clock = 1_700_000_000_000;
+  let callIndex = 0;
+  const handler = createPushRelayHandler({
+    fetch: async (_input, init) => {
+      seenAuthHeaders.push(String((init?.headers as Record<string, string>)?.authorization ?? ""));
+      assert.ok(
+        init?.signal instanceof AbortSignal,
+        "upstream fetch must pass AbortSignal.timeout",
+      );
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Response(JSON.stringify({ reason: "ExpiredProviderToken" }), { status: 403 });
+      }
+      return new Response("", { status: 200 });
+    },
+    now: () => clock,
+  });
+
+  // Invalid UTF-8 bytes -> 400 invalid (not 500)
+  const badUtf8 = new Request("https://push.example.test/v1/send", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: new Uint8Array([0xff, 0xfe, 0xfd]),
+  });
+  const utf8Res = await handler.fetch(badUtf8, baseEnv());
+  assert.equal(utf8Res.status, 400);
+
+  // RELAY_AUTH_TOKEN enforcement
+  const payload = {
+    platform: "ios",
+    environment: "production",
+    token: "ABcd".repeat(16),
+    kind: "test",
+    thread: "t",
+    pairing: "0123456789abcdef",
+    sealed: Buffer.from("sealed-secret").toString("base64"),
+  };
+  const unauthRes = await handler.fetch(sendReq(payload), baseEnv({ RELAY_AUTH_TOKEN: "s3cr3t" }));
+  assert.equal(unauthRes.status, 401);
+
+  const envWithAuth = baseEnv({
+    RELAY_AUTH_TOKEN: "s3cr3t",
+    PER_TOKEN: {
+      limit: async ({ key }) => {
+        seenKeys.push(key);
+        return { success: true };
+      },
+    },
+  });
+  const authedReq = () =>
+    new Request("https://push.example.test/v1/send", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer s3cr3t",
+      },
+      body: JSON.stringify(payload),
+    });
+
+  // First call gets 403 ExpiredProviderToken -> evicts cached JWT
+  const r1 = await handler.fetch(authedReq(), envWithAuth);
+  assert.equal(r1.status, 502);
+  assert.equal(seenKeys[0], `ios:${"abcd".repeat(16)}`);
+
+  // Advance clock by 1 second (well within 50m cache TTL): evicted token MUST be re-minted
+  clock += 1_000;
+  const r2 = await handler.fetch(authedReq(), envWithAuth);
+  assert.equal(r2.status, 200);
+  assert.notEqual(
+    seenAuthHeaders[0],
+    seenAuthHeaders[1],
+    "APNs JWT was re-minted after 403 eviction",
+  );
+});

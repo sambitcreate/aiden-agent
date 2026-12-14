@@ -12,6 +12,7 @@
 import type { HostRunPendingPrompt, HostRunSummary } from "../host-run-registry.js";
 import type { PushSender } from "./push-client.js";
 import {
+  encodeSafeDeepLinkId,
   eventsForRunChange,
   liveActivityPushFor,
   type AidenRemotePushPreferences,
@@ -29,7 +30,7 @@ export interface RegisteredPushDevice {
   push: {
     platform: "ios" | "android";
     token: string;
-    environment?: "production" | "development";
+    apnsEnvironment?: "production" | "development";
     previewKey: string;
     preferences: AidenRemotePushPreferences;
     updatedAt: string;
@@ -42,6 +43,7 @@ export interface PushRegistry {
 }
 
 export interface PushService {
+  isConfigured(): boolean;
   notify(event: PushEvent): Promise<void>;
   sendTest(deviceId: string, instanceId: string): Promise<boolean>;
   noteRunChange(
@@ -49,6 +51,11 @@ export interface PushService {
     removed: boolean,
     lookup: {
       instanceId: string;
+      /**
+       * Optional isolation gate (backed by `hostFeedChats()` in production) that
+       * filters out Bot chats and chats in hidden/non-Remote workspaces.
+       */
+      chatAllowed?(chatId: string): Promise<boolean> | boolean;
       chatTitle(chatId: string): Promise<string> | string;
       prompt(id: string): HostRunPendingPrompt | undefined;
     },
@@ -121,7 +128,7 @@ export function createPushService(deps: {
       device.push.platform === "ios"
         ? {
             platform: "ios",
-            environment: device.push.environment ?? "production",
+            environment: device.push.apnsEnvironment ?? "production",
             token: device.push.token,
             kind,
             thread,
@@ -181,6 +188,7 @@ export function createPushService(deps: {
   }
 
   return {
+    isConfigured: () => deps.sender.isConfigured?.() ?? true,
     notify: (event) => notify(event),
 
     async sendTest(deviceId: string, instanceId: string): Promise<boolean> {
@@ -195,7 +203,7 @@ export function createPushService(deps: {
         {
           title: "Aiden",
           body: "Test notification",
-          deepLink: `aiden-otg://settings/notifications?instance=${encodeURIComponent(instanceId)}`,
+          deepLink: `aiden-otg://new-chat?instance=${encodeSafeDeepLinkId(instanceId)}`,
         },
         { timeSensitive: true },
       );
@@ -208,6 +216,12 @@ export function createPushService(deps: {
         lastRunSummaries.delete(summary.runId);
         liveActivities.delete(summary.runId);
         return;
+      }
+      if (lookup.chatAllowed) {
+        const allowed = await Promise.resolve(lookup.chatAllowed(summary.chatId)).catch(
+          () => false,
+        );
+        if (!allowed) return;
       }
       const previous = lastRunSummaries.get(summary.runId);
       const snapshot: HostRunSummary = {
@@ -244,7 +258,8 @@ export function createPushService(deps: {
                 !device ||
                 device.push.platform !== "ios" ||
                 !device.capabilities.includes("push:alerts") ||
-                !device.capabilities.includes("chat:read")
+                !device.capabilities.includes("chat:read") ||
+                !device.capabilities.includes("runs:observe")
               ) {
                 return;
               }
@@ -257,7 +272,7 @@ export function createPushService(deps: {
               const outcome = await deps.sender
                 .send({
                   platform: "ios",
-                  environment: device.push.environment ?? "production",
+                  environment: device.push.apnsEnvironment ?? "production",
                   token,
                   kind: "live_activity",
                   event: liveUpdate.event,

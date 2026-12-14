@@ -689,3 +689,41 @@ test("update_bot schedules: true always holds on a card and enables Schedules wh
   assert.equal(applied.ok, true);
   assert.equal(schedulesEnabled, true);
 });
+
+test("update_bot schedules: true discloses when applying will also enable global Scheduled tasks", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aiden-bot-settings-schedules-global-"));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+  const entries: Array<{ kind: string; data: Record<string, unknown> }> = [];
+  const service = createBotSettingsChangeService({
+    profileDir: () => dir,
+    read: async () => ({
+      values: {
+        name: "Chief",
+        description: "",
+        look: { color: "sky", shape: "orb" },
+        instructions: "Help out.",
+        dailyCheckIns: true,
+        notifications: {
+          dailyLimit: 5,
+          quietHours: { enabled: true, start: "22:00", end: "07:00" },
+        },
+        model: null,
+        schedules: false,
+      },
+      revision: "r1",
+    }),
+    models: async () => [],
+    globalSchedulesEnabled: async () => false,
+    write: async () => {},
+    appendEntry: async (_botId, kind, data) => {
+      entries.push({ kind, data });
+    },
+    newId: () => "00000000-0000-4000-8000-000000000003",
+  });
+
+  const out = await service.call(BOT, { schedules: true }, { owner: true });
+  assert.match(out, /also enables Scheduled tasks in Aiden Settings/u);
+  assert.deepEqual(entries[0]?.data.lines, [
+    "Schedules: On (also enables Scheduled tasks in Aiden Settings)",
+  ]);
+});

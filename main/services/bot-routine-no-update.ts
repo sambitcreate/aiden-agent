@@ -10,10 +10,11 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { BotToolCandidate } from "./bot-runtime/bot-tool-assembly.js";
 
 export const BOT_ROUTINE_NO_UPDATE_TOOL_NAME = "routine_no_update";
+export const BOT_ROUTINE_NO_UPDATE_ENTRY_KIND = "aiden.routine-no-update";
 const MAX_TRACKED_KEYS = 512;
 
 export interface RoutineNoUpdateTracker {
-  mark(botId: string, requestIds: readonly (string | undefined)[]): void;
+  mark(botId: string, requestId: string): void;
   consume(botId: string, requestId: string): boolean;
   clear(botId: string): void;
 }
@@ -23,17 +24,15 @@ export function createRoutineNoUpdateTracker(): RoutineNoUpdateTracker {
   const keyOf = (botId: string, requestId: string) => `${botId}\0${requestId}`;
 
   return {
-    mark(botId, requestIds) {
-      for (const requestId of requestIds) {
-        if (!requestId) continue;
-        const key = keyOf(botId, requestId);
-        marked.delete(key);
-        marked.add(key);
-        while (marked.size > MAX_TRACKED_KEYS) {
-          const oldest = marked.values().next().value;
-          if (oldest === undefined) break;
-          marked.delete(oldest);
-        }
+    mark(botId, requestId) {
+      if (!requestId) return;
+      const key = keyOf(botId, requestId);
+      marked.delete(key);
+      marked.add(key);
+      while (marked.size > MAX_TRACKED_KEYS) {
+        const oldest = marked.values().next().value;
+        if (oldest === undefined) break;
+        marked.delete(oldest);
       }
     },
     consume(botId, requestId) {
@@ -85,8 +84,29 @@ export function routineNoUpdateCandidate(
         if (params !== undefined && (typeof params !== "object" || Array.isArray(params))) {
           throw new Error("Invalid routine_no_update arguments.");
         }
-        const ids = (await call.runRequestIds?.()) ?? [];
-        tracker.mark(botId, ids);
+        const rawIds = (await call.runRequestIds?.()) ?? [];
+        const uniqueIds = [
+          ...new Set(rawIds.filter((id): id is string => typeof id === "string" && id.length > 0)),
+        ];
+        if (uniqueIds.length !== 1) {
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  uniqueIds.length === 0
+                    ? "Could not identify a single routine run to mark quiet."
+                    : "Multiple requests were coalesced into this run; routine_no_update only silences a single uncoalesced routine run.",
+              },
+            ],
+            details: null,
+          };
+        }
+        const requestId = uniqueIds[0]!;
+        tracker.mark(botId, requestId);
+        await call
+          .appendEntry(BOT_ROUTINE_NO_UPDATE_ENTRY_KIND, { requestId })
+          .catch(() => undefined);
         return {
           content: [
             {
