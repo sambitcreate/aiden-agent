@@ -24,7 +24,12 @@ export class AidenRemoteStreamJournal {
       ? `${fileName.slice(0, -".json".length)}-live.json`
       : `${fileName}-live`;
     this.archive = new DataStore(fileName, EMPTY, baseDir, aidenRemoteStreamStoreOptions());
-    this.live = new DataStore(liveName, EMPTY, baseDir, aidenRemoteStreamStoreOptions());
+    // Live streaming state is rewritten frequently during turns; atomic rename
+    // without fsync avoids 2 fsyncs/sec while the finished archive stays fsynced.
+    this.live = new DataStore(liveName, EMPTY, baseDir, {
+      ...aidenRemoteStreamStoreOptions(),
+      fsync: false,
+    });
   }
 
   async load(): Promise<AidenRemoteStreamSnapshot> {

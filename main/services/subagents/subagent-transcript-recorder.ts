@@ -212,6 +212,7 @@ export class SubagentTranscriptRecorder {
   private readonly blockedTools = new Set<string>();
   private timer: unknown = null;
   private lastFlushAt = Number.NEGATIVE_INFINITY;
+  private lastSerializedBytes = 0;
   private flushing: Promise<void> | null = null;
   private finishing: Promise<void> | null = null;
 
@@ -510,10 +511,19 @@ export class SubagentTranscriptRecorder {
     this.schedule();
   }
 
+  private sizeIntervalMultiplier(): number {
+    if (this.lastSerializedBytes >= 512 * 1024) return 6;
+    if (this.lastSerializedBytes >= 256 * 1024) return 4;
+    if (this.lastSerializedBytes >= 64 * 1024) return 2;
+    return 1;
+  }
+
   /** Arm the next flush, unless one is armed, running, or the run finished. */
   private schedule(): void {
     if (this.finished || this.paused || this.timer !== null || this.flushing || !this.dirty) return;
-    const interval = this.intervalMs * Math.min(MAX_FAILURE_BACKOFF_STEPS, 2 ** this.failures);
+    const interval =
+      this.intervalMs *
+      Math.min(MAX_FAILURE_BACKOFF_STEPS, this.sizeIntervalMultiplier() * 2 ** this.failures);
     const wait = Math.max(0, this.lastFlushAt + interval - this.now());
     this.timer = this.setTimer(() => {
       this.timer = null;
@@ -571,6 +581,7 @@ export class SubagentTranscriptRecorder {
       return;
     }
     const serializedJson = `{"version":${SUBAGENT_TRANSCRIPT_VERSION},"runId":${this.runIdJson},"revision":${transcript.revision},"trimmed":${transcript.trimmed},"entries":[${json.join(",")}]}`;
+    this.lastSerializedBytes = utf8Bytes(serializedJson);
     trustedTranscriptJsonMap.set(transcript, serializedJson);
     try {
       await this.sink.persist(transcript, final);

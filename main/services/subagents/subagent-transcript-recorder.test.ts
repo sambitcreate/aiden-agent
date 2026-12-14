@@ -917,3 +917,64 @@ test("incremental streaming sanitization across multi-paragraph 256+ lines and t
   assert.equal(lastTrustedJson, JSON.stringify(finalSaved));
   assert.equal(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS, 500);
 });
+
+test("live flush interval scales up with serialized transcript size while finish stays immediate", async () => {
+  const clock = fakeClock();
+  const memory = memorySink();
+  const recorder = new SubagentTranscriptRecorder({
+    runId: "run-scale",
+    task: "Stream large output.",
+    now: clock.now,
+    intervalMs: SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS,
+    sink: memory.sink,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  await settle();
+  const initialSaves = memory.saved.length;
+
+  recorder.messageStarted();
+  // Small transcript (< 64 KiB) flushes after 1x interval (500 ms).
+  recorder.textDelta("small update ");
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS - 1);
+  await settle();
+  assert.equal(memory.saved.length, initialSaves);
+  clock.advance(1);
+  await settle();
+  assert.equal(memory.saved.length, initialSaves + 1);
+
+  // Push serialized transcript over 64 KiB -> next live flush scales to 2x (1_000 ms).
+  recorder.textDelta(`${"a".repeat(70 * 1024)} `);
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+  const savesAfter64k = memory.saved.length;
+  recorder.textDelta("after-64k ");
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+  assert.equal(memory.saved.length, savesAfter64k, "64 KiB+ transcript waits 2x interval");
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+  assert.equal(memory.saved.length, savesAfter64k + 1);
+
+  // Push serialized transcript over 512 KiB across multiple messages -> next live flush scales to 6x (3_000 ms).
+  for (let index = 0; index < 3; index += 1) {
+    recorder.messageStarted();
+    recorder.textDelta(`${"b".repeat(190 * 1024)} `);
+  }
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS * 2);
+  await settle();
+  const savesAfter512k = memory.saved.length;
+  recorder.textDelta("after-512k ");
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS * 5);
+  await settle();
+  assert.equal(memory.saved.length, savesAfter512k, "512 KiB+ transcript waits 6x interval");
+  clock.advance(SUBAGENT_TRANSCRIPT_FLUSH_INTERVAL_MS);
+  await settle();
+  assert.equal(memory.saved.length, savesAfter512k + 1);
+
+  // Final flush does not wait for the scaled live interval.
+  recorder.textDelta("final-tail ");
+  await recorder.finish("completed");
+  assert.equal(memory.saved.length, savesAfter512k + 2);
+  assert.equal(memory.saved[memory.saved.length - 1]?.final, true);
+});

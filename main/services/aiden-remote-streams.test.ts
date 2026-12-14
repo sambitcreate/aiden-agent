@@ -3461,3 +3461,93 @@ test("revision 69: a phone's stream approval carries the command's plain words o
   });
   assert.equal(service.pendingApprovalForChat("chat-2")?.reading, undefined);
 });
+
+test("default live journal coalescing scales up as live stream bytes grow", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let writeCount = 0;
+  const service = new AidenRemoteStreamService({
+    now: () => 1_000,
+    cancel: () => true,
+    approve: () => true,
+    persist: async () => {
+      writeCount += 1;
+    },
+  });
+  const owner = service.create("device-1", "stream-1", "chat-1", "turn-1");
+  service.markRunning("device-1", "stream-1");
+  await service.settlePersistence();
+  const baseWrites = writeCount;
+
+  // Small live stream (< 256 KiB) coalesces at default 1_000 ms.
+  owner.owner.send("chat:delta", { delta: "small" });
+  t.mock.timers.tick(999);
+  await Promise.resolve();
+  assert.equal(writeCount, baseWrites);
+  t.mock.timers.tick(1);
+  await service.settlePersistence();
+  assert.equal(writeCount, baseWrites + 1);
+
+  // Grow live stream past 256 KiB, flush once, then verify the next delta coalesces at 2_000 ms.
+  owner.owner.send("chat:delta", { delta: "x".repeat(150_000) });
+  owner.owner.send("chat:reasoning-delta", { delta: "x".repeat(150_000) });
+  await service.settlePersistence();
+  const writesAt256k = writeCount;
+
+  owner.owner.send("chat:delta", { delta: "after-256k" });
+  t.mock.timers.tick(1_999);
+  await Promise.resolve();
+  assert.equal(writeCount, writesAt256k);
+  t.mock.timers.tick(1);
+  await service.settlePersistence();
+  assert.equal(writeCount, writesAt256k + 1);
+
+  // Grow live stream past 1 MiB, flush once, then verify the next delta coalesces at 4_000 ms.
+  for (let index = 0; index < 5; index += 1) {
+    owner.owner.send(index % 2 === 0 ? "chat:delta" : "chat:reasoning-delta", {
+      delta: "y".repeat(170_000),
+    });
+  }
+  await service.settlePersistence();
+  const writesAt1m = writeCount;
+
+  owner.owner.send("chat:delta", { delta: "after-1m" });
+  t.mock.timers.tick(3_999);
+  await Promise.resolve();
+  assert.equal(writeCount, writesAt1m);
+  t.mock.timers.tick(1);
+  await service.settlePersistence();
+  assert.equal(writeCount, writesAt1m + 1);
+});
+
+test("AidenRemoteStreamJournal persists live and archive files and restores merged state", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-remote-journal-"));
+  try {
+    const journal = new AidenRemoteStreamJournal("aiden-remote-streams-v1.json", () => dir);
+    const liveOnly = new AidenRemoteStreamService({
+      now: () => 1_000,
+      cancel: () => true,
+      approve: () => true,
+      persist: (write) => journal.save(write),
+      persistCoalesceMs: 0,
+    });
+    const owner = liveOnly.create("device-1", "stream-1", "chat-1", "turn-1");
+    liveOnly.markRunning("device-1", "stream-1");
+    owner.owner.send("chat:delta", { delta: "streaming" });
+    await liveOnly.settlePersistence();
+
+    const restoredLive = await journal.load();
+    assert.equal(restoredLive.streams.length, 1);
+    assert.equal(restoredLive.streams[0]?.state, "running");
+
+    owner.owner.send("chat:done", {
+      chat: { messages: [{ id: "assistant-1", role: "assistant" }] },
+    });
+    await liveOnly.settlePersistence();
+
+    const restoredDone = await journal.load();
+    assert.equal(restoredDone.streams.length, 1);
+    assert.equal(restoredDone.streams[0]?.state, "done");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
