@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
+import { IncomingMessage } from "node:http";
 import https from "node:https";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import os from "node:os";
@@ -223,6 +224,19 @@ test("a timed-out or cancelled request closes a connection stuck in the TLS hand
 });
 
 test("a truncated response settles immediately as unavailable", async (t) => {
+  // Node 22 still emits deprecated 'aborted' and ECONNRESET events on client responses.
+  // Hide them so only the migrated 'close' handler can settle the truncated response early.
+  const originalEmit = IncomingMessage.prototype.emit;
+  t.mock.method(
+    IncomingMessage.prototype,
+    "emit",
+    function (this: IncomingMessage, event: string | symbol, ...args: unknown[]) {
+      if ((this as IncomingMessage & { statusCode?: number }).statusCode !== undefined) {
+        if (event === "aborted" || event === "error") return false;
+      }
+      return originalEmit.call(this, event, ...args);
+    },
+  );
   const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-bootstrap-truncated-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });

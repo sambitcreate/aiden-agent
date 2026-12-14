@@ -60,6 +60,19 @@ function barrier() {
     },
   };
 }
+async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 function service() {
   let effects = 0,
     ready = true;
@@ -490,13 +503,19 @@ test("normative peer schemas are closed and restrict final markers, notification
   );
 });
 
-test("disconnect during authentication or after body read cancels peer mutations without effects", async (t) => {
+test("disconnect during authentication or after body read cancels peer reads and mutations without effects", async (t) => {
   const f = service();
   let authBlock: ReturnType<typeof barrier> | undefined;
   let closeResolved!: () => void;
   let responseClosed = new Promise<void>((resolve) => {
     closeResolved = resolve;
   });
+  let settingsCalls = 0;
+  const originalSettings = f.port.settings;
+  f.port.settings = async (botId) => {
+    settingsCalls++;
+    return originalSettings(botId);
+  };
   let mutateSignal: AbortSignal | undefined;
   let mutateCalls = 0;
   const originalMutate = f.port.mutate;
@@ -548,19 +567,25 @@ test("disconnect during authentication or after body read cancels peer mutations
   );
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const send = (signal: AbortSignal) =>
-    fetch(`http://127.0.0.1:${address.port}/api/aiden/v1${base}/peers`, {
-      method: "POST",
+  const send = (
+    signal: AbortSignal,
+    requestPath = `${base}/peers`,
+    options: { method?: string; body?: unknown } = {},
+  ) =>
+    fetch(`http://127.0.0.1:${address.port}/api/aiden/v1${requestPath}`, {
+      method: options.method ?? (options.body === undefined ? "GET" : "POST"),
       signal,
       headers: {
         authorization: `Bearer ${"p".repeat(43)}`,
         "aiden-protocol-version": "1",
-        "content-type": "application/json",
+        ...(options.body === undefined ? {} : { "content-type": "application/json" }),
       },
-      body: JSON.stringify(fixture.approve),
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     }).catch(() => undefined);
 
   // 1. Disconnect while initial authentication is in flight (before botPeers attaches close listener).
+  // A GET is used because an aborted POST would already fail while draining the body, masking a
+  // missing immediate disconnect check; reading the settings would expose that regression.
   authBlock = barrier();
   const authAbort = new AbortController();
   const duringAuth = send(authAbort.signal);
@@ -570,6 +595,7 @@ test("disconnect during authentication or after body read cancels peer mutations
   await responseClosed;
   authBlock.release();
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settingsCalls, 0);
   assert.equal(mutateCalls, 0);
   assert.equal(f.effects, 0);
 
@@ -580,7 +606,10 @@ test("disconnect during authentication or after body read cancels peer mutations
     closeResolved = resolve;
   });
   const bodyAbort = new AbortController();
-  const afterBody = send(bodyAbort.signal);
+  const afterBody = send(bodyAbort.signal, `${base}/peers`, {
+    method: "POST",
+    body: fixture.approve,
+  });
   await mutateBlock.entered;
   assert.ok(mutateSignal);
   assert.equal(mutateSignal.aborted, false);
@@ -589,8 +618,11 @@ test("disconnect during authentication or after body read cancels peer mutations
   );
   bodyAbort.abort();
   await afterBody;
-  await aborted;
-  mutateBlock.release();
+  try {
+    await withTimeout(aborted, 1_000, "peer mutation lifetime was not aborted within 1 second");
+  } finally {
+    mutateBlock.release();
+  }
   await responseClosed;
   assert.equal(mutateSignal.aborted, true);
   assert.equal(mutateCalls, 1);

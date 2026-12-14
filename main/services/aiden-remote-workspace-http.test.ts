@@ -269,9 +269,9 @@ test("project cloning is desktop-only, requires folder browsing, and cancels wit
   });
   const server = createServer(handler);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
+  t.after(async () => {
     server.closeAllConnections();
-    server.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -313,7 +313,7 @@ test("project cloning is desktop-only, requires folder browsing, and cancels wit
   assert.equal(calls, 1);
 });
 
-test("project cloning cancels immediately when client disconnects during authentication after body read", async (t) => {
+test("project cloning cancels its controller when authentication resolves after the client disconnected", async (t) => {
   let enterAuth!: () => void;
   const authEntered = new Promise<void>((resolve) => {
     enterAuth = resolve;
@@ -322,6 +322,7 @@ test("project cloning cancels immediately when client disconnects during authent
   const authHeld = new Promise<void>((resolve) => {
     releaseAuth = resolve;
   });
+  let holdAuth = false;
   let closeResolved!: () => void;
   const responseClosed = new Promise<void>((resolve) => {
     closeResolved = resolve;
@@ -331,6 +332,7 @@ test("project cloning cancels immediately when client disconnects during authent
   const created = new Promise<void>((resolve) => {
     createEntered = resolve;
   });
+  let calls = 0;
   const handler = createAidenRemoteRequestHandler({
     instanceId: "instance",
     displayName: () => "Host",
@@ -346,8 +348,10 @@ test("project cloning cancels immediately when client disconnects during authent
     devices: {
       acquireDeviceAuthorization: () => () => undefined,
       authenticate: async () => {
-        enterAuth();
-        await authHeld;
+        if (holdAuth) {
+          enterAuth();
+          await authHeld;
+        }
         return {
           id: "device",
           type: "mac",
@@ -367,6 +371,19 @@ test("project cloning cancels immediately when client disconnects during authent
       },
       remove: async () => undefined,
       create: async (_device, _key, _input, signal) => {
+        if (calls++ === 0) {
+          return {
+            id: "workspace-clone",
+            name: "Widget",
+            permission: "ask" as const,
+            memoryEnabled: true,
+            hasFolder: true,
+            isManagedWorktree: false,
+            createdAt: new Date(1).toISOString(),
+            updatedAt: new Date(1).toISOString(),
+            revision: `rev_${"a".repeat(43)}`,
+          };
+        }
         captured = signal;
         createEntered();
         throw new Error("cancelled");
@@ -374,32 +391,61 @@ test("project cloning cancels immediately when client disconnects during authent
     },
   });
   const server = createServer((req, res) => {
-    res.once("close", () => closeResolved());
+    let bodyClosed = false;
+    req.once("close", () => {
+      bodyClosed = true;
+    });
+    Object.defineProperty(req, "aborted", {
+      configurable: true,
+      get() {
+        // Node's own stream teardown reads aborted while closing the drained body; only a
+        // later read from the request handler is the deprecated property access under test.
+        if (bodyClosed) throw new Error("Deprecated request.aborted must not be read.");
+        return false;
+      },
+      set() {},
+    });
+    res.once("close", () => {
+      if (req.headers["idempotency-key"] === "clone-auth-disconnect") closeResolved();
+    });
     void handler(req, res);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => {
+  t.after(async () => {
     server.closeAllConnections();
-    server.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
+  const endpoint = `http://127.0.0.1:${address.port}/api/aiden/v1/workspaces`;
+  const requestHeaders = {
+    authorization: `Bearer ${"a".repeat(43)}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  const body = JSON.stringify({
+    mode: "clone",
+    selection: `sel_${"a".repeat(43)}`,
+    url: "https://example.invalid/widget.git",
+    files: [],
+  });
+
+  // A complete clone must not consult the deprecated request.aborted property.
+  const completed = await fetch(endpoint, {
+    method: "POST",
+    headers: { ...requestHeaders, "idempotency-key": "clone-completed-request" },
+    body,
+  });
+  assert.equal(completed.status, 201, await completed.clone().text());
+  await completed.text();
+
+  holdAuth = true;
   const controller = new AbortController();
-  const pending = fetch(`http://127.0.0.1:${address.port}/api/aiden/v1/workspaces`, {
+  const pending = fetch(endpoint, {
     method: "POST",
     signal: controller.signal,
-    headers: {
-      authorization: `Bearer ${"a".repeat(43)}`,
-      "aiden-protocol-version": "1",
-      "idempotency-key": "clone-auth-disconnect",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      mode: "clone",
-      selection: `sel_${"a".repeat(43)}`,
-      url: "https://example.invalid/widget.git",
-      files: [],
-    }),
+    headers: { ...requestHeaders, "idempotency-key": "clone-auth-disconnect" },
+    body,
   }).catch(() => undefined);
   await authEntered;
   controller.abort();
@@ -407,5 +453,6 @@ test("project cloning cancels immediately when client disconnects during authent
   await responseClosed;
   releaseAuth();
   await created;
+  assert.equal(calls, 2);
   assert.equal(captured?.aborted, true);
 });

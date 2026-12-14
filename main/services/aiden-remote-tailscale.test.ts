@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createSocket } from "node:dgram";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, IncomingMessage } from "node:http";
 import { createServer } from "node:net";
 import test from "node:test";
 import {
@@ -1198,6 +1198,20 @@ test("a busy route lock closes every socket whose bind failed", async () => {
 });
 
 test("loopback health probe treats a truncated response as stale without waiting for timeout", async (t) => {
+  // Node 22 still emits deprecated 'aborted' and ECONNRESET events on client responses.
+  // Hide them for this test so only the 'close' handler's incomplete-response check can explain
+  // settling before HEALTH_TIMEOUT_MS (800 ms).
+  const originalEmit = IncomingMessage.prototype.emit;
+  t.mock.method(
+    IncomingMessage.prototype,
+    "emit",
+    function (this: IncomingMessage, event: string | symbol, ...args: unknown[]) {
+      if ((this as IncomingMessage & { statusCode?: number }).statusCode !== undefined) {
+        if (event === "aborted" || event === "error") return false;
+      }
+      return originalEmit.call(this, event, ...args);
+    },
+  );
   const healthServer = createHttpServer((_request, response) => {
     response.writeHead(200, {
       "content-type": "application/json",
@@ -1245,5 +1259,8 @@ test("loopback health probe treats a truncated response as stale without waiting
   const controller = new IsolatedTailscaleController(runner);
   const started = Date.now();
   assert.deepEqual(await controller.assessRoute(target), { state: "other_aiden_stale" });
-  assert.ok(Date.now() - started < 1_000);
+  assert.ok(
+    Date.now() - started < 400,
+    "truncated health response must settle well before the 800 ms timeout",
+  );
 });

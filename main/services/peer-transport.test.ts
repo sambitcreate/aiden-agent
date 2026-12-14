@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import https from "node:https";
-import type { ServerResponse } from "node:http";
+import { IncomingMessage, type ServerResponse } from "node:http";
 import { X509Certificate } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -772,7 +772,43 @@ test("transport diagnoses fixed OS codes without forwarding error text", () => {
   assert.equal(peerConnectionFailure(new Error("ECONNREFUSED private")), "unreachable");
 });
 
+async function rejectsWithin(
+  promise: Promise<unknown>,
+  ms: number,
+  what: string,
+): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(
+        (value) => {
+          throw new Error(`${what} resolved unexpectedly with ${JSON.stringify(value)}`);
+        },
+        (error: unknown) => error,
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${what} did not settle within ${ms} ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 test("truncated error, JSON, and SSE responses settle immediately with transport errors", async (t) => {
+  // Node 22 still emits deprecated 'aborted' and ECONNRESET events on client responses.
+  // Hide them so only the migrated 'close' handler can settle each truncated response early.
+  const originalEmit = IncomingMessage.prototype.emit;
+  t.mock.method(
+    IncomingMessage.prototype,
+    "emit",
+    function (this: IncomingMessage, event: string | symbol, ...args: unknown[]) {
+      if ((this as IncomingMessage & { statusCode?: number }).statusCode !== undefined) {
+        if (event === "aborted" || event === "error") return false;
+      }
+      return originalEmit.call(this, event, ...args);
+    },
+  );
   const directory = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-truncated-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const identity = await loadOrCreateAidenRemoteTlsIdentity({ directory });
@@ -826,32 +862,29 @@ test("truncated error, JSON, and SSE responses settle immediately with transport
     serverSpkiSha256: identity.serverSpkiSha256,
     caCertificateDerBase64: new X509Certificate(identity.caCertificate).raw.toString("base64"),
   });
-  await assert.rejects(
+  const envelopeError = await rejectsWithin(
     client.json({ path: "/truncated-error", timeoutMs: 5_000 }),
-    (error: unknown) => {
-      assert.ok(error instanceof PeerTransportError);
-      assert.equal(error.code, "request_failed");
-      assert.equal(error.status, 503);
-      assert.equal(error.remote, undefined);
-      return true;
-    },
+    1_000,
+    "truncated error response",
   );
-  await assert.rejects(
+  assert.ok(envelopeError instanceof PeerTransportError);
+  assert.equal(envelopeError.code, "request_failed");
+  assert.equal(envelopeError.status, 503);
+  assert.equal(envelopeError.remote, undefined);
+  const jsonError = await rejectsWithin(
     client.json({ path: "/truncated-json", timeoutMs: 5_000 }),
-    (error: unknown) => {
-      assert.ok(error instanceof PeerTransportError);
-      assert.equal(error.code, "unavailable");
-      return true;
-    },
+    1_000,
+    "truncated JSON response",
   );
+  assert.ok(jsonError instanceof PeerTransportError);
+  assert.equal(jsonError.code, "unavailable");
   const frames: string[] = [];
-  await assert.rejects(
+  const sseError = await rejectsWithin(
     client.events({ path: "/truncated-sse", timeoutMs: 5_000 }, (frame) => frames.push(frame)),
-    (error: unknown) => {
-      assert.ok(error instanceof PeerTransportError);
-      assert.equal(error.code, "unavailable");
-      return true;
-    },
+    1_000,
+    "truncated SSE response",
   );
+  assert.ok(sseError instanceof PeerTransportError);
+  assert.equal(sseError.code, "unavailable");
   assert.deepEqual(frames, ["data: partial"]);
 });
