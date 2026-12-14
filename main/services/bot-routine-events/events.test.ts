@@ -1819,3 +1819,104 @@ test("an owner that isn't a Bot gets the same gap, dedupe and replay under its o
     "task:b's receipt is untouched",
   );
 });
+
+test("BotEventRoutineStore coalesces no_change watch heartbeats for 30 minutes while enforcing guards and invalidation", async () => {
+  let now = Date.UTC(2026, 10, 10, 12, 0, 0);
+  let renames = 0;
+  const store = createBotEventRoutineStore({
+    profileDir: fixedProfile(),
+    now: () => now,
+    io: {
+      rename: async (from, to) => {
+        renames += 1;
+        await (await import("node:fs/promises")).rename(from, to);
+      },
+    },
+  });
+  const { routine } = await store.create("bot-heartbeat", {
+    name: "Status",
+    prompt: "Report outages.",
+    trigger: {
+      kind: "watch",
+      source: { type: "url", url: "https://example.com" },
+      everyMinutes: 5,
+    },
+  });
+  await store.mutate("bot-heartbeat", routine.id, (current) => ({
+    next: {
+      ...current,
+      watch: {
+        failures: 0,
+        hash: "h1",
+        lastResult: "no_change",
+        lastCheckAt: now,
+        nextCheckAt: now + 5 * MIN,
+      },
+    },
+    result: undefined,
+  }));
+  const writesAfterBaseline = renames;
+
+  // Four 5-minute no_change heartbeats (20 minutes total) stay in memory.
+  for (let i = 1; i <= 4; i += 1) {
+    now += 5 * MIN;
+    await store.mutate("bot-heartbeat", routine.id, (current) => ({
+      next: {
+        ...current,
+        watch: {
+          ...current.watch!,
+          lastCheckAt: now,
+          nextCheckAt: now + 5 * MIN,
+        },
+      },
+      result: undefined,
+    }));
+  }
+  assert.equal(renames, writesAfterBaseline, "no_change heartbeats within 30 min do not rewrite");
+  assert.equal((await store.list("bot-heartbeat"))[0]?.watch?.nextCheckAt, now + 5 * MIN);
+
+  // Guard still rejects a coalesced heartbeat when revoked.
+  now += 5 * MIN;
+  await assert.rejects(
+    store.mutate(
+      "bot-heartbeat",
+      routine.id,
+      (current) => ({
+        next: {
+          ...current,
+          watch: { ...current.watch!, lastCheckAt: now, nextCheckAt: now + 5 * MIN },
+        },
+        result: undefined,
+      }),
+      {
+        beforePublish: async () => {
+          throw new Error("revoked-authority");
+        },
+        assertCurrent: () => undefined,
+      },
+    ),
+    /revoked-authority/u,
+  );
+  assert.equal(
+    (await store.list("bot-heartbeat"))[0]?.watch?.nextCheckAt,
+    now,
+    "revoked heartbeat must not advance in-memory timestamps",
+  );
+
+  // Reaching 30 minutes flushes to disk again.
+  now += 5 * MIN;
+  await store.mutate("bot-heartbeat", routine.id, (current) => ({
+    next: {
+      ...current,
+      watch: { ...current.watch!, lastCheckAt: now, nextCheckAt: now + 5 * MIN },
+    },
+    result: undefined,
+  }));
+  assert.equal(renames, writesAfterBaseline + 1, "heartbeat at 30 minutes persists");
+
+  // Updating the routine invalidates coalesced state cleanly.
+  await store.update("bot-heartbeat", routine.id, { name: "Status Renamed" });
+  assert.equal((await store.list("bot-heartbeat"))[0]?.name, "Status Renamed");
+  await store.remove("bot-heartbeat", routine.id);
+  assert.deepEqual(await store.list("bot-heartbeat"), []);
+});

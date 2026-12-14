@@ -65,6 +65,12 @@ export interface DataStoreOptions<T> {
    * `false`, since for them a rescue copy would only litter.
    */
   preserveCorruptFile?: boolean;
+  /**
+   * Flush the staged file and parent directory with `fsync`. Defaults to true.
+   * Turn it off only for regenerable caches or ephemeral UI state where a
+   * stale-but-whole file after power loss is acceptable.
+   */
+  fsync?: boolean;
   /** Normalize valid JSON whose runtime shape does not match the typed store. */
   normalize?: (value: unknown) => T;
   /** Report whether valid JSON is safe to persist after normalization. */
@@ -541,13 +547,29 @@ export class DataStore<T> {
       throw new DataStoreUnsafeWriteError();
     }
     const serialized = `${this.options.compact ? JSON.stringify(data) : JSON.stringify(data, null, 2)}\n`;
-    if (
-      this.options.maxBytes !== undefined &&
-      Buffer.byteLength(serialized, "utf8") > this.options.maxBytes
-    ) {
+    const serializedBytes = Buffer.from(serialized, "utf-8");
+    if (this.options.maxBytes !== undefined && serializedBytes.length > this.options.maxBytes) {
       throw new DataStoreUnsafeWriteError();
     }
+    const hasPublishHooks =
+      this.options.beforeWritePublish !== undefined || this.options.afterWritePublish !== undefined;
     await this.options.beforeAccess?.(this.ownedPublicationPaths);
+    if (!isCurrent()) throw new Error("The renderer document is no longer active.");
+    // Skip staging, fsync, and rename when the last observed on-disk bytes are
+    // already identical and no external-change or publish hooks need to run.
+    if (
+      !this.corrupt &&
+      !this.unsafe &&
+      !this.options.rejectExternalChanges &&
+      !hasPublishHooks &&
+      this.diskSnapshot !== null &&
+      this.diskSnapshot !== undefined &&
+      serializedBytes.equals(this.diskSnapshot)
+    ) {
+      this.cache = data;
+      if (receipt) receipt.state = "published";
+      return;
+    }
     const destination = await this.getFilePath();
     if (this.options.preserveCorruptFile !== false) {
       // `corrupt` is only assessed by load(). update() always loads first, but a
@@ -556,6 +578,7 @@ export class DataStore<T> {
       if (this.cache === null) await this.load();
       if (this.corrupt) await this.preserveCorrupt(destination);
     }
+    const durable = this.options.fsync !== false || this.options.rejectExternalChanges === true;
     const staged = path.join(
       path.dirname(destination),
       `.${path.basename(destination)}.${randomUUID()}.tmp`,
@@ -568,20 +591,17 @@ export class DataStore<T> {
         this.options.fileMode === undefined ? 0o666 : this.options.fileMode,
       );
       try {
-        await stagedHandle.writeFile(serialized, "utf-8");
+        await stagedHandle.writeFile(serializedBytes);
         if (this.options.fileMode !== undefined) {
           await stagedHandle.chmod(this.options.fileMode);
         }
-        await stagedHandle.sync();
+        if (durable) await stagedHandle.sync();
       } finally {
         await stagedHandle.close();
       }
       if (!isCurrent()) throw new Error("The renderer document is no longer active.");
       // Only the publish hooks read the predecessor, so stores without hooks
       // skip a deep clone of the whole document on every write.
-      const hasPublishHooks =
-        this.options.beforeWritePublish !== undefined ||
-        this.options.afterWritePublish !== undefined;
       const previous = !hasPublishHooks || this.cache === null ? null : structuredClone(this.cache);
       this.options.beforeWritePublish?.(previous, data);
       // Publish the in-memory view in the same synchronous turn as the durable
@@ -593,7 +613,7 @@ export class DataStore<T> {
       // revert the published file (or fail every later protected write).
       const commitPublished = () => {
         this.cache = data;
-        this.diskSnapshot = Buffer.from(serialized, "utf-8");
+        this.diskSnapshot = serializedBytes;
         this.corrupt = false;
         this.unsafe = false;
       };
@@ -605,7 +625,7 @@ export class DataStore<T> {
         await fs.rename(staged, destination);
         if (receipt) receipt.state = "published";
         commitPublished();
-        await this.syncDirectory(path.dirname(destination));
+        if (durable) await this.syncDirectory(path.dirname(destination));
       }
       this.options.afterWritePublish?.(previous, data);
     } finally {

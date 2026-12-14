@@ -20,6 +20,7 @@ import {
 
 export const DIAGNOSTIC_HEALTH_VERSION = 1 as const;
 export const MAX_DIAGNOSTIC_HEALTH_DAYS = 90;
+const DIAGNOSTIC_HEALTH_FLUSH_MS = 30_000;
 
 export interface DiagnosticHealthCount {
   area: DiagnosticArea;
@@ -181,7 +182,7 @@ function persistSoon(): void {
   timer = setTimeout(() => {
     timer = null;
     void flushDiagnosticHealth();
-  }, 1_000);
+  }, DIAGNOSTIC_HEALTH_FLUSH_MS);
   timer.unref?.();
 }
 
@@ -275,7 +276,6 @@ export async function flushDiagnosticHealth(timeoutMs?: number): Promise<boolean
             throw new Error("Invalid diagnostic health temporary file.");
           await handle.writeFile(snapshot, "utf8");
           await handle.chmod(0o600);
-          await handle.sync();
         } finally {
           await handle.close();
         }

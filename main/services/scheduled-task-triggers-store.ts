@@ -12,6 +12,7 @@
 // change a watch already saw.
 
 import { createHash, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { BotRoutineTrigger } from "../../renderer/shared/bot-routine-trigger.js";
 import {
   BOT_ROUTINE_EVENT_LIMITS,
@@ -786,43 +787,120 @@ export function createScheduledTaskTriggerStore(
     trigger?.kind === "webhook" || (trigger?.kind === "watch" && trigger.source.type === "script");
 
   /** Reconcile every trigger task's bookkeeping with the saved tasks; drop what belongs to no task. */
+  const WATCH_HEARTBEAT_PERSIST_INTERVAL_MS = 5 * 60_000;
+  const ephemeralWatchChecks = new Map<
+    string,
+    { fingerprint: string; lastCheckAt?: number; nextCheckAt?: number; persistedAt: number }
+  >();
+
+  function isWatchHeartbeatOnlyChange(before: TaskTriggerBook, after: TaskTriggerBook): boolean {
+    if (!before.watch || !after.watch) return false;
+    if (before.watch.lastResult !== "no_change" || after.watch.lastResult !== "no_change") {
+      return false;
+    }
+    if (
+      (before.watch.lastCheckAt !== undefined && after.watch.lastCheckAt === undefined) ||
+      (before.watch.nextCheckAt !== undefined && after.watch.nextCheckAt === undefined)
+    ) {
+      return false;
+    }
+    const stripTimestamps = (book: TaskTriggerBook) => {
+      if (!book.watch) return book;
+      const { lastCheckAt: _last, nextCheckAt: _next, ...restWatch } = book.watch;
+      return { ...book, watch: restWatch };
+    };
+    return isDeepStrictEqual(stripTimestamps(before), stripTimestamps(after));
+  }
+
+  function applyEphemeralWatchCheck(id: string, book: TaskTriggerBook): TaskTriggerBook {
+    const cached = ephemeralWatchChecks.get(id);
+    if (!cached || cached.fingerprint !== book.fingerprint || !book.watch) return book;
+    return {
+      ...book,
+      watch: {
+        ...book.watch,
+        ...(cached.lastCheckAt !== undefined ? { lastCheckAt: cached.lastCheckAt } : {}),
+        ...(cached.nextCheckAt !== undefined ? { nextCheckAt: cached.nextCheckAt } : {}),
+      },
+    };
+  }
+
+  function reconcileBooks(
+    stored: Record<string, unknown>,
+    tasks: readonly TriggerTask[],
+    now: number,
+  ): {
+    next: Record<string, TaskTriggerBook>;
+    routines: Map<string, TaskTriggerRoutine>;
+    released: string[];
+    clearedEphemeralIds: string[];
+    changed: boolean;
+  } {
+    const next: Record<string, TaskTriggerBook> = {};
+    const routines = new Map<string, TaskTriggerRoutine>();
+    const released: string[] = [];
+    const clearedEphemeralIds: string[] = [];
+    let changed = false;
+    for (const task of tasks) {
+      const parsed = parseBook(stored[task.id]);
+      const previous = parsed ? applyEphemeralWatchCheck(task.id, parsed) : undefined;
+      const book = reconcileTaskTriggerBook(previous, task, now);
+      if (!parsed || parsed.fingerprint !== book.fingerprint) {
+        changed = true;
+      }
+      if (parsed && parsed.fingerprint !== book.fingerprint) {
+        clearedEphemeralIds.push(task.id);
+        const before = parseFingerprint(parsed.fingerprint).trigger;
+        const linkGone = before?.kind === "webhook" && task.trigger.kind !== "webhook";
+        const scriptGone =
+          before?.kind === "watch" &&
+          before.source.type === "script" &&
+          !(task.trigger.kind === "watch" && task.trigger.source.type === "script");
+        if (linkGone || scriptGone) released.push(task.id);
+      }
+      // Keep the disk book unchanged when only in-memory watch timestamps were overlaid.
+      const persistedBook = parsed && parsed.fingerprint === book.fingerprint ? parsed : book;
+      next[task.id] = persistedBook;
+      routines.set(task.id, routineOf(task, book));
+    }
+    for (const [id, value] of Object.entries(stored)) {
+      const book = parseBook(value);
+      if (!next[id]) {
+        changed = true;
+        clearedEphemeralIds.push(id);
+        if (book && leavesSomething(parseFingerprint(book.fingerprint).trigger)) released.push(id);
+      }
+    }
+    return { next, routines, released, clearedEphemeralIds, changed };
+  }
+
   async function load(): Promise<Map<string, TaskTriggerRoutine>> {
     const tasks = (await dependencies.tasks()).filter(isTriggerTask);
-    const released: string[] = [];
-    const routines = await dependencies.persistence.update((draft) => {
-      const record =
-        draft && typeof draft === "object" && !Array.isArray(draft)
-          ? (draft as Record<string, unknown>)
-          : {};
-      const stored = books(record);
-      const now = dependencies.now();
-      const next: Record<string, TaskTriggerBook> = {};
-      const routines = new Map<string, TaskTriggerRoutine>();
-      for (const task of tasks) {
-        const previous = parseBook(stored[task.id]);
-        const book = reconcileTaskTriggerBook(previous, task, now);
-        if (previous && previous.fingerprint !== book.fingerprint) {
-          const before = parseFingerprint(previous.fingerprint).trigger;
-          const linkGone = before?.kind === "webhook" && task.trigger.kind !== "webhook";
-          const scriptGone =
-            before?.kind === "watch" &&
-            before.source.type === "script" &&
-            !(task.trigger.kind === "watch" && task.trigger.source.type === "script");
-          if (linkGone || scriptGone) released.push(task.id);
-        }
-        next[task.id] = book;
-        routines.set(task.id, routineOf(task, book));
-      }
-      for (const [id, value] of Object.entries(stored)) {
-        const book = parseBook(value);
-        if (!next[id] && book && leavesSomething(parseFingerprint(book.fingerprint).trigger))
-          released.push(id);
-      }
-      record.version = 1;
-      record.tasks = next;
-      tokenIndex = indexFrom(next);
-      return routines;
-    });
+    const existing = await dependencies.persistence.load();
+    const record =
+      existing && typeof existing === "object" && !Array.isArray(existing)
+        ? (existing as Record<string, unknown>)
+        : {};
+    const stored = books(record);
+    const now = dependencies.now();
+    const { next, routines, released, clearedEphemeralIds, changed } = reconcileBooks(
+      stored,
+      tasks,
+      now,
+    );
+    const needsWrite = record.version !== 1 || changed;
+    if (needsWrite) {
+      await dependencies.persistence.update((draft) => {
+        const draftRecord =
+          draft && typeof draft === "object" && !Array.isArray(draft)
+            ? (draft as Record<string, unknown>)
+            : {};
+        draftRecord.version = 1;
+        draftRecord.tasks = next;
+      });
+    }
+    for (const id of clearedEphemeralIds) ephemeralWatchChecks.delete(id);
+    tokenIndex = indexFrom(next);
     for (const id of released) dependencies.released?.(id);
     return routines;
   }
@@ -880,6 +958,38 @@ export function createScheduledTaskTriggerStore(
           // held stays tied to it until the person turns the task back on.
           fingerprint = triggerFingerprint({ ...current.task, enabled: false });
         }
+        const now = dependencies.now();
+        const existing = await dependencies.persistence.load();
+        const existingRecord =
+          existing && typeof existing === "object" && !Array.isArray(existing)
+            ? (existing as Record<string, unknown>)
+            : {};
+        const existingBase = parseBook(books(existingRecord)[id]);
+        if (existingBase) {
+          const candidate = bookOf(
+            next,
+            fingerprint ? { ...existingBase, fingerprint } : existingBase,
+          );
+          const cached = ephemeralWatchChecks.get(id);
+          const lastPersistedAt = cached?.persistedAt ?? existingBase.watch?.lastCheckAt ?? 0;
+          if (
+            !fingerprint &&
+            isWatchHeartbeatOnlyChange(existingBase, candidate) &&
+            now >= lastPersistedAt &&
+            now - lastPersistedAt < WATCH_HEARTBEAT_PERSIST_INTERVAL_MS
+          ) {
+            ephemeralWatchChecks.set(id, {
+              fingerprint: candidate.fingerprint,
+              lastCheckAt: candidate.watch?.lastCheckAt,
+              nextCheckAt: candidate.watch?.nextCheckAt,
+              persistedAt: lastPersistedAt,
+            });
+            return result;
+          }
+        }
+        let persistedWatch:
+          | { fingerprint: string; lastCheckAt?: number; nextCheckAt?: number }
+          | undefined;
         await dependencies.persistence.update((draft) => {
           const record =
             draft && typeof draft === "object" && !Array.isArray(draft)
@@ -888,10 +998,23 @@ export function createScheduledTaskTriggerStore(
           const stored = books(record);
           const base = parseBook(stored[id]);
           if (!base) return;
-          stored[id] = bookOf(next, fingerprint ? { ...base, fingerprint } : base);
+          const updated = bookOf(next, fingerprint ? { ...base, fingerprint } : base);
+          stored[id] = updated;
           record.version = 1;
           record.tasks = stored;
+          if (updated.watch) {
+            persistedWatch = {
+              fingerprint: updated.fingerprint,
+              lastCheckAt: updated.watch.lastCheckAt,
+              nextCheckAt: updated.watch.nextCheckAt,
+            };
+          }
         });
+        if (persistedWatch) {
+          ephemeralWatchChecks.set(id, { ...persistedWatch, persistedAt: now });
+        } else {
+          ephemeralWatchChecks.delete(id);
+        }
         return result;
       });
     },
@@ -1031,6 +1154,7 @@ export function createScheduledTaskTriggerStore(
             watch: { failures: 0, nextCheckAt: dependencies.now() },
           };
         });
+        ephemeralWatchChecks.delete(id);
         return true;
       });
     },

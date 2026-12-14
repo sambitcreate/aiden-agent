@@ -44,7 +44,12 @@ async function checkStateDir(): Promise<string> {
 }
 
 const triggerStore = createScheduledTaskTriggerStore({
-  persistence: new DataStore<unknown>(SCHEDULED_TASK_TRIGGERS_FILE, { version: 1, tasks: {} }),
+  persistence: new DataStore<unknown>(
+    SCHEDULED_TASK_TRIGGERS_FILE,
+    { version: 1, tasks: {} },
+    undefined,
+    { compact: true },
+  ),
   tasks: () => scheduleStore.list(),
   pauseTask: async (taskId, reason, afterFailures) => {
     await scheduleStore.updateRuntime(taskId, {

@@ -196,3 +196,48 @@ test("DataStore.load coalesces concurrent beforeAccess checks on cache hits", as
   assert.equal((await store.load()).value, 7);
   assert.equal(accessCalls, 3);
 });
+
+test("DataStore.update skips disk writes when the serialized document is unchanged", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-noop-");
+  const file = path.join(root, "state.json");
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("state.json", { count: 0 }, () => root, {
+    compact: true,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+  });
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  const firstIno = (await fs.stat(file)).ino;
+  assert.equal(dirSyncs, 1);
+
+  await store.update(() => undefined);
+  assert.equal((await fs.stat(file)).ino, firstIno, "no-op update must not replace the file");
+  assert.equal(dirSyncs, 1, "no-op update must not fsync the directory");
+
+  await store.update((draft) => {
+    draft.count = 2;
+  });
+  assert.equal(dirSyncs, 2);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 2 });
+});
+
+test("DataStore with fsync: false writes atomically without directory fsyncs", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-nofsync-");
+  const file = path.join(root, "cache.json");
+  let dirSyncs = 0;
+  const store = new DataStore<{ ok: boolean }>("cache.json", { ok: false }, () => root, {
+    compact: true,
+    fsync: false,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+    },
+  });
+  await store.update((draft) => {
+    draft.ok = true;
+  });
+  assert.equal(dirSyncs, 0);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { ok: true });
+});
