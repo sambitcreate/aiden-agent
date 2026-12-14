@@ -427,7 +427,7 @@ import { ASSISTANT_WORKSPACE_ID } from "../shared/assistant";
 import { isAppendReconciliationRequired } from "../shared/chat-message-contract";
 import { useAppendReconciliationRequired } from "../lib/append-reconciliation";
 import { isLocalProviderDeployment } from "../shared/provider-deployment";
-import type { ChatArtifactV1 } from "../shared/chat-artifacts";
+import { isChatHtmlArtifact, type ChatArtifactV1 } from "../shared/chat-artifacts";
 import { useAppCapabilities } from "../lib/app-capabilities";
 import { useAidenMcpChatProvenance } from "../lib/aiden-mcp";
 import {
@@ -1128,7 +1128,11 @@ export function ChatPane({ chatId }: { chatId: string }) {
   const btwViewRef = React.useRef<BtwLiveView | null>(null);
   const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   useCommandHandler("composer.focus", () => composerRef.current?.focus());
-  const [turnJump, setTurnJump] = React.useState<{ index: number; nonce: number } | null>(null);
+  const [turnJump, setTurnJump] = React.useState<{
+    chatId: string;
+    index: number;
+    nonce: number;
+  } | null>(null);
   // A new-chat entry point (⌘N, New Agent, the sidebar +, New chat in…) asks
   // the draft's composer for focus; it may mount a few frames after navigation.
   React.useEffect(() => {
@@ -1286,6 +1290,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
     setLateAnswerSending(false);
     setBtwView(null);
     setTodoSnapshot(null);
+    setTurnJump(null);
     decidingApprovalRef.current = null;
     setDecidingApprovalId(null);
   }, [chatId, liveTurnStore]);
@@ -4813,16 +4818,59 @@ export function ChatPane({ chatId }: { chatId: string }) {
     !(chat.isError && messages.length === 0) &&
     (messages.length > 0 || hasDisplayedStreamingText || Boolean(worktreeSend));
 
+  const liveTurnContextRef = React.useRef(liveTurnContext);
+  liveTurnContextRef.current = liveTurnContext;
+
   const turnDeckFindAdapter = React.useMemo(
     () =>
       isCardDeck
         ? {
-            getCards: () => buildTurnCards(messages),
+            getCards: () => {
+              const liveSnap = liveTurnStore.getSnapshot();
+              const layoutSnap = liveTurnStore.getListLayoutSnapshot();
+              const phaseSnap = liveTurnStore.getPhaseSnapshot();
+              const ctx = liveTurnContextRef.current;
+              const liveActive = Boolean(
+                layoutSnap.hasStreamingText ||
+                layoutSnap.streamingRowVisibleBase ||
+                layoutSnap.liveImageArtifactIdsKey ||
+                layoutSnap.hasVisualDrafts ||
+                phaseSnap.isStartingGeneration ||
+                ctx?.detachedActive ||
+                (ctx?.detachedContent !== null && ctx?.detachedContent !== undefined),
+              );
+              const liveContent = liveSnap.streamingText ?? ctx?.detachedContent ?? "";
+              const liveTimeline = liveSnap.generationTimeline ?? ctx?.detachedTimeline ?? null;
+              const liveArtifacts =
+                liveSnap.streamingArtifacts.length > 0
+                  ? liveSnap.streamingArtifacts
+                  : (ctx?.detachedArtifacts ?? []);
+              const liveUiVisuals =
+                liveSnap.streamingUiVisuals.length > 0
+                  ? liveSnap.streamingUiVisuals
+                  : (ctx?.detachedUiVisuals ?? []);
+              return buildTurnCards(messages, {
+                liveActive,
+                persistedHandoffMessageId: layoutSnap.persistedHandoffMessageId,
+                liveSearch: liveActive
+                  ? {
+                      content: liveContent,
+                      timeline: liveTimeline,
+                      uiVisuals: liveUiVisuals,
+                      htmlArtifacts: liveArtifacts.filter(isChatHtmlArtifact),
+                    }
+                  : undefined,
+              });
+            },
             onSelectTurnIndex: (index: number) =>
-              setTurnJump((current) => ({ index, nonce: (current?.nonce ?? 0) + 1 })),
+              setTurnJump((current) => ({
+                chatId,
+                index,
+                nonce: (current?.nonce ?? 0) + 1,
+              })),
           }
         : undefined,
-    [isCardDeck, messages],
+    [chatId, isCardDeck, liveTurnStore, messages],
   );
   const turnDeckForkSummary = React.useMemo(
     () =>
@@ -5430,9 +5478,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                   thinkingControl={
                     stopSetsEffort &&
                     !localReasoningVisibilitySupported ? undefined : stopSetsEffort ? (
-                      chatViewStyle === "cards" && showLocalModelReasoning ? undefined : (
-                        reasoningVisibilityControl
-                      )
+                      reasoningVisibilityControl
                     ) : googleThinkingSupported ? (
                       <ThinkingControl
                         level={ownLevelIn(googleThinkingLevels) ?? googleThinkingLevel}
@@ -5476,8 +5522,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                         disabledReason={thinkingDisabledReason}
                         onChange={(level) => void changeProviderThinking(level)}
                       />
-                    ) : localReasoningVisibilitySupported &&
-                      (chatViewStyle !== "cards" || !showLocalModelReasoning) ? (
+                    ) : localReasoningVisibilitySupported ? (
                       reasoningVisibilityControl
                     ) : undefined
                   }
@@ -5605,7 +5650,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     onOpenSubagent={environmentPanel.openSubagent}
                     onVisualPrompt={handleVisualPrompt}
                     visualFollowUpBusy={visualPromptBusy}
-                    jumpToTurn={turnJump}
+                    jumpToTurn={turnJump?.chatId === chatId ? turnJump : null}
                     onRetryUsageLimit={handleRetryUsageLimit}
                     readAloudMessageId={readAloudCandidateId}
                     failureActions={failureActions}

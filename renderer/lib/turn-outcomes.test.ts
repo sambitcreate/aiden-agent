@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   deriveTurnOutcomes,
+  extractFinalAnswer,
   normalizeWorkspaceRelativePath,
   resolveWorkingBubblePhase,
 } from "./turn-outcomes";
@@ -187,7 +188,7 @@ describe("deriveTurnOutcomes", () => {
 
     assert.deepEqual(
       outcomes.map((o) => o.kind),
-      ["issue", "diff", "image", "artifact", "subagent", "check"],
+      ["issue", "diff", "image", "file", "artifact", "subagent", "check"],
     );
     const check = outcomes.find((o) => o.kind === "check");
     assert.equal(check?.kind, "check");
@@ -276,5 +277,36 @@ describe("resolveWorkingBubblePhase", () => {
     );
     assert.equal(fromStep.label, "Waiting on your approval");
     assert.equal(fromStep.tone, "warning");
+  });
+});
+
+describe("extractFinalAnswer", () => {
+  it("keeps substantive pre-tool/pre-visual prose visible while suppressing brief filler", () => {
+    const intro = "Here is the breakdown:\n- Root cause in cache invalidation\n- Stale index leak";
+    const tail = "Updated the chart below.";
+    const timeline = makeTimeline([
+      makeToolStep("tool-1", "render_artifact", { contentOffset: intro.length }),
+    ]);
+
+    const extracted = extractFinalAnswer(`${intro}\n\n${tail}`, timeline, "", false);
+    assert.ok(extracted.finalContent.includes("Root cause in cache invalidation"));
+    assert.ok(extracted.finalContent.includes(tail));
+    assert.deepEqual(extracted.suppressedNarration, []);
+  });
+
+  it("keeps streaming prefix monotonic across tick 1 and tick 2 when tail begins with whitespace", () => {
+    const filler = "Let me check styles.css.";
+    const timeline = makeTimeline([
+      makeToolStep("tool-1", "read_file", { contentOffset: filler.length }),
+    ]);
+
+    const tick1 = extractFinalAnswer(`${filler}\n\n  Hello`, timeline, "", true);
+    const tick2 = extractFinalAnswer(`${filler}\n\n  Hello world`, timeline, "", true);
+    assert.equal(tick1.finalContent, "Hello");
+    assert.equal(tick2.finalContent, "Hello world");
+    assert.ok(
+      tick2.finalContent.startsWith(tick1.finalContent),
+      "tick 2 must remain a strict extension of tick 1 so StreamingMarkdownReveal never flashes blank",
+    );
   });
 });

@@ -84,14 +84,15 @@ export function ChatFindBar({
   const [matches, setMatches] = React.useState<Range[]>([]);
   const [current, setCurrent] = React.useState(0);
   const [turnCurrent, setTurnCurrent] = React.useState(0);
+  const [turnRefreshVersion, setTurnRefreshVersion] = React.useState(0);
   const turnDeckRef = React.useRef(turnDeck);
   turnDeckRef.current = turnDeck;
 
   const isTurnDeck = Boolean(turnDeck);
-  const turnMatches = React.useMemo(
-    () => (turnDeck && query.trim() ? findTurnCardMatches(turnDeck.getCards(), query) : []),
-    [query, turnDeck],
-  );
+  const turnMatches = React.useMemo(() => {
+    void turnRefreshVersion;
+    return turnDeck && query.trim() ? findTurnCardMatches(turnDeck.getCards(), query) : [];
+  }, [query, turnDeck, turnRefreshVersion]);
   const clampedTurnCurrent =
     turnMatches.length > 0 ? Math.min(turnCurrent, turnMatches.length - 1) : 0;
   const activeTurnMatch = turnMatches[clampedTurnCurrent];
@@ -105,40 +106,73 @@ export function ChatFindBar({
     transcriptOf(barRef.current)?.dispatchEvent(new CustomEvent(CHAT_TRANSCRIPT_FLUSH_EVENT));
   }, [request]);
 
-  const pendingRevealRef = React.useRef(false);
+  // Tracks the card index awaiting DOM mount before revealing/clearing so a
+  // search effect firing against the outgoing card never clears the pending reveal.
+  const pendingRevealCardRef = React.useRef<number | null>(null);
+  const lastQueriedTurnRef = React.useRef<string>("");
 
   // In TurnDeck mode, jump to the first matching turn card when the query changes.
   React.useEffect(() => {
-    if (!isTurnDeck) return;
+    if (!isTurnDeck) {
+      pendingRevealCardRef.current = null;
+      lastQueriedTurnRef.current = "";
+      return;
+    }
+    if (lastQueriedTurnRef.current === query) return;
+    lastQueriedTurnRef.current = query;
     setTurnCurrent(0);
     const first = turnMatches[0];
     if (first) {
-      pendingRevealRef.current = true;
+      pendingRevealCardRef.current = first.cardIndex;
       turnDeckRef.current?.onSelectTurnIndex(first.cardIndex);
+    } else {
+      pendingRevealCardRef.current = null;
     }
-  }, [isTurnDeck, query]);
+  }, [isTurnDeck, query, turnMatches]);
 
   // Search now, and again whenever the transcript changes under the query.
   React.useEffect(() => {
     const transcript = transcriptOf(barRef.current);
     if (!transcript) return;
-    pendingRevealRef.current = true;
+    if (isTurnDeck && activeTurnMatch) {
+      pendingRevealCardRef.current = activeTurnMatch.cardIndex;
+    }
+    const mountedTurnIndex = (): number | null => {
+      const raw =
+        transcript.querySelector<HTMLElement>("[data-turn-deck]")?.dataset.activeTurnIndex;
+      if (raw === undefined) return null;
+      const parsed = Number.parseInt(raw, 10);
+      return Number.isNaN(parsed) ? null : parsed;
+    };
     const search = (reveal: boolean) => {
-      const found = findChatMatches(transcript, query);
-      setMatches(found);
       if (isTurnDeck) {
+        if (activeTurnMatch) {
+          const mounted = mountedTurnIndex();
+          // Target card has not mounted yet: keep pendingRevealCardRef intact
+          // and avoid painting or revealing matches on the outgoing card.
+          if (mounted !== null && mounted !== activeTurnMatch.cardIndex) {
+            setMatches([]);
+            return;
+          }
+        }
+        const found = findChatMatches(transcript, query);
+        setMatches(found);
         const localIdx = activeTurnMatch
           ? Math.min(activeTurnMatch.localIndex, Math.max(found.length - 1, 0))
           : 0;
         setCurrent(localIdx);
-        if ((reveal || pendingRevealRef.current) && found[localIdx]) {
-          pendingRevealRef.current = false;
+        const waitingForThisCard =
+          activeTurnMatch !== undefined &&
+          pendingRevealCardRef.current === activeTurnMatch.cardIndex;
+        if ((reveal || waitingForThisCard) && found[localIdx]) {
+          pendingRevealCardRef.current = null;
           revealMatch(found[localIdx], scrollportOf(transcript));
         }
         return;
       }
+      const found = findChatMatches(transcript, query);
+      setMatches(found);
       if (reveal) {
-        pendingRevealRef.current = false;
         setCurrent(0);
         revealMatch(found[0], scrollportOf(transcript));
       } else {
@@ -150,13 +184,28 @@ export function ChatFindBar({
     // still refreshes every REFRESH_DELAY_MS rather than only when it pauses.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const observer = new MutationObserver(() => {
+      if (isTurnDeck && pendingRevealCardRef.current !== null) {
+        const mounted = mountedTurnIndex();
+        if (mounted === pendingRevealCardRef.current) {
+          search(true);
+          return;
+        }
+      }
       if (timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
         search(false);
+        if (isTurnDeck && query.trim()) {
+          setTurnRefreshVersion((v) => v + 1);
+        }
       }, REFRESH_DELAY_MS);
     });
-    observer.observe(transcript, { childList: true, subtree: true, characterData: true });
+    observer.observe(transcript, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      ...(isTurnDeck ? { attributes: true, attributeFilter: ["data-active-turn-index"] } : {}),
+    });
     return () => {
       clearTimeout(timer);
       observer.disconnect();
@@ -173,9 +222,9 @@ export function ChatFindBar({
   const step = (direction: 1 | -1) => {
     if (usingTurnMatches) {
       const next = (clampedTurnCurrent + direction + turnMatches.length) % turnMatches.length;
-      setTurnCurrent(next);
-      pendingRevealRef.current = true;
       const target = turnMatches[next]!;
+      pendingRevealCardRef.current = target.cardIndex;
+      setTurnCurrent(next);
       turnDeckRef.current?.onSelectTurnIndex(target.cardIndex);
       return;
     }

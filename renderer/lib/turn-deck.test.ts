@@ -43,6 +43,32 @@ describe("buildTurnCards", () => {
     assert.equal(handoffCards[1]?.isLive, true);
   });
 
+  it("keeps mid-run steered prompts grouped on the live prompt card without stranding or remounting", () => {
+    const u1 = userMsg("u1", "Build the chart");
+    const u2 = userMsg("u2", "Make it use blue bars");
+    const a1 = assistantMsg("a1", "Built the blue bar chart.");
+    const steered = new Map<string, string>([["u2", "u1"]]);
+
+    const duringSteer = buildTurnCards([u1, u2], {
+      liveActive: true,
+      livePromptMessageId: "u1",
+      steeredToPrompt: steered,
+    });
+    assert.equal(duringSteer.length, 1);
+    assert.equal(duringSteer[0]?.id, "turn:u1");
+    assert.equal(duringSteer[0]?.isLive, true);
+    assert.deepEqual(duringSteer[0]?.steeredUserMessages, [u2]);
+
+    const afterSettle = buildTurnCards([u1, u2, a1], {
+      liveActive: false,
+      steeredToPrompt: steered,
+    });
+    assert.equal(afterSettle.length, 1);
+    assert.equal(afterSettle[0]?.id, "turn:u1");
+    assert.equal(afterSettle[0]?.assistantMessage?.id, "a1");
+    assert.deepEqual(afterSettle[0]?.steeredUserMessages, [u2]);
+  });
+
   it("classifies diff and image turns for semantic left-rail dot hints", () => {
     const cards = buildTurnCards([
       userMsg("u1", "Edit file"),
@@ -180,6 +206,54 @@ describe("findTurnCardMatches", () => {
     assert.deepEqual(findTurnCardMatches(cards, "example.com"), []);
     assert.deepEqual(findTurnCardMatches(cards, "hidden-narration"), []);
     assert.deepEqual(findTurnCardMatches(cards, "Aiden Docs"), [{ cardIndex: 0, localIndex: 0 }]);
+  });
+
+  it("indexes live streaming turns and substantive pre-tool prose while skipping image syntax", () => {
+    const intro = "Key findings from the audit:\n- Cache race in settings\n- Missing error callout";
+    const cards = buildTurnCards(
+      [
+        userMsg("u1", "Audit the PR"),
+        assistantMsg(
+          "a1",
+          `${intro}\n\n![secret-alt](https://img.example/pic.png)\n\nFixed both.`,
+          {
+            timeline: {
+              version: 3,
+              generationId: "gen-audit",
+              status: "completed",
+              startedAt: 1,
+              finishedAt: 2,
+              steps: [
+                {
+                  id: "step-1",
+                  order: 0,
+                  kind: "tool",
+                  toolCallId: "tc-1",
+                  toolName: "edit_file",
+                  label: "Edit",
+                  status: "completed",
+                  startedAt: 1,
+                  updatedAt: 2,
+                  finishedAt: 2,
+                  contentOffset: intro.length,
+                },
+              ],
+            },
+          },
+        ),
+        userMsg("u2", "What next?"),
+      ],
+      {
+        liveActive: true,
+        liveSearch: { content: "Streaming live audit summary now." },
+      },
+    );
+
+    assert.deepEqual(findTurnCardMatches(cards, "Cache race"), [{ cardIndex: 0, localIndex: 0 }]);
+    assert.deepEqual(findTurnCardMatches(cards, "secret-alt"), []);
+    assert.deepEqual(findTurnCardMatches(cards, "live audit summary"), [
+      { cardIndex: 1, localIndex: 0 },
+    ]);
   });
 });
 

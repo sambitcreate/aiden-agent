@@ -1,4 +1,5 @@
 import * as React from "react";
+import { prefersReducedMotion } from "./appearance-runtime";
 
 const DEFAULT_FADE_PX = 16;
 
@@ -120,9 +121,7 @@ export function useHorizontalScrollFade(
   const stepBy = React.useCallback((deltaPx: number) => {
     const el = ref.current;
     if (!el) return;
-    const reduce =
-      typeof document !== "undefined" && document.documentElement.dataset.reduceMotion === "true";
-    el.scrollBy({ left: deltaPx, behavior: reduce ? "auto" : "smooth" });
+    el.scrollBy({ left: deltaPx, behavior: prefersReducedMotion() ? "auto" : "smooth" });
   }, []);
 
   return { ref, fade, onScroll: scheduleMeasure, maskStyle, stepBy };

@@ -844,6 +844,18 @@ textarea {
   scroll-margin-top: calc(var(--scroll-area-sticky-top, 0px) + 0.75rem);
 }
 
+/* Opaque floating popover controls (WorkingBubble, turn peeks): stay opaque
+   over scrolling transcripts by layering hover tint over --surface-popover. */
+.surface-popover-interactive {
+  background: var(--surface-popover);
+}
+
+.surface-popover-interactive:hover:not(:disabled) {
+  background:
+    linear-gradient(var(--surface-list-hover), var(--surface-list-hover)),
+    linear-gradient(var(--surface-popover), var(--surface-popover));
+}
+
 /* Magnetic turn card entrance: compositor-only translateY + opacity, disabled under Reduce Motion. */
 @keyframes turn-card-enter-down {
   from {
@@ -907,6 +919,8 @@ textarea {
    design mode's slim chat column it simply fills the column. Scoped to the transcript's inline-size container so `100cqi` never falls
    back to the viewport outside a chat pane. */
 [data-scroll-content]:has(> .chat-content-column)
+  .aiden-inline-visual[data-layout="wide"]:not(:popover-open),
+[data-scroll-content]:has(> [data-turn-deck])
   .aiden-inline-visual[data-layout="wide"]:not(:popover-open) {
   --inline-visual-wide-width: max(
     100%,
@@ -920,6 +934,9 @@ textarea {
 /* While Quick View is open, docked or floating, the card owns that space; stay in the column. */
 [data-chat-card-inset]
   [data-scroll-content]:has(> .chat-content-column)
+  .aiden-inline-visual[data-layout="wide"]:not(:popover-open),
+[data-chat-card-inset]
+  [data-scroll-content]:has(> [data-turn-deck])
   .aiden-inline-visual[data-layout="wide"]:not(:popover-open) {
   width: 100%;
   margin-inline: 0;
@@ -1946,8 +1963,22 @@ textarea {
 
 /* The pane around the transcript column is the size container wide inline
    visuals measure against (`cqi`), so they can grow past the column. */
-[data-scroll-content]:has(> .chat-content-column) {
+[data-scroll-content]:has(> .chat-content-column),
+[data-scroll-content]:has(> [data-turn-deck]) {
   container-type: inline-size;
+}
+
+/* On narrow viewports where the dock gutter shrinks below the scrubber rail,
+   ensure TurnDeck's column clears the floating left rail without shifting wide viewports. */
+[data-turn-deck][data-has-rail="true"] > .aiden-dock-inset {
+  padding-left: max(
+    2.75rem,
+    clamp(
+      var(--chat-column-gutter-min),
+      calc(50% - var(--chat-content-max-width) / 2 + var(--aiden-dock-gutter)),
+      var(--aiden-dock-gutter)
+    )
+  );
 }
 
 /* Quick View docks beside the chat on narrower windows: the centered column

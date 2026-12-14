@@ -6,6 +6,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  FileImage,
+  FileText,
   GitCompareArrows,
   LayoutDashboard,
   PanelRightOpen,
@@ -42,6 +44,13 @@ export interface OutcomeShelfProps {
   /** Optional lifted expanded state so live-to-settled handoff preserves shelf expansion. */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
+}
+
+function formatFileSize(size: number): string {
+  if (!Number.isFinite(size) || size < 0) return "";
+  if (size < 1024) return `${Math.round(size)} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function fileBasename(path: string): string {
@@ -116,26 +125,22 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
   const envActions = useOptionalEnvironmentActions();
   const previewController = useMessageAttachmentPreview();
 
-  const visibleOutcomes = React.useMemo(
-    () =>
-      outcomes.filter((item) => {
-        if (item.kind !== "image") return true;
-        if (previewController?.failedImageIds.has(item.attachment.id)) return false;
-        return hasInlineImageSource(item.attachment);
-      }),
-    [outcomes, previewController?.failedImageIds],
+  const isRenderableImage = React.useCallback(
+    (item: TurnOutcome): item is Extract<TurnOutcome, { kind: "image" }> =>
+      item.kind === "image" &&
+      !previewController?.failedImageIds.has(item.attachment.id) &&
+      hasInlineImageSource(item.attachment),
+    [previewController?.failedImageIds],
   );
+
+  const visibleOutcomes = outcomes;
 
   const imageAttachments = React.useMemo<Attachment[]>(
-    () =>
-      visibleOutcomes
-        .filter((item): item is Extract<TurnOutcome, { kind: "image" }> => item.kind === "image")
-        .map((item) => item.attachment),
-    [visibleOutcomes],
+    () => visibleOutcomes.filter(isRenderableImage).map((item) => item.attachment),
+    [isRenderableImage, visibleOutcomes],
   );
 
-  const mediaOnly =
-    visibleOutcomes.length > 0 && visibleOutcomes.every((item) => item.kind === "image");
+  const mediaOnly = visibleOutcomes.length > 0 && visibleOutcomes.every(isRenderableImage);
   const scrollKey = `${expanded ? "open" : "min"}:${compact ? "c" : "d"}:${visibleOutcomes.map((o) => o.id).join(",")}`;
   const { ref, fade, onScroll, maskStyle, stepBy } = useHorizontalScrollFade(scrollKey);
 
@@ -196,7 +201,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                   type="button"
                   data-outcome-pill="issue"
                   onClick={onInspectWork}
-                  className="no-squircle inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control bg-status-warning-surface px-2.5 py-1 text-small font-medium text-status-warning outline-none transition-[background-color,opacity] duration-(--motion-fast-duration) ease-standard hover:opacity-85 active:opacity-75 motion-reduce:transition-none"
+                  className="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-button bg-status-warning-surface px-2.5 py-1 text-small font-medium text-status-warning outline-none transition-[background-color,opacity] duration-(--motion-fast-duration) ease-standard hover:opacity-85 active:opacity-75 motion-reduce:transition-none"
                 >
                   <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
                   <span>{item.label}</span>
@@ -220,7 +225,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                       ? `${item.files[0]!.path} — Open Changes in sidebar`
                       : "Open Changes in sidebar"
                   }
-                  className="no-squircle inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control bg-control px-2.5 py-1 text-small font-medium text-primary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover active:bg-control-active motion-reduce:transition-none"
+                  className="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-button bg-control px-2.5 py-1 text-small font-medium text-primary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover active:bg-control-active motion-reduce:transition-none"
                 >
                   <GitCompareArrows
                     aria-hidden="true"
@@ -232,8 +237,21 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
             }
 
             if (item.kind === "image") {
-              const source = inlineImageSource(item.attachment);
-              if (!source) return null;
+              const renderable = isRenderableImage(item);
+              const source = renderable ? inlineImageSource(item.attachment) : undefined;
+              if (!source) {
+                return (
+                  <div
+                    key={item.id}
+                    data-outcome-pill="file"
+                    title={item.attachment.name}
+                    className="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control bg-control px-2.5 py-1 text-small text-secondary"
+                  >
+                    <FileImage aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
+                    <span className="max-w-[10rem] truncate">{item.attachment.name}</span>
+                  </div>
+                );
+              }
               return (
                 <button
                   key={item.id}
@@ -243,7 +261,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                   aria-label={`Open ${item.attachment.name} preview`}
                   title={item.attachment.name}
                   onClick={(event) => openImage(item.attachment, event.currentTarget)}
-                  className="no-squircle h-11 w-16 shrink-0 overflow-hidden rounded-control bg-control outline-none transition-[opacity,transform] duration-(--motion-fast-duration) ease-standard hover:opacity-90 active:scale-[0.98] motion-reduce:transition-none"
+                  className="h-11 w-16 shrink-0 overflow-hidden rounded-button bg-control outline-none transition-[opacity,transform] duration-(--motion-fast-duration) ease-standard hover:opacity-90 active:scale-[0.98] motion-reduce:transform-none motion-reduce:transition-none"
                 >
                   <img
                     src={source}
@@ -257,6 +275,21 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
               );
             }
 
+            if (item.kind === "file") {
+              const Icon = item.attachment.kind === "image" ? FileImage : FileText;
+              return (
+                <div
+                  key={item.id}
+                  data-outcome-pill="file"
+                  title={item.attachment.name}
+                  className="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control bg-control px-2.5 py-1 text-small text-secondary"
+                >
+                  <Icon aria-hidden="true" className="size-3.5 shrink-0 text-tertiary" />
+                  <span className="max-w-[10rem] truncate">{item.attachment.name}</span>
+                </div>
+              );
+            }
+
             if (item.kind === "recording") {
               return (
                 <button
@@ -266,7 +299,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                   onClick={() =>
                     onOpenRecording ? onOpenRecording(item.recording.id) : onInspectWork?.()
                   }
-                  className="no-squircle inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control bg-control px-2.5 py-1 text-small text-secondary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover hover:text-primary motion-reduce:transition-none"
+                  className="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-button bg-control px-2.5 py-1 text-small text-secondary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover hover:text-primary motion-reduce:transition-none"
                 >
                   <Video aria-hidden="true" className="size-3.5 shrink-0" />
                   <span>Recording</span>
@@ -282,7 +315,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                   data-outcome-pill="artifact"
                   title={item.title}
                   onClick={openArtifact}
-                  className="no-squircle inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control bg-control px-2.5 py-1 text-small text-secondary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover hover:text-primary motion-reduce:transition-none"
+                  className="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-button bg-control px-2.5 py-1 text-small text-secondary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover hover:text-primary motion-reduce:transition-none"
                 >
                   <LayoutDashboard
                     aria-hidden="true"
@@ -308,7 +341,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                     else onInspectWork?.();
                   }}
                   className={cn(
-                    "no-squircle inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control px-2.5 py-1 text-small outline-none transition-[background-color,color,opacity] duration-(--motion-fast-duration) ease-standard motion-reduce:transition-none",
+                    "inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-button px-2.5 py-1 text-small outline-none transition-[background-color,color,opacity] duration-(--motion-fast-duration) ease-standard motion-reduce:transition-none",
                     warning
                       ? "bg-status-warning-surface font-medium text-status-warning hover:opacity-85 active:opacity-75"
                       : "bg-control text-secondary hover:bg-control-hover hover:text-primary",
@@ -328,7 +361,7 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                   data-outcome-pill="check"
                   title={item.title}
                   onClick={onInspectWork}
-                  className="no-squircle inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-control bg-control px-2.5 py-1 text-small text-secondary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover hover:text-primary motion-reduce:transition-none"
+                  className="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-button bg-control px-2.5 py-1 text-small text-secondary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-control-hover hover:text-primary motion-reduce:transition-none"
                 >
                   <Check aria-hidden="true" className="size-3.5 shrink-0 text-support-green" />
                   <span>Checks</span>
@@ -494,8 +527,35 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
             }
 
             if (item.kind === "image") {
-              const source = inlineImageSource(item.attachment);
-              if (!source) return null;
+              const renderable = isRenderableImage(item);
+              const source = renderable ? inlineImageSource(item.attachment) : undefined;
+              if (!source) {
+                const sizeLabel = formatFileSize(item.attachment.size);
+                return (
+                  <div
+                    key={item.id}
+                    data-outcome-card="file"
+                    className={cn(
+                      "flex shrink-0 flex-col justify-between gap-1 rounded-card bg-well p-2.5 text-left",
+                      metaWidth,
+                      cardHeight,
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <FileImage aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
+                      <span
+                        className="truncate text-small-strong font-medium text-primary"
+                        title={item.attachment.name}
+                      >
+                        {item.attachment.name}
+                      </span>
+                    </div>
+                    <span className="text-mini text-tertiary">
+                      {sizeLabel || "Image attachment"}
+                    </span>
+                  </div>
+                );
+              }
               return (
                 <button
                   key={item.id}
@@ -506,9 +566,8 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                   title={item.attachment.name}
                   onClick={(event) => openImage(item.attachment, event.currentTarget)}
                   className={cn(
-                    "no-squircle shrink-0 overflow-hidden rounded-card bg-control outline-none transition-[opacity,transform] duration-(--motion-fast-duration) ease-standard hover:opacity-90 active:scale-[0.99] motion-reduce:transition-none",
-                    mediaOnly ? "h-[120px] w-[172px]" : "w-[120px]",
-                    cardHeight,
+                    "no-squircle shrink-0 overflow-hidden rounded-card bg-control outline-none transition-[opacity,transform] duration-(--motion-fast-duration) ease-standard hover:opacity-90 active:scale-[0.99] motion-reduce:transform-none motion-reduce:transition-none",
+                    mediaOnly ? "h-[120px] w-[172px]" : "h-[84px] w-[120px]",
                   )}
                 >
                   <img
@@ -520,6 +579,33 @@ export const OutcomeShelf = React.memo(function OutcomeShelf({
                     className="block size-full object-cover"
                   />
                 </button>
+              );
+            }
+
+            if (item.kind === "file") {
+              const Icon = item.attachment.kind === "image" ? FileImage : FileText;
+              const sizeLabel = formatFileSize(item.attachment.size);
+              return (
+                <div
+                  key={item.id}
+                  data-outcome-card="file"
+                  className={cn(
+                    "flex shrink-0 flex-col justify-between gap-1 rounded-card bg-well p-2.5 text-left",
+                    metaWidth,
+                    cardHeight,
+                  )}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Icon aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
+                    <span
+                      className="truncate text-small-strong font-medium text-primary"
+                      title={item.attachment.name}
+                    >
+                      {item.attachment.name}
+                    </span>
+                  </div>
+                  <span className="text-mini text-tertiary">{sizeLabel || "Attachment"}</span>
+                </div>
               );
             }
 

@@ -62,6 +62,8 @@ import {
 } from "../lib/turn-deck";
 import { deriveTurnOutcomes } from "../lib/turn-outcomes";
 import { mergeSubagentSnapshots } from "../lib/subagent-view-state";
+import { withSubagentApprovalWaitSnapshots } from "../lib/subagent-helper-chat-state";
+import { prefersReducedMotion } from "../lib/appearance-runtime";
 import {
   isToolStep,
   isTerminalAgentStep,
@@ -106,7 +108,7 @@ export interface TurnDeckProps {
   onVisualPrompt?: GuestPromptHandler;
   visualFollowUpBusy?: boolean;
   /** External turn jump (e.g. from TurnDeck-aware ⌘F Find in chat). */
-  jumpToTurn?: { index: number; nonce: number } | null;
+  jumpToTurn?: { chatId?: string; index: number; nonce: number } | null;
   compact?: boolean;
 }
 
@@ -129,30 +131,40 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 /**
- * Find the nearest vertically scrollable descendant inside `boundary`.
- * Fast-paths `[data-bubble-scroll]` before touching `getComputedStyle`, avoiding
- * 120Hz style recalc during trackpad scrolling.
+ * Find the nearest vertically scrollable descendant inside `boundary` that can
+ * still scroll in `dir` (-1 up, +1 down), chaining past inner at-edge scrollers
+ * up to `[data-bubble-scroll]` (and any outer scroller) before falling back to
+ * the nearest overflowing scroller for edge-momentum absorption.
  */
 function resolveVerticalScroller(
   target: EventTarget | null,
   boundary: HTMLElement,
+  dir: -1 | 1,
 ): HTMLElement | null {
   let node = target instanceof Element ? target : null;
+  let edgeFallback: HTMLElement | null = null;
   while (node && node !== boundary) {
     if (node instanceof HTMLElement) {
-      if (node.hasAttribute("data-bubble-scroll")) {
-        return node.scrollHeight > node.clientHeight + 2 ? node : null;
-      }
+      const isBubbleScroll = node.hasAttribute("data-bubble-scroll");
       if (node.scrollHeight > node.clientHeight + 2) {
-        const overflowY = getComputedStyle(node).overflowY;
-        if (overflowY === "auto" || overflowY === "scroll") {
-          return node;
+        const scrollable =
+          isBubbleScroll ||
+          (() => {
+            const overflowY = getComputedStyle(node).overflowY;
+            return overflowY === "auto" || overflowY === "scroll";
+          })();
+        if (scrollable) {
+          const state = readVerticalScrollState(node);
+          if (state && (dir > 0 ? state.canScrollDown : state.canScrollUp)) {
+            return node;
+          }
+          edgeFallback ??= node;
         }
       }
     }
     node = node.parentElement;
   }
-  return null;
+  return edgeFallback;
 }
 
 function readVerticalScrollState(
@@ -192,13 +204,20 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
   safeIndex,
   onSelectTurn,
   clearHoverRef,
+  restoreDotFocusRef,
 }: {
   cards: readonly TurnCard[];
   safeIndex: number;
   onSelectTurn: (index: number) => void;
   clearHoverRef: React.RefObject<(() => void) | null>;
+  restoreDotFocusRef: React.RefObject<boolean>;
 }) {
   const [hoveredDot, setHoveredDot] = React.useState<{
+    index: number;
+    top: number;
+    railHeight: number;
+  } | null>(null);
+  const [focusedDot, setFocusedDot] = React.useState<{
     index: number;
     top: number;
     railHeight: number;
@@ -235,13 +254,29 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
     [cards.length, windowAnchor],
   );
 
-  const hoveredCard = hoveredDot ? cards[hoveredDot.index] : undefined;
-  const tooltipTop = hoveredDot
+  // Preserve keyboard focus on the newly active dot when Arrow stepping shifts
+  // the 11-dot sliding window in >11-turn chats.
+  React.useLayoutEffect(() => {
+    if (!restoreDotFocusRef.current) return;
+    restoreDotFocusRef.current = false;
+    const nav = navRef.current;
+    if (!nav) return;
+    const targetDot = nav.querySelector<HTMLButtonElement>(`[data-turn-dot="${safeIndex}"]`);
+    if (targetDot) {
+      targetDot.focus({ preventScroll: true });
+      const railHeight = nav.clientHeight || window.innerHeight;
+      setFocusedDot({ index: safeIndex, top: targetDot.offsetTop, railHeight });
+    }
+  }, [dotWindow.start, restoreDotFocusRef, safeIndex]);
+
+  const activeTooltipDot = hoveredDot ?? focusedDot;
+  const tooltipCard = activeTooltipDot ? cards[activeTooltipDot.index] : undefined;
+  const tooltipTop = activeTooltipDot
     ? Math.max(
         12,
         Math.min(
-          Math.max(12, hoveredDot.railHeight - TOOLTIP_ESTIMATED_HEIGHT_PX),
-          hoveredDot.top - 10,
+          Math.max(12, activeTooltipDot.railHeight - TOOLTIP_ESTIMATED_HEIGHT_PX),
+          activeTooltipDot.top - 10,
         ),
       )
     : 12;
@@ -251,12 +286,18 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
       ref={navRef}
       aria-label="Conversation turns"
       data-turn-scrubber-rail=""
-      className="relative z-10 flex w-10 shrink-0 select-none flex-col items-center justify-center py-3 sm:w-12"
+      data-chat-find-skip=""
+      className="absolute inset-y-0 left-0 z-10 flex w-10 shrink-0 select-none flex-col items-center justify-center py-3 sm:w-12"
       onPointerEnter={() => {
         railHeightRef.current = navRef.current?.clientHeight || window.innerHeight;
         setFrozenRailAnchor((current) => current ?? safeIndex);
       }}
       onPointerLeave={clearHover}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setFocusedDot(null);
+        }
+      }}
     >
       <Button
         variant="transparent"
@@ -295,6 +336,27 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
                 }
                 onSelectTurn(dotIndex);
               }}
+              onFocus={(event) => {
+                let showForFocus = true;
+                try {
+                  if (
+                    document.documentElement.dataset.inputModality === "pointer" &&
+                    !event.currentTarget.matches(":focus-visible")
+                  ) {
+                    showForFocus = false;
+                  }
+                } catch {
+                  // Ignore unsupported selector environments.
+                }
+                if (!showForFocus) return;
+                const railHeight = navRef.current?.clientHeight || window.innerHeight;
+                railHeightRef.current = railHeight;
+                setFocusedDot({
+                  index: dotIndex,
+                  top: event.currentTarget.offsetTop,
+                  railHeight,
+                });
+              }}
               onPointerEnter={(event) => {
                 const prev = lastPointerPosRef.current;
                 if (prev && prev.x === event.clientX && prev.y === event.clientY) {
@@ -321,12 +383,12 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
             >
               <span
                 className={cn(
-                  "block rounded-pill transition-[transform,background-color] duration-(--motion-fast-duration) ease-standard motion-reduce:transition-none",
+                  "block rounded-pill transition-[transform,background-color] duration-(--motion-fast-duration) ease-standard motion-reduce:transform-none motion-reduce:transition-none",
                   isActive
                     ? "h-5 w-2"
                     : isEdgeSmall
-                      ? "size-1.5 group-hover/dot:scale-125"
-                      : "size-2 group-hover/dot:scale-125",
+                      ? "size-1.5 group-hover/dot:scale-125 group-focus-visible/dot:scale-125"
+                      : "size-2 group-hover/dot:scale-125 group-focus-visible/dot:scale-125",
                   dotToneClass(card.dotKind, isActive),
                 )}
               />
@@ -351,7 +413,7 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
         <ChevronDown aria-hidden="true" className="size-3.5" />
       </Button>
 
-      {hoveredCard && hoveredDot ? (
+      {tooltipCard && activeTooltipDot ? (
         <div
           role="tooltip"
           data-turn-dot-tooltip=""
@@ -360,13 +422,13 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
         >
           <div className="mb-0.5 flex items-center justify-between gap-2">
             <span className="text-mini font-medium tabular-nums text-accent-text">
-              {hoveredCard.index + 1} / {cards.length}
+              {tooltipCard.index + 1} / {cards.length}
             </span>
-            {hoveredCard.previewBadge ? (
-              <span className="font-mono text-mini text-tertiary">{hoveredCard.previewBadge}</span>
+            {tooltipCard.previewBadge ? (
+              <span className="font-mono text-mini text-tertiary">{tooltipCard.previewBadge}</span>
             ) : null}
           </div>
-          <p className="line-clamp-2 text-small text-primary">{hoveredCard.previewPrompt}</p>
+          <p className="line-clamp-2 text-small text-primary">{tooltipCard.previewPrompt}</p>
         </div>
       ) : null}
     </nav>
@@ -374,18 +436,81 @@ const TurnScrubberRail = React.memo(function TurnScrubberRail({
 });
 
 /**
- * Isolated live-turn subscriber so 60Hz streaming tokens only re-render the
- * active reply bubble, leaving the left scrubber rail and chrome untouched.
+ * Isolated error callout for settled/post-live cards so liveTurnStore.error is
+ * never silently swallowed when `liveActive` flips false (e.g. pre-first-token
+ * failures or persisted partial errors lacking `providerFailure`).
  */
-const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
-  chatId,
+const TurnDeckErrorCallout = React.memo(function TurnDeckErrorCallout({
+  liveTurnStore,
+  externalError,
+}: {
+  liveTurnStore?: LiveTurnStore;
+  externalError?: string | null;
+}) {
+  const live = useLiveTurnSnapshot(liveTurnStore);
+  const message = live?.error ?? externalError ?? null;
+  if (!message) return null;
+  return (
+    <div className="shrink-0">
+      <Callout color="red" role="alert" aria-atomic="true">
+        <Text variant="small-strong" color="red">
+          Generation failed
+        </Text>
+        <Text variant="small" color="secondary" className="mt-0.5 block">
+          {message}
+        </Text>
+      </Callout>
+    </div>
+  );
+});
+
+/**
+ * Completes `waitForStreamHandoff` immediately when a live turn finishes while
+ * the user is viewing an earlier card (so the live card's reveal isn't mounted
+ * and cannot stall for the 2,000ms fallback timeout).
+ */
+const HiddenLiveHandoffCompleter = React.memo(function HiddenLiveHandoffCompleter({
   liveTurnStore,
   liveTurnContext,
-  handoffMessage,
   onStreamHandoffComplete,
+}: {
+  liveTurnStore?: LiveTurnStore;
+  liveTurnContext?: LiveTurnMessageListContext;
+  onStreamHandoffComplete?: () => void;
+}) {
+  const live = useLiveTurnSnapshot(liveTurnStore);
+  const streamComplete = Boolean(live?.streamComplete || liveTurnContext?.detachedStreamComplete);
+  React.useEffect(() => {
+    if (streamComplete) {
+      onStreamHandoffComplete?.();
+    }
+  }, [onStreamHandoffComplete, streamComplete]);
+  return null;
+});
+
+/**
+ * Unified live + settled reply slot so `live -> settled` handoff NEVER unmounts
+ * `AssistantBubble`, live HTML artifact iframes, `AidenUiBlock` interactive state,
+ * `TranscriptImage` consent, or inner bubble scroll position.
+ * Only subscribes to `liveTurnStore` while `isLive` is true so settled turns and
+ * the left scrubber rail experience zero 60Hz re-renders.
+ */
+const TurnDeckReply = React.memo(function TurnDeckReply({
+  chatId,
+  isLive,
+  liveTurnStore,
+  liveTurnContext,
+  assistantMessage,
+  onStreamHandoffComplete,
+  subagentsEnabled,
+  settledSubagents,
   onOpenSubagent,
+  onOpenRecording,
   onRetryUsageLimit,
   imageActions,
+  readAloud,
+  footer,
+  fork,
   externalError,
   onVisualPrompt,
   compact,
@@ -395,13 +520,20 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
   onShelfExpandedChange,
 }: {
   chatId: string;
-  liveTurnStore: LiveTurnStore;
+  isLive: boolean;
+  liveTurnStore?: LiveTurnStore;
   liveTurnContext?: LiveTurnMessageListContext;
-  handoffMessage?: ChatMessage;
+  assistantMessage?: ChatMessage;
   onStreamHandoffComplete?: () => void;
+  subagentsEnabled: boolean;
+  settledSubagents?: readonly SubagentRunSnapshot[];
   onOpenSubagent: (runId: string, trigger: HTMLButtonElement) => void;
+  onOpenRecording: (recordingId: string) => void;
   onRetryUsageLimit?: () => void;
   imageActions?: MessageImageActions;
+  readAloud?: ReadAloudActionProps;
+  footer?: React.ReactNode;
+  fork?: MessageForkAction;
   externalError?: string | null;
   onVisualPrompt?: GuestPromptHandler;
   compact?: boolean;
@@ -410,33 +542,41 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
   shelfExpanded?: boolean;
   onShelfExpandedChange?: (expanded: boolean) => void;
 }) {
-  const live = useLiveTurnSnapshot(liveTurnStore);
-  const usageLimitWait = liveTurnContext?.usageLimitWait ?? null;
+  const live = useLiveTurnSnapshot(isLive ? liveTurnStore : undefined);
+  const usageLimitWait = isLive ? (liveTurnContext?.usageLimitWait ?? null) : null;
   const now = useUsageLimitNow(usageLimitWait ?? undefined);
 
-  const content =
-    live?.streamingText ?? liveTurnContext?.detachedContent ?? handoffMessage?.content ?? "";
-  const reasoning =
-    live?.streamingReasoning ??
-    liveTurnContext?.detachedReasoning ??
-    handoffMessage?.reasoning ??
-    null;
-  const timeline =
-    live?.generationTimeline ??
-    liveTurnContext?.detachedTimeline ??
-    handoffMessage?.timeline ??
-    null;
-  const streamComplete = Boolean(live?.streamComplete || liveTurnContext?.detachedStreamComplete);
-  const effectiveError = live?.error ?? externalError ?? null;
+  const content = isLive
+    ? (live?.streamingText ?? liveTurnContext?.detachedContent ?? assistantMessage?.content ?? "")
+    : (assistantMessage?.content ?? "");
+  const reasoning = isLive
+    ? (live?.streamingReasoning ??
+      liveTurnContext?.detachedReasoning ??
+      assistantMessage?.reasoning ??
+      null)
+    : (assistantMessage?.reasoning ?? null);
+  const timeline = isLive
+    ? (live?.generationTimeline ??
+      liveTurnContext?.detachedTimeline ??
+      assistantMessage?.timeline ??
+      null)
+    : (assistantMessage?.timeline ?? null);
+  const streamComplete = isLive
+    ? Boolean(live?.streamComplete || liveTurnContext?.detachedStreamComplete)
+    : true;
+  const effectiveError = isLive ? (live?.error ?? externalError ?? null) : null;
 
-  const streamingArtifacts = live?.streamingArtifacts;
-  const streamingArtifactPlacements = live?.streamingArtifactPlacements;
-  const streamingWideVisuals = live?.streamingWideVisuals;
-  const visualDrafts = live?.visualDrafts;
-  const streamingUiVisuals = live?.streamingUiVisuals;
-  const uiDrafts = live?.uiDrafts;
+  const streamingArtifacts = isLive ? live?.streamingArtifacts : undefined;
+  const streamingArtifactPlacements = isLive ? live?.streamingArtifactPlacements : undefined;
+  const streamingWideVisuals = isLive ? live?.streamingWideVisuals : undefined;
+  const visualDrafts = isLive ? live?.visualDrafts : undefined;
+  const streamingUiVisuals = isLive ? live?.streamingUiVisuals : undefined;
+  const uiDrafts = isLive ? live?.uiDrafts : undefined;
 
-  const liveImages = React.useMemo<Attachment[]>(() => {
+  const rawAttachments = React.useMemo<readonly Attachment[]>(() => {
+    if (!isLive) {
+      return assistantMessage ? attachmentsShownWithVisuals(assistantMessage) : [];
+    }
     const out: Attachment[] = [];
     const seen = new Set<string>();
     const artifacts =
@@ -449,51 +589,100 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
         out.push(artifact.attachment);
       }
     }
-    for (const att of handoffMessage?.attachments ?? []) {
-      if (att.kind === "image" && !seen.has(att.id)) {
+    for (const att of assistantMessage?.attachments ?? []) {
+      if (!seen.has(att.id)) {
         seen.add(att.id);
         out.push(att);
       }
     }
     return out;
-  }, [handoffMessage?.attachments, liveTurnContext?.detachedArtifacts, streamingArtifacts]);
+  }, [assistantMessage, isLive, liveTurnContext?.detachedArtifacts, streamingArtifacts]);
 
   const imageGeneration = useImageGenerationSlots(
     timeline,
-    liveImages,
+    rawAttachments,
     streamingArtifactPlacements ?? EMPTY_IMAGE_PLACEMENTS,
-    true,
+    isLive,
   );
 
-  // Render live streaming HTML visuals, drafts, UI visuals, and image generation
-  // placeholders natively inside TurnDeck so visuals never break out of card view.
-  const liveVisualContent = React.useMemo<React.ReactNode>(() => {
-    const htmlArtifacts = (
-      streamingArtifacts && streamingArtifacts.length > 0
-        ? streamingArtifacts
-        : (liveTurnContext?.detachedArtifacts ?? [])
-    ).filter(isChatHtmlArtifact);
-    const uiList =
-      streamingUiVisuals && streamingUiVisuals.length > 0
+  const shownAttachments = React.useMemo<readonly Attachment[]>(
+    () =>
+      imageGeneration.hiddenAttachmentIds.size > 0
+        ? rawAttachments.filter((att) => !imageGeneration.hiddenAttachmentIds.has(att.id))
+        : rawAttachments,
+    [imageGeneration.hiddenAttachmentIds, rawAttachments],
+  );
+
+  // Unified extra content (visuals, HTML artifacts, drafts, recordings, recaps,
+  // MCP apps, app controls) so live -> settled keeps identical keys and never
+  // unmounts iframes or AidenUiBlock interactive state.
+  const extraContent = React.useMemo<React.ReactNode>(() => {
+    const steps = timeline?.steps ?? [];
+    const recordings = steps.filter(isRecordingStep);
+    const questionnaires = steps.filter(isQuestionnaireStep);
+    const extractions = steps.filter(isExtractionStep);
+    const appPanels = !isLive ? (assistantMessage?.appPanels ?? []) : [];
+    const hasMcpSteps =
+      !isLive &&
+      steps.some(
+        (step) =>
+          isToolStep(step) && step.toolName.includes("__") && isTerminalAgentStep(step.status),
+      );
+
+    const htmlArtifacts = isLive
+      ? (streamingArtifacts && streamingArtifacts.length > 0
+          ? streamingArtifacts
+          : (liveTurnContext?.detachedArtifacts ?? [])
+        ).filter(isChatHtmlArtifact)
+      : (assistantMessage?.htmlArtifacts ?? []);
+    const uiList = isLive
+      ? streamingUiVisuals && streamingUiVisuals.length > 0
         ? streamingUiVisuals
-        : (liveTurnContext?.detachedUiVisuals ?? []);
-    const liveHtmlDrafts = visualDrafts ? [...visualDrafts.entries()] : [];
-    const liveUiDrafts = uiDrafts ? [...uiDrafts.values()] : [];
+        : (liveTurnContext?.detachedUiVisuals ?? [])
+      : (assistantMessage?.uiVisuals ?? []);
+
+    const visualPlacements = new Map<string, string>();
+    const wideVisuals = new Set<string>();
+    if (isLive) {
+      if (streamingArtifactPlacements) {
+        for (const [mediaId, callId] of streamingArtifactPlacements) {
+          visualPlacements.set(mediaId, callId);
+        }
+      }
+      if (streamingWideVisuals) {
+        for (const mediaId of streamingWideVisuals) wideVisuals.add(mediaId);
+      }
+    } else {
+      for (const placement of assistantMessage?.htmlArtifactPlacements ?? []) {
+        visualPlacements.set(placement.mediaId, placement.toolCallId);
+        if (placement.layout === "wide") wideVisuals.add(placement.mediaId);
+      }
+    }
+
+    const liveHtmlDrafts = isLive && visualDrafts ? [...visualDrafts.entries()] : [];
+    const liveUiDrafts = isLive && uiDrafts ? [...uiDrafts.values()] : [];
     const activeHtmlPlacementIds = new Set(
-      htmlArtifacts.map((a) => streamingArtifactPlacements?.get(a.mediaId) ?? a.mediaId),
+      htmlArtifacts.map((a) => visualPlacements.get(a.mediaId) ?? a.mediaId),
     );
     const activeUiIds = new Set(uiList.map((v) => v.id));
     const pendingHtmlDrafts = liveHtmlDrafts.filter(
       ([toolCallId]) => !activeHtmlPlacementIds.has(toolCallId),
     );
     const pendingUiDrafts = liveUiDrafts.filter((visual) => !activeUiIds.has(visual.id));
+    const uiMessageId = assistantMessage?.id;
+    const uiAttachments = isLive ? rawAttachments : assistantMessage?.attachments;
 
     if (
       imageGeneration.slots.length === 0 &&
       htmlArtifacts.length === 0 &&
       pendingHtmlDrafts.length === 0 &&
       uiList.length === 0 &&
-      pendingUiDrafts.length === 0
+      pendingUiDrafts.length === 0 &&
+      recordings.length === 0 &&
+      questionnaires.length === 0 &&
+      extractions.length === 0 &&
+      appPanels.length === 0 &&
+      !hasMcpSteps
     ) {
       return undefined;
     }
@@ -522,8 +711,8 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
             chatId={chatId}
             artifact={artifact}
             onGuestPrompt={onVisualPrompt}
-            placementCallId={streamingArtifactPlacements?.get(artifact.mediaId)}
-            layout={streamingWideVisuals?.has(artifact.mediaId) ? "wide" : "column"}
+            placementCallId={visualPlacements.get(artifact.mediaId)}
+            layout={wideVisuals.has(artifact.mediaId) ? "wide" : "column"}
           />
         ))}
         {pendingUiDrafts.map((visual) => (
@@ -531,9 +720,16 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
             key={`ui-draft:${visual.id}`}
             visual={visual}
             draft
+            messageId={uiMessageId}
+            attachments={uiAttachments}
             onAction={(action) => {
               if (action.kind === "send") onVisualPrompt?.(action.text, visual.id);
             }}
+            onStateChange={
+              uiMessageId
+                ? (state) => scheduleUiVisualStateSave(chatId, uiMessageId, visual.id, state)
+                : undefined
+            }
           />
         ))}
         {uiList.map((visual) => (
@@ -541,41 +737,95 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
             key={`ui:${visual.id}`}
             visual={visual}
             draft={false}
+            messageId={uiMessageId}
+            attachments={uiAttachments}
             onAction={(action) => {
               if (action.kind === "send") onVisualPrompt?.(action.text, visual.id);
             }}
+            onStateChange={
+              uiMessageId
+                ? (state) => scheduleUiVisualStateSave(chatId, uiMessageId, visual.id, state)
+                : undefined
+            }
           />
         ))}
+        {recordings.map((step) => (
+          <div key={`rec-${step.id}`} data-turn-recording={step.recording.id}>
+            <BrowserRecordingCard recording={step.recording} />
+          </div>
+        ))}
+        {questionnaires.map((step) => (
+          <AskUserQuestionRecap key={`q-${step.id}`} recap={step.questionnaire} />
+        ))}
+        {extractions.map((step) => (
+          <WebExtractRecap key={`e-${step.id}`} recap={step.extraction} />
+        ))}
+        {hasMcpSteps ? <McpAppSlot generationId={timeline?.generationId} steps={steps} /> : null}
+        {appPanels.length > 0 ? (
+          <React.Suspense fallback={null}>
+            {appPanels.map((panel) => (
+              <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
+            ))}
+          </React.Suspense>
+        ) : null}
       </div>
     );
   }, [
+    assistantMessage,
     chatId,
     imageGeneration.onRevealed,
     imageGeneration.slots,
+    isLive,
     liveTurnContext?.detachedArtifacts,
     liveTurnContext?.detachedUiVisuals,
     onVisualPrompt,
+    rawAttachments,
     streamingArtifactPlacements,
     streamingArtifacts,
     streamingUiVisuals,
     streamingWideVisuals,
+    timeline,
     uiDrafts,
     visualDrafts,
   ]);
 
-  const liveSubagents = React.useMemo(
-    () =>
-      mergeSubagentSnapshots(liveTurnContext?.detachedSubagents ?? [], live?.liveSubagents ?? [], {
+  const effectiveSubagents = React.useMemo<readonly SubagentRunSnapshot[] | undefined>(() => {
+    if (!subagentsEnabled) return undefined;
+    if (!isLive) return settledSubagents;
+    const merged = mergeSubagentSnapshots(
+      live?.liveSubagents ?? [],
+      liveTurnContext?.detachedSubagents ?? [],
+      {
         chatId,
         workspaceId: liveTurnContext?.workspaceId ?? undefined,
-      }),
-    [chatId, live?.liveSubagents, liveTurnContext?.detachedSubagents, liveTurnContext?.workspaceId],
-  );
+      },
+    );
+    return withSubagentApprovalWaitSnapshots(
+      merged,
+      liveTurnContext?.approvals ?? [],
+      liveTurnContext?.chatSubagentViews ?? merged,
+      liveTurnContext?.chatSubagentEscalations ?? [],
+    );
+  }, [
+    chatId,
+    isLive,
+    live?.liveSubagents,
+    liveTurnContext?.approvals,
+    liveTurnContext?.chatSubagentEscalations,
+    liveTurnContext?.chatSubagentViews,
+    liveTurnContext?.detachedSubagents,
+    liveTurnContext?.workspaceId,
+    settledSubagents,
+    subagentsEnabled,
+  ]);
 
-  const effectiveStreamingText = live?.streamingText ?? liveTurnContext?.detachedContent ?? null;
+  const effectiveStreamingText = isLive
+    ? (live?.streamingText ?? liveTurnContext?.detachedContent ?? null)
+    : null;
   const streamingTextState =
     effectiveStreamingText === null ? "null" : effectiveStreamingText.length > 0 ? "text" : "empty";
   const activity = React.useMemo<AgentActivity | null>(() => {
+    if (!isLive) return null;
     const activeStep = latestActiveAgentStep(timeline);
     const toolActivity: ToolActivity | null =
       activeStep && isToolStep(activeStep)
@@ -606,6 +856,7 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
       now,
     });
   }, [
+    isLive,
     live?.isModelLoading,
     live?.isStartingGeneration,
     live?.isStoppingGeneration,
@@ -619,22 +870,32 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
   ]);
 
   return (
-    <>
+    <div
+      data-fork-message-id={!isLive && fork && assistantMessage ? assistantMessage.id : undefined}
+      data-fork-kind={!isLive && fork ? "fork" : undefined}
+      data-fork-has-summary={!isLive && fork?.onForkWithSummary ? "true" : undefined}
+      className="flex min-h-0 max-h-full flex-1 flex-col"
+    >
       <AssistantBubble
         imageScope={chatId}
         content={content}
         timeline={timeline}
         reasoning={reasoning}
-        attachments={liveImages}
-        subagents={liveSubagents}
-        streaming
+        attachments={shownAttachments}
+        subagents={effectiveSubagents}
+        subagentReference={!isLive && subagentsEnabled ? assistantMessage?.subagents : undefined}
+        streaming={isLive}
         streamComplete={streamComplete}
-        onStreamHandoffComplete={onStreamHandoffComplete}
+        onStreamHandoffComplete={isLive ? onStreamHandoffComplete : undefined}
         agentActivity={activity}
-        onRetryUsageLimit={onRetryUsageLimit}
-        imageActions={streamComplete ? imageActions : undefined}
+        onRetryUsageLimit={isLive ? onRetryUsageLimit : undefined}
+        imageActions={!isLive || streamComplete ? imageActions : undefined}
         onOpenSubagent={onOpenSubagent}
-        extraContent={liveVisualContent}
+        onOpenRecording={onOpenRecording}
+        readAloud={!isLive ? readAloud : undefined}
+        footer={!isLive ? footer : undefined}
+        fork={!isLive ? fork : undefined}
+        extraContent={extraContent}
         scrollableBody
         compact={compact}
         traceOpen={traceOpen}
@@ -643,7 +904,7 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
         onShelfExpandedChange={onShelfExpandedChange}
       />
       {effectiveError ? (
-        <div className="shrink-0">
+        <div className="mt-2 shrink-0">
           <Callout color="red" role="alert" aria-atomic="true">
             <Text variant="small-strong" color="red">
               Generation failed
@@ -654,7 +915,7 @@ const LiveTurnDeckReply = React.memo(function LiveTurnDeckReply({
           </Callout>
         </div>
       ) : null}
-    </>
+    </div>
   );
 });
 
@@ -701,19 +962,98 @@ export const TurnDeck = React.memo(function TurnDeck({
   const liveActive = Boolean(
     liveLayout?.hasStreamingText ||
     liveLayout?.streamingRowVisibleBase ||
+    liveLayout?.liveImageArtifactIdsKey ||
+    liveLayout?.hasVisualDrafts ||
     livePhase?.isStartingGeneration ||
     liveTurnContext?.detachedActive ||
     (liveTurnContext?.detachedContent !== null && liveTurnContext?.detachedContent !== undefined),
   );
   const handoffMessageId = liveLayout?.persistedHandoffMessageId ?? null;
 
+  // Track the prompt that initiated the active live run (and any mid-run steered
+  // prompts appended before its reply settles) so steering never strands the
+  // initial prompt or remounts the live reply onto a new card prematurely.
+  const liveRunRef = React.useRef<{
+    chatId: string;
+    promptId: string;
+    handoffId: string | null;
+  } | null>(null);
+  const steeredToPromptRef = React.useRef<{ chatId: string; map: Map<string, string> }>({
+    chatId,
+    map: new Map(),
+  });
+  if (steeredToPromptRef.current.chatId !== chatId) {
+    steeredToPromptRef.current = { chatId, map: new Map() };
+    liveRunRef.current = null;
+  }
+  if (
+    !liveActive ||
+    (liveRunRef.current &&
+      (liveRunRef.current.chatId !== chatId ||
+        (liveRunRef.current.handoffId && liveRunRef.current.handoffId !== handoffMessageId)))
+  ) {
+    liveRunRef.current = null;
+  }
+  if (liveActive) {
+    if (!liveRunRef.current) {
+      let promptId: string | null = null;
+      if (handoffMessageId) {
+        const handoffIdx = messages.findIndex((m) => m.id === handoffMessageId);
+        for (let i = handoffIdx - 1; i >= 0; i -= 1) {
+          const msg = messages[i]!;
+          if (msg.notice) continue;
+          if (msg.role === "user") {
+            promptId = msg.id;
+            break;
+          }
+          if (msg.role === "assistant") break;
+        }
+      } else {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const msg = messages[i]!;
+          if (msg.notice) continue;
+          if (msg.role === "user") {
+            promptId = msg.id;
+            break;
+          }
+          if (msg.role === "assistant") break;
+        }
+      }
+      if (promptId) {
+        liveRunRef.current = { chatId, promptId, handoffId: handoffMessageId };
+      }
+    } else if (handoffMessageId) {
+      liveRunRef.current.handoffId = handoffMessageId;
+    }
+
+    // Any consecutive user message appended after the run's prompt before an
+    // assistant reply arrives is a mid-run steer belonging to this same turn.
+    if (liveRunRef.current) {
+      const promptIdx = messages.findIndex((m) => m.id === liveRunRef.current?.promptId);
+      if (promptIdx >= 0) {
+        for (let i = promptIdx + 1; i < messages.length; i += 1) {
+          const msg = messages[i]!;
+          if (msg.notice) continue;
+          if (msg.role === "assistant") break;
+          if (msg.role === "user") {
+            steeredToPromptRef.current.map.set(msg.id, liveRunRef.current.promptId);
+          }
+        }
+      }
+    }
+  }
+  const livePromptMessageId = liveRunRef.current?.promptId ?? null;
+  const steeredMap = steeredToPromptRef.current.map;
+
   const cards = React.useMemo<TurnCard[]>(
     () =>
       buildTurnCards(messages, {
         liveActive,
         persistedHandoffMessageId: handoffMessageId,
+        livePromptMessageId,
+        steeredToPrompt: steeredMap.size > 0 ? steeredMap : undefined,
       }),
-    [handoffMessageId, liveActive, messages],
+    [handoffMessageId, liveActive, livePromptMessageId, messages, steeredMap],
   );
 
   const [nav, setNav] = React.useState<TurnNavState>(() => ({
@@ -729,6 +1069,7 @@ export const TurnDeck = React.memo(function TurnDeck({
 
   const stageRef = React.useRef<HTMLDivElement | null>(null);
   const clearHoverRef = React.useRef<(() => void) | null>(null);
+  const restoreDotFocusRef = React.useRef(false);
   const navIndexRef = React.useRef(nav.index);
   navIndexRef.current = nav.index;
   const cardCountRef = React.useRef(cards.length);
@@ -751,7 +1092,9 @@ export const TurnDeck = React.memo(function TurnDeck({
 
   const lastJumpNonceRef = React.useRef<number | null>(null);
   React.useEffect(() => {
-    if (!jumpToTurn || lastJumpNonceRef.current === jumpToTurn.nonce) return;
+    if (!jumpToTurn) return;
+    if (jumpToTurn.chatId && jumpToTurn.chatId !== chatId) return;
+    if (lastJumpNonceRef.current === jumpToTurn.nonce) return;
     lastJumpNonceRef.current = jumpToTurn.nonce;
     clearHoverState();
     setNav((current) => {
@@ -759,7 +1102,9 @@ export const TurnDeck = React.memo(function TurnDeck({
       if (clamped === current.index) return current;
       return { index: clamped, dir: clamped > current.index ? "down" : "up" };
     });
-  }, [clearHoverState, jumpToTurn]);
+  }, [chatId, clearHoverState, jumpToTurn]);
+
+  const liveCardIndex = React.useMemo(() => cards.findIndex((card) => card.isLive), [cards]);
 
   // Clamp or auto-snap to the newest turn when switching chats, sending a prompt,
   // or starting a live turn while following the tail.
@@ -771,6 +1116,7 @@ export const TurnDeck = React.memo(function TurnDeck({
       prevChatIdRef.current = chatId;
       prevCardCountRef.current = cards.length;
       prevLiveActiveRef.current = liveActive;
+      lastJumpNonceRef.current = null;
       wheelGestureRef.current = createInitialWheelGestureState();
       cachedWheelTargetRef.current = { target: null, scroller: null };
       clearHoverState();
@@ -785,10 +1131,19 @@ export const TurnDeck = React.memo(function TurnDeck({
     const grew = cards.length > prevCardCountRef.current;
     const justStartedLive = liveActive && !prevLiveActiveRef.current;
     const wasAtTail = currentIndex >= Math.max(0, prevCardCountRef.current - 1);
+    const currentlyOnLiveCard = liveCardIndex >= 0 && currentIndex === liveCardIndex;
     prevCardCountRef.current = cards.length;
     prevLiveActiveRef.current = liveActive;
 
-    if (justStartedLive || (grew && wasAtTail)) {
+    if (justStartedLive) {
+      const targetIndex = liveCardIndex >= 0 ? liveCardIndex : lastIndex;
+      if (targetIndex !== currentIndex) {
+        setNav({ index: targetIndex, dir: targetIndex > currentIndex ? "down" : "up" });
+      }
+      return;
+    }
+
+    if (grew && wasAtTail && !currentlyOnLiveCard) {
       if (lastIndex !== currentIndex) {
         setNav({ index: lastIndex, dir: lastIndex > currentIndex ? "down" : "up" });
       }
@@ -798,7 +1153,7 @@ export const TurnDeck = React.memo(function TurnDeck({
     if (currentIndex > lastIndex) {
       setNav({ index: lastIndex, dir: null });
     }
-  }, [cards.length, chatId, clearHoverState, liveActive]);
+  }, [cards.length, chatId, clearHoverState, liveActive, liveCardIndex]);
 
   const selectTurnFromRail = React.useCallback((nextIndex: number) => {
     setNav((current) => {
@@ -832,16 +1187,26 @@ export const TurnDeck = React.memo(function TurnDeck({
       if (Math.abs(normX) > Math.abs(normY) || Math.abs(normY) < WHEEL_MIN_DELTA_PX) return;
       if (hasOpenOverlayLayer()) return;
 
-      let scroller: HTMLElement | null;
+      const dir: -1 | 1 = normY > 0 ? 1 : -1;
+      let scroller: HTMLElement | null = null;
       const cached = cachedWheelTargetRef.current;
       if (
         cached.target === event.target &&
-        (cached.scroller === null || cached.scroller.isConnected)
+        cached.scroller !== null &&
+        cached.scroller.isConnected
       ) {
-        scroller = cached.scroller;
-      } else {
-        scroller = resolveVerticalScroller(event.target, stage);
-        cachedWheelTargetRef.current = { target: event.target, scroller };
+        const cachedState = readVerticalScrollState(cached.scroller);
+        if (cachedState && (dir > 0 ? cachedState.canScrollDown : cachedState.canScrollUp)) {
+          scroller = cached.scroller;
+        }
+      }
+      if (!scroller) {
+        scroller = resolveVerticalScroller(event.target, stage, dir);
+        // Never cache `scroller: null`: a streaming bubble may grow and overflow
+        // under the same pointer target between wheel events.
+        cachedWheelTargetRef.current = scroller
+          ? { target: event.target, scroller }
+          : { target: null, scroller: null };
       }
 
       const decision = decideWheelTurnStep({
@@ -930,10 +1295,9 @@ export const TurnDeck = React.memo(function TurnDeck({
             const stepPx = isPage
               ? Math.max(120, Math.round(bubbleScroll.clientHeight * 0.85))
               : 72;
-            const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
             bubbleScroll.scrollBy({
               top: delta * stepPx,
-              behavior: reduceMotion ? "auto" : "smooth",
+              behavior: prefersReducedMotion() ? "auto" : "smooth",
             });
           }
           return;
@@ -942,9 +1306,11 @@ export const TurnDeck = React.memo(function TurnDeck({
 
       event.preventDefault();
       clearHoverState();
+      const onRailDot = Boolean(active?.closest("[data-turn-dot]"));
       setNav((current) => {
         const next = Math.max(0, Math.min(cardCountRef.current - 1, current.index + delta));
         if (next === current.index) return current;
+        if (onRailDot) restoreDotFocusRef.current = true;
         // Routine keyboard stepping lands immediately with zero entrance motion.
         return { index: next, dir: null };
       });
@@ -1045,96 +1411,7 @@ export const TurnDeck = React.memo(function TurnDeck({
     [],
   );
 
-  // Extra structured cards attached to the settled assistant message (visuals,
-  // HTML artifacts, recordings, recaps, MCP apps, app controls).
   const activeAssistant = activeCard?.assistantMessage;
-  const extraContent = React.useMemo(() => {
-    if (!activeAssistant || activeCard?.isLive) return undefined;
-    const steps = activeAssistant.timeline?.steps ?? [];
-    const questionnaires = steps.filter(isQuestionnaireStep);
-    const extractions = steps.filter(isExtractionStep);
-    const recordings = steps.filter(isRecordingStep);
-    const appPanels = activeAssistant.appPanels ?? [];
-    const htmlArtifacts = activeAssistant.htmlArtifacts ?? [];
-    const uiVisuals = activeAssistant.uiVisuals ?? [];
-    const visualPlacements = new Map<string, string>();
-    const wideVisuals = new Set<string>();
-    for (const placement of activeAssistant.htmlArtifactPlacements ?? []) {
-      visualPlacements.set(placement.mediaId, placement.toolCallId);
-      if (placement.layout === "wide") wideVisuals.add(placement.mediaId);
-    }
-    const hasMcpSteps = steps.some(
-      (step) =>
-        isToolStep(step) && step.toolName.includes("__") && isTerminalAgentStep(step.status),
-    );
-    if (
-      questionnaires.length === 0 &&
-      extractions.length === 0 &&
-      recordings.length === 0 &&
-      appPanels.length === 0 &&
-      htmlArtifacts.length === 0 &&
-      uiVisuals.length === 0 &&
-      !hasMcpSteps
-    ) {
-      return undefined;
-    }
-    return (
-      <div className="flex flex-col gap-2.5">
-        {htmlArtifacts.map((artifact) => (
-          <FollowUpAwareHtmlArtifactFrame
-            key={`html:${artifact.mediaId}`}
-            chatId={chatId}
-            artifact={artifact}
-            onGuestPrompt={stableVisualPrompt}
-            placementCallId={visualPlacements.get(artifact.mediaId)}
-            layout={wideVisuals.has(artifact.mediaId) ? "wide" : "column"}
-          />
-        ))}
-        {uiVisuals.map((visual) => (
-          <FollowUpAwareAidenUiBlock
-            key={`ui:${visual.id}`}
-            visual={visual}
-            messageId={activeAssistant.id}
-            attachments={activeAssistant.attachments}
-            onAction={(action) => {
-              if (action.kind === "send") stableVisualPrompt(action.text, visual.id);
-            }}
-            onStateChange={(state) =>
-              scheduleUiVisualStateSave(chatId, activeAssistant.id, visual.id, state)
-            }
-          />
-        ))}
-        {recordings.map((step) => (
-          <div key={`rec-${step.id}`} data-turn-recording={step.recording.id}>
-            <BrowserRecordingCard recording={step.recording} />
-          </div>
-        ))}
-        {questionnaires.map((step) => (
-          <AskUserQuestionRecap key={`q-${step.id}`} recap={step.questionnaire} />
-        ))}
-        {extractions.map((step) => (
-          <WebExtractRecap key={`e-${step.id}`} recap={step.extraction} />
-        ))}
-        {hasMcpSteps ? (
-          <McpAppSlot generationId={activeAssistant.timeline?.generationId} steps={steps} />
-        ) : null}
-        {appPanels.length > 0 ? (
-          <React.Suspense fallback={null}>
-            {appPanels.map((panel) => (
-              <LazyAppControlsPanel key={panel.id} panel={panel} chatId={chatId} />
-            ))}
-          </React.Suspense>
-        ) : null}
-      </div>
-    );
-  }, [activeAssistant, activeCard?.isLive, chatId, stableVisualPrompt]);
-
-  // Memoize settled attachments & footer per assistant message so React.memo(AssistantBubble)
-  // stays intact across rail interactions and parent re-renders.
-  const settledAttachments = React.useMemo(
-    () => (activeAssistant ? attachmentsShownWithVisuals(activeAssistant) : undefined),
-    [activeAssistant],
-  );
   const settledFooter = React.useMemo(
     () => (activeAssistant ? settledFooterNode(activeAssistant) : undefined),
     [activeAssistant],
@@ -1251,8 +1528,10 @@ export const TurnDeck = React.memo(function TurnDeck({
         : recordingId.replace(/["\\]/gu, "\\$&");
     const container = stage.querySelector<HTMLElement>(`[data-turn-recording="${escaped}"]`);
     if (!container) return;
-    const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
-    container.scrollIntoView({ block: "nearest", behavior: reduceMotion ? "auto" : "smooth" });
+    container.scrollIntoView({
+      block: "nearest",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
     const focusable = container.querySelector<HTMLElement>(
       "button, video, [tabindex]:not([tabindex='-1'])",
     );
@@ -1273,6 +1552,7 @@ export const TurnDeck = React.memo(function TurnDeck({
               onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
               onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
               data-turn-deck=""
+              data-has-rail={cards.length > 1 ? "true" : undefined}
               data-live-content="chat"
               data-subagent-chip-focus-scope="true"
               data-active-turn-index={safeIndex}
@@ -1298,34 +1578,52 @@ export const TurnDeck = React.memo(function TurnDeck({
                 if (Math.abs(dx) >= Math.abs(dy) || Math.abs(dy) < TOUCH_SWIPE_THRESHOLD_PX) return;
                 const stage = stageRef.current;
                 if (stage) {
+                  const dir: -1 | 1 = dy > 0 ? 1 : -1;
                   const inner = readVerticalScrollState(
-                    resolveVerticalScroller(start.target, stage),
+                    resolveVerticalScroller(start.target, stage, dir),
                   );
                   if (inner && (dy > 0 ? inner.canScrollDown : inner.canScrollUp)) return;
                 }
                 goToTurn(safeIndex + (dy > 0 ? 1 : -1));
               }}
-              className="relative flex h-full min-h-0 w-full overflow-hidden [contain:strict]"
+              className="relative h-full min-h-0 w-full overflow-x-clip overflow-y-hidden"
             >
-              {/* Isolated left-edge vertical turn scrubber rail */}
+              {liveActive && !activeCard?.isLive ? (
+                <HiddenLiveHandoffCompleter
+                  liveTurnStore={liveTurnStore}
+                  liveTurnContext={liveTurnContext}
+                  onStreamHandoffComplete={onStreamHandoffComplete}
+                />
+              ) : null}
+
+              {/* Isolated left-edge vertical turn scrubber rail (floats in left gutter so column matches Composer) */}
               {cards.length > 1 ? (
                 <TurnScrubberRail
                   cards={cards}
                   safeIndex={safeIndex}
                   onSelectTurn={selectTurnFromRail}
                   clearHoverRef={clearHoverRef}
+                  restoreDotFocusRef={restoreDotFocusRef}
                 />
               ) : null}
 
-              {/* Active Magnetic Turn Card Stage */}
-              <div className="aiden-dock-inset relative flex min-h-0 flex-1 flex-col overflow-hidden px-3 sm:px-6">
+              {/* Active Magnetic Turn Card Stage: keep aiden-dock-inset + chat-content-column together */}
+              <div
+                className={cn(
+                  "relative flex h-full min-h-0 flex-col justify-start pb-8 pt-10",
+                  compact ? "px-4" : "aiden-dock-inset chat-content-column",
+                )}
+              >
                 {previousCard ? (
-                  <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4">
+                  <div
+                    data-chat-find-skip=""
+                    className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4"
+                  >
                     <button
                       type="button"
                       data-turn-peek="previous"
                       onClick={() => goToTurn(safeIndex - 1)}
-                      className="no-squircle pointer-events-auto inline-flex max-w-[min(28rem,85%)] items-center gap-1.5 rounded-pill bg-well px-3 py-1 text-mini text-tertiary outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-list-hover hover:text-primary motion-reduce:transition-none"
+                      className="surface-popover-interactive pointer-events-auto inline-flex max-w-[min(28rem,85%)] items-center gap-1.5 rounded-button px-3 py-1 text-mini text-tertiary shadow-popover outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:text-primary motion-reduce:transition-none"
                     >
                       <ChevronUp aria-hidden="true" className="size-3 shrink-0" />
                       <span className="truncate">{previousCard.previewPrompt}</span>
@@ -1333,49 +1631,48 @@ export const TurnDeck = React.memo(function TurnDeck({
                   </div>
                 ) : null}
 
-                <div className="chat-content-column flex min-h-0 flex-1 flex-col justify-start pb-8 pt-10">
-                  {draftWorktreeSend && cards.length === 0 ? (
-                    <div className="flex flex-col gap-3">
-                      <SafeMessageBubble
-                        imageScope={chatId}
-                        role="user"
-                        content={draftWorktreeSend.text}
-                        attachments={
-                          draftWorktreeSend.attachments
-                            ? [...draftWorktreeSend.attachments]
-                            : undefined
-                        }
-                        inputSource={draftWorktreeSend.inputSource}
-                        grabbedElements={draftWorktreeGrabbedElements}
-                        showCopy={false}
-                      />
-                      <DraftWorktreeSendStatus
-                        view={draftWorktreeSend.view}
-                        onDecide={draftWorktreeSend.decide}
-                      />
-                    </div>
-                  ) : activeCard ? (
-                    <section
-                      key={activeCard.id}
-                      data-turn-card={activeCard.id}
-                      data-transcript-reply={
-                        activeCard.assistantMessage || activeCard.isLive ? "" : undefined
+                {draftWorktreeSend && cards.length === 0 ? (
+                  <div className="flex flex-col gap-3">
+                    <SafeMessageBubble
+                      imageScope={chatId}
+                      role="user"
+                      content={draftWorktreeSend.text}
+                      attachments={
+                        draftWorktreeSend.attachments
+                          ? [...draftWorktreeSend.attachments]
+                          : undefined
                       }
-                      data-turn-direction={nav.dir ?? undefined}
-                      aria-label={`Turn ${activeCard.index + 1} of ${cards.length}`}
-                      className={cn(
-                        "flex max-h-full min-h-0 w-full flex-col gap-3 [contain:layout_style]",
-                        nav.dir === "down" && "turn-card-enter-down",
-                        nav.dir === "up" && "turn-card-enter-up",
-                      )}
-                    >
-                      {activeCard.userMessage ? (
+                      inputSource={draftWorktreeSend.inputSource}
+                      grabbedElements={draftWorktreeGrabbedElements}
+                      showCopy={false}
+                    />
+                    <DraftWorktreeSendStatus
+                      view={draftWorktreeSend.view}
+                      onDecide={draftWorktreeSend.decide}
+                    />
+                  </div>
+                ) : activeCard ? (
+                  <section
+                    key={activeCard.id}
+                    data-turn-card={activeCard.id}
+                    data-transcript-reply={
+                      activeCard.assistantMessage || activeCard.isLive ? "" : undefined
+                    }
+                    data-turn-direction={nav.dir ?? undefined}
+                    aria-label={`Turn ${activeCard.index + 1} of ${cards.length}`}
+                    className={cn(
+                      "flex h-full min-h-0 w-full flex-1 flex-col gap-3 overflow-y-auto",
+                      nav.dir === "down" && "turn-card-enter-down",
+                      nav.dir === "up" && "turn-card-enter-up",
+                    )}
+                  >
+                    {activeCard.userMessage ? (
+                      <div className="-mx-1.5 flex max-h-[40%] shrink-0 flex-col gap-2 overflow-y-auto px-1.5 py-1">
                         <div
                           data-live-item=""
                           data-fork-message-id={userFork ? activeCard.userMessage.id : undefined}
                           data-fork-kind={userFork ? "edit" : undefined}
                           data-fork-has-summary={userFork?.onForkWithSummary ? "true" : undefined}
-                          className="max-h-[40%] shrink-0 overflow-y-auto"
                         >
                           <SafeMessageBubble
                             imageScope={chatId}
@@ -1398,134 +1695,140 @@ export const TurnDeck = React.memo(function TurnDeck({
                             </div>
                           ) : null}
                         </div>
-                      ) : null}
+                        {activeCard.steeredUserMessages?.map((steeredMsg) => {
+                          const steeredFork: MessageForkAction | undefined =
+                            onFork && !steeredMsg.notice
+                              ? {
+                                  onFork: () => onFork(steeredMsg.id, "before"),
+                                  ...(onForkWithSummary
+                                    ? {
+                                        onForkWithSummary: () =>
+                                          onForkWithSummary(steeredMsg.id, "before"),
+                                      }
+                                    : {}),
+                                }
+                              : undefined;
+                          return (
+                            <div
+                              key={steeredMsg.id}
+                              data-live-item=""
+                              data-fork-message-id={steeredFork ? steeredMsg.id : undefined}
+                              data-fork-kind={steeredFork ? "edit" : undefined}
+                              data-fork-has-summary={
+                                steeredFork?.onForkWithSummary ? "true" : undefined
+                              }
+                            >
+                              <SafeMessageBubble
+                                imageScope={chatId}
+                                role="user"
+                                content={steeredMsg.content}
+                                attachments={steeredMsg.attachments}
+                                grabbedElements={steeredMsg.grabbedElements}
+                                skill={steeredMsg.skill}
+                                inputSource={steeredMsg.inputSource}
+                                {...(steeredMsg.fromLeadChat && leadChatLabel
+                                  ? { fromLeadChat: leadChatLabel }
+                                  : {})}
+                                fork={steeredFork}
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : null}
 
-                      {activeCard.isLive && liveTurnStore ? (
-                        <LiveTurnDeckReply
-                          chatId={chatId}
-                          liveTurnStore={liveTurnStore}
-                          liveTurnContext={liveTurnContext}
-                          handoffMessage={activeCard.assistantMessage}
-                          onStreamHandoffComplete={onStreamHandoffComplete}
-                          onOpenSubagent={onOpenSubagent}
-                          onRetryUsageLimit={onRetryUsageLimit}
-                          imageActions={imageActions}
-                          externalError={error}
-                          onVisualPrompt={stableVisualPrompt}
-                          compact={compact}
-                          traceOpen={activeTraceOpen}
-                          onTraceOpenChange={handleActiveTraceOpenChange}
-                          shelfExpanded={activeShelfExpanded}
-                          onShelfExpandedChange={handleActiveShelfExpandedChange}
-                        />
-                      ) : activeCard.assistantMessage ? (
-                        <div
-                          data-fork-message-id={
-                            assistantFork ? activeCard.assistantMessage.id : undefined
-                          }
-                          data-fork-kind={assistantFork ? "fork" : undefined}
-                          data-fork-has-summary={
-                            assistantFork?.onForkWithSummary ? "true" : undefined
-                          }
-                          className="flex min-h-0 max-h-full flex-1 flex-col"
-                        >
-                          <AssistantBubble
+                    {(activeCard.isLive && liveTurnStore) || activeCard.assistantMessage ? (
+                      <TurnDeckReply
+                        chatId={chatId}
+                        isLive={Boolean(activeCard.isLive && liveTurnStore)}
+                        liveTurnStore={liveTurnStore}
+                        liveTurnContext={liveTurnContext}
+                        assistantMessage={activeCard.assistantMessage}
+                        onStreamHandoffComplete={onStreamHandoffComplete}
+                        subagentsEnabled={subagentsEnabled}
+                        settledSubagents={activeTurnSubagents}
+                        onOpenSubagent={onOpenSubagent}
+                        onOpenRecording={handleOpenRecording}
+                        onRetryUsageLimit={onRetryUsageLimit}
+                        imageActions={imageActions}
+                        readAloud={
+                          readAloud &&
+                          activeCard.assistantMessage &&
+                          readAloudMessageId === activeCard.assistantMessage.id
+                            ? readAloud
+                            : undefined
+                        }
+                        footer={settledFooter}
+                        fork={assistantFork}
+                        externalError={error}
+                        onVisualPrompt={stableVisualPrompt}
+                        compact={compact}
+                        traceOpen={activeTraceOpen}
+                        onTraceOpenChange={handleActiveTraceOpenChange}
+                        shelfExpanded={activeShelfExpanded}
+                        onShelfExpandedChange={handleActiveShelfExpandedChange}
+                      />
+                    ) : null}
+
+                    {activeCard.notices.map((noticeMsg) =>
+                      noticeMsg.notice ? (
+                        <div key={noticeMsg.id} data-live-item="" className="shrink-0">
+                          <AgentNoticeCard
+                            notice={noticeMsg.notice}
+                            content={noticeMsg.content}
                             imageScope={chatId}
-                            content={activeCard.assistantMessage.content}
-                            timeline={activeCard.assistantMessage.timeline}
-                            reasoning={activeCard.assistantMessage.reasoning}
-                            attachments={settledAttachments}
-                            subagents={activeTurnSubagents}
-                            subagentReference={
-                              subagentsEnabled ? activeCard.assistantMessage.subagents : undefined
-                            }
-                            imageActions={imageActions}
-                            onOpenSubagent={onOpenSubagent}
-                            onOpenRecording={handleOpenRecording}
-                            readAloud={
-                              readAloud && readAloudMessageId === activeCard.assistantMessage.id
-                                ? readAloud
-                                : undefined
-                            }
-                            footer={settledFooter}
-                            fork={assistantFork}
-                            extraContent={extraContent}
-                            scrollableBody
-                            compact={compact}
-                            traceOpen={activeTraceOpen}
-                            onTraceOpenChange={handleActiveTraceOpenChange}
-                            shelfExpanded={activeShelfExpanded}
-                            onShelfExpandedChange={handleActiveShelfExpandedChange}
                           />
                         </div>
-                      ) : null}
-
-                      {activeCard.notices.map((noticeMsg) =>
-                        noticeMsg.notice ? (
-                          <div key={noticeMsg.id} data-live-item="" className="shrink-0">
-                            <AgentNoticeCard
-                              notice={noticeMsg.notice}
-                              content={noticeMsg.content}
-                              imageScope={chatId}
-                            />
-                          </div>
-                        ) : noticeMsg.content ? (
-                          <div key={noticeMsg.id} data-live-item="" className="shrink-0">
-                            <Callout>
-                              <Text variant="small" color="secondary">
-                                {noticeMsg.content}
-                              </Text>
-                            </Callout>
-                          </div>
-                        ) : null,
-                      )}
-
-                      {matchesForkSummary && forkSummary ? (
-                        <div className="shrink-0">{forkSummary.node}</div>
-                      ) : null}
-
-                      {!activeCard.isLive && activeCard.assistantMessage?.providerFailure ? (
-                        <div className="shrink-0">
-                          <ProviderFailureCallout
-                            failure={activeCard.assistantMessage.providerFailure}
-                            actions={
-                              failureActions?.messageId === activeCard.assistantMessage.id
-                                ? failureActions
-                                : undefined
-                            }
-                          />
-                        </div>
-                      ) : null}
-
-                      {!activeCard.isLive && interruptedReply && safeIndex === cards.length - 1 ? (
-                        <div className="shrink-0">
-                          <InterruptedReplyCallout actions={interruptedReply} />
-                        </div>
-                      ) : null}
-
-                      {!activeCard.isLive && error && safeIndex === cards.length - 1 ? (
-                        <div className="shrink-0">
-                          <Callout color="red" role="alert" aria-atomic="true">
-                            <Text variant="small-strong" color="red">
-                              Generation failed
-                            </Text>
-                            <Text variant="small" color="secondary" className="mt-0.5 block">
-                              {error}
+                      ) : noticeMsg.content ? (
+                        <div key={noticeMsg.id} data-live-item="" className="shrink-0">
+                          <Callout>
+                            <Text variant="small" color="secondary">
+                              {noticeMsg.content}
                             </Text>
                           </Callout>
                         </div>
-                      ) : null}
-                    </section>
-                  ) : null}
-                </div>
+                      ) : null,
+                    )}
+
+                    {matchesForkSummary && forkSummary ? (
+                      <div className="shrink-0">{forkSummary.node}</div>
+                    ) : null}
+
+                    {!activeCard.isLive && activeCard.assistantMessage?.providerFailure ? (
+                      <div className="shrink-0">
+                        <ProviderFailureCallout
+                          failure={activeCard.assistantMessage.providerFailure}
+                          actions={
+                            failureActions?.messageId === activeCard.assistantMessage.id
+                              ? failureActions
+                              : undefined
+                          }
+                        />
+                      </div>
+                    ) : null}
+
+                    {!activeCard.isLive && interruptedReply && safeIndex === cards.length - 1 ? (
+                      <div className="shrink-0">
+                        <InterruptedReplyCallout actions={interruptedReply} />
+                      </div>
+                    ) : null}
+
+                    {!activeCard.isLive && safeIndex === cards.length - 1 ? (
+                      <TurnDeckErrorCallout liveTurnStore={liveTurnStore} externalError={error} />
+                    ) : null}
+                  </section>
+                ) : null}
 
                 {nextCard ? (
-                  <div className="pointer-events-none absolute inset-x-0 bottom-2 z-10 flex justify-center px-4">
+                  <div
+                    data-chat-find-skip=""
+                    className="pointer-events-none absolute inset-x-0 bottom-2 z-10 flex justify-center px-4"
+                  >
                     <button
                       type="button"
                       data-turn-peek="next"
                       onClick={() => goToTurn(safeIndex + 1)}
-                      className="no-squircle pointer-events-auto inline-flex max-w-[min(28rem,85%)] items-center gap-1.5 rounded-pill bg-popover px-3 py-1 text-mini text-primary shadow-popover outline-none transition-[background-color] duration-(--motion-fast-duration) ease-standard hover:bg-list-hover motion-reduce:transition-none"
+                      className="surface-popover-interactive pointer-events-auto inline-flex max-w-[min(28rem,85%)] items-center gap-1.5 rounded-button px-3 py-1 text-mini text-primary shadow-popover outline-none transition-[background-color] duration-(--motion-fast-duration) ease-standard motion-reduce:transition-none"
                     >
                       <span className="truncate">
                         {newerCount === 1 ? nextCard.previewPrompt : `${newerCount} newer`}

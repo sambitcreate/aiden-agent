@@ -126,3 +126,46 @@ test("clicking an image thumbnail in OutcomeShelf opens the carousel lightbox", 
   fireEvent.click(screen.getByRole("button", { name: "Next image" }));
   assert.ok(dialog.textContent?.includes("2 of 2"));
 });
+
+test("OutcomeShelf preserves non-image file attachments and falls back when image decode fails", () => {
+  const outcomes: TurnOutcome[] = [
+    {
+      id: "file:doc-1",
+      kind: "file",
+      attachment: {
+        id: "doc-1",
+        name: "report.pdf",
+        mimeType: "application/pdf",
+        kind: "text",
+        size: 2048,
+      },
+    },
+    {
+      id: "image:bad-img",
+      kind: "image",
+      index: 0,
+      attachment: {
+        id: "bad-img",
+        name: "broken.png",
+        mimeType: "image/png",
+        kind: "image",
+        size: 512,
+        data: PNG,
+      },
+    },
+  ];
+
+  render(
+    <MessageAttachmentPreviewProvider>
+      <OutcomeShelf outcomes={outcomes} />
+    </MessageAttachmentPreviewProvider>,
+  );
+
+  assert.ok(screen.getByText("report.pdf"));
+  const img = screen.getByAltText("broken.png");
+  fireEvent.error(img);
+
+  // Decode failure falls back to a visible attachment pill rather than disappearing.
+  assert.ok(screen.getByText("broken.png"));
+  assert.equal(screen.queryByAltText("broken.png"), null);
+});

@@ -10,6 +10,10 @@ import {
   type AgentToolStep,
   type GenerationTimeline,
 } from "../shared/generation-timeline";
+import {
+  assistantPresentationRows,
+  liveAssistantPresentationRows,
+} from "./assistant-message-presentation";
 import { ASK_USER_QUESTION_TOOL_NAME } from "../shared/ask-user-question";
 import { RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME } from "../shared/generative-ui";
 import type { SubagentMessageReferenceV1, SubagentRunSnapshot } from "../shared/subagent-runs";
@@ -41,6 +45,11 @@ export type TurnOutcome =
       kind: "image";
       attachment: Attachment;
       index: number;
+    }
+  | {
+      id: string;
+      kind: "file";
+      attachment: Attachment;
     }
   | {
       id: string;
@@ -330,18 +339,25 @@ export function deriveTurnOutcomes({
     });
   }
 
-  // Priority 3 — Visual media: generated/displayed images & browser recordings
+  // Priority 3 — Visual media & file attachments: generated/displayed images, non-image files & browser recordings
   if (attachments && attachments.length > 0) {
     const visibleAttachments = withoutGrabbedElementThumbnails(attachments);
     let imageIndex = 0;
     for (const attachment of visibleAttachments) {
-      if (!isImageAttachment(attachment)) continue;
-      outcomes.push({
-        id: `image:${attachment.id}`,
-        kind: "image",
-        attachment,
-        index: imageIndex++,
-      });
+      if (isImageAttachment(attachment)) {
+        outcomes.push({
+          id: `image:${attachment.id}`,
+          kind: "image",
+          attachment,
+          index: imageIndex++,
+        });
+      } else {
+        outcomes.push({
+          id: `file:${attachment.id}`,
+          kind: "file",
+          attachment,
+        });
+      }
     }
   }
   if (recordings) {
@@ -537,4 +553,227 @@ export function resolveWorkingBubblePhase(
     tone: "default",
     counter: fileCounter,
   };
+}
+
+export interface ExtractedFinalAnswer {
+  /** Visible answer prose (keeping substantive pre-tool/pre-visual prose intact). */
+  finalContent: string;
+  /** Offset into `content` where the kept prose begins (used for streaming reveal alignment). */
+  startOffset: number;
+  /** Brief transitional pre-tool narration segments moved to Work Trace. */
+  suppressedNarration: string[];
+  /** True when tools/thinking are running and no substantive visible prose has appeared yet. */
+  workingBeforeFinalAnswer: boolean;
+}
+
+const EMPTY_STRINGS: readonly string[] = [];
+const BRIEF_PRE_TOOL_FILLER_MAX_CHARS = 160;
+const BRIEF_PRE_TOOL_FILLER_PREFIX =
+  /^(?:(?:sure|ok(?:ay)?|got it|alright|right|great|first|next|now|then)[,!.\s]+)?(?:let me|i(?:'ll| will|'m going to| am going to)|checking|looking|reading|searching|inspecting|exploring|running|fetching|opening|reviewing|verifying|investigating|updating|editing|fixing|creating|writing|building|testing|taking a look|hold on|one moment)\b/iu;
+const MARKDOWN_STRUCTURE_PATTERN =
+  /(?:```|~~~|^\s*#{1,6}\s|^\s*(?:[-*+]|\d+\.)\s|^\s*>\s|^\s*\|.*\|.*\||!\[[^\]]*\]\(|\[[^\]]+\]\()/mu;
+
+function hasNonWhitespaceText(text: string | null | undefined): boolean {
+  return Boolean(text && /\S/u.test(text));
+}
+
+/**
+ * Only short, single-paragraph transitional tool narration ("Let me check
+ * styles.css.") may tuck into Work Trace. Substantive explanations, lists,
+ * code blocks, headings, links, or visual intros always stay visible in the
+ * answer bubble, Copy, and ⌘F.
+ */
+function isBriefPreToolFiller(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > BRIEF_PRE_TOOL_FILLER_MAX_CHARS) return false;
+  if (trimmed.includes("\n\n")) return false;
+  if (trimmed.split("\n").length > 2) return false;
+  if (MARKDOWN_STRUCTURE_PATTERN.test(trimmed)) return false;
+  return BRIEF_PRE_TOOL_FILLER_PREFIX.test(trimmed);
+}
+
+const settledExtractCache = new WeakMap<
+  GenerationTimeline,
+  { content: string; result: ExtractedFinalAnswer }
+>();
+
+const streamingExtractCache = new WeakMap<
+  GenerationTimeline,
+  {
+    activeWork: boolean;
+    hasTailTextRow: boolean;
+    prefixKept: string;
+    startOffset: number;
+    tailStartOffset: number;
+    suppressedNarration: string[];
+    prefixSnapshot: string;
+  }
+>();
+
+function trimLeadingWithOffset(
+  text: string,
+  baseOffset: number,
+): { trimmed: string; offset: number } {
+  const leadingTrim = text.length - text.trimStart().length;
+  return {
+    trimmed: leadingTrim > 0 ? text.slice(leadingTrim) : text,
+    offset: baseOffset + leadingTrim,
+  };
+}
+
+/**
+ * Separates visible answer prose from brief transitional pre-tool filler
+ * ("Let me check composer.tsx…") while keeping substantive pre-tool/pre-visual
+ * prose visible in the bubble, Copy, and ⌘F.
+ *
+ * Uses WeakMap caching keyed on `timeline` with consistent leading-whitespace
+ * trimming on both tick 1 and tick 2 so `StreamingMarkdownReveal`'s monotonic
+ * prefix check never resets or flashes blank.
+ */
+export function extractFinalAnswer(
+  content: string,
+  timeline: GenerationTimeline | null | undefined,
+  _reasoning = "",
+  streaming = false,
+): ExtractedFinalAnswer {
+  if (!timeline?.steps.length) {
+    return {
+      finalContent: content,
+      startOffset: 0,
+      suppressedNarration: EMPTY_STRINGS as string[],
+      workingBeforeFinalAnswer: streaming && !hasNonWhitespaceText(content),
+    };
+  }
+
+  if (!streaming) {
+    const cached = settledExtractCache.get(timeline);
+    if (cached && cached.content === content) return cached.result;
+  } else {
+    const cached = streamingExtractCache.get(timeline);
+    if (
+      cached &&
+      !cached.activeWork &&
+      cached.hasTailTextRow &&
+      content.length >= cached.tailStartOffset &&
+      content.startsWith(cached.prefixSnapshot)
+    ) {
+      const tail = content.slice(cached.tailStartOffset);
+      if (hasNonWhitespaceText(tail)) {
+        return {
+          finalContent: cached.prefixKept ? `${cached.prefixKept}\n\n${tail}` : tail,
+          startOffset: cached.startOffset,
+          suppressedNarration: cached.suppressedNarration,
+          workingBeforeFinalAnswer: false,
+        };
+      }
+    }
+  }
+
+  const rows = streaming
+    ? liveAssistantPresentationRows(content, timeline, "")
+    : assistantPresentationRows(content, timeline, "");
+
+  const activeWork = streaming && Boolean(latestActiveAgentStep(timeline));
+
+  let result: ExtractedFinalAnswer;
+  if (!rows || rows.length === 0) {
+    result = {
+      finalContent: activeWork ? "" : content,
+      startOffset: 0,
+      suppressedNarration: EMPTY_STRINGS as string[],
+      workingBeforeFinalAnswer: activeWork || (streaming && !hasNonWhitespaceText(content)),
+    };
+  } else {
+    const textRows = rows.filter(
+      (row): row is Extract<(typeof rows)[number], { kind: "text" }> => row.kind === "text",
+    );
+    const lastRow = rows[rows.length - 1];
+
+    if (textRows.length === 0) {
+      result = {
+        finalContent: "",
+        startOffset: streaming ? content.length : 0,
+        suppressedNarration: EMPTY_STRINGS as string[],
+        workingBeforeFinalAnswer: streaming,
+      };
+    } else if (streaming && (activeWork || lastRow?.kind !== "text")) {
+      const keptRows: typeof textRows = [];
+      const suppressedNarration: string[] = [];
+      for (const row of textRows) {
+        if (isBriefPreToolFiller(row.content)) {
+          suppressedNarration.push(row.content);
+        } else {
+          keptRows.push(row);
+        }
+      }
+      if (keptRows.length === 0) {
+        result = {
+          finalContent: "",
+          startOffset: content.length,
+          suppressedNarration,
+          workingBeforeFinalAnswer: true,
+        };
+      } else {
+        const firstKept = trimLeadingWithOffset(keptRows[0]!.content, keptRows[0]!.startOffset);
+        const joined =
+          keptRows.length === 1
+            ? firstKept.trimmed
+            : keptRows.map((row) => row.content.trim()).join("\n\n");
+        result = {
+          finalContent: joined,
+          startOffset: firstKept.offset,
+          suppressedNarration:
+            suppressedNarration.length > 0 ? suppressedNarration : (EMPTY_STRINGS as string[]),
+          workingBeforeFinalAnswer: false,
+        };
+      }
+    } else {
+      const lastText = textRows[textRows.length - 1]!;
+      const keptEarlier: typeof textRows = [];
+      const suppressedNarration: string[] = [];
+      for (let i = 0; i < textRows.length - 1; i += 1) {
+        const row = textRows[i]!;
+        if (isBriefPreToolFiller(row.content)) {
+          suppressedNarration.push(row.content);
+        } else {
+          keptEarlier.push(row);
+        }
+      }
+      const trimmedTail = trimLeadingWithOffset(lastText.content, lastText.startOffset);
+      const prefixKept =
+        keptEarlier.length > 0 ? keptEarlier.map((row) => row.content.trim()).join("\n\n") : "";
+      const startOffset =
+        keptEarlier.length > 0
+          ? trimLeadingWithOffset(keptEarlier[0]!.content, keptEarlier[0]!.startOffset).offset
+          : trimmedTail.offset;
+      const finalContent = prefixKept
+        ? `${prefixKept}\n\n${trimmedTail.trimmed}`
+        : trimmedTail.trimmed;
+      const normalizedSuppressed =
+        suppressedNarration.length > 0 ? suppressedNarration : (EMPTY_STRINGS as string[]);
+
+      result = {
+        finalContent,
+        startOffset,
+        suppressedNarration: normalizedSuppressed,
+        workingBeforeFinalAnswer: false,
+      };
+      if (streaming && !activeWork && lastRow?.kind === "text") {
+        streamingExtractCache.set(timeline, {
+          activeWork: false,
+          hasTailTextRow: true,
+          prefixKept,
+          startOffset,
+          tailStartOffset: trimmedTail.offset,
+          suppressedNarration: normalizedSuppressed,
+          prefixSnapshot: content.slice(0, trimmedTail.offset),
+        });
+      }
+    }
+  }
+
+  if (!streaming) {
+    settledExtractCache.set(timeline, { content, result });
+  }
+  return result;
 }

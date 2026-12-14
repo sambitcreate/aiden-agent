@@ -1,4 +1,5 @@
 import * as React from "react";
+import { prefersReducedMotion } from "./appearance-runtime";
 
 export interface VerticalScrollFade {
   top: boolean;
@@ -185,10 +186,9 @@ export function useVerticalScrollFade(enabled: boolean, resetKey?: string) {
     const el = scrollRef.current;
     if (!el) return;
     const stepPx = Math.max(140, Math.round(el.clientHeight * 0.78));
-    const reduceMotion = document.documentElement.dataset.reduceMotion === "true";
     el.scrollBy({
       top: direction * stepPx,
-      behavior: reduceMotion ? "auto" : "smooth",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
     });
   }, []);
 

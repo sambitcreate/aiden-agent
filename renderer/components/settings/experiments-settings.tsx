@@ -39,12 +39,35 @@ export function ExperimentsSettings() {
   const [config, setConfig] = React.useState<AppearanceConfig>(
     () => readCurrentAppearance() ?? createDefaultAppearanceConfig(),
   );
+  const [hydrated, setHydrated] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
   const configRef = React.useRef(config);
   configRef.current = config;
+  const hydratedRef = React.useRef(hydrated);
+  hydratedRef.current = hydrated;
   const nativeInfoRef = React.useRef<NativeThemeInfo>(fallbackNativeThemeInfo());
   const pendingSaveRef = React.useRef<{ config: AppearanceConfig; revision: number } | null>(null);
   const mountedRef = React.useRef(true);
+
+  const persist = React.useCallback((next: AppearanceConfig, revision: number) => {
+    pendingSaveRef.current = { config: next, revision };
+    void runAppearanceIntent(revision, async (isCurrent) => {
+      if (!isCurrent()) return;
+      try {
+        await settingsApi.set({ appearance: next });
+        if (isCurrent() && pendingSaveRef.current?.revision === revision) {
+          pendingSaveRef.current = null;
+          if (mountedRef.current) setSaveError(null);
+        }
+      } catch (error) {
+        if (isCurrent() && pendingSaveRef.current?.revision === revision) {
+          if (mountedRef.current) {
+            setSaveError(errorMessage(error, "Aiden could not save experiment settings."));
+          }
+        }
+      }
+    });
+  }, []);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -53,25 +76,51 @@ export function ExperimentsSettings() {
     const hydrationRevision = readAppearanceIntentRevision();
 
     void (async () => {
-      const [settings, nativeInfo] = await Promise.all([
-        settingsApi.get(),
+      const [appearanceState, nativeInfo] = await Promise.all([
+        settingsApi.getAppearanceState(),
         window.aidenAPI?.nativeTheme?.getInfo
           ? nativeRevision.readStable(() => window.aidenAPI.nativeTheme.getInfo())
           : Promise.resolve(nativeInfoRef.current),
       ]);
       if (cancelled || !mountedRef.current) return;
       nativeInfoRef.current = nativeInfo;
-      if (hydrationRevision !== readAppearanceIntentRevision() || pendingSaveRef.current) return;
-      const hydrated = normalizeAppearanceConfig(settings.appearance);
-      configRef.current = hydrated;
-      setConfig(hydrated);
-    })().catch(() => undefined);
+      if (hydrationRevision !== readAppearanceIntentRevision() || pendingSaveRef.current) {
+        hydratedRef.current = true;
+        setHydrated(true);
+        return;
+      }
+      const next = normalizeAppearanceConfig(appearanceState.appearance);
+      configRef.current = next;
+      setConfig(next);
+      if (appearanceState.pending) {
+        persist(next, beginAppearanceIntent());
+      } else {
+        pendingSaveRef.current = null;
+      }
+      applyAppearanceConfig(
+        next,
+        nativeInfo.shouldUseDarkColors,
+        nativeInfo.shouldUseHighContrastColors === true,
+      );
+      hydratedRef.current = true;
+      setHydrated(true);
+    })().catch((error: unknown) => {
+      if (cancelled || !mountedRef.current) return;
+      setSaveError(errorMessage(error, "Aiden could not load experiment settings."));
+    });
 
     const unsubscribeNative = window.aidenAPI?.nativeTheme?.onChanged?.((nativeInfo) => {
       nativeRevision.markChanged();
       const reconciled = reconcileNativeThemeChange(configRef.current, nativeInfo);
       if (!reconciled) return;
       nativeInfoRef.current = nativeInfo;
+      configRef.current = reconciled.config;
+      setConfig(reconciled.config);
+      applyAppearanceConfig(
+        reconciled.config,
+        reconciled.nativeUsesDarkColors,
+        reconciled.systemHighContrast,
+      );
     });
 
     const handleChange = (event: Event) => {
@@ -102,30 +151,11 @@ export function ExperimentsSettings() {
       unsubscribeNative?.();
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, handleChange);
     };
-  }, []);
-
-  const persist = React.useCallback((next: AppearanceConfig, revision: number) => {
-    pendingSaveRef.current = { config: next, revision };
-    void runAppearanceIntent(revision, async (isCurrent) => {
-      if (!isCurrent()) return;
-      try {
-        await settingsApi.set({ appearance: next });
-        if (isCurrent() && pendingSaveRef.current?.revision === revision) {
-          pendingSaveRef.current = null;
-          if (mountedRef.current) setSaveError(null);
-        }
-      } catch (error) {
-        if (isCurrent() && pendingSaveRef.current?.revision === revision) {
-          if (mountedRef.current) {
-            setSaveError(errorMessage(error, "Aiden could not save experiment settings."));
-          }
-        }
-      }
-    });
-  }, []);
+  }, [persist]);
 
   const setChatBubblesEnabled = React.useCallback(
     (enabled: boolean) => {
+      if (!hydratedRef.current) return;
       const revision = beginAppearanceIntent();
       const next = normalizeAppearanceConfig({
         ...configRef.current,
@@ -154,19 +184,21 @@ export function ExperimentsSettings() {
           <Text variant="small" color="red">
             {saveError}
           </Text>
-          <Button
-            size="small"
-            variant="muted"
-            onClick={() => {
-              const pending = pendingSaveRef.current;
-              if (!pending) return;
-              const retryRevision = beginAppearanceIntent();
-              setSaveError(null);
-              persist(pending.config, retryRevision);
-            }}
-          >
-            Retry
-          </Button>
+          {pendingSaveRef.current ? (
+            <Button
+              size="small"
+              variant="muted"
+              onClick={() => {
+                const pending = pendingSaveRef.current;
+                if (!pending) return;
+                const retryRevision = beginAppearanceIntent();
+                setSaveError(null);
+                persist(pending.config, retryRevision);
+              }}
+            >
+              Retry
+            </Button>
+          ) : null}
         </Callout>
       ) : null}
 
@@ -182,6 +214,7 @@ export function ExperimentsSettings() {
         >
           <Switch
             checked={chatBubblesEnabled}
+            disabled={!hydrated}
             onCheckedChange={setChatBubblesEnabled}
             aria-label="Chat bubbles"
           />

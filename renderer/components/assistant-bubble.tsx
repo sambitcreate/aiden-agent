@@ -12,12 +12,10 @@ import { Button, Callout, ErrorBoundary, Text } from "./ui-core";
 import { cn } from "../lib/ui-utils";
 import { useVerticalScrollFade } from "../lib/use-vertical-scroll-fade";
 import {
-  assistantPresentationRows,
-  liveAssistantPresentationRows,
-} from "../lib/assistant-message-presentation";
-import {
   deriveTurnOutcomes,
+  extractFinalAnswer,
   resolveWorkingBubblePhase,
+  type ExtractedFinalAnswer,
   type WorkingBubblePhase,
 } from "../lib/turn-outcomes";
 import { latestActiveAgentStep, type GenerationTimeline } from "../shared/generation-timeline";
@@ -28,153 +26,25 @@ import type { MessageForkAction } from "./fork-message-button";
 import type { ReadAloudActionProps } from "./read-aloud-button";
 import type { SubagentMessageReferenceV1, SubagentRunSnapshot } from "../shared/subagent-runs";
 
-export interface ExtractedFinalAnswer {
-  /** Only the final synthesized prose after the last tool/thinking work, or full prose when none. */
-  finalContent: string;
-  /** Offset into `content` where `finalContent` starts (used for streaming reveal alignment). */
-  startOffset: number;
-  /** Intermediate pre-tool narration segments hidden from the bubble and preserved in Work Trace. */
-  suppressedNarration: string[];
-  /** True when the model is still executing tools/thinking before final prose begins. */
-  workingBeforeFinalAnswer: boolean;
-}
-
-const EMPTY_STRINGS: readonly string[] = [];
+export { extractFinalAnswer, type ExtractedFinalAnswer };
 
 function hasNonWhitespace(text: string | null | undefined): boolean {
   return Boolean(text && /\S/u.test(text));
 }
 
-const settledExtractCache = new WeakMap<
-  GenerationTimeline,
-  { content: string; result: ExtractedFinalAnswer }
->();
-
-const streamingExtractCache = new WeakMap<
-  GenerationTimeline,
-  {
-    activeWork: boolean;
-    hasTailTextRow: boolean;
-    startOffset: number;
-    suppressedNarration: string[];
-    prefixSnapshot: string;
-  }
->();
-
-/**
- * Separates final synthesized answer text from pre-tool filler ("Let me check
- * composer.tsx…"). Pure and deterministic: uses timeline contentOffsets so the
- * answer bubble stays clean while preserving intermediate notes in Work Trace.
- * On a settled turn that emitted text only before a trailing tool call, falls
- * back to showing that last text segment so prose is never silently lost.
- *
- * Uses WeakMap caching keyed on `timeline` so revisited cards and 60Hz final
- * answer streaming run in O(1) without re-running presentation row builders.
- */
-export function extractFinalAnswer(
-  content: string,
+function shouldShowPostProseStatus(
+  activity: AgentActivity | null | undefined,
   timeline: GenerationTimeline | null | undefined,
-  _reasoning = "",
-  streaming = false,
-): ExtractedFinalAnswer {
-  if (!timeline?.steps.length) {
-    return {
-      finalContent: content,
-      startOffset: 0,
-      suppressedNarration: EMPTY_STRINGS as string[],
-      workingBeforeFinalAnswer: streaming && !hasNonWhitespace(content),
-    };
+): boolean {
+  if (
+    activity?.phase === "stopping" ||
+    activity?.phase === "limited" ||
+    activity?.phase === "retrying" ||
+    activity?.phase === "waiting"
+  ) {
+    return true;
   }
-
-  if (!streaming) {
-    const cached = settledExtractCache.get(timeline);
-    if (cached && cached.content === content) return cached.result;
-  } else {
-    const cached = streamingExtractCache.get(timeline);
-    if (
-      cached &&
-      !cached.activeWork &&
-      cached.hasTailTextRow &&
-      content.length >= cached.startOffset &&
-      content.startsWith(cached.prefixSnapshot)
-    ) {
-      const tail = content.slice(cached.startOffset);
-      const leadingTrim = tail.length - tail.trimStart().length;
-      const startOffset = cached.startOffset + leadingTrim;
-      const finalContent = leadingTrim > 0 ? tail.slice(leadingTrim) : tail;
-      if (hasNonWhitespace(finalContent)) {
-        return {
-          finalContent,
-          startOffset,
-          suppressedNarration: cached.suppressedNarration,
-          workingBeforeFinalAnswer: false,
-        };
-      }
-    }
-  }
-
-  const rows = streaming
-    ? liveAssistantPresentationRows(content, timeline, "")
-    : assistantPresentationRows(content, timeline, "");
-
-  const activeWork = streaming && Boolean(latestActiveAgentStep(timeline));
-
-  let result: ExtractedFinalAnswer;
-  if (!rows || rows.length === 0) {
-    result = {
-      finalContent: activeWork ? "" : content,
-      startOffset: 0,
-      suppressedNarration: EMPTY_STRINGS as string[],
-      workingBeforeFinalAnswer: activeWork || (streaming && !hasNonWhitespace(content)),
-    };
-  } else {
-    const textRows = rows.filter(
-      (row): row is Extract<(typeof rows)[number], { kind: "text" }> => row.kind === "text",
-    );
-    const lastRow = rows[rows.length - 1];
-
-    if (streaming && (activeWork || lastRow?.kind !== "text")) {
-      result = {
-        finalContent: "",
-        startOffset: content.length,
-        suppressedNarration: textRows.map((row) => row.content),
-        workingBeforeFinalAnswer: true,
-      };
-    } else if (textRows.length === 0) {
-      result = {
-        finalContent: "",
-        startOffset: 0,
-        suppressedNarration: EMPTY_STRINGS as string[],
-        workingBeforeFinalAnswer: streaming,
-      };
-    } else {
-      const lastText = textRows[textRows.length - 1]!;
-      const suppressedNarration =
-        textRows.length > 1
-          ? textRows.slice(0, -1).map((row) => row.content)
-          : (EMPTY_STRINGS as string[]);
-      result = {
-        finalContent: lastText.content,
-        startOffset: lastText.startOffset,
-        suppressedNarration,
-        workingBeforeFinalAnswer: false,
-      };
-      if (streaming && !activeWork && lastRow?.kind === "text") {
-        streamingExtractCache.set(timeline, {
-          activeWork: false,
-          hasTailTextRow: true,
-          startOffset: lastText.startOffset,
-          suppressedNarration,
-          prefixSnapshot: content.slice(0, lastText.startOffset),
-        });
-      }
-    }
-  }
-
-  if (!streaming) {
-    settledExtractCache.set(timeline, { content, result });
-  }
-  return result;
+  return Boolean(latestActiveAgentStep(timeline ?? null));
 }
 
 export interface WorkingBubbleProps extends Omit<
@@ -208,8 +78,8 @@ export function WorkingBubble({
       disabled={disabled ?? !inspectable}
       aria-label={inspectable ? `${phase.label}. Open work trace.` : phase.label}
       className={cn(
-        "no-squircle group/working inline-flex max-w-full items-center gap-2.5 rounded-dialog bg-popover px-3.5 py-2.5 text-left shadow-popover outline-none transition-[background-color,opacity] duration-(--motion-fast-duration) ease-standard motion-reduce:transition-none",
-        inspectable && "hover:bg-list-hover",
+        "no-squircle group/working inline-flex max-w-full items-center gap-2.5 rounded-dialog px-3.5 py-2.5 text-left shadow-popover outline-none transition-[background-color,opacity] duration-(--motion-fast-duration) ease-standard motion-reduce:transition-none",
+        inspectable ? "surface-popover-interactive" : "bg-popover",
         className,
       )}
       {...rest}
@@ -246,9 +116,10 @@ export function WorkingBubble({
 }
 
 /**
- * Isolated vertical scroll + fade wrapper so `setFade` on mount or scroll-edge
- * flips only re-renders the lightweight gradient/button overlay, leaving
- * `AssistantBubble`, `Markdown`, `OutcomeShelf`, and `MessageActions` untouched.
+ * Isolated vertical scroll + fade wrapper with ONE stable DOM structure across
+ * `prose` and `mixed` modes so adding live visuals/iframes mid-turn never
+ * remounts Markdown, `TranscriptImage` consent, HTML iframes, `AidenUiBlock`
+ * state, or resets `scrollTop`.
  */
 const VerticalScrollFadeViewport = React.memo(function VerticalScrollFadeViewport({
   variant,
@@ -260,90 +131,75 @@ const VerticalScrollFadeViewport = React.memo(function VerticalScrollFadeViewpor
   children: React.ReactNode;
 }) {
   const verticalScroll = useVerticalScrollFade(true, resetKey);
-
-  if (variant === "prose") {
-    return (
-      <div
-        data-assistant-bubble=""
-        className="ai-message-bubble relative flex max-h-full min-h-0 max-w-[min(100%,88%)] flex-col rounded-dialog bg-popover shadow-popover"
-      >
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-dialog [contain:paint]">
-          <div
-            ref={verticalScroll.scrollRef}
-            data-bubble-scroll=""
-            onScroll={verticalScroll.onScroll}
-            className="min-h-0 flex-1 select-text overflow-y-auto overscroll-y-contain bg-popover px-4 py-3 [contain:layout_style]"
-          >
-            <div ref={verticalScroll.contentRef} className="min-w-0">
-              {children}
-            </div>
-          </div>
-          {verticalScroll.fade.top ? (
-            <div
-              aria-hidden="true"
-              data-bubble-scroll-fade="top"
-              className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-popover via-popover/85 to-transparent"
-            />
-          ) : null}
-          {verticalScroll.fade.bottom ? (
-            <div
-              data-bubble-scroll-fade="bottom"
-              className="pointer-events-none absolute inset-x-0 bottom-0 flex h-12 items-end justify-center bg-gradient-to-t from-popover via-popover/90 to-transparent pb-2"
-            >
-              <button
-                type="button"
-                data-bubble-more=""
-                onClick={() => verticalScroll.scrollPage(1)}
-                className="no-squircle pointer-events-auto inline-flex items-center gap-1 rounded-pill bg-control px-2.5 py-0.5 text-mini font-medium text-secondary shadow-control outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-list-hover hover:text-primary motion-reduce:transition-none"
-              >
-                <span>More below</span>
-                <ChevronDown aria-hidden="true" className="size-3" />
-              </button>
-            </div>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
+  const isProse = variant === "prose";
 
   return (
-    <div className="relative flex min-h-0 w-full flex-1 flex-col">
+    <div
+      data-assistant-bubble={isProse ? "" : undefined}
+      className={cn(
+        "relative flex min-h-0 flex-1 flex-col",
+        isProse
+          ? "ai-message-bubble max-h-full max-w-[min(100%,88%)] rounded-dialog bg-popover shadow-popover"
+          : "w-full",
+      )}
+    >
       <div
-        ref={verticalScroll.scrollRef}
-        data-bubble-scroll=""
-        onScroll={verticalScroll.onScroll}
-        className="self-stretch -mx-3 -mt-2 flex min-h-0 flex-1 flex-col items-start overflow-y-auto overscroll-y-contain px-3 pb-4 pt-2 [contain:layout_style] sm:-mx-4 sm:px-4"
+        className={cn(
+          "relative flex min-h-0 flex-1 flex-col",
+          isProse && "overflow-hidden rounded-dialog [contain:paint]",
+        )}
       >
         <div
-          ref={verticalScroll.contentRef}
-          className="flex w-full min-w-0 flex-col items-start gap-2.5"
+          ref={verticalScroll.scrollRef}
+          data-bubble-scroll=""
+          onScroll={verticalScroll.onScroll}
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto overscroll-y-contain [contain:layout_style]",
+            isProse
+              ? "select-text bg-popover px-4 py-3"
+              : "self-stretch -mx-3 -mt-2 flex flex-col items-start px-3 pb-4 pt-2 sm:-mx-4 sm:px-4",
+          )}
         >
-          {children}
-        </div>
-      </div>
-      {verticalScroll.fade.top ? (
-        <div
-          aria-hidden="true"
-          data-bubble-scroll-fade="top"
-          className="pointer-events-none absolute inset-x-0 top-0 h-7 bg-gradient-to-b from-background via-background/80 to-transparent"
-        />
-      ) : null}
-      {verticalScroll.fade.bottom ? (
-        <div
-          data-bubble-scroll-fade="bottom"
-          className="pointer-events-none absolute inset-x-0 bottom-0 flex h-11 items-end justify-center bg-gradient-to-t from-background via-background/90 to-transparent pb-1.5"
-        >
-          <button
-            type="button"
-            data-bubble-more=""
-            onClick={() => verticalScroll.scrollPage(1)}
-            className="no-squircle pointer-events-auto inline-flex items-center gap-1 rounded-pill bg-popover px-2.5 py-0.5 text-mini font-medium text-secondary shadow-control outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:bg-list-hover hover:text-primary motion-reduce:transition-none"
+          <div
+            ref={verticalScroll.contentRef}
+            className={cn("min-w-0", !isProse && "flex w-full flex-col items-start gap-2.5")}
           >
-            <span>More below</span>
-            <ChevronDown aria-hidden="true" className="size-3" />
-          </button>
+            {children}
+          </div>
         </div>
-      ) : null}
+        {verticalScroll.fade.top ? (
+          <div
+            aria-hidden="true"
+            data-bubble-scroll-fade="top"
+            className={cn(
+              "pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b to-transparent",
+              isProse ? "h-8 from-popover via-popover/85" : "h-7 from-background via-background/80",
+            )}
+          />
+        ) : null}
+        {verticalScroll.fade.bottom ? (
+          <div
+            data-bubble-scroll-fade="bottom"
+            data-chat-find-skip=""
+            className={cn(
+              "pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-center bg-gradient-to-t to-transparent",
+              isProse
+                ? "h-12 from-popover via-popover/90 pb-2"
+                : "h-11 from-background via-background/90 pb-1.5",
+            )}
+          >
+            <button
+              type="button"
+              data-bubble-more=""
+              onClick={() => verticalScroll.scrollPage(1)}
+              className="surface-popover-interactive pointer-events-auto inline-flex items-center gap-1 rounded-button px-2.5 py-0.5 text-mini font-medium text-secondary shadow-control outline-none transition-[background-color,color] duration-(--motion-fast-duration) ease-standard hover:text-primary motion-reduce:transition-none"
+            >
+              <span>More below</span>
+              <ChevronDown aria-hidden="true" className="size-3" />
+            </button>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 });
@@ -454,6 +310,18 @@ export const AssistantBubble = React.memo(function AssistantBubble({
     [agentActivity, extracted.workingBeforeFinalAnswer, isActivelyStreaming, timeline],
   );
 
+  const postProseStatusPhase = React.useMemo(
+    () =>
+      isActivelyStreaming &&
+      !extracted.workingBeforeFinalAnswer &&
+      shouldShowPostProseStatus(agentActivity, timeline)
+        ? resolveWorkingBubblePhase(agentActivity, timeline)
+        : null,
+    [agentActivity, extracted.workingBeforeFinalAnswer, isActivelyStreaming, timeline],
+  );
+
+  const activeStatusPhase = workingPhase ?? postProseStatusPhase;
+
   const hasTraceableWork =
     Boolean(timeline?.steps.length) ||
     hasNonWhitespace(reasoning) ||
@@ -463,10 +331,9 @@ export const AssistantBubble = React.memo(function AssistantBubble({
 
   const displayContent = extracted.finalContent;
   const hasExtraContent = Boolean(extraContent);
-  const singleProseCardScroll = Boolean(
-    !workingPhase && scrollableBody && displayContent && !hasExtraContent,
-  );
-  const combinedScroll = Boolean(!workingPhase && scrollableBody && hasExtraContent);
+  const viewportVariant: "prose" | "mixed" = hasExtraContent ? "mixed" : "prose";
+  const hasViewportContent = Boolean(displayContent || hasExtraContent);
+  const combinedScroll = Boolean(scrollableBody && hasExtraContent);
 
   // Prose-less turns (image-only, diff-only, stopped-before-prose) never mount
   // StreamingMarkdownReveal, so fire stream handoff completion explicitly once done.
@@ -475,74 +342,6 @@ export const AssistantBubble = React.memo(function AssistantBubble({
       onStreamHandoffComplete?.();
     }
   }, [displayContent, onStreamHandoffComplete, streamComplete, streaming]);
-
-  // While tools or thinking are running before final prose arrives, render the
-  // single calm working bubble (click opens live Work Trace). Live streaming
-  // visuals or image placeholders render right beneath it inside the card.
-  if (workingPhase) {
-    const retry = Boolean(workingPhase.canRetryNow && onRetryUsageLimit);
-    return (
-      <div
-        data-live-item=""
-        className={cn(
-          "flex min-w-0 flex-col items-start gap-2",
-          scrollableBody && "min-h-0 max-h-full flex-1",
-        )}
-        data-assistant-bubble-state="working"
-      >
-        <span className="sr-only" role="status" aria-live="polite">
-          {workingPhase.label}
-        </span>
-        <div className="flex w-full shrink-0 items-center gap-1.5">
-          <div className="min-w-0 max-w-[85%]">
-            <TurnWorkTracePopover
-              open={traceOpen}
-              onOpenChange={setTraceOpen}
-              timeline={timeline}
-              reasoning={reasoning}
-              suppressedNarration={extracted.suppressedNarration}
-              streaming
-              align="start"
-              trigger={<WorkingBubble phase={workingPhase} inspectable />}
-            />
-          </div>
-          {retry ? (
-            <Button variant="transparent" size="small" onClick={onRetryUsageLimit}>
-              Retry now
-            </Button>
-          ) : null}
-        </div>
-        {extraContent ? (
-          <div
-            data-bubble-scroll={scrollableBody ? "" : undefined}
-            className={cn(
-              "min-w-0",
-              scrollableBody
-                ? "self-stretch -mx-3 min-h-0 flex-1 overflow-y-auto px-3 pb-4 pt-1 sm:-mx-4 sm:px-4"
-                : "w-full",
-            )}
-          >
-            {extraContent}
-          </div>
-        ) : null}
-        {outcomes.length > 0 ? (
-          <div className="w-full min-w-0 shrink-0">
-            <OutcomeShelf
-              outcomes={outcomes}
-              timeline={timeline}
-              imageActions={imageActions}
-              onOpenSubagent={onOpenSubagent}
-              onOpenRecording={onOpenRecording}
-              onInspectWork={hasTraceableWork ? openTrace : undefined}
-              compact={compact}
-              expanded={shelfExpanded}
-              onExpandedChange={onShelfExpandedChange}
-            />
-          </div>
-        ) : null}
-      </div>
-    );
-  }
 
   const adjustedReplayed = Math.max(0, replayedTextLength - extracted.startOffset);
   const showActions = Boolean(displayContent || footer || (!streaming && fork) || readAloud);
@@ -570,46 +369,122 @@ export const AssistantBubble = React.memo(function AssistantBubble({
     </ErrorBoundary>
   ) : null;
 
-  const proseBubble = displayContent ? (
+  const showBubbleShellOnProse = !scrollableBody || viewportVariant === "mixed";
+  const proseNode = displayContent ? (
     <div
-      data-assistant-bubble=""
-      className="ai-message-bubble max-w-[min(100%,88%)] shrink-0 select-text rounded-dialog bg-popover px-4 py-3 shadow-popover"
+      key="prose"
+      data-assistant-bubble={showBubbleShellOnProse ? "" : undefined}
+      className={
+        showBubbleShellOnProse
+          ? "ai-message-bubble max-w-[min(100%,88%)] shrink-0 select-text rounded-dialog bg-popover px-4 py-3 shadow-popover"
+          : "min-w-0"
+      }
     >
       {markdownBody}
     </div>
   ) : null;
+
+  const extraNode = hasExtraContent ? (
+    <div key="extra" className="w-full min-w-0 shrink-0">
+      {extraContent}
+    </div>
+  ) : null;
+
+  const retryActive = Boolean(activeStatusPhase?.canRetryNow && onRetryUsageLimit);
 
   return (
     <RichLinkBudget limit={MAX_RICH_LINKS_PER_MESSAGE}>
       <div
         data-live-item=""
         className={cn(
-          "group/reply flex min-w-0 flex-col items-start gap-1.5",
+          "group/reply flex min-w-0 flex-col items-start",
+          workingPhase ? "gap-2" : "gap-1.5",
           scrollableBody && "min-h-0 max-h-full flex-1",
         )}
-        data-assistant-bubble-state="answer"
+        data-assistant-bubble-state={workingPhase ? "working" : "answer"}
       >
-        {singleProseCardScroll ? (
-          <VerticalScrollFadeViewport variant="prose" resetKey={`prose:${Boolean(displayContent)}`}>
-            {markdownBody}
-          </VerticalScrollFadeViewport>
-        ) : combinedScroll ? (
-          <VerticalScrollFadeViewport
-            variant="mixed"
-            resetKey={`mixed:${Boolean(displayContent)}:${hasExtraContent}`}
+        {workingPhase ? (
+          <div
+            key="status"
+            data-chat-find-skip=""
+            className="flex w-full shrink-0 items-center gap-1.5"
           >
-            {proseBubble}
-            <div className="w-full min-w-0 shrink-0">{extraContent}</div>
-          </VerticalScrollFadeViewport>
-        ) : proseBubble || extraContent ? (
-          <>
-            {proseBubble}
-            {extraContent ? <div className="w-full min-w-0 shrink-0">{extraContent}</div> : null}
-          </>
+            <span className="sr-only" role="status" aria-live="polite">
+              {workingPhase.label}
+            </span>
+            <div className="min-w-0 max-w-[85%]">
+              <TurnWorkTracePopover
+                open={traceOpen}
+                onOpenChange={setTraceOpen}
+                timeline={timeline}
+                reasoning={reasoning}
+                suppressedNarration={extracted.suppressedNarration}
+                streaming
+                align="start"
+                trigger={<WorkingBubble phase={workingPhase} inspectable />}
+              />
+            </div>
+            {retryActive ? (
+              <Button variant="transparent" size="small" onClick={onRetryUsageLimit}>
+                Retry now
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {hasViewportContent ? (
+          scrollableBody ? (
+            <VerticalScrollFadeViewport
+              key="viewport"
+              variant={viewportVariant}
+              resetKey={`${viewportVariant}:${Boolean(displayContent)}:${hasExtraContent}`}
+            >
+              {proseNode}
+              {extraNode}
+            </VerticalScrollFadeViewport>
+          ) : (
+            <React.Fragment key="viewport">
+              {proseNode}
+              {extraNode}
+            </React.Fragment>
+          )
+        ) : null}
+
+        {postProseStatusPhase ? (
+          <div
+            key="post-prose-status"
+            data-chat-find-skip=""
+            className="flex w-full shrink-0 items-center gap-1.5"
+          >
+            <span className="sr-only" role="status" aria-live="polite">
+              {postProseStatusPhase.label}
+            </span>
+            <div className="min-w-0 max-w-[85%]">
+              <TurnWorkTracePopover
+                open={traceOpen}
+                onOpenChange={setTraceOpen}
+                timeline={timeline}
+                reasoning={reasoning}
+                suppressedNarration={extracted.suppressedNarration}
+                streaming
+                align="start"
+                trigger={<WorkingBubble phase={postProseStatusPhase} inspectable />}
+              />
+            </div>
+            {retryActive ? (
+              <Button variant="transparent" size="small" onClick={onRetryUsageLimit}>
+                Retry now
+              </Button>
+            ) : null}
+          </div>
         ) : null}
 
         {outcomes.length > 0 ? (
-          <div className={cn("w-full min-w-0 shrink-0", combinedScroll && "-mt-2")}>
+          <div
+            key="outcomes"
+            data-chat-find-skip=""
+            className={cn("w-full min-w-0 shrink-0", combinedScroll && !workingPhase && "-mt-2")}
+          >
             <OutcomeShelf
               outcomes={outcomes}
               timeline={timeline}
@@ -624,8 +499,10 @@ export const AssistantBubble = React.memo(function AssistantBubble({
           </div>
         ) : null}
 
-        {showActions || hasTraceableWork ? (
+        {!workingPhase && (showActions || hasTraceableWork) ? (
           <div
+            key="actions"
+            data-chat-find-skip=""
             className={cn("w-full shrink-0", combinedScroll && outcomes.length === 0 && "-mt-2")}
           >
             {showActions ? (

@@ -380,21 +380,22 @@ export const MarkdownContent = React.memo(function MarkdownContent({
   imageScope,
 }: MarkdownContentProps) {
   const plugins = useMarkdownPlugins(content, richLinks, streaming);
-  if (!restricted && !streaming) {
-    const mathTag =
-      contentMayContainMath(content) && markdownMathPlugins() ? markdownMathVersion() : 0;
-    const tree = renderSettledMarkdownTree(content, richLinks, mathTag, plugins);
-    return <React.Fragment key={imageScope}>{tree}</React.Fragment>;
-  }
+  const tree =
+    !restricted && !streaming
+      ? renderSettledMarkdownTree(
+          content,
+          richLinks,
+          contentMayContainMath(content) && markdownMathPlugins() ? markdownMathVersion() : 0,
+          plugins,
+        )
+      : ReactMarkdown({
+          ...plugins,
+          components: restricted ? restrictedComponents : components,
+          children: content,
+        });
   return (
     <RestrictedMarkdownContext.Provider value={restricted ?? null}>
-      <ReactMarkdown
-        key={imageScope}
-        {...plugins}
-        components={restricted ? restrictedComponents : components}
-      >
-        {content}
-      </ReactMarkdown>
+      <React.Fragment key={imageScope}>{tree}</React.Fragment>
     </RestrictedMarkdownContext.Provider>
   );
 });

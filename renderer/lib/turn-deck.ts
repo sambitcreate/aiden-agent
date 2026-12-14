@@ -2,14 +2,16 @@ import type { ChatMessage } from "./types";
 import { activityIssueCount } from "./agent-steps";
 import { withoutGrabbedElementThumbnails } from "../shared/browser-element-grab";
 import { isCanonicalRasterImageMimeType } from "../shared/attachment-contract";
-import { isToolStep } from "../shared/generation-timeline";
+import type { ChatUiVisualV1 } from "../shared/aiden-ui/types";
+import type { ChatHtmlArtifactV1 } from "../shared/chat-artifacts";
+import { isToolStep, type GenerationTimeline } from "../shared/generation-timeline";
 import {
   FILE_MUTATION_TOOLS,
   READ_ONLY_TOOLS,
+  extractFinalAnswer,
   normalizeWorkspaceRelativePath,
 } from "./turn-outcomes";
 import { foldChatFindText } from "./chat-find";
-import { assistantPresentationRows } from "./assistant-message-presentation";
 
 export type TurnDotKind = "live" | "issue" | "diff" | "media" | "plain";
 
@@ -17,12 +19,19 @@ export interface TurnCard {
   id: string;
   index: number;
   userMessage?: ChatMessage;
+  /** Mid-run steered user messages delivered to the same turn before its reply settled. */
+  steeredUserMessages?: ChatMessage[];
   assistantMessage?: ChatMessage;
   notices: ChatMessage[];
   isLive: boolean;
   dotKind: TurnDotKind;
   previewPrompt: string;
   previewBadge?: string;
+  /** Optional live-turn search payload supplied by `⌘F` find adapters. */
+  liveContent?: string;
+  liveTimeline?: GenerationTimeline | null;
+  liveUiVisuals?: readonly ChatUiVisualV1[];
+  liveHtmlArtifacts?: readonly ChatHtmlArtifactV1[];
 }
 
 export interface DotWindow {
@@ -98,61 +107,48 @@ const PLAIN_DOT: DotSummary = { dotKind: "plain" };
 function stripMarkdownToVisibleText(markdown: string): string {
   return (
     markdown
+      // Drop HTML comments (never rendered in DOM).
+      .replace(/<!--[\s\S]*?-->/gu, "")
       // Drop reference link definitions (invisible in rendered Markdown).
       .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gmu, "")
-      // Keep alt text from images, drop URLs.
-      .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-      // Keep visible label from inline links, drop URLs/titles.
-      .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+      // Drop inline images (rendered as <img> / consent button, not alt text nodes).
+      .replace(/!\[[^\]]*\]\((?:[^()\\]|\\.|(?:\([^()]*\)))*\)/gu, "")
+      .replace(/!\[[^\]]*\]\[[^\]]*\]/gu, "")
+      // Keep visible label from inline links, drop URLs/titles (handling balanced parens in URLs).
+      .replace(/\[([^\]]+)\]\((?:[^()\\]|\\.|(?:\([^()]*\)))*\)/gu, "$1")
       // Keep visible label from reference links.
       .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
+      // Drop horizontal rules and GFM table delimiter rows.
+      .replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gmu, "")
+      .replace(/^[ \t]*\|?(?:[ \t]*:?-{2,}:?[ \t]*\|)+[ \t]*:?-{2,}:?[ \t]*\|?[ \t]*$/gmu, "")
       // Drop fenced code block delimiters while keeping the code body.
       .replace(/^[ \t]*(?:```|~~~)[^\n]*$/gmu, "")
+      // Strip leading heading, blockquote, and list / task markers (rendered as CSS/inputs, not text).
+      .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?)/gmu, "")
+      .replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/gmu, "")
       // Remove inline formatting markers.
       .replace(/`([^`]+)`/gu, "$1")
       .replace(/\*\*([^*]+)\*\*/gu, "$1")
       .replace(/__([^_]+)__/gu, "$1")
       .replace(/~~([^~]+)~~/gu, "$1")
-      // Strip leading heading or blockquote syntax.
-      .replace(/^[ \t]*(?:#{1,6}\s+|>\s?)/gmu, "")
+      .replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/gu, "$1$2")
+      .replace(/(^|[^\w_])_([^_\n]+)_(?!_)/gu, "$1$2")
+      // Unescape Markdown backslash escapes.
+      .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/gu, "$1")
   );
 }
 
 function visibleMessageContent(message: ChatMessage): string {
+  if (message.notice) {
+    const parts: string[] = [];
+    if (message.notice.title) parts.push(message.notice.title);
+    if (message.content) parts.push(stripMarkdownToVisibleText(message.content));
+    return parts.join("\n");
+  }
   if (!message.content) return "";
   if (message.role !== "assistant") return message.content;
-  let source = message.content;
-  if (message.timeline?.steps.length) {
-    const rows = assistantPresentationRows(message.content, message.timeline, "");
-    if (rows && rows.length > 0) {
-      let lastNonTextIndex = -1;
-      for (let i = rows.length - 1; i >= 0; i -= 1) {
-        if (rows[i]!.kind !== "text") {
-          lastNonTextIndex = i;
-          break;
-        }
-      }
-      if (lastNonTextIndex !== -1) {
-        let tailText = "";
-        for (let i = lastNonTextIndex + 1; i < rows.length; i += 1) {
-          const row = rows[i]!;
-          if (row.kind === "text") tailText += row.content;
-        }
-        if (/\S/u.test(tailText)) {
-          source = tailText;
-        } else {
-          for (let i = lastNonTextIndex - 1; i >= 0; i -= 1) {
-            const row = rows[i]!;
-            if (row.kind === "text" && /\S/u.test(row.content)) {
-              source = row.content;
-              break;
-            }
-          }
-        }
-      }
-    }
-  }
-  return stripMarkdownToVisibleText(source);
+  const extracted = extractFinalAnswer(message.content, message.timeline, "", false);
+  return stripMarkdownToVisibleText(extracted.finalContent);
 }
 
 function foldedMessageText(message: ChatMessage): string {
@@ -170,6 +166,22 @@ function foldedMessageText(message: ChatMessage): string {
   const folded = parts.length > 0 ? foldChatFindText(parts.join("\n")) : "";
   foldedSearchTextCache.set(message, folded);
   return folded;
+}
+
+function foldedLiveCardText(card: TurnCard): string {
+  const parts: string[] = [];
+  if (card.liveContent) {
+    const extracted = extractFinalAnswer(card.liveContent, card.liveTimeline, "", true);
+    const visible = stripMarkdownToVisibleText(extracted.finalContent);
+    if (visible) parts.push(visible);
+  }
+  for (const visual of card.liveUiVisuals ?? []) {
+    if (visual.title) parts.push(visual.title);
+  }
+  for (const artifact of card.liveHtmlArtifacts ?? []) {
+    if (artifact.title) parts.push(artifact.title);
+  }
+  return parts.length > 0 ? foldChatFindText(parts.join("\n")) : "";
 }
 
 export function normalizeWheelDelta(delta: number, deltaMode = 0, viewportHeight = 600): number {
@@ -294,17 +306,31 @@ export function buildTurnCards(
   options?: {
     liveActive?: boolean;
     persistedHandoffMessageId?: string | null;
+    livePromptMessageId?: string | null;
+    steeredToPrompt?: ReadonlyMap<string, string>;
+    liveSearch?: {
+      content: string;
+      timeline?: GenerationTimeline | null;
+      uiVisuals?: readonly ChatUiVisualV1[];
+      htmlArtifacts?: readonly ChatHtmlArtifactV1[];
+    };
   },
 ): TurnCard[] {
   const liveActive = Boolean(options?.liveActive);
   const handoffId = options?.persistedHandoffMessageId ?? null;
-  if (!liveActive && !handoffId) {
+  const livePromptId = options?.livePromptMessageId ?? null;
+  const steeredToPrompt = options?.steeredToPrompt;
+  const liveSearch = options?.liveSearch;
+  const canUseDefaultCache =
+    !liveActive && !handoffId && !livePromptId && !steeredToPrompt?.size && !liveSearch;
+  if (canUseDefaultCache) {
     const cached = defaultCardsCache.get(messages);
     if (cached) return cached;
   }
   const raw: Array<{
     id: string;
     userMessage?: ChatMessage;
+    steeredUserMessages?: ChatMessage[];
     assistantMessage?: ChatMessage;
     notices: ChatMessage[];
     isLive: boolean;
@@ -322,6 +348,19 @@ export function buildTurnCards(
     }
 
     if (message.role === "user") {
+      const current = raw[raw.length - 1];
+      const belongsAsSteer = Boolean(
+        current &&
+        current.userMessage &&
+        !current.assistantMessage &&
+        ((liveActive && livePromptId && current.userMessage.id === livePromptId) ||
+          (steeredToPrompt && steeredToPrompt.get(message.id) === current.userMessage.id)),
+      );
+      if (belongsAsSteer && current) {
+        current.steeredUserMessages ??= [];
+        current.steeredUserMessages.push(message);
+        continue;
+      }
       raw.push({
         id: `turn:${message.id}`,
         userMessage: message,
@@ -357,15 +396,27 @@ export function buildTurnCards(
   }
 
   if (liveActive && !raw.some((card) => card.isLive)) {
-    const last = raw[raw.length - 1];
-    if (last && last.userMessage && !last.assistantMessage) {
-      last.isLive = true;
+    const promptOwner = livePromptId
+      ? raw.find(
+          (card) =>
+            card.userMessage?.id === livePromptId &&
+            (!card.assistantMessage ||
+              (handoffId !== null && card.assistantMessage.id === handoffId)),
+        )
+      : undefined;
+    if (promptOwner) {
+      promptOwner.isLive = true;
     } else {
-      raw.push({
-        id: "turn:live",
-        notices: [],
-        isLive: true,
-      });
+      const last = raw[raw.length - 1];
+      if (last && last.userMessage && !last.assistantMessage) {
+        last.isLive = true;
+      } else {
+        raw.push({
+          id: "turn:live",
+          notices: [],
+          isLive: true,
+        });
+      }
     }
   }
 
@@ -379,9 +430,17 @@ export function buildTurnCards(
       dotKind: summary.dotKind,
       previewPrompt: previewPromptText(card.userMessage, card.assistantMessage),
       previewBadge: summary.previewBadge,
+      ...(card.isLive && liveSearch
+        ? {
+            liveContent: liveSearch.content,
+            liveTimeline: liveSearch.timeline,
+            liveUiVisuals: liveSearch.uiVisuals,
+            liveHtmlArtifacts: liveSearch.htmlArtifacts,
+          }
+        : {}),
     };
   });
-  if (!liveActive && !handoffId) {
+  if (canUseDefaultCache) {
     defaultCardsCache.set(messages, built);
   }
   return built;
@@ -457,9 +516,8 @@ export function findTurnCardMatches(
   rawQuery: string,
   limit = 1000,
 ): TurnCardMatch[] {
-  const trimmed = rawQuery.trim();
-  if (!trimmed) return [];
-  const needle = foldChatFindText(trimmed);
+  if (!rawQuery.trim()) return [];
+  const needle = foldChatFindText(rawQuery);
   const out: TurnCardMatch[] = [];
   for (let cardIndex = 0; cardIndex < cards.length && out.length < limit; cardIndex += 1) {
     const card = cards[cardIndex]!;
@@ -476,7 +534,14 @@ export function findTurnCardMatches(
       }
     };
     if (card.userMessage) scan(foldedMessageText(card.userMessage));
-    if (card.assistantMessage) scan(foldedMessageText(card.assistantMessage));
+    for (const steered of card.steeredUserMessages ?? []) {
+      scan(foldedMessageText(steered));
+    }
+    if (card.isLive && card.liveContent !== undefined) {
+      scan(foldedLiveCardText(card));
+    } else if (card.assistantMessage) {
+      scan(foldedMessageText(card.assistantMessage));
+    }
     for (const notice of card.notices) {
       scan(foldedMessageText(notice));
     }

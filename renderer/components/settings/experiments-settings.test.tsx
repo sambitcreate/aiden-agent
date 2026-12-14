@@ -14,7 +14,7 @@ test("Chat bubbles experiment defaults off and toggles chatViewStyle between car
   const saved: AppearanceConfig[] = [];
   const defaults = createDefaultAppearanceConfig();
   installBotTestIpc({
-    "settings:get": () => ({ appearance: defaults }),
+    "settings:getAppearanceState": () => ({ appearance: defaults, pending: false }),
     "settings:previewAppearance": (appearance: unknown) => appearance,
     "settings:set": (patch: unknown) => {
       const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
@@ -26,6 +26,7 @@ test("Chat bubbles experiment defaults off and toggles chatViewStyle between car
   render(<ExperimentsSettings />);
 
   const toggle = await screen.findByRole("switch", { name: "Chat bubbles" });
+  await waitFor(() => assert.equal((toggle as HTMLButtonElement).disabled, false));
   assert.equal(toggle.getAttribute("aria-checked"), "false");
 
   fireEvent.click(toggle);
@@ -41,16 +42,65 @@ test("Chat bubbles experiment defaults off and toggles chatViewStyle between car
   });
 });
 
+test("Chat bubbles experiment blocks toggles until hydrated so persisted AppearanceConfig is never clobbered", async () => {
+  const saved: AppearanceConfig[] = [];
+  let resolveHydration!: (value: { appearance: AppearanceConfig; pending: boolean }) => void;
+  const customAppearance: AppearanceConfig = {
+    ...createDefaultAppearanceConfig(),
+    mode: "dark",
+    uiFontSize: 16,
+    chatWidth: "wide",
+  };
+  installBotTestIpc({
+    "settings:getAppearanceState": () =>
+      new Promise<{ appearance: AppearanceConfig; pending: boolean }>((resolve) => {
+        resolveHydration = resolve;
+      }),
+    "settings:previewAppearance": (appearance: unknown) => appearance,
+    "settings:set": (patch: unknown) => {
+      const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
+      if (appearance) saved.push(appearance);
+      return { appearance: appearance ?? customAppearance };
+    },
+  });
+
+  render(<ExperimentsSettings />);
+  const toggle = (await screen.findByRole("switch", { name: "Chat bubbles" })) as HTMLButtonElement;
+  assert.equal(toggle.disabled, true, "disabled before hydration completes");
+  fireEvent.click(toggle);
+  assert.equal(saved.length, 0, "clicking before hydration must not save defaults");
+
+  resolveHydration({ appearance: customAppearance, pending: false });
+  await waitFor(() => assert.equal(toggle.disabled, false));
+
+  fireEvent.click(toggle);
+  await waitFor(() => {
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0]?.chatViewStyle, "cards");
+    assert.equal(saved[0]?.mode, "dark");
+    assert.equal(saved[0]?.uiFontSize, 16);
+    assert.equal(saved[0]?.chatWidth, "wide");
+  });
+});
+
 test("Chat bubbles experiment preserves native dark mode and high contrast when toggled", async () => {
   const defaults = createDefaultAppearanceConfig();
   installBotTestIpc({
-    "settings:get": () => ({ appearance: defaults }),
+    "settings:getAppearanceState": () => ({ appearance: defaults, pending: false }),
     "settings:previewAppearance": (appearance: unknown) => appearance,
     "settings:set": (patch: unknown) => {
       const appearance = (patch as { appearance?: AppearanceConfig }).appearance;
       return { appearance: appearance ?? defaults };
     },
   });
+  type NativeThemePayload = {
+    themeSource: "system" | "light" | "dark";
+    shouldUseDarkColors: boolean;
+    shouldUseHighContrastColors?: boolean;
+  };
+  const nativeListener: { current: ((info: NativeThemePayload) => void) | null } = {
+    current: null,
+  };
   const api = window.aidenAPI as unknown as Record<string, unknown>;
   api.nativeTheme = {
     getInfo: async () => ({
@@ -58,7 +108,12 @@ test("Chat bubbles experiment preserves native dark mode and high contrast when 
       shouldUseDarkColors: true,
       shouldUseHighContrastColors: true,
     }),
-    onChanged: () => () => undefined,
+    onChanged: (listener: (info: NativeThemePayload) => void) => {
+      nativeListener.current = listener;
+      return () => {
+        nativeListener.current = null;
+      };
+    },
   };
 
   const events: Array<{ scheme?: string; systemHighContrast?: boolean }> = [];
@@ -70,9 +125,10 @@ test("Chat bubbles experiment preserves native dark mode and high contrast when 
 
   try {
     render(<ExperimentsSettings />);
-    const toggle = await screen.findByRole("switch", { name: "Chat bubbles" });
-    // Wait a tick for nativeTheme.getInfo hydration before toggling.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    const toggle = (await screen.findByRole("switch", {
+      name: "Chat bubbles",
+    })) as HTMLButtonElement;
+    await waitFor(() => assert.equal(toggle.disabled, false));
 
     fireEvent.click(toggle);
     await waitFor(() => {
@@ -80,6 +136,18 @@ test("Chat bubbles experiment preserves native dark mode and high contrast when 
       const last = events[events.length - 1];
       assert.equal(last?.scheme, "dark");
       assert.equal(last?.systemHighContrast, true);
+    });
+
+    // Native theme change reconciles and re-applies the active config.
+    nativeListener.current?.({
+      themeSource: "system",
+      shouldUseDarkColors: false,
+      shouldUseHighContrastColors: false,
+    });
+    await waitFor(() => {
+      const last = events[events.length - 1];
+      assert.equal(last?.scheme, "light");
+      assert.equal(last?.systemHighContrast, false);
     });
   } finally {
     window.removeEventListener("aiden:appearance-changed", onAppearanceChange);

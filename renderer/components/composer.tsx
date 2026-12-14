@@ -3534,14 +3534,16 @@ export const Composer = React.memo(function Composer({
               />
             </React.Suspense>
           ) : null}
-          {/* Workspace context: borderless floating eyebrow strip above the composer shell. */}
+          {/* Workspace context: folder (opens in the system file manager) · local execution · git branch. */}
           {surfaces.localContext ? (
             <ComposerContextBar mode={contextChips.barMode} inputRef={inputRef}>
               <div
                 data-composer-eyebrow=""
                 className={cn(
-                  "relative z-0 mx-2 mb-1 flex min-w-0 items-center gap-1 px-1 transition-[padding,min-height] duration-(--motion-duration) ease-standard",
-                  contextChips.barMode === "summary" ? "min-h-6 py-0.5" : "min-h-7 py-0.5",
+                  "relative z-0 mx-3 flex min-w-0 items-center gap-0.5 rounded-t-card bg-[color-mix(in_srgb,var(--theme-sidebar)_80%,var(--theme-canvas))] px-1.5 transition-[padding,min-height] duration-(--motion-duration) ease-standard",
+                  contextChips.barMode === "summary"
+                    ? "min-h-7 pb-1.5 pt-0.5"
+                    : "min-h-8 pb-2 pt-1",
                 )}
               >
                 {!contextChips.workspace ? null : workspacePickerEnabled &&
@@ -3639,14 +3641,14 @@ export const Composer = React.memo(function Composer({
             >
               <div
                 data-composer-eyebrow=""
-                className="relative z-0 mx-2 mb-1 flex min-h-7 min-w-0 items-center gap-1 px-1 py-0.5"
+                className="relative z-0 mx-3 flex min-h-8 min-w-0 items-center gap-0.5 rounded-t-card bg-[color-mix(in_srgb,var(--theme-sidebar)_80%,var(--theme-canvas))] px-1.5 pb-2 pt-1"
               >
                 {remoteContext}
               </div>
             </ComposerContextBar>
           ) : null}
           <div
-            className="composer-shell relative z-10 bg-popover px-2.5 pb-2 pt-2 shadow-composer"
+            className="composer-shell relative z-10 -mt-1 bg-popover p-2.5 shadow-composer"
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
@@ -3674,7 +3676,7 @@ export const Composer = React.memo(function Composer({
               <div className="mb-1.5 flex items-center px-1.5">
                 <div
                   className={cn(
-                    "flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-control py-0.5 pl-2 pr-1 text-small",
+                    "flex min-w-0 max-w-full items-center gap-1.5 rounded-control px-2 py-1 text-small",
                     selectedSkillState?.state === "valid"
                       ? "bg-status-accent-surface text-primary"
                       : selectedSkillState?.state === "checking"
@@ -3715,7 +3717,7 @@ export const Composer = React.memo(function Composer({
                       );
                     }}
                     aria-label={`Remove ${selectedSkill.invocation.displayName} skill from message`}
-                    className="no-squircle grid size-6 shrink-0 place-items-center rounded-sm text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
+                    className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary focus-visible:bg-list-selection focus-visible:text-primary"
                   >
                     <X aria-hidden="true" className="size-3.5" />
                   </button>
@@ -3761,20 +3763,20 @@ export const Composer = React.memo(function Composer({
               </React.Suspense>
             ) : null}
             {visibleAttachments.length > 0 ? (
-              <div className="mb-1.5 flex flex-wrap gap-1.5 px-1.5">
+              <div className="mb-1.5 flex flex-wrap gap-2 px-1.5">
                 {visibleAttachments.map((a) => (
                   <div
                     key={a.id}
-                    className="group relative flex min-h-8 items-center gap-1.5 rounded-control bg-control py-0.5 pl-1.5 pr-1"
+                    className="group relative flex min-h-10 items-center gap-1.5 rounded-control bg-control pl-1.5 pr-0"
                   >
                     {a.kind === "image" && a.data ? (
                       <img
                         src={`data:${a.mimeType};base64,${a.data}`}
                         alt={a.name}
-                        className="size-6 rounded-xs object-cover"
+                        className="size-7 rounded object-cover"
                       />
                     ) : (
-                      <FileText className="size-3.5 shrink-0 text-tertiary" />
+                      <FileText className="size-4 shrink-0 text-tertiary" />
                     )}
                     <span className="max-w-[10rem] truncate text-small">{a.name}</span>
                     <button
@@ -3782,7 +3784,7 @@ export const Composer = React.memo(function Composer({
                       disabled={composerInputLocked}
                       onClick={() => removeAttachment(a.id)}
                       aria-label={`Remove ${a.name}`}
-                      className="no-squircle -my-1.5 -mr-1 grid size-10 shrink-0 place-items-center rounded-sm text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
+                      className="grid size-10 shrink-0 place-items-center rounded-control text-tertiary outline-none transition-[background-color,box-shadow,color] duration-(--motion-duration) ease-standard hover:bg-list-hover hover:text-primary active:bg-list-selection focus-visible:bg-list-selection"
                     >
                       <X aria-hidden="true" className="size-3.5" />
                     </button>
