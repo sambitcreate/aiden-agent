@@ -1137,3 +1137,100 @@ test("Settings saves closed response-stage evidence while keeping response conte
       assert.equal(await fs.readFile(f.permissionFile, "utf8"), "original grant data");
     });
 });
+
+test("Settings inspection writer normalizes incoming payloads and rejects corrupt JSON or directory realpath drift", async (t) => {
+  const f = await fixture(t),
+    file = path.join(f.directory, COMPOSIO_SETTINGS_INSPECTION_FILE);
+  await saveComposioSettingsInspection(
+    f.directory,
+    {
+      available: false,
+      checkedAt: -5,
+      status: "inspected",
+      code: "unknown_vendor_code",
+      rawSecret: marker,
+    } as unknown as Parameters<typeof saveComposioSettingsInspection>[1],
+    async () => {},
+  );
+  const normalized = await fs.readFile(file, "utf8");
+  assert.deepEqual(JSON.parse(normalized), {
+    version: 1,
+    checkedAt: 0,
+    status: "unavailable",
+    code: "inspection_failed",
+  });
+  assert.equal(normalized.includes(marker), false);
+
+  const valid = {
+    available: false as const,
+    checkedAt: 10,
+    status: "unavailable" as const,
+    code: "unsupported_meta_schema" as const,
+  };
+  for (const corrupt of [
+    "{ torn",
+    "[]",
+    JSON.stringify({
+      version: 1,
+      checkedAt: 1,
+      status: "unavailable",
+      code: "unsupported_meta_schema",
+      extra: true,
+    }),
+    JSON.stringify({
+      version: 1,
+      checkedAt: 1,
+      status: "unavailable",
+      code: "unsupported_meta_schema",
+      privateProof: "bad",
+    }),
+  ]) {
+    await fs.writeFile(file, corrupt);
+    await assert.rejects(saveComposioSettingsInspection(f.directory, valid, async () => {}));
+    assert.equal(await fs.readFile(file, "utf8"), corrupt);
+    assert.deepEqual(
+      (await fs.readdir(f.directory)).sort(),
+      [COMPOSIO_SETTINGS_INSPECTION_FILE, "existing-bot-grants.json"].sort(),
+    );
+  }
+
+  await fs.unlink(file);
+  await saveComposioSettingsInspection(f.directory, valid, async () => {});
+  const previous = await fs.readFile(file, "utf8");
+  const originalRealpath = mutableFs.realpath;
+  let drifted = false;
+  const intercepted = t.mock.method(mutableFs, "realpath", (async (
+    ...args: Parameters<typeof mutableFs.realpath>
+  ) => {
+    const resolved = await originalRealpath(...args);
+    if (
+      !drifted &&
+      String(args[0]) === f.directory &&
+      (await fs.readdir(f.directory)).some((name) => name.endsWith(".tmp"))
+    ) {
+      drifted = true;
+      return path.join(f.directory, "relocated");
+    }
+    return resolved;
+  }) as typeof mutableFs.realpath);
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(
+      saveComposioSettingsInspection(
+        f.directory,
+        { ...valid, checkedAt: valid.checkedAt + 1 },
+        async () => {},
+      ),
+      /storage changed/u,
+    );
+    assert.equal(drifted, true);
+  } finally {
+    intercepted.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await fs.readFile(file, "utf8"), previous);
+  assert.deepEqual(
+    (await fs.readdir(f.directory)).sort(),
+    [COMPOSIO_SETTINGS_INSPECTION_FILE, "existing-bot-grants.json"].sort(),
+  );
+});

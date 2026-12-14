@@ -229,3 +229,77 @@ test("Calendar proof publication rechecks owner after the final filesystem await
   assert.equal(await fs.readFile(file, "utf8"), previous);
   assert.deepEqual(await fs.readdir(f.directory), [COMPOSIO_CALENDAR_READ_CHECK_FILE]);
 });
+
+test("Calendar proof writer preserves corrupt JSON and refuses publication on directory realpath drift", async (t) => {
+  const f = await fixture(t);
+  await f.check(lifetime());
+  const file = path.join(f.directory, COMPOSIO_CALENDAR_READ_CHECK_FILE);
+  const valid = f.published!;
+
+  for (const corrupt of [
+    "{ torn",
+    "[]",
+    JSON.stringify({
+      version: 1,
+      checkedAt: 1,
+      status: "unavailable",
+      code: "inspection_failed",
+      extra: true,
+    }),
+    JSON.stringify({
+      version: 1,
+      checkedAt: 1,
+      status: "unavailable",
+      code: "inspection_failed",
+      privateProof: "bad",
+    }),
+  ]) {
+    await fs.writeFile(file, corrupt);
+    await assert.rejects(
+      saveComposioCalendarReadCheck(
+        f.directory,
+        { ...valid, checkedAt: valid.checkedAt + 1 },
+        async () => {},
+      ),
+    );
+    assert.equal(await fs.readFile(file, "utf8"), corrupt);
+    assert.deepEqual(await fs.readdir(f.directory), [COMPOSIO_CALENDAR_READ_CHECK_FILE]);
+  }
+
+  await fs.unlink(file);
+  await saveComposioCalendarReadCheck(f.directory, valid, async () => {});
+  const previous = await fs.readFile(file, "utf8");
+  const originalRealpath = mutableFs.realpath;
+  let drifted = false;
+  const intercepted = t.mock.method(mutableFs, "realpath", (async (
+    ...args: Parameters<typeof mutableFs.realpath>
+  ) => {
+    const resolved = await originalRealpath(...args);
+    if (
+      !drifted &&
+      String(args[0]) === f.directory &&
+      (await fs.readdir(f.directory)).some((name) => name.endsWith(".tmp"))
+    ) {
+      drifted = true;
+      return path.join(f.directory, "relocated");
+    }
+    return resolved;
+  }) as typeof mutableFs.realpath);
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(
+      saveComposioCalendarReadCheck(
+        f.directory,
+        { ...valid, checkedAt: valid.checkedAt + 1 },
+        async () => {},
+      ),
+      /storage changed/u,
+    );
+    assert.equal(drifted, true);
+  } finally {
+    intercepted.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await fs.readFile(file, "utf8"), previous);
+  assert.deepEqual(await fs.readdir(f.directory), [COMPOSIO_CALENDAR_READ_CHECK_FILE]);
+});
