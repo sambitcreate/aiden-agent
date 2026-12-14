@@ -28,6 +28,7 @@ export function canCancelWakeUp(
   routine: Pick<BotRoutine, "enabled" | "pendingFireCount">,
 ): boolean {
   // A wake-up turned off before it fired can still be cancelled; one mid-fire can't.
+  // Cancel sends the row's updatedAt, so main refuses if it changed since this snapshot.
   return routine.enabled || routine.pendingFireCount === 0;
 }
 
@@ -54,19 +55,17 @@ export function useScheduledBotRoutines({
   const togglingRef = React.useRef<Set<string>>(new Set());
   const cancellingRef = React.useRef<Set<string>>(new Set());
   const fixingRef = React.useRef<Set<string>>(new Set());
-  const pendingCancelFocusRef = React.useRef(false);
+  const [cancelFocusTick, setCancelFocusTick] = React.useState(0);
   const cancelFocusTargetsRef = React.useRef(cancelFocusTargets);
   cancelFocusTargetsRef.current = cancelFocusTargets;
   const list = routines.data ?? [];
 
+  // Runs once per cancel just after the optimistic removal commits. A refusal or a
+  // refetch can commit again before the frame, so the frame is never cancelled.
   React.useEffect(() => {
-    if (!pendingCancelFocusRef.current) return;
-    pendingCancelFocusRef.current = false;
-    const frame = requestAnimationFrame(() =>
-      returnFocus(cancelFocusTargetsRef.current, { region: null }),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [list]);
+    if (cancelFocusTick === 0) return;
+    requestAnimationFrame(() => returnFocus(cancelFocusTargetsRef.current, { region: null }));
+  }, [cancelFocusTick]);
 
   const setEditing = (next: EditingBotRoutine) => {
     if (next !== null) setEditorSession((value) => value + 1);
@@ -133,9 +132,13 @@ export function useScheduledBotRoutines({
     qc.setQueryData<BotRoutine[]>(key, (current) =>
       current?.filter((row) => row.id !== routine.id),
     );
-    pendingCancelFocusRef.current = true;
+    setCancelFocusTick((value) => value + 1);
     try {
-      await botsApi.routines.delete({ botId: bot.id, id: routine.id });
+      await botsApi.routines.delete({
+        botId: bot.id,
+        id: routine.id,
+        expectedUpdatedAt: routine.updatedAt,
+      });
     } catch (error) {
       qc.setQueryData<BotRoutine[]>(key, (current) => {
         const rows = current ?? [];

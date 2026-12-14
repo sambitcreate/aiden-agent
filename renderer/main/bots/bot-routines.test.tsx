@@ -2,7 +2,9 @@ import { installBotTestIpc } from "./test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { deferred } from "../../../main/shared/async-test-support.js";
+import { manualFrames } from "../../lib/frames-test-support";
 import { mountWithBotRouter } from "./test-providers";
 
 registerHooks({
@@ -396,6 +398,48 @@ test("a failed inline routine toggle rolls back to its saved state", async () =>
   assert.equal(toggle.getAttribute("aria-checked"), "true");
   fireEvent.click(toggle);
   await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "true"));
+});
+
+test("cancelling a wake-up sends its revision and returns focus even when main refuses", async () => {
+  const wakeUp = routine({
+    name: "Wake-up",
+    prompt: "Check flight status.",
+    schedule: { kind: "once", date: "2026-10-28", time: "15:10" },
+    label: "Once",
+    wakeUp: { setAt: 1 },
+    updatedAt: 7,
+  });
+  const cancelDelete = deferred();
+  const calls = installBotTestIpc({
+    "bots:routines:list": () => [wakeUp],
+    "bots:routines:delete": () => cancelDelete.promise,
+  });
+  await mountWithBotRouter(<BotRoutines bot={bot} />, { initialPath: "/bots/bot-1" });
+  const cancelBtn = await screen.findByRole("button", { name: "Cancel" });
+  cancelBtn.focus();
+  const frames = manualFrames();
+  try {
+    fireEvent.click(cancelBtn);
+    await waitFor(() =>
+      assert.equal(calls.filter((call) => call.channel === "bots:routines:delete").length, 1),
+    );
+    assert.deepEqual(calls.find((call) => call.channel === "bots:routines:delete")!.args[0], {
+      botId: "bot-1",
+      id: "task-1",
+      expectedUpdatedAt: 7,
+    });
+    await waitFor(() => assert.equal(screen.queryByText("Check flight status."), null));
+    await act(async () => {
+      cancelDelete.reject(new Error("Host busy"));
+      await Promise.resolve();
+    });
+    await screen.findByText("Check flight status.");
+    assert.equal(frames.pending(), 1, "the refusal commit must not cancel the focus frame");
+    act(() => frames.advance(16));
+    assert.equal(document.activeElement, screen.getByRole("button", { name: /Add routine/u }));
+  } finally {
+    frames.restore();
+  }
 });
 
 test("failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight", async () => {
