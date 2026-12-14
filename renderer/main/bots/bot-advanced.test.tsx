@@ -101,7 +101,6 @@ function settingsIpc(
       };
       return access;
     },
-    "bots:getTelegramBinding": () => null,
   });
   return { calls, updates, accessUpdates, current: () => bot };
 }
@@ -152,7 +151,6 @@ test("the settings read top to bottom in one order, and nothing waits to be save
       "Model",
       "Health",
       "Permissions",
-      "Replies",
       "Instructions",
       "How other Bots see it",
       "Tools",

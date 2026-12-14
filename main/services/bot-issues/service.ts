@@ -9,7 +9,7 @@
 // person. Every raise and settlement appends a durable entry to the Bot's
 // conversation, so the card is the transcript's own history, and every new
 // issue also leaves through the Bot delivery funnel (`class: "issue"`), so the
-// Mac banner and Telegram agree with the chat.
+// Mac banner agrees with the chat.
 //
 // Only asks alert the person. A raise marked `quiet` is a heads-up the person
 // can see in the Needs you slot but is never pinged about. An ask still open

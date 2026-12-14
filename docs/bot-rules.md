@@ -40,7 +40,7 @@ Implementation invariants and runtime traps are recorded in `.memory/bots.md`.
 - A rule that hands off shows a hand-off card ("Needs you: …") in two steps:
   **Take control** first, then **I'm done** and **Skip**. The Bot waits for the
   answer and never does the step itself.
-- On a routine or Telegram turn nobody is there to answer, so a step a rule
+- On a routine turn nobody is there to answer, so a step a rule
   would hand off doesn't run, nor does a step a rule would ask about that has
   no approval of its own. The Bot is told why. A step with an approval of its
   own (a connection tool that changes something) waits under Needs you until
@@ -63,7 +63,7 @@ and can still send a message; approval remains on the host desktop.
 Approval applies to the current task for at most 60 minutes from approval.
 A task requested by another Bot keeps that exchange's earlier deadline. A
 queued follow-up is a new task and cannot inherit the plan; a steer that joins
-the current task shares its existing limits. Routine and Telegram turns cannot
+the current task shares its existing limits. Routine turns cannot
 propose plans, and another Bot cannot approve one for you.
 
 Covered steps can use the listed connected-app actions, browser sites and
@@ -125,8 +125,7 @@ There is no per-Bot mode.
   when the Bot proposed it, so read a proposed routine's prompt before you
   accept it. A turn whose input also carries other text (an event's payload
   such as an email, the notes a routine kept, a wake-up the Bot set, another
-  Bot's message or a peer) is never judged. Telegram is never judged either
-  for now: a Bot turn started from Telegram in Auto still shows its cards.
+  Bot's message or a peer) is never judged.
   No model (an ACP agent), an error, a slow or unsure reply, or a
   conversation that has already read outside content all show the card. For
   a Bot, outside content is a connection's data, a web page, its browser,
@@ -400,7 +399,7 @@ reach cards, the Bot's own computer or browser, routines or subagents.
 
 An [MCP App](mcp/mcp-apps.md) a Bot's tool call showed may call its own server's tools. Each call answers to this Bot's policy, as the Bot's own call of the same tool would: only a server and tool the Bot's access grants, with the same schemas and effect it was granted (a tool that changed since is refused), its PreToolUse hooks, Settings → Approvals for this Bot, and these rules for a tool that changes something (the locked money and password rules included). A Block refuses the call and a hand-off refuses it too, since the rule says you do it yourself; the app is told only "Refused by your rules.", and the rule shows to you above the app. Only a granted read runs on its own; every other call shows Aiden's approval card to you in the chat. The app's suggested messages go to the Bot as yours, queued while it is busy.
 
-An app opens by itself only from a turn you sent in the Bot's chat on this Mac. One from a routine, Telegram, a peer, another Bot or Aiden Remote waits behind **Open app**, and Aiden doesn't fetch it from its server until you open it. The Bot's chat keeps its newest 64 apps (16 MiB); older ones are dropped to make room.
+An app opens by itself only from a turn you sent in the Bot's chat on this Mac. One from a routine, a peer, another Bot or Aiden Remote waits behind **Open app**, and Aiden doesn't fetch it from its server until you open it. The Bot's chat keeps its newest 64 apps (16 MiB); older ones are dropped to make room.
 
 ## Hand-off cards from rules
 

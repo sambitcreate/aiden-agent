@@ -42,7 +42,11 @@ test("plan tools allow only genuine-person or strict message-request ingress for
     assert.deepEqual(await botToolVerdict(tool, bareFacts(), { botMessage: true }), {
       allowed: true,
     });
-    for (const turn of [{ routine: true }, { telegram: true }, { routine: true, botMessage: true }])
+    for (const turn of [
+      { routine: true },
+      { retiredIngress: true },
+      { routine: true, botMessage: true },
+    ])
       assert.deepEqual(await botToolVerdict(tool, bareFacts(), turn), {
         allowed: false,
         reason: "Plans are off for this Bot turn.",
@@ -93,7 +97,8 @@ function bareFacts(): BotToolFacts {
 }
 
 const ROUTINE = "routine:task-1:2026-10-07T09:00:00.000Z";
-const TELEGRAM = "tg:bot:1:0:5";
+/** An input kept from the removed `tg:` channel. */
+const RETIRED = "tg:bot:1:0:5";
 const DESK = "desk-1";
 const PHONE = "remote:device:key";
 const INTRO = "intro:bot";
@@ -111,7 +116,11 @@ test("the Composio allowance never starts connection setup on unattended or mixe
     arguments: { toolkits: ["gmail"] },
   };
   assert.equal((await botToolVerdict("composio", facts, {}, connect)).allowed, true);
-  for (const turn of [{ routine: true }, { telegram: true }, { routine: true, telegram: true }]) {
+  for (const turn of [
+    { routine: true },
+    { retiredIngress: true },
+    { routine: true, retiredIngress: true },
+  ]) {
     assert.equal((await botToolVerdict("composio", facts, turn, connect)).allowed, false);
     assert.equal(
       (await botToolVerdict("composio", facts, turn, { action: "describe" })).allowed,
@@ -174,10 +183,10 @@ const RUNS: Array<[string, readonly (string | undefined)[], boolean]> = [
   ["an input without a request id", [undefined], true],
   ["two messages from the Mac", [DESK, "desk-2"], true],
   ["a routine run", [ROUTINE], false],
-  ["a Telegram message", [TELEGRAM], false],
+  ["a retired-channel message", [RETIRED], false],
   ["a routine run a person's steer joined", [ROUTINE, DESK], false],
-  ["a Telegram turn a person's steer joined", [TELEGRAM, PHONE], false],
-  ["a person's turn a Telegram message joined", [DESK, TELEGRAM], false],
+  ["a retired-channel turn a person's steer joined", [RETIRED, PHONE], false],
+  ["a person's turn a retired-channel message joined", [DESK, RETIRED], false],
   ["the self-intro", [INTRO], false],
 ];
 
@@ -189,12 +198,12 @@ test("question and hand-off cards are offered only to runs a person is there to 
   }
 });
 
-test("a hand-off is allowed for any Bot on an attended turn, and refused when any input is a routine or Telegram", async () => {
+test("a hand-off is allowed for any Bot on an attended turn, and refused when any input is unattended", async () => {
   for (const [label, requestIds, attended] of RUNS) {
     if (requestIds.includes(INTRO)) continue; // the self-intro is refused by ingress before any verdict
     const turns = requestIds.map(botTurnOf);
     const turn = {
-      telegram: turns.some((each) => each.telegram),
+      retiredIngress: turns.some((each) => each.retiredIngress),
       routine: turns.some((each) => each.routine),
     };
     const verdict = await botToolVerdict(HANDOFF, bareFacts(), turn);
@@ -235,7 +244,7 @@ test("a sign-in needs the Browser in the Bot's access and a person there to sign
     if (requestIds.includes(INTRO)) continue;
     const turns = requestIds.map(botTurnOf);
     const turn = {
-      telegram: turns.some((each) => each.telegram),
+      retiredIngress: turns.some((each) => each.retiredIngress),
       routine: turns.some((each) => each.routine),
     };
     assert.equal((await botToolVerdict(SIGN_IN, browserFacts(), turn)).allowed, attended, label);
@@ -265,7 +274,7 @@ test("a Bot with its own computer and no browser can ask for a sign-in on the co
     if (requestIds.includes(INTRO)) continue;
     const turns = requestIds.map(botTurnOf);
     const turn = {
-      telegram: turns.some((each) => each.telegram),
+      retiredIngress: turns.some((each) => each.retiredIngress),
       routine: turns.some((each) => each.routine),
     };
     assert.equal((await botToolVerdict(SIGN_IN, computer(true), turn)).allowed, attended, label);
@@ -401,7 +410,7 @@ test("routines is offered with schedules access, while proposing or revising a U
     (await botToolVerdict("routines", withCapabilities("web", "browser"), {})).allowed,
     false,
   );
-  for (const turn of [{ routine: true }, { telegram: true }]) {
+  for (const turn of [{ routine: true }, { retiredIngress: true }]) {
     assert.equal(
       (
         await botToolVerdict("routines", schedulesAndWeb, turn, {
@@ -421,8 +430,8 @@ test("a Bot sets its own wake-ups only in turns a person started, and never from
   const cases: Array<[string, readonly (string | undefined)[], boolean]> = [
     ["a message from the Mac", [DESK], true],
     ["a message from a phone", [PHONE], true],
-    ["a Telegram message", [TELEGRAM], true],
-    ["a person's turn a Telegram message joined", [DESK, TELEGRAM], true],
+    ["a retired-channel message", [RETIRED], false],
+    ["a person's turn a retired-channel message joined", [DESK, RETIRED], false],
     // Every routine fire, catch-up, retry and wake-up runs under a routine request id.
     ["a routine or wake-up run", [ROUTINE], false],
     ["a routine run a person's steer joined", [ROUTINE, DESK], false],
@@ -433,7 +442,7 @@ test("a Bot sets its own wake-ups only in turns a person started, and never from
     if (requestIds.includes(INTRO)) continue;
     const turns = requestIds.map(botTurnOf);
     const turn = {
-      telegram: turns.some((each) => each.telegram),
+      retiredIngress: turns.some((each) => each.retiredIngress),
       routine: turns.some((each) => each.routine),
     };
     assert.equal((await botToolVerdict(WAKE_UP, bareFacts(), turn)).allowed, allowed, label);
@@ -660,12 +669,12 @@ test("approved-peer inputs cannot obtain shipping messaging, plan approval or wi
   assert.equal(botRunUnattended(["peer:accepted"]), true);
 });
 
-test("workspace_chats is off for Telegram and peer words, and another Bot's message may follow chats but not start them", async () => {
+test("workspace_chats is off for retired-channel and peer words, and another Bot's message may follow chats but not start them", async () => {
   const tool = "workspace_chats";
-  for (const turn of [{ telegram: true }, { peer: true }]) {
+  for (const turn of [{ retiredIngress: true }, { peer: true }]) {
     assert.deepEqual(await botToolVerdict(tool, bareFacts(), turn, { action: "list" }), {
       allowed: false,
-      reason: "Chats in workspaces are off on Telegram and peer turns.",
+      reason: "Chats in workspaces are off on peer turns.",
     });
   }
   assert.deepEqual(
