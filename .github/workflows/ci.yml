@@ -1183,6 +1183,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ matrix.arch }}" == "x64" ]]; then
+            AIDEN_DISTRIBUTION_BUILD=1 npm run terminal:vendor
             AIDEN_DISTRIBUTION_BUILD=1 npm run build:electron:production
             npm run package:model-catalog
             ./node_modules/.bin/electron-builder --linux AppImage deb rpm --config.forceCodeSigning=false --config.directories.output=release/linux-distribution --publish never
