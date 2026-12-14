@@ -14,7 +14,7 @@ import { botHistoryToolTaints } from "../bot-runtime/bot-tool-assembly.js";
 /**
  * Whether the person alone started the calling run: both the run's execution
  * scope and the call's own run inputs say so. A routine, an event, another
- * Bot, Telegram, a peer, a self-intro or a wake-up is not the person.
+ * Bot, a peer, a self-intro or a wake-up is not the person.
  */
 export function updateBotOwnerStarted(
   scopeRequestIds: readonly (string | undefined)[] | undefined,

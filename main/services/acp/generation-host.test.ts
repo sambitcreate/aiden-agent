@@ -334,17 +334,13 @@ test("a context rebuild notice is a visible, completed activity row", () => {
 test("only attended desktop chats may host an agent harness", () => {
   const attended = { rendererOwner: true, remoteOwner: false, bot: false, assistant: false };
   assert.equal(canHostAcpHarness(attended), true);
-  assert.equal(
-    canHostAcpHarness({ ...attended, usageSource: "chat", interactionSurface: "desktop" }),
-    true,
-  );
+  assert.equal(canHostAcpHarness({ ...attended, usageSource: "chat" }), true);
   for (const blocked of [
     { rendererOwner: false },
     { remoteOwner: true },
     { bot: true },
     { assistant: true },
     { usageSource: "scheduled" },
-    { interactionSurface: "telegram" },
   ]) {
     assert.equal(canHostAcpHarness({ ...attended, ...blocked }), false, JSON.stringify(blocked));
   }

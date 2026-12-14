@@ -607,7 +607,7 @@ struct AidenBotSessionChatView: View {
         filesTools = files
     }
 
-    /// Telegram's chat header: the Bot's name over what it is doing on a glass
+    /// The chat header: the Bot's name over what it is doing on a glass
     /// capsule. Tapping it opens the Bot's profile.
     private var header: AidenChatTitleCapsule {
         AidenChatTitleCapsule(

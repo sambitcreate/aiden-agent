@@ -441,19 +441,6 @@ const SCHEDULED_TASK_CHANNELS = [
 
 const SHORTCUT_CHANNELS = ["shortcut:get", "shortcut:set-recording", "shortcut:set"] as const;
 
-const TELEGRAM_CHANNELS = [
-  "telegram:get",
-  "telegram:setKey",
-  "telegram:setEnabled",
-  "telegram:resetPairing",
-  "telegram:setProvider",
-  "telegram:setWorkspace",
-  "telegram:setExperience",
-  "telegram:selectProfile",
-  "telegram:createProfile",
-  "telegram:deleteProfile",
-] as const;
-
 const SUBAGENT_CHANNELS = [
   "subagents:get",
   "subagents:manage",
@@ -1120,10 +1107,6 @@ export function registerHandlers(
     registerLazyIpcGroup("shortcuts", SHORTCUT_CHANNELS, async () => {
       const { registerShortcutHandlers } = await import("./shortcuts.js");
       return () => registerShortcutHandlers();
-    }),
-    registerLazyIpcGroup("telegram", TELEGRAM_CHANNELS, async () => {
-      const { registerTelegramHandlers } = await import("./telegram.js");
-      return () => registerTelegramHandlers();
     }),
     registerLazyIpcGroup("subagents", SUBAGENT_CHANNELS, async () => {
       const [{ registerSubagentHandlers }, { ensureBackgroundSubagentReady }] = await Promise.all([

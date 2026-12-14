@@ -67,18 +67,13 @@ test("optional background services cannot close an already visible desktop windo
   const main = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const mainWindow = main.indexOf("await createMainWindow()");
   const scheduleStart = main.indexOf("await scheduleService.start()", mainWindow);
-  const telegramStart = main.indexOf("await telegramService.start()", scheduleStart);
-  const updaterStart = main.indexOf("appUpdateService.start()", telegramStart);
+  const updaterStart = main.indexOf("appUpdateService.start()", scheduleStart);
 
   assert.ok(mainWindow >= 0 && scheduleStart > mainWindow);
-  assert.ok(telegramStart > scheduleStart && updaterStart > telegramStart);
+  assert.ok(updaterStart > scheduleStart);
   assert.match(
     main.slice(mainWindow, updaterStart),
     /try \{[\s\S]*?await scheduleService\.start\(\)[\s\S]*?catch \(error\)[\s\S]*?desktop app will remain available for repair/u,
-  );
-  assert.match(
-    main.slice(scheduleStart, updaterStart),
-    /try \{[\s\S]*?await telegramService\.start\(\)[\s\S]*?catch \(error\)[\s\S]*?desktop app will remain available for repair/u,
   );
 });
 

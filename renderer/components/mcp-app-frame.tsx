@@ -91,7 +91,7 @@ function loadIndex(chatId: string): Promise<void> {
     .then((entries) => {
       const list = Array.isArray(entries) ? entries : [];
       const known = knownApps.get(chatId);
-      // An app from a turn nobody started here (a Bot's routine, Telegram, a
+      // An app from a turn nobody started here (a Bot's routine, a
       // peer) never mounts on its own, even while its conversation is open.
       if (known)
         for (const entry of list)

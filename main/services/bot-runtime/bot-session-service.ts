@@ -19,7 +19,6 @@ import {
   botCostApprovalFacts,
   createBotExecutionRegistry,
   reconcileBotExecutionResponses,
-  stampBotExecutionTask,
   withBotExecutionAdmission,
   type BotExecutionPort,
 } from "./bot-execution.js";
@@ -28,7 +27,6 @@ import {
   botConnectorExecutionRestriction,
   botConnectorInventoryServer,
 } from "../bot-connector-inventory-scope.js";
-import { randomUUID } from "node:crypto";
 import { botResponseDigest } from "./bot-response-digest.js";
 import { botCostReceiptScope, consumeBotResumeOperation } from "./bot-resume-operations.js";
 import type {
@@ -40,7 +38,7 @@ export type BotResumeOptions = BotResumeAcknowledgement & { automatic?: true };
 import { reportChatMessageSent } from "../analytics/analytics-feature-reports.js";
 import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
 import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
-// The Bot turn path: every ingress (desktop, Remote, Telegram, routines)
+// The Bot turn path: every ingress (desktop, Remote, routines)
 // reaches a Bot's one durable conversation through this service.
 //
 // - `send` admits input with the caller's stable `requestId`; a repeat of the
@@ -72,7 +70,6 @@ import {
   type Conversation,
   type Cursor,
   GenerationTask,
-  CompactionTask,
   LiveDoc,
   type Harness,
   HarnessInspection,
@@ -370,12 +367,6 @@ export interface BotSessionRuntime extends BotSessionService {
    */
   placedSubmissions(botId: string): Promise<ReadonlyMap<string, string>>;
   /**
-   * Compact the Bot's one conversation now (Telegram `/new`), focused on what
-   * the person shared and what the Bot promised (`compactionInstructions`).
-   * Resolves once the compaction is admitted; it summarizes in the background.
-   */
-  compact(botId: string): Promise<void>;
-  /**
    * Append an entry to the Bot's conversation without starting its scheduler:
    * safe while the Bot is paused or interrupted, unlike a write submission.
    */
@@ -391,6 +382,13 @@ export interface BotSessionServiceDeps {
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
+  ): Promise<void>;
+  /** Surface a settled provider error (e.g. 401/403/429) to the person. */
+  executionProviderError?(
+    botId: string,
+    claim: BotExecutionClaim,
+    message: AssistantMessage,
   ): Promise<void>;
   leaseHelperPath?: string;
   profileDir: string;
@@ -409,7 +407,7 @@ export interface BotSessionServiceDeps {
   knownBotIds(): Promise<ReadonlySet<string>>;
   /**
    * Erase everything else a Bot owns, in order (routines, dismissals,
-   * Telegram binding, then photo, home, access, chat rows and finally the Bot
+   * then photo, home, access, chat rows and finally the Bot
    * record). Runs after the session is aborted and removed. Each effect must
    * be idempotent: a failed or interrupted delete is retried from the start.
    */
@@ -420,8 +418,6 @@ export interface BotSessionServiceDeps {
    * session starts, so per-session state such as the memory snapshot resets.
    */
   onSessionOpen?(botId: string): void;
-  /** The focus a manual compaction (`compact`) asks the summary to keep. */
-  compactionInstructions?: string;
   settings?: HarnessSettings;
   idleCloseMs?: number;
   now?: () => number;
@@ -540,6 +536,12 @@ export async function createBotSessionService(
       if (!deps.execution) return registry;
       const execution = createBotExecutionRegistry(botId, registry, deps.execution, {
         onBlocked: executionBlocked,
+        ...(deps.executionProviderError
+          ? {
+              onProviderError: (claim, message) =>
+                deps.executionProviderError!(botId, claim, message),
+            }
+          : {}),
         prepareRegistry: async () => {
           const owned = registry.fork();
           await owned.refresh();
@@ -575,9 +577,10 @@ export async function createBotSessionService(
     claim: BotExecutionClaim,
     message: string,
     kind: "spending_unknown" | "unavailable",
+    details?: { settingsSection?: "providers" | "model" },
   ): Promise<void> {
     const botId = claim.botId;
-    await deps.executionBlocked?.(botId, claim, message, kind);
+    await deps.executionBlocked?.(botId, claim, message, kind, details);
     if (executionSuspends.has(botId)) return;
     executionSuspends.add(botId);
     // Do not join close from the invocation close must join. Let this phase
@@ -1347,7 +1350,6 @@ export async function createBotSessionService(
           input.botMessage === undefined &&
           !routineOrigin &&
           !peer &&
-          !input.requestId.startsWith("tg:") &&
           !joinsRunningTurn
         ) {
           reportChatMessageSent({
@@ -1993,45 +1995,6 @@ export async function createBotSessionService(
         if (!(error instanceof SessionFailed)) throw error;
         return await replyAfterFailedWait(botId, id, opened.harness);
       }
-    },
-
-    compact(botId) {
-      return serialize(botId, async () => {
-        // Compaction starts the scheduler, which would run an interrupted turn.
-        await assertNotPaused(botId);
-        const { conversation, registry } = await openBot(botId);
-        if (deps.execution) {
-          const execution = await deps.execution.claim(botId, {
-            requestId: `compaction:${randomUUID()}`,
-          });
-          await withBotExecutionAdmission(botId, execution, deps.execution, () =>
-            registry.refresh(),
-          );
-          await conversation.commit(async (tx) => {
-            const taskId = await tx.createTask(
-              CompactionTask,
-              {
-                reason: "manual" as const,
-                ...(deps.compactionInstructions
-                  ? { instructions: deps.compactionInstructions }
-                  : {}),
-              },
-              { ownership: { kind: "conversation" }, conversationId: conversation.id },
-            );
-            await stampBotExecutionTask(tx, taskId, execution);
-            const live = await tx.doc(LiveDoc, conversation.id);
-            live.compactions = [
-              ...(live.compactions ?? []),
-              { taskId, trigger: "manual" as const, blocking: false, attempt: 1 },
-            ].sort((a, b) => a.taskId - b.taskId);
-          }, ctx);
-          (await requireHost().open(botId)).harness.resume();
-        } else {
-          await prepareToRun(botId, conversation, registry);
-          await conversation.compact(deps.compactionInstructions, ctx);
-        }
-        requireHost().touch(botId);
-      });
     },
 
     async markSilent(botId, submissionId) {

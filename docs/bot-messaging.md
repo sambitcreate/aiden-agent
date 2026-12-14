@@ -27,7 +27,7 @@ The normal final result and status notifications follow the Bot's configured del
 
 ## Nesting and limits
 
-A Bot you ask can message another Bot. That recipient can ask one more Bot, then the answer travels back through the same chain. The final recipient and reply turns cannot send more messages, and no Bot can message one already in the chain. Routine, Telegram and self-introduction turns cannot start an exchange.
+A Bot you ask can message another Bot. That recipient can ask one more Bot, then the answer travels back through the same chain. The final recipient and reply turns cannot send more messages, and no Bot can message one already in the chain. Routine and self-introduction turns cannot start an exchange.
 
 Each accepted exchange has a **30-minute window**, including approval waits. A nested request shares the earlier ancestor deadline. Busy Bots finish their current work first. Messaging never resumes, stops or dismisses a person's work, or removes their queued messages.
 
