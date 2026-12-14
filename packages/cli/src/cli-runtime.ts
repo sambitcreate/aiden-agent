@@ -89,13 +89,13 @@ function currentDirectory(): string | undefined {
   }
 }
 
-export async function runCli(argv: string[], _appDir: string): Promise<void> {
+export async function runCli(argv: string[], appDir: string): Promise<void> {
   // Everything below reads the current folder (settings, migrations), so a
   // deleted one gets one plain line instead of `uv_cwd`.
   const cwd = currentDirectory();
   if (cwd === undefined) {
     console.error(DELETED_WORKING_DIRECTORY_MESSAGE);
-    await exitAfterFlush(1);
+    return await exitAfterFlush(1);
   }
   // Unknown words fail before any migration or command module is imported.
   if (!CLI_COMMANDS.includes(argv[0] ?? "")) {
@@ -114,10 +114,10 @@ export async function runCli(argv: string[], _appDir: string): Promise<void> {
       import("./mcp-migration-probe.ts"),
       import("./commands.ts"),
     ]);
-    const agentDir = getCliAgentDir();
-    if (hasLegacyAzureConfig(agentDir, cwd!)) {
+    const agentDir = getCliAgentDir(appDir);
+    if (hasLegacyAzureConfig(agentDir, cwd)) {
       const { migrateCliAzureConfig } = await import("./azure-config-migration.ts");
-      migrateCliAzureConfig(agentDir, cwd!);
+      migrateCliAzureConfig(agentDir, cwd);
     }
     try {
       if (probeLegacyMcpConfig(agentDir)) {
@@ -131,7 +131,7 @@ export async function runCli(argv: string[], _appDir: string): Promise<void> {
         `aiden: MCP migration deferred (${error instanceof Error ? error.message : String(error)})\n`,
       );
     }
-    if (await dispatchCommand(agentDir, cwd!, argv))
+    if (await dispatchCommand(agentDir, cwd, argv))
       await exitAfterFlush(Number(process.exitCode ?? 0));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

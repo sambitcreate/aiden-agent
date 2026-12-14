@@ -33,7 +33,7 @@ export {
   SettingsManager,
   getAgentDir as getPiAgentDir,
 } from "@earendil-works/pi-coding-agent";
-export { getCliAgentDir } from "./agent-dir.ts";
+export { expandTildePath, getCliAgentDir } from "./agent-dir.ts";
 export { liveMessages, resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
 
 export {

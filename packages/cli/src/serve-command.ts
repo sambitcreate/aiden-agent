@@ -7,6 +7,7 @@ import {
   startServerAnalytics,
 } from "./server-analytics.ts";
 import { assertDaemonSocketPathFits, remoteDaemonCommand } from "./daemon-control.ts";
+import { exitAfterFlush } from "./exit-after-flush.ts";
 
 export const SERVE_USAGE =
   "Usage: aiden serve [--no-remote] [--pair lan|tailscale | --no-pair] [--daemon] | serve stop | serve status";
@@ -247,7 +248,17 @@ export async function serveCommand(agentDir: string, args: string[]): Promise<vo
         : "foreground";
   const analytics = startServerAnalytics(launch, analyticsContext);
   const controller = new AbortController();
-  const stop = () => controller.abort();
+  let signalsReceived = 0;
+  const stop = () => {
+    signalsReceived += 1;
+    if (signalsReceived > 1) {
+      // A second signal force-quits a drain that is not finishing, as a second
+      // Ctrl-C did when this was a `once` listener.
+      void exitAfterFlush(130);
+      return;
+    }
+    controller.abort();
+  };
   // SIGHUP (terminal or ssh pane closed) drains like SIGINT/SIGTERM instead of killing live turns.
   // A stray rejection in one turn is logged rather than crashing every other turn the daemon serves.
   const rejected = (reason: unknown) => {

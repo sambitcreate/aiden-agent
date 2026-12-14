@@ -17,6 +17,8 @@ export function azureConfigFiles(
     [join(agentDir, "models.json"), "models"],
     [join(agentDir, "models-store.json"), "cache"],
     [join(agentDir, "settings.json"), "settings"],
+    // Project settings are intentionally fixed at legacy Aiden's `.aiden/`
+    // directory; this repairs old configs regardless of a piConfig rebrand.
     [join(cwd, ".aiden", "settings.json"), "settings"],
   ];
 }
