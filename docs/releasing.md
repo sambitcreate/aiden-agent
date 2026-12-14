@@ -47,8 +47,11 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
 - `.github/workflows/ci.yml` verifies pull requests and pushes on GitHub-hosted `macos-26` and `ubuntu-24.04` runners (see [continuous integration](ci.md)).
 - `.github/workflows/release.yml` is considered enabled only when the source repository variable
   `RELEASES_ENABLED` is exactly `true`.
-- A release uses the complete SemVer declared in `package.json` exactly. For example, `0.35.0`
-  publishes only as `v0.35.0`; workflow run numbers never become application versions.
+- A release uses the complete stable SemVer (`MAJOR.MINOR.PATCH`) declared in `package.json`
+  exactly. For example, `0.35.0` publishes only as `v0.35.0`; workflow run numbers never become
+  application versions. Prerelease-suffixed versions are rejected at preflight because the
+  updater and installer channels consume `releases/latest` and the Linux packages support only
+  stable versions; the publisher also never grants such a version the `latest` pointer.
 - If the exact declared tag already exists, an enabled push to `main` completes the release job as
   a green no-op. Publishing another build requires an explicit reviewed version change in both
   `package.json` and `package-lock.json`.
@@ -96,17 +99,25 @@ goes through its own pull request and replay evaluation. It contacts only pi.dev
   another commit. Preflight checks both Git tags and GitHub Release drafts before spending builder
   runners: a published tag completes as a green no-op, a draft targeting another commit fails
   preflight immediately, and an unpublished draft owned by the same commit is recovered
-  automatically on rerun (`--prepare` and `--publish` reuse the draft and re-upload verified assets
-  with `--clobber` without manual draft deletion). Staged workflow artifacts
+  automatically on rerun (`--prepare` tolerates an owned draft; `--publish` re-uploads the verified
+  assets with `--clobber` without manual draft deletion). A same-commit draft is adopted wholesale:
+  its existing title and notes are preserved and any extra assets it carries are not removed.
+  Staged workflow artifacts
   (`release-macos-<run_id>-<run_attempt>` and `release-linux-<arch>-<run_id>-<run_attempt>`) and
   symbol maps are scoped to the workflow run and attempt, and `publish` binds the macOS producer's
   `artifact-name` output and stages each Linux architecture's newest attempt so partial and full
   reruns never collide on immutable v4 artifact names. Publication promotes a release to GitHub's
-  `latest` pointer only when no prior release exists or its SemVer is greater than or equal to the
-  current `latest` release; older maintenance releases publish with `--latest=false` so
-  `releases/latest` is not downgraded. Pushing workflow hotfixes to `.github/workflows/release.yml`
-  on `main` triggers the release workflow (staying a green no-op when the declared tag already
-  exists). Never manufacture a version from a workflow run number.
+  `latest` pointer only when no prior stable release exists, or when its SemVer is greater than or
+  equal to the current `latest` release (falling back to the highest published stable release when
+  no latest pointer is set); older maintenance releases publish with `--latest=false` so
+  `releases/latest` is not downgraded (and the publisher never grants a prerelease-suffixed
+  version the pointer). If the current `latest` release tag is not SemVer, publication fails closed
+  after draft verification until that release is corrected or replaced, after which the owned draft
+  can be published on rerun. Pushing workflow hotfixes to `.github/workflows/release.yml` on `main`
+  triggers the release workflow (staying a green no-op when the declared tag already exists); a
+  same-version draft pinning an earlier commit turns any subsequent `main` push, including a
+  workflow hotfix, into a red preflight until the draft is removed or the version is bumped. Never
+  manufacture a version from a workflow run number.
 
 Local `npm run dist` builds do not embed a feed or perform automatic update checks. The release
 workflow opts in with `AIDEN_ENABLE_AUTO_UPDATES=1`.
@@ -145,7 +156,7 @@ provenance:
 - **`publish` (`ubuntu-24.04`)**: runs `publish-github-release.sh --prepare` to
   stage the reviewed repository-root `install.sh` and `SHA256SUMS` (covering the
   other 13 release files), attests `install.sh` and `SHA256SUMS`, and only then
-  invokes `publish-github-release.sh --publish` to create and publish the release.
+  invokes `publish-github-release.sh --publish` to create or recover the draft and publish it.
 
 `install.sh` selects exact versioned GitHub Release artifacts (never Actions
 artifacts from the standalone manual `linux-installers.yml` workflow, which is
@@ -277,7 +288,7 @@ and [secure-use guidance](https://docs.github.com/en/actions/reference/security/
    | `MACOS_CERTIFICATE_PASSWORD` | Password used when exporting that `.p12`                            |
    | `AIDEN_POSTHOG_PROJECT_KEY`  | PostHog project key; the release checks the built app carries it    |
 
-3. `RELEASES_ENABLED=true` enables automatic releases on `main`. The workflow uses its scoped `GITHUB_TOKEN` with top-level `contents: read`; `release` and `linux-release` grant only `contents: read`, `id-token: write`, and `attestations: write`, while `publish` is the only job granted `contents: write` alongside `id-token: write` and `attestations: write`. No separate release-repository token exists.
+3. `RELEASES_ENABLED=true` enables automatic releases on `main`. The workflow uses its scoped `GITHUB_TOKEN` with top-level `contents: read`; `prepare` elevates only its own job to `contents: write` so its preflight can read unpublished draft releases (it runs no build or secret-bearing steps and gates every builder), `release` and `linux-release` grant only `contents: read`, `id-token: write`, and `attestations: write`, while `publish` is granted `contents: write` alongside `id-token: write` and `attestations: write`. No separate release-repository token exists.
 4. Trigger `Release desktop` manually from `main` or push a version-bumped commit to `main`, then verify the installed app downloads and applies the update via **Update and Restart**.
 
 Each Aiden beta is a normal published GitHub Release, rather than GitHub's `pre-release` state.

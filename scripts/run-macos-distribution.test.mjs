@@ -265,8 +265,6 @@ test("release assets stay draft-only until the complete update set is uploaded",
   const publish = publisher.slice(publishDraft);
   assert.match(publish, /--draft=false\s+\\\s+"\$latest_flag"/u);
   assert.match(publish, /release_matches_identity false/u);
-  assert.match(publisher, /resolve_latest_flag\(\)/u);
-  assert.match(publisher, /--latest=false/u);
 });
 
 test("release publication checks deployed consumers before building", async () => {

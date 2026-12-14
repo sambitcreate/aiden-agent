@@ -25,6 +25,10 @@ jobs:
   prepare:
     name: Resolve declared release version
     if: ${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}
+    # Draft releases are only visible to tokens with push access. This cheap preflight job runs no
+    # build or secret-bearing steps and its publish output gates every builder.
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

@@ -11,6 +11,8 @@ const execFileAsync = promisify(execFile);
 const modulePath = fileURLToPath(import.meta.url);
 const repositoryRoot = path.resolve(path.dirname(modulePath), "..");
 const RELEASE_NOT_FOUND_PATTERN = /HTTP (?:404|[0-9.]+ 404)|404 Not Found|^release not found$/mu;
+const RELEASE_PERMISSION_DENIED_PATTERN =
+  /HTTP (?:401|403)(?:\b|[^0-9])|Resource not accessible by integration|Bad credentials|Requires authentication|Must have push access/iu;
 
 function parsePositiveInt(value, fallback, label) {
   if (value === undefined || value === "") return fallback;
@@ -29,7 +31,7 @@ function parseNonNegativeInt(value, fallback, label) {
 }
 
 export function mainPushReleaseSelection(baseVersion, baseTagExists, releaseLookup) {
-  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$/u.test(baseVersion)) {
+  if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(baseVersion)) {
     throw new Error(`Invalid declared release version: ${baseVersion}`);
   }
   if (typeof baseTagExists !== "boolean") {
@@ -121,6 +123,13 @@ export async function lookupGithubReleaseWithRetry({
       const combinedOutput = [error?.stderr, error?.stdout, error?.message]
         .filter((part) => typeof part === "string" && part.length > 0)
         .join("\n");
+      if (RELEASE_PERMISSION_DENIED_PATTERN.test(combinedOutput)) {
+        const detail = combinedOutput.trim().replace(/\s+/gu, " ") || "unknown error";
+        throw new Error(
+          `GitHub release lookup for ${tag} was denied: ${detail}; the preflight token must be able to read draft releases.`,
+          { cause: error },
+        );
+      }
       if (RELEASE_NOT_FOUND_PATTERN.test(combinedOutput)) {
         return { status: "missing" };
       }

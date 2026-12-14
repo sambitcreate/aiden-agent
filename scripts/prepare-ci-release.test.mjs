@@ -90,6 +90,10 @@ test("an owned same-commit draft allows publication while foreign drafts and pub
 test("declared release selection rejects ambiguous inputs", () => {
   assert.throws(() => mainPushReleaseSelection("1.0", false), /Invalid declared release version/u);
   assert.throws(
+    () => mainPushReleaseSelection("1.2.3-rc.1", false),
+    /Invalid declared release version/u,
+  );
+  assert.throws(
     () => mainPushReleaseSelection("1.0.0", undefined),
     /Declared tag existence must be a boolean/u,
   );
@@ -164,6 +168,25 @@ test("lookupGithubReleaseWithRetry handles 404, retries transient errors, and fa
     /did not settle after 2 attempts/u,
   );
   assert.equal(exhaustedCalls, 2);
+
+  let deniedCalls = 0;
+  await assert.rejects(
+    lookupGithubReleaseWithRetry({
+      tag: "v0.35.0",
+      repository: "owner/repo",
+      retryAttempts: 3,
+      retryBaseMs: 0,
+      execFileFn: async () => {
+        deniedCalls += 1;
+        const err = new Error("Command failed");
+        err.stderr = "gh: Resource not accessible by integration (HTTP 403)";
+        throw err;
+      },
+      sleepFn: async () => {},
+    }),
+    /was denied.*must be able to read draft releases/u,
+  );
+  assert.equal(deniedCalls, 1);
 });
 
 test("--github-output fails when GITHUB_OUTPUT is unset and writes expected outputs when set", async (t) => {
@@ -211,6 +234,11 @@ test("--check-github-release validates drafts via gh release view and keeps exis
   await writeFile(
     ghPath,
     `#!/usr/bin/env node
+const fs = require("node:fs");
+const argsPath = process.env.FAKE_GH_ARGS_FILE;
+if (argsPath) {
+  fs.appendFileSync(argsPath, process.argv.slice(2).join(" ") + "\\n");
+}
 const mode = process.env.FAKE_GH_MODE;
 if (mode === "missing") {
   process.stderr.write("release not found\\n");
@@ -232,6 +260,10 @@ if (mode === "foreign-draft") {
   }));
   process.exit(0);
 }
+if (mode === "permission-denied") {
+  process.stderr.write("gh: Resource not accessible by integration (HTTP 403)\\n");
+  process.exit(1);
+}
 process.stderr.write("gh: service unavailable (HTTP 503)\\n");
 process.exit(1);
 `,
@@ -248,44 +280,81 @@ process.exit(1);
     AIDEN_RELEASE_RETRY_ATTEMPTS: "2",
     AIDEN_RELEASE_RETRY_BASE_SECONDS: "0",
   };
+  const expectedArgs = `release view v${version} --repo owner/repo --json tagName,targetCommitish,isDraft`;
+  let argsCounter = 0;
+  const runCheck = (baseTagExists, mode) => {
+    argsCounter += 1;
+    const argsPath = path.join(tempDir, `gh-args-${argsCounter}.txt`);
+    return {
+      argsPath,
+      run: execFileAsync(process.execPath, [scriptPath, baseTagExists, "--check-github-release"], {
+        env: {
+          ...baseEnv,
+          FAKE_GH_MODE: mode,
+          FAKE_GH_ARGS_FILE: argsPath,
+        },
+      }),
+    };
+  };
 
   // Existing Git tag stays a no-op without calling gh.
-  const existingTag = await execFileAsync(
-    process.execPath,
-    [scriptPath, "true", "--check-github-release"],
-    { env: { ...baseEnv, FAKE_GH_MODE: "error" } },
-  );
-  assert.deepEqual(JSON.parse(existingTag.stdout), {
+  const existingTag = runCheck("true", "error");
+  const existingTagResult = await existingTag.run;
+  assert.deepEqual(JSON.parse(existingTagResult.stdout), {
     version,
     tag: `v${version}`,
     publish: false,
   });
+  await assert.rejects(readFile(existingTag.argsPath, "utf8"), /ENOENT/u);
 
-  // Owned draft allows publish.
-  const ownedDraft = await execFileAsync(
-    process.execPath,
-    [scriptPath, "false", "--check-github-release"],
-    { env: { ...baseEnv, FAKE_GH_MODE: "owned-draft" } },
-  );
-  assert.deepEqual(JSON.parse(ownedDraft.stdout), {
+  // Missing release allows the first publication and queries the declared tag.
+  const missing = runCheck("false", "missing");
+  const missingResult = await missing.run;
+  assert.deepEqual(JSON.parse(missingResult.stdout), {
     version,
     tag: `v${version}`,
     publish: true,
   });
+  assert.equal((await readFile(missing.argsPath, "utf8")).trim(), expectedArgs);
+
+  // Owned draft allows publish.
+  const ownedDraft = runCheck("false", "owned-draft");
+  const ownedDraftResult = await ownedDraft.run;
+  assert.deepEqual(JSON.parse(ownedDraftResult.stdout), {
+    version,
+    tag: `v${version}`,
+    publish: true,
+  });
+  assert.equal((await readFile(ownedDraft.argsPath, "utf8")).trim(), expectedArgs);
 
   // Foreign draft fails fast.
   await assert.rejects(
-    execFileAsync(process.execPath, [scriptPath, "false", "--check-github-release"], {
-      env: { ...baseEnv, FAKE_GH_MODE: "foreign-draft" },
-    }),
+    runCheck("false", "foreign-draft").run,
     /targets foreign-sha instead of 0123456789abcdef/u,
   );
 
+  // Permission-denied lookup fails closed without retrying as missing.
+  const denied = runCheck("false", "permission-denied");
+  await assert.rejects(denied.run, /was denied.*must be able to read draft releases/u);
+  assert.equal(
+    (await readFile(denied.argsPath, "utf8")).trim().split("\n").length,
+    1,
+    "permission denial must not be retried",
+  );
+
   // Lookup failure fails closed.
+  const failed = runCheck("false", "error");
+  await assert.rejects(failed.run, /did not settle after 2 attempts/u);
+  assert.equal((await readFile(failed.argsPath, "utf8")).trim().split("\n").length, 2);
+
+  // Missing required environment fails closed before calling gh.
+  const envWithoutToken = { ...baseEnv, FAKE_GH_MODE: "missing" };
+  delete envWithoutToken.GH_TOKEN;
+  delete envWithoutToken.FAKE_GH_ARGS_FILE;
   await assert.rejects(
     execFileAsync(process.execPath, [scriptPath, "false", "--check-github-release"], {
-      env: { ...baseEnv, FAKE_GH_MODE: "error" },
+      env: envWithoutToken,
     }),
-    /did not settle after 2 attempts/u,
+    /Missing required release environment: GH_TOKEN/u,
   );
 });

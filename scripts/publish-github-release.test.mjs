@@ -53,6 +53,17 @@ if (args[0] === "release" && args[1] === "view") {
   process.exit(0);
 }
 
+if (args[0] === "release" && args[1] === "list") {
+  state.listCalls += 1;
+  if (state.transientListLookups > 0) {
+    state.transientListLookups -= 1;
+    fail("gh: service unavailable (HTTP 503)");
+  }
+  save();
+  process.stdout.write(JSON.stringify(state.releaseList));
+  process.exit(0);
+}
+
 if (args[0] === "release" && args[1] === "create") {
   state.createCalls += 1;
   state.notes = args[args.indexOf("--notes") + 1];
@@ -119,11 +130,14 @@ async function fixture(initialState, version = "0.30.1") {
     JSON.stringify({
       viewCalls: 0,
       latestViewCalls: 0,
+      listCalls: 0,
       createCalls: 0,
       uploadCalls: 0,
       editCalls: 0,
       transientLookups: 0,
       transientLatestLookups: 0,
+      transientListLookups: 0,
+      releaseList: [],
       exists: false,
       draft: true,
       target: "",
@@ -208,9 +222,9 @@ test("release notes name the Beta channel and lead the generated changelog", asy
 });
 
 test("the workflow's relative invocation reads the release's checked-in notes", async () => {
-  const setup = await fixture({});
+  const setup = await fixture({}, "0.62.0");
   const repoRoot = new URL("..", import.meta.url).pathname;
-  const env = { ...setup.env, RELEASE_TAG: "v0.62.0" };
+  const env = { ...setup.env };
   delete env.AIDEN_RELEASE_NOTES_DIR;
   await execFileAsync("bash", ["scripts/publish-github-release.sh", setup.distribution], {
     cwd: repoRoot,
@@ -564,4 +578,63 @@ test("guards --latest by SemVer so maintenance releases pass --latest=false and 
   const unavailableState = JSON.parse(await readFile(unavailableLatest.statePath, "utf8"));
   assert.equal(unavailableState.latestViewCalls, 2);
   assert.equal(unavailableState.editCalls, 0);
+});
+
+test("falls back to the highest published release when no release is marked latest", async () => {
+  const downgrade = await fixture({
+    latestTag: "",
+    transientListLookups: 1,
+    releaseList: [
+      { tagName: "v0.71.0", isPrerelease: false },
+      { tagName: "v0.72.0-rc.1", isPrerelease: true },
+    ],
+  });
+  await execFileAsync("bash", [publisher.pathname, downgrade.distribution], {
+    env: downgrade.env,
+  });
+  const downgradeState = JSON.parse(await readFile(downgrade.statePath, "utf8"));
+  assert.equal(downgradeState.latestFlag, "--latest=false");
+  assert.equal(downgradeState.latestTag, "");
+  assert.equal(downgradeState.listCalls, 2);
+
+  const newer = await fixture({
+    latestTag: "",
+    releaseList: [
+      { tagName: "v0.30.0", isPrerelease: false },
+      { tagName: "v0.30.1-rc.1", isPrerelease: true },
+    ],
+  });
+  await execFileAsync("bash", [publisher.pathname, newer.distribution], { env: newer.env });
+  const newerState = JSON.parse(await readFile(newer.statePath, "utf8"));
+  assert.equal(newerState.latestFlag, "--latest");
+  assert.equal(newerState.latestTag, "v0.30.1");
+
+  const listUnavailable = await fixture({
+    latestTag: "",
+    transientListLookups: 10,
+  });
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, listUnavailable.distribution], {
+      env: { ...listUnavailable.env, AIDEN_RELEASE_RETRY_ATTEMPTS: "2" },
+    }),
+    /release list lookup did not settle after 2 attempts/iu,
+  );
+  const listUnavailableState = JSON.parse(await readFile(listUnavailable.statePath, "utf8"));
+  assert.equal(listUnavailableState.listCalls, 2);
+  assert.equal(listUnavailableState.editCalls, 0);
+});
+
+test("requires RELEASE_TAG and RELEASE_VERSION to describe the same release", async () => {
+  const setup = await fixture({});
+  await assert.rejects(
+    execFileAsync("bash", [publisher.pathname, setup.distribution], {
+      env: { ...setup.env, RELEASE_TAG: "v0.30.2" },
+    }),
+    /RELEASE_TAG \(v0\.30\.2\) must match v\$RELEASE_VERSION \(v0\.30\.1\)/u,
+  );
+  const state = JSON.parse(await readFile(setup.statePath, "utf8"));
+  assert.equal(state.viewCalls, 0);
+  assert.equal(state.createCalls, 0);
+  assert.equal(state.uploadCalls, 0);
+  assert.equal(state.editCalls, 0);
 });

@@ -57,7 +57,10 @@ for required_name in GH_TOKEN GITHUB_REPOSITORY GITHUB_SHA RELEASE_TAG RELEASE_V
     exit 1
   fi
 done
-export RELEASE_TAG
+if [[ "$RELEASE_TAG" != "v$RELEASE_VERSION" ]]; then
+  echo "RELEASE_TAG ($RELEASE_TAG) must match v\$RELEASE_VERSION (v$RELEASE_VERSION)." >&2
+  exit 1
+fi
 
 sleep_before_retry() {
   local attempt="$1"
@@ -184,10 +187,75 @@ lookup_latest_release_with_retry() {
   done
 }
 
+RELEASE_LIST_LOOKUP_OUTPUT=""
+
+lookup_release_list() {
+  local status
+  set +e
+  RELEASE_LIST_LOOKUP_OUTPUT="$(
+    gh release list \
+      --repo "$GITHUB_REPOSITORY" \
+      --exclude-drafts \
+      --limit 500 \
+      --json tagName,isPrerelease \
+      2>&1
+  )"
+  status=$?
+  set -e
+
+  if (( status == 0 )); then
+    return 0
+  fi
+  if grep -Eq 'HTTP (404|[0-9.]+ 404)|404 Not Found|^release not found$' <<<"$RELEASE_LIST_LOOKUP_OUTPUT"; then
+    return 1
+  fi
+  return 2
+}
+
+lookup_release_list_with_retry() {
+  local attempt status
+  for ((attempt = 1; attempt <= retry_attempts; attempt += 1)); do
+    if lookup_release_list; then
+      return 0
+    else
+      status=$?
+    fi
+    if (( status == 1 )); then
+      return 1
+    fi
+    if (( attempt == retry_attempts )); then
+      echo "GitHub release list lookup did not settle after $retry_attempts attempts." >&2
+      return 2
+    fi
+    sleep_before_retry "$attempt"
+  done
+}
+
 resolve_latest_flag() {
-  local latest_lookup_status
+  local latest_lookup_status list_lookup_status
+  local latest_json="" release_list_json=""
   if lookup_latest_release_with_retry; then
-    LATEST_JSON="$LATEST_LOOKUP_OUTPUT" RELEASE_VERSION="$RELEASE_VERSION" node <<'NODE'
+    latest_json="$LATEST_LOOKUP_OUTPUT"
+  else
+    latest_lookup_status=$?
+    if (( latest_lookup_status != 1 )); then
+      return 1
+    fi
+    if lookup_release_list_with_retry; then
+      release_list_json="$RELEASE_LIST_LOOKUP_OUTPUT"
+    else
+      list_lookup_status=$?
+      if (( list_lookup_status != 1 )); then
+        return 1
+      fi
+      release_list_json="[]"
+    fi
+  fi
+  LATEST_JSON="$latest_json" \
+    RELEASE_LIST_JSON="$release_list_json" \
+    RELEASE_TAG="$RELEASE_TAG" \
+    RELEASE_VERSION="$RELEASE_VERSION" \
+    node <<'NODE'
 const parseSemver = (raw) => {
   if (typeof raw !== "string") return null;
   const normalized = raw.startsWith("v") ? raw.slice(1) : raw;
@@ -229,28 +297,59 @@ const compareSemver = (left, right) => {
   }
   return 0;
 };
-const latest = JSON.parse(process.env.LATEST_JSON ?? "null");
-const latestVersion = parseSemver(latest?.tagName);
-const candidateVersion = parseSemver(process.env.RELEASE_VERSION);
-if (!latestVersion || !candidateVersion) {
+const candidateVersion = parseSemver(process.env.RELEASE_TAG);
+if (!candidateVersion) {
   process.stderr.write(
-    `Unable to compare release version '${process.env.RELEASE_VERSION}' against latest tag '${latest?.tagName ?? ""}'.\n`,
+    `Unable to compare release version '${process.env.RELEASE_VERSION}' (tag '${process.env.RELEASE_TAG ?? ""}').\n`,
   );
   process.exit(1);
+}
+if (candidateVersion.prerelease.length > 0) {
+  process.stdout.write("--latest=false");
+  process.exit(0);
+}
+const latest = process.env.LATEST_JSON ? JSON.parse(process.env.LATEST_JSON) : null;
+let latestVersion = null;
+if (latest !== null) {
+  latestVersion = parseSemver(latest?.tagName);
+  if (!latestVersion) {
+    process.stderr.write(
+      `Unable to compare release version '${process.env.RELEASE_VERSION}' against latest tag '${latest?.tagName ?? ""}'.\n`,
+    );
+    process.exit(1);
+  }
+} else {
+  const releases = JSON.parse(process.env.RELEASE_LIST_JSON || "null");
+  if (!Array.isArray(releases)) {
+    process.stderr.write(
+      `Unable to compare release version '${process.env.RELEASE_VERSION}' against published releases: invalid release list.\n`,
+    );
+    process.exit(1);
+  }
+  const stableReleases = releases.filter(
+    (release) => release && release.isPrerelease !== true && release.isDraft !== true,
+  );
+  if (stableReleases.length === 0) {
+    process.stdout.write("--latest");
+    process.exit(0);
+  }
+  for (const release of stableReleases) {
+    const parsed = parseSemver(release?.tagName);
+    if (!parsed) {
+      process.stderr.write(
+        `Unable to compare release version '${process.env.RELEASE_VERSION}' against published tag '${release?.tagName ?? ""}'.\n`,
+      );
+      process.exit(1);
+    }
+    if (latestVersion === null || compareSemver(parsed, latestVersion) > 0) {
+      latestVersion = parsed;
+    }
+  }
 }
 process.stdout.write(
   compareSemver(candidateVersion, latestVersion) >= 0 ? "--latest" : "--latest=false",
 );
 NODE
-    return 0
-  else
-    latest_lookup_status=$?
-    if (( latest_lookup_status == 1 )); then
-      printf '%s' "--latest"
-      return 0
-    fi
-    return 1
-  fi
 }
 
 existing_owned_draft=false
@@ -412,7 +511,7 @@ expected_asset_names=(
   "$(basename "$website_dmg")"
 )
 EXPECTED_ASSETS="$(printf '%s\n' "${expected_asset_names[@]}")"
-export EXPECTED_ASSETS RELEASE_TAG
+export EXPECTED_ASSETS
 
 # A reviewed docs/release-notes/<tag>.md sits between the Beta line and the generated changelog.
 release_notes_dir="${AIDEN_RELEASE_NOTES_DIR:-$repo_root/docs/release-notes}"
