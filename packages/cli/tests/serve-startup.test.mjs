@@ -709,3 +709,118 @@ test("linuxMdnsInstallHint gives distro-aware Arch/Omarchy, Fedora, Debian, and 
   assert.match(fallback, /apt install avahi-daemon avahi-utils/u);
   assert.match(fallback, /pacman -S avahi nss-mdns/u);
 });
+
+test("rotateServeLogIfNeeded bounds serve.log at startup and during live copytruncate rotation", async () => {
+  const { rotateServeLogIfNeeded } = await import("../dist/parity-test-api.js");
+  const {
+    closeSync,
+    existsSync,
+    linkSync,
+    openSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+    writeSync,
+  } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "aiden-serve-log-rotate-"));
+  try {
+    const log = join(dir, "serve.log");
+    const backup = join(dir, "serve.log.1");
+
+    // Below threshold: no-op.
+    writeFileSync(log, "a".repeat(200), { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), false);
+    assert.equal(existsSync(backup), false);
+
+    // Startup rotation (<= 2x maxBytes): renames to serve.log.1.
+    writeFileSync(log, "b".repeat(300), { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), true);
+    assert.equal(existsSync(log), false);
+    assert.equal(readFileSync(backup, "utf8"), "b".repeat(300));
+
+    // Startup rotation on oversized (> 2x maxBytes) log: preserves only trailing maxBytes.
+    writeFileSync(log, `${"x".repeat(700)}${"z".repeat(256)}`, { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), true);
+    assert.equal(existsSync(log), false);
+    assert.equal(readFileSync(backup, "utf8"), "z".repeat(256));
+
+    // Live copyTruncate without forceCopyTruncate is a no-op when stdio does not target serve.log.
+    writeFileSync(log, "u".repeat(400), { mode: 0o600 });
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256, copyTruncate: true }), false);
+    assert.equal(statSync(log).size, 400);
+    rmSync(log, { force: true });
+
+    // Live copytruncate rotation with an open O_APPEND descriptor keeps writes at offset 0.
+    const fd = openSync(log, "a", 0o600);
+    try {
+      writeSync(fd, `${"p".repeat(100)}${"q".repeat(256)}`);
+      assert.equal(
+        rotateServeLogIfNeeded(dir, {
+          maxBytes: 256,
+          copyTruncate: true,
+          forceCopyTruncate: true,
+        }),
+        true,
+      );
+      assert.equal(readFileSync(backup, "utf8"), "q".repeat(256));
+      assert.equal(statSync(log).size, 0);
+      writeSync(fd, "after-rotate\n");
+      assert.equal(readFileSync(log, "utf8"), "after-rotate\n");
+    } finally {
+      closeSync(fd);
+    }
+
+    // Hard-linked serve.log (nlink > 1) is refused in both startup and copyTruncate modes.
+    const hardTarget = join(dir, "hard-target.txt");
+    writeFileSync(hardTarget, "h".repeat(400), { mode: 0o600 });
+    rmSync(log, { force: true });
+    linkSync(hardTarget, log);
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), false);
+    assert.equal(
+      rotateServeLogIfNeeded(dir, { maxBytes: 256, copyTruncate: true, forceCopyTruncate: true }),
+      false,
+    );
+    assert.equal(readFileSync(hardTarget, "utf8"), "h".repeat(400));
+
+    // Symlink at serve.log is refused without touching the target.
+    const outside = join(dir, "outside.txt");
+    writeFileSync(outside, "o".repeat(400), { mode: 0o600 });
+    rmSync(log, { force: true });
+    symlinkSync(outside, log);
+    assert.equal(rotateServeLogIfNeeded(dir, { maxBytes: 256 }), false);
+    assert.equal(
+      rotateServeLogIfNeeded(dir, { maxBytes: 256, copyTruncate: true, forceCopyTruncate: true }),
+      false,
+    );
+    assert.equal(readFileSync(outside, "utf8"), "o".repeat(400));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("JsonStore.update elides rewriting the file on byte-identical no-op mutations", async () => {
+  const { JsonStore } = await import("../dist/parity-test-api.js");
+  const { existsSync, statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "aiden-jsonstore-noop-"));
+  try {
+    const file = join(dir, "state.json");
+    const store = new JsonStore(file, { count: 0 });
+    // First update creates the file even when draft stays equal to fallback.
+    await store.update(() => {});
+    assert.equal(existsSync(file), true);
+    const before = statSync(file);
+
+    // Byte-identical no-op update must not replace the file inode.
+    await store.update((draft) => draft.count);
+    const afterNoop = statSync(file);
+    assert.equal(afterNoop.ino, before.ino, "no-op update did not rewrite/replace the file");
+
+    // Real mutation replaces the file atomically and persists the new value.
+    await store.update((draft) => {
+      draft.count = 42;
+    });
+    assert.deepEqual(await store.load(), { count: 42 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

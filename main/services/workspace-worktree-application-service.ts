@@ -703,11 +703,18 @@ export function createWorkspaceWorktreeApplicationService(
                 for (const relativePath of provisionedIgnored) {
                   if (!(await fileExists(path.join(managed.worktreePath, relativePath)))) continue;
                   provisioned.push(
-                    await captureProvisionedFile(snapshotDir, managed.worktreePath, relativePath, {
-                      path: managed.worktreePath,
-                      device: String(managed.worktreeDevice),
-                      inode: String(managed.worktreeInode),
-                    }),
+                    await captureProvisionedFile(
+                      snapshotDir,
+                      managed.worktreePath,
+                      relativePath,
+                      {
+                        path: managed.worktreePath,
+                        device: String(managed.worktreeDevice),
+                        inode: String(managed.worktreeInode),
+                      },
+                      // persistManagedWorktreeSnapshot syncs the files/ directory once before writing manifest.json.
+                      { syncDir: false },
+                    ),
                   );
                 }
                 const capture = await dependencies.captureWorktreeSnapshot(

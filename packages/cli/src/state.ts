@@ -49,27 +49,38 @@ export function requireJsonFile<T>(file: string | undefined, usage: string): T {
   }
 }
 
-export function atomicJson(file: string, value: unknown): void {
+function atomicJsonSerialized(
+  file: string,
+  serialized: string,
+  options?: { fsync?: boolean },
+): void {
+  const fsync = options?.fsync ?? true;
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     const fd = openSync(temporary, "wx", 0o600);
     try {
-      writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
-      fsyncSync(fd);
+      writeFileSync(fd, serialized);
+      if (fsync) fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
     renameSync(temporary, file);
-    const parent = openSync(dirname(file), "r");
-    try {
-      fsyncSync(parent);
-    } finally {
-      closeSync(parent);
+    if (fsync) {
+      const parent = openSync(dirname(file), "r");
+      try {
+        fsyncSync(parent);
+      } finally {
+        closeSync(parent);
+      }
     }
   } finally {
     rmSync(temporary, { force: true });
   }
+}
+
+export function atomicJson(file: string, value: unknown, options?: { fsync?: boolean }): void {
+  atomicJsonSerialized(file, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
 /** Legacy owner metadata is consulted only after the permanent guard is held. */
@@ -114,14 +125,19 @@ export function acquireLease(file: string, details?: Record<string, unknown>): (
     }
     mkdirSync(lock, { mode: 0o700 });
     mayHavePublished = true;
-    atomicJson(`${lock}/owner.json`, {
-      ...details,
-      protocol: "flock-v1",
-      pid: process.pid,
-      argv: process.argv.slice(0, 5),
-      startedAt: Date.now(),
-      token: randomUUID(),
-    });
+    atomicJson(
+      `${lock}/owner.json`,
+      {
+        ...details,
+        protocol: "flock-v1",
+        pid: process.pid,
+        argv: process.argv.slice(0, 5),
+        startedAt: Date.now(),
+        token: randomUUID(),
+      },
+      // Ephemeral lock metadata deleted on release; mutual exclusion comes from the OS flock guard.
+      { fsync: false },
+    );
   } catch (error) {
     try {
       if (mayHavePublished) rmSync(lock, { recursive: true, force: true });
@@ -183,10 +199,18 @@ export class JsonStore<T> {
       .then(async () => {
         const release = acquireLease(this.file);
         try {
+          let rawBefore: string | undefined;
+          try {
+            rawBefore = readFileSync(this.file, "utf8");
+          } catch {
+            // Let this.load() handle ENOENT fallback or surface read errors.
+          }
           const draft = await this.load();
           const result = await mutation(draft);
           if (isCurrent && !isCurrent()) throw new Error("The operation was cancelled.");
-          atomicJson(this.file, replace ? result : draft);
+          const serialized = `${JSON.stringify(replace ? result : draft, null, 2)}\n`;
+          if (rawBefore !== undefined && rawBefore === serialized) return result;
+          atomicJsonSerialized(this.file, serialized);
           return result;
         } finally {
           release();

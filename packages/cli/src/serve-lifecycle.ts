@@ -15,7 +15,23 @@ import {
   hardenPrivateFile,
 } from "../../../main/services/private-storage.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { assertDaemonSocketPathFits, daemonSocket } from "./daemon-control.ts";
@@ -32,8 +48,128 @@ import {
 
 const SERVE_LOCK = "serve.lock";
 const SERVE_LOG = "serve.log";
+const SERVE_LOG_BACKUP = "serve.log.1";
 const START_LOCK = "serve-start";
 const MCP_GROUPS = "mcp-groups.json";
+
+/** Rotate serve.log once it exceeds 10 MiB, retaining one bounded backup (`serve.log.1`). */
+export const SERVE_LOG_MAX_BYTES = 10 * 1024 * 1024;
+const SERVE_LOG_COPY_CHUNK_BYTES = 64 * 1024;
+
+function writeLogTailBackup(
+  sourceFd: number,
+  backupPath: string,
+  size: number,
+  maxBytes: number,
+): void {
+  const bytesToCopy = Math.min(size, maxBytes);
+  const startOffset = size - bytesToCopy;
+  const temp = `${backupPath}.${randomUUID()}.tmp`;
+  try {
+    const destFd = openSync(temp, "wx", 0o600);
+    try {
+      if (process.platform !== "win32") fchmodSync(destFd, 0o600);
+      const buffer = Buffer.allocUnsafe(Math.min(SERVE_LOG_COPY_CHUNK_BYTES, bytesToCopy));
+      let offset = startOffset;
+      let remaining = bytesToCopy;
+      while (remaining > 0) {
+        const readLength = Math.min(buffer.length, remaining);
+        const bytesRead = readSync(sourceFd, buffer, 0, readLength, offset);
+        if (bytesRead <= 0) break;
+        let written = 0;
+        while (written < bytesRead) {
+          written += writeSync(destFd, buffer, written, bytesRead - written);
+        }
+        offset += bytesRead;
+        remaining -= bytesRead;
+      }
+    } finally {
+      closeSync(destFd);
+    }
+    renameSync(temp, backupPath);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
+function stdioTargetsLog(logStat: { dev: number; ino: number }): boolean {
+  for (const fd of [1, 2]) {
+    try {
+      const stat = fstatSync(fd);
+      if (stat.dev === logStat.dev && stat.ino === logStat.ino) return true;
+    } catch {
+      /* fd closed or unavailable */
+    }
+  }
+  return false;
+}
+
+/**
+ * Bound `<agentDir>/serve.log` to `maxBytes` plus one `serve.log.1` backup.
+ * At daemon startup (`copyTruncate: false`), rotates via rename (up to 2x
+ * `maxBytes`) or tail-copy when larger. While running (`copyTruncate: true`),
+ * verifies via fd that stdio points at `serve.log` (or `forceCopyTruncate` in
+ * tests), copies at most the trailing `maxBytes` into `serve.log.1`, and
+ * truncates the verified fd in place so inherited `O_APPEND` descriptors (from
+ * `startDaemon` or `launchd`) keep writing from offset 0. Best-effort: never
+ * throws.
+ */
+export function rotateServeLogIfNeeded(
+  agentDir: string,
+  options: { maxBytes?: number; copyTruncate?: boolean; forceCopyTruncate?: boolean } = {},
+): boolean {
+  const maxBytes = options.maxBytes ?? SERVE_LOG_MAX_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) return false;
+  const log = join(agentDir, SERVE_LOG);
+  const backup = join(agentDir, SERVE_LOG_BACKUP);
+  try {
+    const preStat = lstatSync(log);
+    if (preStat.isSymbolicLink() || !preStat.isFile() || preStat.size <= maxBytes) return false;
+    const openFlags =
+      (options.copyTruncate ? constants.O_RDWR : constants.O_RDONLY) |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0);
+    let fd: number | undefined = openSync(log, openFlags);
+    try {
+      const stat = fstatSync(fd);
+      if (
+        !stat.isFile() ||
+        stat.nlink !== 1 ||
+        (typeof process.getuid === "function" && stat.uid !== process.getuid()) ||
+        stat.size <= maxBytes
+      ) {
+        return false;
+      }
+      if (options.copyTruncate) {
+        if (!options.forceCopyTruncate && !stdioTargetsLog(stat)) return false;
+        if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o600) {
+          fchmodSync(fd, 0o600);
+        }
+        writeLogTailBackup(fd, backup, stat.size, maxBytes);
+        ftruncateSync(fd, 0);
+        return true;
+      }
+      if (stat.size <= maxBytes * 2) {
+        if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o600) {
+          fchmodSync(fd, 0o600);
+        }
+        closeSync(fd);
+        fd = undefined;
+        renameSync(log, backup);
+        return true;
+      }
+      writeLogTailBackup(fd, backup, stat.size, maxBytes);
+      closeSync(fd);
+      fd = undefined;
+      rmSync(log, { force: true });
+      return true;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
 
 interface ServeOwner {
   protocol?: string;
@@ -100,12 +236,16 @@ export function recordServeMcpGroups(agentDir: string): () => void {
       owner?.pid === process.pid && typeof owner.token === "string" ? owner.token : undefined;
     const groups = records.map((record) => record.pgid);
     try {
-      atomicJson(join(lock, MCP_GROUPS), {
-        pid: process.pid,
-        ...(token ? { token } : {}),
-        groups,
-        groupRecords: records,
-      });
+      atomicJson(
+        join(lock, MCP_GROUPS),
+        {
+          pid: process.pid,
+          ...(token ? { token } : {}),
+          groups,
+          groupRecords: records,
+        },
+        { fsync: false },
+      );
     } catch {
       /* best effort */
     }
@@ -583,6 +723,7 @@ export async function startDaemon(
       throw new Error("Cannot determine the Aiden CLI entry point for a background daemon.");
     const log = join(agentDir, SERVE_LOG);
     hardenPrivateFile(log);
+    rotateServeLogIfNeeded(agentDir);
     const logFd = openSync(log, "a", 0o600);
     let child: ChildProcess;
     try {

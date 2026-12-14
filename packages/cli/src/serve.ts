@@ -8,6 +8,7 @@ import {
   DETACHED_SERVE_ENV,
   recordServeMcpGroups,
   recoverStaleServeLease,
+  rotateServeLogIfNeeded,
 } from "./serve-lifecycle.ts";
 import { createCliScheduler, daemonSocket } from "./schedules.ts";
 import { assertDaemonSocketPathFits } from "./daemon-control.ts";
@@ -56,9 +57,16 @@ export async function serve(
   delete process.env[DETACHED_SERVE_ENV];
   const release = acquireLease(join(agentDir, "serve"), detached ? { detached: true } : undefined);
   const stopRecording = recordServeMcpGroups(agentDir);
+  rotateServeLogIfNeeded(agentDir, { copyTruncate: true });
+  const logRotationTimer = setInterval(
+    () => rotateServeLogIfNeeded(agentDir, { copyTruncate: true }),
+    5 * 60_000,
+  );
+  logRotationTimer.unref?.();
   try {
     await serveOwned(agentDir, signal, options);
   } finally {
+    clearInterval(logRotationTimer);
     stopRecording();
     release();
   }
