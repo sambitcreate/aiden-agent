@@ -795,6 +795,7 @@ test("OpenAPI freezes every planned route under authenticated Aiden v1 semantics
     "/pairing/requests/{requestId}/reveal",
     "/pairing/requests/{requestId}",
     "/chats/{chatId}/controls/{panelId}",
+    "/chats/{chatId}/proposals/{proposalId}",
     "/bots/{botId}/session/images/{entryId}",
     "/chats/{chatId}/recordings/{recordingId}",
     "/bots/{botId}/open-work",

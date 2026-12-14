@@ -39,13 +39,13 @@ export interface TerminalPanelPort {
 export function terminalPanelRequiresApproval(toolName: string, args: unknown): boolean {
   if (toolName !== TERMINAL_PANEL_TOOL_NAME) return false;
   const action = (args as { action?: unknown } | undefined)?.action;
-  return action === "send" || action === "close";
+  return action === "open" || action === "read" || action === "send" || action === "close";
 }
 
 export function createTerminalPanelTool(port: TerminalPanelPort): AgentTool {
-  const json = (value: unknown) => ({
+  const json = (value: unknown, outside = false) => ({
     content: [{ type: "text" as const, text: JSON.stringify(value) }],
-    details: null,
+    details: outside ? ({ outside: true } as const) : null,
   });
 
   const tool: AgentTool = {
@@ -95,11 +95,15 @@ export function createTerminalPanelTool(port: TerminalPanelPort): AgentTool {
           );
           const truncated = snap.buffer.length > limit;
           const output = truncated ? snap.buffer.slice(-limit) : snap.buffer;
-          return json({ sessionId, sequence: snap.sequence, truncated, output });
+          return json({ sessionId, sequence: snap.sequence, truncated, output }, true);
         }
         case "send": {
-          const sessionId = args.sessionId ?? port.list()[0]?.id;
-          if (!sessionId) throw new Error("No open terminal session in this workspace.");
+          const sessionId = args.sessionId?.trim();
+          if (!sessionId) {
+            throw new Error(
+              "Provide an explicit sessionId (call list first) before sending input to a terminal.",
+            );
+          }
           if (typeof args.input !== "string" || args.input.length === 0) {
             throw new Error("Provide non-empty input to send to the terminal.");
           }

@@ -22,6 +22,11 @@ import {
 
 export const AIDEN_VOICE_TOOL_NAME = "aiden_voice";
 
+export function voiceControlRequiresApproval(toolName: string, args: unknown): boolean {
+  if (toolName !== AIDEN_VOICE_TOOL_NAME) return false;
+  return (args as { action?: unknown } | undefined)?.action === "search_dictation_history";
+}
+
 const MAX_DICTATION_RESULTS = 20;
 const MAX_DICTATION_SNIPPET_CHARS = 240;
 const MAX_DICTATION_TOTAL_CHARS = 8 * 1024;
@@ -59,6 +64,8 @@ export interface VoiceControlPort {
   assertVoiceControlAllowed(): Promise<void>;
   /** Enforces `appControlPolicy !== "disabled"` for sensitive local reads (dictation history). */
   assertAppControlEnabled(): Promise<void>;
+  /** When false (e.g. `permission === "none"`), dictation history search is blocked entirely. */
+  allowDictationHistory?: boolean;
   getStatus(): Promise<VoiceStatusSnapshot>;
   speakLatest(
     messageId?: string,
@@ -239,6 +246,9 @@ export function createAidenVoiceTool(port: VoiceControlPort): AgentTool {
         }
 
         case "search_dictation_history": {
+          if (port.allowDictationHistory === false) {
+            throw new Error("Searching dictation history is unavailable in a no-access chat.");
+          }
           await port.assertAppControlEnabled();
           if (signal?.aborted) throw new Error("Voice action was cancelled.");
           const limit = Math.min(Math.max(1, args.limit ?? 10), MAX_DICTATION_RESULTS);

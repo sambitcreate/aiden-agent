@@ -137,6 +137,54 @@ test("aiden_manage_chats enforces privilege ceiling, 2-permit search, taint, for
   );
   assert.equal(configured.length, 1);
   assert.equal(configured[0].thinkingLevel, "high");
+
+  // Strict workspace isolation: cross-workspace list, search, and read are blocked even for same-privilege workspaces.
+  chats.push({
+    id: "chat-other-ws",
+    title: "Other Workspace Ask Chat",
+    workspaceId: "ws-other-ask",
+    workspacePrivilege: "ask",
+    updatedAt: 250,
+  });
+  await assert.rejects(
+    tool.execute(
+      "c-xws-list",
+      { action: "list", workspaceId: "ws-other-ask" },
+      undefined,
+      undefined,
+    ),
+    /Cross-workspace chat listing/u,
+  );
+  await assert.rejects(
+    tool.execute(
+      "c-xws-search",
+      { action: "search", query: "hello", workspaceId: "ws-other-ask" },
+      undefined,
+      undefined,
+    ),
+    /Cross-workspace chat search/u,
+  );
+  await assert.rejects(
+    tool.execute("c-xws-read", { action: "read", chatId: "chat-other-ws" }, undefined, undefined),
+    /different workspace/u,
+  );
+
+  // Mutations are approval-gated; model switching via configure is explicit-only.
+  const { AIDEN_MANAGE_CHATS_TOOL_NAME, chatManageRequiresApproval } =
+    await import("./chat-manage-tool.js");
+  assert.equal(chatManageRequiresApproval(AIDEN_MANAGE_CHATS_TOOL_NAME, { action: "list" }), false);
+  assert.equal(
+    chatManageRequiresApproval(AIDEN_MANAGE_CHATS_TOOL_NAME, { action: "rename" }),
+    "mutate",
+  );
+  assert.equal(
+    chatManageRequiresApproval(AIDEN_MANAGE_CHATS_TOOL_NAME, {
+      action: "configure",
+      providerId: "anthropic",
+      model: "claude-sonnet-4-5",
+    }),
+    "explicit",
+  );
 });
 
 test("a search arriving as another finishes never makes three run at once", async () => {

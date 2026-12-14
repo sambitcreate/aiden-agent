@@ -68,6 +68,44 @@ test("aiden_window performs non-destructive chrome, quick-chat, and bot-bubble a
     tool.execute("w4", { action: "toggle_bot_bubble" }, undefined, undefined),
     /botId/u,
   );
+
+  // Enforces appControlPolicy on mutations while keeping read-only state queries allowed.
+  const restrictedWindowTool = createAidenWindowTool({
+    assertWindowControlAllowed: async () => {
+      throw new Error("App control is turned off in Settings.");
+    },
+    getState: () => ({ maximized: false, fullScreen: false, minimized: false }),
+    minimize: () => true,
+    maximize: () => null,
+    restore: () => null,
+    openQuickChat: async () => true,
+    listBotBubbles: async () => ({ items: [] }),
+    toggleBotBubble: async () => ({ toggled: true }),
+  });
+  await restrictedWindowTool.execute("w-read", { action: "get_state" }, undefined, undefined);
+  await restrictedWindowTool.execute(
+    "w-bubbles",
+    { action: "list_bot_bubbles" },
+    undefined,
+    undefined,
+  );
+  for (const act of [
+    { action: "minimize" },
+    { action: "maximize" },
+    { action: "restore" },
+    { action: "open_quick_chat" },
+    { action: "toggle_bot_bubble", botId: "b1", open: true },
+  ]) {
+    await assert.rejects(
+      restrictedWindowTool.execute(`w-deny-${act.action}`, act, undefined, undefined),
+      /App control is turned off/u,
+    );
+  }
+});
+
+test("create_images_studio is in DISCLOSURE_TOOL_NAMES so Always-allow rules cannot bypass run_workflow", async () => {
+  const { DISCLOSURE_TOOL_NAMES } = await import("../../renderer/shared/approval-rules.js");
+  assert.equal(DISCLOSURE_TOOL_NAMES.has(CREATE_IMAGES_STUDIO_TOOL_NAME), true);
 });
 
 test("create_images_studio marks run_workflow as explicit-only and runs workflows via port", async () => {

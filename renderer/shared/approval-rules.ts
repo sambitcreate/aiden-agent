@@ -204,6 +204,7 @@ export const DISCLOSURE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "share_image",
   "generate_image",
   "classify",
+  "create_images_studio",
 ]);
 
 /**

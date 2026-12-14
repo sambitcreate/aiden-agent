@@ -122,4 +122,36 @@ test("aiden_voice controls TTS/dictation safely, refuses silent opt-in, and tain
   assert.deepEqual(histRes.details, { outside: true });
   const parsed = JSON.parse((histRes.content[0] as { text: string }).text);
   assert.equal(parsed.count, 1);
+
+  // Dictation history search requires approval in "ask" workspaces and is blocked under permission: "none".
+  const { AIDEN_VOICE_TOOL_NAME, voiceControlRequiresApproval } =
+    await import("./voice-control-tool.js");
+  assert.equal(
+    voiceControlRequiresApproval(AIDEN_VOICE_TOOL_NAME, { action: "search_dictation_history" }),
+    true,
+  );
+  assert.equal(voiceControlRequiresApproval(AIDEN_VOICE_TOOL_NAME, { action: "status" }), false);
+
+  const blockedVoiceTool = createAidenVoiceTool({
+    assertVoiceControlAllowed: async () => undefined,
+    assertAppControlEnabled: async () => undefined,
+    allowDictationHistory: false,
+    getStatus: async () => {
+      throw new Error("unused");
+    },
+    speakLatest: async () => ({ queued: false, message: "" }),
+    previewVoice: async () => ({ triggered: false, message: "" }),
+    stopSpeaking: async () => ({ stopped: true }),
+    updateTtsPrefs: async () => {
+      throw new Error("unused");
+    },
+    updateDictationPrefs: async () => {
+      throw new Error("unused");
+    },
+    searchDictationHistory: async () => [],
+  });
+  await assert.rejects(
+    blockedVoiceTool.execute("v8", { action: "search_dictation_history" }, undefined, undefined),
+    /no-access chat/u,
+  );
 });

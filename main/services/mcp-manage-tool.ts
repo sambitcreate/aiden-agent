@@ -14,7 +14,10 @@ import { Type } from "typebox";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import { declareOnDemandSummary } from "./on-demand-tools.js";
 import {
+  APP_PROPOSAL_WIRE_BOUNDS,
+  canonicalProposalJson,
   inspectUrlForCredentials,
+  isWireSafeProposalSecretKey,
   looksLikeSecretValue,
   type AppProposalDetailRow,
   type AppProposalRef,
@@ -27,22 +30,96 @@ import type { McpServer } from "./types.js";
 
 export const AIDEN_MANAGE_MCP_TOOL_NAME = "aiden_manage_mcp";
 
+export function mcpManageRequiresApproval(toolName: string, args: unknown): boolean {
+  if (toolName !== AIDEN_MANAGE_MCP_TOOL_NAME) return false;
+  return (args as { action?: unknown } | undefined)?.action === "test";
+}
+
 const DANGEROUS_ENV_VARS = new Set([
   "PATH",
   "NODE_OPTIONS",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "NODE_PATH",
   "LD_PRELOAD",
   "LD_LIBRARY_PATH",
+  "LD_AUDIT",
   "DYLD_INSERT_LIBRARIES",
   "DYLD_LIBRARY_PATH",
   "DYLD_FRAMEWORK_PATH",
+  "DYLD_FALLBACK_LIBRARY_PATH",
   "BASH_ENV",
   "ENV",
   "IFS",
+  "SHELL",
+  "ZDOTDIR",
+  "CDPATH",
+  "PROMPT_COMMAND",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "FTP_PROXY",
+  "SOCKS_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CURL_CA_BUNDLE",
+  "REQUESTS_CA_BUNDLE",
+  "GIT_SSL_CAINFO",
+  "GIT_SSH_COMMAND",
+  "GIT_EXEC_PATH",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "HOME",
+  "USERPROFILE",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_STATE_HOME",
+  "TMPDIR",
   "PYTHONPATH",
   "PYTHONSTARTUP",
+  "PYTHONHOME",
+  "PYTHONUSERBASE",
   "RUBYOPT",
+  "RUBYLIB",
   "PERL5OPT",
+  "PERL5LIB",
+  "PERLLIB",
+  "GOPATH",
+  "GOBIN",
+  "GOMODCACHE",
+  "GOCACHE",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "JAVA_TOOL_OPTIONS",
+  "_JAVA_OPTIONS",
+  "CLASSPATH",
+  "DENO_DIR",
+  "BUN_INSTALL",
 ]);
+
+const DANGEROUS_ENV_PREFIXES = [
+  "NPM_CONFIG_",
+  "PIP_",
+  "UV_",
+  "YARN_",
+  "PNPM_",
+  "CONDA_",
+  "VIRTUAL_ENV",
+  "DYLD_",
+  "LD_",
+  "GIT_CONFIG_",
+] as const;
+
+export function isDangerousMcpEnvVar(rawKey: string): boolean {
+  const upper = rawKey.trim().toUpperCase();
+  if (!upper) return false;
+  if (DANGEROUS_ENV_VARS.has(upper)) return true;
+  return DANGEROUS_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 
 const SECRET_FIELD_NAME_PATTERN =
   /(?:key|token|secret|password|passwd|authorization|auth|bearer|credential|cookie)/iu;
@@ -55,7 +132,7 @@ function validateNonSecretRecord(
   for (const [rawKey, rawValue] of Object.entries(record)) {
     const key = rawKey.trim();
     if (!key) continue;
-    if (kind === "env" && DANGEROUS_ENV_VARS.has(key.toUpperCase())) {
+    if (kind === "env" && isDangerousMcpEnvVar(key)) {
       throw new Error(
         `Environment variable "${key}" is blocked for security reasons. Remove it from the proposal.`,
       );
@@ -124,9 +201,17 @@ function sanitizeServerId(name: string): string {
   return slug ? `mcp-${slug}-${randomUUID().slice(0, 6)}` : `mcp-${randomUUID().slice(0, 8)}`;
 }
 
-function sameDestination(existing: McpServer | undefined, next: McpServer): boolean {
+export function sameMcpDestination(
+  existing: McpServer | undefined,
+  next: McpServer,
+  options?: { hasIncomingEnvMutation?: boolean },
+): boolean {
   if (!existing) return false;
   if (existing.transport !== next.transport) return false;
+  if (options?.hasIncomingEnvMutation) return false;
+  if (canonicalProposalJson(existing.env ?? {}) !== canonicalProposalJson(next.env ?? {})) {
+    return false;
+  }
   if (existing.transport === "http") {
     return (existing.url ?? "") === (next.url ?? "");
   }
@@ -147,9 +232,9 @@ export function createAidenManageMcpTool(options: {
   canPresent?(): void;
   present(ref: AppProposalRef): void;
 }): AgentTool {
-  const json = (value: unknown) => ({
+  const json = (value: unknown, outside = false) => ({
     content: [{ type: "text" as const, text: JSON.stringify(value) }],
-    details: null,
+    details: outside ? ({ outside: true } as const) : null,
   });
   const listMaskedServers = async () =>
     (await options.port.listServers()).map((server) => ({
@@ -184,10 +269,14 @@ export function createAidenManageMcpTool(options: {
         headers: Type.Optional(Type.Record(Type.String(), Type.String())),
         env: Type.Optional(Type.Record(Type.String(), Type.String())),
         secretHeaderNames: Type.Optional(
-          Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxLength: 8 }),
+          Type.Array(Type.String({ minLength: 1, maxLength: 57 }), {
+            maxLength: APP_PROPOSAL_WIRE_BOUNDS.maxSecretFields,
+          }),
         ),
         secretEnvNames: Type.Optional(
-          Type.Array(Type.String({ minLength: 1, maxLength: 128 }), { maxLength: 8 }),
+          Type.Array(Type.String({ minLength: 1, maxLength: 60 }), {
+            maxLength: APP_PROPOSAL_WIRE_BOUNDS.maxSecretFields,
+          }),
         ),
         requiresOAuth: Type.Optional(Type.Boolean()),
         presetId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
@@ -226,7 +315,7 @@ export function createAidenManageMcpTool(options: {
         }
         case "test": {
           if (!args.serverId) throw new Error("Provide serverId to test/reconnect an MCP server.");
-          return json(await options.port.testServer(args.serverId));
+          return json(await options.port.testServer(args.serverId), true);
         }
         case "disable": {
           if (!args.serverId) throw new Error("Provide serverId to disable an MCP server.");
@@ -239,6 +328,8 @@ export function createAidenManageMcpTool(options: {
           if (!existing) throw new Error(`MCP server "${args.serverId}" was not found.`);
           const inspectedUrl = existing.url ? inspectUrlForCredentials(existing.url) : undefined;
           const envKeys = Object.keys(existing.env ?? {}).sort();
+          const expectedEnvDigest = computeProposalDigest("mcp.enable", existing.env ?? {});
+          const expectedHeadersDigest = computeProposalDigest("mcp.enable", existing.headers ?? {});
           const { view, ref } = await options.createProposal({
             chatId: options.chatId,
             workspaceId: options.workspaceId,
@@ -272,9 +363,11 @@ export function createAidenManageMcpTool(options: {
               ...(existing.command ? { expectedCommand: existing.command } : {}),
               ...(existing.args ? { expectedArgs: existing.args } : {}),
               ...(envKeys.length > 0 ? { expectedEnvKeys: envKeys } : {}),
+              expectedEnvDigest,
+              expectedHeadersDigest,
             },
             approveLabel: "Enable & Connect",
-            remoteSupported: existing.transport === "http",
+            remoteSupported: false,
           });
           options.present(ref);
           return json({ status: "proposal_shown", proposalId: view.id, serverId: existing.id });
@@ -296,7 +389,7 @@ export function createAidenManageMcpTool(options: {
             ],
             payload: { serverId: existing.id },
             approveLabel: "Remove MCP",
-            remoteSupported: true,
+            remoteSupported: false,
           });
           options.present(ref);
           return json({ status: "proposal_shown", proposalId: view.id, serverId: existing.id });
@@ -351,6 +444,12 @@ export function createAidenManageMcpTool(options: {
               }
             }
             server = serverFromPreset(preset, location);
+            const existingPreset = await options.port.getServer(server.id);
+            if (existingPreset) {
+              throw new Error(
+                `MCP server "${existingPreset.name}" (${server.id}) is already configured. Use action "propose_edit" to update it.`,
+              );
+            }
             if (preset.auth.kind === "apiKey") {
               presetApiKeyField = "presetApiKey";
               secretFields.push({
@@ -396,28 +495,49 @@ export function createAidenManageMcpTool(options: {
               ...(existing?.presetId ? { presetId: existing.presetId } : {}),
               ...(existing?.exposure ? { exposure: existing.exposure } : {}),
               ...(existing?.hiddenTools ? { hiddenTools: existing.hiddenTools } : {}),
+              ...(existing?.allowedWorkspaceIds?.length
+                ? { allowedWorkspaceIds: [...existing.allowedWorkspaceIds] }
+                : {}),
               ...(transport === "http" && url ? { url } : {}),
               ...(transport === "http" && (requiresOAuth || existing?.oauth)
                 ? { oauth: true }
                 : {}),
               ...(transport === "stdio" && command ? { command, args: cmdArgs ?? [] } : {}),
             };
-            sameDest = isEdit && sameDestination(existing, candidate);
+            const mergedPreviewEnv =
+              existing?.env || cleanEnv
+                ? { ...(existing?.env ?? {}), ...(cleanEnv ?? {}) }
+                : undefined;
+            const hasEnvMutation =
+              (args.secretEnvNames?.length ?? 0) > 0 ||
+              (cleanEnv !== undefined &&
+                canonicalProposalJson(existing?.env ?? {}) !==
+                  canonicalProposalJson(mergedPreviewEnv ?? {}));
+            const candidateForDestCheck: McpServer = {
+              ...candidate,
+              ...(existing?.env ? { env: existing.env } : {}),
+            };
+            sameDest =
+              isEdit &&
+              sameMcpDestination(existing, candidateForDestCheck, {
+                hasIncomingEnvMutation: hasEnvMutation,
+              });
 
             // SECURITY: Only carry over existing stored headers/env markers when the destination
-            // URL/command/args is unchanged. If destination changed, drop inherited secret markers
-            // and warn the user so secrets can never be silently redirected to a new host.
+            // URL/command/args AND environment are unchanged. If destination or env changed, drop
+            // inherited secret markers and warn the user so secrets can never be redirected or
+            // exposed to a modified process environment.
             if (sameDest && existing) {
               if (existing.headers || cleanHeaders) {
                 candidate.headers = { ...(existing.headers ?? {}), ...(cleanHeaders ?? {}) };
               }
-              if (existing.env || cleanEnv) {
-                candidate.env = { ...(existing.env ?? {}), ...(cleanEnv ?? {}) };
+              if (existing.env) {
+                candidate.env = { ...existing.env };
               }
             } else {
               if (isEdit && existing && (existing.headers || existing.env)) {
                 warnings.push(
-                  "Destination changed: previously stored secret headers/env will NOT be migrated automatically. Re-enter any required secrets below.",
+                  "Destination or environment changed: previously stored secret headers/env will NOT be migrated automatically. Re-enter any required secrets below.",
                 );
               }
               if (cleanHeaders && Object.keys(cleanHeaders).length > 0) {
@@ -431,8 +551,14 @@ export function createAidenManageMcpTool(options: {
             requiresOAuth = requiresOAuth || server.oauth === true;
           }
 
-          for (const headerName of args.secretHeaderNames ?? []) {
+          for (const rawHeaderName of args.secretHeaderNames ?? []) {
+            const headerName = rawHeaderName.trim();
             const key = `header:${headerName}`;
+            if (!isWireSafeProposalSecretKey(key)) {
+              throw new Error(
+                `Secret header name "${headerName}" contains unsupported characters or exceeds the 57-character wire limit.`,
+              );
+            }
             headerSecretKeys[headerName] = key;
             secretFields.push({
               key,
@@ -441,11 +567,17 @@ export function createAidenManageMcpTool(options: {
               required: !sameDest,
             });
           }
-          for (const envName of args.secretEnvNames ?? []) {
-            if (DANGEROUS_ENV_VARS.has(envName.trim().toUpperCase())) {
+          for (const rawEnvName of args.secretEnvNames ?? []) {
+            const envName = rawEnvName.trim();
+            if (isDangerousMcpEnvVar(envName)) {
               throw new Error(`Environment variable "${envName}" is blocked for security reasons.`);
             }
             const key = `env:${envName}`;
+            if (!isWireSafeProposalSecretKey(key)) {
+              throw new Error(
+                `Secret environment variable "${envName}" contains unsupported characters or exceeds the 60-character wire limit.`,
+              );
+            }
             envSecretKeys[envName] = key;
             secretFields.push({
               key,
@@ -453,6 +585,11 @@ export function createAidenManageMcpTool(options: {
               description: "Environment variable stored encrypted in OS Keychain.",
               required: !sameDest,
             });
+          }
+          if (secretFields.length > APP_PROPOSAL_WIRE_BOUNDS.maxSecretFields) {
+            throw new Error(
+              `At most ${APP_PROPOSAL_WIRE_BOUNDS.maxSecretFields} secret fields may be requested per MCP proposal.`,
+            );
           }
 
           const displayUrl = server.url
@@ -516,18 +653,19 @@ export function createAidenManageMcpTool(options: {
             !isEdit && options.workspaceId
               ? [
                   {
-                    id: "global",
-                    label: "All workspaces",
-                    description: "Available across every workspace.",
-                    payload: basePayload,
-                  },
-                  {
                     id: "workspace",
                     label: options.workspaceName
                       ? `Only ${options.workspaceName}`
                       : "This workspace only",
-                    description: "Enabled only for this workspace.",
+                    description:
+                      "Restricted strictly to this workspace (never exposed to future workspaces or Bots).",
                     payload: { ...basePayload, workspaceOnlyId: options.workspaceId },
+                  },
+                  {
+                    id: "global",
+                    label: "All workspaces",
+                    description: "Available across every workspace.",
+                    payload: basePayload,
                   },
                 ]
               : undefined;
@@ -543,12 +681,12 @@ export function createAidenManageMcpTool(options: {
                 : `Add "${server.name}" and connect its tools immediately without restarting.`,
             details,
             warnings,
-            payload: basePayload,
+            payload: scopeOptions ? scopeOptions[0]!.payload : basePayload,
             scopeOptions,
-            defaultScopeId: scopeOptions ? "global" : undefined,
+            defaultScopeId: scopeOptions ? "workspace" : undefined,
             secretFields,
             approveLabel: isEdit ? "Save & Reconnect" : "Approve & Connect",
-            remoteSupported: server.transport === "http",
+            remoteSupported: false,
           });
           options.present(ref);
           return json({

@@ -17,6 +17,9 @@ import {
   pullRequestToolRequiresApproval,
 } from "../github/pull-request-tool.js";
 import { AIDEN_BOTS_TOOL_NAME, botBridgeRequiresApproval } from "../bot-bridge-tool.js";
+import { chatManageRequiresApproval } from "../chat-manage-tool.js";
+import { mcpManageRequiresApproval } from "../mcp-manage-tool.js";
+import { voiceControlRequiresApproval } from "../voice-control-tool.js";
 import { FORGET_MEMORY_TOOL_NAME, REMEMBER_MEMORY_TOOL_NAME } from "../memory-context.js";
 import {
   EDIT_AUTOMATION_TOOL_NAME,
@@ -178,8 +181,10 @@ export function workspaceMacClass(toolName: string, args: unknown): MacGrantClas
   // Sending input to the interactive terminal panel executes shell input; closing
   // a session ends whatever runs in it.
   if (terminalPanelRequiresApproval(toolName, args)) return "shell";
-  // Mutating git operations modify repository state or push to remote.
-  if (toolName === AIDEN_GIT_TOOL_NAME && gitManageRequiresApproval(args) !== false) return "files";
+  // Mutating git operations (commit, checkout, create_branch, push) can execute repository hooks
+  // (pre-commit, prepare-commit-msg, commit-msg, post-checkout, pre-push) or gpg signing helpers,
+  // so they must require shell approval rather than files-only approval.
+  if (toolName === AIDEN_GIT_TOOL_NAME && gitManageRequiresApproval(args) !== false) return "shell";
   // A device screenshot with `saveTo` writes a file into the workspace.
   if (toolName === DEVICE_SCREENSHOT_TOOL && deviceToolRequiresApproval(toolName, args))
     return "files";
@@ -199,12 +204,10 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
   const gitApproval = toolName === AIDEN_GIT_TOOL_NAME ? gitManageRequiresApproval(args) : false;
   const prApproval =
     toolName === PULL_REQUEST_TOOL_NAME ? pullRequestToolRequiresApproval(args) : false;
-  const macClass =
-    toolName === AIDEN_GIT_TOOL_NAME
-      ? gitApproval !== false
-        ? "files"
-        : undefined
-      : workspaceMacClass(toolName, args);
+  const chatManageApproval = chatManageRequiresApproval(toolName, args);
+  const mcpManageApproval = mcpManageRequiresApproval(toolName, args);
+  const voiceApproval = voiceControlRequiresApproval(toolName, args);
+  const macClass = workspaceMacClass(toolName, args);
   // Legacy Full access already allowed shell and files.
   const macGranted =
     macClass !== undefined &&
@@ -219,6 +222,9 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
     terminalPanelRequiresApproval(toolName, args) ||
     gitApproval !== false ||
     prApproval !== false ||
+    chatManageApproval !== false ||
+    mcpManageApproval ||
+    voiceApproval ||
     (toolName === AIDEN_BOTS_TOOL_NAME && botBridgeRequiresApproval(args) !== false) ||
     // Starting chats is Consequential; the rest of child_chats acts on the lead's own chats.
     childChatsRequiresApproval(toolName, args);
@@ -229,6 +235,8 @@ export function workspaceGateAction(input: WorkspaceToolApprovalInput): GateActi
     createImagesStudioRequiresApproval(toolName, args) ||
     gitApproval === "explicit" ||
     prApproval === "explicit" ||
+    chatManageApproval === "explicit" ||
+    mcpManageApproval ||
     (toolName === AIDEN_BOTS_TOOL_NAME && botBridgeRequiresApproval(args) === "explicit") ||
     DISCLOSURE_APPROVAL_TOOL_NAMES.has(toolName) ||
     input.botMutating === true ||

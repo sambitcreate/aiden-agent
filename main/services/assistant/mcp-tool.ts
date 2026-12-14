@@ -80,6 +80,7 @@ export function createAssistantMcpServerTool(
     (await import("../config-store.js")).configStore.listMcpServers(),
   /** Connectors the chat's workspace switched off; never listed there. */
   disabledMcpServerIds?: readonly string[],
+  workspaceId?: string,
 ): AgentTool {
   return {
     name: ASSISTANT_MCP_SERVERS_TOOL_NAME,
@@ -89,7 +90,7 @@ export function createAssistantMcpServerTool(
     parameters: Type.Object({}),
     execute: async (): Promise<AgentToolResult<null>> => {
       const inventory = assistantMcpServerInventory(
-        withoutWorkspaceDisabledMcpServers(await list(), disabledMcpServerIds),
+        withoutWorkspaceDisabledMcpServers(await list(), disabledMcpServerIds, workspaceId),
       );
       return {
         content: [

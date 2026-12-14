@@ -26,7 +26,7 @@ import type {
   AppProposalRef,
   AppProposalView,
 } from "../../renderer/shared/app-proposals.js";
-import type { CreateAppProposalInput } from "./app-proposals/service.js";
+import { computeProposalDigest, type CreateAppProposalInput } from "./app-proposals/service.js";
 
 export const AIDEN_BOTS_TOOL_NAME = "aiden_bots";
 
@@ -60,6 +60,8 @@ export interface BotMcpGrantCandidate {
   url?: string;
   command?: string;
   args?: string[];
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
 }
 
 export interface BotBridgePort {
@@ -316,6 +318,8 @@ export function createAidenBotsTool(options: {
               ...(server.url ? { expectedUrl: server.url } : {}),
               ...(server.command ? { expectedCommand: server.command } : {}),
               ...(server.args ? { expectedArgs: server.args } : {}),
+              expectedEnvDigest: computeProposalDigest("bot.mcp_grant", server.env ?? {}),
+              expectedHeadersDigest: computeProposalDigest("bot.mcp_grant", server.headers ?? {}),
             },
             approveLabel: "Grant Access",
             remoteSupported: false,

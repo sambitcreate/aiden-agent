@@ -12,7 +12,12 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import { declareOnDemandSummary } from "./on-demand-tools.js";
-import { hookEventScopeProblem, isHookEvent, validateHookHandler } from "./hooks/hook-config.js";
+import {
+  MAX_AGENT_HOOK_TIMEOUT_SECONDS,
+  hookEventScopeProblem,
+  isHookEvent,
+  validateHookHandler,
+} from "./hooks/hook-config.js";
 import { compileHookMatcher } from "./hooks/hook-matcher.js";
 import { scanMemoryText } from "./bot-memory/scan.js";
 import { parseCustomSubagentMarkdown } from "./subagents/agent-definition-core.js";
@@ -66,14 +71,35 @@ export interface HookSummaryForProposal {
   id: string;
   name?: string;
   event: string;
+  scope: string;
+  matcher?: string;
+  envAllow?: string[];
   command: string;
   digest: string;
   enabled: boolean;
   workspaceId?: string;
 }
 
+export interface PreparedHookProposalSummary {
+  ok: true;
+  proposalId: string;
+  digest: string;
+  warnings: string[];
+  scriptFiles?: string[];
+  scriptCoverage?: "partial";
+}
+
 export interface AutomationProposePort {
   getHookById?(hookId: string): Promise<HookSummaryForProposal | undefined>;
+  prepareHookProposal?(input: {
+    scope: "workspace";
+    event: string;
+    matcher?: string;
+    command: string;
+    timeoutSeconds: number;
+    failClosed?: boolean;
+    name?: string;
+  }): Promise<PreparedHookProposalSummary | { ok: false; reason: string }>;
   /** Whether a file this card would write already exists, so the card can say it is replaced. */
   fileExists?(scope: "workspace" | "global", relativePath: string): Promise<boolean>;
 }
@@ -90,7 +116,9 @@ const PROPOSE_AUTOMATION_PARAMETERS = Type.Object(
     event: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
     matcher: Type.Optional(Type.String({ maxLength: 200 })),
     command: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_COMMAND_LENGTH })),
-    timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 60 })),
+    timeoutSeconds: Type.Optional(
+      Type.Integer({ minimum: 1, maximum: MAX_AGENT_HOOK_TIMEOUT_SECONDS }),
+    ),
     failClosed: Type.Optional(Type.Boolean()),
     name: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
     hookId: Type.Optional(Type.String({ minLength: 1, maxLength: 160 })),
@@ -116,6 +144,7 @@ export function createAidenProposeAutomationTool(options: {
   workspaceId?: string;
   workspaceName?: string;
   hasWorkspaceFolder: boolean;
+  canProposeHooks?: boolean;
   port?: AutomationProposePort;
   createProposal(
     input: CreateAppProposalInput,
@@ -149,12 +178,18 @@ export function createAidenProposeAutomationTool(options: {
 
       switch (args.action) {
         case "propose_hook": {
+          if (options.canProposeHooks === false) {
+            throw new Error("Hooks cannot be proposed from this chat surface.");
+          }
           const event = args.event?.trim() ?? "";
           if (!isHookEvent(event)) {
             throw new Error(`Unknown hook event "${event}".`);
           }
-          const scope = args.scope ?? (options.hasWorkspaceFolder ? "workspace" : "global");
-          if (scope === "workspace" && (!options.hasWorkspaceFolder || !options.workspaceId)) {
+          if (args.scope === "global") {
+            throw new Error("Global hooks can only be added from Settings.");
+          }
+          const scope = "workspace" as const;
+          if (!options.hasWorkspaceFolder || !options.workspaceId) {
             throw new Error("Workspace-scoped hooks require an active folder workspace.");
           }
           const scopeProblem = hookEventScopeProblem(event, { kind: scope });
@@ -173,34 +208,45 @@ export function createAidenProposeAutomationTool(options: {
           }
           const command = args.command?.trim() ?? "";
           const timeoutSeconds = args.timeoutSeconds ?? 15;
-          const validatedHandler = validateHookHandler({
-            type: "command",
-            command,
-            timeout: timeoutSeconds,
-            ...(args.failClosed !== undefined ? { failClosed: args.failClosed } : {}),
-          });
+          const validatedHandler = validateHookHandler(
+            {
+              type: "command",
+              command,
+              timeout: timeoutSeconds,
+              ...(args.failClosed !== undefined ? { failClosed: args.failClosed } : {}),
+            },
+            { maxTimeoutSeconds: MAX_AGENT_HOOK_TIMEOUT_SECONDS },
+          );
           if (!validatedHandler.ok) {
             throw new Error(validatedHandler.reason);
           }
-          const warnings: string[] = [];
-          if (scope === "global") {
-            warnings.push(
-              "Global hook: this command will run automatically across ALL workspaces and chats whenever the event fires.",
-            );
-          } else {
-            warnings.push(
-              "Workspace hook: approving seals its SHA-256 digest in hooks-trust.json and runs this shell command automatically.",
-            );
+          const prepared = options.port?.prepareHookProposal
+            ? await options.port.prepareHookProposal({
+                scope,
+                event,
+                ...(matcher ? { matcher } : {}),
+                command,
+                timeoutSeconds,
+                ...(args.failClosed !== undefined ? { failClosed: args.failClosed } : {}),
+                ...(args.name?.trim() ? { name: args.name.trim() } : {}),
+              })
+            : undefined;
+          if (prepared && !prepared.ok) {
+            throw new Error(prepared.reason);
           }
+          if (signal?.aborted) throw new Error("Automation proposal was cancelled.");
+          const warnings: string[] = [
+            "Workspace hook: approving seals its SHA-256 digest in hooks-trust.json and runs this shell command automatically.",
+            ...validatedHandler.warnings,
+            ...(prepared?.warnings ?? []),
+          ];
+          const dedupedWarnings = [...new Set(warnings)];
           const details: AppProposalDetailRow[] = [
             {
               label: "Scope",
-              value:
-                scope === "global"
-                  ? "Global (all workspaces)"
-                  : options.workspaceName
-                    ? `Workspace: ${options.workspaceName}`
-                    : "Current workspace",
+              value: options.workspaceName
+                ? `Workspace: ${options.workspaceName}`
+                : "Current workspace",
             },
             { label: "Event", value: event, monospace: true },
             ...(matcher ? [{ label: "Matcher", value: matcher, monospace: true }] : []),
@@ -214,30 +260,46 @@ export function createAidenProposeAutomationTool(options: {
             ...(args.failClosed === true
               ? [{ label: "If it fails", value: "Blocks the tool call" }]
               : []),
+            ...(prepared?.scriptFiles && prepared.scriptFiles.length > 0
+              ? [
+                  {
+                    label: "Scripts covered",
+                    value: prepared.scriptFiles.join(", "),
+                    monospace: true,
+                    multiline: prepared.scriptFiles.length > 2,
+                  },
+                ]
+              : []),
+            ...(prepared?.digest
+              ? [{ label: "Digest", value: prepared.digest.slice(0, 16), monospace: true }]
+              : []),
           ];
 
           const { view, ref } = await options.createProposal({
             chatId: options.chatId,
             workspaceId: options.workspaceId,
             kind: "hook.propose",
-            title: args.name?.trim()
-              ? `Add Hook: ${args.name.trim()}`
-              : `Add ${scope === "global" ? "Global " : ""}Hook (${event})`,
+            title: args.name?.trim() ? `Add Hook: ${args.name.trim()}` : `Add Hook (${event})`,
             summary: `Review exact command before saving and trusting this hook.`,
             details,
-            warnings,
+            warnings: dedupedWarnings,
             payload: {
               operation: "save",
+              origin: "agent",
               scope,
-              ...(scope === "workspace" && options.workspaceId
-                ? { workspaceId: options.workspaceId }
-                : {}),
+              workspaceId: options.workspaceId,
               event,
               ...(matcher ? { matcher } : {}),
               command,
               timeoutSeconds,
               ...(args.failClosed !== undefined ? { failClosed: args.failClosed } : {}),
               ...(args.name?.trim() ? { name: args.name.trim() } : {}),
+              ...(prepared
+                ? {
+                    hookProposalId: prepared.proposalId,
+                    expectedDigest: prepared.digest,
+                  }
+                : {}),
             },
             approveLabel: "Save & Trust Hook",
             remoteSupported: false,
@@ -248,10 +310,17 @@ export function createAidenProposeAutomationTool(options: {
         }
 
         case "propose_enable_hook": {
+          if (options.canProposeHooks === false) {
+            throw new Error("Hooks cannot be proposed from this chat surface.");
+          }
           if (!args.hookId) throw new Error("Provide hookId to enable.");
           const hook = await options.port?.getHookById?.(args.hookId);
           if (!hook) throw new Error(`Hook "${args.hookId}" was not found.`);
           if (signal?.aborted) throw new Error("Automation proposal was cancelled.");
+          const normalizedEnvAllow = hook.envAllow?.length
+            ? [...new Set(hook.envAllow)].sort()
+            : [];
+          const normalizedMatcher = hook.matcher ?? "";
           const { view, ref } = await options.createProposal({
             chatId: options.chatId,
             workspaceId: options.workspaceId,
@@ -260,18 +329,35 @@ export function createAidenProposeAutomationTool(options: {
             summary: `Enable and trust this hook for its exact command digest.`,
             details: [
               { label: "Hook ID", value: hook.id, monospace: true },
+              { label: "Scope", value: hook.scope },
               { label: "Event", value: hook.event, monospace: true },
+              ...(normalizedMatcher
+                ? [{ label: "Matcher", value: normalizedMatcher, monospace: true }]
+                : []),
+              ...(normalizedEnvAllow.length > 0
+                ? [
+                    {
+                      label: "Env allowlist",
+                      value: normalizedEnvAllow.join(", "),
+                      monospace: true,
+                    },
+                  ]
+                : []),
               {
                 label: "Command",
                 value: hook.command,
                 monospace: true,
                 multiline: hook.command.includes("\n") || hook.command.length > 60,
               },
+              { label: "Digest", value: hook.digest.slice(0, 16), monospace: true },
             ],
             payload: {
               operation: "enable",
               hookId: hook.id,
               expectedDigest: hook.digest,
+              expectedScope: hook.scope,
+              expectedMatcher: normalizedMatcher,
+              expectedEnvAllow: normalizedEnvAllow,
               ...(hook.workspaceId ? { workspaceId: hook.workspaceId } : {}),
             },
             approveLabel: "Enable Hook",

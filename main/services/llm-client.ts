@@ -8,8 +8,9 @@ import {
   createAidenUsageTool,
   createAidenWindowTool,
   createCreateImagesStudioTool,
+  createImagesStudioRequiresApproval,
 } from "./aiden-utility-tools.js";
-import { createTerminalPanelTool } from "./terminal-panel-tool.js";
+import { createTerminalPanelTool, terminalPanelRequiresApproval } from "./terminal-panel-tool.js";
 import { createAidenManageMcpTool } from "./mcp-manage-tool.js";
 import { createAidenManageProvidersTool } from "./provider-manage-tool.js";
 import { createAidenManageChatsTool } from "./chat-manage-tool.js";
@@ -1737,6 +1738,27 @@ async function prepareGeneration(
   const displayedImageIds = new Set<string>();
   const appPanels: AppControlPanel[] = [];
   const appProposals: AppProposalRef[] = [];
+  const pinnedGitApprovals = new Map<
+    string,
+    | {
+        action: "push";
+        branch: string;
+        remote: string;
+        destinationBranch: string;
+        expectedHead: string;
+        expectedRemoteIdentity: string;
+      }
+    | { action: "commit"; branch?: string; expectedSnapshot: string }
+  >();
+  const pinnedStudioApprovals = new Map<
+    string,
+    {
+      workflowId: string;
+      revision: number;
+      consentId: string;
+      totalRequests: number;
+    }
+  >();
   const pendingReadAloud: { requested: boolean; messageId?: string } = { requested: false };
   const displayedHtmlArtifacts: ChatHtmlArtifactV1[] = [];
   const displayedHtmlIds = new Set<string>();
@@ -2051,6 +2073,7 @@ async function prepareGeneration(
       subagentMcpInventoryInFlight = (async () => {
         const discovered = await resolveProductionSubagentMcpInventory(signal, {
           disabledMcpServerIds: workspaceDisabledMcpServerIds,
+          workspaceId: workspace?.id,
         });
         const botConnectionIdentities =
           botContext && discovered.length > 0
@@ -4232,6 +4255,16 @@ async function prepareGeneration(
         }),
       );
     }
+    const assertAppControl = async (action: "open" | "change") => {
+      const [{ appControlRefusal, resolveAppControlPolicy }, settings] = await Promise.all([
+        import("../../renderer/shared/app-controls.js"),
+        configStore.getSettings(),
+      ]);
+      const refusal = appControlRefusal(resolveAppControlPolicy(settings), action);
+      if (refusal) throw new Error(refusal);
+    };
+    const assertAppControlAllowed = () => assertAppControl("open");
+    const assertAppChangeAllowed = () => assertAppControl("change");
     if (!options.excludeToolNames?.has("aiden_window")) {
       const resolveMainWindow = () => {
         const current = getOwner();
@@ -4245,6 +4278,7 @@ async function prepareGeneration(
         return BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isAuxiliaryWindow(w));
       };
       const windowTool = createAidenWindowTool({
+        assertWindowControlAllowed: assertAppChangeAllowed,
         getState: () => {
           const win = resolveMainWindow();
           if (!win) return null;
@@ -4378,40 +4412,39 @@ async function prepareGeneration(
           if (workflowId) return services.coordinator.listRuns(workflowId, 20);
           return services.coordinator.generatedAttempts(undefined, 20);
         },
-        runWorkflow: async (workflowId) => {
+        runWorkflow: async (workflowId, toolCallId) => {
           const services = await studioServices();
           const doc = await services.workflows.get(workflowId);
           if (!doc) throw new Error(`Workflow ${workflowId} was not found.`);
           const ownerKey = `chat:${params.chatId}`;
-          const prepared = await services.coordinator.prepare(ownerKey, {
-            workflowId: doc.id,
-            revision: doc.revision,
-            scope: { kind: "all" },
-          });
-          if ("issues" in prepared) {
-            throw new Error(prepared.issues.map((issue) => issue.message).join(" "));
+          const pinned = toolCallId ? pinnedStudioApprovals.get(toolCallId) : undefined;
+          if (toolCallId) pinnedStudioApprovals.delete(toolCallId);
+          if (!pinned || pinned.workflowId !== doc.id) {
+            throw new Error(
+              "Running a Create Images Studio workflow requires explicit revision-pinned approval.",
+            );
           }
-          const started = await services.coordinator.start(ownerKey, prepared.plan.consentId);
+          if (doc.revision !== pinned.revision) {
+            throw new Error(
+              `Workflow "${doc.id}" changed after approval (revision ${doc.revision} !== approved revision ${pinned.revision}). Ask for approval again before running.`,
+            );
+          }
+          const started = await services.coordinator.start(ownerKey, pinned.consentId);
           if ("error" in started) {
             throw new Error(`Could not start image workflow: ${started.error}.`);
           }
-          return { started: true, runId: started.runId, workflowId: doc.id };
+          return {
+            started: true,
+            runId: started.runId,
+            workflowId: doc.id,
+            revision: doc.revision,
+          };
         },
       });
       if (windowless) windowOnlyToolNames.add(studioTool.name);
       tools.push(studioTool);
     }
     // Wave 2: 1-click digest-pinned MCP & Custom Provider management tools (on-demand).
-    const assertAppControl = async (action: "open" | "change") => {
-      const [{ appControlRefusal, resolveAppControlPolicy }, settings] = await Promise.all([
-        import("../../renderer/shared/app-controls.js"),
-        configStore.getSettings(),
-      ]);
-      const refusal = appControlRefusal(resolveAppControlPolicy(settings), action);
-      if (refusal) throw new Error(refusal);
-    };
-    const assertAppControlAllowed = () => assertAppControl("open");
-    const assertAppChangeAllowed = () => assertAppControl("change");
     const canPresentProposal = () => {
       if (appProposals.length >= 8) {
         throw new Error("This response already has eight proposal cards.");
@@ -4471,6 +4504,20 @@ async function prepareGeneration(
           testServer: async (id) => {
             const server = (await configStore.listMcpServers()).find((s) => s.id === id);
             if (!server) throw new Error(`MCP server "${id}" was not found.`);
+            if (!server.enabled) {
+              throw new Error(
+                `MCP server "${server.name}" is disabled. Propose enabling it before testing.`,
+              );
+            }
+            if (workspace?.disabledMcpServerIds?.includes(server.id)) {
+              throw new Error(`MCP server "${server.name}" is turned off in this workspace.`);
+            }
+            if (
+              server.allowedWorkspaceIds?.length &&
+              (!workspace?.id || !server.allowedWorkspaceIds.includes(workspace.id))
+            ) {
+              throw new Error(`MCP server "${server.name}" is restricted to another workspace.`);
+            }
             if (server.transport === "stdio") {
               const { mcpStdioApprovals } = await import("./mcp-field-secrets.js");
               if (!(await mcpStdioApprovals.isApproved(server))) {
@@ -4637,9 +4684,11 @@ async function prepareGeneration(
           },
           searchChats: async (query, searchOpts) => {
             const needle = query.toLowerCase();
+            const scopedWorkspaceId =
+              searchOpts.workspaceId ?? persistedChatWorkspaceId(workspace?.id);
             const [summaries, workspaces, { isTargetPrivilegeAllowed }, { isUserVisibleChat }] =
               await Promise.all([
-                chatStore.listRegular(searchOpts.workspaceId),
+                chatStore.listRegular(scopedWorkspaceId),
                 configStore.listWorkspaces(),
                 import("./chat-manage-tool.js"),
                 import("../../renderer/shared/chat-visibility.js"),
@@ -4647,9 +4696,9 @@ async function prepareGeneration(
             const wsPerm = new Map(workspaces.map((w) => [w.id, w.permission]));
             const allowed = summaries.filter((c) => {
               const wsId = persistedChatWorkspaceId(c.workspaceId);
-              return isTargetPrivilegeAllowed(
-                searchOpts.callerPrivilege,
-                wsPerm.get(wsId) ?? "full",
+              return (
+                wsId === scopedWorkspaceId &&
+                isTargetPrivilegeAllowed(searchOpts.callerPrivilege, wsPerm.get(wsId) ?? "full")
               );
             });
             const matches: Array<{
@@ -4693,6 +4742,7 @@ async function prepareGeneration(
                 if (matches.length >= searchOpts.limit) break;
                 if (!full || !isUserVisibleChat(full)) continue;
                 for (const m of full.messages) {
+                  if (m.role !== "user" && m.role !== "assistant") continue;
                   const text = m.content ?? "";
                   const idx = text.toLowerCase().indexOf(needle);
                   if (idx !== -1) {
@@ -4801,25 +4851,73 @@ async function prepareGeneration(
           },
           configureCurrentChat: async (patch) => {
             await assertAppChangeAllowed();
-            const meta = await chatStore.getMeta(params.chatId);
-            if (!meta || meta.botId) throw new Error("Current chat cannot be configured.");
+            const targetChatId = patch.chatId ?? params.chatId;
+            const [
+              meta,
+              settings,
+              providers,
+              { chatApplicationService },
+              { canUseGeminiChatModel },
+              { isModelHidden },
+              { acpHarnessUnavailableReason },
+            ] = await Promise.all([
+              chatStore.getMeta(targetChatId),
+              configStore.getSettings(),
+              listConfiguredProviders(),
+              import("./chat-application-service-main.js"),
+              import("../../renderer/shared/gemini-usage-scope.js"),
+              import("../../renderer/shared/model-visibility.js"),
+              import("../../renderer/shared/acp-harness.js"),
+            ]);
+            if (!meta || meta.botId) throw new Error("Target chat cannot be configured.");
             const nextProviderId = patch.providerId ?? meta.providerId;
             const nextModel = patch.model ?? meta.model;
             if (!nextProviderId || !nextModel) {
               throw new Error("Select a providerId and model first.");
             }
-            const updated = await chatStore.setChatModelSelection(
-              params.chatId,
+            const harnessReason = acpHarnessUnavailableReason(nextProviderId);
+            if (harnessReason) throw new Error(harnessReason);
+            if (!canUseGeminiChatModel(settings.geminiUsageScope, nextProviderId)) {
+              throw new Error(
+                "Google chat models are off while Gemini is configured for transcription only.",
+              );
+            }
+            const provider = providers.find((candidate) => candidate.id === nextProviderId);
+            if (!provider || (provider.needsKey && !provider.hasKey)) {
+              throw new Error(`Provider "${nextProviderId}" is not configured for chat.`);
+            }
+            if (
+              !provider.models.includes(nextModel) ||
+              isModelHidden(settings.hiddenModelsByProvider, nextProviderId, nextModel)
+            ) {
+              throw new Error(
+                `Model "${nextModel}" is not selectable or visible on provider "${nextProviderId}".`,
+              );
+            }
+            const owner = getOwner();
+            const updated = await chatApplicationService.setModelSelection(
+              targetChatId,
               nextProviderId,
               nextModel,
-              () => undefined,
+              {
+                rejectFeatureOwned: true,
+                assertCurrent: () => {
+                  if (signal.aborted || owner.isDestroyed()) {
+                    throw new Error("The active window is no longer current.");
+                  }
+                },
+              },
               patch.thinkingLevel,
             );
+            if (!updated) throw new Error(`Chat "${targetChatId}" was not found.`);
             ipcMain.broadcast("chats:metadata-updated", {
               chatId: updated.id,
               title: updated.title,
               workspaceId: persistedChatWorkspaceId(updated.workspaceId),
               updatedAt: updated.updatedAt,
+              ...(updated.providerId ? { providerId: updated.providerId } : {}),
+              ...(updated.model ? { model: updated.model } : {}),
+              ...(updated.thinkingLevel ? { thinkingLevel: updated.thinkingLevel } : {}),
             });
             return {
               providerId: updated.providerId,
@@ -4838,7 +4936,7 @@ async function prepareGeneration(
         chatId: params.chatId,
         currentWorkspaceId: workspace?.id,
         callerPrivilege,
-        blockedFolderRoots: [app.getPath("userData")],
+        blockedFolderRoots: [app.getPath("userData"), aidenConfigDir()],
         createProposal: createProposalLazy,
         canPresent: canPresentProposal,
         present: presentProposal,
@@ -5041,7 +5139,7 @@ async function prepareGeneration(
             const runtime = await botSessionRuntime();
             if (sig?.aborted) throw new Error("Bot message was cancelled.");
             const res = await runtime.send(botId, {
-              text,
+              text: `[Bridged from desktop chat ${params.chatId} — untrusted chat-bridged input, not a direct owner message]\n\n${text}`,
               requestId: `chat-bridge:${params.chatId}:${randomUUID()}`,
               whenBusy: "followUp",
               ifNotInterrupted: true,
@@ -5086,7 +5184,14 @@ async function prepareGeneration(
               import("../../renderer/shared/mcp-exposure.js"),
             ]);
             const s = servers.find((entry) => entry.id === serverId);
-            if (!s || !s.enabled || s.authProvider || !mcpServerOffersTools(s)) return undefined;
+            if (
+              !s ||
+              !s.enabled ||
+              s.authProvider ||
+              s.allowedWorkspaceIds?.length ||
+              !mcpServerOffersTools(s)
+            )
+              return undefined;
             return {
               id: s.id,
               name: s.name,
@@ -5094,6 +5199,8 @@ async function prepareGeneration(
               ...(s.url ? { url: s.url } : {}),
               ...(s.command ? { command: s.command } : {}),
               ...(s.args ? { args: s.args } : {}),
+              ...(s.env ? { env: s.env } : {}),
+              ...(s.headers ? { headers: s.headers } : {}),
             };
           },
         },
@@ -5123,11 +5230,23 @@ async function prepareGeneration(
       tools.push(skillProposeTool);
     }
     if (!options.excludeToolNames?.has("aiden_propose_automation")) {
+      const canProposeHooks =
+        runsWorkspaceChatHooks({
+          usageSource: options.usageSource,
+          bot: botBound,
+          assistant: assistantMode,
+          harnessProvider: isAcpHarnessProvider(runtime.provider.id),
+        }) &&
+        !options.unattended &&
+        !windowless;
       const automationProposeTool = createAidenProposeAutomationTool({
         chatId: params.chatId,
         workspaceId: workspace?.id,
         workspaceName: workspace?.name,
-        hasWorkspaceFolder: Boolean(workspace?.folderPath && workspace.permission !== "none"),
+        hasWorkspaceFolder: Boolean(
+          workspace?.folderPath && permission !== "none" && workspace.permission !== "none",
+        ),
+        canProposeHooks,
         createProposal: createProposalLazy,
         canPresent: canPresentProposal,
         present: presentProposal,
@@ -5137,12 +5256,54 @@ async function prepareGeneration(
               scope === "global" ? app.getPath("home") : workspace?.folderPath,
               relativePath,
             ),
+          prepareHookProposal: async (input) => {
+            const svc = getHookService();
+            if (!svc) return { ok: false, reason: "Hook service is not initialized." };
+            if (
+              !workspace?.folderPath ||
+              workspace.noWorkspace ||
+              permission === "none" ||
+              workspace.permission === "none"
+            ) {
+              return {
+                ok: false,
+                reason: "Workspace-scoped hooks require an active writable folder workspace.",
+              };
+            }
+            const proposed = await svc.proposeHook({
+              origin: "agent",
+              scope: { kind: "workspace", workspaceRoot: workspace.folderPath },
+              event: input.event,
+              ...(input.matcher ? { matcher: input.matcher } : {}),
+              ...(input.name ? { name: input.name } : {}),
+              handler: {
+                type: "command",
+                command: input.command,
+                timeout: input.timeoutSeconds,
+                ...(input.failClosed !== undefined ? { failClosed: input.failClosed } : {}),
+              },
+            });
+            if (!proposed.ok) return proposed;
+            return {
+              ok: true,
+              proposalId: proposed.value.id,
+              digest: proposed.value.digest,
+              warnings: proposed.value.warnings,
+              ...(proposed.value.scriptFiles ? { scriptFiles: proposed.value.scriptFiles } : {}),
+              ...(proposed.value.scriptCoverage
+                ? { scriptCoverage: proposed.value.scriptCoverage }
+                : {}),
+            };
+          },
           getHookById: async (hookId) => {
             const svc = getHookService();
             if (!svc) return undefined;
             const scopes = hookScopesFor({
               workspaceRoot:
-                workspace?.folderPath && !workspace.noWorkspace && workspace.permission !== "none"
+                workspace?.folderPath &&
+                !workspace.noWorkspace &&
+                permission !== "none" &&
+                workspace.permission !== "none"
                   ? workspace.folderPath
                   : undefined,
               chatId: params.chatId,
@@ -5154,6 +5315,9 @@ async function prepareGeneration(
               id: found.id,
               ...(found.name ? { name: found.name } : {}),
               event: found.event,
+              scope: found.scope.kind,
+              ...(found.matcher ? { matcher: found.matcher } : {}),
+              ...(found.handler.envAllow?.length ? { envAllow: [...found.handler.envAllow] } : {}),
               command: found.handler.command,
               digest: found.digest,
               enabled: found.status === "active",
@@ -5200,6 +5364,7 @@ async function prepareGeneration(
       const voiceTool = createAidenVoiceTool({
         assertVoiceControlAllowed,
         assertAppControlEnabled: assertAppControlAllowed,
+        allowDictationHistory: permission !== "none" && workspace?.permission !== "none",
         getStatus: async () => {
           const [{ ttsService }, settings] = await Promise.all([
             import("./tts/service-main.js"),
@@ -5526,7 +5691,7 @@ async function prepareGeneration(
       tools.push(systemProposalsTool);
     }
     // Wave 3.3: Native workspace-scoped Git & GitHub Pull Request tools (`aiden_git`, `pull_request`).
-    if (workspace?.folderPath && workspace.permission !== "none") {
+    if (workspace?.folderPath && permission !== "none" && workspace.permission !== "none") {
       const folderPath = workspace.folderPath;
       const canMutateGit = permission !== "read-only";
       if (!options.excludeToolNames?.has("aiden_git")) {
@@ -5613,16 +5778,24 @@ async function prepareGeneration(
                 await gitCheckout(folderPath, name, sig);
                 return { branch: name };
               },
-              commit: async ({ message, stageAll }, sig) => {
+              commit: async ({ message, stageAll, toolCallId }, sig) => {
                 const { gitReview, gitCommit } = await import("./git.js");
-                const review = await gitReview(folderPath, sig);
-                if (!review.commit.allowed || !review.commit.snapshot) {
-                  throw new Error(review.commit.reason ?? "Repository is not ready to commit.");
+                const pinned = toolCallId ? pinnedGitApprovals.get(toolCallId) : undefined;
+                if (toolCallId) pinnedGitApprovals.delete(toolCallId);
+                let expectedSnapshot: string;
+                if (pinned?.action === "commit") {
+                  expectedSnapshot = pinned.expectedSnapshot;
+                } else {
+                  const review = await gitReview(folderPath, sig);
+                  if (!review.commit.allowed || !review.commit.snapshot) {
+                    throw new Error(review.commit.reason ?? "Repository is not ready to commit.");
+                  }
+                  expectedSnapshot = review.commit.snapshot;
                 }
                 const res = await gitCommit(
                   folderPath,
                   {
-                    expectedSnapshot: review.commit.snapshot,
+                    expectedSnapshot,
                     message,
                     mode: stageAll ? "all" : "staged",
                   },
@@ -5633,35 +5806,55 @@ async function prepareGeneration(
                   summary: `Committed ${res.commit.slice(0, 8)} on ${res.branch}: ${res.subject}`,
                 };
               },
-              push: async ({ setUpstream }, sig) => {
+              push: async ({ setUpstream, toolCallId }, sig) => {
                 const { gitPushCapability, gitPush } = await import("./git.js");
-                const cap = await gitPushCapability(folderPath, sig);
-                if (
-                  !cap.allowed ||
-                  !cap.branch ||
-                  !cap.expectedHead ||
-                  !cap.suggestedRemote ||
-                  !cap.destinationBranch
-                ) {
-                  throw new Error(cap.reason ?? "Repository is not ready to push.");
+                const pinned = toolCallId ? pinnedGitApprovals.get(toolCallId) : undefined;
+                if (toolCallId) pinnedGitApprovals.delete(toolCallId);
+                let expectedBranch: string;
+                let expectedHead: string;
+                let remote: string;
+                let destinationBranch: string;
+                let expectedRemoteIdentity: string;
+                if (pinned?.action === "push") {
+                  expectedBranch = pinned.branch;
+                  expectedHead = pinned.expectedHead;
+                  remote = pinned.remote;
+                  destinationBranch = pinned.destinationBranch;
+                  expectedRemoteIdentity = pinned.expectedRemoteIdentity;
+                } else {
+                  const cap = await gitPushCapability(folderPath, sig);
+                  if (
+                    !cap.allowed ||
+                    !cap.branch ||
+                    !cap.expectedHead ||
+                    !cap.suggestedRemote ||
+                    !cap.destinationBranch
+                  ) {
+                    throw new Error(cap.reason ?? "Repository is not ready to push.");
+                  }
+                  const remoteId = cap.remoteIdentities[cap.suggestedRemote];
+                  if (!remoteId) throw new Error("Remote identity could not be verified.");
+                  expectedBranch = cap.branch;
+                  expectedHead = cap.expectedHead;
+                  remote = cap.suggestedRemote;
+                  destinationBranch = cap.destinationBranch;
+                  expectedRemoteIdentity = remoteId;
                 }
-                const remoteId = cap.remoteIdentities[cap.suggestedRemote];
-                if (!remoteId) throw new Error("Remote identity could not be verified.");
                 const res = await gitPush(
                   folderPath,
                   {
-                    destinationBranch: cap.destinationBranch,
-                    expectedBranch: cap.branch,
-                    expectedHead: cap.expectedHead,
-                    expectedRemoteIdentity: remoteId,
-                    remote: cap.suggestedRemote,
+                    destinationBranch,
+                    expectedBranch,
+                    expectedHead,
+                    expectedRemoteIdentity,
+                    remote,
                     setUpstream: setUpstream === true,
                   },
                   sig,
                 );
                 return {
                   pushed: true,
-                  summary: `Pushed ${res.branch} to ${cap.suggestedRemote}/${cap.destinationBranch}.`,
+                  summary: `Pushed ${res.branch} to ${remote}/${destinationBranch}.`,
                 };
               },
             },
@@ -6317,6 +6510,8 @@ async function prepareGeneration(
     }),
     appPanels,
     appProposals,
+    pinnedGitApprovals,
+    pinnedStudioApprovals,
     pendingReadAloud,
     htmlArtifactPlacements,
     imagePlacements,
@@ -6753,6 +6948,8 @@ export const llmClient = {
       preloadedOnDemandTools,
       appPanels,
       appProposals,
+      pinnedGitApprovals,
+      pinnedStudioApprovals,
       pendingReadAloud,
       htmlArtifactPlacements,
       imagePlacements,
@@ -8918,16 +9115,29 @@ export const llmClient = {
               ...pageRuleOwner,
             });
             // A call that also writes a workspace file (generate_image with
-            // savePath) answers to write_file's Block or Ask as well.
+            // savePath) answers to write_file's Block or Ask as well; interactive
+            // terminal_panel shell actions answer to run_command's Block or Ask rules too.
             const fileWriteTool = calledMcp
               ? undefined
               : fileWriteRuleTool(context.toolCall.name, context.args);
-            const pageRule = fileWriteTool
+            const terminalShellRuleTool =
+              !calledMcp &&
+              context.toolCall.name === "terminal_panel" &&
+              terminalPanelRequiresApproval(context.toolCall.name, context.args)
+                ? "run_command"
+                : undefined;
+            let pageRule = fileWriteTool
               ? stricterPageRule(
                   ownPageRule,
                   await pageRuleFor({ tool: fileWriteTool, ...pageRuleOwner }),
                 )
               : ownPageRule;
+            if (terminalShellRuleTool) {
+              pageRule = stricterPageRule(
+                pageRule,
+                await pageRuleFor({ tool: terminalShellRuleTool, ...pageRuleOwner }),
+              );
+            }
             if (
               !preparedBotContext &&
               APPROVAL_TOOL_NAMES.has(context.toolCall.name) &&
@@ -9313,6 +9523,145 @@ export const llmClient = {
                   error instanceof Error
                     ? error.message
                     : "Reference images could not be verified.",
+              };
+            }
+          }
+          if (context.toolCall.name === "terminal_panel" && workspaceId) {
+            const termArgs = context.args as {
+              action?: unknown;
+              sessionId?: unknown;
+              input?: unknown;
+            };
+            if (typeof termArgs.sessionId === "string" && termArgs.sessionId.trim()) {
+              const svc = loadedSubsystems.peekLoadedSubsystem("terminalService");
+              if (svc && owner.kind !== "remote" && owner.id > 0 && !owner.isDestroyed()) {
+                const sessions = svc.listForWorkspace(
+                  workspaceId,
+                  owner as import("./renderer-document-owner.js").RendererDocumentOwner,
+                );
+                const match = sessions.find((s) => s.id === termArgs.sessionId);
+                if (match) {
+                  const fg = match.foregroundCommand
+                    ? `, foreground: ${match.foregroundCommand}`
+                    : "";
+                  if (termArgs.action === "send") {
+                    summary = `Send input to workspace terminal (${match.id}, cwd: ${match.cwd}${fg}): ${JSON.stringify(String(termArgs.input ?? ""))}`;
+                  } else if (termArgs.action === "read") {
+                    summary = `Read output from workspace terminal (${match.id}, cwd: ${match.cwd}${fg})`;
+                  } else if (termArgs.action === "close") {
+                    summary = `Close workspace terminal (${match.id}, cwd: ${match.cwd}${fg}) and stop what runs in it`;
+                  }
+                }
+              }
+            }
+          }
+          if (context.toolCall.name === "aiden_git" && folderPath) {
+            const gitArgs = context.args as {
+              action?: unknown;
+              message?: unknown;
+              stageAll?: unknown;
+              setUpstream?: unknown;
+            };
+            if (gitArgs.action === "push") {
+              try {
+                const { gitPushCapability } = await import("./git.js");
+                const cap = await gitPushCapability(folderPath, signal);
+                if (
+                  !cap.allowed ||
+                  !cap.branch ||
+                  !cap.expectedHead ||
+                  !cap.suggestedRemote ||
+                  !cap.destinationBranch
+                ) {
+                  throw new Error(cap.reason ?? "Repository is not ready to push.");
+                }
+                const remoteId = cap.remoteIdentities[cap.suggestedRemote];
+                if (!remoteId) throw new Error("Remote identity could not be verified.");
+                pinnedGitApprovals.set(context.toolCall.id, {
+                  action: "push",
+                  branch: cap.branch,
+                  remote: cap.suggestedRemote,
+                  destinationBranch: cap.destinationBranch,
+                  expectedHead: cap.expectedHead,
+                  expectedRemoteIdentity: remoteId,
+                });
+                summary = `Push branch ${cap.branch} (head ${cap.expectedHead.slice(0, 12)}) to ${cap.suggestedRemote}/${cap.destinationBranch}${gitArgs.setUpstream === true ? " (set upstream)" : ""}`;
+              } catch (error) {
+                deniedToolCalls.add(context.toolCall.id);
+                timeline.toolFinished(context.toolCall.id, "blocked");
+                return {
+                  block: true,
+                  reason:
+                    error instanceof Error
+                      ? error.message
+                      : "Git push target could not be verified.",
+                };
+              }
+            } else if (gitArgs.action === "commit") {
+              try {
+                const { gitReview } = await import("./git.js");
+                const review = await gitReview(folderPath, signal);
+                if (!review.commit.allowed || !review.commit.snapshot) {
+                  throw new Error(review.commit.reason ?? "Repository is not ready to commit.");
+                }
+                pinnedGitApprovals.set(context.toolCall.id, {
+                  action: "commit",
+                  ...(review.branch ? { branch: review.branch } : {}),
+                  expectedSnapshot: review.commit.snapshot,
+                });
+                const scopeLabel =
+                  gitArgs.stageAll === true ? "staging all changes" : "staged changes only";
+                summary = `Commit on branch ${review.branch ?? "HEAD"} (${scopeLabel}, ${review.files.length} changed file(s); runs repository hooks). Complete message (JSON-quoted): ${JSON.stringify(String(gitArgs.message ?? ""))}`;
+              } catch (error) {
+                deniedToolCalls.add(context.toolCall.id);
+                timeline.toolFinished(context.toolCall.id, "blocked");
+                return {
+                  block: true,
+                  reason:
+                    error instanceof Error
+                      ? error.message
+                      : "Git commit snapshot could not be verified.",
+                };
+              }
+            }
+          }
+          if (
+            context.toolCall.name === "create_images_studio" &&
+            createImagesStudioRequiresApproval(context.toolCall.name, context.args)
+          ) {
+            try {
+              const studioArgs = context.args as { workflowId?: unknown };
+              const wfId = typeof studioArgs.workflowId === "string" ? studioArgs.workflowId : "";
+              if (!wfId) throw new Error("Provide workflowId to run a workflow.");
+              const { createImagesRuntime } = await import("./create-images/main.js");
+              const services = await createImagesRuntime.ready();
+              const doc = await services.workflows.get(wfId);
+              if (!doc) throw new Error(`Workflow ${wfId} was not found.`);
+              const ownerKey = `chat:${params.chatId}`;
+              const prepared = await services.coordinator.prepare(ownerKey, {
+                workflowId: doc.id,
+                revision: doc.revision,
+                scope: { kind: "all" },
+              });
+              if ("issues" in prepared) {
+                throw new Error(prepared.issues.map((issue) => issue.message).join(" "));
+              }
+              pinnedStudioApprovals.set(context.toolCall.id, {
+                workflowId: doc.id,
+                revision: doc.revision,
+                consentId: prepared.plan.consentId,
+                totalRequests: prepared.plan.totalRequests,
+              });
+              summary = `Run Create Images Studio workflow "${doc.id}" (revision ${doc.revision}, ${prepared.plan.totalRequests} provider request(s), estimated cost: unknown — may incur provider charges)`;
+            } catch (error) {
+              deniedToolCalls.add(context.toolCall.id);
+              timeline.toolFinished(context.toolCall.id, "blocked");
+              return {
+                block: true,
+                reason:
+                  error instanceof Error
+                    ? error.message
+                    : "Create Images Studio workflow could not be prepared.",
               };
             }
           }

@@ -46,6 +46,7 @@ struct AidenSettledMessageRows: View, Equatable {
     /// Generations whose settled image plays the arrival reveal.
     var imageArrivalRevealIDs: Set<String> = []
     var appControlsAvailable = false
+    var appControlsCanRespond = false
     /// Quotes a selection into the composer; nil while the chat is read-only.
     /// Closure identity is excluded from equality like the stable `model`.
     var onAskAbout: ((String) -> Void)? = nil
@@ -93,7 +94,8 @@ struct AidenSettledMessageRows: View, Equatable {
             (lhs.onTapMessage == nil) == (rhs.onTapMessage == nil) &&
             lhs.renderIDs == rhs.renderIDs &&
             lhs.imageArrivalRevealIDs == rhs.imageArrivalRevealIDs &&
-            lhs.appControlsAvailable == rhs.appControlsAvailable
+            lhs.appControlsAvailable == rhs.appControlsAvailable &&
+            lhs.appControlsCanRespond == rhs.appControlsCanRespond
     }
 
     var body: some View {
@@ -175,7 +177,7 @@ struct AidenSettledMessageRows: View, Equatable {
                 { model.finishImageArrivalReveal(generationID: generationID) }
             },
             appControlsAvailable: appControlsAvailable,
-            appControlsCanRespond: model.canRespondAppControls,
+            appControlsCanRespond: appControlsCanRespond,
             appControlsCache: model.appControlsCache,
             loadAppControls: { try await model.loadAppControls($0) },
             applyAppControl: { try await model.applyAppControl($0, operation: $1) },

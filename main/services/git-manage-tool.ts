@@ -52,11 +52,11 @@ export interface GitManagePort {
   createBranch(name: string, signal?: AbortSignal): Promise<{ branch: string }>;
   checkout(name: string, signal?: AbortSignal): Promise<{ branch: string }>;
   commit(
-    input: { message: string; stageAll: boolean },
+    input: { message: string; stageAll: boolean; toolCallId?: string },
     signal?: AbortSignal,
   ): Promise<{ commitSha?: string; summary: string }>;
   push(
-    input: { setUpstream: boolean },
+    input: { setUpstream: boolean; toolCallId?: string },
     signal?: AbortSignal,
   ): Promise<{ pushed: boolean; summary: string }>;
 }
@@ -127,7 +127,7 @@ export function createAidenGitTool(options: {
     description:
       "Inspect repository status, file diffs (HEAD vs working tree), local branches, or base comparisons, and create branches, checkout, commit (staged changes only or stageAll), or push (mutating actions require workspace permission and approval; push always asks explicitly).",
     parameters: AIDEN_GIT_PARAMETERS,
-    execute: async (_id, rawArgs, signal) => {
+    execute: async (toolCallId, rawArgs, signal) => {
       if (signal?.aborted) throw new Error("Git operation was cancelled.");
       const args = rawArgs as {
         action: string;
@@ -191,13 +191,16 @@ export function createAidenGitTool(options: {
           const message = args.message?.trim();
           if (!message) throw new Error("Provide a non-empty commit message.");
           return jsonResult(
-            await options.port.commit({ message, stageAll: args.stageAll === true }, signal),
+            await options.port.commit(
+              { message, stageAll: args.stageAll === true, toolCallId },
+              signal,
+            ),
           );
         }
         case "push": {
           requireWrite();
           return jsonResult(
-            await options.port.push({ setUpstream: args.setUpstream === true }, signal),
+            await options.port.push({ setUpstream: args.setUpstream === true, toolCallId }, signal),
           );
         }
         default:

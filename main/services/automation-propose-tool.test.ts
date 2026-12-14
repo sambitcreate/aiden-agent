@@ -39,12 +39,22 @@ test("aiden_propose_automation validates hooks, custom agents, watchdog, and wor
               id: "hook-1",
               name: "Lint on save",
               event: "PostToolUse",
+              scope: "workspace",
+              matcher: "write_file",
+              envAllow: ["NODE_ENV"],
               command: "npm run lint",
               digest: "abc123",
               enabled: false,
               workspaceId: "ws-1",
             }
           : undefined,
+      prepareHookProposal: async () => ({
+        ok: true,
+        proposalId: "hp_test_1",
+        digest: "a".repeat(64),
+        warnings: ["Covers workspace script"],
+        scriptFiles: ["scripts/check.sh"],
+      }),
     },
   });
 
@@ -75,7 +85,41 @@ test("aiden_propose_automation validates hooks, custom agents, watchdog, and wor
     /PreToolUse/u,
   );
 
-  // Global hook card carries warning and is strictly host-only.
+  // Global hooks are banned for agent proposals (only Settings may add them).
+  await assert.rejects(
+    tool.execute(
+      "a-global-ban",
+      {
+        action: "propose_hook",
+        scope: "global",
+        event: "PreToolUse",
+        matcher: "run_command",
+        command: "echo checking",
+      },
+      undefined,
+      undefined,
+    ),
+    /Global hooks can only be added from Settings/u,
+  );
+
+  // Timeout > 30s is rejected under the agent cap.
+  await assert.rejects(
+    tool.execute(
+      "a-timeout-cap",
+      {
+        action: "propose_hook",
+        scope: "workspace",
+        event: "PreToolUse",
+        command: "echo checking",
+        timeoutSeconds: 60,
+      },
+      undefined,
+      undefined,
+    ),
+    /30/u,
+  );
+
+  // Workspace hook card pins script digest and surfaces warnings at proposal creation time.
   const hookOut = JSON.parse(
     (
       (
@@ -83,7 +127,7 @@ test("aiden_propose_automation validates hooks, custom agents, watchdog, and wor
           "a1",
           {
             action: "propose_hook",
-            scope: "global",
+            scope: "workspace",
             event: "PreToolUse",
             matcher: "run_command",
             command: "echo checking",
@@ -97,7 +141,11 @@ test("aiden_propose_automation validates hooks, custom agents, watchdog, and wor
   const hookView = await proposals.get(hookOut.proposalId);
   assert.equal(hookView?.kind, "hook.propose");
   assert.equal(hookView?.remoteSupported, false);
-  assert.ok(hookView?.warnings?.some((w) => w.includes("Global hook")));
+  assert.ok(hookView?.warnings?.some((w) => w.includes("Workspace hook")));
+  assert.ok(hookView?.warnings?.some((w) => w.includes("Covers workspace script")));
+  assert.ok(
+    hookView?.details.some((d) => d.label === "Scripts covered" && d.value === "scripts/check.sh"),
+  );
 
   // Custom agent without valid YAML frontmatter is rejected.
   await assert.rejects(

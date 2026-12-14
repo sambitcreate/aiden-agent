@@ -1038,6 +1038,7 @@ function chatReadEtag(
     before?: string;
     limit?: number;
     appControls: boolean;
+    appProposals?: boolean;
     precomputedPanelsHash?: string;
   },
 ): string {
@@ -1051,6 +1052,7 @@ function chatReadEtag(
     options.before ?? "",
     options.limit ?? "all",
     options.appControls ? "1" : "0",
+    options.appProposals ? "1" : "0",
     panels,
   ].join(":");
   return `W/"${createHash("sha256").update(composite).digest("base64url")}"`;
@@ -2740,7 +2742,7 @@ export class AidenRemoteChatService {
 
   async getConditional(
     chatId: string,
-    options: { ifNoneMatch?: string | string[]; appControls: boolean },
+    options: { ifNoneMatch?: string | string[]; appControls: boolean; appProposals?: boolean },
   ): Promise<AidenRemoteConditionalRead<AidenRemoteChatProjection>> {
     const chat = await this.chat(chatId);
     const titlePending = this.options.isTitlePending?.(chat.id) === true;
@@ -2748,6 +2750,7 @@ export class AidenRemoteChatService {
     const etag = chatReadEtag(chat, cached.revision, {
       titlePending,
       appControls: options.appControls,
+      appProposals: options.appProposals,
       precomputedPanelsHash: cached.panelsHash,
     });
     if (ifNoneMatchSatisfied(options.ifNoneMatch, etag)) {
@@ -2795,7 +2798,7 @@ export class AidenRemoteChatService {
   async messagesWindowConditional(
     chatId: string,
     input: { before?: string; limit: number },
-    options: { ifNoneMatch?: string | string[]; appControls: boolean },
+    options: { ifNoneMatch?: string | string[]; appControls: boolean; appProposals?: boolean },
   ): Promise<AidenRemoteConditionalRead<AidenRemoteChatMessagesWindow>> {
     const chat = await this.chat(chatId);
     const cached = this.cachedProjection(chat);
@@ -2806,6 +2809,7 @@ export class AidenRemoteChatService {
       before: input.before,
       limit: input.limit,
       appControls: options.appControls,
+      appProposals: options.appProposals,
       precomputedPanelsHash: cached.panelsHash,
     });
     if (ifNoneMatchSatisfied(options.ifNoneMatch, etag)) {

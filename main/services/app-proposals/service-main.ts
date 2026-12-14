@@ -91,6 +91,7 @@ appProposalService.registerHandler(
       { mutateCredentialForConfiguredMcp },
       { withMcpConfigurationPublication },
       { mcpManager, prewarmMcpServers },
+      { isDangerousMcpEnvVar, sameMcpDestination },
     ] = await Promise.all([
       import("../config-store.js"),
       import("../secrets.js"),
@@ -101,6 +102,7 @@ appProposalService.registerHandler(
       import("../mcp-credential-cleanup.js"),
       import("../mcp-config-lease.js"),
       import("../mcp.js"),
+      import("../mcp-manage-tool.js"),
     ]);
 
     const data = payload as McpSavePayload;
@@ -108,6 +110,18 @@ appProposalService.registerHandler(
     if (data.requiresOAuth && serverInput.transport === "http") {
       serverInput.oauth = true;
     }
+
+    // Defense-in-depth: block dangerous environment variables even if payload was tampered with.
+    for (const envKey of [
+      ...Object.keys(serverInput.env ?? {}),
+      ...Object.keys(data.envSecretKeys ?? {}),
+    ]) {
+      if (isDangerousMcpEnvVar(envKey)) {
+        throw new Error(`Environment variable "${envKey}" is blocked for security reasons.`);
+      }
+    }
+
+    let verifiedSameDest = false;
     if (data.editOfDigest) {
       const current = (await configStore.listMcpServers()).find((s) => s.id === serverInput.id);
       if (!current || computeProposalDigest("mcp.save", current) !== data.editOfDigest) {
@@ -115,9 +129,15 @@ appProposalService.registerHandler(
           `MCP server "${serverInput.name}" changed after this proposal was created. Ask for a fresh card.`,
         );
       }
-      // Sign-in settings stay with an unchanged address. They are read here, not
-      // from the payload, because proposals are stored outside the keychain.
-      if (data.sameDestinationEdit) {
+      // Server-side re-verification of destination + env equality (never trust payload flag blindly).
+      const hasEnvSecrets = Boolean(
+        data.envSecretKeys && Object.keys(data.envSecretKeys).length > 0,
+      );
+      verifiedSameDest =
+        data.sameDestinationEdit === true &&
+        sameMcpDestination(current, serverInput, { hasIncomingEnvMutation: hasEnvSecrets });
+      // Sign-in settings stay ONLY with an unchanged address/command/args AND unchanged env.
+      if (verifiedSameDest) {
         serverInput.authServerMetadataUrl = current.authServerMetadataUrl;
         serverInput.oauthClientId = current.oauthClientId;
         serverInput.oauthClientSecret = current.oauthClientSecret;
@@ -141,17 +161,26 @@ appProposalService.registerHandler(
       }
     }
 
+    // Without its workspace, "this workspace only" would turn the server on everywhere.
+    // Enforce a positive workspace allowlist on the server record itself so it NEVER leaks
+    // to future workspaces, git worktrees, or Full-access Bots.
+    if (data.workspaceOnlyId) {
+      if (!(await configStore.getWorkspace(data.workspaceOnlyId))) {
+        throw new Error(
+          "The workspace for this MCP server no longer exists. Ask for a fresh card.",
+        );
+      }
+      serverInput.allowedWorkspaceIds = [data.workspaceOnlyId];
+    }
+
     const parsed = parseMcpServer(serverInput);
     assertMcpPresetServer(parsed);
-    // Without its workspace, "this workspace only" would turn the server on everywhere.
-    if (data.workspaceOnlyId && !(await configStore.getWorkspace(data.workspaceOnlyId))) {
-      throw new Error("The workspace for this MCP server no longer exists. Ask for a fresh card.");
-    }
-    // SECURITY: Never pass `fromEditor: true` when destination changed, so existing keychain
-    // secret bindings cannot be silently migrated to a different URL or command.
+    // SECURITY: Never pass `fromEditor: true` when destination or env changed, and never blindly
+    // auto-approve stdio launch on mutations so keychain secrets and launch approval cannot be
+    // silently migrated across an env or destination change.
     const saved = await saveConfiguredMcpServer(parsed, isCurrent, {
-      approveLaunch: true,
-      fromEditor: data.sameDestinationEdit === true,
+      approveLaunch: false,
+      fromEditor: verifiedSameDest,
     });
 
     // If this is an API-key preset (e.g. Composio `preset-composio`), bind its key into safeStorage.
@@ -180,26 +209,16 @@ appProposalService.registerHandler(
       }
     }
 
-    // If user narrowed scope to a single workspace, verify it exists and disable this MCP on other workspaces.
+    // Ensure the target workspace itself does not keep this newly workspace-scoped MCP disabled.
     if (data.workspaceOnlyId) {
-      const workspaces = await configStore.listWorkspaces();
-      const targetExists = workspaces.some((ws) => ws.id === data.workspaceOnlyId);
-      if (targetExists) {
+      const targetWs = await configStore.getWorkspace(data.workspaceOnlyId);
+      if (targetWs?.disabledMcpServerIds?.includes(saved.id)) {
         const { workspaceApplicationService } =
           await import("../workspace-application-service-main.js");
-        let changedAny = false;
-        for (const ws of workspaces) {
-          if (ws.id === data.workspaceOnlyId) continue;
-          const disabled = new Set(ws.disabledMcpServerIds ?? []);
-          if (!disabled.has(saved.id)) {
-            disabled.add(saved.id);
-            await workspaceApplicationService.update(ws.id, {
-              disabledMcpServerIds: [...disabled],
-            });
-            changedAny = true;
-          }
-        }
-        if (changedAny) ipcMain.broadcast("workspaces:changed", {});
+        await workspaceApplicationService.update(targetWs.id, {
+          disabledMcpServerIds: targetWs.disabledMcpServerIds.filter((id) => id !== saved.id),
+        });
+        ipcMain.broadcast("workspaces:changed", {});
       }
     }
 
@@ -230,6 +249,8 @@ interface McpEnablePayload {
   expectedCommand?: string;
   expectedArgs?: string[];
   expectedEnvKeys?: string[];
+  expectedEnvDigest?: string;
+  expectedHeadersDigest?: string;
 }
 
 appProposalService.registerHandler("mcp.enable", async ({ payload, isCurrent }) => {
@@ -245,17 +266,25 @@ appProposalService.registerHandler("mcp.enable", async ({ payload, isCurrent }) 
   const target = servers.find((s) => s.id === data.serverId);
   if (!target) throw new Error(`MCP server "${data.serverId}" was not found.`);
 
-  // Verify the server's connection/launch configuration has not changed since the card was generated (TOCTOU guard).
+  // Verify the server's full connection/launch configuration (including env & header digests) has not changed since proposal creation.
   const actualEnvKeys = Object.keys(target.env ?? {}).sort();
   const expectedEnvKeys = [...(data.expectedEnvKeys ?? [])].sort();
   const argsMatch = JSON.stringify(target.args ?? []) === JSON.stringify(data.expectedArgs ?? []);
   const envKeysMatch = JSON.stringify(actualEnvKeys) === JSON.stringify(expectedEnvKeys);
+  const actualEnvDigest = computeProposalDigest("mcp.enable", target.env ?? {});
+  const actualHeadersDigest = computeProposalDigest("mcp.enable", target.headers ?? {});
+  const envDigestMatch =
+    data.expectedEnvDigest !== undefined && actualEnvDigest === data.expectedEnvDigest;
+  const headersDigestMatch =
+    data.expectedHeadersDigest === undefined || actualHeadersDigest === data.expectedHeadersDigest;
   if (
     target.transport !== data.expectedTransport ||
     (target.url ?? undefined) !== (data.expectedUrl ?? undefined) ||
     (target.command ?? undefined) !== (data.expectedCommand ?? undefined) ||
     !argsMatch ||
-    !envKeysMatch
+    !envKeysMatch ||
+    !envDigestMatch ||
+    !headersDigestMatch
   ) {
     throw new Error(
       `MCP server "${target.name}" changed after this proposal was created. Ask for a fresh card.`,
@@ -479,15 +508,20 @@ appProposalService.registerHandler("provider.settings", async ({ payload, isCurr
 // ── Wave 3 Commit Handlers: Workspaces & Managed Git Worktrees ───────────────
 
 appProposalService.registerHandler("workspace.add", async ({ payload, isCurrent }) => {
-  const [{ app }, { workspaceApplicationService }, { assertSafeWorkspaceFolderPath }] =
-    await Promise.all([
-      import("../../platform.js"),
-      import("../workspace-application-service-main.js"),
-      import("../workspace-manage-tool.js"),
-    ]);
+  const [
+    { app },
+    { aidenConfigDir },
+    { workspaceApplicationService },
+    { assertSafeWorkspaceFolderPath },
+  ] = await Promise.all([
+    import("../../platform.js"),
+    import("../aiden-config-dir.js"),
+    import("../workspace-application-service-main.js"),
+    import("../workspace-manage-tool.js"),
+  ]);
   const { folderPath, name } = payload as { folderPath: string; name?: string };
   if (!isCurrent()) throw new Error("Proposal owner is no longer active.");
-  const blocked = [app.getPath("userData")];
+  const blocked = [app.getPath("userData"), aidenConfigDir()];
   assertSafeWorkspaceFolderPath(folderPath, blocked);
   const saved = await workspaceApplicationService.createFromFolder(folderPath, name, {
     fromPath: true,
@@ -695,6 +729,8 @@ interface BotMcpGrantPayload {
   expectedUrl?: string;
   expectedCommand?: string;
   expectedArgs?: string[];
+  expectedEnvDigest?: string;
+  expectedHeadersDigest?: string;
 }
 
 appProposalService.registerHandler("bot.mcp_grant", async ({ payload, isCurrent }) => {
@@ -717,15 +753,26 @@ appProposalService.registerHandler("bot.mcp_grant", async ({ payload, isCurrent 
   if (!isCurrent()) throw new Error("Proposal owner is no longer active.");
   const data = payload as BotMcpGrantPayload;
   const server = (await configStore.listMcpServers()).find((s) => s.id === data.mcpServerId);
-  if (!server || !server.enabled || server.authProvider || !mcpServerOffersTools(server)) {
+  if (
+    !server ||
+    !server.enabled ||
+    server.authProvider ||
+    server.allowedWorkspaceIds?.length ||
+    !mcpServerOffersTools(server)
+  ) {
     throw new Error(`MCP server "${data.mcpServerId}" is not enabled or eligible for Bots.`);
   }
+  const actualEnvDigest = computeProposalDigest("bot.mcp_grant", server.env ?? {});
+  const actualHeadersDigest = computeProposalDigest("bot.mcp_grant", server.headers ?? {});
   if (
     data.expectedTransport !== undefined &&
     (server.transport !== data.expectedTransport ||
       (server.url ?? undefined) !== (data.expectedUrl ?? undefined) ||
       (server.command ?? undefined) !== (data.expectedCommand ?? undefined) ||
-      JSON.stringify(server.args ?? []) !== JSON.stringify(data.expectedArgs ?? []))
+      JSON.stringify(server.args ?? []) !== JSON.stringify(data.expectedArgs ?? []) ||
+      (data.expectedEnvDigest !== undefined && actualEnvDigest !== data.expectedEnvDigest) ||
+      (data.expectedHeadersDigest !== undefined &&
+        actualHeadersDigest !== data.expectedHeadersDigest))
   ) {
     throw new Error(
       `MCP server "${server.name}" changed after this proposal was created. Ask for a fresh card.`,
@@ -839,6 +886,7 @@ appProposalService.registerHandler("hook.propose", async ({ payload, isCurrent }
   const data = payload as
     | {
         operation: "save";
+        origin?: "agent" | "owner";
         scope: "workspace" | "global";
         workspaceId?: string;
         event: string;
@@ -847,35 +895,91 @@ appProposalService.registerHandler("hook.propose", async ({ payload, isCurrent }
         timeoutSeconds?: number;
         failClosed?: boolean;
         name?: string;
+        hookProposalId?: string;
+        expectedDigest?: string;
       }
-    | { operation: "enable"; hookId: string; expectedDigest: string; workspaceId?: string };
+    | {
+        operation: "enable";
+        hookId: string;
+        expectedDigest: string;
+        expectedScope?: string;
+        expectedMatcher?: string;
+        expectedEnvAllow?: string[];
+        workspaceId?: string;
+      };
 
   if (data.operation === "enable") {
+    const scopes: import("../hooks/hook-types.js").HookScope[] = [];
     if (data.workspaceId) {
       const ws = await configStore.getWorkspace(data.workspaceId);
       if (!ws?.folderPath || ws.noWorkspace || ws.permission === "none") {
         throw new Error("Workspace folder is no longer available.");
       }
-      await hookService.listHooks([{ kind: "workspace", workspaceRoot: ws.folderPath }]);
+      scopes.push({ kind: "workspace", workspaceRoot: ws.folderPath });
+    }
+    const list = await hookService.listHooks(scopes.length > 0 ? scopes : undefined);
+    const target = list.hooks.find((h) => h.id === data.hookId);
+    if (!target || target.status === "unsupported") {
+      throw new Error(`Hook "${data.hookId}" is no longer available.`);
+    }
+    if (data.expectedScope !== undefined && target.scope.kind !== data.expectedScope) {
+      throw new Error("Hook scope changed since this proposal was shown; review it again.");
+    }
+    if (data.expectedMatcher !== undefined && (target.matcher ?? "") !== data.expectedMatcher) {
+      throw new Error("Hook matcher changed since this proposal was shown; review it again.");
+    }
+    if (data.expectedEnvAllow !== undefined) {
+      const currentEnvAllow = [...new Set(target.handler.envAllow ?? [])].sort();
+      const expectedEnvAllow = [...new Set(data.expectedEnvAllow)].sort();
+      if (
+        currentEnvAllow.length !== expectedEnvAllow.length ||
+        currentEnvAllow.some((key, idx) => key !== expectedEnvAllow[idx])
+      ) {
+        throw new Error(
+          "Hook environment allowlist changed since this proposal was shown; review it again.",
+        );
+      }
     }
     const approved = await hookService.approveDigest(data.hookId, data.expectedDigest);
     if (!approved.ok) throw new Error(approved.reason);
     return { outcomeMessage: `Enabled and trusted hook "${data.hookId}" live.` };
   }
 
-  let scope: import("../hooks/hook-types.js").HookScope;
-  if (data.scope === "workspace") {
-    if (!data.workspaceId) throw new Error("Missing workspaceId for workspace hook.");
-    const ws = await configStore.getWorkspace(data.workspaceId);
-    if (!ws?.folderPath || ws.noWorkspace || ws.permission === "none") {
-      throw new Error("Workspace folder is no longer available or writable.");
+  // Agent-proposed hooks may never spoof owner origin or create global hooks.
+  if (data.scope === "global") {
+    throw new Error("Global hooks can only be added from Settings.");
+  }
+  if (!data.workspaceId) throw new Error("Missing workspaceId for workspace hook.");
+  const ws = await configStore.getWorkspace(data.workspaceId);
+  if (!ws?.folderPath || ws.noWorkspace || ws.permission === "none") {
+    throw new Error("Workspace folder is no longer available or writable.");
+  }
+  const scope: import("../hooks/hook-types.js").HookScope = {
+    kind: "workspace",
+    workspaceRoot: ws.folderPath,
+  };
+
+  // Prefer the pre-staged HookService proposal (which already evaluated & pinned scripts at proposal creation time).
+  if (data.hookProposalId) {
+    const staged = hookService.listProposals().find((p) => p.id === data.hookProposalId);
+    if (staged) {
+      if (data.expectedDigest && staged.digest !== data.expectedDigest) {
+        throw new Error("Hook proposal digest mismatch; propose it again.");
+      }
+      const approved = await hookService.approveProposal(data.hookProposalId);
+      if (!approved.ok) throw new Error(approved.reason);
+      return {
+        outcomeMessage: `Saved and trusted workspace hook for ${data.event} (sealed in hooks-trust.json).`,
+      };
     }
-    scope = { kind: "workspace", workspaceRoot: ws.folderPath };
-  } else {
-    scope = { kind: "global" };
   }
 
+  if (!data.expectedDigest) {
+    throw new Error("Hook proposal is missing its pinned script digest; propose it again.");
+  }
   const saved = await hookService.saveHook({
+    origin: "agent",
+    expectedDigest: data.expectedDigest,
     scope,
     event: data.event,
     ...(data.matcher ? { matcher: data.matcher } : {}),
@@ -889,7 +993,7 @@ appProposalService.registerHandler("hook.propose", async ({ payload, isCurrent }
   });
   if (!saved.ok) throw new Error(saved.reason);
   return {
-    outcomeMessage: `Saved and trusted ${data.scope} hook for ${data.event} (sealed in hooks-trust.json).`,
+    outcomeMessage: `Saved and trusted workspace hook for ${data.event} (sealed in hooks-trust.json).`,
   };
 });
 

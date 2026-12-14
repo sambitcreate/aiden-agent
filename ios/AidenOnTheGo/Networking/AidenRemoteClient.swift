@@ -1937,7 +1937,7 @@ final class AidenRemoteClient: @unchecked Sendable {
             .botLastActive, .botMemoryText,
             .liveVoice,
             .agentsWorktrees, .agentsBackgroundV1, .agentsControlV1, .agentsQuestionsV1, .agentsAcceptanceV1, .agentsCustomV1, .agentsUsageV1, .agentsWatchdogV1, .agentsWorkflowsV1,
-            .inboxEvents, .runsPromptSnapshot,
+            .inboxEvents, .runsPromptSnapshot, .appProposalsRead,
         ]).union(AidenRemoteCapability.botUX)
         guard !accepts.isEmpty,
               Set(accepts).count == accepts.count,

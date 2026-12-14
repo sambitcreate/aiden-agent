@@ -13,7 +13,10 @@ import {
   BOT_ROUTINE_INPUT_KIND,
   parseBotRoutineInputOrigin,
 } from "./bot-input-entry.js";
+import { BOT_CHAT_BRIDGE_REQUEST_PREFIX } from "../../../renderer/shared/bot-messages.js";
 import { botTurnOf } from "./bot-tool-policy.js";
+
+export { BOT_CHAT_BRIDGE_REQUEST_PREFIX };
 
 export interface BotRunInputForJudge {
   /** The submission's request id, when the host gave one. */
@@ -28,9 +31,6 @@ export interface BotRunInputForJudge {
 /** A routine's event block, as `eventTriggerBlock` writes it. */
 const EVENT_BLOCK = EVENT_TRIGGER_BLOCK_PATTERN;
 
-/** Request ID prefix used when a desktop chat sends a message to a Bot via `aiden_bots`. */
-export const BOT_CHAT_BRIDGE_REQUEST_PREFIX = "chat-bridge:";
-
 /** Whether a request id can carry the owner's words: not another Bot, a peer, a chat bridge, a self-introduction or a wake-up the Bot set. */
 function ownerRequestId(requestId: string | undefined): boolean {
   const turn = botTurnOf(requestId);
@@ -39,6 +39,7 @@ function ownerRequestId(requestId: string | undefined): boolean {
     turn.retiredIngress ||
     turn.peer ||
     turn.intro ||
+    turn.chatBridge ||
     requestId?.startsWith("wake:") ||
     requestId?.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX)
   );

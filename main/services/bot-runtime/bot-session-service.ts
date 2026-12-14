@@ -36,7 +36,11 @@ import type {
 /** Resume options: the person's cost acknowledgement, plus an in-process flag for quiet retries. Never parsed from IPC. */
 export type BotResumeOptions = BotResumeAcknowledgement & { automatic?: true };
 import { reportChatMessageSent } from "../analytics/analytics-feature-reports.js";
-import { botMessageTurnOf, isBotMessageRequestId } from "../../../renderer/shared/bot-messages.js";
+import {
+  BOT_CHAT_BRIDGE_REQUEST_PREFIX,
+  botMessageTurnOf,
+  isBotMessageRequestId,
+} from "../../../renderer/shared/bot-messages.js";
 import { BOT_MESSAGE_INPUT_KIND, type BotMessageInputMetadata } from "./bot-input-entry.js";
 // The Bot turn path: every ingress (desktop, Remote, routines)
 // reaches a Bot's one durable conversation through this service.
@@ -636,6 +640,7 @@ export async function createBotSessionService(
     return (
       requestId.startsWith("peer:") ||
       isBotMessageRequestId(requestId) ||
+      requestId.startsWith(BOT_CHAT_BRIDGE_REQUEST_PREFIX) ||
       requestId.startsWith("routine:") ||
       requestId.startsWith(BOT_INTRO_REQUEST_PREFIX) ||
       hiddenSubmissions.has(String(record.id))

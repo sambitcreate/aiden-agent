@@ -92,9 +92,44 @@ const SENSITIVE_SYSTEM_PREFIXES = [
   "/private/var",
   "/System",
   "/Library",
+  "/Applications",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/boot",
+  "/root",
+  "/run",
+  "/lib",
+  "/lib64",
+  "/private/tmp",
 ];
 
-/** Validates that a workspace folder path is absolute, non-system, non-secret, and not Aiden userData. */
+const BLOCKED_EXACT_ROOTS = new Set(
+  ["/", "/Users", "/home", "/Volumes", "/tmp", "/private"].map((p) => normPath(p)),
+);
+
+const SENSITIVE_HOME_SUBDIRS = [
+  ".aiden",
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".docker",
+  ".config",
+  ".npm",
+  ".azure",
+  ".gcloud",
+  ".gcp",
+  ".claude",
+  ".codex",
+  ".cursor",
+  ".gemini",
+  ".local",
+  ".password-store",
+  "Library",
+];
+
+/** Validates that a workspace folder path is absolute, non-system, non-secret, not Aiden config/userData, and not an ancestor of protected roots. */
 export function assertSafeWorkspaceFolderPath(
   rawPath: string,
   extraBlockedRoots: readonly string[] = [],
@@ -107,13 +142,16 @@ export function assertSafeWorkspaceFolderPath(
     throw new Error("Workspace folder path must be an absolute path.");
   }
   const normalized = path.normalize(trimmed).replace(/[/\\]+$/u, "") || path.sep;
-  if (normPath(normalized) === path.sep) {
-    throw new Error(`Root directory "${normalized}" cannot be added as a workspace.`);
+  if (BLOCKED_EXACT_ROOTS.has(normPath(normalized))) {
+    throw new Error(`Protected directory "${normalized}" cannot be added as a workspace.`);
   }
   const home = os.homedir();
+  const homeProtectedSubdirs = home
+    ? SENSITIVE_HOME_SUBDIRS.map((sub) => path.join(home, sub))
+    : [];
   const blockedPrefixes = [
     ...SENSITIVE_SYSTEM_PREFIXES,
-    ...(home ? [path.join(home, ".ssh"), path.join(home, ".aws"), path.join(home, ".gnupg")] : []),
+    ...homeProtectedSubdirs,
     ...extraBlockedRoots,
   ];
   for (const blocked of blockedPrefixes) {
@@ -121,13 +159,19 @@ export function assertSafeWorkspaceFolderPath(
       throw new Error(`Protected directory "${normalized}" cannot be added as a workspace.`);
     }
   }
-  const warnings: string[] = [];
-  if (home && normPath(normalized) === normPath(home)) {
-    warnings.push(
-      "This is your entire home directory. Consider choosing a specific project folder instead.",
-    );
+  // Block ancestors of Aiden userData, ~/.aiden, and ~/.ssh (which also blocks adding the entire home directory).
+  const ancestorProtectedRoots = [
+    ...(home ? [path.join(home, ".ssh"), path.join(home, ".aiden")] : []),
+    ...extraBlockedRoots,
+  ];
+  for (const root of ancestorProtectedRoots) {
+    if (isSameOrChildPath(root, normalized)) {
+      throw new Error(
+        `Protected directory "${normalized}" contains sensitive credentials or Aiden data and cannot be added as a workspace.`,
+      );
+    }
   }
-  return { normalized, warnings };
+  return { normalized, warnings: [] };
 }
 
 function assertSafeGitRef(raw: string, label: string): string {
@@ -229,12 +273,15 @@ export function createAidenManageWorkspacesTool(options: {
 
       switch (args.action) {
         case "list": {
-          return jsonResult({ workspaces: await options.port.listWorkspaces() });
+          const all = await options.port.listWorkspaces();
+          const filtered = all.filter((ws) =>
+            isTargetPrivilegeAllowed(callerPrivilege, ws.permission),
+          );
+          return jsonResult({ workspaces: filtered });
         }
         case "switch": {
           if (!args.workspaceId) throw new Error("Provide workspaceId to switch to.");
-          const existing = await options.port.getWorkspace(args.workspaceId);
-          if (!existing) throw new Error(`Workspace "${args.workspaceId}" was not found.`);
+          const existing = await requireAllowedWorkspace(args.workspaceId);
           return jsonResult({
             workspaceId: existing.id,
             name: existing.name,
@@ -260,15 +307,12 @@ export function createAidenManageWorkspacesTool(options: {
         case "propose_add_folder": {
           if (!args.folderPath) throw new Error("Provide an absolute folderPath to add.");
           options.canPresent?.();
-          const initial = assertSafeWorkspaceFolderPath(
+          // Validate lexically only before approval so this tool never acts as a realpath/existence oracle.
+          // Canonical realpath validation runs inside the host commit handler after explicit approval.
+          const checked = assertSafeWorkspaceFolderPath(
             args.folderPath,
             options.blockedFolderRoots,
           );
-          const canonical = options.port.resolveCanonicalFolder
-            ? await options.port.resolveCanonicalFolder(initial.normalized)
-            : initial.normalized;
-          if (signal?.aborted) throw new Error("Workspace management request was cancelled.");
-          const checked = assertSafeWorkspaceFolderPath(canonical, options.blockedFolderRoots);
           const label = args.name?.trim() || path.basename(checked.normalized) || "Workspace";
           const { view, ref } = await options.createProposal({
             chatId: options.chatId,
@@ -290,7 +334,6 @@ export function createAidenManageWorkspacesTool(options: {
           return jsonResult({
             status: "proposal_shown",
             proposalId: view.id,
-            folderPath: checked.normalized,
           });
         }
         case "propose_remove": {
@@ -299,8 +342,7 @@ export function createAidenManageWorkspacesTool(options: {
           if (args.workspaceId === "default") {
             throw new Error("The default workspace cannot be removed.");
           }
-          const existing = await options.port.getWorkspace(args.workspaceId);
-          if (!existing) throw new Error(`Workspace "${args.workspaceId}" was not found.`);
+          const existing = await requireAllowedWorkspace(args.workspaceId);
           if (existing.isManagedWorktree) {
             throw new Error(
               `"${existing.name}" is an Aiden-managed git worktree. Use action "propose_worktree_remove" instead.`,
@@ -320,7 +362,7 @@ export function createAidenManageWorkspacesTool(options: {
             ],
             payload: { workspaceId: existing.id },
             approveLabel: "Remove Workspace",
-            remoteSupported: true,
+            remoteSupported: false,
           });
           options.present(ref);
           return jsonResult({
@@ -332,8 +374,8 @@ export function createAidenManageWorkspacesTool(options: {
         case "propose_worktree_create": {
           if (!targetWsId) throw new Error("Provide workspaceId or run inside a git workspace.");
           options.canPresent?.();
-          const existing = await options.port.getWorkspace(targetWsId);
-          if (!existing || !existing.folderPath) {
+          const existing = await requireAllowedWorkspace(targetWsId);
+          if (!existing.folderPath) {
             throw new Error("Worktrees can only be created from a folder-backed git workspace.");
           }
           const branch = args.branch ? assertSafeGitRef(args.branch, "branch") : undefined;
@@ -357,7 +399,7 @@ export function createAidenManageWorkspacesTool(options: {
               ...(args.name?.trim() ? { name: args.name.trim() } : {}),
             },
             approveLabel: "Create Worktree",
-            remoteSupported: true,
+            remoteSupported: false,
           });
           options.present(ref);
           return jsonResult({ status: "proposal_shown", proposalId: view.id });
@@ -366,8 +408,7 @@ export function createAidenManageWorkspacesTool(options: {
           if (!args.workspaceId)
             throw new Error("Provide the managed worktree workspaceId to remove.");
           options.canPresent?.();
-          const existing = await options.port.getWorkspace(args.workspaceId);
-          if (!existing) throw new Error(`Workspace "${args.workspaceId}" was not found.`);
+          const existing = await requireAllowedWorkspace(args.workspaceId);
           if (!existing.isManagedWorktree) {
             throw new Error(
               `"${existing.name}" is not an Aiden-managed worktree. Use propose_remove to unlink a regular workspace.`,
@@ -422,8 +463,7 @@ export function createAidenManageWorkspacesTool(options: {
           if (!targetWsId) throw new Error("Provide workspaceId or run inside a workspace.");
           if (!args.targetId) throw new Error("Provide targetId to enable.");
           options.canPresent?.();
-          const existing = await options.port.getWorkspace(targetWsId);
-          if (!existing) throw new Error(`Workspace "${targetWsId}" was not found.`);
+          const existing = await requireAllowedWorkspace(targetWsId);
           const capabilityKind = args.action === "propose_enable_workspace_mcp" ? "mcp" : "skill";
           const { view, ref } = await options.createProposal({
             chatId: options.chatId,
@@ -446,7 +486,7 @@ export function createAidenManageWorkspacesTool(options: {
               enabled: true,
             },
             approveLabel: "Enable",
-            remoteSupported: true,
+            remoteSupported: false,
           });
           options.present(ref);
           return jsonResult({ status: "proposal_shown", proposalId: view.id });

@@ -3038,6 +3038,7 @@ if (!ownsSingleInstanceLock) {
         path.join(userDataPath, "subagent-refinements"),
         path.join(userDataPath, "subagent-forks"),
         path.join(userDataPath, "workflow-resources-trust.json"),
+        path.join(userDataPath, "app-proposals.json"),
       ]);
       await Promise.all([
         (async () => {

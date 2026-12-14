@@ -3,6 +3,15 @@ import test from "node:test";
 import { AppProposalService, type StoredAppProposal } from "./app-proposals/service.js";
 import { botBridgeRequiresApproval, createAidenBotsTool } from "./bot-bridge-tool.js";
 import { botRunStartedByOwner } from "./bot-runtime/bot-owner-request.js";
+import {
+  botIngressAllowsTool,
+  botRunUnattended,
+  botTurnAttended,
+  botTurnOf,
+} from "./bot-runtime/bot-tool-policy.js";
+import { botMemoryAllowed } from "./bot-memory/tool.js";
+import { BOT_PEER_TOOL } from "./bot-peers/tool.js";
+import { botMessageChainOf, botMessageTurnOf } from "../../renderer/shared/bot-messages.js";
 import type { AppProposalRef } from "../../renderer/shared/app-proposals.js";
 
 test("aiden_bots enforces explicit approval, privilege guard, non-owner bridge prefix, and notice-gated full access", async () => {
@@ -10,8 +19,28 @@ test("aiden_bots enforces explicit approval, privilege guard, non-owner bridge p
   assert.equal(botBridgeRequiresApproval({ action: "pause" }), false);
   assert.equal(botBridgeRequiresApproval({ action: "message" }), "explicit");
   assert.equal(botBridgeRequiresApproval({ action: "resume" }), "explicit");
-  // Bridged chat messages never spoof owner-started identity inside Bots.
-  assert.equal(botRunStartedByOwner(["chat-bridge:chat-1:uuid"]), false);
+  // Bridged chat messages execute strictly as unattended non-owner turns with full withholding and hop limits.
+  const bridgeId = "chat-bridge:chat-1:00112233-4455-4677-8899-aabbccddeeff";
+  assert.equal(botRunStartedByOwner([bridgeId]), false);
+  assert.equal(botTurnOf(bridgeId).chatBridge, true);
+  assert.equal(botRunUnattended([bridgeId]), true);
+  assert.equal(botTurnAttended([bridgeId]), false);
+  assert.deepEqual(botMessageTurnOf(bridgeId), { kind: "unattended" });
+  assert.equal(botMessageChainOf([bridgeId]).canSend, false);
+  assert.equal(botMemoryAllowed([bridgeId]), false);
+  for (const withheld of [
+    "ask_user_question",
+    "propose_skill",
+    "propose_plan",
+    "plan_step",
+    "bot_list_rules",
+    "aiden_usage",
+    "wake_up",
+    "message_bot",
+    BOT_PEER_TOOL,
+  ]) {
+    assert.equal(botIngressAllowsTool(withheld, [bridgeId]), false, `${withheld} must be withheld`);
+  }
 
   let stored: StoredAppProposal[] = [];
   const proposals = new AppProposalService({

@@ -3174,6 +3174,9 @@ final class AidenChatViewModel {
     var canRespondAppControls: Bool {
         canReadAppControls && ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true
     }
+    var canReadAppProposals: Bool {
+        canReadAppControls && ownerInstallation?.hasNegotiatedAccess(to: .appProposalsRead) == true
+    }
     func loadAppControls(_ panel: AidenAppControlPanel) async throws -> AidenAppControlSnapshot {
         try await appControlsCache.load(panel, read: readAppControls)
     }
@@ -3198,19 +3201,19 @@ final class AidenChatViewModel {
         try await appProposalsCache.load(proposal, read: readAppProposal)
     }
     private func readAppProposal(_ proposal: AidenAppProposalRef) async throws -> AidenAppProposalView {
-        guard canReadAppControls else { throw AidenRemoteClientError.invalidResponse }
+        guard canReadAppProposals else { throw AidenRemoteClientError.invalidResponse }
         let context = owner
         let client = try coordinator.remoteClient(for: context)
         let value = try await client.appProposal(chatId: chat.id, proposalId: proposal.id)
-        guard coordinator.isLive(context), canReadAppControls else { throw CancellationError() }
+        guard coordinator.isLive(context), canReadAppProposals else { throw CancellationError() }
         return value
     }
     func respondAppProposal(_ proposal: AidenAppProposalRef, decision: AidenAppProposalDecision) async throws -> AidenAppProposalView {
-        guard canReadAppControls, ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true else { throw AidenRemoteClientError.invalidResponse }
+        guard canReadAppProposals, ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true else { throw AidenRemoteClientError.invalidResponse }
         let context = owner
         let client = try coordinator.remoteClient(for: context)
         let value = try await client.respondAppProposal(chatId: chat.id, proposalId: proposal.id, decision: decision)
-        guard coordinator.isLive(context), canReadAppControls else { throw CancellationError() }
+        guard coordinator.isLive(context), canReadAppProposals else { throw CancellationError() }
         appProposalsCache.update(value)
         return value
     }

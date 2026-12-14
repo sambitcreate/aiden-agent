@@ -238,6 +238,64 @@ test("digest-pinned proposals support scope narrowing, zero-leak secrets, and sc
   assert.equal(committed[0].secret, "sk-secret-1234");
   assert.equal(computeProposalDigest("mcp.save", { id: "linear", scope: "ws-1" }), wsScope.digest);
   assert.equal(events[events.length - 1]?.status, "approved");
+
+  // Tampering with stored payload on disk is caught by recomputing computeProposalDigest in respond().
+  const tamperCard = await service.create({
+    chatId: "chat-1",
+    workspaceId: "ws-1",
+    kind: "mcp.save",
+    title: "Tamper check",
+    summary: "Check integrity.",
+    details: [{ label: "Name", value: "Linear" }],
+    payload: { id: "linear", scope: "safe" },
+  });
+  const storedEntry = stored.find((item) => item.id === tamperCard.view.id)!;
+  storedEntry.payload = { id: "linear", scope: "hijacked" };
+  const reloadedService = new AppProposalService({
+    load: async () => structuredClone(stored),
+    save: async (items) => {
+      stored = structuredClone(items);
+    },
+    onChanged: () => undefined,
+  });
+  reloadedService.registerHandler("mcp.save", async () => ({ outcomeMessage: "should never run" }));
+  await assert.rejects(
+    reloadedService.respond(
+      {
+        proposalId: tamperCard.view.id,
+        decision: "approve",
+        digest: tamperCard.view.digest,
+      },
+      { isCurrent: () => true },
+    ),
+    /digest mismatch/u,
+  );
+
+  // Wire-safe secret field limits enforced at create() time.
+  await assert.rejects(
+    service.create({
+      chatId: "chat-1",
+      kind: "mcp.save",
+      title: "Too many secrets",
+      summary: "Exceeds 8 secret fields.",
+      details: [],
+      payload: { id: "s1" },
+      secretFields: Array.from({ length: 9 }, (_, i) => ({ key: `k${i}`, label: `K${i}` })),
+    }),
+    /at most 8 secret fields/u,
+  );
+  await assert.rejects(
+    service.create({
+      chatId: "chat-1",
+      kind: "mcp.save",
+      title: "Bad secret key",
+      summary: "Prototype key rejected.",
+      details: [],
+      payload: { id: "s2" },
+      secretFields: [{ key: "__proto__", label: "Bad" }],
+    }),
+    /Invalid or duplicate proposal secret field key/u,
+  );
 });
 
 test("URL credential smuggling detection and secret scrubbing catch inline tokens and base64", () => {

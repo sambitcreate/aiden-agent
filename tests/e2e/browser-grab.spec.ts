@@ -361,11 +361,12 @@ test("grabbing a React element attaches an inspectable chip, masks secrets, and 
     };
     const lastUser = lmStudio.requests
       .filter((request) => request.url === "/v1/chat/completions")
-      .map((request) =>
-        (request.body as { messages: Message[] }).messages
-          .filter((msg) => msg.role === "user")
-          .at(-1),
-      )
+      .map((request) => {
+        const userMessages = (request.body as { messages: Message[] }).messages.filter(
+          (msg) => msg.role === "user",
+        );
+        return userMessages[userMessages.length - 1];
+      })
       .find(
         (msg) =>
           Array.isArray(msg?.content) &&

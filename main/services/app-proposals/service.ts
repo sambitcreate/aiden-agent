@@ -7,7 +7,9 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import {
+  APP_PROPOSAL_WIRE_BOUNDS,
   canonicalProposalJson,
+  isWireSafeProposalSecretKey,
   scrubSecretValues,
   type AppProposalDecisionInput,
   type AppProposalDetailRow,
@@ -237,6 +239,20 @@ export class AppProposalService {
     input: CreateAppProposalInput,
   ): Promise<{ view: AppProposalView; ref: AppProposalRef }> {
     return this.serialize(async () => {
+      if (input.secretFields?.length) {
+        if (input.secretFields.length > APP_PROPOSAL_WIRE_BOUNDS.maxSecretFields) {
+          throw new Error(
+            `A proposal may define at most ${APP_PROPOSAL_WIRE_BOUNDS.maxSecretFields} secret fields.`,
+          );
+        }
+        const seenKeys = new Set<string>();
+        for (const field of input.secretFields) {
+          if (!isWireSafeProposalSecretKey(field.key) || seenKeys.has(field.key)) {
+            throw new Error(`Invalid or duplicate proposal secret field key "${field.key}".`);
+          }
+          seenKeys.add(field.key);
+        }
+      }
       const scopeOptions = input.scopeOptions?.map((opt) => ({
         id: opt.id,
         label: opt.label,
@@ -339,8 +355,9 @@ export class AppProposalService {
 
       if (input.decision === "decline") {
         const validDigests = new Set<string>([
-          proposal.digest,
-          ...(proposal.scopeOptions?.map((o) => o.digest) ?? []),
+          computeProposalDigest(proposal.kind, proposal.payload),
+          ...(proposal.scopeOptions?.map((o) => computeProposalDigest(proposal.kind, o.payload)) ??
+            []),
         ]);
         if (!validDigests.has(input.digest)) {
           throw new Error("Proposal digest mismatch. Refresh the card before declining.");
@@ -367,7 +384,7 @@ export class AppProposalService {
         throw new Error("This proposal must be confirmed on your desktop computer.");
       }
 
-      // Resolve scope option and strictly verify SHA-256 digest before executing commit.
+      // Resolve scope option and strictly recompute + verify SHA-256 digest before executing commit.
       let targetPayload = proposal.payload;
       let expectedDigest = proposal.digest;
       let selectedScopeId = proposal.defaultScopeId;
@@ -381,7 +398,8 @@ export class AppProposalService {
         expectedDigest = matchedScope.digest;
         selectedScopeId = matchedScope.id;
       }
-      if (input.digest !== expectedDigest) {
+      const recomputedDigest = computeProposalDigest(proposal.kind, targetPayload);
+      if (recomputedDigest !== expectedDigest || input.digest !== recomputedDigest) {
         throw new Error("Proposal digest mismatch. Refresh the card before approving.");
       }
 

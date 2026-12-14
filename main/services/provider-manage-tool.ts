@@ -157,7 +157,7 @@ export function createAidenManageProvidersTool(options: {
             ],
             payload: { providerId: existing.id },
             approveLabel: "Remove Provider",
-            remoteSupported: true,
+            remoteSupported: false,
           });
           options.present(ref);
           return json({ status: "proposal_shown", proposalId: view.id, providerId: existing.id });
@@ -247,7 +247,7 @@ export function createAidenManageProvidersTool(options: {
             },
             secretFields,
             approveLabel: isEdit ? "Save Provider" : "Add & Discover Models",
-            remoteSupported: true,
+            remoteSupported: false,
           });
           options.present(ref);
           return json({

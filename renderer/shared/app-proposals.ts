@@ -103,6 +103,26 @@ export interface AppProposalDecisionInput {
 
 export const APP_PROPOSALS_CHANGED_CHANNEL = "app:proposals:changed";
 
+/** Shared wire-safe limits mirrored identically on desktop, iOS, and Android. */
+export const APP_PROPOSAL_WIRE_BOUNDS = {
+  maxSecretFields: 8,
+  maxSecretKeyLength: 64,
+  maxSecretValueChars: 16_384,
+  maxTotalSecretChars: 24_576,
+} as const;
+
+const PROPOSAL_SECRET_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/u;
+const FORBIDDEN_PROPOSAL_SECRET_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function isWireSafeProposalSecretKey(key: string): boolean {
+  return (
+    key.length > 0 &&
+    key.length <= APP_PROPOSAL_WIRE_BOUNDS.maxSecretKeyLength &&
+    !FORBIDDEN_PROPOSAL_SECRET_KEYS.has(key) &&
+    PROPOSAL_SECRET_KEY_PATTERN.test(key)
+  );
+}
+
 const APP_PROPOSAL_KIND_SET: ReadonlySet<string> = new Set<string>(APP_PROPOSAL_KINDS);
 
 export function isAppProposalKind(value: unknown): value is AppProposalKind {

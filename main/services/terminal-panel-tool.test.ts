@@ -36,7 +36,8 @@ test("terminal_panel lists, opens, reads truncated output, sends input, and clos
   });
 
   assert.equal(terminalPanelRequiresApproval(TERMINAL_PANEL_TOOL_NAME, { action: "list" }), false);
-  assert.equal(terminalPanelRequiresApproval(TERMINAL_PANEL_TOOL_NAME, { action: "read" }), false);
+  assert.equal(terminalPanelRequiresApproval(TERMINAL_PANEL_TOOL_NAME, { action: "open" }), true);
+  assert.equal(terminalPanelRequiresApproval(TERMINAL_PANEL_TOOL_NAME, { action: "read" }), true);
   assert.equal(terminalPanelRequiresApproval(TERMINAL_PANEL_TOOL_NAME, { action: "send" }), true);
   assert.equal(terminalPanelRequiresApproval(TERMINAL_PANEL_TOOL_NAME, { action: "close" }), true);
 
@@ -51,16 +52,28 @@ test("terminal_panel lists, opens, reads truncated output, sends input, and clos
   );
   assert.equal(listRes.sessions.length, 1);
 
-  const readRes = JSON.parse(
-    (
-      (await tool.execute("c2", { action: "read", maxChars: 256 }, undefined, undefined))
-        .content[0] as { text: string }
-    ).text,
+  const readToolRes = await tool.execute(
+    "c2",
+    { action: "read", maxChars: 256 },
+    undefined,
+    undefined,
   );
+  assert.deepEqual(readToolRes.details, { outside: true });
+  const readRes = JSON.parse((readToolRes.content[0] as { text: string }).text);
   assert.equal(readRes.truncated, true);
   assert.equal(readRes.output.length, 256);
 
-  await tool.execute("c3", { action: "send", input: "ls\n" }, undefined, undefined);
+  // Sending never guesses a session: explicit sessionId is mandatory.
+  await assert.rejects(
+    tool.execute("c3-missing", { action: "send", input: "ls\n" }, undefined, undefined),
+    /sessionId/u,
+  );
+  await tool.execute(
+    "c3",
+    { action: "send", sessionId: "term-1", input: "ls\n" },
+    undefined,
+    undefined,
+  );
   assert.deepEqual(sent, [{ id: "term-1", input: "ls\n" }]);
 
   // Closing never guesses a session: the first one may run the person's dev server.
@@ -70,7 +83,7 @@ test("terminal_panel lists, opens, reads truncated output, sends input, and clos
   assert.deepEqual(closed, ["term-1"]);
 
   await assert.rejects(
-    tool.execute("c5", { action: "send", input: "" }, undefined, undefined),
+    tool.execute("c5", { action: "send", sessionId: "term-1", input: "" }, undefined, undefined),
     /non-empty/u,
   );
 });

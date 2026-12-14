@@ -152,9 +152,10 @@ test("aiden_manage_mcp disables immediately, blocks credential smuggling/dangero
   const view = await proposals.get(addOut.proposalId);
   assert.ok(view);
   assert.equal(view.scopeOptions?.length, 2);
+  assert.equal(view.defaultScopeId, "workspace");
   assert.equal(view.secretFields?.length, 1);
   assert.equal(view.secretFields?.[0].label, "Authorization");
-  assert.equal(view.remoteSupported, true);
+  assert.equal(view.remoteSupported, false);
 
   // Editing an existing server to a new URL strips inherited secret headers and warns explicitly.
   const editOut = JSON.parse(
@@ -201,4 +202,112 @@ test("aiden_manage_mcp disables immediately, blocks credential smuggling/dangero
   assert.equal(renamePayload.server.enabled, false);
   assert.equal(renamePayload.sameDestinationEdit, true);
   assert.equal(renamePayload.editOfDigest, computeProposalDigest("mcp.save", existingServer));
+
+  // Mutating env on an existing server clears sameDestinationEdit and strips inherited headers/env!
+  const envEditOut = JSON.parse(
+    (
+      (
+        await tool.execute(
+          "m5",
+          { action: "propose_edit", serverId: "mcp-linear", env: { CUSTOM_MODE: "debug" } },
+          undefined,
+          undefined,
+        )
+      ).content[0] as { text: string }
+    ).text,
+  );
+  const envEditPayload = stored.find((p) => p.id === envEditOut.proposalId)?.payload as {
+    server: McpServer;
+    sameDestinationEdit?: boolean;
+  };
+  assert.equal(envEditPayload.sameDestinationEdit, undefined);
+  assert.equal(envEditPayload.server.headers, undefined);
+
+  // Expanded dangerous env vars (proxy, TLS, home, package manager overrides) are blocked.
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "NPM_CONFIG_REGISTRY",
+    "PIP_INDEX_URL",
+    "UV_INDEX_URL",
+    "CARGO_HOME",
+  ]) {
+    await assert.rejects(
+      tool.execute(
+        `m-env-${key}`,
+        {
+          action: "propose_add",
+          name: "BadEnv",
+          transport: "stdio",
+          command: "npx",
+          env: { [key]: "x" },
+        },
+        undefined,
+        undefined,
+      ),
+      /blocked for security reasons/u,
+    );
+  }
+
+  // propose_enable pins full env & header digests and stays host-only.
+  const enableOut = JSON.parse(
+    (
+      (
+        await tool.execute(
+          "m6",
+          { action: "propose_enable", serverId: "mcp-linear" },
+          undefined,
+          undefined,
+        )
+      ).content[0] as { text: string }
+    ).text,
+  );
+  const enableStored = stored.find((p) => p.id === enableOut.proposalId);
+  assert.equal(enableStored?.remoteSupported, false);
+  const enablePayload = enableStored?.payload as {
+    expectedEnvDigest?: string;
+    expectedHeadersDigest?: string;
+  };
+  assert.equal(
+    enablePayload.expectedEnvDigest,
+    computeProposalDigest("mcp.enable", existingServer.env ?? {}),
+  );
+  assert.equal(
+    enablePayload.expectedHeadersDigest,
+    computeProposalDigest("mcp.enable", existingServer.headers ?? {}),
+  );
+
+  // test action marks details.outside === true for RunTaint propagation.
+  const testRes = await tool.execute(
+    "m7",
+    { action: "test", serverId: "mcp-linear" },
+    undefined,
+    undefined,
+  );
+  assert.deepEqual(testRes.details, { outside: true });
+});
+
+test("withoutWorkspaceDisabledMcpServers enforces allowedWorkspaceIds strictly so workspace-only MCPs never leak", async () => {
+  const { withoutWorkspaceDisabledMcpServers } = await import("./workspace-capabilities.js");
+  const { mcpManageRequiresApproval, AIDEN_MANAGE_MCP_TOOL_NAME } =
+    await import("./mcp-manage-tool.js");
+  assert.equal(mcpManageRequiresApproval(AIDEN_MANAGE_MCP_TOOL_NAME, { action: "test" }), true);
+  assert.equal(mcpManageRequiresApproval(AIDEN_MANAGE_MCP_TOOL_NAME, { action: "list" }), false);
+  const servers = [{ id: "global-mcp" }, { id: "ws1-only-mcp", allowedWorkspaceIds: ["ws-1"] }];
+  assert.deepEqual(
+    withoutWorkspaceDisabledMcpServers(servers, undefined, "ws-1").map((s) => s.id),
+    ["global-mcp", "ws1-only-mcp"],
+  );
+  assert.deepEqual(
+    withoutWorkspaceDisabledMcpServers(servers, undefined, "ws-future-worktree").map((s) => s.id),
+    ["global-mcp"],
+  );
+  assert.deepEqual(
+    withoutWorkspaceDisabledMcpServers(servers, undefined, undefined).map((s) => s.id),
+    ["global-mcp"],
+  );
 });

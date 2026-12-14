@@ -2649,6 +2649,9 @@ class AidenChatViewModel(
     val canRespondAppControls: Boolean
         get() = canReadAppControls &&
             installationForProgress()?.hasNegotiatedAccess(AidenRemoteCapability.APP_CONTROLS_RESPOND) == true
+    val canReadAppProposals: Boolean
+        get() = canReadAppControls &&
+            installationForProgress()?.hasNegotiatedAccess(AidenRemoteCapability.APP_PROPOSALS_READ) == true
 
     suspend fun loadAppControls(panel: AidenAppControlPanel): AidenAppControlSnapshot = appControlsCache.load(panel, ::readAppControls)
     private suspend fun readAppControls(panel: AidenAppControlPanel): AidenAppControlSnapshot {
@@ -2671,10 +2674,10 @@ class AidenChatViewModel(
         appProposalsCache.load(proposal, ::readAppProposal)
 
     private suspend fun readAppProposal(proposal: AidenAppProposalRef): AidenAppProposalView {
-        check(canReadAppControls)
+        check(canReadAppProposals)
         val client = activeClient() ?: error("Host disconnected")
         val result = client.appProposal(chatId, proposal.id)
-        check(activeClient() === client && canReadAppControls) { "Host changed" }
+        check(activeClient() === client && canReadAppProposals) { "Host changed" }
         return result
     }
 
@@ -2683,12 +2686,12 @@ class AidenChatViewModel(
         decision: AidenAppProposalDecision
     ): AidenAppProposalView {
         check(
-            canReadAppControls &&
+            canReadAppProposals &&
                 installationForProgress()?.hasNegotiatedAccess(AidenRemoteCapability.APP_CONTROLS_RESPOND) == true
         )
         val client = activeClient() ?: error("Host disconnected")
         val result = client.respondAppProposal(chatId, proposal.id, decision)
-        check(activeClient() === client && canReadAppControls) { "Host changed" }
+        check(activeClient() === client && canReadAppProposals) { "Host changed" }
         appProposalsCache.update(result)
         return result
     }

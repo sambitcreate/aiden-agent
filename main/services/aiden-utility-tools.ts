@@ -19,6 +19,7 @@ export interface AidenUsagePort {
 }
 
 export interface AidenWindowPort {
+  assertWindowControlAllowed?(): Promise<void>;
   getState(): { maximized: boolean; fullScreen: boolean; minimized: boolean } | null;
   minimize(): boolean;
   maximize(): { maximized: boolean; fullScreen: boolean } | null;
@@ -32,7 +33,7 @@ export interface CreateImagesStudioPort {
   listWorkflows(): Promise<unknown>;
   getWorkflow(workflowId: string): Promise<unknown>;
   listRuns(workflowId?: string): Promise<unknown>;
-  runWorkflow(workflowId: string): Promise<unknown>;
+  runWorkflow(workflowId: string, toolCallId?: string): Promise<unknown>;
 }
 
 export function createImagesStudioRequiresApproval(toolName: string, args: unknown): boolean {
@@ -109,12 +110,16 @@ export function createAidenWindowTool(port: AidenWindowPort): AgentTool {
         case "get_state":
           return jsonResult({ state: port.getState() });
         case "minimize":
+          await port.assertWindowControlAllowed?.();
           return jsonResult({ minimized: port.minimize() });
         case "maximize":
+          await port.assertWindowControlAllowed?.();
           return jsonResult({ state: port.maximize() });
         case "restore":
+          await port.assertWindowControlAllowed?.();
           return jsonResult({ state: port.restore() });
         case "open_quick_chat":
+          await port.assertWindowControlAllowed?.();
           return jsonResult({ opened: await port.openQuickChat() });
         case "list_bot_bubbles":
           return jsonResult({ bubbles: await port.listBotBubbles() });
@@ -122,6 +127,7 @@ export function createAidenWindowTool(port: AidenWindowPort): AgentTool {
           if (!args.botId) throw new Error("Provide botId to toggle a Bot Bubble.");
           if (typeof args.open !== "boolean")
             throw new Error("Provide open (true or false) to toggle a Bot Bubble.");
+          await port.assertWindowControlAllowed?.();
           return jsonResult({ bubbles: await port.toggleBotBubble(args.botId, args.open) });
         }
         default:
@@ -153,7 +159,7 @@ export function createCreateImagesStudioTool(port: CreateImagesStudioPort): Agen
       },
       { additionalProperties: false },
     ),
-    execute: async (_id, rawArgs, signal) => {
+    execute: async (toolCallId, rawArgs, signal) => {
       if (signal?.aborted) throw new Error("Studio action cancelled.");
       const args = rawArgs as { action?: string; workflowId?: string };
       switch (args.action) {
@@ -167,7 +173,7 @@ export function createCreateImagesStudioTool(port: CreateImagesStudioPort): Agen
           return jsonResult({ runs: await port.listRuns(args.workflowId) });
         case "run_workflow": {
           if (!args.workflowId) throw new Error("Provide workflowId to run a workflow.");
-          return jsonResult({ run: await port.runWorkflow(args.workflowId) });
+          return jsonResult({ run: await port.runWorkflow(args.workflowId, toolCallId) });
         }
         default:
           throw new Error("Unsupported create_images_studio action.");

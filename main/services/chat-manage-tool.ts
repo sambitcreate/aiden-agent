@@ -21,6 +21,31 @@ const PRIVILEGE_RANK: Record<ChatWorkspacePrivilege, number> = {
   full: 2,
 };
 
+export type ChatManageApprovalClass = false | "mutate" | "explicit";
+
+export function chatManageRequiresApproval(
+  toolName: string,
+  args: unknown,
+): ChatManageApprovalClass {
+  if (toolName !== AIDEN_MANAGE_CHATS_TOOL_NAME) return false;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  const a = args as { action?: unknown; providerId?: unknown; model?: unknown };
+  if (a.action === "configure" && (a.providerId !== undefined || a.model !== undefined)) {
+    return "explicit";
+  }
+  if (
+    a.action === "rename" ||
+    a.action === "pin" ||
+    a.action === "done" ||
+    a.action === "fork" ||
+    a.action === "create" ||
+    a.action === "configure"
+  ) {
+    return "mutate";
+  }
+  return false;
+}
+
 export function isTargetPrivilegeAllowed(
   caller: ChatWorkspacePrivilege,
   target: ChatWorkspacePrivilege,
@@ -122,6 +147,7 @@ export interface ChatManagePort {
   }): Promise<{ id: string; title: string; workspaceId: string }>;
   switchChat(chatId: string): Promise<{ status: "opened" | "blocked" | "unavailable" }>;
   configureCurrentChat(patch: {
+    chatId?: string;
     providerId?: string;
     model?: string;
     thinkingLevel?: GenerationThinkingLevel;
@@ -190,6 +216,11 @@ export function createAidenManageChatsTool(options: {
         `Chat "${chatId}" belongs to a higher-privilege workspace and cannot be accessed from this chat.`,
       );
     }
+    if (meta.workspaceId !== options.currentWorkspaceId) {
+      throw new Error(
+        `Chat "${chatId}" belongs to a different workspace and cannot be accessed from this chat.`,
+      );
+    }
     return meta;
   }
 
@@ -216,21 +247,35 @@ export function createAidenManageChatsTool(options: {
 
       switch (args.action) {
         case "list": {
+          if (args.workspaceId && args.workspaceId !== options.currentWorkspaceId) {
+            throw new Error(
+              "Cross-workspace chat listing is not permitted. Only chats in the current workspace can be listed.",
+            );
+          }
           const limit = Math.min(args.limit ?? 20, MAX_LIST_LIMIT);
-          const all = await options.port.listChats(args.workspaceId);
+          const all = await options.port.listChats(options.currentWorkspaceId);
           const filtered = all
-            .filter((c) => isTargetPrivilegeAllowed(options.callerPrivilege, c.workspacePrivilege))
+            .filter(
+              (c) =>
+                c.workspaceId === options.currentWorkspaceId &&
+                isTargetPrivilegeAllowed(options.callerPrivilege, c.workspacePrivilege),
+            )
             .slice(0, limit);
           return jsonResult({ chats: filtered });
         }
         case "search": {
+          if (args.workspaceId && args.workspaceId !== options.currentWorkspaceId) {
+            throw new Error(
+              "Cross-workspace chat search is not permitted. Only chats in the current workspace can be searched.",
+            );
+          }
           const query = args.query?.trim();
           if (!query) throw new Error("Provide a non-empty search query.");
           const limit = Math.min(args.limit ?? 15, MAX_LIST_LIMIT);
           return withSearchSemaphore(signal, async () => {
             if (signal?.aborted) throw new Error("Chat search was cancelled.");
             const matches = await options.port.searchChats(query, {
-              workspaceId: args.workspaceId,
+              workspaceId: options.currentWorkspaceId,
               callerPrivilege: options.callerPrivilege,
               limit,
               signal,
@@ -318,12 +363,17 @@ export function createAidenManageChatsTool(options: {
           if ((args.providerId && !args.model) || (!args.providerId && args.model)) {
             throw new Error("Provide both providerId and model together when switching models.");
           }
+          const targetId = args.chatId ?? options.currentChatId;
+          if (targetId !== options.currentChatId) {
+            await requireAllowedChat(targetId);
+          }
           const updated = await options.port.configureCurrentChat({
+            chatId: targetId,
             ...(args.providerId ? { providerId: args.providerId } : {}),
             ...(args.model ? { model: args.model } : {}),
             ...(args.thinkingLevel ? { thinkingLevel: args.thinkingLevel } : {}),
           });
-          return jsonResult({ chatId: options.currentChatId, ...updated });
+          return jsonResult({ chatId: targetId, ...updated });
         }
         default:
           throw new Error("Unsupported aiden_manage_chats action.");

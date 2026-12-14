@@ -738,7 +738,12 @@ class AidenRemoteClient(
         AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
         if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(proposalId)) throw AidenRemoteClientException.InvalidResponse()
         require(decision.isWireSafe)
-        return executeRequest("/chats/$chatId/proposals/$proposalId", method = "POST", bodyJson = json.encodeToString(decision)) { bytes ->
+        return executeRequest(
+            "/chats/$chatId/proposals/$proposalId",
+            method = "POST",
+            bodyJson = json.encodeToString(decision),
+            retryConnectionFailure = false
+        ) { bytes ->
             json.decodeFromString<AidenAppProposalView>(String(bytes, Charsets.UTF_8)).also {
                 require(it.isWireSafe && it.id == proposalId && it.chatId == chatId) { "Invalid proposal response" }
             }
