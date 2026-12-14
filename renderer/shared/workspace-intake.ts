@@ -131,7 +131,7 @@ export function parseCloneUrl(value: unknown): ParsedCloneUrl {
   if (typed.length > WORKSPACE_CLONE_URL_MAX_LENGTH) {
     return { ok: false, reason: "That repository URL is too long." };
   }
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- reject whitespace and control characters in workspace slugs
   if (/[\s\u0000-\u001f\u007f]/u.test(typed)) {
     return { ok: false, reason: "Repository URLs cannot contain spaces or control characters." };
   }

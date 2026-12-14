@@ -1,0 +1,100 @@
+name: Benchmarks
+
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ubuntu-benchmarks:
+    name: Ubuntu micro-benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Run foreground file tools benchmark
+        run: |
+          mkdir -p test-results/benchmarks
+          npm run benchmark:foreground-file-tools | tee test-results/benchmarks/foreground-file-tools.json
+      - name: Run git reads benchmark
+        run: npm run benchmark:git-reads | tee test-results/benchmarks/git-reads.json
+      - name: Run workspace metadata benchmark
+        run: npm run benchmark:workspace-metadata | tee test-results/benchmarks/workspace-metadata.json
+      - name: Upload Ubuntu benchmark results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ubuntu-benchmarks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/benchmarks
+          if-no-files-found: error
+          retention-days: 30
+
+  macos-transcript-benchmark:
+    name: macOS transcript performance harness
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22.23.4
+          cache: npm
+      - name: Restore Electron binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Package development macOS app
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+        run: npm run package
+      - name: Run transcript performance harness
+        run: |
+          mkdir -p test-results/benchmarks
+          APP_PATH="$(find release/development -maxdepth 2 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "No packaged .app found under release/development" >&2
+            exit 1
+          fi
+          npm run benchmark:transcript-performance -- "$APP_PATH" test-results/benchmarks/transcript-performance.json
+      - name: Upload macOS transcript benchmark receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-transcript-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/benchmarks/transcript-performance.json
+          if-no-files-found: error
+          retention-days: 30

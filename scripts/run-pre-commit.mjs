@@ -52,6 +52,7 @@ export function shouldRunCiPolicy({ present, deleted }) {
       file === "tsconfig.json" ||
       file.endsWith("/tsconfig.json") ||
       file === "main/services/aiden-remote-protocol.ts" ||
+      file.startsWith("main/services/remote-protocol/") ||
       file.startsWith(".github/") ||
       file.startsWith("scripts/") ||
       file.startsWith(".githooks/") ||

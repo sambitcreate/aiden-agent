@@ -220,3 +220,107 @@ test("renderer ESLint bans PostHog SDK, feature-flag, and replay imports", async
     );
   }
 });
+
+test("aiden/require-suppression-reason rejects unexplained eslint-disable and @ts-* directives", async () => {
+  const failingCases = [
+    {
+      label: "bare eslint-disable-next-line",
+      code: "// eslint-disable-next-line no-control-regex\nexport const re = /\\u0000/u;\n",
+      directive: "eslint-disable-next-line",
+    },
+    {
+      label: "bare block eslint-disable",
+      code: "/* eslint-disable no-control-regex */\nexport const re = /\\u0000/u;\n/* eslint-enable no-control-regex */\n",
+      directive: "eslint-disable",
+    },
+    {
+      label: "trailing eslint-disable-line without reason",
+      code: "export const re = /\\u0000/u; // eslint-disable-line no-control-regex\n",
+      directive: "eslint-disable-line",
+    },
+    {
+      label: "eslint-disable-next-line with empty trailing --",
+      code: "// eslint-disable-next-line no-control-regex --   \nexport const re = /\\u0000/u;\n",
+      directive: "eslint-disable-next-line",
+    },
+    {
+      label: "bare @ts-ignore",
+      code: "// @ts-ignore\nexport const value = 1;\n",
+      directive: "@ts-ignore",
+    },
+    {
+      label: "bare @ts-expect-error",
+      code: "// @ts-expect-error\nexport const value = 1;\n",
+      directive: "@ts-expect-error",
+    },
+    {
+      label: "bare @ts-nocheck",
+      code: "// @ts-nocheck\nexport const value = 1;\n",
+      directive: "@ts-nocheck",
+    },
+    {
+      label: "@ts-expect-error without -- separator or preceding comment",
+      code: "// @ts-expect-error missing separator\nexport const value = 1;\n",
+      directive: "@ts-expect-error",
+    },
+    {
+      label: "two stacked directives without explanatory comment",
+      code: "// eslint-disable-next-line no-control-regex -- first has reason\n// @ts-ignore\nexport const re = /\\u0000/u;\n",
+      directive: "@ts-ignore",
+    },
+  ];
+
+  for (const { label, code, directive } of failingCases) {
+    const messages = await lintRenderer(code, "main/services/fixture.ts");
+    const ruleHits = messages.filter(
+      (message) => message.ruleId === "aiden/require-suppression-reason",
+    );
+    assert.equal(
+      ruleHits.length,
+      1,
+      `${label}: expected 1 require-suppression-reason error, got ${JSON.stringify(messages)}`,
+    );
+    assert.match(ruleHits[0].message, new RegExp(directive, "u"), label);
+  }
+});
+
+test("aiden/require-suppression-reason allows inline -- reasons and preceding-line explanations", async () => {
+  const passingCases = [
+    {
+      label: "inline -- reason on eslint-disable-next-line",
+      code: "// eslint-disable-next-line no-control-regex -- matching control characters intentionally\nexport const re = /\\u0000/u;\n",
+    },
+    {
+      label: "inline -- reason on block eslint-disable",
+      code: "/* eslint-disable no-control-regex -- matching control characters intentionally */\nexport const re = /\\u0000/u;\n/* eslint-enable no-control-regex */\n",
+    },
+    {
+      label: "inline -- reason on eslint-disable-line",
+      code: "export const re = /\\u0000/u; // eslint-disable-line no-control-regex -- matching control characters\n",
+    },
+    {
+      label: "inline -- reason on @ts-expect-error",
+      code: "// @ts-expect-error -- verifying compile-time rejection of main-only fields\nexport const value = 1;\n",
+    },
+    {
+      label: "inline -- reason on @ts-nocheck",
+      code: "// @ts-nocheck -- verbatim fixture file read as raw bytes\nexport const value = 1;\n",
+    },
+    {
+      label: "explanatory comment on preceding line",
+      code: "// Control characters are rejected intentionally by this sanitizer.\n// eslint-disable-next-line no-control-regex\nexport const re = /\\u0000/u;\n",
+    },
+  ];
+
+  for (const { label, code } of passingCases) {
+    const messages = await lintRenderer(code, "main/services/fixture.ts");
+    const ruleHits = messages.filter(
+      (message) => message.ruleId === "aiden/require-suppression-reason",
+    );
+    assert.deepEqual(
+      ruleHits,
+      [],
+      `${label}: expected no require-suppression-reason errors, got ${JSON.stringify(ruleHits)}`,
+    );
+  }
+});

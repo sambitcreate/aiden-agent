@@ -16,6 +16,7 @@ export const STATIC_VERIFICATION_GATES = [
   "type-check:e2e",
   "lint",
   "check:aiden-rules",
+  "check:knip",
 ];
 
 // Schedule the slowest independent gates first so they overlap with shorter checks.
@@ -23,9 +24,10 @@ const DEFAULT_SCHEDULE_PRIORITY = new Map([
   ["type-check", 0],
   ["lint", 1],
   ["type-check:e2e", 2],
-  ["test:ci-policy", 3],
-  ["check:aiden-rules", 4],
-  ["format:check", 5],
+  ["check:knip", 3],
+  ["test:ci-policy", 4],
+  ["check:aiden-rules", 5],
+  ["format:check", 6],
 ]);
 
 export function resolveConcurrency({

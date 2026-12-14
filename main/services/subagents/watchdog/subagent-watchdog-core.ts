@@ -56,7 +56,7 @@ export const MAX_WATCHDOG_PROMPT_LSP_LINES = 32;
 export const MAX_WATCHDOG_PROMPT_RECENT_WORK_CHARS = 6_000;
 export const MAX_WATCHDOG_PROMPT_GUIDANCE_CHARS = 8_000;
 
-/* eslint-disable no-control-regex */
+/* eslint-disable no-control-regex -- reject control and bidi characters in watchdog summaries */
 const MULTILINE_CONTROL_OR_BIDI =
   /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu;
 /* eslint-enable no-control-regex */
