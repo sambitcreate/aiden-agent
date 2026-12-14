@@ -227,8 +227,8 @@ function makeTransport(
   const authProvider = server.oauth
     ? oauthProviderFor(server, isCurrent, (tokens) => {
         const record = tokens as unknown as Readonly<Record<string, unknown>>;
-        replaceSecretGroup(mcpServerOAuthSecretGroup(server.id), extractOAuthTokenSecrets(record));
         observeOAuthTokens?.(record);
+        replaceSecretGroup(mcpServerOAuthSecretGroup(server.id), extractOAuthTokenSecrets(record));
       })
     : undefined;
   return createMcpRemoteTransport({
