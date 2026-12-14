@@ -11,6 +11,51 @@ test("provider thinking preferences are bounded, nested, and model-specific", ()
     mergeProviderThinkingPreference(current, "opencode-go", "ox-alpha-free", "max"),
     { "opencode-go": { "ox-alpha-free": "max" } },
   );
+  assert.throws(
+    () => mergeProviderThinkingPreference({}, "", "model", "high"),
+    /Invalid provider thinking preference/u,
+  );
+  assert.throws(
+    () => mergeProviderThinkingPreference({}, "provider", "", "high"),
+    /Invalid provider thinking preference/u,
+  );
+  assert.throws(
+    () => mergeProviderThinkingPreference({}, "p".repeat(257), "model", "high"),
+    /Invalid provider thinking preference/u,
+  );
+  assert.throws(
+    () => mergeProviderThinkingPreference({}, "provider", "m".repeat(257), "high"),
+    /Invalid provider thinking preference/u,
+  );
+});
+
+test("provider thinking preferences cap distinct providers and total models", () => {
+  const providers = Object.fromEntries(
+    Array.from({ length: 128 }, (_, index) => [`provider-${index}`, { model: "low" as const }]),
+  );
+  assert.throws(
+    () => mergeProviderThinkingPreference(providers, "provider-new", "model", "high"),
+    /Too many provider thinking preferences/u,
+  );
+  assert.deepEqual(
+    mergeProviderThinkingPreference(providers, "provider-0", "model", "high")["provider-0"],
+    { model: "high" },
+  );
+
+  const models = Object.fromEntries(
+    Array.from({ length: 512 }, (_, index) => [`model-${index}`, "low" as const]),
+  );
+  const atModelLimit = { provider: models };
+  assert.throws(
+    () => mergeProviderThinkingPreference(atModelLimit, "provider", "model-new", "high"),
+    /Too many provider thinking preferences/u,
+  );
+  assert.equal(
+    mergeProviderThinkingPreference(atModelLimit, "provider", "model-0", "high").provider?.[
+      "model-0"
+    ],
+    "high",
+  );
 });
 
 test("provider thinking normalization prefers medium and stays inside declared levels", () => {

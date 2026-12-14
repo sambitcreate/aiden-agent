@@ -212,7 +212,33 @@ function entry(value: string, model = value): ModelEntry {
 }
 
 test("selection encoding preserves model ids and format parsing isolates quantization", () => {
-  assert.equal(encodeSelection("local", "org/model::variant"), "local::org/model::variant");
+  const modelId = "org/model::variant";
+  const local = provider({ id: "local", label: "Local", models: [modelId] });
+  const entries = createModelEntries(
+    [local],
+    modelInfoByValue([local], {
+      local: {
+        [modelId]: { id: modelId, name: "Variant", metadataSource: "models-dev", matched: true },
+      },
+    }),
+  );
+  assert.deepEqual(
+    entries.map(({ value, providerId, model, info }) => ({
+      value,
+      providerId,
+      model,
+      infoName: info?.name,
+    })),
+    [
+      {
+        value: encodeSelection("local", modelId),
+        providerId: "local",
+        model: modelId,
+        infoName: "Variant",
+      },
+    ],
+  );
+  assert.equal(entries[0]?.value, "local::org/model::variant");
   assert.deepEqual(parseModel("qwen2.5-coder-32b Q4_K_M"), {
     label: "qwen2.5-coder-32b",
     format: "Q4_K_M",

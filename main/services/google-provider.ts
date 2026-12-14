@@ -36,7 +36,6 @@ function googleModelMetadata(model: Model<Api>): ProviderModelMetadata {
 }
 
 export function googleProviderModels(): readonly Model<Api>[] {
-  // Keep the historical preset helpers intact for exact config migration matching.
   return builtinGoogleModels.filter((model) => isSelectableGoogleCatalogModel(model.id));
 }
 

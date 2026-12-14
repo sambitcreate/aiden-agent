@@ -2,7 +2,7 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { builtinModels, builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   adaptGoogleXHighStreamOptions,
   withAidenPiCompatibility,
@@ -127,6 +127,98 @@ test("canonicalization preserves an explicit empty native discovery result", () 
   });
   assert.deepEqual(provider.models, []);
   assert.equal(provider.defaultModel, undefined);
+});
+
+test("native Google streaming sends Gemini thinking through the google-generative-ai protocol", async (t) => {
+  let requestPath = "";
+  let requestBody = "";
+  let apiKeyHeader = "";
+  const server = createServer((request, response) => {
+    requestPath = request.url ?? "";
+    apiKeyHeader = String(request.headers["x-goog-api-key"] ?? "");
+    request.setEncoding("utf-8");
+    request.on("data", (chunk) => {
+      requestBody += String(chunk);
+    });
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  { text: "Native Google thought", thought: true },
+                  { text: "Native Google response" },
+                ],
+              },
+              finishReason: "STOP",
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 3,
+            candidatesTokenCount: 4,
+            cachedContentTokenCount: 2,
+            totalTokenCount: 7,
+          },
+        })}\n\n`,
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+
+  const baseProvider = builtinProviders().find((entry) => entry.id === GOOGLE_PROVIDER_ID);
+  assert.ok(baseProvider);
+  const baseModel = builtinModels().getModel(GOOGLE_PROVIDER_ID, "gemini-2.5-flash");
+  assert.ok(baseModel);
+  const model = {
+    ...baseModel,
+    baseUrl: `http://127.0.0.1:${address.port}/v1beta`,
+  };
+  const result = await withAidenPiCompatibility(baseProvider)
+    .streamSimple(
+      model,
+      normalizeContext({
+        systemPrompt: "Keep the response short.",
+        messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+      }),
+      { apiKey: "native-test-key", maxRetries: 0, reasoning: "high" },
+    )
+    .result();
+
+  assert.equal(result.api, "google-generative-ai");
+  assert.equal(result.provider, GOOGLE_PROVIDER_ID);
+  assert.equal(result.stopReason, "stop");
+  assert.equal(result.usage.input, 1);
+  assert.equal(result.usage.cacheRead, 2);
+  assert.equal(result.content[0]?.type, "thinking");
+  assert.equal(
+    result.content[0]?.type === "thinking" ? result.content[0].thinking : "",
+    "Native Google thought",
+  );
+  assert.equal(result.content[1]?.type, "text");
+  assert.equal(
+    result.content[1]?.type === "text" ? result.content[1].text : "",
+    "Native Google response",
+  );
+  assert.match(requestPath, /\/v1beta\/models\/gemini-2\.5-flash:streamGenerateContent/u);
+  assert.equal(apiKeyHeader, "native-test-key");
+  const parsedRequest = JSON.parse(requestBody) as {
+    systemInstruction?: unknown;
+    generationConfig?: {
+      thinkingConfig?: { includeThoughts?: boolean; thinkingBudget?: number };
+    };
+  };
+  assert.ok(parsedRequest.systemInstruction);
+  assert.deepEqual(parsedRequest.generationConfig?.thinkingConfig, {
+    includeThoughts: true,
+    thinkingBudget: 24_576,
+  });
+  assert.doesNotMatch(requestPath, /\/openai/u);
 });
 
 test("Google compatibility wrapper sends XHIGH thinkingLevel for Gemini 4 models on Pi 1.5.2", async (t) => {
