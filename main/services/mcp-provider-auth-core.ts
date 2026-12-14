@@ -129,7 +129,6 @@ export function canUseProviderAuthenticatedMcp(input: {
   bot: boolean;
   permission: string;
   usageSource?: string;
-  interactionSurface?: string;
 }): boolean {
   return (
     input.rendererOwner &&
@@ -137,8 +136,7 @@ export function canUseProviderAuthenticatedMcp(input: {
     input.permission !== "none" &&
     !input.assistant &&
     !input.bot &&
-    (input.usageSource === undefined || input.usageSource === "chat") &&
-    (input.interactionSurface === undefined || input.interactionSurface === "desktop")
+    (input.usageSource === undefined || input.usageSource === "chat")
   );
 }
 

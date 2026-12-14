@@ -4,7 +4,6 @@ import { speechModel } from "./local-speech-catalog.js";
 import {
   LocalSpeechProcessClient,
   runWithCrashRetry,
-  audioSeconds,
   transcribeDeadlineMs,
   WorkerCrashError,
   type LocalSpeechProcessPort,
@@ -173,14 +172,6 @@ test("an invalid-request failure is a plain error and is not retried", async () 
 test("deadlines scale with audio length", () => {
   assert.equal(transcribeDeadlineMs(3), 120_000);
   assert.equal(transcribeDeadlineMs(600), 12_000_000);
-});
-
-test("an Ogg/Opus deadline is capped at the 30-minute audio bound", () => {
-  // Telegram's 20 MB limit would otherwise estimate ~2.8 hours of speech.
-  const telegramMax = { kind: "ogg-opus", bytes: new Uint8Array(20 * 1024 * 1024) } as const;
-  assert.equal(transcribeDeadlineMs(audioSeconds(telegramMax)), transcribeDeadlineMs(1_800));
-  const short = { kind: "ogg-opus", bytes: new Uint8Array(20_000) } as const;
-  assert.equal(audioSeconds(short), 10);
 });
 
 test("a hung request kills the worker and rejects as a crash", async () => {

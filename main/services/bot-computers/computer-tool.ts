@@ -103,7 +103,7 @@ const NO_ELEMENT_CONTROL_ACTION =
 export function botComputerToolDescription(elementControl = false): string {
   const sensitive =
     "Call hand_off for passwords, codes and payments, and let the person do those steps themselves. " +
-    "On a run nobody is watching (a routine, Telegram or Bot-message turn) there is no hand_off: never enter passwords, codes or payment details; stop and say in your reply what the person needs to do. ";
+    "On a run nobody is watching (a routine or Bot-message turn) there is no hand_off: never enter passwords, codes or payment details; stop and say in your reply what the person needs to do. ";
   const lane = elementControl
     ? "Capture a screenshot first, then act with coordinates in pixels of the newest capture, and capture again (or pass capture_after) to see the result. " +
       'This computer has element control: capture with app (such as "Chromium", "Firefox" or "LibreOffice") also lists that app\'s numbered elements, and click, double_click and right_click take element in place of coordinate. Element numbers last until anything acts, so capture with app again before the next element step. '
@@ -256,7 +256,7 @@ export interface BotComputerToolTurn {
   /** A routine run: the computer starts for the routine. */
   routine: boolean;
   /**
-   * Nobody can answer a card on this turn (a routine or Telegram run), so
+   * Nobody can answer a card on this turn (a routine run), so
    * the wait for Give back is bounded. Defaults to `routine`.
    */
   unattended?: boolean;
@@ -412,7 +412,7 @@ export function createBotComputerTool(
   const sleep = deps.sleep ?? defaultSleep;
   const reason: BotComputerStartReason = turn.routine ? "routine" : "tool";
   const unattended = turn.unattended ?? turn.routine;
-  // Nobody can give the computer back on behalf of a routine or Telegram run: it waits only so long, in all.
+  // Nobody can give the computer back on behalf of a routine run: it waits only so long, in all.
   const giveBackBudget = unattended
     ? (turn.giveBackBudget ?? {
         remainingMs: deps.unattendedWaitMs ?? BOT_COMPUTER_UNATTENDED_WAIT_MS,
