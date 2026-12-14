@@ -196,7 +196,7 @@ const HARNESS_LABELS: Record<string, string> = { antigravity: "Google Antigravit
 /**
  * Why an agent-backed provider cannot serve this surface. Agent harnesses run
  * only in chats open on this computer, where someone can answer approvals:
- * never in Bots, scheduled tasks, Telegram, subagents, or phone-started runs.
+ * never in Bots, scheduled tasks, subagents, or phone-started runs.
  */
 export function acpHarnessUnavailableReason(
   providerId: string | undefined | null,
@@ -243,7 +243,7 @@ export function acpHarnessReadinessMessage(
 
 /**
  * The app's last-used selection, unless it is agent-backed. Unattended
- * surfaces (schedules, Telegram, dictation cleanup) fall back to it and must
+ * surfaces (schedules, dictation cleanup) fall back to it and must
  * never inherit a provider that cannot run without someone watching.
  */
 export function unattendedFallbackProviderId(

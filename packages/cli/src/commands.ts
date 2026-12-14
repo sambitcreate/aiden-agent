@@ -1,42 +1,12 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AidenRemoteDesktopPairing } from "../../../main/services/aiden-remote-pairing.js";
-import { CLI_COMMAND_HELP } from "./command-help.ts";
+import { CLI_COMMANDS, CLI_COMMAND_HELP } from "./command-help.ts";
 
-/**
- * Every first word `dispatchCommand` handles. A word missing here is refused
- * before dispatch, so add a new command to this list, its `case` below and
- * `aiden help` together (tests/runtime.test.mjs checks the list against help).
- */
-export const CLI_COMMANDS: readonly string[] = [
-  "serve",
-  "service",
-  "remote",
-  "apps",
-  "auth",
-  "provider",
-  "workspace",
-  "mcp",
-  "hooks",
-  "schedule",
-  "bots",
-  "telegram",
-  "speech",
-  "app",
-  "catalog",
-  "web-search",
-  "search",
-  "import",
-  "export",
-  "files",
-  "git",
-  "worktree",
-  "telemetry",
-  "help",
-];
+export { CLI_COMMANDS };
 
 // Each command loads its own module on demand, so an administration command
-// does not evaluate the daemon, Telegram, speech, or pairing code it is not
+// does not evaluate the daemon, speech, or pairing code it is not
 // going to run.
 /** Where each `bots` subcommand takes a JSON file. */
 const BOTS_FILE_ARGUMENT: Readonly<Record<string, number>> = {
@@ -149,15 +119,12 @@ export async function dispatchCommand(
     case "schedule":
       result = await (await import("./schedules.ts")).scheduleCommand(agentDir, rest);
       break;
-    case "telegram":
-      result = await (await import("./telegram.ts")).telegramCommand(agentDir, rest);
-      break;
     case "speech":
       result = await (await import("./speech.ts")).speechCommand(agentDir, rest);
       break;
     case "bots":
       result = await (
-        await import("./schedules.ts")
+        await import("./daemon-control.ts")
       ).remoteDaemonCommand(agentDir, "bots", botsArgsForDaemon(rest, cwd));
       break;
     case "remote": {
@@ -178,7 +145,9 @@ export async function dispatchCommand(
           process.stderr,
         );
       }
-      result = await (await import("./schedules.ts")).remoteDaemonCommand(agentDir, "remote", rest);
+      result = await (
+        await import("./daemon-control.ts")
+      ).remoteDaemonCommand(agentDir, "remote", rest);
       if (rest[0] === "pair" && !process.stdout.isTTY) {
         process.stderr.write(
           "warning: the pairing payload below contains a single-use secret — keep it out of logs.\n",
@@ -199,7 +168,9 @@ export async function dispatchCommand(
     }
     case "apps": {
       // Outside apps (Claude Code, Codex) that reach this server's loopback `/mcp` endpoint.
-      result = await (await import("./schedules.ts")).remoteDaemonCommand(agentDir, "apps", rest);
+      result = await (
+        await import("./daemon-control.ts")
+      ).remoteDaemonCommand(agentDir, "apps", rest);
       if (rest[0] === "connect") {
         if (process.stdout.isTTY) {
           const { renderAppConnection } = await import("./apps-display.ts");

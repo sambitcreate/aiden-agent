@@ -12,7 +12,7 @@ Once any content has streamed, a failure goes through as it did before, so nothi
 
 ### What waits
 
-Workspace chats, Bot chats, Bot routines, Telegram replies from a Bot and the helpers (subagents) a chat starts all wait. Background chores, such as a Bot's memory tidy-up, never wait: they fail as they did before.
+Workspace chats, Bot chats, Bot routines and the helpers (subagents) a chat starts all wait. Background chores, such as a Bot's memory tidy-up, never wait: they fail as they did before.
 
 ### How long
 
@@ -72,7 +72,7 @@ Amounts are picked from $1, $2, $5, $10, $25, $50, $100, $250 and $500, or set t
 ### What happens at the limit
 
 - From **80%** of the limit, the chat or Bot shows a quiet line above the composer: "This chat has used $4.10 of its $5.00 limit."
-- The request that crosses the limit still finishes its step, so nothing is cut off mid-answer. In a foreground chat, a cut-off reply keeps its text. Once the step reaches the cap, automatic retries, continuations and model summaries stop. If a reply used reduced history, pi-vcc can still save the required checkpoint locally. Aiden reports a compaction failure if it cannot save that checkpoint within the limit. Chats and helpers also check the current limit before sending a request after a provider wait. A lowered cap or spending by another helper takes effect before the retry; Allow more permits it again. The next user request is refused with a clear line, for example "This chat reached its $5.00 spending limit. Allow more to keep going." The chat's or Bot's message box shows the same line and sends nothing until more is allowed. Telegram chats with a Bot get the same line.
+- The request that crosses the limit still finishes its step, so nothing is cut off mid-answer. In a foreground chat, a cut-off reply keeps its text. Once the step reaches the cap, automatic retries, continuations and model summaries stop. If a reply used reduced history, pi-vcc can still save the required checkpoint locally. Aiden reports a compaction failure if it cannot save that checkpoint within the limit. Chats and helpers also check the current limit before sending a request after a provider wait. A lowered cap or spending by another helper takes effect before the retry; Allow more permits it again. The next user request is refused with a clear line, for example "This chat reached its $5.00 spending limit. Allow more to keep going." The chat's or Bot's message box shows the same line and sends nothing until more is allowed.
 - The reached notice offers **Allow $X more**, which adds the limit's amount again (a $5 limit becomes $10). A chat keeps its extra amount; a Bot's extra amount ends with its month. When a Bot's month starts over, an open Bot chat can send again without being reopened.
 - A **routine run** that reaches its limit stops: "This routine run reached its $X spending limit. The next run starts fresh." There is no Allow more for a run.
 
@@ -82,7 +82,7 @@ The durable dispatch ledger uses private format version 2. Earlier Aiden builds 
 
 ### Unconfirmed Bot request costs
 
-If a metered provider request may have run but its cost was not durably confirmed, Aiden retains an unknown receipt and interrupts affected Bot work before another request. A transport error or aborted response with only placeholder zero usage does not prove the request was free. Successful reported zero-cost responses and unmetered local/subscription work can settle normally.
+If a metered provider request may have run but its cost was not durably confirmed, Aiden retains an unknown receipt, interrupts affected Bot work before another request, and surfaces the underlying provider error alongside the review notice. A transport error, server error, or aborted response with only placeholder zero usage does not prove the request was free. Successful reported zero-cost responses, unmetered local/subscription work, and fresh (non-deferred) synchronous pre-execution rejections that produced no content or usage (such as invalid API keys, missing models, quota, rate-limit, or bad-request rejections) settle at $0 so their error is shown and notified directly without locking the Bot in an unknown-cost pause.
 
 Crash recovery settles a provider charge only against protected evidence for that exact dispatch. The protected record retains original ownership, scopes and response digest plus a bounded reported-cost amount when the provider supplied one. That amount can settle accounting even if a crash prevented saving the response body in the Bot’s private session. A missing or modified body still blocks replay of that observed dispatch: Resume makes no new provider call under its old identity. Dismiss it and send a new request to make another attempt. If no protected evidence was saved, the cost remains unconfirmed.
 

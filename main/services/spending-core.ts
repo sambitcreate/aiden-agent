@@ -167,7 +167,7 @@ export function parseSpendingDocument(value: unknown): SpendingDocument {
   return document;
 }
 
-/** What a refused request says, in the chat, the Bot's chat, Telegram or a phone. */
+/** What a refused request says, in the chat, the Bot's chat or a phone. */
 export function spendingBlockMessage(block: SpendingBlock, botName?: string): string {
   const bot = botName?.trim() || "This Bot";
   switch (block.kind) {
