@@ -245,13 +245,12 @@ test("Whole Mac offers Allow once only", async (t) => {
   assert.equal((await result).details?.outcome, "once");
   assert.equal(app.runAccess.location(BOT, ["r1"], "rev1")?.root, "/");
 });
-test("unattended routine, Telegram, Bot request/reply and joined runs raise issues without cards", async (t) => {
+test("unattended routine, Bot request/reply and joined runs raise issues without cards", async (t) => {
   for (const ids of [
     ["routine:t1:1"],
-    ["tg:1"],
     ["bot:ada:1:00112233-4455-4677-8899-aabbccddeeff"],
     ["botreply:00112233-4455-4677-8899-aabbccddeeff"],
-    ["r1", "tg:1"],
+    ["r1", "routine:t1:1"],
   ]) {
     const app = await fixture(t);
     app.setIds(ids);
@@ -879,7 +878,7 @@ test("unreadable history after publication withdraws a Not now tap without decli
 });
 
 for (const target of ["folder", "whole_mac"] as const) {
-  for (const joined of ["routine:joined:1", "bot:joined:1", "botreply:joined:1", "tg:joined:1"]) {
+  for (const joined of ["routine:joined:1", "bot:joined:1", "botreply:joined:1"]) {
     test(`person Allow once ${target} refuses bound file calls after ${joined} joins`, async (t) => {
       const app = await fixture(t),
         read = app.fileTool("read_file");

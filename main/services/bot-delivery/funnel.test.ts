@@ -11,7 +11,7 @@ import {
   type BotDeliveryGate,
   type BotDeliveryInput,
 } from "./funnel.js";
-import { BotDeliveryHistoryFullError, createBotDeliveryLog } from "./log.js";
+import { BotDeliveryHistoryFullError, createBotDeliveryLog, type BotDeliveryRow } from "./log.js";
 import type { ScheduledTask } from "../types.js";
 import { createBotNotificationFeed } from "../bot-routine-notifications.js";
 import { temporaryDirectory } from "../../shared/temp-dir-test-support.js";
@@ -55,14 +55,13 @@ async function harness(
   gate: BotDeliveryGate = ALWAYS_NOW_GATE,
   ports: {
     mac?(input: BotDeliveryInput): Promise<void>;
-    telegram?(input: BotDeliveryInput): Promise<void>;
     ownsPeerFinal?(botId: string, requestId: string): Promise<boolean>;
     inFront?(botId: string): boolean;
   } = {},
 ) {
   const profile = await mkdtemp(path.join(os.tmpdir(), "aiden-bot-delivery-"));
   const log = createBotDeliveryLog({ profileDir: () => profile, now: () => NOW });
-  const calls = { mac: [] as BotDeliveryInput[], telegram: [] as BotDeliveryInput[] };
+  const calls = { mac: [] as BotDeliveryInput[] };
   const funnel = createBotDeliveryFunnel({
     log,
     gate,
@@ -71,10 +70,6 @@ async function harness(
     mac: async (input) => {
       calls.mac.push(input);
       await ports.mac?.(input);
-    },
-    telegram: async (input) => {
-      calls.telegram.push(input);
-      await ports.telegram?.(input);
     },
     now: () => NOW,
   });
@@ -87,7 +82,7 @@ async function harness(
   };
 }
 
-test("sends a routine result to mac, telegram and the phone feed once", async (t) => {
+test("sends a routine result to mac and the phone feed once", async (t) => {
   const h = await harness();
   t.after(h.cleanup);
   const input = routineResult();
@@ -96,13 +91,6 @@ test("sends a routine result to mac, telegram and the phone feed once", async (t
   assert.equal(await h.funnel.deliver(input), "duplicate");
 
   assert.equal(h.calls.mac.length, 1, "one Mac banner");
-  assert.equal(h.calls.telegram.length, 1, "one Telegram message");
-  assert.equal(
-    h.calls.telegram[0]!.requestId,
-    input.requestId,
-    "Telegram dedupes by the routine fire",
-  );
-  assert.equal(h.calls.telegram[0]!.title, "Morning brief");
 
   const rows = await h.log.due(undefined, NOW);
   assert.equal(rows.length, 1);
@@ -120,8 +108,6 @@ test("sends a routine result to mac, telegram and the phone feed once", async (t
       status: "succeeded",
       createdAt: NOW,
       deliverAfter: NOW,
-      macSentAt: NOW,
-      telegramSentAt: NOW,
       sentAt: NOW,
     },
   );
@@ -156,7 +142,7 @@ test("a message for a Bot whose chat is in front of the person pings nowhere and
 
   assert.equal(await h.funnel.deliver(issue), "suppressed");
   assert.equal(await h.funnel.deliver(routineResult()), "suppressed");
-  assert.equal(h.calls.mac.length + h.calls.telegram.length, 0, "no banner, no Telegram");
+  assert.equal(h.calls.mac.length, 0, "no banner");
   assert.deepEqual(
     (await phones.list(undefined, { issues: true })).notifications,
     [],
@@ -204,7 +190,6 @@ test("a deferred row is invisible to phones until it is due", async (t) => {
     (await h.log.due(undefined, NOW + HOUR)).map(({ title }) => title),
     ["Morning brief"],
   );
-  assert.equal(h.calls.telegram.length, 1);
 });
 
 test("suppressed rows are logged but never notified", async (t) => {
@@ -218,7 +203,6 @@ test("suppressed rows are logged but never notified", async (t) => {
   assert.deepEqual(await h.log.due(undefined, NOW), [], "phones never hear it");
   assert.deepEqual(await h.log.due(undefined, NOW + 24 * HOUR), [], "it never becomes due");
   assert.equal(h.calls.mac.length, 0);
-  assert.equal(h.calls.telegram.length, 0);
 });
 
 test("forgetBot removes the Bot's rows", async (t) => {
@@ -246,34 +230,63 @@ test("one message is deduped per Bot, not across Bots", async (t) => {
   assert.equal((await h.log.due(undefined, NOW)).length, 2);
 });
 
-test("a Telegram failure retries only Telegram, never the Mac banner again", async (t) => {
-  let telegramAttempts = 0;
+test("a failed send stays owed until a retry goes out", async (t) => {
+  let attempts = 0;
   const h = await harness(ALWAYS_NOW_GATE, {
-    telegram: async () => {
-      telegramAttempts += 1;
-      if (telegramAttempts === 1) throw new Error("The Telegram outbox is unavailable.");
+    mac: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("The banner is unavailable.");
     },
   });
   t.after(h.cleanup);
   const input = routineResult();
 
-  await assert.rejects(h.funnel.deliver(input), /outbox is unavailable/u);
-  assert.equal(h.calls.mac.length, 1);
+  await assert.rejects(h.funnel.deliver(input), /banner is unavailable/u);
   assert.equal((await h.log.find(input.botId, input.dedupeKey))?.sentAt, undefined, "not yet sent");
 
   assert.equal(await h.funnel.deliver(input), "sent");
-  assert.equal(h.calls.mac.length, 1, "the Mac banner is shown exactly once");
-  assert.equal(h.calls.telegram.length, 2);
-
-  const row = await h.log.find(input.botId, input.dedupeKey);
-  assert.equal(row?.macSentAt, NOW, "the Mac send is remembered");
-  assert.equal(row?.telegramSentAt, NOW, "the retry stamped Telegram");
-  assert.equal(row?.sentAt, NOW, "sentAt is all channels done");
+  assert.equal((await h.log.find(input.botId, input.dedupeKey))?.sentAt, NOW);
   assert.equal((await h.log.due(undefined, NOW)).length, 1, "the retry reused the row");
 
   assert.equal(await h.funnel.deliver(input), "duplicate");
-  assert.equal(h.calls.mac.length, 1);
-  assert.equal(h.calls.telegram.length, 2);
+  assert.equal(h.calls.mac.length, 2);
+});
+
+test("rows from a release with separate channel stamps load and are never sent again", async (t) => {
+  const h = await harness();
+  t.after(h.cleanup);
+  const stored = (
+    dedupeKey: string,
+    stamps: Record<string, unknown>,
+  ): Omit<BotDeliveryRow, "id"> => ({
+    botId: "bot:scout",
+    class: "digest",
+    dedupeKey,
+    title: "Scout",
+    body: "Updates",
+    status: "info",
+    createdAt: NOW,
+    deliverAfter: NOW + HOUR,
+    ...stamps,
+  });
+  // The banner went out; the retired channel never took the message.
+  await h.log.append(stored("banner-only", { macSentAt: NOW }));
+  await h.log.append(stored("both", { macSentAt: NOW, telegramSentAt: NOW, sentAt: NOW }));
+  await h.log.append(stored("bad-stamp", { macSentAt: NOW, telegramSentAt: "x", sentAt: NOW }));
+
+  await h.funnel.flush(NOW + 2 * HOUR);
+  assert.equal(
+    await h.funnel.deliver({
+      ...stored("banner-only", {}),
+      class: "digest",
+    }),
+    "duplicate",
+  );
+
+  assert.equal(h.calls.mac.length, 0);
+  const rows = await h.log.list("bot:scout");
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((row) => row.sentAt === NOW));
 });
 
 test("a gate that counts calls is asked once across a delivery and its retry", async (t) => {
@@ -285,25 +298,24 @@ test("a gate that counts calls is asked once across a delivery and its retry", a
       return holdNewMessages ? { kind: "defer", until: NOW + HOUR } : { kind: "now" };
     },
   };
-  let telegramAttempts = 0;
+  let attempts = 0;
   const h = await harness(gate, {
-    telegram: async () => {
-      telegramAttempts += 1;
-      if (telegramAttempts === 1) throw new Error("The Telegram outbox is unavailable.");
+    mac: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("The banner is unavailable.");
     },
   });
   t.after(h.cleanup);
   const input = routineResult();
 
-  await assert.rejects(h.funnel.deliver(input), /outbox is unavailable/u);
+  await assert.rejects(h.funnel.deliver(input), /banner is unavailable/u);
   // A cap arriving between the two attempts would hold a new message, but the
   // stored row already passed the gate and must still be finished.
   holdNewMessages = true;
 
   assert.equal(await h.funnel.deliver(input), "sent");
   assert.equal(gateCalls, 1, "the gate saw the delivery, not its retry");
-  assert.equal(h.calls.mac.length, 1);
-  assert.equal(h.calls.telegram.length, 2);
+  assert.equal(h.calls.mac.length, 2);
 
   assert.equal(await h.funnel.deliver(input), "duplicate");
   assert.equal(gateCalls, 1, "a duplicate never reaches the gate");
@@ -324,7 +336,6 @@ test("three held rows produce one digest banner and stay three rows for phones",
   assert.equal(h.calls.mac.length, 1);
   assert.equal(h.calls.mac[0]?.class, "digest");
   assert.equal(h.calls.mac[0]?.body, "While you were away: 3 updates.");
-  assert.equal(h.calls.telegram.length, 1);
   assert.equal(
     (await h.log.due(undefined, NOW + HOUR)).filter((row) => row.class === "routine_result").length,
     3,
@@ -334,13 +345,13 @@ test("three held rows produce one digest banner and stay three rows for phones",
   assert.equal(h.calls.mac.length, 1, "a flushed row is never sent again");
 });
 
-test("an away digest whose Telegram keeps failing shows one Mac banner and keeps one Telegram identity", async (t) => {
-  let telegramUp = false;
+test("an away digest that keeps failing to send stays one digest and goes out once", async (t) => {
+  let bannerUp = false;
   const h = await harness(
     { decide: async () => ({ kind: "defer", until: NOW + HOUR }) },
     {
-      telegram: async () => {
-        if (!telegramUp) throw new Error("The Telegram outbox is unavailable.");
+      mac: async () => {
+        if (!bannerUp) throw new Error("The banner is unavailable.");
       },
     },
   );
@@ -350,14 +361,12 @@ test("an away digest whose Telegram keeps failing shows one Mac banner and keeps
   await h.funnel.flush(NOW + HOUR);
   await h.funnel.flush(NOW + HOUR + 5 * 60_000);
   await h.funnel.flush(NOW + HOUR + 10 * 60_000);
-  assert.equal(h.calls.mac.length, 1, "the banner went out once");
-  telegramUp = true;
+  bannerUp = true;
   await h.funnel.flush(NOW + HOUR + 15 * 60_000);
   await h.funnel.flush(NOW + HOUR + 20 * 60_000);
-  assert.equal(h.calls.mac.length, 1);
-  const ids = new Set(h.calls.telegram.map((input) => input.requestId));
-  assert.equal(ids.size, 1, "every Telegram attempt carries the same request id");
-  assert.equal(h.calls.telegram.length, 4, "three failures, then one success, then nothing");
+  const keys = new Set(h.calls.mac.map((input) => input.dedupeKey));
+  assert.equal(keys.size, 1, "every attempt is the same digest");
+  assert.equal(h.calls.mac.length, 4, "three failures, then one success, then nothing");
   assert.equal(
     (await h.log.due(undefined, NOW + 2 * HOUR)).filter((row) => row.class === "routine_result")
       .length,
@@ -446,9 +455,6 @@ test("a slept-through morning does not release held results on the following qui
       mac: async () => {
         sends.push("mac");
       },
-      telegram: async () => {
-        sends.push("telegram");
-      },
     });
   const input = routineResult();
   assert.equal(await open().deliver(input), "deferred");
@@ -470,7 +476,7 @@ test("a slept-through morning does not release held results on the following qui
   const phoneCursor = now;
   now = nextMorning;
   await restarted.flush(now);
-  assert.deepEqual(sends, ["mac", "telegram"]);
+  assert.deepEqual(sends, ["mac"]);
   assert.deepEqual(
     (await log.due(phoneCursor, now)).map((row) => row.dedupeKey),
     [input.dedupeKey],
@@ -493,7 +499,6 @@ test("several results competing for the last daily slot produce one result and o
     mac: async (input) => {
       banners.push(input.class);
     },
-    telegram: async () => {},
   });
   const results = await Promise.all(
     ["a", "b", "c"].map((key) => funnel.deliver(routineResult({ dedupeKey: key }))),
@@ -519,7 +524,6 @@ test("an overdue group released on a full-budget day still sends its issue", asy
     mac: async (input) => {
       banners.push(input.class);
     },
-    telegram: async () => {},
   });
   await funnel.deliver(routineResult({ dedupeKey: "held" }));
   await funnel.deliver({ ...routineResult({ dedupeKey: "issue" }), class: "issue" });
@@ -548,14 +552,12 @@ test("delegation suppresses the initial routine update and delivers one counted 
   assert.equal(await h.funnel.deliver(final), "sent");
   assert.equal(await h.funnel.deliver(final), "duplicate");
   assert.equal(h.calls.mac.length, 1);
-  assert.equal(h.calls.telegram.length, 1);
   assert.equal((await h.log.list("bot:scout"))[0]?.class, "peer_result");
   assert.equal(
     await h.funnel.deliver({ ...final, dedupeKey: "peer-root:quiet-root", quiet: true }),
     "suppressed",
   );
   assert.equal(h.calls.mac.length, 1);
-  assert.equal(h.calls.telegram.length, 1);
   const rows = await h.log.list("bot:scout");
   assert.equal(rows.find((row) => row.dedupeKey === "peer-root:quiet-root")?.quiet, true);
 });
@@ -579,7 +581,6 @@ test("a quiet peer final cannot create a daily-limit digest or enter a later mix
   await h.funnel.flush(NOW + HOUR);
   assert.equal(decisions, 0);
   assert.equal(h.calls.mac.length, 0);
-  assert.equal(h.calls.telegram.length, 0);
   const rows = await h.log.list("bot:scout");
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.quiet, true);
@@ -610,9 +611,6 @@ test("a peer final awaiting the delivery gate cannot write or notify a replaceme
       mac: async () => {
         channels.push("mac");
       },
-      telegram: async () => {
-        channels.push("telegram");
-      },
     }),
     input = {
       botId: "bot:scout",
@@ -630,7 +628,7 @@ test("a peer final awaiting the delivery gate cannot write or notify a replaceme
   replace = false;
   assert.equal(await funnel.deliver(input), "sent");
   assert.equal((await log.list(input.botId)).length, 1);
-  assert.deepEqual(channels, ["mac", "telegram"]);
+  assert.deepEqual(channels, ["mac"]);
 });
 
 test("quiet-hours peer results revalidate their protected original root after reopening and cannot join a replacement digest", async (t) => {
@@ -654,9 +652,6 @@ test("quiet-hours peer results revalidate their protected original root after re
       now: () => NOW,
       mac: async () => {
         channels.push("mac");
-      },
-      telegram: async () => {
-        channels.push("telegram");
       },
     },
     funnel = createBotDeliveryFunnel(ports);
@@ -683,10 +678,10 @@ test("quiet-hours peer results revalidate their protected original root after re
   assert.equal((await log.list("bot:scout")).length, 2, "no replacement digest is published");
   live = true;
   await reopened.flush(NOW + HOUR);
-  assert.deepEqual(channels, ["mac", "telegram"]);
+  assert.deepEqual(channels, ["mac"]);
   assert.equal((await log.list("bot:scout")).filter((row) => row.class === "digest").length, 1);
   await reopened.flush(NOW + HOUR);
-  assert.equal(channels.length, 2);
+  assert.equal(channels.length, 1);
 });
 
 test("a peer final held past quiet hours is stopped by a full budget, and its root stays protected until the limit note lands", async (t) => {
@@ -700,7 +695,7 @@ test("a peer final held past quiet hours is stopped by a full budget, and its ro
   });
   const banners: string[] = [],
     settled: string[] = [];
-  let telegramDown = false;
+  let bannerDown = false;
   const funnel = createBotDeliveryFunnel({
     log,
     gate,
@@ -710,10 +705,8 @@ test("a peer final held past quiet hours is stopped by a full budget, and its ro
       settled.push(root);
     },
     mac: async (input) => {
+      if (bannerDown) throw new Error("the banner is down");
       banners.push(input.class);
-    },
-    telegram: async () => {
-      if (telegramDown) throw new Error("telegram is down");
     },
   });
   const final: BotDeliveryInput = {
@@ -728,23 +721,19 @@ test("a peer final held past quiet hours is stopped by a full budget, and its ro
   assert.equal(await funnel.deliver(final), "deferred");
   now += 10 * HOUR;
   await funnel.deliver(routineResult({ dedupeKey: "first" }));
-  telegramDown = true;
+  bannerDown = true;
   await funnel.flush(now);
-  assert.deepEqual(
-    banners,
-    ["routine_result", "digest"],
-    "the final itself never goes out over the cap",
-  );
+  assert.deepEqual(banners, ["routine_result"], "the final itself never goes out over the cap");
   assert.equal((await log.find("bot:scout", "held-final"))?.suppressed, true);
   assert.ok(!(await log.due(undefined, now)).some((row) => row.dedupeKey === "held-final"));
   const note = (await log.list("bot:scout")).find((row) => row.class === "digest");
   assert.deepEqual(note?.peerRootIds, ["held-root"]);
   await funnel.flush(now);
-  assert.deepEqual(settled, [], "the root waits for the note's owed Telegram channel");
-  telegramDown = false;
+  assert.deepEqual(settled, [], "the root waits for the owed note");
+  bannerDown = false;
   await funnel.flush(now);
   assert.deepEqual(settled, ["held-root"]);
-  assert.equal(banners.filter((name) => name === "digest").length, 1);
+  assert.deepEqual(banners, ["routine_result", "digest"]);
 });
 
 for (const [path_, second] of [
@@ -760,7 +749,7 @@ for (const [path_, second] of [
       digestKey: "digest:limit:today",
     } as const;
     const settled: string[] = [];
-    let telegramDown = true;
+    let bannerDown = true;
     const funnel = createBotDeliveryFunnel({
       log,
       now: () => NOW,
@@ -776,9 +765,8 @@ for (const [path_, second] of [
       peerSettled: async (_bot, root) => {
         settled.push(root);
       },
-      mac: async () => {},
-      telegram: async () => {
-        if (telegramDown) throw new Error("telegram is down");
+      mac: async () => {
+        if (bannerDown) throw new Error("the banner is down");
       },
     });
     const final = (key: string, root: string): BotDeliveryInput => ({
@@ -796,8 +784,8 @@ for (const [path_, second] of [
     await funnel.flush(NOW + 2 * HOUR);
     assert.equal((await log.find("bot:scout", "second"))?.suppressed, true);
     await funnel.flush(NOW + 2 * HOUR);
-    assert.deepEqual(settled, [], "the shared note still owes Telegram");
-    telegramDown = false;
+    assert.deepEqual(settled, [], "the shared note is still owed");
+    bannerDown = false;
     await funnel.flush(NOW + 2 * HOUR);
     assert.deepEqual([...settled].sort(), ["first-root", "second-root"]);
   });
@@ -825,7 +813,6 @@ test("a final suppressed after the day's limit note went out settles without wai
     mac: async (input) => {
       banners.push(input.class);
     },
-    telegram: async () => {},
   });
   const final = (key: string, root: string): BotDeliveryInput => ({
     botId: "bot:scout",
@@ -905,9 +892,6 @@ for (const [name, review] of [
       mac: async () => {
         channels.push("mac");
       },
-      telegram: async () => {
-        channels.push("telegram");
-      },
     });
     await funnel.deliver({
       botId: "bot:scout",
@@ -971,8 +955,6 @@ test("delivery history preserves 200 owed peer finals and admits a new row only 
     (await log.list("bot:scout")).map((row) => row.dedupeKey),
     pending.map((row) => row.dedupeKey),
   );
-  await log.markChannel("bot:scout", oldest.id, "mac", NOW + HOUR);
-  await log.markChannel("bot:scout", oldest.id, "telegram", NOW + HOUR);
   await log.markSent("bot:scout", oldest.id, NOW + HOUR);
   await log.settlePeerReferences(
     "bot:scout",
@@ -1032,15 +1014,12 @@ test("a full queue of 200 owed peer finals drains without digest headroom and pr
       owed.delete(root);
     },
     mac: async (input: BotDeliveryInput) => {
-      channels.push(`mac:${input.class}`);
-    },
-    telegram: async (input: BotDeliveryInput) => {
       if (input.class === "digest" && failDigest) throw new Error("Temporary digest failure");
-      channels.push(`telegram:${input.class}`);
+      channels.push(`mac:${input.class}`);
     },
   };
   await createBotDeliveryFunnel(ports).flush(NOW + HOUR);
-  assert.deepEqual(channels, ["mac:peer_result", "telegram:peer_result", "mac:digest"]);
+  assert.deepEqual(channels, ["mac:peer_result"]);
   assert.equal(owed.size, 199);
   const digest = (await log.list("bot:scout")).find((row) => row.class === "digest")!;
   assert.equal(digest.sentAt, undefined);
@@ -1067,14 +1046,9 @@ test("a full queue of 200 owed peer finals drains without digest headroom and pr
     log: createBotDeliveryLog({ profileDir: () => root }),
   }).flush(NOW + HOUR);
   assert.equal(owed.size, 0);
-  assert.deepEqual(channels, [
-    "mac:peer_result",
-    "telegram:peer_result",
-    "mac:digest",
-    "telegram:digest",
-  ]);
+  assert.deepEqual(channels, ["mac:peer_result", "mac:digest"]);
   await createBotDeliveryFunnel(ports).flush(NOW + HOUR);
-  assert.equal(channels.length, 4);
+  assert.equal(channels.length, 2);
   for (let n = 0; n < 2; n++)
     await log.append({
       botId: "bot:scout",
@@ -1110,11 +1084,8 @@ test("a later pending row re-arms a shared passive root and settlement waits for
       settled = false;
     },
     mac: async () => {
-      channels.push("mac");
-    },
-    telegram: async () => {
       if (fail) throw new Error("Temporary failure");
-      channels.push("telegram");
+      channels.push("mac");
     },
   };
   // The earlier note really settled. A crash before final publication can
@@ -1129,8 +1100,6 @@ test("a later pending row re-arms a shared passive root and settlement waits for
     status: "info",
     createdAt: NOW,
     deliverAfter: NOW,
-    macSentAt: NOW,
-    telegramSentAt: NOW,
     sentAt: NOW,
     peerSettledAt: NOW,
   });
@@ -1145,7 +1114,6 @@ test("a later pending row re-arms a shared passive root and settlement waits for
     status: "info",
     createdAt: NOW,
     deliverAfter: NOW,
-    macSentAt: NOW,
   });
   await createBotDeliveryFunnel(ports).deliver({
     botId: "bot:scout",
@@ -1166,7 +1134,7 @@ test("a later pending row re-arms a shared passive root and settlement waits for
     log: createBotDeliveryLog({ profileDir: () => root }),
   }).flush(NOW);
   assert.equal(settled, true);
-  assert.deepEqual(channels, ["telegram"]);
+  assert.deepEqual(channels, ["mac"]);
   assert.ok((await log.list("bot:scout")).every((row) => row.peerSettledAt !== undefined));
 });
 
@@ -1184,7 +1152,6 @@ test("bot_message final delivery is durable and deduplicated", async (t) => {
   assert.equal(await h.funnel.deliver(input), "sent");
   assert.equal(await h.funnel.deliver(input), "duplicate");
   assert.equal(h.calls.mac.length, 1);
-  assert.equal(h.calls.telegram.length, 1);
   assert.equal((await h.log.list(input.botId))[0]?.class, "bot_message");
 });
 

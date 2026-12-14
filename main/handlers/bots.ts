@@ -8,16 +8,11 @@ import { publicBotApprovalPrompt } from "../services/bot-runtime/bot-approvals.j
 import { BrowserWindow, handleIpc, ipcMain, logger, powerMonitor } from "../platform.js";
 import { showItemInFolderWithFallback } from "../services/reveal-in-folder.js";
 import { setBotChatInFrontProbe } from "../services/bot-delivery/in-front.js";
-import { chatStore } from "../services/chat-store.js";
 import { botApplicationService } from "../services/bot-application-service-main.js";
-import { configStore } from "../services/config-store.js";
 import { BOT_DESKTOP_AUDIENCE_ID } from "../services/bot-runtime-authority-main.js";
 import { rendererDocumentOwner } from "../services/renderer-document-owner.js";
-import { workspaceMutationGate } from "../services/workspace-mutation-gate.js";
 import { registerBotAccessHandlers } from "./bot-access.js";
 import { botLoadRendererError } from "./bot-renderer-errors.js";
-import { registerBotTelegramHandlers } from "./bot-telegram.js";
-import { botMutationGate } from "../services/bot-mutation-gate.js";
 import { createMainBotAvatarApplicationAdapter } from "../services/bot-avatar-store-main.js";
 import { projectBotAvatarForRenderer } from "../services/bot-avatar-renderer-projection.js";
 import {
@@ -71,12 +66,6 @@ import { botIssues } from "../services/bot-issues/service-main.js";
 import { botBrowserWorkspace } from "../services/bot-runtime/bot-browser-main.js";
 import { openBotHandoffById } from "../services/bot-runtime/bot-handoff-open-main.js";
 import { botApprovals } from "../services/bot-runtime/bot-approvals-main.js";
-import {
-  telegramBotBindingAuthority,
-  telegramBotBindings,
-} from "../services/telegram/telegram-bot-bindings.js";
-import { telegramService } from "../services/telegram/telegram-service.js";
-import { telegramProfileMutationFence } from "../services/telegram/telegram-profile-mutation-fence.js";
 import {
   parseConnectionPluginId,
   parseBotId,
@@ -496,23 +485,5 @@ export function registerBotHandlers(): void {
       await botWakeUps.cancelAll(updated.id);
     }
     return updated;
-  });
-  registerBotTelegramHandlers<Electron.IpcMainInvokeEvent>({
-    handle,
-    service: botApplicationService,
-    telegram: {
-      listProfiles: () => telegramService.listProfiles(),
-      listTargets: (profile) => telegramService.listTargets(profile),
-    },
-    bindings: telegramBotBindings,
-    bindingAuthority: telegramBotBindingAuthority,
-    profileFence: telegramProfileMutationFence,
-    botMutationGate,
-    workspaceGate: workspaceMutationGate,
-    workspaces: {
-      list: () => configStore.listWorkspaces(),
-      get: (workspaceId) => configStore.getWorkspace(workspaceId),
-    },
-    chats: chatStore,
   });
 }

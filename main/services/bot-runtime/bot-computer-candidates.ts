@@ -10,7 +10,7 @@
 //   `computer_shell` doesn't. Both are `unsafe` to replay.
 // - One declaration for every turn (a fixed tool list keeps the provider
 //   prompt cache warm): `sources-main` builds them as for an attended turn.
-//   Routine, Telegram, Bot-message and peer runs are unattended: nobody
+//   Routine, Bot-message and peer runs are unattended: nobody
 //   answers a card there, so `hand_off` is refused by ingress policy and the
 //   run's two tools share one bounded wait for Give back. Preparation may
 //   precede the calling turn, so each call asks which run it serves
@@ -63,7 +63,6 @@ export interface BotComputerCandidateInput {
   hasComputer: boolean;
   supportsImages: boolean;
   routine: boolean;
-  telegram: boolean;
   /** Loaded only when the turn gets the tools. */
   computers(): BotComputerToolServices | Promise<BotComputerToolServices>;
   /** Captures and control epochs across turns (one per process). */
@@ -84,13 +83,13 @@ export async function botComputerCandidates(
   // The guest driver lane, only for a computer whose base passed its probe.
   const elementControl =
     input.supportsImages && (await host.guestDriver(botId).catch(() => undefined)) !== undefined;
-  // No one answers a card on routine and Telegram runs, so such a run waits
+  // No one answers a card on routine runs, so such a run waits
   // for Give back only so long, in all, across both tools.
   const giveBackBudget = { remainingMs: input.unattendedWaitMs ?? BOT_COMPUTER_UNATTENDED_WAIT_MS };
-  const turnOf = (routine: boolean, telegram: boolean) => ({
+  const turnOf = (routine: boolean, unattended: boolean) => ({
     routine,
-    unattended: routine || telegram,
-    ...(routine || telegram ? { giveBackBudget } : {}),
+    unattended,
+    ...(unattended ? { giveBackBudget } : {}),
   });
   type Turn = ReturnType<typeof turnOf>;
 
@@ -99,7 +98,7 @@ export async function botComputerCandidates(
     offered: AgentTool,
     build: (turn: Turn) => AgentTool,
   ): NonNullable<BotToolCandidate["bind"]> => {
-    const variants = new Map<string, AgentTool>([[`${input.routine}:${input.telegram}`, offered]]);
+    const variants = new Map<string, AgentTool>([[`${input.routine}:${input.routine}`, offered]]);
     return (call) => ({
       ...offered,
       async execute(toolCallId, params, signal, onUpdate) {
@@ -108,14 +107,14 @@ export async function botComputerCandidates(
         // A peer run counts as a routine run, as it always did; a call whose
         // run can't be read waits as an unattended one (fails closed).
         const routine = input.routine || turns.some((turn) => turn.routine || turn.peer);
-        const telegram =
-          input.telegram ||
+        const unattended =
+          routine ||
           requestIds === undefined ||
-          turns.some((turn) => turn.telegram || turn.botMessage);
-        const key = `${routine}:${telegram}`;
+          turns.some((turn) => turn.retiredIngress || turn.botMessage);
+        const key = `${routine}:${unattended}`;
         let tool = variants.get(key);
         if (tool === undefined) {
-          tool = build(turnOf(routine, telegram));
+          tool = build(turnOf(routine, unattended));
           variants.set(key, tool);
         }
         return tool.execute(toolCallId, params, signal, onUpdate);
@@ -131,7 +130,7 @@ export async function botComputerCandidates(
     );
   const shellFor = (turn: Turn) =>
     createBotComputerShellTool(botId, { host, control, state, botName: input.botName }, turn);
-  const offeredTurn = turnOf(input.routine, input.telegram);
+  const offeredTurn = turnOf(input.routine, input.routine);
   const candidates: BotToolCandidate[] = [];
   if (input.supportsImages) {
     const tool = computerFor(offeredTurn);

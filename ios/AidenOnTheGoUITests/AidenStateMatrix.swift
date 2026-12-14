@@ -83,7 +83,30 @@ enum AidenStateMatrix {
         }
         app.launchArguments = arguments + extraArguments
         app.launch()
+        if launchedWithoutArguments(app) {
+            XCTContext.runActivity(named: "Relaunch: iOS had started the app without the launch arguments") { _ in
+                app.terminate()
+                app.launch()
+            }
+        }
         return app
+    }
+
+    /// Whether the app on screen never got its launch arguments. When Xcode
+    /// installs the app, iOS starts it in the background for any Live Activity
+    /// an earlier test left behind. If that start comes first, `launch()` joins
+    /// that process and its arguments are dropped. Every scenario pairs a
+    /// computer, so a first screen with none is that process. Only the first
+    /// launch after an install can lose this race, so launching again is enough.
+    private static func launchedWithoutArguments(_ app: XCUIApplication) -> Bool {
+        let noComputers = app.staticTexts["No computers connected"].firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        repeat {
+            if noComputers.exists { return true }
+            if firstScreen(in: app).exists { return noComputers.exists }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        } while Date() < deadline
+        return false
     }
 
     /// The saved navigation a launch starts from: only a tab, no chat open.

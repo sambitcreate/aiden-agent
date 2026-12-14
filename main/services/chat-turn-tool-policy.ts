@@ -186,7 +186,6 @@ export interface ChatTurnOwnerScope {
   /** A paired phone or Mac sent the turn. */
   remote: boolean;
   usageSource?: string;
-  interactionSurface?: string;
   assistantMode: boolean;
   botBound: boolean;
 }
@@ -194,7 +193,7 @@ export interface ChatTurnOwnerScope {
 /**
  * A workspace chat turn main started with no window or paired device behind
  * it: the turn a settled run owes its chat, or an unattended follow-up.
- * Bots, the Assistant, Telegram and scheduled runs keep their own tool
+ * Bots, the Assistant and scheduled runs keep their own tool
  * policies and are never windowless chat turns.
  */
 export function windowlessChatTurn(scope: ChatTurnOwnerScope): boolean {
@@ -202,7 +201,6 @@ export function windowlessChatTurn(scope: ChatTurnOwnerScope): boolean {
     !scope.window &&
     !scope.remote &&
     scope.usageSource === "chat" &&
-    scope.interactionSurface !== "telegram" &&
     !scope.assistantMode &&
     !scope.botBound
   );
@@ -218,8 +216,7 @@ export function declaresWindowTools(scope: ChatTurnOwnerScope): boolean {
 
 /**
  * Whether the turn declares Aiden's settings and scheduling tools: a turn a
- * person can attend (no Bot, an Assistant only when attended, never
- * Telegram) that may schedule, and that a window on this computer or a
+ * person can attend (no Bot, an Assistant only when attended) that may schedule, and that a window on this computer or a
  * paired device owns, or that declares a window's tools without one.
  */
 export function declaresAppTools(
@@ -229,7 +226,6 @@ export function declaresAppTools(
   return (
     !scope.botBound &&
     (!scope.assistantMode || turn.attendedAssistant) &&
-    scope.interactionSurface !== "telegram" &&
     turn.schedulingAllowed &&
     (declaresWindowTools(scope) || scope.remote)
   );
@@ -397,7 +393,7 @@ export function aidenStartedTurn(turn: ChatTurnAudience): boolean {
 
 /**
  * A workspace chat turn the person wrote: neither one Aiden started nor a run
- * another feature owns (a scheduled task, Telegram, a side run), which keeps
+ * another feature owns (a scheduled task, a side run), which keeps
  * its own audience even when it posts into a chat. Desktop and paired-device
  * turns leave `usageSource` unset; it means "chat".
  */

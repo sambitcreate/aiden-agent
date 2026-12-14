@@ -18,7 +18,7 @@ import {
   ftruncateSync,
   symlinkSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
@@ -280,17 +280,17 @@ test("headless command output survives a pipe when it exceeds the kernel pipe bu
 test("stored keys use authenticated file encryption and separate names", async (t) => {
   const dir = temporary(t),
     credentials = api.insightCredentials(dir);
-  await credentials.write("telegram", "bot-secret");
-  assert.equal(await credentials.read("telegram"), "bot-secret");
+  await credentials.write("one", "stored-secret");
+  assert.equal(await credentials.read("one"), "stored-secret");
   assert.equal(await credentials.read("other"), undefined);
   assert.ok(
-    !readFileSync(join(dir, "credentials", "insights.json"), "utf8").includes("bot-secret"),
+    !readFileSync(join(dir, "credentials", "insights.json"), "utf8").includes("stored-secret"),
   );
-  await credentials.delete("telegram");
-  assert.equal(await credentials.read("telegram"), undefined);
+  await credentials.delete("one");
+  assert.equal(await credentials.read("one"), undefined);
 });
 
-test("the retired insights keys and caches are deleted, other keys stay, and a second run is harmless", async (t) => {
+test("retired insights and Telegram keys and files are deleted, other keys stay, and a second run is harmless", async (t) => {
   const dir = temporary(t),
     credentials = api.insightCredentials(dir),
     original = globalThis.fetch;
@@ -303,6 +303,7 @@ test("the retired insights keys and caches are deleted, other keys stay, and a s
   await credentials.write("aa", "aa-secret");
   await credentials.write("openrouter", "benchmark-secret");
   await credentials.write("telegram", "bot-secret");
+  await credentials.write("mcp:other", "kept-secret");
   // A retired key that no longer decrypts is still removed.
   const file = join(dir, "credentials", "insights.json"),
     stored = JSON.parse(readFileSync(file, "utf8"));
@@ -311,13 +312,23 @@ test("the retired insights keys and caches are deleted, other keys stay, and a s
   await assert.rejects(credentials.read("aa"));
   writeFileSync(join(dir, "aa-insights.json"), "null\n");
   writeFileSync(join(dir, "openrouter-insights.json"), "{}\n");
+  writeFileSync(join(dir, "telegram.json"), "{}\n");
+  writeFileSync(join(dir, "telegram-runtime.json"), "{}\n");
+  mkdirSync(join(dir, "telegram-owners"));
+  writeFileSync(join(dir, "telegram-owners", "default.json"), "{}\n");
   writeFileSync(join(dir, "models-dev.json"), "{}\n");
-  await api.cleanUpRetiredInsights(dir);
-  await api.cleanUpRetiredInsights(dir);
-  assert.deepEqual(await credentials.list(), ["telegram"]);
-  assert.equal(await credentials.read("telegram"), "bot-secret");
-  assert.equal(existsSync(join(dir, "aa-insights.json")), false);
-  assert.equal(existsSync(join(dir, "openrouter-insights.json")), false);
+  await api.cleanUpRetiredData(dir);
+  await api.cleanUpRetiredData(dir);
+  assert.deepEqual(await credentials.list(), ["mcp:other"]);
+  assert.equal(await credentials.read("mcp:other"), "kept-secret");
+  for (const name of [
+    "aa-insights.json",
+    "openrouter-insights.json",
+    "telegram.json",
+    "telegram-runtime.json",
+    "telegram-owners",
+  ])
+    assert.equal(existsSync(join(dir, name)), false, name);
   assert.equal(existsSync(join(dir, "models-dev.json")), true);
 });
 
@@ -1253,30 +1264,6 @@ test("provider import rejects invalid configuration without replacing the previo
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "models.json"), "utf8")), original);
 });
 
-test("Telegram is disabled without an explicit owner even when a token exists", async (t) => {
-  const dir = temporary(t);
-  api.atomicJson(join(dir, "telegram.json"), { telegramEnabled: true });
-  const previous = process.env.AIDEN_TELEGRAM_TOKEN;
-  process.env.AIDEN_TELEGRAM_TOKEN = "test-only";
-  t.after(() => {
-    if (previous === undefined) delete process.env.AIDEN_TELEGRAM_TOKEN;
-    else process.env.AIDEN_TELEGRAM_TOKEN = previous;
-  });
-  const chats = api.createDaemonChats(dir);
-  let calls = 0;
-  const telegram = api.createCliTelegram(dir, chats, {
-    getMe() {
-      calls++;
-      throw new Error("must not call");
-    },
-  });
-  await telegram.start();
-  await telegram.stopAndSettle();
-  await chats.stop();
-  assert.equal(calls, 0);
-  assert.equal(telegram.getStatus().status, "disabled");
-});
-
 test("CLI speech uses an isolated worker and rejects uninstalled models without downloading", async (t) => {
   const dir = temporary(t),
     original = process.env.AIDEN_CLI_ENTRY;
@@ -1353,7 +1340,7 @@ test("daemon chat generation persists context and denies revoked workspace autho
   await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
   const daemon = api.createDaemonChats(dir);
   await daemon.chatStore.create({
-    id: "telegram-test",
+    id: "daemon-test",
     title: "Daemon chat",
     workspaceId: workspace.id,
   });
@@ -1366,25 +1353,25 @@ test("daemon chat generation persists context and denies revoked workspace autho
     send: (channel, value) => events.push({ channel, value }),
   };
   async function turn(content) {
-    const admission = daemon.llmClient.beginChatTurn("telegram-test", "stream", "test");
+    const admission = daemon.llmClient.beginChatTurn("daemon-test", "stream", "test");
     assert.ok(admission);
-    assert.equal(daemon.llmClient.beginChatTurn("telegram-test", "other", "test"), null);
+    assert.equal(daemon.llmClient.beginChatTurn("daemon-test", "other", "test"), null);
     try {
-      await daemon.chatStore.appendMessage("telegram-test", { role: "user", content });
+      await daemon.chatStore.appendMessage("daemon-test", { role: "user", content });
       admission.settleAsyncWork();
       await daemon.llmClient.start(
         "stream",
         {
-          chatId: "telegram-test",
+          chatId: "daemon-test",
           workspaceId: workspace.id,
           providerId: "cli-test",
           model: "test",
           messages: [{ role: "user", content }],
         },
         owner,
-        { usageSource: "telegram" },
+        { usageSource: "scheduled" },
       );
-      await daemon.llmClient.waitForChatIdle("telegram-test");
+      await daemon.llmClient.waitForChatIdle("daemon-test");
     } finally {
       admission.release();
     }
@@ -1400,7 +1387,7 @@ test("daemon chat generation persists context and denies revoked workspace autho
   assert.ok(requests[0].tools.some((tool) => tool.function.name === "todo"));
   assert.ok(requests[0].tools.some((tool) => tool.function.name === "recall_memory"));
   assert.ok(JSON.stringify(requests[1].messages).includes("apricot"));
-  assert.equal((await daemon.chatStore.get("telegram-test")).messages.length, 4);
+  assert.equal((await daemon.chatStore.get("daemon-test")).messages.length, 4);
   await api.workspaceCommand(dir, ["access", workspace.id, "none"]);
   await turn("Must be denied");
   assert.equal(requests.length, 2);
@@ -1479,7 +1466,7 @@ test("a daemon turn that fails before its session opens still stops the MCP serv
           messages: [{ role: "user", content: "Hello" }],
         },
         owner,
-        { usageSource: "telegram" },
+        { usageSource: "scheduled" },
       ),
       true,
     );
@@ -8865,7 +8852,7 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
                 messages: [{ role: "user", content: "Read the files" }],
               },
               owner,
-              { usageSource: "telegram" },
+              { usageSource: "scheduled" },
             ),
             true,
           );
@@ -9048,7 +9035,7 @@ test(
             messages: [{ role: "user", content: "Keep working" }],
           },
           owner,
-          { usageSource: "telegram" },
+          { usageSource: "scheduled" },
         ),
         true,
       );
@@ -9647,4 +9634,105 @@ test("runScheduledInference protects the CLI hook store for direct callers and c
     );
   }
   assert.equal(readFileSync(hooksFile, "utf8"), initialStore);
+});
+
+test("local getCliAgentDir matches pi-coding-agent getAgentDir across default and overridden paths", () => {
+  const previous = process.env.AIDEN_CODING_AGENT_DIR;
+  try {
+    const cases = [
+      undefined,
+      "",
+      "/tmp/aiden-custom-agent",
+      "relative/aiden-agent",
+      "~",
+      "~/custom-aiden-agent",
+      pathToFileURL("/tmp/aiden-file-url-agent").href,
+    ];
+    for (const value of cases) {
+      if (value === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+      else process.env.AIDEN_CODING_AGENT_DIR = value;
+      assert.equal(
+        api.getCliAgentDir(pkg),
+        api.getPiAgentDir(),
+        `mismatch for AIDEN_CODING_AGENT_DIR=${JSON.stringify(value)}`,
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+    else process.env.AIDEN_CODING_AGENT_DIR = previous;
+  }
+});
+
+test("local getCliAgentDir matches pi-coding-agent getAgentDir under PI_PACKAGE_DIR, including the no-piConfig fallback", (t) => {
+  const root = temporary(t);
+  const configured = join(root, "configured");
+  const plain = join(root, "plain");
+  const missing = join(root, "missing");
+  mkdirSync(configured);
+  mkdirSync(plain);
+  mkdirSync(missing);
+  writeFileSync(
+    join(configured, "package.json"),
+    JSON.stringify({ piConfig: { name: "aidentest", configDir: ".aidentest" } }),
+  );
+  writeFileSync(join(plain, "package.json"), JSON.stringify({ name: "not-aiden" }));
+  const apiUrl = pathToFileURL(join(pkg, "dist/parity-test-api.js")).href;
+  const script = (envVar) => `import * as api from ${JSON.stringify(apiUrl)};
+const results = [];
+const record = (label) =>
+  results.push({
+    label,
+    cli: api.getCliAgentDir(${JSON.stringify(pkg)}),
+    pi: api.getPiAgentDir(),
+  });
+record("default");
+process.env[${JSON.stringify(envVar)}] = "/tmp/aiden-package-override";
+record("override");
+process.env[${JSON.stringify(envVar)}] = "~/tilde-agent";
+record("tilde");
+process.stdout.write(JSON.stringify(results));`;
+  for (const [packageDir, envVar, homeConfigDir] of [
+    [configured, "AIDENTEST_CODING_AGENT_DIR", ".aidentest"],
+    [plain, "PI_CODING_AGENT_DIR", ".pi"],
+    [missing, "PI_CODING_AGENT_DIR", ".pi"],
+  ]) {
+    const env = { ...process.env, PI_PACKAGE_DIR: packageDir };
+    delete env.AIDEN_CODING_AGENT_DIR;
+    delete env.PI_CODING_AGENT_DIR;
+    delete env[envVar];
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script(envVar)], {
+      cwd: pkg,
+      encoding: "utf8",
+      env,
+      timeout: 60_000,
+    });
+    assert.equal(child.status, 0, child.stderr);
+    const results = JSON.parse(child.stdout);
+    for (const { label, cli, pi } of results) {
+      assert.equal(cli, pi, `mismatch for PI_PACKAGE_DIR=${packageDir} ${envVar} ${label}`);
+      if (label === "default")
+        assert.equal(cli, join(homedir(), homeConfigDir, "agent"), packageDir);
+      if (label === "override") assert.equal(cli, "/tmp/aiden-package-override");
+      if (label === "tilde") assert.equal(cli, join(homedir(), "tilde-agent"));
+    }
+  }
+});
+
+test("expandTildePath matches Pi's Windows shell path and tilde rules without depending on the host platform", () => {
+  const home = homedir();
+  const cases = [
+    ["/c/Users/x", "C:\\Users\\x"],
+    ["/mnt/c/Users/x", "C:\\Users\\x"],
+    ["/cygdrive/c/x", "C:\\x"],
+    ["//server/share", "//server/share"],
+    ["~\\x", join(home, "x")],
+    ["file:///C:/x", process.platform === "win32" ? "C:\\x" : "/C:/x"],
+    ["~/x", join(home, "x")],
+    ["~", home],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(api.expandTildePath(input, "win32"), expected, `win32 ${JSON.stringify(input)}`);
+  }
+  assert.equal(api.expandTildePath("/c/Users/x", "linux"), "/c/Users/x");
+  assert.equal(api.expandTildePath("~\\x", "linux"), "~\\x");
 });

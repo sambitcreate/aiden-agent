@@ -316,7 +316,6 @@ test("design_mode is offered only in a desktop project chat while inline visuals
     flagEnabled: true,
     localRenderer: true,
     assistant: false,
-    telegram: false,
     hasWorkspaceFolder: true,
     regularChat: true,
     inlineVisuals: undefined as string | undefined,
