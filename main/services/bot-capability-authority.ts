@@ -11,16 +11,11 @@ export function createBotAuthorities(
     return {
       anchor: keychain.createBotCapabilityKeychainAnchor(options),
       bootstrapMarker: keychain.createBotCapabilityKeychainBootstrapMarker(options),
-      telegramAnchor: keychain.createTelegramBotBindingKeychainAnchor(options),
-      telegramBootstrapMarker: keychain.createTelegramBotBindingKeychainBootstrapMarker(options),
     };
   if (platform === "linux")
     return {
       anchor: secretService.createBotCapabilitySecretServiceAnchor(options),
       bootstrapMarker: secretService.createBotCapabilitySecretServiceBootstrapMarker(options),
-      telegramAnchor: secretService.createTelegramBotBindingSecretServiceAnchor(options),
-      telegramBootstrapMarker:
-        secretService.createTelegramBotBindingSecretServiceBootstrapMarker(options),
     };
   const unavailable = async (): Promise<never> => {
     throw new BotCapabilityUnavailableError(
@@ -30,7 +25,5 @@ export function createBotAuthorities(
   return {
     anchor: { load: unavailable, store: unavailable },
     bootstrapMarker: { load: unavailable, store: unavailable },
-    telegramAnchor: { load: unavailable, store: unavailable },
-    telegramBootstrapMarker: { load: unavailable, store: unavailable },
   };
 }

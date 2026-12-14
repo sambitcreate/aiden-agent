@@ -299,7 +299,6 @@ type DesignTurn = {
   localRenderer: boolean;
   botId?: string;
   assistant: boolean;
-  telegram: boolean;
   hasWorkspaceFolder: boolean;
 };
 
@@ -310,7 +309,6 @@ function designTurnEligible(turn: DesignTurn): boolean {
     turn.localRenderer &&
     !turn.botId &&
     !turn.assistant &&
-    !turn.telegram &&
     turn.hasWorkspaceFolder
   );
 }

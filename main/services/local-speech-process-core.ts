@@ -12,7 +12,6 @@ import type { SpeechModelFamily, SpeechModelSpec } from "./local-speech-catalog.
 import {
   isLocalSpeechWorkerMessage,
   LOCAL_SPEECH_PROTOCOL_VERSION,
-  MAX_PCM_SAMPLES,
   type LocalSpeechAudio,
   type LocalSpeechFailureCode,
   type LocalSpeechParentMessage,
@@ -28,18 +27,6 @@ export { LOAD_DEADLINE_MS, transcribeDeadlineMs };
 export const STREAM_STEP_DEADLINE_MS = 30_000;
 const STDERR_TAIL_LINES = 64;
 const SAMPLE_RATE = 16_000;
-/** Rough Opus bytes per second of speech, used only to size a deadline. */
-const OGG_OPUS_BYTES_PER_SECOND = 2_000;
-
-/**
- * Audio length used to size the transcribe deadline. The Ogg/Opus estimate is
- * capped at the worker's 30-minute bound: a longer note is rejected after
- * decoding, so it never needs a longer deadline.
- */
-export function audioSeconds(audio: LocalSpeechAudio): number {
-  if (audio.kind === "pcm16") return audio.pcm.length / SAMPLE_RATE;
-  return Math.min(audio.bytes.length / OGG_OPUS_BYTES_PER_SECOND, MAX_PCM_SAMPLES / SAMPLE_RATE);
-}
 
 /** The worker exited or stopped answering; the request may be retried in a fresh worker. */
 export class WorkerCrashError extends Error {
@@ -226,7 +213,7 @@ export class LocalSpeechProcessClient {
     const result = LocalSpeechProcessClient.unwrap(
       await this.request(
         { kind: "transcribe", ...input },
-        this.deadlines.transcribe(audioSeconds(input.audio)),
+        this.deadlines.transcribe(input.audio.pcm.length / SAMPLE_RATE),
       ),
     );
     return {

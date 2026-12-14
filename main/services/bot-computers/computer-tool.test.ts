@@ -92,7 +92,7 @@ function harness(
     height?: number;
     screen?: ReturnType<typeof fakeScreen>;
     routine?: boolean;
-    /** A Telegram turn: nobody answers there either. */
+    /** Nobody answers on this turn. */
     unattended?: boolean;
     /** How long an unattended turn waits for Give back. */
     unattendedWaitMs?: number;
@@ -367,7 +367,7 @@ async function within<T>(call: Promise<T>, ms: number): Promise<T | "still waiti
   }
 }
 
-test("on a routine or Telegram turn, a computer the person keeps using is given up after a bounded wait", async () => {
+test("on an unattended turn, a computer the person keeps using is given up after a bounded wait", async () => {
   for (const turn of [{ routine: true }, { unattended: true }]) {
     const h = harness({ ...turn, unattendedWaitMs: 40 });
     h.control.takeOver("ada", "viewer");
