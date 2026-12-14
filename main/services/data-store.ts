@@ -4,6 +4,7 @@
 // their own root (see aiden-config-dir.ts). Every store keeps a rescue copy of
 // an unreadable file before replacing it unless it opts out as a pure cache.
 
+import { constants as fsConstants } from "node:fs";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { createHash, randomUUID } from "node:crypto";
@@ -150,6 +151,8 @@ export class DataStore<T> {
   private corrupt = false;
   /** True when valid JSON was normalized for reads but must not be overwritten. */
   private unsafe = false;
+  /** True after rename published a durable write whose parent directory fsync failed. */
+  private pendingDirectorySync = false;
   private externalReloadPrevious: T | null | undefined;
 
   constructor(
@@ -531,6 +534,47 @@ export class DataStore<T> {
     }
   }
 
+  private async diskFileMatchesForElision(
+    destination: string,
+    expectedBytes: Buffer,
+  ): Promise<boolean> {
+    let handle: fs.FileHandle | undefined;
+    try {
+      handle = await fs.open(
+        destination,
+        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0),
+      );
+      const info = await handle.stat();
+      if (!info.isFile()) return false;
+      if (process.platform !== "win32") {
+        if (info.nlink !== 1) return false;
+        if (
+          this.options.fileMode !== undefined &&
+          (info.mode & 0o7777) !== (this.options.fileMode & 0o7777)
+        ) {
+          return false;
+        }
+      }
+      if (info.size !== expectedBytes.length) return false;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const limit = expectedBytes.length;
+      while (total <= limit) {
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, limit + 1 - total));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.byteLength, total);
+        if (bytesRead === 0) break;
+        chunks.push(chunk.subarray(0, bytesRead));
+        total += bytesRead;
+      }
+      if (total !== limit) return false;
+      return Buffer.concat(chunks, total).equals(expectedBytes);
+    } catch {
+      return false;
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+  }
+
   /**
    * Replace the file atomically: stage a sibling temp file, then rename over the
    * destination. An in-place write can leave the file truncated if the process
@@ -554,23 +598,26 @@ export class DataStore<T> {
     const hasPublishHooks =
       this.options.beforeWritePublish !== undefined || this.options.afterWritePublish !== undefined;
     await this.options.beforeAccess?.(this.ownedPublicationPaths);
-    if (!isCurrent()) throw new Error("The renderer document is no longer active.");
-    // Skip staging, fsync, and rename when the last observed on-disk bytes are
-    // already identical and no external-change or publish hooks need to run.
+    const destination = await this.getFilePath();
+    // Skip staging, fsync, and rename when the on-disk file is already an
+    // unshared regular file with the required mode and identical bytes, and no
+    // external-change check, publish hook, or pending directory sync remains.
     if (
       !this.corrupt &&
       !this.unsafe &&
       !this.options.rejectExternalChanges &&
       !hasPublishHooks &&
+      !this.pendingDirectorySync &&
       this.diskSnapshot !== null &&
       this.diskSnapshot !== undefined &&
-      serializedBytes.equals(this.diskSnapshot)
+      serializedBytes.equals(this.diskSnapshot) &&
+      (await this.diskFileMatchesForElision(destination, serializedBytes))
     ) {
+      if (!isCurrent()) throw new Error("The renderer document is no longer active.");
       this.cache = data;
       if (receipt) receipt.state = "published";
       return;
     }
-    const destination = await this.getFilePath();
     if (this.options.preserveCorruptFile !== false) {
       // `corrupt` is only assessed by load(). update() always loads first, but a
       // bare save() need not have, and overwriting an unread file is precisely
@@ -625,7 +672,11 @@ export class DataStore<T> {
         await fs.rename(staged, destination);
         if (receipt) receipt.state = "published";
         commitPublished();
-        if (durable) await this.syncDirectory(path.dirname(destination));
+        if (durable) {
+          this.pendingDirectorySync = true;
+          await this.syncDirectory(path.dirname(destination));
+          this.pendingDirectorySync = false;
+        }
       }
       this.options.afterWritePublish?.(previous, data);
     } finally {

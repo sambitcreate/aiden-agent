@@ -161,7 +161,11 @@ test("unreadable staging is quarantined without blocking unrelated chats", async
     pixels: 1,
   });
   assert.equal(await store.hasPending("chat-1"), true);
-  assert.doesNotMatch(await fs.readFile(file, "utf8"), /^\{$/u);
+  await assert.rejects(fs.stat(file), { code: "ENOENT" });
+  assert.doesNotMatch(
+    await fs.readFile(path.join(root, "display-image-artifacts-v2.json"), "utf8"),
+    /^\{$/u,
+  );
 });
 
 test("unsupported staging is quarantined before a clean store is opened", async () => {
@@ -436,10 +440,24 @@ test("staged image payloads live in external blobs, clean up on remove, and rema
     artifact: freshArt,
     pixels: 1,
   });
-  const indexRaw = await fs.readFile(path.join(root, "display-image-artifacts.json"), "utf8");
-  const parsed = JSON.parse(indexRaw) as {
+  // New externalized records live in the v2 sidecar index so legacy display-image-artifacts.json
+  // stays strictly valid v1 for downgrade compatibility.
+  const legacyRaw = await fs.readFile(path.join(root, "display-image-artifacts.json"), "utf8");
+  const legacyParsed = JSON.parse(legacyRaw) as {
+    version: number;
     records: Array<{ dataHash?: string; artifact: { attachment: { data?: string } } }>;
   };
+  assert.equal(legacyParsed.version, 1);
+  assert.equal(legacyParsed.records.length, 1);
+  assert.equal(legacyParsed.records[0]?.dataHash, undefined);
+  assert.equal(legacyParsed.records[0]?.artifact.attachment.data, legacyArt.attachment.data);
+
+  const indexRaw = await fs.readFile(path.join(root, "display-image-artifacts-v2.json"), "utf8");
+  const parsed = JSON.parse(indexRaw) as {
+    version: number;
+    records: Array<{ dataHash?: string; artifact: { attachment: { data?: string } } }>;
+  };
+  assert.equal(parsed.version, 2);
   const externalRow = parsed.records.find((r) => r.dataHash !== undefined);
   assert.ok(externalRow, "new record must store dataHash");
   assert.equal(externalRow.artifact.attachment.data, undefined, "new record omits inline base64");

@@ -239,6 +239,10 @@ export function stopScheduledTaskTriggers(): void {
   triggers.stop();
 }
 
+export function flushScheduledTaskTriggers(): Promise<void> {
+  return triggerStore.flush();
+}
+
 /** The listener's base address (Tailscale first, then the local network), or null while Aiden On The Go is off. */
 async function listenerBase(): Promise<string | null> {
   const { getAidenRemoteService } = await import("./aiden-remote-service-main.js");
@@ -355,4 +359,7 @@ export async function markTaskNeedsSource(taskId: string): Promise<void> {
   ipcMain.broadcast("schedule:updated", { taskId });
 }
 
-loadedSubsystems.registerLoadedSubsystem?.("scheduledTaskTriggers", { stopScheduledTaskTriggers });
+loadedSubsystems.registerLoadedSubsystem?.("scheduledTaskTriggers", {
+  stopScheduledTaskTriggers,
+  flushScheduledTaskTriggers,
+});

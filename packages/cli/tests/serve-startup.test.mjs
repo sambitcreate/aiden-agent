@@ -820,6 +820,53 @@ test("JsonStore.update elides rewriting the file on byte-identical no-op mutatio
       draft.count = 42;
     });
     assert.deepEqual(await store.load(), { count: 42 });
+
+    // Permissive file permissions must be re-hardened to 0o600 instead of elided.
+    const { chmodSync, lstatSync, symlinkSync } = await import("node:fs");
+    chmodSync(file, 0o644);
+    await store.update(() => {});
+    assert.equal(statSync(file).mode & 0o777, 0o600, "permissive mode must be re-hardened");
+
+    // A symlink at the destination must never be elided over; atomic rename replaces it.
+    const target = join(dir, "target.json");
+    writeFileSync(target, `${JSON.stringify({ count: 42 }, null, 2)}\n`, { mode: 0o600 });
+    rmSync(file);
+    symlinkSync(target, file);
+    await store.update(() => {});
+    assert.equal(lstatSync(file).isSymbolicLink(), false, "symlink must be replaced atomically");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rotateServeLogIfNeeded refuses copyTruncate on non-append foreground stdout redirection", async () => {
+  const { openSync, closeSync, statSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "aiden-serve-log-nonappend-"));
+  try {
+    const log = join(dir, "serve.log");
+    writeFileSync(log, "z".repeat(400), { mode: 0o600 });
+    // Open with O_WRONLY (without O_APPEND), matching foreground `aiden serve > serve.log`.
+    const fd = openSync(log, "r+");
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "-e",
+          `import { rotateServeLogIfNeeded } from ${JSON.stringify(new URL("../dist/parity-test-api.js", import.meta.url).href)};
+           const rotated = rotateServeLogIfNeeded(${JSON.stringify(dir)}, { maxBytes: 128, copyTruncate: true });
+           process.exit(rotated ? 10 : 0);`,
+        ],
+        { stdio: ["ignore", fd, fd] },
+      );
+      assert.equal(
+        result.status,
+        0,
+        "copyTruncate must refuse untrusted non-append stdout redirection",
+      );
+    } finally {
+      closeSync(fd);
+    }
+    assert.equal(statSync(log).size, 400, "serve.log must remain un-truncated");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

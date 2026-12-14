@@ -788,9 +788,16 @@ export function createScheduledTaskTriggerStore(
 
   /** Reconcile every trigger task's bookkeeping with the saved tasks; drop what belongs to no task. */
   const WATCH_HEARTBEAT_PERSIST_INTERVAL_MS = 5 * 60_000;
+  const watchPersistedAt = new Map<string, number>();
   const ephemeralWatchChecks = new Map<
     string,
-    { fingerprint: string; lastCheckAt?: number; nextCheckAt?: number; persistedAt: number }
+    {
+      fingerprint: string;
+      baseLastCheckAt?: number;
+      baseNextCheckAt?: number;
+      lastCheckAt?: number;
+      nextCheckAt?: number;
+    }
   >();
 
   function isWatchHeartbeatOnlyChange(before: TaskTriggerBook, after: TaskTriggerBook): boolean {
@@ -814,7 +821,20 @@ export function createScheduledTaskTriggerStore(
 
   function applyEphemeralWatchCheck(id: string, book: TaskTriggerBook): TaskTriggerBook {
     const cached = ephemeralWatchChecks.get(id);
-    if (!cached || cached.fingerprint !== book.fingerprint || !book.watch) return book;
+    if (!cached) return book;
+    if (
+      !book.watch ||
+      cached.fingerprint !== book.fingerprint ||
+      book.watch.lastResult !== "no_change" ||
+      book.watch.lastCheckAt !== cached.baseLastCheckAt ||
+      book.watch.nextCheckAt !== cached.baseNextCheckAt ||
+      (book.watch.lastCheckAt !== undefined &&
+        cached.lastCheckAt !== undefined &&
+        book.watch.lastCheckAt > cached.lastCheckAt)
+    ) {
+      ephemeralWatchChecks.delete(id);
+      return book;
+    }
     return {
       ...book,
       watch: {
@@ -899,7 +919,16 @@ export function createScheduledTaskTriggerStore(
         draftRecord.tasks = next;
       });
     }
-    for (const id of clearedEphemeralIds) ephemeralWatchChecks.delete(id);
+    for (const id of clearedEphemeralIds) {
+      ephemeralWatchChecks.delete(id);
+      watchPersistedAt.delete(id);
+    }
+    for (const id of [...ephemeralWatchChecks.keys()]) {
+      if (!next[id]) ephemeralWatchChecks.delete(id);
+    }
+    for (const id of [...watchPersistedAt.keys()]) {
+      if (!next[id]) watchPersistedAt.delete(id);
+    }
     tokenIndex = indexFrom(next);
     for (const id of released) dependencies.released?.(id);
     return routines;
@@ -945,6 +974,7 @@ export function createScheduledTaskTriggerStore(
           structuredClone([...routines.values()]),
         );
         if (!next) return result;
+        guard?.assertCurrent();
         await guard?.beforePublish?.();
         guard?.assertCurrent();
         let fingerprint: string | undefined;
@@ -970,8 +1000,7 @@ export function createScheduledTaskTriggerStore(
             next,
             fingerprint ? { ...existingBase, fingerprint } : existingBase,
           );
-          const cached = ephemeralWatchChecks.get(id);
-          const lastPersistedAt = cached?.persistedAt ?? existingBase.watch?.lastCheckAt ?? 0;
+          const lastPersistedAt = watchPersistedAt.get(id) ?? existingBase.watch?.lastCheckAt ?? 0;
           if (
             !fingerprint &&
             isWatchHeartbeatOnlyChange(existingBase, candidate) &&
@@ -980,16 +1009,15 @@ export function createScheduledTaskTriggerStore(
           ) {
             ephemeralWatchChecks.set(id, {
               fingerprint: candidate.fingerprint,
+              baseLastCheckAt: existingBase.watch?.lastCheckAt,
+              baseNextCheckAt: existingBase.watch?.nextCheckAt,
               lastCheckAt: candidate.watch?.lastCheckAt,
               nextCheckAt: candidate.watch?.nextCheckAt,
-              persistedAt: lastPersistedAt,
             });
             return result;
           }
         }
-        let persistedWatch:
-          | { fingerprint: string; lastCheckAt?: number; nextCheckAt?: number }
-          | undefined;
+        let persistedWatch = false;
         await dependencies.persistence.update((draft) => {
           const record =
             draft && typeof draft === "object" && !Array.isArray(draft)
@@ -1002,18 +1030,13 @@ export function createScheduledTaskTriggerStore(
           stored[id] = updated;
           record.version = 1;
           record.tasks = stored;
-          if (updated.watch) {
-            persistedWatch = {
-              fingerprint: updated.fingerprint,
-              lastCheckAt: updated.watch.lastCheckAt,
-              nextCheckAt: updated.watch.nextCheckAt,
-            };
-          }
+          persistedWatch = updated.watch !== undefined;
         });
+        ephemeralWatchChecks.delete(id);
         if (persistedWatch) {
-          ephemeralWatchChecks.set(id, { ...persistedWatch, persistedAt: now });
+          watchPersistedAt.set(id, now);
         } else {
-          ephemeralWatchChecks.delete(id);
+          watchPersistedAt.delete(id);
         }
         return result;
       });
@@ -1155,7 +1178,56 @@ export function createScheduledTaskTriggerStore(
           };
         });
         ephemeralWatchChecks.delete(id);
+        watchPersistedAt.delete(id);
         return true;
+      });
+    },
+
+    /** Persist any unpersisted in-memory heartbeat watch timestamps on shutdown. */
+    flush(): Promise<void> {
+      return serial(async () => {
+        if (ephemeralWatchChecks.size === 0) return;
+        await load();
+        if (ephemeralWatchChecks.size === 0) return;
+        const now = dependencies.now();
+        const flushedIds: string[] = [];
+        await dependencies.persistence.update((draft) => {
+          const record =
+            draft && typeof draft === "object" && !Array.isArray(draft)
+              ? (draft as Record<string, unknown>)
+              : {};
+          const stored = books(record);
+          let changed = false;
+          for (const [id, cached] of ephemeralWatchChecks) {
+            const base = parseBook(stored[id]);
+            if (
+              !base ||
+              !base.watch ||
+              base.fingerprint !== cached.fingerprint ||
+              base.watch.lastResult !== "no_change" ||
+              base.watch.lastCheckAt !== cached.baseLastCheckAt ||
+              base.watch.nextCheckAt !== cached.baseNextCheckAt
+            ) {
+              continue;
+            }
+            stored[id] = {
+              ...base,
+              watch: {
+                ...base.watch,
+                ...(cached.lastCheckAt !== undefined ? { lastCheckAt: cached.lastCheckAt } : {}),
+                ...(cached.nextCheckAt !== undefined ? { nextCheckAt: cached.nextCheckAt } : {}),
+              },
+            };
+            flushedIds.push(id);
+            changed = true;
+          }
+          if (changed) {
+            record.version = 1;
+            record.tasks = stored;
+          }
+        });
+        ephemeralWatchChecks.clear();
+        for (const id of flushedIds) watchPersistedAt.set(id, now);
       });
     },
 

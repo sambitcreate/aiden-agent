@@ -24,12 +24,10 @@ export class AidenRemoteStreamJournal {
       ? `${fileName.slice(0, -".json".length)}-live.json`
       : `${fileName}-live`;
     this.archive = new DataStore(fileName, EMPTY, baseDir, aidenRemoteStreamStoreOptions());
-    // Live streaming state is rewritten frequently during turns; atomic rename
-    // without fsync avoids 2 fsyncs/sec while the finished archive stays fsynced.
-    this.live = new DataStore(liveName, EMPTY, baseDir, {
-      ...aidenRemoteStreamStoreOptions(),
-      fsync: false,
-    });
+    // Live journal holds historical turnIndex, waiting_for_approval state, and
+    // revocation scrubs, so it keeps full fsync durability; delta coalescing
+    // in AidenRemoteStreamService bounds write frequency instead.
+    this.live = new DataStore(liveName, EMPTY, baseDir, aidenRemoteStreamStoreOptions());
   }
 
   async load(): Promise<AidenRemoteStreamSnapshot> {

@@ -178,14 +178,14 @@ test("raw evidence is removed even when the receipt index is unreadable", async 
     const blobFile = join(root, "pi-verification-evidence-blobs", `${receipt.evidenceHandle}.txt`);
     assert.match(await readFile(blobFile, "utf8"), /SECRET/);
     assert.doesNotMatch(
-      await readFile(join(root, "pi-verification-evidence.json"), "utf8"),
+      await readFile(join(root, "pi-verification-evidence-v2.json"), "utf8"),
       /SECRET/,
     );
     await writeFile(join(root, "pi-verification-receipts.json"), "{not json");
     await assert.rejects(remove(new PiVerificationStore(() => root)), /unreadable/);
     await assert.rejects(readFile(blobFile, "utf8"), { code: "ENOENT" });
     assert.deepEqual(
-      JSON.parse(await readFile(join(root, "pi-verification-evidence.json"), "utf8")),
+      JSON.parse(await readFile(join(root, "pi-verification-evidence-v2.json"), "utf8")),
       [],
     );
     assert.equal(await readFile(join(root, "pi-verification-receipts.json"), "utf8"), "{not json");
@@ -221,7 +221,7 @@ test("deletion and orphan reconciliation revoke an in-flight observation publica
     await assert.rejects(pending, /deleted/);
     assert.deepEqual(await new PiVerificationStore(() => root).list("chat", scope), []);
     assert.deepEqual(
-      JSON.parse(await readFile(join(root, "pi-verification-evidence.json"), "utf8")),
+      JSON.parse(await readFile(join(root, "pi-verification-evidence-v2.json"), "utf8")),
       [],
     );
   }

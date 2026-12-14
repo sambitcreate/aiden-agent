@@ -270,9 +270,9 @@ test("a visual's settled height is kept beside it and survives a restart", async
   const reopened = new GenerativeUiArtifactStore({ root: () => root });
   await reopened.initialize();
   assert.equal(await reopened.heightFor("chat-1", "media-1"), 512);
-  // The artifact file keeps its own shape, so an older build still reads it.
+  // The artifact v2 index keeps its own shape without height keys, and legacy v1 stays untouched.
   const records = JSON.parse(
-    await fs.readFile(path.join(root, "generative-ui-artifacts.json"), "utf8"),
+    await fs.readFile(path.join(root, "generative-ui-artifacts-v2.json"), "utf8"),
   ).records as Record<string, unknown>[];
   assert.deepEqual(Object.keys(records[0]!).sort(), [
     "artifact",
@@ -283,6 +283,9 @@ test("a visual's settled height is kept beside it and survives a restart", async
     "stagedAt",
     "version",
   ]);
+  await assert.rejects(fs.stat(path.join(root, "generative-ui-artifacts.json")), {
+    code: "ENOENT",
+  });
 });
 
 test("only a height the frame could measure, for a visual the chat holds, is kept", async () => {
@@ -431,10 +434,31 @@ test("HTML payloads live in content-addressed blobs shared across copies, cleane
   });
   await store.commit("chat-1", ["media-large"]);
 
-  // The JSON index stays tiny because the 68 KB HTML body lives in a blob file.
-  const indexSize = (await fs.stat(path.join(root, "generative-ui-artifacts.json"))).size;
+  // The v2 JSON index stays tiny because the 68 KB HTML body lives in a blob file,
+  // and legacy generative-ui-artifacts.json stays strictly valid v1 (no htmlHash keys) for downgrades.
+  const indexSize = (await fs.stat(path.join(root, "generative-ui-artifacts-v2.json"))).size;
   assert.ok(indexSize < 4_000, `expected compact metadata index, got ${indexSize} bytes`);
+  const legacyDisk = JSON.parse(
+    await fs.readFile(path.join(root, "generative-ui-artifacts.json"), "utf8"),
+  ) as { version: number; records: Array<{ html?: string; htmlHash?: string }> };
+  assert.equal(legacyDisk.version, 1);
+  assert.equal(legacyDisk.records.length, 1);
+  assert.equal(legacyDisk.records[0]?.html, HTML);
+  assert.equal(legacyDisk.records[0]?.htmlHash, undefined);
   const blobsDir = path.join(root, "generative-ui-artifacts-blobs");
+  assert.equal((await fs.readdir(blobsDir)).length, 1);
+
+  // Copying a legacy visual externalizes the copy into v2 without rewriting the legacy v1 file.
+  const [copiedLegacy] = await store.duplicateChat("chat-legacy", "chat-legacy-copy");
+  assert.ok(copiedLegacy);
+  assert.equal(await store.htmlFor("chat-legacy-copy", copiedLegacy.mediaId), HTML);
+  assert.equal(
+    JSON.parse(await fs.readFile(path.join(root, "generative-ui-artifacts.json"), "utf8")).records
+      .length,
+    1,
+    "legacy v1 index must stay untouched when copying into v2",
+  );
+  await store.deleteChat("chat-legacy-copy");
   assert.equal((await fs.readdir(blobsDir)).length, 1);
 
   // Duplicating to chat-2 reuses the exact same content-addressed blob.

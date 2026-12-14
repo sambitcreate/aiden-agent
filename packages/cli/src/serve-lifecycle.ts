@@ -92,31 +92,56 @@ function writeLogTailBackup(
   }
 }
 
-function stdioTargetsLog(logStat: { dev: number; ino: number }): boolean {
+function fdAppendFlag(fd: number): boolean | undefined {
+  if (process.platform !== "linux") return undefined;
+  try {
+    const info = readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
+    const match = /^flags:\s*([0-7]+)/mu.exec(info);
+    if (!match) return undefined;
+    return (Number.parseInt(match[1]!, 8) & constants.O_APPEND) !== 0;
+  } catch {
+    return undefined;
+  }
+}
+
+function stdioTargetsLog(logStat: { dev: number; ino: number }, trustedAppend: boolean): boolean {
+  let matched = false;
   for (const fd of [1, 2]) {
     try {
       const stat = fstatSync(fd);
-      if (stat.dev === logStat.dev && stat.ino === logStat.ino) return true;
+      if (stat.dev === logStat.dev && stat.ino === logStat.ino) {
+        matched = true;
+        const appendFlag = fdAppendFlag(fd);
+        if (appendFlag === false) return false;
+        if (appendFlag === undefined && !trustedAppend) return false;
+      }
     } catch {
       /* fd closed or unavailable */
     }
   }
-  return false;
+  return matched;
 }
 
 /**
  * Bound `<agentDir>/serve.log` to `maxBytes` plus one `serve.log.1` backup.
  * At daemon startup (`copyTruncate: false`), rotates via rename (up to 2x
  * `maxBytes`) or tail-copy when larger. While running (`copyTruncate: true`),
- * verifies via fd that stdio points at `serve.log` (or `forceCopyTruncate` in
- * tests), copies at most the trailing `maxBytes` into `serve.log.1`, and
- * truncates the verified fd in place so inherited `O_APPEND` descriptors (from
- * `startDaemon` or `launchd`) keep writing from offset 0. Best-effort: never
- * throws.
+ * verifies via fd that stdio points at `serve.log` in append mode (verified
+ * via `/proc/self/fdinfo` on Linux, or `trustedAppend: true` for daemon/launchd
+ * `O_APPEND` descriptors; `forceCopyTruncate` is for tests), copies at most the
+ * trailing `maxBytes` into `serve.log.1`, and truncates the verified fd in
+ * place so inherited `O_APPEND` descriptors keep writing from offset 0 without
+ * creating NUL-byte sparse loops on non-append shell redirections (`>`).
+ * Best-effort: never throws.
  */
 export function rotateServeLogIfNeeded(
   agentDir: string,
-  options: { maxBytes?: number; copyTruncate?: boolean; forceCopyTruncate?: boolean } = {},
+  options: {
+    maxBytes?: number;
+    copyTruncate?: boolean;
+    forceCopyTruncate?: boolean;
+    trustedAppend?: boolean;
+  } = {},
 ): boolean {
   const maxBytes = options.maxBytes ?? SERVE_LOG_MAX_BYTES;
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) return false;
@@ -141,7 +166,9 @@ export function rotateServeLogIfNeeded(
         return false;
       }
       if (options.copyTruncate) {
-        if (!options.forceCopyTruncate && !stdioTargetsLog(stat)) return false;
+        if (!options.forceCopyTruncate && !stdioTargetsLog(stat, options.trustedAppend === true)) {
+          return false;
+        }
         if (process.platform !== "win32" && (stat.mode & 0o7777) !== 0o600) {
           fchmodSync(fd, 0o600);
         }

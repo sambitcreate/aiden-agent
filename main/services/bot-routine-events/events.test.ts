@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import test, { after } from "node:test";
@@ -1919,4 +1920,105 @@ test("BotEventRoutineStore coalesces no_change watch heartbeats for 30 minutes w
   assert.equal((await store.list("bot-heartbeat"))[0]?.name, "Status Renamed");
   await store.remove("bot-heartbeat", routine.id);
   assert.deepEqual(await store.list("bot-heartbeat"), []);
+});
+
+test("BotEventRoutineStore ephemeral watch checks respect guard order, external disk updates, ENOENT cleanup, and flush()", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-bot-watch-overlay-"));
+  try {
+    let now = Date.UTC(2026, 10, 10, 12, 0, 0);
+    const store = createBotEventRoutineStore({ profileDir: () => root, now: () => now });
+    const otherWriter = createBotEventRoutineStore({ profileDir: () => root, now: () => now });
+    const { routine } = await store.create("bot-overlay", {
+      name: "Status",
+      prompt: "Report outages.",
+      trigger: {
+        kind: "watch",
+        source: { type: "url", url: "https://example.com" },
+        everyMinutes: 5,
+      },
+    });
+    await store.mutate("bot-overlay", routine.id, (current) => ({
+      next: {
+        ...current,
+        watch: {
+          failures: 0,
+          hash: "a".repeat(64),
+          lastResult: "no_change",
+          lastCheckAt: now,
+          nextCheckAt: now + 5 * MIN,
+        },
+      },
+      result: undefined,
+    }));
+
+    // 1. assertCurrent() runs BEFORE beforePublish() after an async change() callback.
+    now += 5 * MIN;
+    let beforePublishCalled = false;
+    let current = true;
+    await assert.rejects(
+      store.mutate(
+        "bot-overlay",
+        routine.id,
+        async (r) => {
+          current = false;
+          return {
+            next: {
+              ...r,
+              watch: { ...r.watch!, lastCheckAt: now, nextCheckAt: now + 5 * MIN },
+            },
+            result: undefined,
+          };
+        },
+        {
+          assertCurrent: () => {
+            if (!current) throw new Error("stale-before-publish");
+          },
+          beforePublish: async () => {
+            beforePublishCalled = true;
+          },
+        },
+      ),
+      /stale-before-publish/u,
+    );
+    assert.equal(beforePublishCalled, false);
+
+    // 2. Coalesced heartbeat is flushed to disk on flush().
+    await store.mutate("bot-overlay", routine.id, (r) => ({
+      next: { ...r, watch: { ...r.watch!, lastCheckAt: now, nextCheckAt: now + 5 * MIN } },
+      result: undefined,
+    }));
+    await store.flush();
+    assert.equal((await otherWriter.list("bot-overlay"))[0]?.watch?.lastCheckAt, now);
+
+    // 3. Newer external disk timestamp is never masked by an older overlay.
+    now += 5 * MIN;
+    await store.mutate("bot-overlay", routine.id, (r) => ({
+      next: { ...r, watch: { ...r.watch!, lastCheckAt: now, nextCheckAt: now + 5 * MIN } },
+      result: undefined,
+    }));
+    const newerTime = now + 2 * MIN;
+    await otherWriter.mutate("bot-overlay", routine.id, (r) => ({
+      next: {
+        ...r,
+        watch: {
+          ...r.watch!,
+          hash: "b".repeat(64),
+          lastCheckAt: newerTime,
+          nextCheckAt: newerTime + 5 * MIN,
+        },
+      },
+      result: undefined,
+    }));
+    assert.equal((await store.list("bot-overlay"))[0]?.watch?.lastCheckAt, newerTime);
+    assert.equal((await store.list("bot-overlay"))[0]?.watch?.hash, "b".repeat(64));
+
+    // 4. ENOENT clears any lingering overlay entries.
+    const files = await fs.readdir(path.join(root, "bots"));
+    for (const entry of files) {
+      await fs.rm(path.join(root, "bots", entry, "event-routines.json"), { force: true });
+    }
+    assert.deepEqual(await store.list("bot-overlay"), []);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

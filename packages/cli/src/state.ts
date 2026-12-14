@@ -1,6 +1,11 @@
 import {
+  constants as fsConstants,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  readSync,
   writeFileSync,
   renameSync,
   rmSync,
@@ -61,6 +66,7 @@ function atomicJsonSerialized(
     const fd = openSync(temporary, "wx", 0o600);
     try {
       writeFileSync(fd, serialized);
+      if (process.platform !== "win32") fchmodSync(fd, 0o600);
       if (fsync) fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -175,10 +181,45 @@ export function cliLeaseHelperPath(): string {
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
 }
 
+function fileMatchesForElision(file: string, expectedBytes: Buffer): boolean {
+  let fd: number | undefined;
+  try {
+    const pre = lstatSync(file);
+    if (pre.isSymbolicLink() || !pre.isFile()) return false;
+    fd = openSync(
+      file,
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+    );
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return false;
+    if (process.platform !== "win32") {
+      if (stat.nlink !== 1) return false;
+      if ((stat.mode & 0o7777) !== 0o600) return false;
+      if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false;
+    }
+    if (stat.size !== expectedBytes.length) return false;
+    const actual = Buffer.allocUnsafe(expectedBytes.length);
+    let offset = 0;
+    while (offset < expectedBytes.length) {
+      const read = readSync(fd, actual, offset, expectedBytes.length - offset, offset);
+      if (read <= 0) return false;
+      offset += read;
+    }
+    const extra = Buffer.allocUnsafe(1);
+    if (readSync(fd, extra, 0, 1, offset) > 0) return false;
+    return actual.equals(expectedBytes);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 export class JsonStore<T> {
   readonly file: string;
   readonly fallback: T;
   private tail: Promise<unknown> = Promise.resolve();
+  private pendingDirectorySync = false;
   constructor(file: string, fallback: T) {
     this.file = file;
     this.fallback = fallback;
@@ -199,18 +240,17 @@ export class JsonStore<T> {
       .then(async () => {
         const release = acquireLease(this.file);
         try {
-          let rawBefore: string | undefined;
-          try {
-            rawBefore = readFileSync(this.file, "utf8");
-          } catch {
-            // Let this.load() handle ENOENT fallback or surface read errors.
-          }
           const draft = await this.load();
           const result = await mutation(draft);
           if (isCurrent && !isCurrent()) throw new Error("The operation was cancelled.");
           const serialized = `${JSON.stringify(replace ? result : draft, null, 2)}\n`;
-          if (rawBefore !== undefined && rawBefore === serialized) return result;
+          const serializedBytes = Buffer.from(serialized, "utf8");
+          if (!this.pendingDirectorySync && fileMatchesForElision(this.file, serializedBytes)) {
+            return result;
+          }
+          this.pendingDirectorySync = true;
           atomicJsonSerialized(this.file, serialized);
+          this.pendingDirectorySync = false;
           return result;
         } finally {
           release();

@@ -44,7 +44,7 @@ test("retained output survives restart but never crosses chat, authority, tool, 
       ["chat-a", scope, new Set(["read_file"])],
     ] as const)
       await assert.rejects(reopened.read(chat, authority, tools, handle, 0, 8_000), /unavailable/u);
-    assert.equal((await stat(join(root, "tool-output-spills.json"))).mode & 0o777, 0o600);
+    assert.equal((await stat(join(root, "tool-output-spills-v2.json"))).mode & 0o777, 0o600);
     await assert.rejects(store.read("chat-a", scope, new Set(["run_command"]), "../secret", 0, 1));
     await assert.rejects(store.read("chat-a", scope, new Set(["run_command"]), handle, 0, 8_001));
     await assert.rejects(
@@ -63,7 +63,10 @@ test("retained output survives restart but never crosses chat, authority, tool, 
       /unavailable/u,
     );
     await reopened.pruneExpired();
-    assert.deepEqual(JSON.parse(await readFile(join(root, "tool-output-spills.json"), "utf8")), []);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(root, "tool-output-spills-v2.json"), "utf8")),
+      [],
+    );
     now = 1_000;
     await reopened.deleteByChat("chat-a");
     await assert.rejects(
@@ -204,7 +207,9 @@ test("global retention is bounded and non-source tool executions cannot spill pr
       store.read("a", scope, new Set(["run_command"]), first, 0, 1),
       /unavailable/u,
     );
-    const records = JSON.parse(await readFile(join(root, "tool-output-spills.json"), "utf8")) as {
+    const records = JSON.parse(
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
+    ) as {
       handle: string;
       length: number;
       text?: string;
@@ -213,7 +218,7 @@ test("global retention is bounded and non-source tool executions cannot spill pr
     assert.equal(
       records.every((row) => row.text === undefined),
       true,
-      "payload text must live in per-handle blob files rather than the rewritten index",
+      "payload text must live in per-handle blob files rather than the rewritten v2 index",
     );
     await assert.rejects(
       stat(join(root, "tool-output-spills-blobs", `${first}.txt`)),
@@ -244,7 +249,7 @@ test("global retention is bounded and non-source tool executions cannot spill pr
     const result = await tools[0]!.execute("child", {});
     assert.match(JSON.stringify(result.content), /no retained output/u);
     assert.doesNotMatch(
-      await readFile(join(root, "tool-output-spills.json"), "utf8"),
+      await readFile(join(root, "tool-output-spills-v2.json"), "utf8"),
       /private-child/u,
     );
     const mcp = await executeMcpAgentTool(async () => ({
@@ -596,7 +601,8 @@ test("ToolOutputStore reads legacy inline entries, sweeps orphan blobs, and reje
       /legacy inline output/u,
     );
 
-    // Putting a new large output keeps the index tiny while storing payload in its own blob.
+    // Putting a new large output keeps the v2 index tiny while storing payload in its own blob
+    // and leaving the legacy v1 file strictly v1-compatible (inline text only).
     const nextHandle = await store.put(
       "chat-legacy",
       scope,
@@ -604,8 +610,14 @@ test("ToolOutputStore reads legacy inline entries, sweeps orphan blobs, and reje
       "A".repeat(100_000),
       () => true,
     );
-    const indexSize = (await stat(join(root, "tool-output-spills.json"))).size;
-    assert.ok(indexSize < 2_000, `expected small index, got ${indexSize} bytes`);
+    const indexSize = (await stat(join(root, "tool-output-spills-v2.json"))).size;
+    assert.ok(indexSize < 2_000, `expected small v2 index, got ${indexSize} bytes`);
+    const legacyDisk = JSON.parse(
+      await readFile(join(root, "tool-output-spills.json"), "utf8"),
+    ) as Array<{ handle: string; text?: string; length?: number }>;
+    assert.equal(legacyDisk.length, 1);
+    assert.equal(legacyDisk[0]?.text, "legacy inline output");
+    assert.equal(legacyDisk[0]?.length, undefined);
 
     // An orphan blob left from a crash is cleaned up on pruneExpired().
     const orphanHandle = "22222222-2222-4222-8222-222222222222";

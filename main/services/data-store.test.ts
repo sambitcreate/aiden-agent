@@ -241,3 +241,61 @@ test("DataStore with fsync: false writes atomically without directory fsyncs", a
   assert.equal(dirSyncs, 0);
   assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { ok: true });
 });
+
+test("DataStore.update does not elide when mode is permissive, disk was altered, or directory fsync failed", async (t) => {
+  const root = await temporaryDirectory(t, "aiden-data-store-elide-safety-");
+  const file = path.join(root, "private.json");
+  let failSync = false;
+  let dirSyncs = 0;
+  const store = new DataStore<{ count: number }>("private.json", { count: 0 }, () => root, {
+    compact: true,
+    fileMode: 0o600,
+    reloadBeforeWrite: false,
+    syncDirectory: async () => {
+      dirSyncs += 1;
+      if (failSync) throw new Error("synthetic directory sync failure");
+    },
+  });
+
+  await store.update((draft) => {
+    draft.count = 1;
+  });
+  assert.equal(dirSyncs, 1);
+
+  // 1. Permissive file mode must be re-hardened instead of elided.
+  await fs.chmod(file, 0o644);
+  await store.update(() => undefined);
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600, "permissive file must be re-hardened");
+  assert.equal(dirSyncs, 2);
+
+  // 2. Externally edited file must be restored when reloadBeforeWrite is false.
+  await fs.writeFile(file, '{"count":9}\n', { mode: 0o600 });
+  await store.update(() => undefined);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1 });
+  assert.equal(dirSyncs, 3);
+
+  // 3. Externally deleted file must be recreated instead of elided.
+  await fs.rm(file);
+  await store.update(() => undefined);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")), { count: 1 });
+  assert.equal(dirSyncs, 4);
+
+  // 4. Failed post-rename syncDirectory must be retried on the next byte-identical write.
+  failSync = true;
+  await assert.rejects(
+    store.update((draft) => {
+      draft.count = 2;
+    }),
+    /synthetic directory sync failure/u,
+  );
+  assert.equal(dirSyncs, 5);
+  failSync = false;
+  await store.update(() => undefined);
+  assert.equal(dirSyncs, 6, "pending directory fsync must be retried on identical write");
+
+  // 5. Subsequent truly identical healthy write elides again.
+  const healthyIno = (await fs.stat(file)).ino;
+  await store.update(() => undefined);
+  assert.equal((await fs.stat(file)).ino, healthyIno);
+  assert.equal(dirSyncs, 6);
+});

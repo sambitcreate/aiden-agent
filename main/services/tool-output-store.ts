@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { createSerialQueue } from "../shared/serial-queue.js";
 import { DataStore } from "./data-store.js";
 import { writeFileAtomic } from "./durable-fs.js";
 import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
@@ -13,20 +14,29 @@ const RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 const HANDLE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const HASH = /^[0-9a-f]{64}$/u;
 
-interface StoredOutput {
+function v2FilenameFor(filename: string): string {
+  return filename.endsWith(".json")
+    ? `${filename.slice(0, -".json".length)}-v2.json`
+    : `${filename}-v2.json`;
+}
+
+interface LegacyStoredOutput {
   handle: string;
   chat: string;
   scope: string;
   tool: string;
-  /** Character length of the retained text (external blob records). */
-  length?: number;
-  /** Legacy inline text retained for backward-compatible reads of pre-externalized files. */
-  text?: string;
+  text: string;
   createdAt: number;
 }
 
-function rowLength(row: StoredOutput): number {
-  return row.text !== undefined ? row.text.length : (row.length ?? 0);
+interface V2StoredOutput {
+  handle: string;
+  chat: string;
+  scope: string;
+  tool: string;
+  /** Character length of the retained text stored in `<stem>-blobs/<handle>.txt`. */
+  length: number;
+  createdAt: number;
 }
 
 export function toolOutputScope(value: unknown): string {
@@ -51,11 +61,11 @@ export async function toolOutputCredentialFingerprint(root: string): Promise<str
   );
 }
 
-function normalize(value: unknown): StoredOutput[] {
+function normalizeLegacy(value: unknown): LegacyStoredOutput[] {
   if (!Array.isArray(value) || value.length > MAX_RECORDS) return [];
   let total = 0;
   const seen = new Set<string>();
-  return value.filter((entry): entry is StoredOutput => {
+  return value.filter((entry): entry is LegacyStoredOutput => {
     if (
       !entry ||
       typeof entry !== "object" ||
@@ -64,27 +74,45 @@ function normalize(value: unknown): StoredOutput[] {
       !HASH.test(entry.scope) ||
       typeof entry.tool !== "string" ||
       entry.tool.length > 160 ||
+      typeof entry.text !== "string" ||
+      entry.text.length > MAX_STORED_TOOL_OUTPUT_CHARS ||
       !Number.isSafeInteger(entry.createdAt) ||
       entry.createdAt < 0 ||
       seen.has(entry.handle)
     ) {
       return false;
     }
-    let chars: number;
-    if (typeof entry.text === "string") {
-      if (entry.text.length > MAX_STORED_TOOL_OUTPUT_CHARS) return false;
-      chars = entry.text.length;
-    } else if (
-      entry.text === undefined &&
-      Number.isSafeInteger(entry.length) &&
-      entry.length >= 0 &&
-      entry.length <= MAX_STORED_TOOL_OUTPUT_CHARS
+    total += entry.text.length;
+    if (total > MAX_TOTAL_CHARS) return false;
+    seen.add(entry.handle);
+    return true;
+  });
+}
+
+function normalizeV2(value: unknown): V2StoredOutput[] {
+  if (!Array.isArray(value) || value.length > MAX_RECORDS) return [];
+  let total = 0;
+  const seen = new Set<string>();
+  return value.filter((entry): entry is V2StoredOutput => {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      !HANDLE.test(entry.handle) ||
+      !HASH.test(entry.chat) ||
+      !HASH.test(entry.scope) ||
+      typeof entry.tool !== "string" ||
+      entry.tool.length > 160 ||
+      entry.text !== undefined ||
+      !Number.isSafeInteger(entry.length) ||
+      entry.length < 0 ||
+      entry.length > MAX_STORED_TOOL_OUTPUT_CHARS ||
+      !Number.isSafeInteger(entry.createdAt) ||
+      entry.createdAt < 0 ||
+      seen.has(entry.handle)
     ) {
-      chars = entry.length;
-    } else {
       return false;
     }
-    total += chars;
+    total += entry.length;
     if (total > MAX_TOTAL_CHARS) return false;
     seen.add(entry.handle);
     return true;
@@ -93,7 +121,14 @@ function normalize(value: unknown): StoredOutput[] {
 
 /** Private bounded text snapshots. Handles carry no authority without their host scope. */
 export class ToolOutputStore {
-  private readonly data: DataStore<StoredOutput[]>;
+  /**
+   * Legacy inline-text index kept strictly v1-compatible so older builds still
+   * read pre-upgrade spills after a downgrade. New spills write exclusively to
+   * the v2 blob-backed sidecar index (`<stem>-v2.json` + `<stem>-blobs/`).
+   */
+  private readonly legacyData: DataStore<LegacyStoredOutput[]>;
+  private readonly data: DataStore<V2StoredOutput[]>;
+  private readonly indexQueue = createSerialQueue();
   private readonly stagingHandles = new Set<string>();
 
   constructor(
@@ -101,16 +136,22 @@ export class ToolOutputStore {
     private readonly now = Date.now,
     filename = "tool-output-spills.json",
   ) {
-    this.data = new DataStore(filename, [], root, {
+    this.legacyData = new DataStore(filename, [], root, {
       fileMode: 0o600,
       compact: true,
       maxBytes: 32_000_000,
-      normalize,
+      normalize: normalizeLegacy,
+    });
+    this.data = new DataStore(v2FilenameFor(filename), [], root, {
+      fileMode: 0o600,
+      compact: true,
+      maxBytes: 32_000_000,
+      normalize: normalizeV2,
     });
   }
 
   private async blobDir(): Promise<string> {
-    const indexPath = await this.data.path();
+    const indexPath = await this.legacyData.path();
     const stem = basename(indexPath, ".json");
     const dir = join(dirname(indexPath), `${stem}-blobs`);
     try {
@@ -187,37 +228,69 @@ export class ToolOutputStore {
     let evictedHandles: string[] = [];
     try {
       // Write the payload once to its own immutable private file so later puts
-      // only rewrite the small metadata index instead of up to 4M chars.
+      // only rewrite the small v2 metadata index instead of up to 4M chars.
       await writeFileAtomic(target, text, {
         mode: 0o600,
         mkdirMode: 0o700,
         exclusive: true,
       });
-      await this.data.update((rows) => {
-        const cutoff = this.now() - RETENTION_MS;
-        const retained: StoredOutput[] = [];
-        const removed: string[] = [];
-        for (const row of rows) {
-          if (row.createdAt > cutoff && row.createdAt <= this.now()) retained.push(row);
-          else removed.push(row.handle);
+      await this.indexQueue.run(async () => {
+        if (!isCurrent()) throw new Error("The renderer document is no longer active.");
+        const now = this.now();
+        const cutoff = now - RETENTION_MS;
+        const legacyRows = await this.legacyData.load();
+        const retainedLegacy = legacyRows.filter(
+          (row) => row.createdAt > cutoff && row.createdAt <= now,
+        );
+        let legacyChanged = retainedLegacy.length !== legacyRows.length;
+
+        await this.data.update((rows) => {
+          const retainedV2: V2StoredOutput[] = [];
+          const removedV2: string[] = [];
+          for (const row of rows) {
+            if (row.createdAt > cutoff && row.createdAt <= now) retainedV2.push(row);
+            else removedV2.push(row.handle);
+          }
+          let totalChars =
+            retainedLegacy.reduce((sum, row) => sum + row.text.length, 0) +
+            retainedV2.reduce((sum, row) => sum + row.length, 0);
+          while (
+            retainedLegacy.length + retainedV2.length >= MAX_RECORDS ||
+            totalChars + text.length > MAX_TOTAL_CHARS
+          ) {
+            const oldestLegacy = retainedLegacy[0];
+            const oldestV2 = retainedV2[0];
+            if (oldestLegacy && (!oldestV2 || oldestLegacy.createdAt <= oldestV2.createdAt)) {
+              retainedLegacy.shift();
+              totalChars -= oldestLegacy.text.length;
+              legacyChanged = true;
+            } else if (oldestV2) {
+              retainedV2.shift();
+              totalChars -= oldestV2.length;
+              removedV2.push(oldestV2.handle);
+            } else {
+              break;
+            }
+          }
+          retainedV2.push({
+            handle,
+            chat: toolOutputScope(chatId),
+            scope,
+            tool,
+            length: text.length,
+            createdAt: now,
+          });
+          rows.splice(0, rows.length, ...retainedV2);
+          evictedHandles = removedV2;
+        }, isCurrent);
+
+        if (legacyChanged) {
+          await this.legacyData.update((rows) => {
+            const keep = new Set(retainedLegacy.map((row) => row.handle));
+            rows.splice(0, rows.length, ...rows.filter((row) => keep.has(row.handle)));
+          });
         }
-        let total = retained.reduce((sum, row) => sum + rowLength(row), 0);
-        while (retained.length >= MAX_RECORDS || total + text.length > MAX_TOTAL_CHARS) {
-          const evicted = retained.shift()!;
-          total -= rowLength(evicted);
-          removed.push(evicted.handle);
-        }
-        retained.push({
-          handle,
-          chat: toolOutputScope(chatId),
-          scope,
-          tool,
-          length: text.length,
-          createdAt: this.now(),
-        });
-        rows.splice(0, rows.length, ...retained);
-        evictedHandles = removed;
-      }, isCurrent);
+      });
     } catch (error) {
       await fs.rm(target, { force: true }).catch(() => undefined);
       throw error;
@@ -245,20 +318,25 @@ export class ToolOutputStore {
       length > 8_000
     )
       throw new Error("Invalid output window.");
-    const row = (await this.data.load()).find(
-      (item) =>
-        item.handle === handle &&
-        item.chat === toolOutputScope(chatId) &&
-        item.scope === scope &&
-        tools.has(item.tool) &&
-        item.createdAt > this.now() - RETENTION_MS &&
-        item.createdAt <= this.now(),
-    );
-    if (!row) throw new Error("This output is unavailable or its access has changed.");
+    const hashedChat = toolOutputScope(chatId);
+    const now = this.now();
+    const matches = (item: {
+      handle: string;
+      chat: string;
+      scope: string;
+      tool: string;
+      createdAt: number;
+    }) =>
+      item.handle === handle &&
+      item.chat === hashedChat &&
+      item.scope === scope &&
+      tools.has(item.tool) &&
+      item.createdAt > now - RETENTION_MS &&
+      item.createdAt <= now;
+
+    const v2Row = (await this.data.load()).find(matches);
     let text: string;
-    if (row.text !== undefined) {
-      text = row.text;
-    } else {
+    if (v2Row) {
       try {
         text = decodeUtf8(
           await readRegularFile(await this.blobPath(handle), MAX_STORED_TOOL_OUTPUT_BYTES),
@@ -266,64 +344,60 @@ export class ToolOutputStore {
       } catch {
         throw new Error("This output is unavailable or its access has changed.");
       }
-      if (row.length !== undefined && text.length !== row.length) {
+      if (text.length !== v2Row.length) {
         throw new Error("This output is unavailable or its access has changed.");
       }
+    } else {
+      const legacyRow = (await this.legacyData.load()).find(matches);
+      if (!legacyRow) throw new Error("This output is unavailable or its access has changed.");
+      text = legacyRow.text;
     }
     if (offset > text.length) throw new Error("Output offset exceeds retained text.");
     const end = Math.min(text.length, offset + length);
     return `Retained output characters ${offset}–${end} of ${text.length}:\n${text.slice(offset, end)}`;
   }
 
-  async deleteByChat(chatId: string): Promise<void> {
-    const chat = toolOutputScope(chatId);
+  private async filterRows(
+    keepRow: (row: { chat: string; createdAt: number }, cutoff: number, now: number) => boolean,
+  ): Promise<void> {
     let removed: string[] = [];
-    await this.data.update((rows) => {
-      const kept: StoredOutput[] = [];
-      const dropped: string[] = [];
-      for (const row of rows) {
-        if (row.chat !== chat && row.createdAt > this.now() - RETENTION_MS) kept.push(row);
-        else dropped.push(row.handle);
+    await this.indexQueue.run(async () => {
+      const now = this.now();
+      const cutoff = now - RETENTION_MS;
+      await this.data.update((rows) => {
+        const kept: V2StoredOutput[] = [];
+        const dropped: string[] = [];
+        for (const row of rows) {
+          if (keepRow(row, cutoff, now)) kept.push(row);
+          else dropped.push(row.handle);
+        }
+        rows.splice(0, rows.length, ...kept);
+        removed = dropped;
+      });
+      const legacyRows = await this.legacyData.load();
+      if (legacyRows.some((row) => !keepRow(row, cutoff, now))) {
+        await this.legacyData.update((rows) => {
+          const kept = rows.filter((row) => keepRow(row, cutoff, now));
+          rows.splice(0, rows.length, ...kept);
+        });
       }
-      rows.splice(0, rows.length, ...kept);
-      removed = dropped;
     });
     await this.removeBlobs(removed);
     await this.sweepOrphanBlobs();
+  }
+
+  async deleteByChat(chatId: string): Promise<void> {
+    const chat = toolOutputScope(chatId);
+    await this.filterRows((row, cutoff) => row.chat !== chat && row.createdAt > cutoff);
   }
 
   async reconcileChats(validChatIds: ReadonlySet<string>): Promise<void> {
     const valid = new Set([...validChatIds].map((id) => toolOutputScope(id)));
-    let removed: string[] = [];
-    await this.data.update((rows) => {
-      const retained: StoredOutput[] = [];
-      const dropped: string[] = [];
-      for (const row of rows) {
-        if (valid.has(row.chat) && row.createdAt > this.now() - RETENTION_MS) retained.push(row);
-        else dropped.push(row.handle);
-      }
-      rows.splice(0, rows.length, ...retained);
-      removed = dropped;
-    });
-    await this.removeBlobs(removed);
-    await this.sweepOrphanBlobs();
+    await this.filterRows((row, cutoff) => valid.has(row.chat) && row.createdAt > cutoff);
   }
 
   async pruneExpired(): Promise<void> {
-    let removed: string[] = [];
-    await this.data.update((rows) => {
-      const kept: StoredOutput[] = [];
-      const dropped: string[] = [];
-      for (const row of rows) {
-        if (row.createdAt > this.now() - RETENTION_MS && row.createdAt <= this.now())
-          kept.push(row);
-        else dropped.push(row.handle);
-      }
-      rows.splice(0, rows.length, ...kept);
-      removed = dropped;
-    });
-    await this.removeBlobs(removed);
-    await this.sweepOrphanBlobs();
+    await this.filterRows((row, cutoff, now) => row.createdAt > cutoff && row.createdAt <= now);
   }
 }
 

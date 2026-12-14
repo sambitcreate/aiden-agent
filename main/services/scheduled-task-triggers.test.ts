@@ -2218,3 +2218,99 @@ test("setConnectorSource clears coalesced no_change watch timestamps so the new 
   assert.notEqual(reset?.watch?.nextCheckAt, t + 900_000);
   link.triggers.stop();
 });
+
+test("trigger store ephemeral watch checks respect guard order, never mask external updates, and persist on flush()", async () => {
+  const link = linkHarness({
+    kind: "watch",
+    source: { type: "url", url: "https://example.com/status" },
+    everyMinutes: 5,
+  });
+  await link.store.all();
+  let t = 1_700_000_000_000;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: {
+        failures: 0,
+        hash: "h1",
+        lastResult: "no_change",
+        lastCheckAt: t,
+        nextCheckAt: t + 15_000,
+      },
+    },
+    result: undefined,
+  }));
+
+  // 1. assertCurrent() runs BEFORE beforePublish() after an async change() callback.
+  link.advance(15_000);
+  t += 15_000;
+  let beforePublishCalled = false;
+  let current = true;
+  await assert.rejects(
+    link.store.mutate(
+      "task-1",
+      "task-1",
+      async (routine) => {
+        current = false;
+        return {
+          next: {
+            ...routine,
+            watch: { ...routine.watch!, lastCheckAt: t, nextCheckAt: t + 15_000 },
+          },
+          result: undefined,
+        };
+      },
+      {
+        assertCurrent: () => {
+          if (!current) throw new Error("stale-trigger-guard");
+        },
+        beforePublish: async () => {
+          beforePublishCalled = true;
+        },
+      },
+    ),
+    /stale-trigger-guard/u,
+  );
+  assert.equal(beforePublishCalled, false);
+
+  // 2. Coalesced heartbeat is written to persistence when flush() is called on shutdown.
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: { ...routine.watch!, lastCheckAt: t, nextCheckAt: t + 15_000 },
+    },
+    result: undefined,
+  }));
+  const persistedBeforeFlush = (
+    link.persistence.snapshot() as { tasks: Record<string, { watch?: { lastCheckAt?: number } }> }
+  ).tasks["task-1"]?.watch?.lastCheckAt;
+  assert.equal(persistedBeforeFlush, t - 15_000);
+  await link.store.flush();
+  const persistedAfterFlush = (
+    link.persistence.snapshot() as { tasks: Record<string, { watch?: { lastCheckAt?: number } }> }
+  ).tasks["task-1"]?.watch?.lastCheckAt;
+  assert.equal(persistedAfterFlush, t);
+
+  // 3. Newer persisted/external timestamps are never masked by a stale overlay.
+  link.advance(15_000);
+  t += 15_000;
+  await link.store.mutate("task-1", "task-1", (routine) => ({
+    next: {
+      ...routine,
+      watch: { ...routine.watch!, lastCheckAt: t, nextCheckAt: t + 15_000 },
+    },
+    result: undefined,
+  }));
+  const externalTime = t + 60_000;
+  await link.persistence.update((draft) => {
+    const tasks = (draft as { tasks: Record<string, { watch?: Record<string, unknown> }> }).tasks;
+    tasks["task-1"]!.watch = {
+      ...tasks["task-1"]!.watch!,
+      lastCheckAt: externalTime,
+      nextCheckAt: externalTime + 15_000,
+    };
+  });
+  const [observed] = await link.store.list("task-1");
+  assert.equal(observed?.watch?.lastCheckAt, externalTime);
+  link.triggers.stop();
+});

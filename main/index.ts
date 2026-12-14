@@ -631,6 +631,8 @@ const SHUTDOWN_BUDGET_MS = {
   botIngress: 5_500,
   botRuntime: 5_000,
   subagentRunStore: 3_000,
+  piRuntimeEffects: 2_000,
+  scheduledTaskTriggers: 1_500,
   terminalHistory: 2_000,
   // ImageRunCoordinator.shutdown(): 1.5 s for in-flight requests to settle, then up to
   // 3 s for background auto-saves to finish before the run ledger closes.
@@ -689,6 +691,8 @@ const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.computerUseStatus,
     b.botIngress + b.botRuntime + b.subagentConversations,
     b.subagentRunStore,
+    b.piRuntimeEffects,
+    b.scheduledTaskTriggers,
     b.terminalHistory,
     b.imageRuns + b.studioAssets,
     b.browser,
@@ -1020,6 +1024,24 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
           await loadedRunStore.flush();
           await loadedRunStore.close();
         },
+      );
+    })(),
+    (async () => {
+      await settleShutdownStep(
+        "main",
+        "Pi runtime effects",
+        SHUTDOWN_BUDGET_MS.piRuntimeEffects,
+        () => piRuntimeEffectStore.close(),
+      );
+    })(),
+    (async () => {
+      const loadedTriggers = peekLoadedSubsystem("scheduledTaskTriggers");
+      if (!loadedTriggers) return;
+      await settleShutdownStep(
+        "schedule",
+        "Scheduled task triggers",
+        SHUTDOWN_BUDGET_MS.scheduledTaskTriggers,
+        () => loadedTriggers.flushScheduledTaskTriggers(),
       );
     })(),
     (async () => {

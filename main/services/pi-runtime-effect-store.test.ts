@@ -1,6 +1,6 @@
 import { toolOutputScope } from "./tool-output-store.js";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -1306,5 +1306,260 @@ test("WAL replay ignores torn multi-byte UTF-8 tails, rejects non-monotonic revi
     assert.ok((await stat(walPath)).size > 0);
     await clean.deleteChat("chat-already-pruned");
     await assert.rejects(stat(walPath), { code: "ENOENT" });
+  });
+});
+
+test("close() compacts uncompacted WAL entries into the base snapshot and removes the WAL file", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 100);
+    await store.initialize();
+    const op = operation("op-close", "chat-close");
+    await store.startOperation(op);
+    const eff = effect(op, "eff-close");
+    await store.prepareEffect(eff);
+    await store.markEffectDispatchStarted(effectOwner(eff));
+    await store.finishEffect({
+      ...effectOwner(eff),
+      state: "completed",
+      terminalDigest: piRuntimeTerminalDigest("ok"),
+    });
+    await store.finishOperation(op.operationId, "completed");
+
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    const snapshotPath = path.join(directory, STORE_NAME);
+    assert.ok((await stat(walPath)).size > 0);
+
+    await store.close();
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+    const snapshot = parseDurablePiRuntimeEffectDatabase(
+      JSON.parse(await readFile(snapshotPath, "utf8")),
+    );
+    assert.ok(snapshot);
+    assert.equal(snapshot.operations.find((o) => o.operationId === "op-close")?.state, "completed");
+    assert.equal(snapshot.effects.find((e) => e.effectId === "eff-close")?.state, "completed");
+  });
+});
+
+test("post-WAL-append syncDirectory failure keeps state consistent and recovers cleanly on next mutation or restart", async () => {
+  await withTempDirectory(async (directory) => {
+    let failSync = true;
+    let failWalAppend = false;
+    let clock = 100;
+    const store = new PiRuntimeEffectStore({
+      root: () => directory,
+      now: () => clock++,
+      syncDirectory: async () => {
+        if (failSync) throw new Error("simulated dir sync failure");
+      },
+      beforeWalAppend: () => {
+        if (failWalAppend) throw new Error("simulated wal append failure");
+      },
+    });
+    await store.initialize();
+    const op = operation("op-sync", "chat-sync");
+    // First WAL append succeeds on disk, then syncDirectory throws.
+    await assert.rejects(() => store.startOperation(op), /simulated dir sync failure/u);
+
+    // State already reflects the committed WAL append, and the next mutation compacts cleanly.
+    failSync = false;
+    const eff = effect(op, "eff-sync");
+    await store.prepareEffect(eff);
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+
+    // WAL-path terminal persistence failure exercises localUnknown and recovery.
+    await store.markEffectDispatchStarted(effectOwner(eff));
+    failWalAppend = true;
+    await assert.rejects(
+      () =>
+        store.finishEffect({
+          ...effectOwner(eff),
+          state: "completed",
+          terminalDigest: piRuntimeTerminalDigest("wal-fail"),
+        }),
+      /simulated wal append failure/u,
+    );
+    assert.equal((await store.getEffect(effectOwner(eff)))?.state, "unknown");
+    failWalAppend = false;
+    const recovered = await store.markRecoveryRecorded(effectOwner(eff));
+    assert.equal(recovered.state, "unknown");
+    assert.ok(recovered.recoveryRecordedAt !== undefined);
+
+    const reopened = makeStore(directory, 500);
+    await reopened.initialize();
+    assert.equal((await reopened.getEffect(effectOwner(eff)))?.state, "unknown");
+    assert.ok((await reopened.getEffect(effectOwner(eff)))?.recoveryRecordedAt !== undefined);
+  });
+});
+
+test("deleteChat and reconcileChats propagate WAL removal and syncDirectory errors under strictDelete", async () => {
+  await withTempDirectory(async (directory) => {
+    let failRemove = false;
+    let failSync = false;
+    let clock = 100;
+    const store = new PiRuntimeEffectStore({
+      root: () => directory,
+      now: () => clock++,
+      removeWalFile: async (target) => {
+        if (failRemove) throw new Error("simulated wal rm failure");
+        await rm(target, { force: true });
+      },
+      syncDirectory: async () => {
+        if (failSync) throw new Error("simulated strict sync failure");
+      },
+    });
+    await store.initialize();
+    const op = operation("op-del", "chat-del");
+    await store.startOperation(op);
+    await store.finishOperation(op.operationId, "completed");
+
+    failRemove = true;
+    await assert.rejects(() => store.deleteChat("chat-del"), /simulated wal rm failure/u);
+    failRemove = false;
+
+    failSync = true;
+    await assert.rejects(() => store.reconcileChats(new Set()), /simulated strict sync failure/u);
+    failSync = false;
+
+    await store.deleteChat("chat-del");
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+  });
+});
+
+test("WAL open refuses hard-linked files and re-hardens permissive modes on subsequent appends", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory, 100);
+    await store.initialize();
+    const op = operation("op-harden", "chat-harden");
+    await store.startOperation(op);
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    assert.equal((await stat(walPath)).mode & 0o777, 0o600);
+
+    // Loosening permissions after the first append must be re-hardened on the next append.
+    await chmod(walPath, 0o644);
+    const eff1 = effect(op, "eff-h1");
+    await store.prepareEffect(eff1);
+    assert.equal((await stat(walPath)).mode & 0o777, 0o600);
+
+    // Hard-linking the WAL must be rejected without modifying the linked file.
+    const alias = path.join(directory, "wal-hardlink");
+    await link(walPath, alias);
+    const beforeBytes = await readFile(alias, "utf8");
+    await assert.rejects(
+      () => store.markEffectDispatchStarted(effectOwner(eff1)),
+      /Invalid Pi runtime effect WAL file/u,
+    );
+    assert.equal(await readFile(alias, "utf8"), beforeBytes);
+    await rm(alias, { force: true });
+  });
+});
+
+test("terminal and recovery transitions prune prunable history so compaction never wedges past MAX_STORE_BYTES", async () => {
+  await withTempDirectory(async (directory) => {
+    // Seed a snapshot near MAX_STORE_BYTES holding prunable terminal ops plus an active op
+    // so recovery and acknowledgement transitions prune instead of wedging compaction.
+    const bigPayload = "x".repeat(48 * 1024);
+    const snapshotArgs = snapshotPiRuntimeEffectArguments({ payload: bigPayload });
+    const operations: DurablePiRuntimeOperation[] = [];
+    const effects: DurablePiRuntimeEffect[] = [];
+    for (let i = 0; i < 160; i += 1) {
+      const opId = `op-old-${String(i).padStart(3, "0")}`;
+      operations.push({
+        version: 1,
+        operationId: opId,
+        runId: `run-old-${i}`,
+        sessionId: `session-old-${i}`,
+        chatId: `chat-old-${i}`,
+        lane: "foreground",
+        contributionRevision: 1,
+        state: "completed",
+        startedAt: 10 + i,
+        updatedAt: 20 + i,
+      });
+      effects.push({
+        version: 1,
+        effectId: `eff-old-${String(i).padStart(3, "0")}`,
+        operationId: opId,
+        runId: `run-old-${i}`,
+        sessionId: `session-old-${i}`,
+        chatId: `chat-old-${i}`,
+        lane: "foreground",
+        turnId: "turn-1",
+        toolCallId: `call-old-${i}`,
+        toolName: "read_file",
+        replay: "safe",
+        state: "completed",
+        argumentDigest: snapshotArgs.digest,
+        arguments: snapshotArgs.value,
+        preparedAt: 10 + i,
+        updatedAt: 20 + i,
+        terminalDigest: piRuntimeTerminalDigest(`old-${i}`),
+        recoveryRecordedAt: 25 + i,
+      });
+    }
+    const activeOp: DurablePiRuntimeOperation = {
+      version: 1,
+      operationId: "op-active",
+      runId: "run-active",
+      sessionId: "session-active",
+      chatId: "chat-active",
+      lane: "foreground",
+      contributionRevision: 1,
+      state: "running",
+      startedAt: 500,
+      updatedAt: 500,
+    };
+    const activeEffect: DurablePiRuntimeEffect = {
+      version: 1,
+      effectId: "eff-active",
+      operationId: "op-active",
+      runId: "run-active",
+      sessionId: "session-active",
+      chatId: "chat-active",
+      lane: "foreground",
+      turnId: "turn-1",
+      toolCallId: "call-active",
+      toolName: "read_file",
+      replay: "safe",
+      state: "dispatch_started",
+      argumentDigest: snapshotArgs.digest,
+      arguments: snapshotArgs.value,
+      preparedAt: 500,
+      updatedAt: 500,
+    };
+    operations.push(activeOp);
+    effects.push(activeEffect);
+    const seed: DurablePiRuntimeEffectDatabase = {
+      version: 1,
+      revision: 1,
+      operations,
+      effects,
+    };
+    const seedBytes = Buffer.byteLength(`${JSON.stringify(seed)}\n`, "utf8");
+    assert.ok(seedBytes > 7.5 * 1024 * 1024 && seedBytes < 8 * 1024 * 1024);
+    await writeFile(path.join(directory, STORE_NAME), `${JSON.stringify(seed)}\n`, { mode: 0o600 });
+
+    const store = makeStore(directory, 1_000);
+    await store.initialize();
+    await store.acknowledgeChatEffectsDurable("chat-active");
+    await store.close();
+    const afterStat = await stat(path.join(directory, STORE_NAME));
+    assert.ok(afterStat.size <= 8 * 1024 * 1024);
+
+    // Fresh store loads cleanly without wedging on MAX_STORE_BYTES.
+    const reopened = makeStore(directory, 2_000);
+    await reopened.initialize();
+    assert.equal(
+      (
+        await reopened.getEffect({
+          effectId: "eff-active",
+          operationId: "op-active",
+          runId: "run-active",
+          chatId: "chat-active",
+        })
+      )?.recoveryRecordedAt !== undefined,
+      true,
+    );
   });
 });

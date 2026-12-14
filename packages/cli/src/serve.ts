@@ -55,18 +55,29 @@ export async function serve(
   // whole process group; a foreground serve shares its group with the shell job.
   const detached = process.env[DETACHED_SERVE_ENV] === "1";
   delete process.env[DETACHED_SERVE_ENV];
+  // Only rotate serve.log in place when stdio was opened in O_APPEND mode by
+  // startDaemon or macOS launchd; foreground shell redirection (`> serve.log`)
+  // lacks O_APPEND, so truncating would leave the fd offset high and fill the
+  // log with sparse NUL bytes.
+  const managedAppendLog =
+    detached ||
+    (process.platform === "darwin" &&
+      process.env.XPC_SERVICE_NAME === "com.sambitcreate.aiden-agent.serve");
   const release = acquireLease(join(agentDir, "serve"), detached ? { detached: true } : undefined);
   const stopRecording = recordServeMcpGroups(agentDir);
-  rotateServeLogIfNeeded(agentDir, { copyTruncate: true });
-  const logRotationTimer = setInterval(
-    () => rotateServeLogIfNeeded(agentDir, { copyTruncate: true }),
-    5 * 60_000,
-  );
-  logRotationTimer.unref?.();
+  let logRotationTimer: ReturnType<typeof setInterval> | undefined;
+  if (managedAppendLog) {
+    rotateServeLogIfNeeded(agentDir, { copyTruncate: true, trustedAppend: true });
+    logRotationTimer = setInterval(
+      () => rotateServeLogIfNeeded(agentDir, { copyTruncate: true, trustedAppend: true }),
+      5 * 60_000,
+    );
+    logRotationTimer.unref?.();
+  }
   try {
     await serveOwned(agentDir, signal, options);
   } finally {
-    clearInterval(logRotationTimer);
+    if (logRotationTimer) clearInterval(logRotationTimer);
     stopRecording();
     release();
   }
