@@ -414,12 +414,19 @@ test("prepare, dispatch, and terminal writes are durable, minimal, and idempoten
       finished,
     );
 
-    const disk = JSON.parse(
-      await readFile(path.join(directory, STORE_NAME), "utf8"),
-    ) as DurablePiRuntimeEffectDatabase;
+    const snapshotPath = path.join(directory, STORE_NAME);
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    assert.equal((await stat(snapshotPath)).mode & 0o777, 0o600);
+    assert.equal((await stat(walPath)).mode & 0o777, 0o600);
+    assert.equal((await readFile(walPath, "utf8")).includes('"arguments"'), false);
+
+    // Reopening replays the WAL into a valid compacted base snapshot without arguments.
+    const reopened = makeStore(directory);
+    await reopened.initialize();
+    const disk = JSON.parse(await readFile(snapshotPath, "utf8")) as DurablePiRuntimeEffectDatabase;
     assert.equal(disk.effects[0]?.arguments, undefined);
     assert.ok(parseDurablePiRuntimeEffectDatabase(disk));
-    assert.equal((await stat(path.join(directory, STORE_NAME))).mode & 0o777, 0o600);
+    assert.equal((await stat(snapshotPath)).mode & 0o777, 0o600);
   });
 });
 
@@ -1127,5 +1134,177 @@ test("a recovery boundary carries what the caller knows a cut-off call already d
       /Your start call call-effect-start had already started \\"Docs\\" \(chat_id chat-9\)\./u,
     );
     assert.deepEqual(described, [["call-effect-start"]]);
+  });
+});
+
+test("WAL appends avoid rewriting the base snapshot per tool call, compact at threshold, and survive truncated tail lines", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory);
+    await store.initialize();
+    const op = operation("op-wal", "chat-wal");
+    await store.startOperation(op);
+    const snapshotPath = path.join(directory, STORE_NAME);
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    const initialIno = (await stat(snapshotPath)).ino;
+
+    // 20 tool calls = 60 transitions, all appended to WAL without rewriting base snapshot.
+    for (let i = 0; i < 20; i += 1) {
+      const input = effect(op, `eff-${i}`, {
+        replay: "safe",
+        toolName: "read",
+        arguments: { path: `/tmp/file-${i}`, idx: i },
+      });
+      await store.prepareEffect(input);
+      await store.markEffectDispatchStarted(effectOwner(input));
+      await store.finishEffect({
+        ...effectOwner(input),
+        state: "completed",
+        terminalDigest: piRuntimeTerminalDigest(`done-${i}`),
+      });
+    }
+    assert.equal(
+      (await stat(snapshotPath)).ino,
+      initialIno,
+      "base snapshot must not be rewritten on every tool call",
+    );
+    assert.ok((await stat(walPath)).size > 0);
+
+    // Simulate a torn partial trailing line from a sudden power cut; replay ignores it.
+    const existingWal = await readFile(walPath, "utf8");
+    await writeFile(walPath, `${existingWal}{"v":1,"op":"upsert_effect","truncated`, {
+      mode: 0o600,
+    });
+
+    const reopened = makeStore(directory);
+    await reopened.initialize();
+    assert.equal((await reopened.listEffectsByChat("chat-wal")).length, 20);
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+
+    // Batch recovery marks all 20 effects in a single WAL record.
+    const needsRecovery = await reopened.listEffectsNeedingRecoveryByChat("chat-wal");
+    assert.equal(needsRecovery.length, 20);
+    await reopened.markRecoveryRecordedBatch(
+      needsRecovery.map(({ effectId, operationId, runId, chatId }) => ({
+        effectId,
+        operationId,
+        runId,
+        chatId,
+      })),
+    );
+    assert.equal((await reopened.listEffectsNeedingRecoveryByChat("chat-wal")).length, 0);
+    const walLinesAfterBatch = (await readFile(walPath, "utf8")).trim().split("\n");
+    assert.equal(walLinesAfterBatch.length, 1, "batch recovery writes one WAL line");
+
+    // Deleting the chat compacts immediately and removes the WAL so deleted chat data does not linger.
+    await reopened.deleteChat("chat-wal");
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+    assert.equal((await readFile(snapshotPath, "utf8")).includes("chat-wal"), false);
+  });
+});
+
+test("corrupt complete WAL line fails closed and preserves both snapshot and WAL", async () => {
+  await withTempDirectory(async (directory) => {
+    const first = makeStore(directory);
+    await first.initialize();
+    await first.startOperation(operation("op-corrupt", "chat-corrupt"));
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    const validWal = await readFile(walPath, "utf8");
+    const corruptedWal = `${validWal}{"v":1,"op":"bad-record"}\n`;
+    await writeFile(walPath, corruptedWal, { mode: 0o600 });
+
+    const reopened = makeStore(directory);
+    await assert.rejects(reopened.initialize(), /unreadable/u);
+    assert.equal(await readFile(walPath, "utf8"), corruptedWal);
+  });
+});
+
+test("WAL auto-compacts past the 128-entry threshold and ignores stale WAL revisions on restart", async () => {
+  await withTempDirectory(async (directory) => {
+    const store = makeStore(directory);
+    await store.initialize();
+    const op = operation("op-compact", "chat-compact");
+    await store.startOperation(op);
+    const snapshotPath = path.join(directory, STORE_NAME);
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+    const initialIno = (await stat(snapshotPath)).ino;
+
+    // 45 tool calls = 135 WAL records (> 128 threshold) triggers automatic compaction.
+    for (let i = 0; i < 45; i += 1) {
+      const input = effect(op, `c-${i}`, { replay: "never", toolName: "write_file" });
+      await store.prepareEffect(input);
+      await store.markEffectDispatchStarted(effectOwner(input));
+      await store.finishEffect({
+        ...effectOwner(input),
+        state: "completed",
+        terminalDigest: piRuntimeTerminalDigest(`c-${i}`),
+      });
+    }
+    await store.finishOperation(op.operationId, "completed");
+    assert.notEqual((await stat(snapshotPath)).ino, initialIno, "compaction replaced snapshot");
+
+    // Reopen once to flush the final post-compaction WAL lines into the snapshot.
+    const compacted = makeStore(directory);
+    await compacted.initialize();
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+
+    // Simulate a crash between snapshot rename and stale WAL removal: a WAL line
+    // with an older revision must be ignored and cleaned up cleanly on restart.
+    const snapshot = JSON.parse(
+      await readFile(snapshotPath, "utf8"),
+    ) as DurablePiRuntimeEffectDatabase;
+    const staleLine = JSON.stringify({
+      v: 1,
+      op: "upsert_operation",
+      revision: 1,
+      operation: { ...snapshot.operations[0]!, state: "running" },
+    });
+    await writeFile(walPath, `${staleLine}\n`, { mode: 0o600 });
+
+    const reopened = makeStore(directory);
+    await reopened.initialize();
+    const ops = await reopened.listOperationsByChat("chat-compact");
+    assert.equal(ops[0]?.state, "completed", "stale WAL record must not overwrite newer snapshot");
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+  });
+});
+
+test("WAL replay ignores torn multi-byte UTF-8 tails, rejects non-monotonic revisions, and scrubs deleted chats even when WAL has lingering entries", async () => {
+  await withTempDirectory(async (directory) => {
+    const first = makeStore(directory);
+    await first.initialize();
+    const op = operation("op-utf8", "chat-utf8");
+    await first.startOperation(op);
+    const walPath = path.join(directory, "pi-runtime-effects.wal.jsonl");
+
+    // Append an incomplete 4-byte UTF-8 sequence (only 2 bytes of U+1F600) without newline.
+    const validWal = await readFile(walPath);
+    const tornTail = Buffer.concat([
+      validWal,
+      Buffer.from('{"v":1,"op":"upsert_effect","text":"', "utf8"),
+      Buffer.from([0xf0, 0x9f]),
+    ]);
+    await writeFile(walPath, tornTail, { mode: 0o600 });
+
+    const recovered = makeStore(directory);
+    await recovered.initialize();
+    assert.equal((await recovered.listOperationsByChat("chat-utf8")).length, 1);
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
+
+    // Non-monotonic WAL revisions fail closed.
+    const nextOp = operation("op-mono", "chat-mono");
+    await recovered.startOperation(nextOp);
+    const monoLine = (await readFile(walPath, "utf8")).trim();
+    await writeFile(walPath, `${monoLine}\n${monoLine}\n`, { mode: 0o600 });
+    const badStore = makeStore(directory);
+    await assert.rejects(badStore.initialize(), /unreadable/u);
+
+    // Repair WAL, finish op, then ensure deleteChat on an unrelated chat still compacts away any WAL.
+    await writeFile(walPath, `${monoLine}\n`, { mode: 0o600 });
+    const clean = makeStore(directory);
+    await clean.initialize();
+    await clean.startOperation(operation("op-other", "chat-other"));
+    assert.ok((await stat(walPath)).size > 0);
+    await clean.deleteChat("chat-already-pruned");
+    await assert.rejects(stat(walPath), { code: "ENOENT" });
   });
 });

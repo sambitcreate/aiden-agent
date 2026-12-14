@@ -1,3 +1,6 @@
+import { constants as fsConstants } from "node:fs";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import {
   PiVerificationStore,
   VERIFICATION_RETENTION_MS,
@@ -7,6 +10,9 @@ import {
 import { WorkflowEvidenceStore } from "./workflow-evidence-store.js";
 import { toolOutputScope } from "./tool-output-store.js";
 import { DataStore } from "./data-store.js";
+import { syncDirectory } from "./durable-fs.js";
+import { decodeUtf8, readRegularFile } from "./regular-file-read.js";
+import { createSerialQueue } from "../shared/serial-queue.js";
 import {
   MAX_PI_RUNTIME_EFFECTS,
   MAX_PI_RUNTIME_OPERATIONS,
@@ -14,8 +20,10 @@ import {
   emptyPiRuntimeEffectDatabase,
   isPiRuntimeEffectTerminal,
   isPiRuntimeOperationTerminal,
+  parseDurablePiRuntimeEffect,
   parseDurablePiRuntimeEffectDatabase,
   parseDurablePiRuntimeEffectOwner,
+  parseDurablePiRuntimeOperation,
   parseStartPiRuntimeOperationInput,
   isSafePiRuntimeIdentity,
   piRuntimeTerminalDigest,
@@ -33,6 +41,8 @@ import { piRuntimeReplayPolicy } from "./pi-runtime-tool.js";
 
 const MAX_STORE_BYTES = 8 * 1024 * 1024;
 const STORE_WRITE_HEADROOM_BYTES = 256 * 1024;
+const WAL_COMPACT_MAX_ENTRIES = 128;
+const WAL_COMPACT_MAX_BYTES = 256 * 1024;
 const STARTUP_CANCELLED = piRuntimeTerminalDigest("startup_cancelled_before_dispatch");
 const STARTUP_UNKNOWN = piRuntimeTerminalDigest("startup_never_replay_outcome_unknown");
 const STARTUP_INTERRUPTED = piRuntimeTerminalDigest("startup_safe_replay_not_resumed");
@@ -44,6 +54,190 @@ export interface PiRuntimeEffectStoreOptions {
   filename?: string;
   now?: () => number;
   dataStore?: DataStore<DurablePiRuntimeEffectDatabase>;
+}
+
+type PiEffectWalRecord =
+  | {
+      v: 1;
+      op: "upsert_operation";
+      revision: number;
+      operation: DurablePiRuntimeOperation;
+      prunedOperationIds?: string[];
+    }
+  | {
+      v: 1;
+      op: "upsert_effect";
+      revision: number;
+      effect: DurablePiRuntimeEffect;
+      prunedOperationIds?: string[];
+    }
+  | {
+      v: 1;
+      op: "upsert_effects";
+      revision: number;
+      effects: DurablePiRuntimeEffect[];
+    }
+  | {
+      v: 1;
+      op: "finish_operation";
+      revision: number;
+      operation: DurablePiRuntimeOperation;
+      effects?: DurablePiRuntimeEffect[];
+    };
+
+function parsePrunedIds(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_PI_RUNTIME_OPERATIONS ||
+    !value.every((id): id is string => typeof id === "string" && isSafePiRuntimeIdentity(id))
+  ) {
+    return undefined;
+  }
+  return value;
+}
+
+function hasAllowedKeys(row: Record<string, unknown>, allowed: readonly string[]): boolean {
+  const keys = Object.keys(row);
+  return keys.every((key) => allowed.includes(key));
+}
+
+function parseWalRecord(line: string): PiEffectWalRecord | undefined {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const row = raw as Record<string, unknown>;
+  if (row.v !== 1 || !Number.isSafeInteger(row.revision) || (row.revision as number) < 1) {
+    return undefined;
+  }
+  const revision = row.revision as number;
+  if (row.op === "upsert_operation") {
+    if (!hasAllowedKeys(row, ["v", "op", "revision", "operation", "prunedOperationIds"])) {
+      return undefined;
+    }
+    const operation = parseDurablePiRuntimeOperation(row.operation);
+    if (!operation) return undefined;
+    const prunedOperationIds = parsePrunedIds(row.prunedOperationIds);
+    if (row.prunedOperationIds !== undefined && !prunedOperationIds) return undefined;
+    return {
+      v: 1,
+      op: "upsert_operation",
+      revision,
+      operation,
+      ...(prunedOperationIds ? { prunedOperationIds } : {}),
+    };
+  }
+  if (row.op === "upsert_effect") {
+    if (!hasAllowedKeys(row, ["v", "op", "revision", "effect", "prunedOperationIds"])) {
+      return undefined;
+    }
+    const effect = parseDurablePiRuntimeEffect(row.effect);
+    if (!effect) return undefined;
+    const prunedOperationIds = parsePrunedIds(row.prunedOperationIds);
+    if (row.prunedOperationIds !== undefined && !prunedOperationIds) return undefined;
+    return {
+      v: 1,
+      op: "upsert_effect",
+      revision,
+      effect,
+      ...(prunedOperationIds ? { prunedOperationIds } : {}),
+    };
+  }
+  if (row.op === "upsert_effects") {
+    if (!hasAllowedKeys(row, ["v", "op", "revision", "effects"])) return undefined;
+    if (!Array.isArray(row.effects) || row.effects.length > MAX_PI_RUNTIME_EFFECTS) {
+      return undefined;
+    }
+    const effects: DurablePiRuntimeEffect[] = [];
+    for (const candidate of row.effects) {
+      const parsed = parseDurablePiRuntimeEffect(candidate);
+      if (!parsed) return undefined;
+      effects.push(parsed);
+    }
+    return { v: 1, op: "upsert_effects", revision, effects };
+  }
+  if (row.op === "finish_operation") {
+    if (!hasAllowedKeys(row, ["v", "op", "revision", "operation", "effects"])) return undefined;
+    const operation = parseDurablePiRuntimeOperation(row.operation);
+    if (!operation) return undefined;
+    let effects: DurablePiRuntimeEffect[] | undefined;
+    if (row.effects !== undefined) {
+      if (!Array.isArray(row.effects) || row.effects.length > MAX_PI_RUNTIME_EFFECTS) {
+        return undefined;
+      }
+      effects = [];
+      for (const candidate of row.effects) {
+        const parsed = parseDurablePiRuntimeEffect(candidate);
+        if (!parsed) return undefined;
+        effects.push(parsed);
+      }
+    }
+    return {
+      v: 1,
+      op: "finish_operation",
+      revision,
+      operation,
+      ...(effects ? { effects } : {}),
+    };
+  }
+  return undefined;
+}
+
+function applyPrunedOperationIds(
+  database: DurablePiRuntimeEffectDatabase,
+  prunedOperationIds: readonly string[] | undefined,
+): void {
+  if (!prunedOperationIds?.length) return;
+  const drop = new Set(prunedOperationIds);
+  database.operations = database.operations.filter(({ operationId }) => !drop.has(operationId));
+  database.effects = database.effects.filter(({ operationId }) => !drop.has(operationId));
+}
+
+function upsertOperationInDatabase(
+  database: DurablePiRuntimeEffectDatabase,
+  operation: DurablePiRuntimeOperation,
+): void {
+  const index = database.operations.findIndex(
+    (candidate) => candidate.operationId === operation.operationId,
+  );
+  if (index >= 0) database.operations[index] = operation;
+  else database.operations.push(operation);
+}
+
+function upsertEffectInDatabase(
+  database: DurablePiRuntimeEffectDatabase,
+  effect: DurablePiRuntimeEffect,
+): void {
+  const index = database.effects.findIndex((candidate) => candidate.effectId === effect.effectId);
+  if (index >= 0) database.effects[index] = effect;
+  else database.effects.push(effect);
+}
+
+function applyWalRecord(
+  database: DurablePiRuntimeEffectDatabase,
+  record: PiEffectWalRecord,
+): boolean {
+  if (record.revision <= database.revision) return false;
+  if (record.op === "upsert_operation") {
+    applyPrunedOperationIds(database, record.prunedOperationIds);
+    upsertOperationInDatabase(database, record.operation);
+  } else if (record.op === "upsert_effect") {
+    applyPrunedOperationIds(database, record.prunedOperationIds);
+    upsertEffectInDatabase(database, record.effect);
+  } else if (record.op === "upsert_effects") {
+    for (const effect of record.effects) upsertEffectInDatabase(database, effect);
+  } else if (record.op === "finish_operation") {
+    if (record.effects) {
+      for (const effect of record.effects) upsertEffectInDatabase(database, effect);
+    }
+    upsertOperationInDatabase(database, record.operation);
+  }
+  database.revision = record.revision;
+  return true;
 }
 
 function ownerMatches(effect: DurablePiRuntimeEffect, owner: DurablePiRuntimeEffectOwner): boolean {
@@ -69,7 +263,7 @@ function operationMatches(
   );
 }
 
-function pruneOneTerminalOperation(database: DurablePiRuntimeEffectDatabase): boolean {
+function pruneOneTerminalOperation(database: DurablePiRuntimeEffectDatabase): string | undefined {
   const candidate = database.operations
     .filter(
       (operation) =>
@@ -85,26 +279,30 @@ function pruneOneTerminalOperation(database: DurablePiRuntimeEffectDatabase): bo
       (left, right) =>
         left.updatedAt - right.updatedAt || left.operationId.localeCompare(right.operationId),
     )[0];
-  if (!candidate) return false;
+  if (!candidate) return undefined;
   database.operations = database.operations.filter(
     ({ operationId }) => operationId !== candidate.operationId,
   );
   database.effects = database.effects.filter(
     ({ operationId }) => operationId !== candidate.operationId,
   );
-  return true;
+  return candidate.operationId;
 }
 
 function serializedDatabaseBytes(database: DurablePiRuntimeEffectDatabase): number {
-  return Buffer.byteLength(`${JSON.stringify(database, null, 2)}\n`, "utf8");
+  return Buffer.byteLength(`${JSON.stringify(database)}\n`, "utf8");
 }
 
-function pruneToWritableSize(database: DurablePiRuntimeEffectDatabase): void {
+function pruneToWritableSize(database: DurablePiRuntimeEffectDatabase): string[] {
+  const pruned: string[] = [];
   while (serializedDatabaseBytes(database) > MAX_STORE_BYTES - STORE_WRITE_HEADROOM_BYTES) {
-    if (!pruneOneTerminalOperation(database)) {
+    const removed = pruneOneTerminalOperation(database);
+    if (!removed) {
       throw new Error("Pi runtime effect history is at byte capacity.");
     }
+    pruned.push(removed);
   }
+  return pruned;
 }
 
 function makeDataStore(
@@ -116,6 +314,7 @@ function makeDataStore(
     options.root,
     {
       maxBytes: MAX_STORE_BYTES,
+      compact: true,
       normalize: (value) =>
         parseDurablePiRuntimeEffectDatabase(value) ?? emptyPiRuntimeEffectDatabase(),
       isSafe: (value) => parseDurablePiRuntimeEffectDatabase(value) !== undefined,
@@ -131,13 +330,25 @@ function makeDataStore(
  * Process-owned durable effect evidence for both foreground and child Pi runs.
  * It stores replay arguments only for explicitly safe tools and never retries an
  * effect by itself; operation resumption remains a harness policy decision.
+ *
+ * Incremental tool/operation updates append compact JSONL records to a sibling
+ * WAL (`*.wal.jsonl`) and periodically compact into the base snapshot instead
+ * of rewriting up to 8 MiB on every tool transition.
  */
 export class PiRuntimeEffectStore {
   readonly verification: PiVerificationStore;
   readonly workflowEvidence: WorkflowEvidenceStore;
   private readonly now: () => number;
   private readonly data: DataStore<DurablePiRuntimeEffectDatabase>;
+  private readonly usesExternalDataStore: boolean;
+  private readonly serialQueue = createSerialQueue();
   private readonly localUnknown = new Map<string, DurablePiRuntimeEffect>();
+  private state: DurablePiRuntimeEffectDatabase | null = null;
+  private baseSnapshotExists = false;
+  private walEntries = 0;
+  private walBytes = 0;
+  private lastAttemptedRevision = 0;
+  private walRequiresCompaction = false;
   private initialized = false;
   private initialization?: Promise<void>;
   private receiptCatchUp: Promise<void> = Promise.resolve();
@@ -146,6 +357,7 @@ export class PiRuntimeEffectStore {
     this.now = options.now ?? Date.now;
     this.verification = new PiVerificationStore(options.root, this.now);
     this.workflowEvidence = new WorkflowEvidenceStore(this.verification, options.root, this.now);
+    this.usesExternalDataStore = options.dataStore !== undefined;
     this.data = options.dataStore ?? makeDataStore(options);
   }
 
@@ -157,6 +369,161 @@ export class PiRuntimeEffectStore {
 
   private requireInitialized(): void {
     if (!this.initialized) throw new Error("Pi runtime effect storage is not initialized.");
+  }
+
+  private async walPath(): Promise<string> {
+    const base = await this.data.path();
+    return `${base.replace(/\.json$/u, "")}.wal.jsonl`;
+  }
+
+  private async readWalRecords(): Promise<{ records: PiEffectWalRecord[]; hadFile: boolean }> {
+    const target = await this.walPath();
+    let raw: Buffer;
+    try {
+      raw = await readRegularFile(target, MAX_STORE_BYTES);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { records: [], hadFile: false };
+      }
+      throw new Error("Pi runtime effect storage is unreadable and was preserved.");
+    }
+    // Slice to the final newline byte BEFORE UTF-8 decoding so a crash that cut
+    // mid-character inside a multi-byte UTF-8 sequence on the trailing partial
+    // line is safely ignored, while complete lines still fail closed.
+    const lastNewline = raw.lastIndexOf(0x0a);
+    if (lastNewline === -1) {
+      return { records: [], hadFile: true };
+    }
+    let text: string;
+    try {
+      text = decodeUtf8(raw.subarray(0, lastNewline + 1));
+    } catch {
+      throw new Error("Pi runtime effect storage is unreadable and was preserved.");
+    }
+    const completeLines = text.split("\n").slice(0, -1);
+    const records: PiEffectWalRecord[] = [];
+    let prevRevision = 0;
+    for (const line of completeLines) {
+      if (!line) continue;
+      const parsed = parseWalRecord(line);
+      if (!parsed || parsed.revision <= prevRevision) {
+        throw new Error("Pi runtime effect storage is unreadable and was preserved.");
+      }
+      prevRevision = parsed.revision;
+      records.push(parsed);
+    }
+    return { records, hadFile: true };
+  }
+
+  private async currentDatabase(): Promise<DurablePiRuntimeEffectDatabase> {
+    if (!this.usesExternalDataStore && this.state) return this.state;
+    return this.data.load();
+  }
+
+  private async compactAndRemoveWal(
+    draft: DurablePiRuntimeEffectDatabase,
+    strictDelete: boolean,
+  ): Promise<void> {
+    const target = await this.walPath();
+    await this.data.save(draft);
+    this.state = draft;
+    this.baseSnapshotExists = true;
+    this.lastAttemptedRevision = Math.max(this.lastAttemptedRevision, draft.revision);
+    try {
+      await fs.rm(target, { force: true });
+      if (strictDelete) await syncDirectory(path.dirname(target));
+      this.walEntries = 0;
+      this.walBytes = 0;
+      this.walRequiresCompaction = false;
+    } catch {
+      // Snapshot is durable, but the old WAL could not be removed; force
+      // snapshot compaction on subsequent mutations until removal succeeds.
+      this.walRequiresCompaction = true;
+    }
+  }
+
+  /**
+   * Persist one mutation: appends a compact O(1) WAL line for ordinary stores,
+   * or falls back to `DataStore.update` when a custom `dataStore` seam was
+   * injected (e.g. fault-injection tests).
+   */
+  private async runMutation<R>(
+    mutate: (database: DurablePiRuntimeEffectDatabase) => {
+      result: R;
+      wal?: PiEffectWalRecord;
+      compact?: boolean;
+    },
+  ): Promise<R> {
+    if (this.usesExternalDataStore) {
+      return this.data.update((database) => mutate(database).result);
+    }
+    return this.serialQueue.run(async () => {
+      const base = this.state ?? structuredClone(await this.data.load());
+      const draft = structuredClone(base);
+      const outcome = mutate(draft);
+      if (!outcome.wal && !outcome.compact) {
+        return outcome.result;
+      }
+      const nextRevision = Math.max(draft.revision, this.lastAttemptedRevision + 1);
+      draft.revision = nextRevision;
+      if (outcome.wal) outcome.wal.revision = nextRevision;
+
+      const lineBytes = outcome.wal
+        ? Buffer.from(`${JSON.stringify(outcome.wal)}\n`, "utf8")
+        : undefined;
+      const shouldCompactDirectly =
+        outcome.compact === true ||
+        this.walRequiresCompaction ||
+        (lineBytes !== undefined &&
+          (this.walEntries + 1 >= WAL_COMPACT_MAX_ENTRIES ||
+            this.walBytes + lineBytes.length >= WAL_COMPACT_MAX_BYTES));
+
+      if (shouldCompactDirectly) {
+        await this.compactAndRemoveWal(draft, outcome.compact === true);
+        return outcome.result;
+      }
+      if (!this.baseSnapshotExists) {
+        await this.data.save(base);
+        this.baseSnapshotExists = true;
+      }
+      const target = await this.walPath();
+      const firstAppend = this.walEntries === 0;
+      this.lastAttemptedRevision = Math.max(this.lastAttemptedRevision, nextRevision);
+      const handle = await fs.open(
+        target,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+      let priorSize = 0;
+      let wrote = false;
+      try {
+        const meta = await handle.stat();
+        if (!meta.isFile()) throw new Error("Invalid Pi runtime effect WAL file.");
+        priorSize = meta.size;
+        wrote = true;
+        await handle.writeFile(lineBytes!);
+        if (firstAppend) await handle.chmod(0o600);
+        await handle.sync();
+      } catch (error) {
+        if (wrote) await handle.truncate(priorSize).catch(() => undefined);
+        this.walRequiresCompaction = true;
+        throw error;
+      } finally {
+        await handle.close();
+      }
+      if (firstAppend) {
+        try {
+          await syncDirectory(path.dirname(target));
+        } catch (error) {
+          this.walRequiresCompaction = true;
+          throw error;
+        }
+      }
+      this.state = draft;
+      this.walEntries += 1;
+      this.walBytes += lineBytes!.length;
+      return outcome.result;
+    });
   }
 
   async initialize(): Promise<void> {
@@ -180,12 +547,22 @@ export class PiRuntimeEffectStore {
     if (await this.data.loadedFromUnsafeFile()) {
       throw new Error("Pi runtime effect storage has an unsupported shape and was preserved.");
     }
+    this.baseSnapshotExists = (await this.data.loadedDiskContents()) !== null;
+    const { records: walRecords, hadFile: hadWalFile } = await this.readWalRecords();
     const restartAt = this.currentTime();
+    let committedCompaction = false;
     await this.data.update((database) => {
       let changed = false;
+      for (const record of walRecords) {
+        if (applyWalRecord(database, record)) changed = true;
+      }
+      if (changed && !parseDurablePiRuntimeEffectDatabase(database)) {
+        throw new Error("Pi runtime effect storage has an unsupported shape and was preserved.");
+      }
+      let recoveredAny = false;
       database.effects = database.effects.map((effect) => {
         if (effect.state !== "prepared" && effect.state !== "dispatch_started") return effect;
-        changed = true;
+        recoveredAny = true;
         const updatedAt = Math.max(effect.updatedAt, restartAt);
         if (effect.state === "prepared") {
           return {
@@ -211,7 +588,7 @@ export class PiRuntimeEffectStore {
       });
       database.operations = database.operations.map((operation) => {
         if (operation.state !== "running") return operation;
-        changed = true;
+        recoveredAny = true;
         const recovered: DurablePiRuntimeOperation = {
           ...operation,
           state: "interrupted",
@@ -219,15 +596,39 @@ export class PiRuntimeEffectStore {
         };
         return recovered;
       });
-      if (changed) database.revision += 1;
+      if (recoveredAny) {
+        database.revision += 1;
+        changed = true;
+      }
+      committedCompaction = changed;
     });
+    if (hadWalFile) {
+      try {
+        const walTarget = await this.walPath();
+        await fs.rm(walTarget, { force: true });
+        await syncDirectory(path.dirname(walTarget));
+        this.walEntries = 0;
+        this.walBytes = 0;
+        this.walRequiresCompaction = false;
+      } catch {
+        this.walRequiresCompaction = true;
+      }
+    } else {
+      this.walEntries = 0;
+      this.walBytes = 0;
+      this.walRequiresCompaction = false;
+    }
+    this.baseSnapshotExists =
+      committedCompaction || (await this.data.loadedDiskContents()) !== null;
+    this.state = structuredClone(await this.data.load());
+    this.lastAttemptedRevision = this.state.revision;
     this.initialized = true;
     // Terminal operations are the durable publication outbox. Retry receipts
     // lost after the effect journal committed, off the startup path: receipts
     // are private evidence and must never delay or fail runtime recovery.
     // Operations past receipt retention would only be pruned again.
     const retainedSince = this.currentTime() - VERIFICATION_RETENTION_MS;
-    const pending = (await this.data.load()).operations.filter(
+    const pending = this.state.operations.filter(
       (operation) => operation.state !== "running" && operation.updatedAt > retainedSince,
     );
     this.receiptCatchUp = (async () => {
@@ -245,7 +646,7 @@ export class PiRuntimeEffectStore {
     const input = parseStartPiRuntimeOperationInput(value);
     if (!input) throw new Error("Invalid Pi runtime operation preparation.");
     const startedAt = this.currentTime();
-    return this.data.update((database) => {
+    return this.runMutation((database) => {
       const existing = database.operations.find(
         ({ operationId }) => operationId === input.operationId,
       );
@@ -253,12 +654,15 @@ export class PiRuntimeEffectStore {
         if (!operationMatches(existing, input)) {
           throw new Error("Pi runtime operation identity was reused.");
         }
-        return structuredClone(existing);
+        return { result: structuredClone(existing) };
       }
+      const prunedOperationIds: string[] = [];
       while (database.operations.length >= MAX_PI_RUNTIME_OPERATIONS) {
-        if (!pruneOneTerminalOperation(database)) {
+        const removed = pruneOneTerminalOperation(database);
+        if (!removed) {
           throw new Error("Pi runtime operation history is at capacity.");
         }
+        prunedOperationIds.push(removed);
       }
       const operation: DurablePiRuntimeOperation = {
         version: 1,
@@ -269,8 +673,17 @@ export class PiRuntimeEffectStore {
       };
       database.operations.push(operation);
       database.revision += 1;
-      pruneToWritableSize(database);
-      return structuredClone(operation);
+      prunedOperationIds.push(...pruneToWritableSize(database));
+      return {
+        result: structuredClone(operation),
+        wal: {
+          v: 1,
+          op: "upsert_operation",
+          revision: database.revision,
+          operation,
+          ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
+        },
+      };
     });
   }
 
@@ -291,20 +704,37 @@ export class PiRuntimeEffectStore {
     const localTerminalEffects = [...this.localUnknown.values()].filter(
       (effect) => effect.operationId === operationId,
     );
-    const finished = await this.data.update((database) => {
+    const finished = await this.runMutation((database) => {
       const index = database.operations.findIndex(
         (operation) => operation.operationId === operationId,
       );
       const operation = database.operations[index];
       if (!operation) throw new Error("Pi runtime operation was not found.");
+      const mergedEffects: DurablePiRuntimeEffect[] = [];
       database.effects = database.effects.map((effect) => {
         const local = this.localUnknown.get(effect.effectId);
-        return local && local.operationId === operationId ? local : effect;
+        if (local && local.operationId === operationId) {
+          mergedEffects.push(local);
+          return local;
+        }
+        return effect;
       });
       if (operation.state !== "running") {
         if (operation.state === state) {
-          if (localTerminalEffects.length > 0) database.revision += 1;
-          return structuredClone(operation);
+          if (mergedEffects.length > 0) {
+            database.revision += 1;
+            return {
+              result: structuredClone(operation),
+              wal: {
+                v: 1,
+                op: "finish_operation",
+                revision: database.revision,
+                operation,
+                effects: mergedEffects,
+              },
+            };
+          }
+          return { result: structuredClone(operation) };
         }
         throw new Error("Pi runtime operation is already terminal.");
       }
@@ -323,7 +753,16 @@ export class PiRuntimeEffectStore {
       };
       database.operations[index] = finished;
       database.revision += 1;
-      return structuredClone(finished);
+      return {
+        result: structuredClone(finished),
+        wal: {
+          v: 1,
+          op: "finish_operation",
+          revision: database.revision,
+          operation: finished,
+          ...(mergedEffects.length ? { effects: mergedEffects } : {}),
+        },
+      };
     });
     for (const effect of localTerminalEffects) this.localUnknown.delete(effect.effectId);
     await this.recordOperationVerification(finished);
@@ -395,7 +834,7 @@ export class PiRuntimeEffectStore {
     const argumentDigest =
       argumentsSnapshot?.digest ?? digestPiRuntimeEffectArguments(input.arguments);
     const preparedAt = this.currentTime();
-    return this.data.update((database) => {
+    return this.runMutation((database) => {
       const operation = database.operations.find(
         ({ operationId }) => operationId === input.operationId,
       );
@@ -418,7 +857,7 @@ export class PiRuntimeEffectStore {
           existing.replay === replay &&
           existing.argumentDigest === argumentDigest
         ) {
-          return structuredClone(existing);
+          return { result: structuredClone(existing) };
         }
         throw new Error("Pi runtime effect identity was reused.");
       }
@@ -432,10 +871,13 @@ export class PiRuntimeEffectStore {
       ) {
         throw new Error("Pi runtime tool-call identity was reused.");
       }
+      const prunedOperationIds: string[] = [];
       while (database.effects.length >= MAX_PI_RUNTIME_EFFECTS) {
-        if (!pruneOneTerminalOperation(database)) {
+        const removed = pruneOneTerminalOperation(database);
+        if (!removed) {
           throw new Error("Pi runtime effect history is at capacity.");
         }
+        prunedOperationIds.push(removed);
       }
       const effect: DurablePiRuntimeEffect = {
         version: 1,
@@ -457,8 +899,17 @@ export class PiRuntimeEffectStore {
       };
       database.effects.push(effect);
       database.revision += 1;
-      pruneToWritableSize(database);
-      return structuredClone(effect);
+      prunedOperationIds.push(...pruneToWritableSize(database));
+      return {
+        result: structuredClone(effect),
+        wal: {
+          v: 1,
+          op: "upsert_effect",
+          revision: database.revision,
+          effect,
+          ...(prunedOperationIds.length ? { prunedOperationIds } : {}),
+        },
+      };
     });
   }
 
@@ -471,14 +922,14 @@ export class PiRuntimeEffectStore {
     const owner = parseDurablePiRuntimeEffectOwner(value);
     if (!owner) throw new Error("Invalid Pi runtime effect owner.");
     const updatedAt = this.currentTime();
-    return this.data.update((database) => {
+    return this.runMutation((database) => {
       const index = database.effects.findIndex(({ effectId }) => effectId === owner.effectId);
       const effect = database.effects[index];
       if (!effect || !ownerMatches(effect, owner)) {
         throw new Error("Pi runtime effect ownership mismatch.");
       }
       if (effect.state !== from) {
-        if (effect.state === to) return structuredClone(effect);
+        if (effect.state === to) return { result: structuredClone(effect) };
         throw new Error(`Pi runtime effect cannot move from ${effect.state} to ${to}.`);
       }
       const transitioned: DurablePiRuntimeEffect = {
@@ -489,7 +940,15 @@ export class PiRuntimeEffectStore {
       };
       database.effects[index] = transitioned;
       database.revision += 1;
-      return structuredClone(transitioned);
+      return {
+        result: structuredClone(transitioned),
+        wal: {
+          v: 1,
+          op: "upsert_effect",
+          revision: database.revision,
+          effect: transitioned,
+        },
+      };
     });
   }
 
@@ -519,7 +978,7 @@ export class PiRuntimeEffectStore {
     const updatedAt = this.currentTime();
     let dispatchedPrior: DurablePiRuntimeEffect | undefined;
     try {
-      const finished = await this.data.update((database) => {
+      const finished = await this.runMutation((database) => {
         const index = database.effects.findIndex(({ effectId }) => effectId === owner.effectId);
         const effect = database.effects[index];
         if (!effect || !ownerMatches(effect, owner)) {
@@ -527,7 +986,7 @@ export class PiRuntimeEffectStore {
         }
         if (effect.state !== "dispatch_started") {
           if (effect.state === input.state && effect.terminalDigest === input.terminalDigest) {
-            return structuredClone(effect);
+            return { result: structuredClone(effect) };
           }
           throw new Error("Pi runtime effect was not dispatch-started.");
         }
@@ -540,7 +999,15 @@ export class PiRuntimeEffectStore {
         };
         database.effects[index] = next;
         database.revision += 1;
-        return structuredClone(next);
+        return {
+          result: structuredClone(next),
+          wal: {
+            v: 1,
+            op: "upsert_effect",
+            revision: database.revision,
+            effect: next,
+          },
+        };
       });
       this.localUnknown.delete(owner.effectId);
       return finished;
@@ -566,7 +1033,7 @@ export class PiRuntimeEffectStore {
     if (!owner) return null;
     const local = this.localUnknown.get(owner.effectId);
     if (local) return ownerMatches(local, owner) ? structuredClone(local) : null;
-    const database = await this.data.load();
+    const database = await this.currentDatabase();
     const effect = database.effects.find(({ effectId }) => effectId === owner.effectId);
     return effect && ownerMatches(effect, owner) ? structuredClone(effect) : null;
   }
@@ -574,7 +1041,7 @@ export class PiRuntimeEffectStore {
   async listOperationsByChat(chatId: string): Promise<DurablePiRuntimeOperation[]> {
     this.requireInitialized();
     if (!isSafePiRuntimeIdentity(chatId)) return [];
-    return (await this.data.load()).operations
+    return (await this.currentDatabase()).operations
       .filter((operation) => operation.chatId === chatId)
       .map((operation) => structuredClone(operation));
   }
@@ -582,7 +1049,7 @@ export class PiRuntimeEffectStore {
   async listEffectsByChat(chatId: string): Promise<DurablePiRuntimeEffect[]> {
     this.requireInitialized();
     if (!isSafePiRuntimeIdentity(chatId)) return [];
-    return (await this.data.load()).effects
+    return (await this.currentDatabase()).effects
       .filter((effect) => effect.chatId === chatId)
       .map((effect) => structuredClone(this.localUnknown.get(effect.effectId) ?? effect));
   }
@@ -591,7 +1058,7 @@ export class PiRuntimeEffectStore {
   async listEffectsNeedingRecoveryByChat(chatId: string): Promise<DurablePiRuntimeEffect[]> {
     this.requireInitialized();
     if (!isSafePiRuntimeIdentity(chatId)) return [];
-    const database = await this.data.load();
+    const database = await this.currentDatabase();
     return database.effects
       .map((effect) => this.localUnknown.get(effect.effectId) ?? effect)
       .filter(
@@ -608,32 +1075,59 @@ export class PiRuntimeEffectStore {
 
   /** Publish only after the Pi recovery boundary and its idempotency marker commit. */
   async markRecoveryRecorded(value: unknown): Promise<DurablePiRuntimeEffect> {
+    const [recovered] = await this.markRecoveryRecordedBatch([value]);
+    return recovered!;
+  }
+
+  /** Batch variant so multi-effect recovery commits in a single durable write. */
+  async markRecoveryRecordedBatch(values: readonly unknown[]): Promise<DurablePiRuntimeEffect[]> {
     this.requireInitialized();
-    const owner = parseDurablePiRuntimeEffectOwner(value);
-    if (!owner) throw new Error("Invalid Pi runtime effect recovery owner.");
+    if (values.length === 0) return [];
+    const owners: DurablePiRuntimeEffectOwner[] = [];
+    for (const value of values) {
+      const owner = parseDurablePiRuntimeEffectOwner(value);
+      if (!owner) throw new Error("Invalid Pi runtime effect recovery owner.");
+      owners.push(owner);
+    }
     const recordedAt = this.currentTime();
-    const local = this.localUnknown.get(owner.effectId);
-    const recovered = await this.data.update((database) => {
-      const index = database.effects.findIndex(({ effectId }) => effectId === owner.effectId);
-      const durable = database.effects[index];
-      if (!durable || !ownerMatches(durable, owner) || (local && !ownerMatches(local, owner))) {
-        throw new Error("Pi runtime effect recovery ownership mismatch.");
+    const results = await this.runMutation((database) => {
+      const out: DurablePiRuntimeEffect[] = [];
+      const changed: DurablePiRuntimeEffect[] = [];
+      for (const owner of owners) {
+        const local = this.localUnknown.get(owner.effectId);
+        const index = database.effects.findIndex(({ effectId }) => effectId === owner.effectId);
+        const durable = database.effects[index];
+        if (!durable || !ownerMatches(durable, owner) || (local && !ownerMatches(local, owner))) {
+          throw new Error("Pi runtime effect recovery ownership mismatch.");
+        }
+        const effect = local ?? durable;
+        if (effect.recoveryRecordedAt !== undefined) {
+          out.push(structuredClone(effect));
+          continue;
+        }
+        if (!isPiRuntimeEffectTerminal(effect.state)) {
+          throw new Error("An active Pi runtime effect cannot be recovery-recorded.");
+        }
+        const recovered: DurablePiRuntimeEffect = {
+          ...effect,
+          recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
+        };
+        database.effects[index] = recovered;
+        changed.push(recovered);
+        out.push(structuredClone(recovered));
       }
-      const effect = local ?? durable;
-      if (effect.recoveryRecordedAt !== undefined) return structuredClone(effect);
-      if (!isPiRuntimeEffectTerminal(effect.state)) {
-        throw new Error("An active Pi runtime effect cannot be recovery-recorded.");
-      }
-      const recovered: DurablePiRuntimeEffect = {
-        ...effect,
-        recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
-      };
-      database.effects[index] = recovered;
+      if (changed.length === 0) return { result: out };
       database.revision += 1;
-      return structuredClone(recovered);
+      return {
+        result: out,
+        wal:
+          changed.length === 1
+            ? { v: 1, op: "upsert_effect", revision: database.revision, effect: changed[0]! }
+            : { v: 1, op: "upsert_effects", revision: database.revision, effects: changed },
+      };
     });
-    this.localUnknown.delete(owner.effectId);
-    return recovered;
+    for (const owner of owners) this.localUnknown.delete(owner.effectId);
+    return results;
   }
 
   /**
@@ -648,8 +1142,8 @@ export class PiRuntimeEffectStore {
       throw new Error("Invalid Pi runtime effect chat acknowledgement.");
     }
     const recordedAt = this.currentTime();
-    await this.data.update((database) => {
-      let changed = false;
+    await this.runMutation((database) => {
+      const changed: DurablePiRuntimeEffect[] = [];
       database.effects = database.effects.map((effect) => {
         if (
           effect.chatId !== chatId ||
@@ -660,20 +1154,31 @@ export class PiRuntimeEffectStore {
         ) {
           return effect;
         }
-        changed = true;
-        return {
+        const updated: DurablePiRuntimeEffect = {
           ...effect,
           recoveryRecordedAt: Math.max(effect.updatedAt, recordedAt),
         };
+        changed.push(updated);
+        return updated;
       });
-      if (changed) database.revision += 1;
+      if (changed.length === 0) return { result: undefined };
+      database.revision += 1;
+      return {
+        result: undefined,
+        wal: {
+          v: 1,
+          op: "upsert_effects",
+          revision: database.revision,
+          effects: changed,
+        },
+      };
     });
   }
 
   async deleteChat(chatId: string): Promise<void> {
     this.requireInitialized();
     if (!isSafePiRuntimeIdentity(chatId)) return;
-    await this.data.update((database) => {
+    await this.runMutation((database) => {
       if (
         database.operations.some((operation) => {
           if (operation.chatId !== chatId || operation.state !== "running") return false;
@@ -706,11 +1211,20 @@ export class PiRuntimeEffectStore {
         (effect) => effect.chatId !== chatId && !operationIds.has(effect.operationId),
       );
       if (
-        database.operations.length !== priorOperations ||
-        database.effects.length !== priorEffects
+        database.operations.length === priorOperations &&
+        database.effects.length === priorEffects
       ) {
-        database.revision += 1;
+        // Even if the chat's records were already pruned from memory, compact
+        // away any lingering WAL lines that may still reference the chat.
+        if (this.walEntries > 0 || this.walRequiresCompaction) {
+          return { result: undefined, compact: true };
+        }
+        return { result: undefined };
       }
+      database.revision += 1;
+      // Compact immediately on chat deletion so deleted chat metadata is
+      // scrubbed from both the snapshot and WAL.
+      return { result: undefined, compact: true };
     });
     for (const [effectId, effect] of this.localUnknown) {
       if (effect.chatId === chatId) this.localUnknown.delete(effectId);
@@ -726,11 +1240,16 @@ export class PiRuntimeEffectStore {
     this.requireInitialized();
     const valid = new Set([...validChatIds].filter((chatId) => isSafePiRuntimeIdentity(chatId)));
     const orphanChats = new Set<string>();
-    await this.data.update((database) => {
+    await this.runMutation((database) => {
       const orphans = database.operations.filter((operation) => !valid.has(operation.chatId));
       for (const { chatId } of orphans) orphanChats.add(chatId);
       const orphanOperationIds = new Set(orphans.map(({ operationId }) => operationId));
-      if (orphanOperationIds.size === 0) return;
+      if (orphanOperationIds.size === 0) {
+        if (this.walEntries > 0 || this.walRequiresCompaction) {
+          return { result: undefined, compact: true };
+        }
+        return { result: undefined };
+      }
       database.operations = database.operations.filter(
         ({ operationId }) => !orphanOperationIds.has(operationId),
       );
@@ -738,6 +1257,7 @@ export class PiRuntimeEffectStore {
         ({ operationId }) => !orphanOperationIds.has(operationId),
       );
       database.revision += 1;
+      return { result: undefined, compact: true };
     });
     for (const [effectId, effect] of this.localUnknown) {
       if (!valid.has(effect.chatId)) this.localUnknown.delete(effectId);
