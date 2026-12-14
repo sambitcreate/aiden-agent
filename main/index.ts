@@ -638,6 +638,7 @@ const SHUTDOWN_BUDGET_MS = {
   // 3 s for background auto-saves to finish before the run ledger closes.
   imageRuns: 5_000,
   studioAssets: 2_000,
+  piRuntimeEffects: 2_000,
   browser: 3_000,
   botComputers: 5_000,
   // Recordings get 2 s, SSH hosts 5 s and the local `daemon stop` helper 10 s.
@@ -693,6 +694,7 @@ const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.subagentRunStore,
     b.terminalHistory,
     b.imageRuns + b.studioAssets,
+    b.piRuntimeEffects,
     b.browser,
     b.botComputers,
     b.devices,
@@ -1183,6 +1185,15 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
         () => studioAssetStore.close(),
       );
     },
+  });
+
+  processTeardownRegistry.register({
+    order: TEARDOWN_ORDER.PARALLEL_SUBSYSTEMS,
+    parallelGroup: "subsystems",
+    scope: "pi",
+    label: "Pi runtime effect journal",
+    budgetMs: SHUTDOWN_BUDGET_MS.piRuntimeEffects,
+    run: () => piRuntimeEffectStore.close(),
   });
 
   processTeardownRegistry.register({
