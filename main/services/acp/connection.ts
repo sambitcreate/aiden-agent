@@ -72,7 +72,7 @@ export class AcpConnection {
   ) {
     this.handlers = handlers;
     const stream = ndJsonStream(process.output, process.input);
-    this.connection = client()
+    const app = client()
       .onNotification(methods.client.session.update, ({ params }) => {
         try {
           this.handlers.onUpdate(params);
@@ -82,20 +82,19 @@ export class AcpConnection {
       })
       .onRequest(methods.client.session.requestPermission, ({ params }) =>
         this.handlers.onPermission(params),
-      )
-      .onRequest(methods.client.fs.readTextFile, async ({ params }) => {
-        if (!this.capabilities.fileSystem || !this.handlers.readTextFile) {
-          throw new AcpHarnessError("unavailable", "File access is not available.");
-        }
-        return this.handlers.readTextFile(params);
-      })
-      .onRequest(methods.client.fs.writeTextFile, async ({ params }) => {
-        if (!this.capabilities.fileSystem || !this.handlers.writeTextFile) {
-          throw new AcpHarnessError("unavailable", "File access is not available.");
-        }
-        return this.handlers.writeTextFile(params);
-      })
-      .connect(stream);
+      );
+    // An unadvertised capability must not register a handler: the SDK answers
+    // it with method-not-found (-32601), not an internal error from a refusing
+    // stub.
+    const readTextFile = this.handlers.readTextFile;
+    if (this.capabilities.fileSystem && readTextFile) {
+      app.onRequest(methods.client.fs.readTextFile, ({ params }) => readTextFile(params));
+    }
+    const writeTextFile = this.handlers.writeTextFile;
+    if (this.capabilities.fileSystem && writeTextFile) {
+      app.onRequest(methods.client.fs.writeTextFile, ({ params }) => writeTextFile(params));
+    }
+    this.connection = app.connect(stream);
     this.exitFailure = process.exited.then((exit) => {
       const detail = exit.signal ? `signal ${exit.signal}` : `code ${exit.code ?? "unknown"}`;
       throw new AcpHarnessError("process_exit", `The agent stopped unexpectedly (${detail}).`);
