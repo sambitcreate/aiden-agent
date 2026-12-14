@@ -22,31 +22,19 @@ async function ipc<T>(page: Page, channel: string, ...args: unknown[]): Promise<
   ) as Promise<T>;
 }
 
-function lastUserText(body: unknown): string | undefined {
-  const messages = (
-    body as {
-      messages?: Array<{ role: string; content: string | Array<{ text?: string }> }>;
-    } | null
-  )?.messages;
-  const user = messages
-    ?.slice()
-    .reverse()
-    .find((message) => message.role === "user");
-  if (!user) return undefined;
-  return typeof user.content === "string"
-    ? user.content
-    : user.content.map((part) => part.text ?? "").join("");
-}
-
-/** The last chat-turn model request that carried `prompt`, as text, or "" before it is sent. */
+/**
+ * The last agent completion that carried `prompt`, as text, or "" before it is sent.
+ * A tool-free title request can quote the first message, so only completions with
+ * the agent's tool schema count as the turn that received skill instructions.
+ */
 function requestWith(lmStudio: LmStudioEndpoint, prompt: string): string {
   const matching = lmStudio.requests
-    .filter((request) => {
-      if (request.url !== "/v1/chat/completions") return false;
-      const body = request.body as { tools?: unknown } | null;
-      return Array.isArray(body?.tools) && lastUserText(body) === prompt;
+    .filter(({ url, body }) => {
+      const request = body as { tools?: unknown[] } | null;
+      return url === "/v1/chat/completions" && Boolean(request?.tools?.length);
     })
-    .map((request) => JSON.stringify(request.body ?? ""));
+    .map((request) => JSON.stringify(request.body ?? ""))
+    .filter((body) => body.includes(prompt));
   return matching[matching.length - 1] ?? "";
 }
 
