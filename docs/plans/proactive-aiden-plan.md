@@ -64,7 +64,7 @@ All five ideas, with the owner's 23 answers folded in, come to **44 planned pull
 7. **Approvals.** Aiden-started attended turns (goal rounds, started chats) keep a card open 30 minutes, then deny politely and tell the agent. Turns with nobody around get no approvals at all. Nothing ever approves on your behalf, and no chat answers another chat's approvals.
 8. **Outside text is data.** Webhook bodies, watch diffs, connector events, helper reports and started-chat replies are fenced with `fenceAsData` and never become instructions.
 9. **Phones.** Desktop first. Each phone PR claims the next free Remote revision when it merges (66 is free today; main is at 65) and updates iOS, Android and `protocol/aiden-remote/v1/fixtures` together. Older phones keep working and show less. New notice sources need no revision, because phones get each notice as one line of text.
-10. **Every PR** updates affected docs in the same PR (README, PRODUCT, the relevant `docs/*.md`, `docs/plans/README.md`, `.memory/`), adds behavioural tests registered in `package.json` (appended to `test:serial`) and `scripts/ci-test-registry.json`, ships light and dark screenshots for any visible change, and adds analytics only through `analytics-events.ts` plus a `docs/analytics.md` row and test. Nothing touches Telegram.
+10. **Every PR** updates affected docs in the same PR (README, PRODUCT, the relevant `docs/*.md`, `docs/plans/README.md`, `.memory/`), adds behavioural tests registered in `package.json` (appended to `test:serial`) and `scripts/ci-test-registry.json`, ships light and dark screenshots for any visible change, and adds analytics only through `analytics-events.ts` plus a `docs/analytics.md` row and test.
 
 ## Phase 1: Quick wins (6 PRs)
 

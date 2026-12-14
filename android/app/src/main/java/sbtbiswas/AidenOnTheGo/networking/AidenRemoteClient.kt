@@ -1778,7 +1778,7 @@ class AidenRemoteClient(
         onOpen = onOpen
     )
 
-    // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
+    // --- Contract revision 24: runs started on the Mac or by the scheduler ---
 
     /** Revision 73 (`runs:prompt-snapshot`): direct pending approval/question snapshot for a chat's active run. */
     suspend fun currentRunPendingPrompt(chatId: String): AidenCurrentRunPrompt {

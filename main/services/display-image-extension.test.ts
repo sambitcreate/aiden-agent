@@ -281,7 +281,6 @@ test("cancellation immediately before presentation emits no artifact", async () 
 test("scope and cumulative quotas keep the extension bounded to foreground workspace chat", async () => {
   const base = {
     usageSource: "chat",
-    interactionSurface: undefined,
     assistantMode: false,
     workspaceRoot: "/workspace",
     permission: "ask",
@@ -289,13 +288,6 @@ test("scope and cumulative quotas keep the extension bounded to foreground works
   };
   assert.equal(shouldEnableDisplayImageExtension(base), true);
   assert.equal(shouldEnableDisplayImageExtension({ ...base, usageSource: "scheduled" }), false);
-  assert.equal(
-    shouldEnableDisplayImageExtension({
-      ...base,
-      interactionSurface: "telegram",
-    }),
-    false,
-  );
   assert.equal(shouldEnableDisplayImageExtension({ ...base, assistantMode: true }), false);
   assert.equal(shouldEnableDisplayImageExtension({ ...base, workspaceRoot: undefined }), false);
   assert.equal(shouldEnableDisplayImageExtension({ ...base, permission: "none" }), false);
@@ -340,7 +332,6 @@ test("scope and cumulative quotas keep the extension bounded to foreground works
 test("image generation runs in folderless chats while workspace chats still need a file permission", () => {
   const base = {
     usageSource: "chat",
-    interactionSurface: undefined as string | undefined,
     assistantMode: false,
     workspaceRoot: "/workspace" as string | undefined,
     permission: "ask",
@@ -356,7 +347,6 @@ test("image generation runs in folderless chats while workspace chats still need
       display: false,
     },
     { scope: { ...base, usageSource: "scheduled" }, generation: false, display: false },
-    { scope: { ...base, interactionSurface: "telegram" }, generation: false, display: false },
     { scope: { ...base, assistantMode: true }, generation: false, display: false },
     {
       scope: { ...base, workspaceRoot: undefined, excluded: true },
@@ -373,7 +363,6 @@ test("image generation runs in folderless chats while workspace chats still need
 test("a chat turn's model-operations plan keeps folderless chats image-only and resilient", () => {
   const workspace = {
     usageSource: "chat",
-    interactionSurface: undefined,
     assistantMode: false,
     workspaceRoot: "/workspace" as string | undefined,
     permission: "ask",

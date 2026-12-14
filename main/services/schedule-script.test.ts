@@ -366,18 +366,18 @@ test("scripts run without Aiden's own credentials and with the agent PATH", asyn
   if (process.platform === "win32") return;
   const files = await fixture();
   const saved = {
-    secret: process.env.AIDEN_TELEGRAM_BOT_TOKEN,
+    secret: process.env.AIDEN_SAMPLE_TOKEN,
     tooling: process.env.NPM_TOKEN,
     path: process.env.PATH,
   };
   try {
-    process.env.AIDEN_TELEGRAM_BOT_TOKEN = "aiden-secret";
+    process.env.AIDEN_SAMPLE_TOKEN = "aiden-secret";
     process.env.NPM_TOKEN = "tooling-token";
     process.env.PATH = "/usr/bin:/bin";
     const script = path.join(files.root, "env.sh");
     await fs.writeFile(
       script,
-      '#!/bin/bash\nprintf "%s|%s|%s" "${AIDEN_TELEGRAM_BOT_TOKEN-unset}" "${NPM_TOKEN-unset}" "$PATH"',
+      '#!/bin/bash\nprintf "%s|%s|%s" "${AIDEN_SAMPLE_TOKEN-unset}" "${NPM_TOKEN-unset}" "$PATH"',
       { mode: 0o755 },
     );
     const result = await runScheduledScript(script, { cwd: files.root });
@@ -390,7 +390,7 @@ test("scripts run without Aiden's own credentials and with the agent PATH", asyn
     }
   } finally {
     for (const [name, value] of [
-      ["AIDEN_TELEGRAM_BOT_TOKEN", saved.secret],
+      ["AIDEN_SAMPLE_TOKEN", saved.secret],
       ["NPM_TOKEN", saved.tooling],
       ["PATH", saved.path],
     ] as const) {

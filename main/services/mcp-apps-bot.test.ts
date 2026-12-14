@@ -133,8 +133,8 @@ test("a Bot turn the person sent at the desk stores its app, read now, under the
   assert.deepEqual(result.content, [{ type: "text", text: "Sunny" }]);
 });
 
-test("a routine, Telegram, peer or Remote turn's app is kept unread and marked unattended", async (t) => {
-  for (const requestId of ["routine:r1", "tg:1:2", "peer:p1", "remote:phone:k1"]) {
+test("a routine, peer or Remote turn's app is kept unread and marked unattended", async (t) => {
+  for (const requestId of ["routine:r1", "peer:p1", "remote:phone:k1"]) {
     const { store, reads } = await botTurn(t, requestId);
     const [app] = await store.list(CHAT);
     assert.equal(app?.unattended, true, requestId);
