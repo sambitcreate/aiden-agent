@@ -22,11 +22,31 @@ async function ipc<T>(page: Page, channel: string, ...args: unknown[]): Promise<
   ) as Promise<T>;
 }
 
-/** The last model request that carried `prompt`, as text, or "" before it is sent. */
+function lastUserText(body: unknown): string | undefined {
+  const messages = (
+    body as {
+      messages?: Array<{ role: string; content: string | Array<{ text?: string }> }>;
+    } | null
+  )?.messages;
+  const user = messages
+    ?.slice()
+    .reverse()
+    .find((message) => message.role === "user");
+  if (!user) return undefined;
+  return typeof user.content === "string"
+    ? user.content
+    : user.content.map((part) => part.text ?? "").join("");
+}
+
+/** The last chat-turn model request that carried `prompt`, as text, or "" before it is sent. */
 function requestWith(lmStudio: LmStudioEndpoint, prompt: string): string {
   const matching = lmStudio.requests
-    .map((request) => JSON.stringify(request.body ?? ""))
-    .filter((body) => body.includes(prompt));
+    .filter((request) => {
+      if (request.url !== "/v1/chat/completions") return false;
+      const body = request.body as { tools?: unknown } | null;
+      return Array.isArray(body?.tools) && lastUserText(body) === prompt;
+    })
+    .map((request) => JSON.stringify(request.body ?? ""));
   return matching[matching.length - 1] ?? "";
 }
 
