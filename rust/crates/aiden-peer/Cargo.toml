@@ -1,0 +1,58 @@
+[package]
+name = "aiden-peer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Desktop-to-desktop peer client: SPKI-pinned HTTPS transport, bootstrap pairing, LAN/Tailscale discovery, paired-host registry, feed cache, run subscriptions, supervisor manager, project clone, and remote chat services."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-shared.workspace = true
+aiden-protocol.workspace = true
+aiden-transcript-core.workspace = true
+aiden-composer-core.workspace = true
+aiden-generation-core.workspace = true
+aiden-slash.workspace = true
+aiden-approvals.workspace = true
+aiden-net-trust.workspace = true
+aiden-remote-proto.workspace = true
+aiden-remote-crypto.workspace = true
+aiden-remote-tls.workspace = true
+aiden-remote-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
+base64.workspace = true
+uuid.workspace = true
+url.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+time.workspace = true
+rustix.workspace = true
+x509-parser.workspace = true
+jsonschema.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+# LAN browse of `_aiden-agent._tcp` (TS `bonjour-service` find) for the Add device sheet.
+mdns-sd.workspace = true
+
+[dev-dependencies]
+aiden-remote-server.workspace = true
+aiden-shell-core.workspace = true
+aiden-chats.workspace = true
+aiden-config.workspace = true
+aiden-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

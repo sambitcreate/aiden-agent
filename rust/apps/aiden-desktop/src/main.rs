@@ -46,6 +46,16 @@ fn main() {
     // (debounced and on close), keeping stored x/y bounds since Rune exposes no window position.
     let window = aiden_desktop::ui_state::load_window_state(&paths.user_data);
     let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
-    aiden_desktop::rune_app(move || aiden_desktop::App::new(paths, launch), &window).run();
+    aiden_desktop::rune_app(
+        move || {
+            let app = aiden_desktop::App::new(paths, launch);
+            // The window's `online` event (the follow chip's listener): the OS's own reachability,
+            // never a network probe.
+            aiden_desktop::online_signal::watch_os(app.services.ui.clone());
+            app
+        },
+        &window,
+    )
+    .run();
     drop(lease);
 }

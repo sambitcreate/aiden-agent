@@ -6,11 +6,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod handlers;
 pub mod provenance;
 pub mod run_core;
 pub mod server;
 pub mod token_env;
 pub mod tools;
+
+pub use handlers::{
+    AIDEN_MCP_CHANNELS, AidenMcpAppInput, AidenMcpAppView, AidenMcpChatProvenanceView, AidenMcpHandlerService,
+    AidenMcpHandlers, AidenMcpIssuedAppView, AidenMcpOwnerDocument, AidenMcpOwnerGuard, MAX_APP_NAME_LENGTH,
+    parse_aiden_mcp_app_id, parse_aiden_mcp_app_input, parse_chat_id, validate_aiden_mcp_app_id,
+};
 
 pub use provenance::{
     AIDEN_MCP_PROVENANCE_LIMIT, AidenMcpChatProvenance, AidenMcpProvenanceDocument, AidenMcpProvenanceEntry,

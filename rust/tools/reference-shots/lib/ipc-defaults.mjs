@@ -24,7 +24,9 @@ const APP_INFO = {
     bots: false,
     appUpdates: false,
     appUpdateNeedsPassword: false,
-    computerUse: false,
+    // `hostPlatformCapabilities().computerUse` is true on darwin; v0.4 ships Computer Use
+    // (earlier milestones' captures predate it and hide its page by the page list).
+    computerUse: true,
     botComputers: false,
     // `hostPlatformCapabilities().hooks` is true on darwin; v0.1/v0.2 captures hide the Hooks page.
     hooks: true,

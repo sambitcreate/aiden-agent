@@ -5,7 +5,7 @@
 //! Turns are admitted here and run by a [`TurnRunner`] (the app wires the chat orchestration);
 //! their events reach the phone through the stream service.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use aiden_json::{JsString, Object, Value};
@@ -273,15 +273,19 @@ impl ChatBackend for aiden_chats::store::ChatStore {
             .get_with_image_references(chat_id)
             .map_err(store_error)?
             .ok_or_else(|| HostError::service(ErrorCode::NotFound, "This Aiden chat no longer exists.", 404))?;
-        if !revision_matches(revision, &current) {
-            return Err(stale_revision());
-        }
+        assert_chat_revision(revision, &current)?;
         self.move_empty_chat_to_workspace(chat_id, workspace_id).map_err(store_error)
     }
 }
 
 fn stale_revision() -> HostError {
     ServiceError::new(ErrorCode::RevisionConflict, "The chat changed. Refresh it before trying again.", 409).into()
+}
+
+/// The store backend's revision fence: `revision` must still name `chat` (its summary or chat
+/// revision), or the change is refused with `revision_conflict` (TS `assertCurrent`).
+pub fn assert_chat_revision(revision: &str, chat: &Object) -> HostResult<()> {
+    if revision_matches(revision, chat) { Ok(()) } else { Err(stale_revision()) }
 }
 
 /// A turn ready to run: the stream exists and the user message is saved.
@@ -317,6 +321,10 @@ pub struct TurnStart {
     /// The Mac's Appearance inline-visuals preference the turn starts with (`inlineVisuals`), or
     /// `None` when the setting could not be read (the turn gets the default).
     pub inline_visuals: Option<String>,
+    /// True when the turn was started under a lead chat's `chat:<lead>` audience (`leadChatTurn`).
+    pub lead_chat_turn: bool,
+    /// Tools excluded for this turn (e.g. `child_chats` for an outside MCP app).
+    pub exclude_tool_names: BTreeSet<String>,
 }
 
 /// Why a runner refused a turn.
@@ -403,6 +411,9 @@ pub struct ChatService {
     skills: Option<ChatSkills>,
     /// `deviceSupportsQuestionPrompts`: whether a device negotiated `questions:respond`.
     question_prompts: Option<SkillGrantLookup>,
+    /// `deviceIsOutsideApp`: whether a device is an outside MCP app (`type === "agent"`).
+    /// Outside MCP app turns are never offered `child_chats`; a phone's are.
+    device_is_outside_app: Option<AsyncFlagLookup>,
     /// `deviceSupportsContinueInNewChat`: whether a device negotiated `chat:continue-in-new-chat`.
     continue_in_new_chat: Option<SkillGrantLookup>,
     /// `inlineVisuals`: the Mac's Appearance setting a phone turn runs with (revision 28). An
@@ -1035,6 +1046,7 @@ impl ChatService {
             agent_slider: None,
             skills: None,
             question_prompts: None,
+            device_is_outside_app: None,
             continue_in_new_chat: None,
             inline_visuals: None,
             analytics: ChatAnalytics::default(),
@@ -1889,11 +1901,19 @@ impl ChatService {
                 }
             };
             // A lead chat's started chat asks on the desktop card, which always reads questions.
-            let question_prompts_unavailable = !(device_id.starts_with("chat:")
+            let is_lead_chat = chat_audience_lead(device_id).is_some();
+            let question_prompts_unavailable = !(is_lead_chat
                 || match self.question_prompts.clone() {
                     Some(lookup) => lookup(device_id).await,
                     None => false,
                 });
+            let mut exclude_tool_names = BTreeSet::new();
+            if !is_lead_chat
+                && let Some(lookup) = self.device_is_outside_app.clone()
+                && lookup(device_id).await
+            {
+                exclude_tool_names.insert("child_chats".to_owned());
+            }
             let created_at = self.now();
             let mut message = aiden_json::json!({
                 "id": message_id.as_str(),
@@ -1901,6 +1921,9 @@ impl ChatService {
                 "content": parsed.text.as_str(),
                 "createdAt": created_at as f64,
             });
+            if is_lead_chat && let Some(record) = message.as_object_mut() {
+                record.insert("fromLeadChat", Value::Bool(true));
+            }
             if !attachments.is_empty()
                 && let Some(record) = message.as_object_mut()
             {
@@ -1984,6 +2007,8 @@ impl ChatService {
                 skill: prepared_skill,
                 question_prompts_unavailable,
                 inline_visuals,
+                lead_chat_turn: is_lead_chat,
+                exclude_tool_names,
             };
             // TS marks the stream running from `onTurnAccepted`, the runner's first act: the
             // status must land before the runner can publish an approval (which would otherwise
@@ -3346,6 +3371,13 @@ impl ChatService {
     #[must_use]
     pub fn with_question_prompts(mut self, device_supports: SkillGrantLookup) -> Self {
         self.question_prompts = Some(device_supports);
+        self
+    }
+
+    /// Wires `deviceIsOutsideApp`: an outside MCP app's turns exclude `child_chats`.
+    #[must_use]
+    pub fn with_device_is_outside_app(mut self, lookup: AsyncFlagLookup) -> Self {
+        self.device_is_outside_app = Some(lookup);
         self
     }
 

@@ -1101,6 +1101,7 @@ impl DesktopRemoteRuntime {
             .with_continue_in_new_chat(device_continue_in_new_chat(Arc::clone(registry)))
             .with_context_pressure(desktop_context_pressure(&self.deps))
             .with_inline_visuals(desktop_inline_visuals(&self.deps))
+            .with_device_is_outside_app(desktop_device_is_outside_app(Arc::clone(registry)))
             .with_analytics(desktop_chat_analytics(Arc::clone(registry), workspaces.clone()))
             // `chat:new-worktree`: a phone's first message in a Git workspace can start in a new
             // managed worktree, through the window's own first-message coordinator.
@@ -1236,6 +1237,23 @@ fn desktop_device_is_peer(registry: Arc<StateRegistry>) -> AsyncFlagLookup {
 
 /// `deviceReportsAnalytics(deviceId)` (`audienceReportsAnalytics`): an outside MCP app and a lead
 /// chat are never product analytics.
+fn desktop_device_is_outside_app(registry: Arc<StateRegistry>) -> AsyncFlagLookup {
+    use aiden_remote_host::state::document::DeviceType;
+    Arc::new(move |device_id: &str| {
+        let registry = Arc::clone(&registry);
+        let device_id = device_id.to_owned();
+        Box::pin(async move {
+            registry.snapshot().await.is_ok_and(|document| {
+                document
+                    .devices
+                    .iter()
+                    .find(|device| device.id == device_id)
+                    .is_some_and(|device| device.device_type == DeviceType::Agent)
+            })
+        })
+    })
+}
+
 fn desktop_device_reports_analytics(registry: Arc<StateRegistry>) -> AsyncFlagLookup {
     use aiden_remote_host::state::document::DeviceType;
     Arc::new(move |device_id: &str| {
@@ -1761,5 +1779,10 @@ fn discard_new_worktree(
     if removed.exit_code != 0 {
         return Err(HostError::msg("The unused worktree has changes, so Aiden left it in place."));
     }
-    stores.remove_workspace(workspace_id).map_err(|error| HostError::msg(error.to_string()))
+    stores.remove_workspace(workspace_id).map_err(|error| HostError::msg(error.to_string()))?;
+    // `removeWorkspace`: the workspace's saved artifacts go with its record.
+    if let Some(user_data) = stores.local.path().ok().and_then(|path| path.parent().map(std::path::Path::to_path_buf)) {
+        crate::artifacts_ui::remove_workspace_artifacts(&user_data, workspace_id);
+    }
+    Ok(())
 }

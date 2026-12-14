@@ -356,6 +356,10 @@ pub struct Options {
     pub host_feed_live: Option<Arc<aiden_remote_host::host_feed::HostFeedService>>,
     /// Replaces the fixture's schedule fake (TS `keepAwake: keepAwakeOf(service)`). Needs `v3`.
     pub schedules: Option<Arc<dyn aiden_remote_host::ports::SchedulesPort>>,
+    /// Wires desktop-only `/server` peer route hints (`peerRoutes`).
+    pub peer_routes: Option<aiden_remote_server::router::PeerRoutesFn>,
+    /// Contract revision 71: workspace saved pages (`workspaceArtifacts`).
+    pub workspace_artifacts: Option<Arc<aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService>>,
 }
 
 /// The TS fixture's `forks` option.
@@ -572,6 +576,8 @@ impl Default for Options {
             host_runs: None,
             host_feed_live: None,
             schedules: None,
+            peer_routes: None,
+            workspace_artifacts: None,
         }
     }
 }
@@ -1565,9 +1571,18 @@ impl App {
             );
             extensions.host_runs = options.host_runs.clone();
             extensions.host_feed_live = options.host_feed_live.clone();
+            extensions.peer_routes = options.peer_routes.clone();
+            extensions.workspace_artifacts = options.workspace_artifacts.clone();
             if let Some(schedules) = options.schedules.clone() {
                 extensions.schedules = Some(schedules);
             }
+            router = router.with_extensions(extensions);
+        } else if options.peer_routes.is_some() || options.workspace_artifacts.is_some() {
+            let extensions = aiden_remote_server::router::RouterExtensions {
+                peer_routes: options.peer_routes.clone(),
+                workspace_artifacts: options.workspace_artifacts.clone(),
+                ..aiden_remote_server::router::RouterExtensions::default()
+            };
             router = router.with_extensions(extensions);
         }
         let router = Arc::new(router);

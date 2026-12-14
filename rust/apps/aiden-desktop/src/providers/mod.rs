@@ -39,6 +39,10 @@ pub enum Event {
     Request { id: ProvidersRequestId, reply: Box<ProviderReply> },
     /// A pi.dev catalog pass finished (launch, hourly or setup): reread the list and model facts.
     CatalogRefreshed,
+    /// An ACP harness runtime state changed asynchronously (`providers:harness:changed`).
+    HarnessChanged(Box<aiden_acp::shared::AcpHarnessStatus>),
+    /// Live sign-in progress / authorization URL / manual callback prompt (`providers:auth:event`).
+    BuiltinAuth(aiden_feature_providers::BuiltinAuthUiEvent),
 }
 
 /// `launch_snapshot`: the environment the app captured at launch, as the provider services need
@@ -170,6 +174,27 @@ pub fn load_providers_with(
     for provider in &mut builtins {
         provider.has_key = key_store(provider);
         provider.can_logout = Some(can_logout(&provider.id));
+    }
+    if antigravity_enabled(
+        aiden_core::EnvSnapshot::capture(["AIDEN_DISABLE_ANTIGRAVITY"]).get("AIDEN_DISABLE_ANTIGRAVITY"),
+    ) && !builtins.iter().any(|p| p.id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID)
+    {
+        let mut ag = Provider {
+            id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+            kind: aiden_acp::antigravity::ANTIGRAVITY_API.to_owned(),
+            label: aiden_acp::antigravity::ANTIGRAVITY_LABEL.to_owned(),
+            models: aiden_acp::antigravity::fallback_antigravity_models().into_iter().map(|m| m.id).collect(),
+            default_model: aiden_acp::antigravity::fallback_antigravity_models().into_iter().next().map(|m| m.id),
+            needs_key: true,
+            is_builtin: Some(true),
+            auth_methods: Some(aiden_json::json!([
+                { "type": "oauth", "label": "Sign in with Google", "canLogin": true }
+            ])),
+            ..Provider::default()
+        };
+        ag.has_key = key_store(&ag);
+        ag.can_logout = Some(can_logout(&ag.id));
+        builtins.push(ag);
     }
     builtins.extend(custom);
     Ok(builtins)
@@ -323,7 +348,7 @@ pub fn run_request(
     request: ProvidersRequest,
 ) {
     std::thread::spawn(move || {
-        let reply = answer_request(&services, &discovery, request);
+        let reply = answer_request_with_ui(&services, &discovery, Some(&ui), request);
         ui.send(UiEvent::Providers(Event::Request { id, reply: Box::new(reply) }));
     });
 }
@@ -350,9 +375,19 @@ fn connection_key_for_discovery(
 }
 
 /// The worker body: every request runs only on an explicit user action.
+#[cfg(test)]
 pub(crate) fn answer_request(
     services: &ProviderServices,
     discovery: &ModelDiscovery,
+    request: ProvidersRequest,
+) -> ProvidersReply {
+    answer_request_with_ui(services, discovery, None, request)
+}
+
+fn answer_request_with_ui(
+    services: &ProviderServices,
+    discovery: &ModelDiscovery,
+    ui: Option<&UiSender>,
     request: ProvidersRequest,
 ) -> ProvidersReply {
     match request {
@@ -407,9 +442,245 @@ pub(crate) fn answer_request(
         ProvidersRequest::SetBuiltinKey { provider_id, key } => {
             ProvidersReply::Provider(set_builtin_key(services, &provider_id, &key))
         }
-        ProvidersRequest::StartBuiltinAuth { .. } => {
-            ProvidersReply::Provider(Err("Signing in to this provider isn't available in this build yet.".to_owned()))
+        ProvidersRequest::StartBuiltinAuth { provider_id, .. } => {
+            if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+                ProvidersReply::Provider(run_antigravity_sign_in(services, ui))
+            } else {
+                ProvidersReply::Provider(Err(
+                    "Signing in to this provider isn't available in this build yet.".to_owned()
+                ))
+            }
         }
+        ProvidersRequest::RespondBuiltinAuth { provider_id, value } => {
+            if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
+                && let Some(session) =
+                    services.antigravity_auth.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned()
+                && let Some(tx) = session.manual_code_tx.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                // The sign-in may already have finished; a closed channel has nobody to answer.
+                drop(tx.send(value));
+            }
+            ProvidersReply::AuthAcknowledged
+        }
+        ProvidersRequest::CancelBuiltinAuth { provider_id } => {
+            if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
+                && let Some(session) = services.antigravity_auth.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                session.cancel.cancel();
+            }
+            ProvidersReply::AuthAcknowledged
+        }
+        ProvidersRequest::HarnessStatus { provider_id } => {
+            if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+                // `status()` loads install state first, so an installed runtime reads as installed after a restart.
+                match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                    Ok(rt) => ProvidersReply::HarnessStatus(Ok(rt.block_on(services.antigravity.status()))),
+                    Err(err) => ProvidersReply::HarnessStatus(Err(err.to_string())),
+                }
+            } else {
+                ProvidersReply::HarnessStatus(Err(format!("Unknown agent runtime: {provider_id}")))
+            }
+        }
+        ProvidersRequest::HarnessInstall { provider_id } => {
+            if provider_id != aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+                return ProvidersReply::HarnessStatus(Err(format!("Unknown agent runtime: {provider_id}")));
+            }
+            if services.antigravity.has_status_override() {
+                services.antigravity.wait_override_install();
+                return ProvidersReply::HarnessStatus(Ok(services.antigravity.current_status()));
+            }
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            match rt {
+                Ok(rt) => match rt.block_on(services.antigravity.install()) {
+                    Ok(()) => ProvidersReply::HarnessStatus(Ok(services.antigravity.current_status())),
+                    Err(err) => ProvidersReply::HarnessStatus(Err(err.message)),
+                },
+                Err(err) => ProvidersReply::HarnessStatus(Err(err.to_string())),
+            }
+        }
+        ProvidersRequest::HarnessCancelInstall { provider_id } => {
+            if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+                services.antigravity.cancel_install();
+            }
+            ProvidersReply::HarnessCancelled
+        }
+        ProvidersRequest::HarnessRemove { provider_id } => {
+            if provider_id != aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+                return ProvidersReply::HarnessStatus(Err(format!("Unknown agent runtime: {provider_id}")));
+            }
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            match rt {
+                Ok(rt) => match rt.block_on(services.antigravity.remove_runtime()) {
+                    Ok(()) => ProvidersReply::HarnessStatus(Ok(services.antigravity.current_status())),
+                    Err(err) => ProvidersReply::HarnessStatus(Err(err.message)),
+                },
+                Err(err) => ProvidersReply::HarnessStatus(Err(err.to_string())),
+            }
+        }
+    }
+}
+
+/// `antigravityEnabled`: listed on macOS and Linux unless `AIDEN_DISABLE_ANTIGRAVITY` is `1`/`true`.
+/// Being listed costs nothing: no download, process or network request happens until the person
+/// installs and signs in from Settings.
+pub(crate) fn antigravity_enabled(disable_flag: Option<&str>) -> bool {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return false;
+    }
+    let value = disable_flag.map(|value| value.trim().to_ascii_lowercase());
+    !matches!(value.as_deref(), Some("1" | "true"))
+}
+
+struct DesktopAntigravityAuthInteraction {
+    ui: Option<UiSender>,
+    session: Arc<services::AntigravityAuthSession>,
+}
+
+#[async_trait::async_trait]
+impl aiden_acp::antigravity_auth::AntigravityAuthInteraction for DesktopAntigravityAuthInteraction {
+    fn signal(&self) -> tokio_util::sync::CancellationToken {
+        self.session.cancel.clone()
+    }
+
+    fn notify(&self, event: aiden_acp::antigravity_auth::AntigravityAuthEvent) {
+        let Some(ui) = &self.ui else { return };
+        let pid = aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned();
+        let ui_event = match event {
+            aiden_acp::antigravity_auth::AntigravityAuthEvent::Progress { message } => {
+                aiden_feature_providers::BuiltinAuthUiEvent::Progress { provider_id: pid, message }
+            }
+            aiden_acp::antigravity_auth::AntigravityAuthEvent::AuthUrl { url, instructions } => {
+                aiden_feature_providers::BuiltinAuthUiEvent::AuthUrl { provider_id: pid, url, instructions }
+            }
+            aiden_acp::antigravity_auth::AntigravityAuthEvent::Info { message } => {
+                aiden_feature_providers::BuiltinAuthUiEvent::Info { provider_id: pid, message }
+            }
+        };
+        ui.send(UiEvent::Providers(Event::BuiltinAuth(ui_event)));
+    }
+
+    async fn prompt(
+        &self,
+        prompt: aiden_acp::antigravity_auth::AntigravityAuthPrompt,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<String, String> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.session.manual_code_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        if let Some(ui) = &self.ui {
+            ui.send(UiEvent::Providers(Event::BuiltinAuth(
+                aiden_feature_providers::BuiltinAuthUiEvent::ManualCodePrompt {
+                    provider_id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+                    message: prompt.message,
+                    placeholder: prompt.placeholder,
+                },
+            )));
+        }
+        tokio::select! {
+            res = rx => res.map_err(|_| "Sign-in prompt closed.".to_owned()),
+            () = cancel.cancelled() => Err("Sign-in was cancelled.".to_owned()),
+        }
+    }
+}
+
+/// Interactive Google sign-in for Antigravity (`AntigravityService::sign_in`): launches the
+/// installed runtime, captures `authorization_url_from_stderr` (never auto-opening a browser),
+/// waits for the loopback redirect or manual pasted callback, and verifies the token at the TS path.
+/// `externalHttpsUrl` (`provider-auth-flow-core.ts`): an https URL with a host, no credentials,
+/// at most 8,192 characters; anything else is refused.
+fn external_https_url(value: &str) -> Option<String> {
+    if value.is_empty() || value.chars().count() > 8_192 {
+        return None;
+    }
+    let url = url::Url::parse(value).ok()?;
+    let ok = url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(|h| !h.is_empty());
+    ok.then(|| url.to_string())
+}
+
+fn run_antigravity_sign_in(services: &ProviderServices, ui: Option<&UiSender>) -> Result<Provider, String> {
+    let session = Arc::new(services::AntigravityAuthSession {
+        cancel: tokio_util::sync::CancellationToken::new(),
+        manual_code_tx: std::sync::Mutex::new(None),
+    });
+    if let Some(prev) =
+        services.antigravity_auth.lock().unwrap_or_else(|e| e.into_inner()).replace(Arc::clone(&session))
+    {
+        prev.cancel.cancel();
+    }
+    let interaction: Arc<dyn aiden_acp::antigravity_auth::AntigravityAuthInteraction> =
+        Arc::new(DesktopAntigravityAuthInteraction { ui: ui.cloned(), session: Arc::clone(&session) });
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let sign_in_result = rt.block_on(services.antigravity.sign_in(interaction));
+    // Clear active session handle if it is still ours.
+    {
+        let mut slot = services.antigravity_auth.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &session)) {
+            *slot = None;
+        }
+    }
+    sign_in_result.map_err(|err| err.message)?;
+    // `commitCredential`: Pi's store gets only the marker credential (a fresh grant, as every
+    // explicit sign-in), then this provider's catalog refreshes through Pi's registry, where
+    // `AcpCatalogProvider` runs the one discovery the sign-in made due and persists it.
+    let marker = aiden_acp::provider::acp_marker_credential(&services.antigravity_provider.complete_sign_in());
+    let marker = match marker {
+        aiden_json::Value::Object(object) => {
+            aiden_secrets::pi_store::pi_credential_with_fresh_grant(&object, services.ids.as_ref())
+        }
+        _ => return Err("The Google Antigravity sign-in marker is malformed.".to_owned()),
+    };
+    services
+        .pi_credentials
+        .modify(aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID, Box::new(move |_| Ok(Some(marker))), None)
+        .map_err(|error| error.to_string())?;
+    if let Some(warning) = services.refresh_after_key(aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID) {
+        eprintln!("aiden: {warning}");
+    }
+    let models: Vec<String> = services.antigravity_provider.get_models().into_iter().map(|m| m.id).collect();
+    let default_model = models.first().cloned();
+    Ok(Provider {
+        id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+        kind: aiden_acp::antigravity::ANTIGRAVITY_API.to_owned(),
+        label: aiden_acp::antigravity::ANTIGRAVITY_LABEL.to_owned(),
+        models,
+        default_model,
+        needs_key: true,
+        has_key: services.antigravity.has_sign_in(),
+        is_builtin: Some(true),
+        can_logout: Some(services.antigravity.has_sign_in()),
+        auth_methods: Some(aiden_json::json!([
+            { "type": "oauth", "label": "Sign in with Google", "canLogin": true }
+        ])),
+        ..Provider::default()
+    })
+}
+
+/// Test/e2e seam: stub Google Antigravity's managed runtime status without touching the network.
+pub fn stub_agent_runtime(s: &App, runtime: aiden_acp::shared::AcpHarnessRuntimeView) {
+    s.services.provider_services.antigravity.set_status_override(Some(aiden_acp::shared::AcpHarnessStatus {
+        provider_id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+        publisher: Some(aiden_acp::antigravity::ANTIGRAVITY_PUBLISHER.to_owned()),
+        runtime,
+        signed_in: false,
+        busy: false,
+    }));
+}
+
+/// Test/e2e seam: broadcast a runtime status update the way main pushes `providers:harness:changed`.
+pub fn push_agent_runtime(s: &App, runtime: aiden_acp::shared::AcpHarnessRuntimeView, finish_install: bool) {
+    let status = aiden_acp::shared::AcpHarnessStatus {
+        provider_id: aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID.to_owned(),
+        publisher: Some(aiden_acp::antigravity::ANTIGRAVITY_PUBLISHER.to_owned()),
+        runtime,
+        signed_in: false,
+        busy: false,
+    };
+    s.services.provider_services.antigravity.set_status_override(Some(status.clone()));
+    s.services.ui.send(UiEvent::Providers(Event::HarnessChanged(Box::new(status))));
+    if finish_install {
+        s.services.provider_services.antigravity.finish_override_install();
     }
 }
 
@@ -553,6 +824,17 @@ fn remove_with_key(services: &ProviderServices, provider_id: &str) -> Result<(),
     if FAIL_NEXT_REMOVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
         return Err("Provider store is locked.".to_owned());
     }
+    if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        rt.block_on(services.antigravity.sign_out());
+        // Pi's marker always goes, so a failed agent sign-out cannot leave the provider looking
+        // signed in (`deleteCredential`).
+        services
+            .pi_credentials
+            .delete(aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID, None)
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
     if aiden_pi_ai::catalog::provider(provider_id).is_some() {
         return Err(REMOVE_BUILTIN.to_owned());
     }
@@ -591,7 +873,11 @@ impl App {
                 provider_services.has_stored_key(provider)
             }
         };
-        let can_logout = |id: &str| stored.contains_key(id);
+        let can_logout = |id: &str| {
+            stored.contains_key(id)
+                || (id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
+                    && provider_services.antigravity.has_sign_in())
+        };
         self.palette_faults.providers_list_calls += 1;
         let listed = if self.palette_faults.providers_list_fails {
             Err("Intentional palette provider failure".to_owned())
@@ -609,6 +895,16 @@ impl App {
                         continue;
                     }
                     provider.credential_type = stored.get(&provider.id).cloned();
+                    // `builtinProviderRecord(provider, provider.getModels())`: the harness's live
+                    // catalog (restored or discovered), not the fallback list.
+                    if provider.id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+                        let live: Vec<String> =
+                            provider_services.antigravity_provider.get_models().into_iter().map(|m| m.id).collect();
+                        if !live.is_empty() {
+                            provider.default_model = live.first().cloned();
+                            provider.models = live;
+                        }
+                    }
                     if provider.has_key
                         && provider.credential_type.as_deref() == Some("api_key")
                         && sharing.contains(&provider.id)
@@ -904,13 +1200,50 @@ pub fn register_slider_commands(kernel: &mut aiden_kernel::Kernel<App>) {
 /// Applies one finished Providers request (the request bookkeeping, the page's dialog delivery
 /// and the onboarding chooser's `onChoose`) or a finished catalog pass.
 pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
-    let Event::Request { id, reply } = event else {
-        // A launch/hourly pi.dev pass: a changed catalog changes the list and model facts.
-        s.reload_providers();
-        return;
+    let (id, reply) = match event {
+        Event::Request { id, reply } => (id, reply),
+        Event::CatalogRefreshed => {
+            // A launch/hourly pi.dev pass: a changed catalog changes the list and model facts.
+            s.reload_providers();
+            return;
+        }
+        Event::HarnessChanged(status) => {
+            aiden_feature_providers::harness_runtime::deliver_harness_status(s, *status, tx);
+            return;
+        }
+        Event::BuiltinAuth(auth_ev) => {
+            // `ProviderAuthFlowCoordinator.notify`: an `auth_url` is checked (`externalHttpsUrl`),
+            // shown as "Open sign-in page", and opened in the browser right away — the person
+            // started this flow with Sign in. A failed open keeps the link and says so
+            // (`browser_open_failed`).
+            let open_failed = match &auth_ev {
+                aiden_feature_providers::BuiltinAuthUiEvent::AuthUrl { provider_id, url, .. } => {
+                    let Some(url) = external_https_url(url) else { return };
+                    crate::links::open_external(s, &url).err().map(|_| provider_id.clone())
+                }
+                _ => None,
+            };
+            aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, auth_ev);
+            if let Some(provider_id) = open_failed {
+                aiden_feature_providers::dialogs::deliver_builtin_auth_event(
+                    s,
+                    aiden_feature_providers::BuiltinAuthUiEvent::Info {
+                        provider_id,
+                        message: "Aiden couldn't open the browser automatically. Use the sign-in link below."
+                            .to_owned(),
+                    },
+                );
+            }
+            return;
+        }
     };
     let request = s.providers.requests.remove(&id);
-    if matches!(request, Some(ProvidersRequest::Save { .. } | ProvidersRequest::Remove { .. })) {
+    if matches!(
+        request,
+        Some(
+            ProvidersRequest::Save { .. } | ProvidersRequest::Remove { .. } | ProvidersRequest::StartBuiltinAuth { .. }
+        )
+    ) {
         s.reload_providers();
         s.save_selection();
     }
@@ -922,6 +1255,10 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
         )
         | (
             Some(ProvidersRequest::SetBuiltinKey { .. }),
+            aiden_feature_providers::ProvidersReply::Provider(Ok(provider)),
+        )
+        | (
+            Some(ProvidersRequest::StartBuiltinAuth { .. }),
             aiden_feature_providers::ProvidersReply::Provider(Ok(provider)),
         ) => Some(provider.id.clone()),
         _ => None,

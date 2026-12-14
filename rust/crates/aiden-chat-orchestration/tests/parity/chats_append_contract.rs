@@ -455,6 +455,7 @@ fn renderer_append_parser_projects_an_exact_bounded_envelope() {
             content: "hello".to_owned(),
             message_model: None,
             attachments: None,
+            grabbed_elements: None,
             provider_id: None,
             meta_model: None,
             auto_title: false,

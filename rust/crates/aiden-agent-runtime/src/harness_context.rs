@@ -1,7 +1,7 @@
 //! Context projection, bounded emergency compaction, and private failure markers
 //! (`main/services/generation-context.ts`, `main/services/pi-runtime-failure.ts`).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use aiden_agent_core::{AgentMessage, AgentTool, AgentToolResultMessage, tool_declaration};
@@ -74,6 +74,10 @@ pub struct GenerationContextOptions {
     pub supports_images: bool,
     /// Whether later system updates stay in place (`supportsMidConvoSystemMessages`).
     pub retains_system_updates: bool,
+    /// Deferred tools held behind `codemode` / `tool_search` (unpriced up front).
+    pub deferred_tools: Vec<Arc<dyn AgentTool>>,
+    /// Prompt sections attributed to static breakdown categories (`skills`, `memory`, `bot-instructions`).
+    pub context_prompt_sections: BTreeMap<String, String>,
 }
 
 impl GenerationContextOptions {
@@ -88,6 +92,8 @@ impl GenerationContextOptions {
             model_id: Some(model.id.clone()),
             supports_images: model.input.iter().any(|m| m == "image"),
             retains_system_updates: model_retains_system_updates(model),
+            deferred_tools: Vec::new(),
+            context_prompt_sections: BTreeMap::new(),
         }
     }
 }
@@ -853,6 +859,131 @@ impl GenerationContextTransform {
     pub fn options(&self) -> GenerationContextOptions {
         lock(&self.options).clone()
     }
+}
+
+/// One static category in [`RuntimeContextBreakdown`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeContextBreakdownCategory {
+    pub id: String,
+    pub tokens: f64,
+}
+
+/// One server's deferred tool summary in [`RuntimeDeferredCategory`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeDeferredServer {
+    pub name: String,
+    pub count: usize,
+    pub tokens: f64,
+}
+
+/// Deferred tool category in [`RuntimeContextBreakdown`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeDeferredCategory {
+    pub id: String,
+    pub tokens: f64,
+    pub count: usize,
+    pub servers: Vec<RuntimeDeferredServer>,
+}
+
+/// Static + deferred breakdown for a runtime context projection (`estimateContextBreakdown`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeContextBreakdown {
+    pub categories: Vec<RuntimeContextBreakdownCategory>,
+    pub deferred: Vec<RuntimeDeferredCategory>,
+}
+
+fn is_mcp_tool(tool: &dyn AgentTool) -> bool {
+    tool.mcp_identity().is_some() || (tool.codemode() == Some(true) && tool.discovery().is_some())
+}
+
+/// `estimateContextBreakdown`: partitions `estimate_static_context_tokens(options)` across static
+/// categories so their sum equals `static_tokens`, and groups `deferred_tools` by server label.
+pub fn estimate_context_breakdown(options: &GenerationContextOptions) -> RuntimeContextBreakdown {
+    let total_static = estimate_static_context_tokens(options);
+    let mut prompt_remaining = js_len(&options.system_prompt);
+    let mut raw: Vec<(&'static str, f64)> = Vec::new();
+
+    for (key, id) in [
+        ("skills", "skills"),
+        ("memory", "memory"),
+        ("bot-instructions", "bot-instructions"),
+        ("project-instructions", "project-instructions"),
+        ("mcp-instructions", "mcp-instructions"),
+    ] {
+        if let Some(section) = options.context_prompt_sections.get(key) {
+            let chars = js_len(section).min(prompt_remaining);
+            if chars > 0.0 {
+                prompt_remaining -= chars;
+                raw.push((id, chars));
+            }
+        }
+    }
+    if prompt_remaining > 0.0 {
+        raw.push(("system-prompt", prompt_remaining));
+    }
+
+    let mut builtin_chars = 0.0;
+    let mut mcp_chars = 0.0;
+    for tool in &options.tools {
+        let chars = tool_chars(tool.as_ref());
+        if is_mcp_tool(tool.as_ref()) {
+            mcp_chars += chars;
+        } else {
+            builtin_chars += chars;
+        }
+    }
+    if builtin_chars > 0.0 {
+        raw.push(("builtin-tools", builtin_chars));
+    }
+    if mcp_chars > 0.0 {
+        raw.push(("mcp-tools", mcp_chars));
+    }
+
+    let mut categories = Vec::new();
+    let total_chars: f64 = raw.iter().map(|(_, c)| *c).sum();
+    if total_static > 0.0 && total_chars > 0.0 {
+        let exact: Vec<(&'static str, f64)> =
+            raw.iter().map(|(id, c)| (*id, (*c / total_chars) * total_static)).collect();
+        let mut floors: Vec<(&'static str, f64, f64)> =
+            exact.iter().map(|(id, v)| (*id, v.floor(), v - v.floor())).collect();
+        let mut assigned: f64 = floors.iter().map(|(_, f, _)| *f).sum();
+        let mut order: Vec<usize> = (0..floors.len()).collect();
+        order.sort_by(|&a, &b| floors[b].2.total_cmp(&floors[a].2));
+        let mut idx = 0;
+        while assigned < total_static && !order.is_empty() {
+            let target = order[idx % order.len()];
+            floors[target].1 += 1.0;
+            assigned += 1.0;
+            idx += 1;
+        }
+        for (id, tokens, _) in floors {
+            if tokens > 0.0 {
+                categories.push(RuntimeContextBreakdownCategory { id: id.to_owned(), tokens });
+            }
+        }
+    }
+
+    let mut by_server: BTreeMap<String, (String, usize, f64)> = BTreeMap::new();
+    for tool in &options.deferred_tools {
+        let Some(disc) = tool.discovery() else { continue };
+        let entry = by_server.entry(disc.namespace.clone()).or_insert_with(|| (disc.label.clone(), 0, 0.0));
+        entry.1 += 1;
+        entry.2 += tool_chars(tool.as_ref());
+    }
+    let mut servers: Vec<RuntimeDeferredServer> = by_server
+        .into_values()
+        .map(|(name, count, chars)| RuntimeDeferredServer { name, count, tokens: (chars / 4.0).ceil() })
+        .collect();
+    servers.sort_by(|a, b| b.tokens.total_cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
+    let deferred = if servers.is_empty() {
+        Vec::new()
+    } else {
+        let tokens: f64 = servers.iter().map(|s| s.tokens).sum();
+        let count: usize = servers.iter().map(|s| s.count).sum();
+        vec![RuntimeDeferredCategory { id: "mcp-tools".to_owned(), tokens, count, servers }]
+    };
+
+    RuntimeContextBreakdown { categories, deferred }
 }
 
 #[allow(dead_code)]

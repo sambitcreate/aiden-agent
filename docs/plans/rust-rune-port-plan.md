@@ -2,15 +2,38 @@
 
 Written 2026-12-05 against main `bdb4b26c6` (`v0.72.0`, Pi `1.6.0`, Remote API revision 73).
 
-**Status:** **v0.3 capabilities row complete** (waves E and F, 2026-12-09, macOS): every item in
-the section 10 v0.3 row ships in the real desktop app, with an e2e through the app path.
-`cargo xtask parity check --strict --milestone v0.3` reports `0 errors, 0 warnings`; `cargo xtask
-ci` and the CI `rust-parity` job now gate on `--milestone v0.3` (`GATE_MILESTONE` in
-`rust/xtask/src/main.rs`). Known v0.3 deviations are in section 8.5.
+**Status:** **v0.4 peers and delegation row complete** (wave G, 2026-12-14, macOS): every item in
+the section 10 v0.4 row ships in the real desktop app, with an e2e through the app path.
+`cargo xtask parity check --strict --milestone v0.4` reports `0 errors, 0 warnings`; `cargo xtask
+ci` and the CI `rust-parity` job now gate on `--milestone v0.4` (`GATE_MILESTONE` in
+`rust/xtask/src/main.rs`). Known v0.4 deviations are in section 8.6.
 
-- Ledger (2,025 entries): `706` ported, `2` partial, `1279` pending, `38` not-applicable;
-  `0` pending or partial at v0.1–v0.3. The 2 partial rows are `later`
-  (`skills-settings`, `chat-metadata-update`). TS cases ported: `7785/23777` (2026-12-09).
+- Ledger (2,025 entries): `990` ported, `8` partial (`v0.5`/`later`), `989` pending, `38` not-applicable;
+  `0` pending or partial at v0.1–v0.4. TS cases ported: `11268/23777` (2026-12-14).
+- v0.4 (wave G, 2026-12-10 to 2026-12-14):
+  - **Peers:** `aiden-peer` transport/discovery/pairing/bootstrap, Paired computers in Settings →
+    Remote Access, Electron-compatible encrypted `paired-hosts.json` and `peer-pending-requests.json`
+    storage (`0600`, Safe Storage cipher, automatic plaintext dev-file import & removal), host chips
+    and remote groups in the sidebar, remote chat view/new chat/fork/control, peer project clone
+    with pinned-fd `.env` limits, host runs, raw image uploads, remote-audience prompt prefixes, and
+    composer remote-chat cases.
+  - **Subagents and child chats:** v2 run store and migration, foreground supervisor and background
+    coordinator, single app-clock authority/approvals/escalation, nested delegation with parent model
+    options, `action: "list"` helpers and custom-agent inventory, workflow scripts/lanes/resume
+    (embedded QuickJS sandbox), watchdog and LSP prepass, ACP harnesses (`aiden-acp` installer,
+    launcher, provider, permissions, Settings runtime section), Subagents panel, helper chat, top-bar
+    chips, child chats (`child_chats`, follow-through chips), durable jobs, and keep-awake
+    background-job input.
+  - **Browser, HTML visuals, and artifacts:** opt-in CEF 156.4.0 sidecar (`Aiden Browser Engine.app`,
+    built `--release`, Keychain-backed cookie encryption on lasting profiles), browser panel and
+    shared tool tab strip, Picture in Picture window, link opener, Element Grab, annotations, HTML
+    visual guest pages (Expand, theme bridge, snapshots), and workspace artifacts store/tool/panel.
+  - **Computer Use and form fill:** `aiden-computer-use` access gate, safety/platform broker,
+    approval cards, guided setup, form-fill planner/extract/batch/helper client, and accessibility
+    permission handling.
+  - **Codemode and MCP in the loop:** codemode execution, deferred tool discovery, `tool_search`,
+    per-server exposure settings, context lifecycle/pressure tools, and bounded `<mcp_servers>` /
+    `AGENTS.md` prompt-section refreshes.
 - v0.3 (waves E and F, 2026-12-08 to 2026-12-09):
   - **Settings → Storage** (profile measure, cleanup review of idle chats and worktrees).
   - **Scheduled tasks:** store and service core (per-job ownership, catch-up, quarantine), cron,
@@ -99,23 +122,25 @@ ci` and the CI `rust-parity` job now gate on `--milestone v0.3` (`GATE_MILESTONE
 - Goldens: the macOS and Linux golden profiles are not green (most stories differ in pixels; see
   tests.md 3.6.2), so both golden CI jobs are report-only. Settings goldens pass tree and rects for
   all 8 stories (`R-S-sweep`); transcript `long-chat`/`long-markdown` still fail on tree.
-- Known gaps: see sections 8.4 (v0.2) and 8.5 (v0.3).
+- Known gaps: see sections 8.4 (v0.2), 8.5 (v0.3) and 8.6 (v0.4).
 
-**Resume here (next: v0.4).** Start the section 10 v0.4 row ("Peers (`aiden-peer`, Paired
-computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on
-explicit use), artifacts, Computer Use, form fill, ACP harnesses"). Bump `GATE_MILESTONE` and the
-`rust-parity` job to `v0.4` only when `parity check --strict --milestone v0.4` reports 0 errors.
-Carried in from v0.3 (section 8.5 has the full list, `.orch/wave-e-open.md` and the wave E/F
-reports have detail):
-- v0.4 owns the cases v0.3 excluded to it: HTML visual guest pages, Expand, theme bridge and HTML
-  snapshots (browser); remote-audience prompt prefixes and composer remote-chat cases (peers); the
-  router case moved by `R-remote`.
-- Wire the keep-awake background-job input once `BackgroundJobView` carries `origin` and `ports`.
+**Resume here (next: v0.5).** Start the section 10 v0.5 row ("Bots and Bot computers (Linux VMs
+only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks"). Bump
+`GATE_MILESTONE` and the `rust-parity` job to `v0.5` only when `parity check --strict --milestone
+v0.5` reports 0 errors. Carried in from v0.4 (section 8.6 has the full list, `.orch/wave-g-open.md`
+and `.orch/reports/Gate-final.md` / `Review-V4-final.md` have detail):
+- v0.5 owns the 4 rows already tagged `v0.5` (`browser/credential-boundary`, `credential-fields`,
+  `sign-in-origin` Bot halves; `aiden-live-thread-store`), the 238 cases excluded to `v0.5` across
+  earlier shards (Remote Bots/speech/live/simulators routes, scheduled-task webhooks, Bot approval/
+  prompt/composer/settings cases), and the `later-bots`, `later-live`, `later-devices`, speech/TTS,
+  and Remote Bots rows.
+- App-level quit while a provider SSE stream stalls still waits on the blocking stream read (e2e
+  closes open streams via `FakeProvider::close_open_streams`; app quit cancellation follow-up).
 - Linux: package the global-shortcuts portal helper and move its bind off the UI thread; run the
   Linux voice paste and sounds, the `script(1)` terminal and the pkexec helper tests on Linux;
   wire the Linux updater (`linux_package_eligible`) with v1.0 packaging.
-- Goldens stay report-only: settings, composer and transcript pixel diffs (tests.md 3.6.2).
-- Older items from v0.2 that v0.3 did not touch still stand: fork-summary branch ids, MCP idle
+- Goldens stay report-only: settings, composer, providers and transcript pixel diffs (tests.md 3.6.2).
+- Older items from v0.2 that later waves did not touch still stand: fork-summary branch ids, MCP idle
   sweep, the phone path's `decideOwedTurnApproval`, Find in chat fingerprint cost, Linux golden
   twins, the model picker's modal popover.
 
@@ -413,6 +438,8 @@ place. Nothing is imported into a new database and nothing is deleted.
    | v0.3: `aiden-mcp-chat-provenance.json` (which app using Aiden started a chat); Apps using Aiden's server settings and app records live in `aiden-remote-v1.json` (row above) | yes | no | `parseAidenMcpProvenanceDocument` (`aiden-remote-service-main`, `MCP_PROVENANCE_FILE`) |
    | v0.3: `follow-through/**` (`state.json`: pull request follows, check-backs, goals), `chat-pull-requests/**`, `scheduled-task-check-state/**` (watch triggers), `hooks/**`, `dictation-history/**`, `voice-models/**` (explicit download only), `worktrees/**`, `worktree-snapshots/**`, `first-message-worktrees.json`, `generative-ui-artifacts.json` | yes | no | `follow-through-main`, `chat-pull-request-service-main`, `scheduled-task-triggers-main`, hooks, `dictation-history`, `local-speech-models`, `storage-profile-inventory` layout and `generative-ui-artifact-store` loaders |
    | v0.3: `dictation-captures/**` (the recording being transcribed and the cue sounds; Rust-only, Electron records in the renderer) | yes | no | Rust-owned; Electron ignores it |
+   | v0.4: `paired-hosts.json` (`{version:1,ciphertext}`, ≤600 KB, `0600`) and `peer-pending-requests.json` (`{ciphertext}`, ≤8 MiB, `0600`), encrypted through Electron-compatible Safe Storage (plaintext dev files `peer-hosts.json`/`peer-intents.json` imported once and removed) | yes | no | `peer-host-registry` and `peer-intent-store` loaders |
+   | v0.4: `subagent-runs-v2/**`, `subagent-transcripts/**`, `subagent-agents/**`, `workspace-artifacts/**`, `browser-profile/**` (Keychain-backed cookie key on lasting profiles; mock key in tests), `acp-runtimes/**` (explicit install only) | yes | no | `subagent-run-store-v2`, `subagent-transcript-store`, `workspace-artifacts`, browser and ACP loaders |
    | Workspace files changed by approved tools | per approval | per approval | n/a (user data, outside userData) |
 
    The table lives in `aiden-profile` as data (`WriteAllowlist::desktop()` / `::server()`) so both
@@ -615,7 +642,7 @@ and no `ts` path appears twice. Rust discovery walks `rust/crates/**`, `rust/fea
 xtask arch-check` enforces section 2.1. `cargo xtask ci` runs fmt check, clippy `-D warnings`,
 arch-check, `parity check`, `xtask test --profile ci` and `--profile e2e`, and `parity verify`
 over both JUnit reports (plus the `golden` profile on macOS), then enforces the
-`GATE_MILESTONE` gate (`--milestone v0.3` since 2026-12-09) as its final step (no bypass flag; v0.1, v0.2 and v0.3 are all met). The `check` summary
+`GATE_MILESTONE` gate (`--milestone v0.4` since 2026-12-14) as its final step (no bypass flag; v0.1, v0.2, v0.3 and v0.4 are all met). The `check` summary
 line also prints TS cases ported out of all tracked TS cases, because an entry is `ported` once
 its milestone's cases are, with later cases still excluded. The checker has its own tests on fixture trees in `rust/xtask/tests/`,
 including a port-of file under `features/`.
@@ -890,6 +917,101 @@ spec (wave E/F report named in brackets):
   remote has no `pull_request_repository`); the service calls are covered by `aiden-github`'s
   tests. (`S-final3`)
 
+### 8.6 v0.4 deviations
+
+Known differences from Electron that v0.4 ships with (wave G report named in brackets):
+
+- **Link accessible names keep bidi isolates:** a Markdown link's accessible name is the text of
+  its range, and the pinned rune-kit Markdown view builds every link with `Link::new(range, url)`
+  and no `label`, so marks Rune writes into that text (U+2066–U+2069 directional isolates around a
+  run that must keep its order, such as a hyphenated word) stay in the name. rune-kit has no label
+  hook (only `link_help`, `link_style` and `link_ring`) and a built `El` exposes no way to rewrite
+  its links, so Aiden's transcript cannot post-process the name without forking rune-kit. The marks
+  are invisible format characters that assistive technology does not speak, so nobody hears a
+  difference from React's DOM; the test harness compares names without them (`aiden_rune_test`
+  `spoken_is`, U+2066–U+2069 only, never U+200E/U+200F). (`O-browser8`)
+- **Floating browser:** the floating frame, its move/resize gestures and the responsive viewport
+  handles are React's; the header buttons have no hover `title` tooltip (Rune has none).
+  (`O-browser8`)
+- **Picture in Picture:** "Open separate preview window" opens a real always-on-top 480×320
+  Rune window (`rune::open_window`, `always_on_top`), fed through the ported `PipFeed` and
+  `PipSchedulingLease`. The engine renders offscreen and keeps only each tab's newest painted
+  frame, so the preview paints those frames (`object-fit: contain`) instead of a CDP JPEG
+  screencast, and there is no screencast acknowledgement to hold; a hidden tab needs no host
+  window, so `hostWhileActive` is a no-op as on Linux. (`O-browser9`)
+- **Browser page occlusion:** an Electron `WebContentsView` paints above the DOM, so React hides
+  it behind menus and dialogs (`visibleBrowserNativeOccluders`, `browserNativeViewObstructed`,
+  the mutation and scroll filters, the presentation queue). The Rune page is a surface inside the
+  panel tree, so app overlays draw above it by construction and those helpers have no caller. Only
+  their observable behaviour is kept: the page keeps painting under an open menu, a stale
+  `present` never covers the selected tab, and hiding the panel hides the page and ends the
+  annotation picker and Element Grab without closing tabs. (`O-browser12`)
+- **Person versus agent input:** Electron marks the agent's debugger input with a source bit
+  (`_modifiers & 1<<23`) so a person's matching input can be told apart. CEF has no such marker,
+  so Rust uses the call path instead: the panel's input on the UI thread is the person's, and the
+  action's own dispatch is the agent's. The cancellation spec's matching-input case asserts the
+  same outcome. (`O-browser12`)
+- **Guest identity:** Electron sets `session.setUserAgent` and rewrites `User-Agent`/`sec-ch-ua*`
+  on every request (`onBeforeSendHeaders`). CEF adds client hints after `OnBeforeResourceLoad`,
+  so the engine sets the same identity through `Emulation.setUserAgentOverride` with
+  `userAgentMetadata`, on the page and on every attached out-of-process frame. Chromium then sends
+  those headers itself, and `navigator.userAgentData` agrees with them. The identity starts from
+  CEF's reduced Chromium user agent, built from the engine's reported major version. Electron's
+  raw user agent carries extra product tokens that `browserGuestUserAgent` drops. (`O-browser12`)
+- **Service worker main script has no client hints:** Electron rewrites the headers of every
+  session request, and the engine does the same for tab requests and for worker requests that
+  belong to no tab (a request-context handler). A service worker registration's main-script fetch
+  is the exception. Chromium's browser process makes it itself and hands it to no CEF request
+  hook, so it carries Chromium's own User-Agent (identical to the guest User-Agent) but no
+  `sec-ch-ua*` hints. Everything that worker then requests does carry them. The worker identity
+  e2e (`browser_guest_identity_workers.rs`) skips the hint assertions for `/sw.js` only, says
+  why in the test, and still checks its User-Agent. (`O-browser13`, `O-browser14`)
+- **Incognito clears by retiring the session:** the lifecycle case "incognito cycles reuse the
+  native session after clearing private site data" asserts that every cycle uses the same
+  Electron `Session` object. CEF cannot clear an in-memory request context's DOM storage
+  (localStorage, IndexedDB) while no browser is open in it. So `private_session_clear` drops that
+  context, and the next private tab gets a fresh in-memory one. The identity assertion cannot
+  hold, so the case is excluded (`later`). What the person sees is unchanged: each cycle starts
+  with no cookie and no localStorage. (`O-browser13`, `O-browser14`)
+- **No reloadable renderer owner:** the lifecycle case "renderer owner reload releases managed
+  previews and scrubs echoed capability text" reloads the app's renderer document while the main
+  process keeps running (`closeForWebContents`). The Rune app draws its UI in-process and has no
+  owner document that can reload. Losing the owner means the app quits, and `BrowserService`
+  shutdown then closes every tab and preview listener. The case is excluded (`later`). Its
+  capability-scrubbing half is covered by the display-URL redaction
+  (`browser_workspace_documents.rs`). (`O-browser13`, `O-browser14`)
+- **ACP approvals stay on the desktop:** an ACP harness turn's approvals resolve through
+  `DesktopAcpApprovals`, not the generation service's approve route, so a paired phone sees the
+  turn's timeline but not its approval cards. (`O-subtools4`)
+- **HTML visuals start the browser engine:** an HTML visual's guest page and its snapshot run in
+  the CEF sidecar, so the first HTML visual on screen starts the engine; React draws it in the
+  renderer with no extra process. Native visuals need no engine. (`O-browser7b`)
+- **Google sign-in in out-of-process frames:** Electron rewrites sign-in headers session-wide; the
+  engine auto-attaches every sign-in tab's child frames and enables Fetch on each frame's session.
+  Tests pin `accounts.google.com` to loopback with `--host-resolver-rules`. (`O-browser11`)
+- **Artifact page files:** Rune's file dialog has no `createDirectory` or overwrite-confirmation
+  option, and import/export preflight errors show in the panel notice instead of a toast.
+  (`O-agent2`)
+- **Subagent panel scrolling:** Jump to latest follows Rune's at-bottom flag (React: wheel and
+  pointer movement, a 48 px threshold in helper chat), and helper-chat steps are label/target rows
+  rather than the transcript activity feed. (`O-subui8`)
+- **No React reference shots for the subagent UI:** React has no TSX story for the subagent panel or
+  helper chat, so those surfaces have e2e and parity coverage but no pixel golden yet. (`O-subui8`)
+- **Helper inference runs in-process:** TS streams helper (child and Watchdog) model calls in an
+  Electron utility process so a slow provider cannot stall Node's event loop. Rust's threaded
+  runtime has no such loop, so the owner's choice is an in-process worker
+  (`aiden_subagents::inference_in_process`) that speaks the ported worker protocol to the ported
+  `InferenceProcessStreamOwner`; only the process boundary (and its OS lockdown) is gone. (`Gate-sub-e`)
+- **Encrypted peer storage and one-process peer adapter:** `paired-hosts.json` and
+  `peer-pending-requests.json` encrypt through the same Electron-compatible Safe Storage cipher as
+  provider keys (`0600`, atomic writes, one-shot import and removal of legacy plaintext dev files).
+  Sixteen renderer-side IPC/mirroring cases in `local-host-adapter` (7) and `observed-local-run`
+  (9) stay excluded as `js-runtime-only` (audited in `Review-V4-final`); user-visible peer behavior
+  is covered by the 5 ported peer e2e suites. (`Fix-peers`, `O-peers8`, `Review-V4-final`)
+- **Quitting while a provider stream stalls:** quitting the desktop app while an HTTP/SSE provider
+  stream is hung still waits on the blocking stream read (e2e closes open streams via
+  `FakeProvider::close_open_streams`; app-level teardown cancellation remains open). (`Gate-final`)
+
 ## 9. Build plan for v0.1
 
 ### 9.0 Preflight (orchestrator, before the scaffold)
@@ -1005,10 +1127,16 @@ verify --junit` on both platforms; these are not package criteria.
 | v0.1 | Section 8. |
 | v0.2 daily driver (**done** 2026-12-07) | Chat delete/clear/fork/copy/export, triage writes, Inbox and Dock badge, command palette and ⌘/ dialog, Quick Chat, keybinding editor, approval rules page and Auto judge, `ask_user_question`, todo, btw, advisor, display image, on-demand tools, tool output store, skills, full web search registry and key pools, MCP client (stdio, HTTP, OAuth; direct and auto exposure), terminal drawer, memory writes and migrations (with the frozen chat head state that keeps a memory write from rewriting the prompt head), legacy migrations, diagnostics journal, desktop-hosted Remote (LAN + Bonjour, Remote Access settings, pairing dialog), limits editing, Linux pixel and rect goldens (Linux Chromium references, pinned test font), Aiden-drawn Linux title bar and `linux-window-controls` e2e, `aiden-remote-platform-contract` (Bonjour part), `check-aiden-rules` port, `parity check --strict` on PRs, CI wiring. |
 | v0.3 capabilities (**done** 2026-12-09) | Settings → Storage, scheduled tasks, git mutations, managed worktrees, GitHub, hooks, goals, check-backs, generative UI, voice and dictation, Composio, updater engines, PostHog in distribution builds, full desktop Remote host parity (Tailscale, pairing requests, workspaces, files, git, schedules, progress, host feed), Apps using Aiden. |
-| v0.4 peers and delegation | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
+| v0.4 peers and delegation (**done** 2026-12-14) | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
 | v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |
 | v0.6 design and serve | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
 | v1.0 | Signed packaging and updates for macOS and Linux, Windows decision, full ledger (no `pending` entries), performance budgets, cutover plan for retiring the Electron app. |
+
+The v0.4 row is done (2026-12-14, wave G): every item ships in the desktop app with an e2e through
+the app path, `parity check --strict --milestone v0.4` reports 0 errors and 0 warnings, and the
+deviations are in section 8.6. Cases inside v0.4 rows that need a later row stay excluded to that
+milestone with a plan quote (Bots, Bot computers, Remote Bots, speech/Read Aloud, Live voice,
+simulators and webhooks v0.5; design mode and `aiden serve` v0.6).
 
 The v0.3 row is done (2026-12-09, waves E and F): every item ships in the desktop app with an
 e2e through the app path, `parity check --strict --milestone v0.3` reports 0 errors and 0

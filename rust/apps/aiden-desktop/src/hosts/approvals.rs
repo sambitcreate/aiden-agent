@@ -95,4 +95,20 @@ impl ApprovalsHost for App {
     fn message_drafts(&self) -> Vec<String> {
         vec![self.composer.edit.text.clone()]
     }
+    fn computer_use_readiness(&self) -> aiden_feature_approvals::ComputerUseReadinessState {
+        self.services.computer_use.readiness_state()
+    }
+    fn computer_use_host_kind(&self) -> aiden_feature_approvals::ComputerUseHostKind {
+        if crate::peers::parse_peer_route(&self.route().path()).is_some() {
+            aiden_feature_approvals::ComputerUseHostKind::Remote
+        } else {
+            aiden_feature_approvals::ComputerUseHostKind::Local
+        }
+    }
+    fn computer_use_check_again(&mut self) {
+        drop(self.services.computer_use.refresh_status());
+    }
+    fn computer_use_request_permissions(&mut self) {
+        drop(self.services.computer_use.request_permissions());
+    }
 }

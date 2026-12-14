@@ -369,52 +369,54 @@ pub fn parse_create(value: &Value) -> HostResult<CreateWorkspace> {
     }
 }
 
-/// `parsePeerProjectClone`, reduced to the clone request's own fields (the clone itself is the
-/// app's `WorkspaceIntakeService`).
+/// `parsePeerProjectClone` (`renderer/shared/peer-project-clone.ts`): every failure is the
+/// route's one invalid-clone error, as `parseCreate` maps them. Only root-level `.env*` /
+/// `.dev.vars*` files, at most 16 of them, 128 KiB each and 512 KiB together, no case-insensitive
+/// duplicate names and no NUL in content; the URL must be a credential-free HTTPS or SSH remote.
 fn parse_clone(record: &Object) -> HostResult<CreateWorkspace> {
+    use crate::peer_project_file_io::{
+        PEER_PROJECT_FILE_MAX_BYTES, PEER_PROJECT_FILES_MAX_BYTES, PEER_PROJECT_FILES_MAX_COUNT,
+        is_peer_project_environment_file,
+    };
     let invalid_clone = || bad_creation("The project clone or environment file selection is invalid.");
-    if !has_exact_keys(record, ["mode", "selection", "url"], ["files"]) {
+    if !has_exact_keys(record, ["mode", "selection", "url", "files"], []) {
         return Err(invalid_clone());
     }
     let selection = record.get("selection").and_then(Value::as_str).ok_or_else(invalid_clone)?;
     if !SELECTION_PATTERN.is_match(selection) {
         return Err(invalid_clone());
     }
-    let url = record.get("url").and_then(Value::as_str).ok_or_else(invalid_clone)?;
-    if url.is_empty() || url.chars().count() > 2_048 || url.chars().any(|c| (c as u32) <= 0x1f || c as u32 == 0x7f) {
+    let Some(Value::Array(items)) = record.get("files") else {
+        return Err(invalid_clone());
+    };
+    if items.len() > PEER_PROJECT_FILES_MAX_COUNT {
         return Err(invalid_clone());
     }
-    let files = match record.get("files") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(items)) => {
-            if items.len() > 64 {
-                return Err(invalid_clone());
-            }
-            let mut files = Vec::with_capacity(items.len());
-            for item in items {
-                let file = item.as_object().ok_or_else(invalid_clone)?;
-                if !has_exact_keys(file, ["name", "content"], []) {
-                    return Err(invalid_clone());
-                }
-                let name = file.get("name").and_then(Value::as_str).ok_or_else(invalid_clone)?;
-                let content = file.get("content").and_then(Value::as_str).ok_or_else(invalid_clone)?;
-                if name.is_empty()
-                    || name.chars().count() > 255
-                    || name.contains('/')
-                    || name.contains('\\')
-                    || name == "."
-                    || name == ".."
-                    || content.len() > 1_048_576
-                {
-                    return Err(invalid_clone());
-                }
-                files.push(CloneFile { name: name.to_owned(), content: content.to_owned() });
-            }
-            files
+    let url = record.get("url").and_then(Value::as_str).and_then(parse_clone_url).ok_or_else(invalid_clone)?;
+    let mut names = std::collections::HashSet::new();
+    let mut bytes = 0usize;
+    let mut files = Vec::with_capacity(items.len());
+    for item in items {
+        let file = item.as_object().ok_or_else(invalid_clone)?;
+        if file.keys().any(|key| key != "name" && key != "content") {
+            return Err(invalid_clone());
         }
-        Some(_) => return Err(invalid_clone()),
-    };
-    Ok(CreateWorkspace::Clone { selection: selection.to_owned(), url: url.to_owned(), files })
+        let name = file.get("name").and_then(Value::as_str).ok_or_else(invalid_clone)?;
+        if !is_peer_project_environment_file(name) || names.contains(&name.to_lowercase()) {
+            return Err(invalid_clone());
+        }
+        let content = file.get("content").and_then(Value::as_str).ok_or_else(invalid_clone)?;
+        if content.contains('\0') {
+            return Err(invalid_clone());
+        }
+        bytes += content.len();
+        if content.len() > PEER_PROJECT_FILE_MAX_BYTES || bytes > PEER_PROJECT_FILES_MAX_BYTES {
+            return Err(invalid_clone());
+        }
+        names.insert(name.to_lowercase());
+        files.push(CloneFile { name: name.to_owned(), content: content.to_owned() });
+    }
+    Ok(CreateWorkspace::Clone { selection: selection.to_owned(), url, files })
 }
 
 /// A parsed `PATCH /workspaces/{id}` body.
@@ -841,14 +843,144 @@ impl WorkspaceManagementPort for RemoteWorkspaceService {
 /// `parseCloneUrl`'s accepted shape, reduced to the URL the clone runs with (https/ssh git
 /// remotes with a repository name; a local path is refused here just as the app's intake does).
 pub fn parse_clone_url(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 2_048 {
+    let typed = value.trim();
+    if typed.is_empty() || typed.chars().count() > 2_048 {
         return None;
     }
-    let ok = (trimmed.starts_with("https://") || trimmed.starts_with("http://") || trimmed.starts_with("ssh://"))
-        || (trimmed.contains('@') && trimmed.contains(':'));
-    if !ok || trimmed.chars().any(|c| (c as u32) <= 0x1f || c as u32 == 0x7f) {
+    if typed.chars().any(|c| c.is_whitespace() || (c as u32) <= 0x1f || c as u32 == 0x7f) {
         return None;
     }
-    Some(trimmed.to_owned())
+    if typed.starts_with('-') || typed.contains("::") {
+        return None;
+    }
+
+    let safe_repo_name = |raw: &str| -> Option<String> {
+        let name = if raw.len() >= 4 && raw[raw.len() - 4..].eq_ignore_ascii_case(".git") {
+            &raw[..raw.len() - 4]
+        } else {
+            raw
+        };
+        if name.is_empty()
+            || name.starts_with('.')
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return None;
+        }
+        Some(name.to_owned())
+    };
+    let is_valid_host = |host: &str| -> bool {
+        if host.is_empty() || host.starts_with('-') {
+            return false;
+        }
+        if host.starts_with('[') && host.ends_with(']') && host.len() > 2 {
+            return host[1..host.len() - 1].bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
+        }
+        host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    };
+    let has_unsafe_path_segment = |pathname: &str| pathname.split('/').any(|seg| seg == ".." || seg.starts_with('-'));
+    let repo_name_from_path = |pathname: &str| -> Option<String> {
+        let last = pathname.split('/').rfind(|s| !s.is_empty())?;
+        safe_repo_name(last)
+    };
+
+    // GitHub shorthand: owner/repo
+    if !typed.contains(':') && !typed.contains('@') {
+        let mut parts = typed.split('/');
+        if let (Some(owner), Some(raw_repo), None) = (parts.next(), parts.next(), parts.next()) {
+            let owner_ok = (1..=39).contains(&owner.len())
+                && owner.as_bytes()[0].is_ascii_alphanumeric()
+                && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+            if owner_ok && let Some(repo) = safe_repo_name(raw_repo) {
+                return Some(format!("https://github.com/{owner}/{repo}.git"));
+            }
+            return None;
+        }
+    }
+
+    // Scheme URLs: only https:// and ssh://
+    if let Some(idx) = typed.find("://") {
+        let scheme = &typed[..idx];
+        let valid_scheme_syntax = !scheme.is_empty()
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
+        if valid_scheme_syntax {
+            let lower = scheme.to_ascii_lowercase();
+            if lower != "https" && lower != "ssh" {
+                return None;
+            }
+            let after_scheme = &typed[idx + 3..];
+            if after_scheme.contains('?') || after_scheme.contains('#') {
+                return None;
+            }
+            let (authority, path) = match after_scheme.find('/') {
+                Some(slash) => (&after_scheme[..slash], &after_scheme[slash..]),
+                None => (after_scheme, ""),
+            };
+            let (userinfo, hostport) = match authority.rsplit_once('@') {
+                Some((u, hp)) => (Some(u), hp),
+                None => (None, authority),
+            };
+            if let Some(u) = userinfo {
+                if lower == "https" {
+                    return None;
+                }
+                if u.contains(':') || u.starts_with('-') {
+                    return None;
+                }
+            }
+            let (host, port_opt) = if hostport.starts_with('[') {
+                let end = hostport.find(']')?;
+                let h = &hostport[..=end];
+                let rest = &hostport[end + 1..];
+                if rest.is_empty() {
+                    (h, None)
+                } else {
+                    let p = rest.strip_prefix(':')?;
+                    (h, Some(p))
+                }
+            } else if let Some((h, p)) = hostport.rsplit_once(':') {
+                (h, Some(p))
+            } else {
+                (hostport, None)
+            };
+            if let Some(port) = port_opt
+                && (port.is_empty() || port.parse::<u16>().is_err())
+            {
+                return None;
+            }
+            if !is_valid_host(host) || has_unsafe_path_segment(path) {
+                return None;
+            }
+            repo_name_from_path(path)?;
+            let normalized_host = host.to_ascii_lowercase();
+            let port_suffix = match (lower.as_str(), port_opt) {
+                ("https", Some("443")) | ("ssh", Some("22")) | (_, None) => String::new(),
+                (_, Some(p)) => format!(":{p}"),
+            };
+            let user_prefix = userinfo.map(|u| format!("{u}@")).unwrap_or_default();
+            return Some(format!("{lower}://{user_prefix}{normalized_host}{port_suffix}{path}"));
+        }
+    }
+
+    // SCP-like: user@host:path
+    if let Some((user, rest)) = typed.split_once('@')
+        && !user.is_empty()
+        && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && let Some((host, repo_path)) = rest.split_once(':')
+        && !host.contains('/')
+        && is_valid_host(host)
+        && !repo_path.is_empty()
+        && repo_path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
+        && !has_unsafe_path_segment(repo_path)
+    {
+        repo_name_from_path(repo_path)?;
+        return Some(typed.to_owned());
+    }
+
+    None
 }

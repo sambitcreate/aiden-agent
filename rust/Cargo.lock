@@ -155,6 +155,74 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-acp"
+version = "0.1.0"
+dependencies = [
+ "aiden-agent-core",
+ "aiden-approvals",
+ "aiden-composer-core",
+ "aiden-config",
+ "aiden-core",
+ "aiden-extensions",
+ "aiden-fs",
+ "aiden-generation-core",
+ "aiden-git",
+ "aiden-json",
+ "aiden-net-trust",
+ "aiden-pi-ai",
+ "aiden-protocol",
+ "aiden-providers",
+ "aiden-remote-host",
+ "aiden-remote-server",
+ "aiden-shared",
+ "aiden-testkit",
+ "aiden-tools",
+ "aiden-transcript-core",
+ "aiden-worktrees",
+ "async-trait",
+ "base64 0.23.1",
+ "flate2",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "indexmap",
+ "jsonschema",
+ "pretty_assertions",
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-acp-fake-agent"
+version = "0.1.0"
+dependencies = [
+ "aiden-acp",
+ "aiden-core",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde_json",
+ "tokio",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "aiden-agent-core"
 version = "0.1.0"
 dependencies = [
@@ -183,6 +251,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-agent-core",
  "aiden-agent-testkit",
+ "aiden-browser",
  "aiden-compaction",
  "aiden-core",
  "aiden-fs",
@@ -197,6 +266,7 @@ dependencies = [
  "futures-util",
  "indexmap",
  "pretty_assertions",
+ "rquickjs",
  "serde",
  "serde_json",
  "sha2",
@@ -277,6 +347,109 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-artifacts"
+version = "0.1.0"
+dependencies = [
+ "aiden-agent-core",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-genui-core",
+ "aiden-json",
+ "aiden-shared",
+ "aiden-tools",
+ "async-trait",
+ "base64 0.23.1",
+ "fancy-regex 0.21.0",
+ "getrandom 0.4.3",
+ "indexmap",
+ "pretty_assertions",
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-browser"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aiden-agent-core",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-genui-core",
+ "aiden-json",
+ "aiden-mcp-oauth",
+ "aiden-net-trust",
+ "aiden-pi-ai",
+ "aiden-protocol",
+ "aiden-shared",
+ "aiden-testkit",
+ "async-trait",
+ "base64 0.23.1",
+ "cbc",
+ "getrandom 0.4.3",
+ "hmac",
+ "html5ever",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "image",
+ "indexmap",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+ "pbkdf2",
+ "pretty_assertions",
+ "rcgen",
+ "regex",
+ "rquickjs",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-browser-engine"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "cef",
+ "cef-dll-sys",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "aiden-chat-orchestration"
 version = "0.1.0"
 dependencies = [
@@ -310,9 +483,11 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "indexmap",
+ "jsonschema",
  "pretty_assertions",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -405,6 +580,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-computer-use"
+version = "0.1.0"
+dependencies = [
+ "aiden-analytics",
+ "aiden-approvals",
+ "aiden-chats",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-generation-core",
+ "aiden-json",
+ "aiden-shared",
+ "aiden-testkit",
+ "async-trait",
+ "base64 0.23.1",
+ "fancy-regex 0.21.0",
+ "icu_normalizer",
+ "indexmap",
+ "pretty_assertions",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "aiden-config"
 version = "0.1.0"
 dependencies = [
@@ -442,28 +647,35 @@ dependencies = [
 name = "aiden-desktop"
 version = "0.1.0"
 dependencies = [
+ "aiden-acp",
  "aiden-agent-core",
  "aiden-agent-runtime",
  "aiden-agent-testkit",
  "aiden-analytics",
  "aiden-approvals",
+ "aiden-artifacts",
+ "aiden-browser",
  "aiden-chat-orchestration",
  "aiden-chats",
  "aiden-compaction",
  "aiden-composer-core",
  "aiden-composio",
+ "aiden-computer-use",
  "aiden-config",
  "aiden-core",
  "aiden-e2e",
  "aiden-extensions",
  "aiden-fake-provider",
  "aiden-feature-approvals",
+ "aiden-feature-browser",
  "aiden-feature-composer",
  "aiden-feature-models",
  "aiden-feature-onboarding",
+ "aiden-feature-peers",
  "aiden-feature-providers",
  "aiden-feature-scheduled",
  "aiden-feature-settings",
+ "aiden-feature-subagents",
  "aiden-feature-terminal",
  "aiden-feature-transcript",
  "aiden-feature-voice",
@@ -485,6 +697,7 @@ dependencies = [
  "aiden-mcp-oauth",
  "aiden-mcp-server",
  "aiden-memory",
+ "aiden-peer",
  "aiden-pi-ai",
  "aiden-profile",
  "aiden-protocol",
@@ -506,6 +719,8 @@ dependencies = [
  "aiden-skills",
  "aiden-slash",
  "aiden-storage-usage",
+ "aiden-subagent-tools",
+ "aiden-subagents",
  "aiden-terminal",
  "aiden-testkit",
  "aiden-theme",
@@ -521,10 +736,12 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "image",
+ "mdns-sd",
  "pretty_assertions",
  "rune",
  "rune-core",
  "rune-kit",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -562,6 +779,7 @@ dependencies = [
  "aiden-agent-core",
  "aiden-agent-runtime",
  "aiden-agent-testkit",
+ "aiden-artifacts",
  "aiden-chats",
  "aiden-composer-core",
  "aiden-core",
@@ -600,6 +818,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-approvals",
  "aiden-composer-core",
+ "aiden-computer-use",
  "aiden-core",
  "aiden-icons",
  "aiden-json",
@@ -607,6 +826,7 @@ dependencies = [
  "aiden-rune-test",
  "aiden-schedule",
  "aiden-shared",
+ "aiden-subagents",
  "aiden-testkit",
  "aiden-theme",
  "aiden-ui",
@@ -617,10 +837,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-feature-browser"
+version = "0.1.0"
+dependencies = [
+ "aiden-browser",
+ "aiden-icons",
+ "aiden-rune-test",
+ "aiden-theme",
+ "aiden-ui",
+ "pretty_assertions",
+ "rune",
+]
+
+[[package]]
 name = "aiden-feature-composer"
 version = "0.1.0"
 dependencies = [
  "aiden-approvals",
+ "aiden-browser",
  "aiden-composer-core",
  "aiden-core",
  "aiden-extensions",
@@ -629,17 +863,22 @@ dependencies = [
  "aiden-icons",
  "aiden-json",
  "aiden-kernel",
+ "aiden-peer",
  "aiden-protocol",
  "aiden-rune-test",
  "aiden-shared",
  "aiden-slash",
+ "aiden-subagents",
  "aiden-testkit",
  "aiden-theme",
+ "aiden-transcript-core",
  "aiden-ui",
+ "async-trait",
  "pretty_assertions",
  "rune",
  "rune-core",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -689,9 +928,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-feature-peers"
+version = "0.1.0"
+dependencies = [
+ "aiden-approvals",
+ "aiden-chats",
+ "aiden-composer-core",
+ "aiden-config",
+ "aiden-core",
+ "aiden-generation-core",
+ "aiden-icons",
+ "aiden-json",
+ "aiden-kernel",
+ "aiden-peer",
+ "aiden-protocol",
+ "aiden-remote-crypto",
+ "aiden-remote-host",
+ "aiden-remote-proto",
+ "aiden-remote-server",
+ "aiden-remote-tls",
+ "aiden-rune-test",
+ "aiden-shared",
+ "aiden-shell",
+ "aiden-slash",
+ "aiden-testkit",
+ "aiden-theme",
+ "aiden-transcript-core",
+ "aiden-ui",
+ "async-trait",
+ "base64 0.23.1",
+ "indexmap",
+ "pretty_assertions",
+ "rune",
+ "rune-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "url",
+]
+
+[[package]]
 name = "aiden-feature-providers"
 version = "0.1.0"
 dependencies = [
+ "aiden-acp",
  "aiden-core",
  "aiden-icons",
  "aiden-json",
@@ -738,6 +1021,8 @@ version = "0.1.0"
 dependencies = [
  "aiden-analytics",
  "aiden-approvals",
+ "aiden-browser",
+ "aiden-computer-use",
  "aiden-core",
  "aiden-generation-core",
  "aiden-hooks",
@@ -747,10 +1032,12 @@ dependencies = [
  "aiden-keymap",
  "aiden-limits",
  "aiden-mcp",
+ "aiden-peer",
  "aiden-rune-test",
  "aiden-settings-core",
  "aiden-shared",
  "aiden-shell",
+ "aiden-subagents",
  "aiden-testkit",
  "aiden-theme",
  "aiden-ui",
@@ -759,6 +1046,29 @@ dependencies = [
  "image",
  "pretty_assertions",
  "qrcode",
+ "rune",
+ "serde_json",
+]
+
+[[package]]
+name = "aiden-feature-subagents"
+version = "0.1.0"
+dependencies = [
+ "aiden-composer-core",
+ "aiden-core",
+ "aiden-feature-approvals",
+ "aiden-feature-transcript",
+ "aiden-icons",
+ "aiden-json",
+ "aiden-kernel",
+ "aiden-markdown",
+ "aiden-protocol",
+ "aiden-rune-test",
+ "aiden-shared",
+ "aiden-subagents",
+ "aiden-theme",
+ "aiden-transcript-core",
+ "aiden-ui",
  "rune",
  "serde_json",
 ]
@@ -781,6 +1091,8 @@ dependencies = [
 name = "aiden-feature-transcript"
 version = "0.1.0"
 dependencies = [
+ "aiden-artifacts",
+ "aiden-browser",
  "aiden-composer-core",
  "aiden-core",
  "aiden-genui-core",
@@ -789,6 +1101,7 @@ dependencies = [
  "aiden-protocol",
  "aiden-rune-test",
  "aiden-shared",
+ "aiden-subagents",
  "aiden-testkit",
  "aiden-theme",
  "aiden-transcript-core",
@@ -902,6 +1215,7 @@ dependencies = [
  "aiden-core",
  "aiden-fs",
  "aiden-json",
+ "aiden-shared",
  "aiden-testkit",
  "indexmap",
  "pretty_assertions",
@@ -1191,6 +1505,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-peer"
+version = "0.1.0"
+dependencies = [
+ "aiden-approvals",
+ "aiden-chats",
+ "aiden-composer-core",
+ "aiden-config",
+ "aiden-core",
+ "aiden-generation-core",
+ "aiden-json",
+ "aiden-net-trust",
+ "aiden-protocol",
+ "aiden-remote-crypto",
+ "aiden-remote-host",
+ "aiden-remote-proto",
+ "aiden-remote-server",
+ "aiden-remote-tls",
+ "aiden-shared",
+ "aiden-shell-core",
+ "aiden-slash",
+ "aiden-testkit",
+ "aiden-transcript-core",
+ "async-trait",
+ "base64 0.23.1",
+ "futures-util",
+ "indexmap",
+ "jsonschema",
+ "mdns-sd",
+ "pretty_assertions",
+ "regex",
+ "rustix 1.1.6",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "url",
+ "uuid",
+ "x509-parser",
+]
+
+[[package]]
 name = "aiden-pi-ai"
 version = "0.1.0"
 dependencies = [
@@ -1357,6 +1719,8 @@ version = "0.1.0"
 dependencies = [
  "aiden-agent-runtime",
  "aiden-approvals",
+ "aiden-artifacts",
+ "aiden-browser",
  "aiden-chat-orchestration",
  "aiden-chats",
  "aiden-composer-core",
@@ -1387,6 +1751,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "if-addrs",
  "mdns-sd",
  "pretty_assertions",
  "rustls",
@@ -1494,6 +1859,8 @@ dependencies = [
  "aiden-agent-testkit",
  "aiden-analytics",
  "aiden-approvals",
+ "aiden-artifacts",
+ "aiden-browser",
  "aiden-chat-orchestration",
  "aiden-chats",
  "aiden-compaction",
@@ -1726,6 +2093,107 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-subagent-tools"
+version = "0.1.0"
+dependencies = [
+ "aiden-agent-core",
+ "aiden-agent-runtime",
+ "aiden-agent-testkit",
+ "aiden-approvals",
+ "aiden-chat-orchestration",
+ "aiden-compaction",
+ "aiden-core",
+ "aiden-extensions",
+ "aiden-fs",
+ "aiden-generation-core",
+ "aiden-git",
+ "aiden-json",
+ "aiden-limits",
+ "aiden-mcp",
+ "aiden-mcp-oauth",
+ "aiden-net-trust",
+ "aiden-pi-ai",
+ "aiden-protocol",
+ "aiden-secrets",
+ "aiden-shared",
+ "aiden-subagents",
+ "aiden-testkit",
+ "aiden-tools",
+ "aiden-web",
+ "aiden-worktrees",
+ "async-trait",
+ "base64 0.23.1",
+ "fancy-regex 0.21.0",
+ "futures-util",
+ "hmac",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "icu_normalizer",
+ "indexmap",
+ "jsonschema",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+ "pretty_assertions",
+ "regex",
+ "rquickjs",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-subagents"
+version = "0.1.0"
+dependencies = [
+ "aiden-agent-core",
+ "aiden-agent-runtime",
+ "aiden-analytics",
+ "aiden-approvals",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-generation-core",
+ "aiden-json",
+ "aiden-pi-ai",
+ "aiden-provider-prefs",
+ "aiden-providers",
+ "aiden-shared",
+ "aiden-testkit",
+ "aiden-tools",
+ "aiden-worktrees",
+ "base64 0.23.1",
+ "fancy-regex 0.21.0",
+ "hmac",
+ "icu_normalizer",
+ "indexmap",
+ "jsonschema",
+ "pretty_assertions",
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "aiden-terminal"
 version = "0.1.0"
 dependencies = [
@@ -1789,11 +2257,13 @@ dependencies = [
 name = "aiden-transcript-core"
 version = "0.1.0"
 dependencies = [
+ "aiden-composer-core",
  "aiden-core",
  "aiden-genui-core",
  "aiden-json",
  "aiden-protocol",
  "aiden-shared",
+ "aiden-subagents",
  "aiden-testkit",
  "indexmap",
  "pretty_assertions",
@@ -1861,7 +2331,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-json",
  "aiden-voice",
- "libloading",
+ "libloading 0.8.9",
  "tempfile",
 ]
 
@@ -1967,6 +2437,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "anstream"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb"
+dependencies = [
+ "anstyle",
+ "anstyle-parse",
+ "anstyle-query",
+ "anstyle-wincon",
+ "colorchoice",
+ "is_terminal_polyfill",
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
+
+[[package]]
+name = "anstyle-parse"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1"
+dependencies = [
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle-query"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
+dependencies = [
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "anstyle-wincon"
+version = "3.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
+dependencies = [
+ "anstyle",
+ "once_cell_polyfill",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "anyhow"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
 name = "ar_archive_writer"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2020,7 +2546,7 @@ version = "0.38.0+1.3.281"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
- "libloading",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -2310,6 +2836,9 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "blake3"
@@ -2424,6 +2953,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "bzip2"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a53fac24f34a81bc9954b5d6cfce0c21e18ec6959f44f56e8e90e4bb7c346c"
+dependencies = [
+ "libbz2-rs-sys",
+]
+
+[[package]]
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2480,6 +3018,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "cef"
+version = "156.4.0+156.0.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f48d6e78916f115e21933b44c39bd20de0bd25c753fb86b61fb4e2b84b001877"
+dependencies = [
+ "cef-dll-sys",
+ "libloading 0.9.1",
+ "objc2 0.6.5",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cef-dll-sys"
+version = "156.4.0+156.0.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a29dddf938de892feea7601d6a8aee3ae2ff8c8d6a3fe30022c1356097fa8e6"
+dependencies = [
+ "anyhow",
+ "cc",
+ "cmake",
+ "download-cef",
+ "serde_json",
+]
+
+[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2509,12 +3072,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
 name = "clipboard-win"
 version = "5.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b76efc7832e7f5d7c01ab24ca5cd8041a47dd58e2f6054bfb53a815a2b4bf6f"
 dependencies = [
  "error-code",
+]
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2541,6 +3153,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "colorchoice"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+
+[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2559,6 +3177,7 @@ dependencies = [
  "castaway",
  "cfg-if",
  "itoa",
+ "serde",
  "static_assertions",
  "zmij",
 ]
@@ -2570,6 +3189,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "console"
+version = "0.16.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd750a4de70c5061be919fd94fc5a79d6edb134ca5c1b18e0826c8de9e4f72f3"
+dependencies = [
+ "encode_unicode",
+ "libc",
+ "unicode-width",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -2595,6 +3226,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "cookie"
+version = "0.18.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d1051564d50bd034562c2205b1757823903e6bdf5f9cc4b0bb1d3d757889010"
+dependencies = [
+ "percent-encoding",
+ "time",
+ "version_check",
+]
+
+[[package]]
+name = "cookie_store"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15b2c103cf610ec6cae3da84a766285b42fd16aad564758459e6ecf128c75206"
+dependencies = [
+ "cookie",
+ "document-features",
+ "idna",
+ "indexmap",
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "time",
+ "url",
 ]
 
 [[package]]
@@ -2863,7 +3523,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -2880,6 +3540,26 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
+
+[[package]]
+name = "download-cef"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "734444ee6a26f89cc9f883e9de0ced6b2afef7d4c561d7c949aeb13119f8f98d"
+dependencies = [
+ "bzip2",
+ "clap",
+ "fs-err",
+ "indicatif",
+ "regex",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tar",
+ "thiserror 2.0.21",
+ "ureq",
+]
 
 [[package]]
 name = "dpi"
@@ -2931,6 +3611,12 @@ checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "encode_unicode"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "endi"
@@ -3082,6 +3768,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3207,6 +3903,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fs-err"
+version = "3.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5c95b673b8f6f7235229ae11c5642d81b04c2e64c1e2fb417bc0cf73ca45f29"
+dependencies = [
+ "autocfg",
 ]
 
 [[package]]
@@ -3822,6 +4527,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "indicatif"
+version = "0.18.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9433806cd6b4ec1aba79c021c7e4c58fb4c3b9977c085062e611ac929998fb0c"
+dependencies = [
+ "console",
+ "portable-atomic",
+ "unicode-width",
+ "unit-prefix",
+ "web-time",
+]
+
+[[package]]
 name = "inout"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3830,6 +4548,12 @@ dependencies = [
  "block-padding",
  "hybrid-array",
 ]
+
+[[package]]
+name = "is_terminal_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itoa"
@@ -3993,7 +4717,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
 dependencies = [
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "pkg-config",
 ]
 
@@ -4021,6 +4745,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "libbz2-rs-sys"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5314d1d545fce0307c770d791adf20d997e0b63b64e1ffeed8a920e290eabe4"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4031,6 +4761,16 @@ name = "libloading"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
 dependencies = [
  "cfg-if",
  "windows-link 0.2.1",
@@ -4625,6 +5365,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -4784,6 +5526,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "once_cell_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4843,7 +5591,9 @@ dependencies = [
  "allocator-api2",
  "hashbrown 0.17.2",
  "oxc_data_structures",
+ "oxc_estree",
  "rustc-hash 2.1.4",
+ "serde",
 ]
 
 [[package]]
@@ -4936,6 +5686,11 @@ name = "oxc_estree"
 version = "0.162.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e4049cac2ae24b2a18b78dbbbee69b6051906283cf807f59b59530b42a29252"
+dependencies = [
+ "itoa",
+ "oxc_data_structures",
+ "zmij_ecma",
+]
 
 [[package]]
 name = "oxc_index"
@@ -4999,6 +5754,7 @@ dependencies = [
  "oxc_allocator",
  "oxc_ast_macros",
  "oxc_estree",
+ "serde",
 ]
 
 [[package]]
@@ -5013,6 +5769,7 @@ dependencies = [
  "oxc_allocator",
  "oxc_estree",
  "oxc_span",
+ "serde",
 ]
 
 [[package]]
@@ -5031,6 +5788,7 @@ dependencies = [
  "oxc_span",
  "oxc_str",
  "phf",
+ "serde",
  "unicode-id-start",
  "zmij_ecma",
 ]
@@ -5676,6 +6434,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "relative-path"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5767,6 +6534,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "rquickjs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
+dependencies = [
+ "rquickjs-core",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
+dependencies = [
+ "hashbrown 0.17.2",
+ "relative-path",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rune"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=15041b21d7f9728c9c9284be4871d6c0924f11b9#15041b21d7f9728c9c9284be4871d6c0924f11b9"
@@ -5790,7 +6586,7 @@ dependencies = [
  "jni-sys 0.3.1",
  "js-sys",
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "ndk-sys",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6373,6 +7169,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6638,6 +7440,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
 name = "strum"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6738,6 +7546,17 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
+ "xattr",
 ]
 
 [[package]]
@@ -7080,6 +7899,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "unit-prefix"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
+
+[[package]]
 name = "universal-hash"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7102,11 +7927,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
 dependencies = [
  "base64 0.23.1",
+ "cookie_store",
  "flate2",
  "log",
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
+ "serde",
+ "serde_json",
  "ureq-proto",
  "utf8-zero",
  "webpki-roots",
@@ -7181,6 +8009,12 @@ checksum = "af3bd9d3e571c26fcce9d033b87ea5ab061b8d2ffe9b7a5675d810d68f03edf0"
 dependencies = [
  "utf_types",
 ]
+
+[[package]]
+name = "utf8parse"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "utf_types"
@@ -7595,7 +8429,7 @@ dependencies = [
  "js-sys",
  "khronos-egl",
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "log",
  "naga",
  "naga-types",
@@ -8085,7 +8919,7 @@ dependencies = [
  "as-raw-xcb-connection",
  "gethostname",
  "libc",
- "libloading",
+ "libloading 0.8.9",
  "once_cell",
  "rustix 1.1.6",
  "x11rb-protocol",
@@ -8124,6 +8958,16 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "xattr"
+version = "1.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
+dependencies = [
+ "libc",
+ "rustix 1.1.6",
 ]
 
 [[package]]

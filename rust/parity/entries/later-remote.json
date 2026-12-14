@@ -14,32 +14,64 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_host_live.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "60ebcf0d54d305b517392e7196c370b7efd517d4cfcb18f15b0b00095115d4d0"
+    },
+    "reason": "O-peers5: the app reaches it: DesktopPeerTransport (apps/aiden-desktop/src/peers.rs) sends every RemoteHostAdapter call, saved-intent admission and run subscribe/unsubscribe through PeerHostLiveHandlers with the window as the owner (TS remote:peerCall / remote:peerRunSubscribe). All 9 TS cases ported 1:1, incl. the late-landing subscribe (held first host list) and the document-changed/no-document rejections on every channel."
   },
   {
     "ts": "main/handlers/peer-intents.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_intents.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "99743bbac2647c2b8bc28c2b845cf9fd19541d70d831de3c02ce635eb20df2bd"
+    },
+    "reason": "O-peers5: the app reaches it: the remote chat ChatIntentLedger persists saved sends through DesktopIntentPersistence, which calls PeerIntentHandlers list/put/remove (apps/aiden-desktop/src/peers.rs; TS remote:peerIntents*). The one TS case is ported 1:1."
   },
   {
     "ts": "main/handlers/peer-pairing.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_pairing_handlers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "cb8f608e6248ba9256060914e6b0ec06b855eb4e1a898709bef9b621f7dd291f"
+    },
+    "reason": "O-peers2: the desktop now drives PeerPairingHandlers (apps/aiden-desktop/src/peers.rs): discovery start/refresh/stop, pair_request/setup_code/link/cancel off the UI thread on the runtime, rename and reconnect_repaired; progress (the connection-request match code) streams to the Add device sheet as in React. e2e peers_end_to_end lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_match_code pairs through the app."
   },
   {
     "ts": "main/handlers/peer-project-clone.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_project_clone_handlers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "34f76eb370e8bd418c18690c4a0d13134357108f1ecbc732b5de0e5415148985"
+    },
+    "reason": "1:1 parity port of main/handlers/peer-project-clone.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_clone_handlers.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/aiden-mcp-server.test.ts",
@@ -205,167 +237,16 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
     "milestone": "v0.3",
-    "status": "ported",
+    "status": "partial",
     "rust": [
-      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress.rs"
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress.rs",
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chat_progress_agents.rs"
     ],
-    "reason": "The task-progress projection, its revisions, per-device/total stream caps, resumable epoch cursors, app-controls invalidations and revocation are ported and tested (12/12); the desktop and aiden-server serve them through ChatProgressPort/open_stream, and turns publish begin/durable-todo/settle into ChatProgressEvents. The 30 roster/agents cases are excluded at v0.4 (subagent-run model).",
+    "reason": "R-peers review: fixed the surrogate-pair case (production agent_roster bounded_text now refuses lone surrogates with the TS 'characters' message and bounded_unicode_prefix counts UTF-16 units like boundedUnicodePrefix; test uses the TS slice inputs). Still weakened: 'a blocked subscriber stays open and receives only the newest snapshot once the socket drains' checks only the pending map (no blocked socket/drain, production progress_events_sse pump not exercised); 'restart preserves terminal failures…' asserts two test-supplied epochs differ instead of each service minting a fresh epoch.",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "1de5a041b98ae29f866000cf79cd9baf979cd2e3f498175f6c37d44870198ada"
-    },
-    "excludedCases": [
-      {
-        "title": "remote-issued public turn identities round-trip through roster selection",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "roster dedupes milestone kinds and projects closed producer notices",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "generations without an issued public turn get a stable minted identity",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "inactive background coordinator runs do not appear in foreground mobile rosters",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "public agents retain display facts but omit private identities, instructions and results",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "public agent text keeps surrogate pairs at the protocol bounds",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "new parent turns reset the roster instead of showing the prior agents",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "a valid roster recovers with a newer revision after a corrupt read",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "public identities are scoped to the Mac and prior turns are discoverable after reopening",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "restart preserves terminal failures and marks abandoned active runs interrupted",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "a cursor from another host epoch hydrates despite colliding sequence numbers",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "a reconnect cursor resumes without resending snapshots the device already received",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "disconnect removes the observer without ending Mac-owned work",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "a blocked subscriber stays open and receives only the newest snapshot once the socket drains",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "interrupt resolves the public agent to its private run and returns the stopped roster",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "interrupt rejects unknown agents and runs whose control binding is gone",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "abandoned agents are reported without a stop and legacy runs are not controllable",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "interrupt is unavailable when the host does not wire subagent control",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "Bot progress remains live with an unrelated controls grant",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "trusted store projections skip redundant snapshot re-parsing once while enforcing chat ownership and untrusted validation",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 71: worktree summary is projected only for agents:worktrees holders and never thrashes legacy revisions",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 72: background agents stay live after parent turn ends, project execution only for agents:background-v1, and support remote interrupt",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 73: steerAgent, retryAgent, detachAgent, and discardAgentWorktree enforce public agentId, preconditions, and pre-side-effect re-authorization",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 74: pendingQuestion projects only for includeQuestions with opaque questionId, isolated versionKey, and single-winner answer",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 75: agents:acceptance-v1 gates verifying milestone, activity, acceptanceStatus, and isolates rev <= 74 versionKey cache",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 76: agents:custom-v1 gates sanitized agentName and isolates rev <= 75 versionKey cache",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 77: agents:usage-v1 gates modelLabel, effort, and usage and isolates rev <= 76 versionKey cache",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 78: agents:watchdog-v1 gates closed watchdogStatus and isolates rev <= 77 versionKey cache",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 79: agents:workflows-v1 gates closed workflow summary and 4 workflow milestones while isolating rev <= 78 cache",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      },
-      {
-        "title": "revision 80: agents:workflow-resume-v1 gates stage_reused & canResumeWorkflow with isolated cache and enforces pre-mutation TOCTOU re-auth on resumeWorkflow",
-        "milestone": "v0.4",
-        "reason": "The roster/agents projection needs the v0.4 subagent-run model (renderer/shared/subagent-runs.ts); plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\" The task-progress/SSE half of the same file is ported."
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/aiden-remote-files.test.ts",
@@ -516,8 +397,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_pairing_requests_router.rs"
+    ],
+    "reason": "All 8 HTTP pairing-request router tests ported over live loopback listener in aiden-remote-server (including long-poll socket-abort grant revocation); reached by aiden-desktop/aiden-server remote API",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "58af7e1ed97bfa2fe5025c5c364c85e44fc5c05a4bba882b46a6f25869860755"
+    }
   },
   {
     "ts": "main/services/aiden-remote-pairing-requests.test.ts",
@@ -695,32 +584,65 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/host_run_registry.rs"
+    ],
+    "reason": "O-peers4: every case 1:1 with TS, incl. the observer woken count (2) and the per-view secret checks over each woken read and the latest read; reached by the app through aiden_remote_host::host_runs::HostRunRegistry (apps/aiden-desktop/src/app.rs Services::new, Remote host runs).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "5f3ae53bd079cfa58cda6045aa52c1adc742d2be0512327924bf3448de0f0865"
+    }
   },
   {
     "ts": "main/services/host-runs.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/host_runs.rs"
+    ],
+    "reason": "host_run_origin_for and fault-isolated HostRunRecorders ported in aiden-remote-host::host_runs and reached by desktop/server run recording.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "0e86632e5be001c262582642f38cdc8503af80a85a2cafe2e8aba5b14da862f6"
+    }
   },
   {
     "ts": "main/services/mcp-remote-transport.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-oauth/tests/parity/mcp_remote_transport.rs",
+      "rust/crates/aiden-subagent-tools/tests/parity/mcp_remote_transport.rs"
+    ],
+    "reason": "Every case is ported 1:1 and passes against the production transport. App path: McpManager::make_transport and McpOAuthServices::remote_transport build aiden_mcp::http_transport::McpHttpTransport (Pi streamable-HTTP semantics: one 401/403 recovery per request, the server-to-client GET stream opened after notifications/initialized with retry:/exponential reconnect and 405 = no stream, session-expired retirement that evicts the cached client through set_terminal_failure_listener, close without DELETE), the per-generation connection cache in aiden_chat_orchestration::mcp registers that terminal-failure hook, McpOAuthAuthProvider shares one in-flight refresh per transport and McpOAuthProvider::refresh_stale/authorize_mcp run under the process-wide refresh lock (stale-token check, invalid_grant re-run without deleting rotated tokens), McpClient::request runs the send guard at each transport dispatch and never re-sends a request cancelled while its refresh is pending, and the isolated subagent client (aiden_subagent_tools::mcp::client_core) passes its grant/inventory fence as that per-dispatch guard.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "cc7587c59c829a8132eabd4d8d9b0cd9166132f8dc0c32b187da79440975dafd"
+    }
   },
   {
     "ts": "main/services/peer-bootstrap-transport.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_bootstrap_transport.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "607a2e8ccc0ee26088fc97e36a9e2b7e6976e441766cd7f6ac2556ace929d5c8"
+    },
+    "reason": "1:1 parity port of main/services/peer-bootstrap-transport.test.ts in rust/crates/aiden-peer/tests/parity/peer_bootstrap_transport.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-bot-sessions.test.ts",
@@ -735,152 +657,316 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_discovery.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "74f63e51f3615227007d33e8863a71cbb465048fdb4f6a8bd78591ef89abdef5"
+    },
+    "reason": "O-peers2: real LAN Bonjour browse of _aiden-agent._tcp via mdns-sd (aiden-peer bonjour_browse.rs, create_mdns_peer_bonjour_browse) wired into the desktop PeerDiscovery; loopback-only interfaces under the test harness; e2e finds a loopback responder through the app. Deviation: raw killed/SIGTERM Tailscale runner errors arrive as a typed TailscaleRunError instead of being sorted from a raw error, same outcomes."
   },
   {
     "ts": "main/services/peer-host-feed-cache.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_host_feed_cache.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "09c3106bbd7a7d6238df9c3ea5ee4bf772ea25667a5dd95db5bbec2e1c78f964"
+    },
+    "reason": "1:1 parity port of main/services/peer-host-feed-cache.test.ts in rust/crates/aiden-peer/tests/parity/peer_host_feed_cache.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-host-manager.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_host_manager.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "d986caf184bb0dad52c1684a20fa8d051e97319e5433e057240e78ebce2af023"
+    },
+    "reason": "O-peers6: all 22 cases 1:1 — identity_changed outcomes compared whole ({ok:false,error:{code,message}}), reconciled compared as {run: feed run}, outdated.calls asserted, broadcast helpers fail on an unparsable payload instead of dropping it."
   },
   {
     "ts": "main/services/peer-host-pairing.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_host_pairing.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "9390c9110c9e03283b4dbe37066f492f5be8b3db21c7c714541a6c80d78655c7"
+    },
+    "reason": "O-peers2: the desktop passes the analytics service, so peer_mac_paired {method} is sent through AnalyticsService::track_raw (registry event only); restored the TS assertions (error code unavailable after a credential is revoked; list()==[] after a failed save)."
   },
   {
     "ts": "main/services/peer-host-registry.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_host_registry.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "7ce2335dbc3c3cc84c015983417928acc1460dcd5aa5c7aa7a6d3d318c058fab"
+    },
+    "reason": "O-peers4: 29/29 cases 1:1; the cancelled identity check now rejects with the fake's own 'aborted' error (TS reject(new Error('aborted'))) and the result is matched /aborted/, and the foreign-identity pairing is matched /identity/ only. Reached by the app: apps/aiden-desktop/src/peers.rs DesktopPeersHost::new builds PeerHostRegistry for the PeerHostManager."
   },
   {
     "ts": "main/services/peer-intent-store.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_intent_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "006675bcf8708589340a0e03127fdf1b4d1c7d1cfedfa19508c97955ea6fd8c3"
+    },
+    "reason": "1:1 parity port of main/services/peer-intent-store.test.ts in rust/crates/aiden-peer/tests/parity/peer_intent_store.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-lan-addresses.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_lan_addresses.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "6a82a2cb90ea1d4c3fe45a33e7f0232018657cd1c2daf74dc69364a6f49ffc77"
+    },
+    "reason": "1:1 parity port of main/services/peer-lan-addresses.test.ts in rust/crates/aiden-peer/tests/parity/peer_lan_addresses.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-multi-host-acceptance.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_multi_host_acceptance.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "2c47415b409caf4f8f242f98859a970c6a1be6ebfa50ca14966d516931dc0bd7"
+    },
+    "excludedCases": [
+      {
+        "title": "a Mac paired by setup code finds, follows and controls another Mac's work, and comes back after a dropped link and a new key",
+        "milestone": "v0.5",
+        "reason": "Only its three Bot steps are deferred: starter.openBotChat(\"bot-reviewer\") creates a Bot chat on Mac B and a second call reuses it. They need the host's createBotChat route (Remote Bots host routes), which the Rust host gains with Bots in v0.5 (plan section 10). Every other step (pairing by setup code, feed sidebar, transcript, needs_approval, allow/deny/cancel, continuing the chat, new chat in ws-site, dropped-link resume, key rotation, re-pair) is ported 1:1 in peer_multi_host_acceptance.rs against a live host and passes."
+      }
+    ]
   },
   {
     "ts": "main/services/peer-operation.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_operation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "49a9a9ae4936282d11b39bd39712636e670687eed861c53cf078e225c11a4c8c"
+    },
+    "reason": "O-peers4: binary answers are TS binaryContent: {mimeType, data} validated (png/jpeg, 1..MAX bytes, real byte array) and returned as a plain {mimeType, bytes} copy; the manager now routes binary answers through peer_operation_result (was an unvalidated {contentType,dataBase64} the remote adapter could not read), so remote chat images reach the app via PeerHostManager::call -> RemoteHostAdapter::attachment_content -> RemoteImageLoader (apps/aiden-desktop/src/remote_chat.rs). All cases 1:1."
   },
   {
     "ts": "main/services/peer-pairing-client.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_pairing_client.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "8d5e0340db9929506b6a529b39e78a2923efe210491e525a0b3713c9e3a75283"
+    },
+    "reason": "1:1 parity port of main/services/peer-pairing-client.test.ts in rust/crates/aiden-peer/tests/parity/peer_pairing_client.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-project-file-io.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_project_file_io.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "ceb85764b67ee39b17c76c293040cb001b6f8e7cabb542bd207ab8ebb4ad7a1a"
+    },
+    "reason": "1:1 parity port of main/services/peer-project-file-io.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_file_io.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-project-source.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_project_source.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "5adf0479f24b1eea65d950307e2fda1781fe83a73e2ac1251eea247592c2cf46"
+    },
+    "reason": "1:1 parity port of main/services/peer-project-source.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_source.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-remote-chat-context.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_remote_chat_context.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "8e14d43feba759178cf974959f3e8c48634dcfd55e9417eab1e1b3f34c3fc8c3"
+    },
+    "reason": "O-peers6: the context route calls production ChatService::context_pressure (aiden-remote-server) with a ContextPressureSource; the no-leak and refusal assertions run against the real projection."
   },
   {
     "ts": "main/services/peer-remote-chat-control.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_remote_chat_control.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "76bea4a8072ba98f5268de21473efa2d79a73ffd27908f50d0a105e5ef3c40fe"
+    },
+    "reason": "O-peers6: the test host runs production code — project_chat/chat_revision/messages_window projections, ChatService rename/remove with the shared assert_chat_revision fence, the real IdempotencyLedger for turns and triage, the real ChatTriageStore + project_chat_triage; hostOutcome compared to the TS literal."
   },
   {
     "ts": "main/services/peer-remote-chat-fork.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_remote_chat_fork.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "a1308df3aeec15c7ffe859305b2438b42ce7ebd9d036d101a6208b5b27660646"
+    },
+    "reason": "O-peers6: routes call production ChatService::fork and retry/skip/cancel_fork_summary through ForkDeps (busy/unavailable/message_not_found mapped by the service); forkedFrom compared whole including at and summary.afterMessageId."
   },
   {
     "ts": "main/services/peer-remote-chat-view.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_remote_chat_view.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "dabb64f283836cd5a0024dbfeff661fe9a4c78e989129c04fb79df6ba745e2e4"
+    },
+    "reason": "1:1 parity port of main/services/peer-remote-chat-view.test.ts in rust/crates/aiden-peer/tests/parity/peer_remote_chat_view.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-remote-new-chat.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_remote_new_chat.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e8deb3f9889cf1fefd13179db40cb9e1010871dcc3f27baa97d9043c393e4af7"
+    },
+    "reason": "1:1 parity port of main/services/peer-remote-new-chat.test.ts in rust/crates/aiden-peer/tests/parity/peer_remote_new_chat.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-run-subscriptions.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_run_subscriptions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "0edb60dd1e7ff84b0fd45003d8c56beb94c3fd4d5833d78fa76444301391ab14"
+    },
+    "reason": "1:1 parity port of main/services/peer-run-subscriptions.test.ts in rust/crates/aiden-peer/tests/parity/peer_run_subscriptions.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "main/services/peer-transport.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_transport.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "62e476eb9bdd7be66ef767d228d946d2177901c62e691dd90bb72a87df5f173d"
+    },
+    "excludedCases": [
+      {
+        "title": "a Mac holding attachments:raw sends a picture to a real host as its own bytes, and anything else as JSON",
+        "milestone": "v0.5",
+        "reason": "Only the real-host half is deferred, because this case drives the host's Bot upload route (uploadBotAttachment on /bots/{id}/attachments) and the Rust host has no Bot routes until Bots land in v0.5 (plan section 10). The Rust host does serve raw picture uploads on the chat route and offers attachments:raw whenever chat uploads are wired, as TS rawUploadsWired (revision 50): the grant, the 403 without it, and the name/size/type/length checks are Rust-only tested in rust/crates/aiden-remote-server/tests/parity/raw_chat_uploads.rs (Fix-peers). The client half is ported 1:1 and passes in peer_transport.rs: peer_raw_upload_request turns the PNG into its own bytes with the percent-encoded name, keeps text, GIF, a lone-surrogate name (aiden_json keeps the surrogate; the request now keeps the envelope as encodeURIComponent throwing does in TS) and non-upload operations as JSON."
+      }
+    ]
   },
   {
     "ts": "packages/cli/tests/analytics.test.mjs",
@@ -1009,8 +1095,17 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/peers/tests/parity/remote_connection_popover.rs",
+      "rust/apps/aiden-desktop/tests/e2e/remote_connection_popover.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "a269643e7bfac6902232bb39cf241c071d04d2e72d3449869cac301190438aac"
+    },
+    "reason": "O-peers6: the two DeviceRow cases render the real device_row; the sidebar trigger case runs in the real app (e2e): an android phone pairs through a real loopback pairing window and makes an authenticated request, the app groups it with group_remote_devices in sidebar_connection_popover, and the trigger is named \"Device connections · 1 recently active\" with no \"Mobile connections\" anywhere."
   },
   {
     "ts": "renderer/components/remote-pairing-request-sheet.test.tsx",
@@ -1033,8 +1128,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/scheduled/tests/parity/aiden_mcp_settings.rs"
+    ],
+    "reason": "aiden_feature_scheduled::mcp_apps_page implements Settings -> Connections -> Apps using Aiden, wired to apps/aiden-desktop/src/hosts/apps_mcp.rs.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "8e673dce60cc07ba6cf64720ace3fdbed70273c937533683cad9fc649b73004d"
+    }
   },
   {
     "ts": "renderer/components/settings/remote-access-settings.test.tsx",
@@ -1057,8 +1160,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/peers/tests/parity/sidebar_remote.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "78e53a093a5fce2c953d0f6423c8a58f9b5d72af43b26f3872fcf377cc1b81d5"
+    },
+    "reason": "1:1 parity port of renderer/components/sidebar-remote.test.tsx in rust/features/peers/tests/parity/sidebar_remote.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/bot-peers-api.test.ts",
@@ -1089,48 +1200,196 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/chat_session_control.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "915faf9c921c53178679124af5c7eadeb3cdd93200b6f8c9559d2238c6c57bc7"
+    },
+    "reason": "1:1 parity port of renderer/lib/hosts/chat-session-control.test.ts in rust/crates/aiden-peer/tests/parity/chat_session_control.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/hosts/host-resources.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/host_resources.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "8a77d01d3eb0cec06f110deb03e1f9446bb0800219e01e6531f347cb76e47a07"
+    },
+    "reason": "1:1 parity port of renderer/lib/hosts/host-resources.test.ts in rust/crates/aiden-peer/tests/parity/host_resources.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/hosts/local-host-adapter.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/local_host_adapter.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "44c53eee201ac94c22838cb24c842222b7d1f10965f749c6542ac359d9821bcd"
+    },
+    "reason": "O-peers8: LocalHostAdapter had no app caller, so its Rust copy (crates/aiden-peer hosts/local_host_adapter.rs + parity) is deleted; peer_remote_chat_control's local-vs-remote case now drives this Mac's real HostRunControls (approve / admit_input Steer / cancel) directly. The three cases with behaviour a person sees run through the real desktop-hosted Remote as phone-turn e2e (style of remote_window_question): a phone run's approval answered in the window (Allow once, then Deny) settles through the Remote service; a question the phone answered first keeps the phone's answer and the window's later answer is refused (respond_remote_question_from_host false, tool result YAML); Stop reaches a phone run only while the window shows its chat (cancelled with source server), and leaving the chat drops that authority. The 7 IPC-forwarding / frame-mirror cases are excluded (js-runtime-only: renderer IPC / frame-mirror machinery the one-process Rust desktop has no counterpart for), each with its reason.",
+    "excludedCases": [
+      {
+        "title": "this Mac is always online and offers its local panels",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case checks the adapter object's constant status ('online', generation 1) and its capability set; a local chat in the Rust desktop never asks a host adapter for availability or capabilities, so there is no status or capability value to observe."
+      },
+      {
+        "title": "local control goes to this Mac's chat APIs with the pane's arguments",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case asserts each adapter method forwards its exact arguments to window.api.chats/llm/approvals IPC stubs; the Rust pane calls those services directly, with no forwarding layer between them."
+      },
+      {
+        "title": "local failures reach the pane unchanged",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case asserts an IPC stub's rejection passes through the adapter's wrapper unchanged; with no wrapper, a local service error reaches the pane as the service's own Result."
+      },
+      {
+        "title": "local turns never go through the host send path",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case asserts the adapter's send() throws so a local turn cannot take the HostChatAdapter path; the Rust desktop has no adapter for local chats, so a local turn can only go through App::send."
+      },
+      {
+        "title": "frames that beat the subscription are replayed after its buffered events, for this subscription only",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case orders llm:observe IPC frames that race the subscription reply; the Rust window's sink receives the run's events in process, in order, with no subscription handshake to race."
+      },
+      {
+        "title": "an observation closed before main answered is released as soon as it does",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case releases an llm:observe subscription that main answers after the renderer closed it; in the Rust desktop there is no observe subscription to release."
+      },
+      {
+        "title": "a refused observation reports an error instead of hanging",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case turns a rejected llm:observe IPC call into an error frame; the Rust desktop makes no observe call, so there is no refusal to report."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/hosts/new-chat-targets.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/new_chat_targets.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "69e2839ac4a4d2977db4bfd1053f59700685226abb504b6220755751e8778608"
+    },
+    "reason": "1:1 parity port of renderer/lib/hosts/new-chat-targets.test.ts in rust/crates/aiden-peer/tests/parity/new_chat_targets.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/hosts/observed-local-run.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/observed_local_run.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "f20fc752589ad9a5d31fac0c4ad526a1b31cbc8c8718d0d60e00f9aff8ba385a"
+    },
+    "reason": "O-peers8: ObservedLocalRun had no app caller, so its Rust copy (crates/aiden-peer hosts/observed_local_run.rs + parity) is deleted. In the Rust desktop a phone's turn on this Mac runs through the window's own DesktopGenerationSink, so the open chat shows it as its live turn with no mirror. The two cases a person sees run as phone-turn e2e: the run streams live into the open chat (text + Stop generating while unsaved) and gives way to the saved reply exactly once; a run finished before the chat was opened shows only its saved reply, no live run. The 9 mirror-internal cases are excluded (js-runtime-only: renderer IPC / frame-mirror machinery the one-process Rust desktop has no counterpart for), each with its reason (the isDetachedLifecycleChatDraining gap goes with the mirror).",
+    "excludedCases": [
+      {
+        "title": "a run with undelivered text shows its activity without a partial reply",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case projects main's observe snapshot whose text was not yet delivered to the renderer; the Rust window's sink receives every delta as it is produced, so no undelivered-text state exists to project."
+      },
+      {
+        "title": "this window's own route-detached run keeps its own projection",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case keeps the mirror from replacing the window's own detached run projection; with no mirror, the window's run is its only projection."
+      },
+      {
+        "title": "a phone's reply stays on screen when the chat goes idle before the run's end arrives",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case covers main's idle notice reaching the renderer before the mirrored run's end frame; in process, the sink's end and the chat's idle state are one event, so the order cannot invert."
+      },
+      {
+        "title": "leaving the chat or starting a turn in the pane stops the mirror at once",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case disposes the mirror on route change or a local send; there is no mirror to dispose. A phone run's own Stop authority while the window leaves its chat is covered in local_host_adapter.rs (Stop uses host authority only for a run this window is watching but does not own)."
+      },
+      {
+        "title": "a finished run is replaced only by a read that holds its saved reply",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case gates the mirror's hand-off on a transcript read that contains the saved reply; the Rust sink saves and shows the reply itself, with no read hand-off. The visible outcome (the saved reply takes over exactly once) is the e2e case 'a phone's turn on this Mac streams into the open chat live and gives way to the saved reply'."
+      },
+      {
+        "title": "a failed read of a phone's new turn is retried until its message lands",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case retries the mirror's chats.get IPC read after a failure; the Rust window reads nothing to show a phone's run, so there is no read to retry."
+      },
+      {
+        "title": "a text-only reply without timeline is recognized as the run's saved reply",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case matches a saved reply without a timeline to the mirrored run during the read hand-off; with no hand-off there is nothing to match."
+      },
+      {
+        "title": "a phone's text-only reply cached by another read replaces the mirror at once",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case reuses another component's cached chat read to end the mirror early; there is no mirror and no renderer chat cache in the Rust desktop."
+      },
+      {
+        "title": "a retained observer survives an obsolete idle-release read",
+        "milestone": "n/a",
+        "naCategory": "js-runtime-only",
+        "reason": "The Rust desktop is one process with no LocalHostAdapter: the open local chat's pane calls the window's own services (App::send/stop, hosts/approvals.rs, turns) and a paired phone's turn on this Mac runs through the window's DesktopGenerationSink (remote_api.rs), so there is no renderer adapter, IPC call or frame mirror. This case keeps a ref-counted mirror observer alive across a stale idle-release read; the Rust desktop has no observer to retain or release."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/hosts/peer-host-feed-state.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_host_feed_state.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "2d2ccbffaa68cf18350a85d3a2c101a7849d079e10317b23d1d7152351598085"
+    },
+    "reason": "O-peers7: every case 1:1 (O-peers6). App caller: the desktop sidebar store (apps/aiden-desktop/src/peer_sidebar.rs mounts aiden_feature_peers::use_peer_host_sidebar::PeerHostSidebarSync) applies remote:host-feed broadcasts through PeerHostFeedBatcher once per frame (next poll), statuses through PeerHostStatusSync, and snapshot reads through replay_peer_host_feed_messages; its rows feed the aiden-shell outline (e2e peers_remote_turn)."
   },
   {
     "ts": "renderer/lib/hosts/remote-bot-session.test.ts",
@@ -1145,64 +1404,128 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/remote_chat_mapper.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "cf399da0d4b2c9251db99153140bd515eea9e54661d443714aafa96e2a2f1e71"
+    },
+    "reason": "O-peers4: all cases 1:1, incl. the 50,000 hidden-character long title, the 16-lead emoji-cap loop (title 59 emoji + ellipsis, text 2,000 emoji) and the lone surrogate: the hidden case is read from wire JSON with a \\\\ud800 escape through the production host-reader conversion (remote_host_adapter::aiden_to_serde), which now drops lone surrogates like TS instead of turning the whole answer null. Rust strings cannot hold lone surrogates, so TS's /\\\\p{Cs}/ checks hold by type. Reached by the app: RemoteHostAdapter messages window -> map_remote_messages_window (apps/aiden-desktop/src/remote_chat.rs)."
   },
   {
     "ts": "renderer/lib/hosts/remote-new-chat.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/remote_new_chat.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "03dfed325a8832f6e28bdf6182088e21e9e9fb94919575f724e19c5b0234a18a"
+    },
+    "reason": "1:1 parity port of renderer/lib/hosts/remote-new-chat.test.ts in rust/crates/aiden-peer/tests/parity/remote_new_chat.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/hosts/remote-queue-fence.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/remote_queue_fence.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "6557d47149587ec7c91d64bb10e540e2eaad076c5a7b343ec3573a99555a39b9"
+    },
+    "reason": "1:1 parity port of renderer/lib/hosts/remote-queue-fence.test.ts in rust/crates/aiden-peer/tests/parity/remote_queue_fence.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/hosts/remote-stream-translator.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/remote_stream_translator.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "516ad61cb9da82128ba9ae2ec73164c616730f54217a86ba76f313f7bcd2f24f"
+    },
+    "reason": "1:1 parity port of renderer/lib/hosts/remote-stream-translator.test.ts in rust/crates/aiden-peer/tests/parity/remote_stream_translator.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/hosts/remote-turn-selection.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/remote_turn_selection.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "640b0fb4f54044a39385e0e1e16d34e134af2336ab23c0190983d1a2a07c8896"
+    },
+    "reason": "1:1 parity port of renderer/lib/hosts/remote-turn-selection.test.ts in rust/crates/aiden-peer/tests/parity/remote_turn_selection.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/hosts/use-peer-host-sidebar.test.tsx",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/peers/tests/parity/use_peer_host_sidebar.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "76dd6191ac70969f8239a3a171ffc99ea2f488ea594d04e6bee0957c41a70d83"
+    },
+    "reason": "O-peers7: the hook is aiden_feature_peers::use_peer_host_sidebar::PeerHostSidebarSync (list/onChanged, listeners before reads, status sync, per-frame feed batcher, buffered readPeerHostFeed with MAX_FEED_READS, full re-read of cached statuses/feeds on remount, nothing read without an enabled host). The 3 cases run against it with the TS fakeMain (reads answer current state; broadcasts reach only installed listeners; one-shot changes as listeners install; channel spy). App: apps/aiden-desktop/src/peer_sidebar.rs mounts it while the chat shell shows and unmounts it in Settings; e2e peers_remote_turn checks Mac B rows in the outline across a Settings round trip."
   },
   {
     "ts": "renderer/lib/peer-connections.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_connections.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "35189251ab3d12f205a4193e7117411673988af68e0d912c889d2b8cb141a3dd"
+    },
+    "reason": "1:1 parity port of renderer/lib/peer-connections.test.ts in rust/crates/aiden-peer/tests/parity/peer_connections.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/remote-approval.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/remote_approval.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "841d0d0f6fdc9095ae11a7cb1da36315c8ee432dc9b73b30f9a4a6cd9f7a7ab0"
+    },
+    "reason": "1:1 parity port of renderer/lib/remote-approval.test.ts in rust/crates/aiden-peer/tests/parity/remote_approval.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "renderer/lib/remote-bot-seen.test.ts",
@@ -1265,8 +1588,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/sidebar_remote_groups.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "f0e92e16073ae8b1d87891e3da29eaf94efebde362b2bbd7f2fffad3cf200256"
+    },
+    "reason": "O-peers7: the near-linear case now runs organize_sidebar (aiden-shell-core) over the combined rows for the projects and recent views under both groupings: group counts, every chat once, newest first, and a 12·n·log2(n) budget; Rust has no property-read proxies, so the budget counts copies of each row payload the organizing pass makes. App: desktop peer_sidebar.rs builds remoteSidebarRows + combineSidebarRows and the aiden-shell SidebarModel organizes them with the local rows (remote groups, globe-marked rows); e2e peers_remote_turn."
   },
   {
     "ts": "renderer/main/bots/bot-peers.test.tsx",
@@ -1281,8 +1612,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/peers/tests/parity/peer_project_clone_dialog.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "7b8e3c7ee86b0529a7721148884a65fd4f764278a1eeca0ab153ccdebb8c4eb2"
+    },
+    "reason": "O-peers5: the dialog submit, Stop and unmount are the shared aiden_feature_peers::peer_project_clone_dialog::{start_transfer, run_peer_clone_transfer, PeerCloneTransferRefs, finish_transfer} (the TS request/stopRequested/mounted refs and every branch: Project transfer stopped, finished before cancellation, outcome_unknown text). The desktop (peers.rs clone_submit_begin/clone_stop/close_clone_dialog) runs it on the runtime over the real RemoteHostAdapter.selectFolder and PeerProjectCloneHandlers clone/cancel; the 3 TS cases drive the same code and the real dialog view with IPC stubs as TS does. Two-app loopback e2e peer_project_clone_stop stops a real running git clone on the other Mac."
   },
   {
     "ts": "renderer/main/remote-bot-chat-view.test.tsx",
@@ -1297,40 +1636,110 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/peers/tests/parity/remote_chat_images.rs",
+      "rust/apps/aiden-desktop/tests/e2e/peers_remote_chat_images.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "36dc960e24ca33bd65e5875879351c09ed107ab4d148006840407b7567fad8c3"
+    },
+    "reason": "O-peers8: all 4 cases run through the app in the two-Mac e2e peers_remote_chat_images (helpers stay in features/peers parity remote_chat_images.rs). (1) the pasted picture and a reply's picture Mac B saved are read back from Mac B (each once) and drawn, the reply's with Expand and no Copy/Save: fixed a real gap, the shared transcript drew an assistant image's caption only with a local chat id, so a remote reply had no Expand while a loaded one would have offered Copy/Save; now TS AssistantImage (Expand always, Copy/Save only for a chat this Mac stores, via the defaulted TranscriptHost::image_actions_offered, false on a remote chat). (2) a picture Mac B cannot hand over (content gone) and one whose bytes are not the listed PNG stay named files (Mac B refuses both reads; the client-side changed-bytes check stays in the helper case). (3) a generated image (imagePlacements + a generate_image step) draws at its call's row, before the explanation: ported the attachments half of imageGenerationRowSlots into the shared transcript list (the placeholders remain the image-generation-placeholder row). (4) eight pictures are each read once, at most 3 at a time (counted where Mac A's pane calls attachment_content, as the TS host counts). Seeding: Mac B saves the messages, then Mac A reopens the chat from the sidebar (an open pane re-reads after an observed run, not a bare host write — same as TS)."
   },
   {
     "ts": "renderer/main/remote-chat-view.test.tsx",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/peers/tests/parity/remote_chat_view.rs",
+      "rust/apps/aiden-desktop/tests/e2e/peers_remote_chat.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "d7bd997abdb04ca3ed719b82f4f903edd96f94917dbf9ed4faabae617f1e4748"
+    },
+    "reason": "O-peers8: every case is ported (features/peers parity remote_chat_view.rs, 30/30 titles) and the fork cases run through the app in the two-Mac e2e peers_remote_chat. Fixed the host-feed bug O-peers7 found: Mac B's settled fork summary did move Mac A's feed row and the pane re-read it, but the composer's readiness was only ever re-held, never released, outside a full App::sync; remote_chat::poll now recomputes it with sync_remote_composer, so the e2e waits for Mac A's feed row to carry Mac B's summaryRevision, then sees the pending card and the hold go, the ready summary drawn and Send re-offered. Also through the app now: the pending summary card sits after the reply it follows (data-fork-summary order); a fork whose source Mac B no longer lists says 'Forked from another chat' with no lineage button; with older messages above the window (Mac B's fork grown past 50 messages, hasOlder) the oldest prompt shown offers Edit in fork and the reply's Fork from here is enabled. Earlier: O-peers7 forking-waits and pending-summary cases, O-peers5 lineage hook, O-peers3 pane parity."
   },
   {
     "ts": "renderer/main/remote-new-chat-view.test.tsx",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/peers/tests/parity/remote_new_chat_view.rs",
+      "rust/apps/aiden-desktop/tests/e2e/peers_remote_new_chat.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "7a2ca944a7e4270c39751895bbaf0502ca8f91730a7dbceea69c5e73b666df81"
+    },
+    "reason": "O-peers8: the pickers now sit in the composer as React's remoteContext/modelPicker slots (features/peers remote_new_chat_pickers.rs, port of remote-new-chat-pickers.tsx): RemoteMachinePicker ('Runs on {host}. Choose where this chat runs') and RemoteProjectPicker ('Project on {host}: {project}', cmdk search, Current project check, 'No matching projects.', Choose a folder on {host}…, Don't work in a project) in the composer's context bar via the defaulted ComposerHost::remote_context; the host's RemoteModelPicker replaces this Mac's model chip and the ThinkingControl slot is empty, so no Reasoning/effort controls show. Send readiness follows remoteNewChatSendBlockedReason (recomputed every frame as the host's projects/models arrive). Browse folders… opens RemoteFolderBrowserDialog: the host's shared roots, then a folder's subfolders with breadcrumbs and paging, read through RemoteHostAdapter roots/children, and Use this folder creates the project on the host (create_folder_workspace, outcome_unknown keeps the folder choice). Two-Mac e2e peers_remote_new_chat proves the pickers' place in the composer (rects inside composer-context-bar / the composer, no workspace picker, no thinking/reasoning/model-popover triggers), the model menu and a pick + pasted PNG reaching Mac B, and the project picker search + folder browser creating Mac B's project. Earlier: O-peers7 model picker, attachments, unresolved banner. 5 Bot cases stay v0.5.",
+    "excludedCases": [
+      {
+        "title": "Bots on paired Macs are grouped by Mac, and a Mac that cannot open them says why",
+        "milestone": "v0.5",
+        "reason": "Plan §10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" Bot sidebar / paired Mac Bot cases belong to v0.5."
+      },
+      {
+        "title": "a paired Mac's paused, interrupted or model-less Bot says so, never its purpose",
+        "milestone": "v0.5",
+        "reason": "Plan §10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" Bot sidebar / paired Mac Bot cases belong to v0.5."
+      },
+      {
+        "title": "search in the Bots sidebar narrows paired Macs' Bots too, and hides a Mac with no match",
+        "milestone": "v0.5",
+        "reason": "Plan §10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" Bot sidebar / paired Mac Bot cases belong to v0.5."
+      },
+      {
+        "title": "a paired Mac's Bot's last message is its line only when nothing more pressing is",
+        "milestone": "v0.5",
+        "reason": "Plan §10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" Bot sidebar / paired Mac Bot cases belong to v0.5."
+      },
+      {
+        "title": "a paired Mac that lists no Bots for a reason says it under its name, until the person searches",
+        "milestone": "v0.5",
+        "reason": "Plan §10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" Bot sidebar / paired Mac Bot cases belong to v0.5."
+      }
+    ]
   },
   {
     "ts": "renderer/shared/aiden-mcp-token-env.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-mcp-server/tests/parity/aiden_mcp_token_env.rs"
+    ],
+    "reason": "aiden_mcp_server::token_env::aiden_mcp_token_env_name and aiden_mcp_client_snippets are wired into Settings -> Connections -> Apps using Aiden (aiden_feature_scheduled::mcp_apps_page) in apps/aiden-desktop.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "771e155b42c01bae90ca0a31c3cc2a940b325913f12fc4dc0bd3db40b10bf757"
+    }
   },
   {
     "ts": "renderer/shared/peer-project-clone.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-peer/tests/parity/peer_project_clone_shared.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "2da547f395388df1c93736cca285aec3d22a45530b9d1eb1cf79d34af6447faf"
+    },
+    "reason": "1:1 parity port of renderer/shared/peer-project-clone.test.ts in rust/crates/aiden-peer/tests/parity/peer_project_clone_shared.rs against real aiden-peer / aiden-feature-peers / aiden-desktop implementation."
   },
   {
     "ts": "scripts/aiden-remote-lan-transport-spike.test.mjs",
@@ -1363,8 +1772,16 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/peer_project_clone.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "070919250ff82a92f020e403d203ea2bd4537c4cd44ca5e9b8728087682e77ab"
+    },
+    "reason": "O-peers5: the composer bar mounts RemoteMachinePicker (peers::machine_picker_trigger, \"Runs on {label}. Choose where this chat runs\"; menu \"Run this chat on\" with the local machine and paired hosts as radios) and offers \"Add this project to another computer…\" only when the draft folder is inside a Git work tree (TS git.data.isRepo, read from the top bar Git probe). The e2e walks No workspace, a plain folder and a Git project through that menu, checks the dialog (Projects, Clone project disabled, both env files unchecked) and Cancel closes it. Hosts are seeded through PeerTestFaults, the analogue of the TS ipcMain mock. A two-app transfer with Stop runs in apps/aiden-desktop/tests/e2e/peer_project_clone_stop.rs."
   },
   {
     "ts": "tests/e2e/remote-access-lifecycle.spec.ts",
@@ -1372,28 +1789,11 @@
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "e2e",
     "milestone": "v0.2",
-    "status": "ported",
-    "excludedCases": [
-      {
-        "title": "a connection request that replaces the one on screen starts back on Deny",
-        "milestone": "v0.4",
-        "reason": "Desktop-to-desktop pairing requests (/pairing/requests, peer-host-pairing) belong to v0.4 Paired computers per docs/plans/rust-rune-port-plan.md section 10."
-      },
-      {
-        "title": "adding another computer by setup code reports an unreachable address and returns to the form",
-        "milestone": "v0.4",
-        "reason": "Control other devices / Paired computers (aiden-peer, peer-pairing-client) and Apps using Aiden belong to v0.4 per docs/plans/rust-rune-port-plan.md section 10."
-      },
-      {
-        "title": "paired-computer load and removal failures preserve context and offer recovery",
-        "milestone": "v0.4",
-        "reason": "Paired computers (remote:peersList, remote:peersRemove, aiden-peer) belong to v0.4 per docs/plans/rust-rune-port-plan.md section 10."
-      }
-    ],
+    "status": "partial",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/remote_access_lifecycle.rs"
     ],
-    "reason": "v0.2 guided phone setup & window-close survival case runs end-to-end against real aiden-desktop + loopback RemoteAccessService; 3 peer/paired-computer cases excluded to v0.4 per plan §10.",
+    "reason": "R-peers review: 'adding another computer by setup code…' skips the tablist keyboard walk, dialog name, focus/Pair-disabled and Escape steps, fills a full URL instead of the bare 127.0.0.1:1 and accepts any of 4 error texts / Back-or-Try-again; 'paired-computer load and removal failures…' drops the second sentence, Try again enabled, the alertdialog name, the exact removal error and the dialog-stays-open check.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "2f06a4c419e24023278d21a974f566d42695a8e0a7de9ce19565f5a9d76d4ab9"

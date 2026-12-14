@@ -346,20 +346,24 @@ impl WorkspaceClonePort for GitProjectClone {
                 destination = base.join(format!("{}-{suffix}", Self::repo_name(url)));
                 suffix += 1;
             }
-            let mut child = std::process::Command::new(&git)
+            let mut command = std::process::Command::new(&git);
+            command
                 .args(["clone", "--", url])
                 .arg(&destination)
                 .env_clear()
                 .envs(self.env.iter().map(|(key, value)| (key.to_owned(), value.to_owned())))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|error| io_error("git clone", error))?;
+                .stderr(std::process::Stdio::piped());
+            // NOTE O-peers5: Git runs its transport helper (`git-remote-https`) as a child; Stop must
+            // end the whole group (TS `execFile`'s abort sends SIGTERM, which Git forwards), or the
+            // helper keeps the connection and the download alive after the clone was stopped.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            let mut child = command.spawn().map_err(|error| io_error("git clone", error))?;
             loop {
                 if aborted() {
-                    child.kill().ok();
-                    child.wait().ok();
+                    crate::workspace_intake::terminate_process_group(&mut child).await;
                     std::fs::remove_dir_all(&destination).ok();
                     return Err(HostError::service(
                         ErrorCode::OperationStale,

@@ -165,3 +165,47 @@ fn classifier_approval_lets_users_inspect_late_payload_fields_before_denying() {
     assert!(app.button("Allow once").is_none(), "Allow once button omitted on malformed classifier");
     assert!(app.button("Deny").is_some() && !app.is_disabled("button", "Deny"), "Deny button enabled");
 }
+
+/// ts: computer control respects platform support and explains access before enabling
+#[test]
+fn computer_control_respects_platform_support_and_explains_access_before_enabling() {
+    install_memory_keyring_for_test();
+
+    // Non-macOS hides Computers & VMs / Computer Use from Settings navigation.
+    let mut linux = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::Linux));
+    linux.finish_lm_studio_onboarding();
+    linux.click_button("Settings");
+    linux.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    assert!(linux.button("Computers & VMs").is_none(), "Computers & VMs hidden on non-macOS");
+    assert!(linux.button("Computer Use").is_none(), "Computer Use hidden on non-macOS");
+    assert!(linux.role("switch", "Enable Computer Use beta").is_none(), "no Computer Use switch on non-macOS");
+
+    // macOS shows Computer Use (single tab of Computers & VMs in v0.4) and explains access before enabling.
+    let mut mac = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
+    mac.finish_lm_studio_onboarding();
+    mac.click_button("Settings");
+    mac.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    let nav_label = if mac.button("Computers & VMs").is_some() { "Computers & VMs" } else { "Computer Use" };
+    if mac.button(nav_label).is_some_and(|n| !mac.hittable(&n)) {
+        mac.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
+        mac.pump();
+        mac.h.settle();
+    }
+    mac.click_button(nav_label);
+    mac.wait_until("Enable Computer Use beta switch", |a| a.role("switch", "Enable Computer Use beta").is_some());
+    assert!(!mac.has_state("switch", "Enable Computer Use beta", "checked"));
+
+    mac.click_key(aiden_feature_settings::computer_use::ENABLE_SWITCH_KEY);
+    mac.wait_until("Let Aiden help with apps? dialog", |a| a.role("dialog", "Let Aiden help with apps?").is_some());
+    assert!(
+        mac.has_text_containing("selected AI provider may receive screenshots"),
+        "confirmation dialog explains screenshot sharing"
+    );
+
+    mac.click_button("Cancel");
+    mac.wait_until("dialog closed", |a| a.role("dialog", "Let Aiden help with apps?").is_none());
+    assert!(
+        !mac.has_state("switch", "Enable Computer Use beta", "checked"),
+        "cancelling keeps Computer Use beta disabled"
+    );
+}

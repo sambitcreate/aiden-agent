@@ -19,6 +19,7 @@ pub mod rules_host;
 pub mod rules_page;
 pub mod run_approval;
 pub mod run_taint;
+pub mod subagent_run_grant;
 pub mod text;
 pub mod tool_classes;
 pub mod workspace_tool_approval;

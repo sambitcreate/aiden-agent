@@ -403,6 +403,11 @@ impl PendingRendererAppend<'_> {
         if let Some(attachments) = &parsed.attachments {
             message.insert("attachments", Value::Array(attachments.iter().map(attachment_value).collect()));
         }
+        if let Some(elements) = &parsed.grabbed_elements
+            && !elements.is_empty()
+        {
+            message.insert("grabbedElements", Value::Array(elements.iter().map(|e| e.to_aiden_value()).collect()));
+        }
         if parsed.input_source == Some(ChatInputSource::Voice) {
             message.insert("inputSource", "voice".into());
         }

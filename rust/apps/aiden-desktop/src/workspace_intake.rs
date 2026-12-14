@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::BufReader;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,14 +17,12 @@ use aiden_feature_composer::{
     WorkspaceEntry, WorkspacePathInspection,
 };
 use aiden_git::{CancelToken, ExecPlatform, GitExecutableResolver, env::git_environment};
+use aiden_remote_host::workspace_intake as intake_core;
 
 use crate::app::{App, AppEvent, UiEvent};
 
-const WORKSPACE_PATH_MAX_LENGTH: usize = 4_096;
-const WORKSPACE_CLONE_URL_MAX_LENGTH: usize = 2_048;
-const INVALID_URL: &str = "Enter an https:// or SSH repository URL, or owner/repo for GitHub.";
-const CLONE_OWNER_MARKER: &str = ".aiden-clone-owner";
-const CLONE_STAGING_REPO: &str = "repo";
+const CLONE_OWNER_MARKER: &str = intake_core::CLONE_OWNER_MARKER;
+const CLONE_STAGING_REPO: &str = intake_core::CLONE_STAGING_REPO;
 /// `DEFAULT_TIMEOUT_MS` (`git-clone-runner.ts`): one hour.
 const CLONE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
@@ -56,200 +54,17 @@ pub fn parse_workspace_path_input(
     home: &Path,
     relative_base: Option<&Path>,
 ) -> Result<PathBuf, (&'static str, &'static str)> {
-    let typed = value.trim();
-    if typed.is_empty() {
-        return Err(("empty", "Enter a folder path."));
-    }
-    if typed.len() > WORKSPACE_PATH_MAX_LENGTH {
-        return Err(("too-long", "That path is too long."));
-    }
-    if typed.chars().any(|c| (c as u32) <= 0x1f || c == '\x7f') {
-        return Err(("invalid-characters", "That path contains characters Aiden can't use."));
-    }
-    if typed == "~" {
-        return Ok(normalize_lexical(home));
-    }
-    if let Some(rest) = typed.strip_prefix("~/") {
-        return Ok(normalize_lexical(&home.join(rest)));
-    }
-    if typed.starts_with('~') {
-        return Err(("unsupported-prefix", "Use ~/ for your home folder."));
-    }
-    if Path::new(typed).is_absolute() {
-        return Ok(normalize_lexical(Path::new(typed)));
-    }
-    if typed == "." || typed == ".." || typed.starts_with("./") || typed.starts_with("../") {
-        let Some(base) = relative_base.filter(|p| p.is_absolute()) else {
-            return Err(("no-relative-base", "Relative paths need a workspace folder to start from."));
-        };
-        return Ok(normalize_lexical(&base.join(typed)));
-    }
-    Err(("unsupported-prefix", "Start the path with /, ~ or ."))
+    intake_core::parse_workspace_path_input(Some(value), home, relative_base)
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(s) => out.push(s),
-        }
-    }
-    if out.as_os_str().is_empty() { PathBuf::from("/") } else { out }
-}
-
-fn safe_repo_name(value: &str) -> Option<String> {
-    let stripped = if value.len() >= 4 && value[value.len() - 4..].eq_ignore_ascii_case(".git") {
-        &value[..value.len() - 4]
-    } else {
-        value
-    };
-    if stripped.is_empty()
-        || stripped.starts_with('.')
-        || !stripped.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return None;
-    }
-    Some(stripped.to_owned())
-}
-
-fn is_valid_github_owner(owner: &str) -> bool {
-    let bytes = owner.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 39
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-')
-}
-
-fn is_valid_host(host: &str) -> bool {
-    if host.is_empty() || host.starts_with('-') {
-        return false;
-    }
-    if host.starts_with('[') && host.ends_with(']') {
-        let inner = &host[1..host.len() - 1];
-        return !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
-    }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && label.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
-}
-
-fn has_unsafe_path_segment(pathname: &str) -> bool {
-    pathname.split('/').any(|seg| seg == ".." || seg.starts_with('-'))
-}
-
-fn repo_name_from_path(pathname: &str) -> Option<String> {
-    let last = pathname.split('/').rfind(|s| !s.is_empty())?;
-    safe_repo_name(last)
+/// Validate a clone identifier (`workspaceCloneId`): bounded `[A-Za-z0-9_-]{8,64}`.
+pub fn workspace_clone_id(value: &str) -> Result<String, String> {
+    intake_core::workspace_clone_id(Some(value))
 }
 
 /// Parse and validate a repository clone URL (`parseCloneUrl`).
-///
-/// `allow_file_url` is `false` in production and only enabled in tests via
-/// `AIDEN_TEST_ALLOW_FILE_CLONE=1` so tests can exercise real `git clone` against local
-/// `file://` repositories without touching the network.
 pub fn parse_clone_url(value: &str, allow_file_url: bool) -> Result<(String, String), String> {
-    let typed = value.trim();
-    if typed.is_empty() {
-        return Err("Enter a repository URL.".to_owned());
-    }
-    if typed.len() > WORKSPACE_CLONE_URL_MAX_LENGTH {
-        return Err("That repository URL is too long.".to_owned());
-    }
-    if typed.chars().any(|c| c.is_whitespace() || (c as u32) <= 0x1f || c == '\x7f') {
-        return Err("Repository URLs cannot contain spaces or control characters.".to_owned());
-    }
-    if typed.starts_with('-') || typed.contains("::") {
-        return Err(INVALID_URL.to_owned());
-    }
-
-    // Local file:// URLs are test-only.
-    if allow_file_url && let Some(rest) = typed.strip_prefix("file://") {
-        if rest.starts_with('/')
-            && !has_unsafe_path_segment(rest)
-            && let Some(repo) = repo_name_from_path(rest)
-        {
-            return Ok((typed.to_owned(), repo));
-        }
-        return Err(INVALID_URL.to_owned());
-    }
-
-    // GitHub owner/repo shorthand.
-    if !typed.contains(':') && !typed.contains('@') {
-        let mut parts = typed.split('/');
-        if let (Some(owner), Some(raw_repo), None) = (parts.next(), parts.next(), parts.next()) {
-            if is_valid_github_owner(owner)
-                && let Some(repo) = safe_repo_name(raw_repo)
-            {
-                return Ok((format!("https://github.com/{owner}/{repo}.git"), repo));
-            }
-            return Err(INVALID_URL.to_owned());
-        }
-    }
-
-    // https:// or ssh://
-    if let Some((scheme, rest)) = typed.split_once("://") {
-        let scheme_lower = scheme.to_ascii_lowercase();
-        if scheme_lower != "https" && scheme_lower != "ssh" {
-            return Err(INVALID_URL.to_owned());
-        }
-        if rest.contains('?') || rest.contains('#') {
-            return Err(INVALID_URL.to_owned());
-        }
-        let Some((authority, path_part)) = rest.split_once('/') else {
-            return Err(INVALID_URL.to_owned());
-        };
-        if authority.is_empty() {
-            return Err(INVALID_URL.to_owned());
-        }
-        let host_port = if let Some((userinfo, hp)) = authority.split_once('@') {
-            if scheme_lower == "https" || userinfo.is_empty() || userinfo.contains(':') {
-                return Err(INVALID_URL.to_owned());
-            }
-            hp
-        } else {
-            authority
-        };
-        let host = if host_port.starts_with('[') {
-            match host_port.find(']') {
-                Some(idx) => &host_port[..=idx],
-                None => return Err(INVALID_URL.to_owned()),
-            }
-        } else {
-            host_port.split(':').next().unwrap_or("")
-        };
-        if !is_valid_host(host) || has_unsafe_path_segment(path_part) {
-            return Err(INVALID_URL.to_owned());
-        }
-        let Some(repo) = repo_name_from_path(path_part) else {
-            return Err(INVALID_URL.to_owned());
-        };
-        return Ok((typed.to_owned(), repo));
-    }
-
-    // SCP-like: user@host:path
-    if let Some((user, rest)) = typed.split_once('@')
-        && let Some((host, path_part)) = rest.split_once(':')
-        && !user.is_empty()
-        && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && is_valid_host(host)
-        && !path_part.is_empty()
-        && path_part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
-        && !has_unsafe_path_segment(path_part)
-        && let Some(repo) = repo_name_from_path(path_part)
-    {
-        return Ok((typed.to_owned(), repo));
-    }
-
-    Err(INVALID_URL.to_owned())
+    intake_core::parse_clone_url_with_options(Some(value), allow_file_url)
 }
 
 fn allow_file_clone(app: &App) -> bool {
@@ -258,8 +73,7 @@ fn allow_file_clone(app: &App) -> bool {
 
 /// `~/projects` when it exists as a directory, otherwise `home`.
 pub fn default_clone_base_directory(home: &Path) -> PathBuf {
-    let projects = home.join("projects");
-    if projects.is_dir() { projects } else { home.to_path_buf() }
+    intake_core::default_clone_base_directory(home)
 }
 
 /// Read-only inspection of a typed workspace path (`workspaces:inspectPath`).
@@ -435,47 +249,11 @@ fn check_destination(destination: &Path) -> Result<bool, WorkspaceCloneOutcome> 
 }
 
 fn parse_progress_line(line: &str) -> Option<(String, Option<u8>)> {
-    let trimmed = line.trim();
-    let trimmed = trimmed.strip_prefix("remote:").map_or(trimmed, str::trim);
-    let (phase, rest) = trimmed.split_once(':')?;
-    let phase = phase.trim();
-    if phase.is_empty() || !phase.bytes().all(|b| b.is_ascii_alphabetic() || b == b' ') {
-        return None;
-    }
-    let pct_str = rest.trim().split('%').next()?.trim();
-    let pct = pct_str.parse::<u8>().ok().filter(|v| *v <= 100);
-    Some((phase.to_owned(), pct))
+    intake_core::parse_git_clone_progress(line).map(|p| (p.phase, p.percent))
 }
 
 fn classify_clone_failure(stderr: &str) -> (&'static str, &'static str) {
-    let lower = stderr.to_ascii_lowercase();
-    if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
-        ("host-key", "The host's SSH key isn't trusted yet. Connect to it once from Terminal, then try again.")
-    } else if lower.contains("authentication failed")
-        || lower.contains("could not read username")
-        || lower.contains("could not read password")
-        || lower.contains("terminal prompts disabled")
-        || lower.contains("permission denied (")
-        || lower.contains("http 401")
-        || lower.contains("http 403")
-    {
-        ("auth-failed", "Git couldn't sign in. Check your Git credentials or SSH key for that host.")
-    } else if lower.contains("repository not found")
-        || lower.contains("does not appear to be a git repository")
-        || lower.contains("not found")
-        || lower.contains("http 404")
-    {
-        ("not-found", "That repository wasn't found, or you don't have access to it.")
-    } else if lower.contains("could not resolve host")
-        || lower.contains("connection refused")
-        || lower.contains("connection timed out")
-        || lower.contains("network is unreachable")
-        || lower.contains("failed to connect")
-    {
-        ("network", "Git couldn't reach that host. Check the URL and your connection.")
-    } else {
-        ("failed", "Git couldn't clone that repository.")
-    }
+    intake_core::classify_clone_failure(stderr)
 }
 
 fn remove_staging(staging: &Path, token: &str) {

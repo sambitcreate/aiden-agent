@@ -1497,6 +1497,7 @@ fn fixture_tool(name: &str, description: &str, codemode: bool, discovery: Option
         }),
         parameters_unserializable: false,
         codemode,
+        always_declared: false,
         discovery,
         mcp_identity: None,
     }

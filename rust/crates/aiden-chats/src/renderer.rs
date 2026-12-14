@@ -183,6 +183,10 @@ pub fn chat_for_renderer_with(chat: &Object, stored: &HashMap<(String, String), 
 }
 
 /// `projectVisibleChatMessage`: the visible fields, or `None` for another role.
+pub fn project_visible_chat_message(value: &Value) -> Option<Object> {
+    project_visible_message(value)
+}
+
 fn project_visible_message(value: &Value) -> Option<Object> {
     let message = value.as_object()?;
     let role = message.get("role").and_then(Value::as_str)?;
@@ -192,6 +196,21 @@ fn project_visible_message(value: &Value) -> Option<Object> {
     let mut visible = message.clone();
     for key in ["pi", "timeline", "subagents", "reasoning", "turnStats", "hookBlocked"] {
         visible.remove(key);
+    }
+    if role == "user" {
+        match aiden_shared::browser_element_grab::parse_grabbed_elements(
+            visible.get("grabbedElements"),
+            aiden_shared::browser_element_grab::GrabbedElementsParseMode::Stored,
+        ) {
+            Ok(Some(elements)) => {
+                visible.insert("grabbedElements", Value::Array(elements.iter().map(|e| e.to_aiden_value()).collect()));
+            }
+            _ => {
+                visible.remove("grabbedElements");
+            }
+        }
+    } else {
+        visible.remove("grabbedElements");
     }
     Some(visible)
 }

@@ -654,7 +654,7 @@ impl PairingRequestService {
         mut abort: Option<watch::Receiver<bool>>,
     ) -> HostResult<PairingRequestStatus> {
         let notify = self.authorize(request_id, secret)?;
-        let aborted = abort.as_ref().is_some_and(|receiver| *receiver.borrow());
+        let mut aborted = abort.as_ref().is_some_and(|receiver| *receiver.borrow());
         self.expire_if_due(request_id);
         let open = lock(&self.inner).records.get(request_id).is_some_and(|record| record.state.is_open());
         if open && !aborted {
@@ -670,8 +670,12 @@ impl PairingRequestService {
             match abort.take() {
                 Some(mut receiver) => {
                     tokio::select! {
-                        () = &mut notified => {}
-                        _ = receiver.changed() => {}
+                        () = &mut notified => {
+                            aborted = *receiver.borrow();
+                        }
+                        changed = receiver.changed() => {
+                            aborted = changed.is_err() || *receiver.borrow();
+                        }
                     }
                 }
                 None => notified.await,

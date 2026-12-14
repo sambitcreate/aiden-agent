@@ -174,29 +174,20 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
     // follows Connectors, "Scheduled tasks" (:424) follows Approvals, "Voice & Speech" (:427) shows
     // its one available tab's title "Voice" (`availableSettingsPages`, :513-520), and "Storage" (:431)
     // follows Keyboard shortcuts.
-    assert_eq!(
-        destinations,
-        [
-            "Providers",
-            "Agent Slider",
-            "Context & Limits",
-            "Skills",
-            "Connectors",
-            "Hooks",
-            "Web Search",
-            "Memory",
-            "Approvals",
-            "Scheduled tasks",
-            "Voice",
-            // NOTE R-sched-B: Connections has both tabs now (Apps using Aiden landed), so TS
-            // `availableSettingsPages` keeps the page title (settings-section.ts:518-520).
-            "Connections",
-            "Appearance",
-            "Keyboard shortcuts",
-            "Storage",
-            "About"
-        ]
-    );
+    // Gate-hygiene v0.4: "Subagents" (:415) follows Context & Limits, and "Computers & VMs" (:424)
+    // shows its one available tab's title "Computer Use" where `hostPlatformCapabilities()
+    // .computerUse` holds (macOS, host-platform-capabilities.ts:69).
+    let mut expected: Vec<&str> =
+        vec!["Providers", "Agent Slider", "Context & Limits", "Subagents", "Skills", "Connectors", "Hooks"];
+    expected.extend(["Web Search", "Memory", "Approvals", "Scheduled tasks"]);
+    if cfg!(target_os = "macos") {
+        expected.push("Computer Use");
+    }
+    expected.push("Voice");
+    // NOTE R-sched-B: Connections has both tabs now (Apps using Aiden landed), so TS
+    // `availableSettingsPages` keeps the page title (settings-section.ts:518-520).
+    expected.extend(["Connections", "Appearance", "Keyboard shortcuts", "Storage", "About"]);
+    assert_eq!(destinations, expected);
 
     for destination in &destinations {
         app.resize((1280.0, 800.0));

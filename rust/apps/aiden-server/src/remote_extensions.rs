@@ -237,6 +237,12 @@ pub fn build(deps: ServerRemoteDeps) -> (RouterExtensions, Arc<HostFeedService>)
         now: Arc::clone(&deps.now),
         on_pushed: None,
     }));
+    let artifact_store = Arc::new(aiden_artifacts::store::WorkspaceArtifactStore::new(
+        aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(deps.user_data.clone()),
+    ));
+    let workspace_artifacts = Arc::new(
+        aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService::from_store(artifact_store, None),
+    );
     let extensions = RouterExtensions {
         all_legacy_capabilities: true,
         workspaces: Some(Arc::clone(&workspaces) as Arc<dyn WorkspaceManagementPort>),
@@ -250,6 +256,7 @@ pub fn build(deps: ServerRemoteDeps) -> (RouterExtensions, Arc<HostFeedService>)
             deps.stores.clone(),
             Arc::new(|| {}),
         )),
+        workspace_artifacts: Some(workspace_artifacts),
         ..RouterExtensions::default()
     };
     (extensions, feed)

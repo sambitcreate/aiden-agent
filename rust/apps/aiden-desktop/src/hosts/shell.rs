@@ -186,6 +186,27 @@ impl SidebarHost for App {
     fn mark_chat_read(&mut self, id: &str, _tx: &mut Tx) {
         crate::dock_badge::mark_chat_read(self, id);
     }
+    fn peer_hosts_section(&self) -> Option<rune::El> {
+        crate::peers::sidebar_host_status(self)
+    }
+    fn remote_connection_accessory(&self) -> Option<rune::El> {
+        crate::peers::sidebar_connection_popover(self)
+    }
+    // NOTE O-peers7: paired computers' rows in the outline (`peer_sidebar.rs`).
+    fn remote_sidebar(&self) -> Option<&aiden_shell::host::SidebarRemoteRows> {
+        self.peers.sidebar_store.rows.as_ref()
+    }
+    fn open_remote_chat(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
+        self.peers.open_remote_chat(host_id, chat_id);
+        App::navigate(self, Route::parse(&format!("/host/{host_id}/chat/{chat_id}")));
+    }
+    fn new_remote_chat(&mut self, host_id: &str, workspace_id: Option<&str>, _tx: &mut Tx) {
+        self.peers.open_remote_new_chat(host_id);
+        if let (Some(ws), Some(nc)) = (workspace_id, self.peers.active_new_chat.as_mut()) {
+            nc.project = ws.to_owned();
+        }
+        App::navigate(self, Route::parse(&format!("/host/{host_id}/new")));
+    }
 }
 
 impl ChatTopBarHost for App {
@@ -263,6 +284,23 @@ impl ChatTopBarHost for App {
     }
     fn open_fork_source(&mut self, source_chat_id: &str, _tx: &mut Tx) {
         self.navigate(aiden_shell_core::route::Route::Chat { chat_id: source_chat_id.to_owned() });
+    }
+    fn started_by_chat(&self) -> Option<(String, String)> {
+        let id = self.open_chat_id()?;
+        let meta = self.services.chats.get_meta(id).ok().flatten()?;
+        let lead_id = meta.get("startedBy")?.get("chatId")?.as_str()?.to_owned();
+        let lead_title = self
+            .services
+            .chats
+            .get_meta(&lead_id)
+            .ok()
+            .flatten()
+            .and_then(|m| m.get("title").and_then(aiden_json::Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        Some((lead_id, lead_title))
+    }
+    fn open_started_by_chat(&mut self, lead_chat_id: &str, _tx: &mut Tx) {
+        self.navigate(aiden_shell_core::route::Route::Chat { chat_id: lead_chat_id.to_owned() });
     }
     fn workspace_chip_menu_info(&self) -> Option<aiden_shell::host::WorkspaceChipMenuInfo> {
         App::workspace_chip_menu_info(self)

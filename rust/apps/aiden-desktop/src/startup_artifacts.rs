@@ -174,11 +174,10 @@ pub fn recover_and_migrate_at_launch(app: &mut App) {
     }
 }
 
-/// Chat-scoped stores only the Electron app reads today (`generativeUiArtifactStore.hasPending`,
-/// `subagentRunStore.listByChat`, `piCompactionSessionStore.hasChatHistory`). Both apps share the
-/// profile, so a chat those stores may still reference is never treated as empty: pending
-/// generative-UI records are matched by chat id, and the other two stores fail closed whenever
-/// they exist (the candidate is preserved, as TS does for an unreadable store).
+/// The chat-scoped store only the Electron app reads today (`generativeUiArtifactStore.hasPending`).
+/// Both apps share the profile, so a chat with pending generative-UI records (matched by chat id) is
+/// never treated as empty; an unreadable store preserves the candidate, as TS does. Subagent runs
+/// (`subagentRunStore.listByChat`) and Pi journal history are read through their own stores.
 fn electron_chat_state_present(user_data: &std::path::Path, chat_id: &str) -> Result<bool, EmptyChatMigrationError> {
     let preserve = |what: &str| EmptyChatMigrationError::Message(format!("{what} could not be checked safely."));
     match aiden_fs::read::read_regular_file(
@@ -197,12 +196,6 @@ fn electron_chat_state_present(user_data: &std::path::Path, chat_id: &str) -> Re
         }
         Err(aiden_fs::ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(preserve("Generative UI artifacts")),
-    }
-    for (entry, what) in [("subagent-runs-v2", "Subagent run history"), ("subagent-runs", "Subagent run history")] {
-        match std::fs::symlink_metadata(user_data.join(entry)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err(preserve(what)),
-        }
     }
     Ok(false)
 }
@@ -260,6 +253,7 @@ fn migrate_empty_chats(app: &App, display_store: &Arc<DisplayImageArtifactStore>
                 .map_err(|error| EmptyChatMigrationError::Message(error.to_string()))
         };
         let effects = app.services.effects.clone();
+        let subagents_core = Arc::clone(&app.services.subagents_core);
         let pi_sessions = aiden_compaction::session_store::PiCompactionSessionStore::new(
             user_data.join("pi-compaction-sessions"),
             app.env.clock.clone(),
@@ -274,6 +268,12 @@ fn migrate_empty_chats(app: &App, display_store: &Arc<DisplayImageArtifactStore>
             }
             let Some(chat_id) = object.get("id").and_then(Value::as_str) else { return Ok(false) };
             if electron_chat_state_present(&user_data, chat_id)? {
+                return Ok(false);
+            }
+            // `(await subagentRunStore.listByChat(chat.id)).length === 0`; an unreadable run history
+            // preserves the chat.
+            let runs = subagents_core.try_runs_for_chat(chat_id).map_err(EmptyChatMigrationError::Message)?;
+            if !runs.is_empty() {
                 return Ok(false);
             }
             let pending = display_store

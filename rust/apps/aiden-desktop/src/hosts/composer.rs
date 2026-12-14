@@ -41,7 +41,23 @@ impl ComposerHost for App {
     fn snapshot(&self) -> &ComposerSnapshot {
         &self.composer_snap
     }
+    fn surfaces(&self) -> aiden_feature_composer::ComposerSurfaces {
+        // NOTE R-peers: a remote route hides this computer's surfaces (`composerSurfacesFor`).
+        crate::peers::composer_surfaces(self).unwrap_or(aiden_feature_composer::ComposerSurfaces {
+            attachments: true,
+            slash_commands: self.slash_commands_enabled(),
+            local_context: true,
+        })
+    }
     fn send(&mut self, draft: SubmittedDraft, mode: SendMode) -> Result<(), String> {
+        // NOTE R-peers: on `/host/<id>/…` the composer's Send goes to that computer.
+        // NOTE O-peers3: a remote chat sends, queues and steers on its host (`remoteComposerActions`).
+        if let Some(result) = crate::remote_chat::send(self, &draft, mode) {
+            return result;
+        }
+        if let Some(result) = crate::peers::send_from_composer(self, &draft.text, &draft.attachments) {
+            return result;
+        }
         match mode {
             SendMode::Send => {
                 // NOTE R-worktrees: a New worktree draft's first send creates its worktree first.
@@ -50,7 +66,9 @@ impl ComposerHost for App {
                 }
                 let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
                 let chat_id = self.composer_chat_id();
-                if let Err(err) = self.send_message_with_skill(&draft.text, draft.attachments, draft.skill) {
+                if let Err(err) =
+                    self.send_message_with_grabbed(&draft.text, draft.attachments, draft.skill, &draft.grabbed_elements)
+                {
                     crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
                     return Err(err);
                 }
@@ -65,7 +83,12 @@ impl ComposerHost for App {
                 let chat_id = self.composer_chat_id();
                 if !self.open_chat_busy() && !self.turns.manual_compacting.contains_key(&chat_id) {
                     let prepared = crate::workspaces::prepare_no_workspace_send(self)?;
-                    if let Err(err) = self.send_message_with_skill(&draft.text, draft.attachments, draft.skill) {
+                    if let Err(err) = self.send_message_with_grabbed(
+                        &draft.text,
+                        draft.attachments,
+                        draft.skill,
+                        &draft.grabbed_elements,
+                    ) {
                         crate::workspaces::rollback_no_workspace_send(self, &chat_id, prepared);
                         return Err(err);
                     }
@@ -78,7 +101,7 @@ impl ComposerHost for App {
                 queue_draft(self, draft)
             }
             SendMode::Steer => {
-                if !draft.attachments.is_empty() {
+                if !draft.attachments.is_empty() || !draft.grabbed_elements.is_empty() {
                     return Err(steer_rejection_message(Some(RunInputRejectionReason::Invalid)).to_owned());
                 }
                 match queue::begin_steer_draft(self, &self.composer_chat_id(), &draft.text) {
@@ -90,9 +113,12 @@ impl ComposerHost for App {
         }
     }
     fn send_deferred(&mut self, draft: SubmittedDraft, mode: SendMode) -> Option<Result<(), String>> {
+        if crate::peers::active_peer_route(self).is_some() {
+            return Some(self.send(draft, mode));
+        }
         match mode {
             SendMode::Steer => {
-                if !draft.attachments.is_empty() {
+                if !draft.attachments.is_empty() || !draft.grabbed_elements.is_empty() {
                     return Some(Err(steer_rejection_message(Some(RunInputRejectionReason::Invalid)).to_owned()));
                 }
                 let chat_id = self.composer_chat_id();
@@ -102,6 +128,9 @@ impl ComposerHost for App {
         }
     }
     fn remove_queued(&mut self, id: &str) {
+        if crate::remote_chat::remove_queued(self, id) {
+            return;
+        }
         queue::remove(self, id);
     }
     fn set_busy_mode(&mut self, mode: BusySendMode) {
@@ -109,6 +138,10 @@ impl ComposerHost for App {
         self.sync();
     }
     fn stop(&mut self) {
+        if crate::remote_chat::stop(self) {
+            self.sync();
+            return;
+        }
         // Stop ends this response only. Queued follow-ups stay visible, paused, so the person can
         // resume or delete them (`onStop` in `chat-pane.tsx`).
         let chat_id = self.composer_chat_id();
@@ -198,24 +231,36 @@ impl ComposerHost for App {
         true
     }
     fn context_bar_summary(&self, p: &Pal, t: &Type) -> Option<El> {
-        let ws = self.top_bar_workspace_entry()?;
-        let perm = self.workspace_permission_for(&ws.id);
         let mut items = Vec::new();
-        if perm == "none" {
-            items.push(
-                aiden_ui::components::button::Button::<App>::new("composer-approvals-chat-only", "Chat only")
-                    .variant(aiden_ui::components::button::Variant::Bar)
-                    .size(aiden_ui::components::button::Size::Small)
-                    .aria_label("Approvals: Chat only. Workspace access is off.")
-                    .on_press(|_, _| {})
-                    .build(p, t),
-            );
-        } else if let Some(branch_chip) = crate::workspace_folder::started_chat_branch_chip(self, p, t) {
-            items.push(branch_chip);
-            // NOTE R-github: `ChatPullRequestsChip` follows the branch chip (`composer.tsx`).
-            if let Some(chip) = crate::github_pr::composer_chip(self, p, t) {
-                items.push(chip);
+        if let Some(ws) = self.top_bar_workspace_entry() {
+            let perm = self.workspace_permission_for(&ws.id);
+            if perm == "none" {
+                items.push(
+                    aiden_ui::components::button::Button::<App>::new("composer-approvals-chat-only", "Chat only")
+                        .variant(aiden_ui::components::button::Variant::Bar)
+                        .size(aiden_ui::components::button::Size::Small)
+                        .aria_label("Approvals: Chat only. Workspace access is off.")
+                        .on_press(|_, _| {})
+                        .build(p, t),
+                );
+            } else if let Some(branch_chip) = crate::workspace_folder::started_chat_branch_chip(self, p, t) {
+                items.push(branch_chip);
+                // NOTE R-github: `ChatPullRequestsChip` follows the branch chip (`composer.tsx`).
+                if let Some(chip) = crate::github_pr::composer_chip(self, p, t) {
+                    items.push(chip);
+                }
             }
+        }
+        // NOTE G-subui: `StartedChatsChip` appears in the summary bar (`composer.tsx:3306`) whenever the open chat started child chats.
+        if self.open_chat_id().is_some()
+            && let Some(chip) = aiden_feature_composer::started_chats_chip(self, p, t)
+        {
+            items.push(chip);
+        }
+        // NOTE Gate-rest2: running work keeps a summary strip even in a folder without Git
+        // (`composerContextChips` `followThrough`), after the started chats.
+        if let Some(chips) = aiden_feature_composer::follow_through_chips(self, p, t) {
+            items.push(chips);
         }
         if items.is_empty() {
             return None;
@@ -227,6 +272,10 @@ impl ComposerHost for App {
         Some(r)
     }
     fn answer_question(&mut self, response: AskUserQuestionResponse) {
+        // NOTE O-peers2: a remote chat's question is answered on its host.
+        if crate::peers::answer_question_from_composer(self, &response) {
+            return;
+        }
         let open_chat = self.open_chat_id().map(str::to_owned);
         if let Some(chat_id) = open_chat.as_deref()
             && !self.turns.pending_questions.contains_key(chat_id)
@@ -493,6 +542,15 @@ impl ComposerHost for App {
         crate::dictation::toggle_composer(self);
     }
     fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
+        // NOTE O-peers3: a remote chat picks its host's model and effort (`RemoteModelPicker`).
+        if let Some(remote) = crate::remote_chat::composer_slot(self, slot, p, t) {
+            return remote;
+        }
+        // NOTE O-peers8: a new chat on a paired Mac picks that Mac's model (`modelPicker`) and
+        // shows no thinking control of this Mac's.
+        if let Some(remote) = crate::peers::new_chat_composer_slot(self, slot) {
+            return remote;
+        }
         match slot {
             ComposerSlot::ModelTrigger => {
                 let look = aiden_feature_models::Look { p: *p, t: *t, m: Motion::new(self.applied.reduce_motion) };
@@ -560,27 +618,59 @@ impl ComposerHost for App {
             }
             ComposerSlot::ApprovalCard => {
                 // The card while one waits, then its status line (`ApprovalStatusLine`).
-                (self.approvals.pending.is_some() || self.approvals.answered.is_some())
-                    .then(|| aiden_feature_approvals::view_with(self, p, t))
+                if self.approvals.pending.is_some() || self.approvals.answered.is_some() {
+                    Some(aiden_feature_approvals::view_with(self, p, t))
+                } else if self.computer_use_pending_continue_open() {
+                    let blocked = self.providers.selection.model.is_empty().then_some(crate::app::CHOOSE_MODEL);
+                    Some(aiden_feature_approvals::computer_use_continue_callout(
+                        self,
+                        blocked,
+                        false,
+                        |app: &mut App| app.continue_computer_use_chat(),
+                        |app: &mut App| app.dismiss_computer_use_continue(),
+                        p,
+                        t,
+                    ))
+                } else {
+                    None
+                }
             }
         }
+    }
+    fn remote_context(&self, _p: &Pal, _t: &Type) -> Option<El> {
+        // NOTE O-peers8: `remoteContext`: the machine and project pickers of a new remote chat.
+        crate::peers::new_chat_remote_context(self)
     }
     fn context_bar_extra(&self, p: &Pal, t: &Type) -> Option<El> {
         // NOTE R-github: a started chat's Pull requests chip sits after the branch control.
         let branch = crate::workspace_folder::composer_branch_control(self, p, t);
-        let chip = if self.open_chat_id().is_some()
+        let pr_chip = if self.open_chat_id().is_some()
             && self.top_bar_workspace_entry().is_some_and(|ws| self.workspace_permission_for(&ws.id) != "none")
         {
             crate::github_pr::composer_chip(self, p, t)
         } else {
             None
         };
-        match (branch, chip) {
-            // NOTE S-final3: shrinks like the strip inside it, so the chips truncate.
-            (Some(branch), Some(chip)) => {
-                Some(rune::row().items_center().gap(2.0).min_w(0.0).shrink().child(branch).child(chip))
+        let started_chip =
+            if self.open_chat_id().is_some() { aiden_feature_composer::started_chats_chip(self, p, t) } else { None };
+        // NOTE O-peers4: a new chat's machine picker comes first (composer `machinePicker`,
+        // after the workspace chip and before the branch control).
+        let machine = crate::peers::new_chat_machine_picker(self);
+        // NOTE Gate-rest2: `contextChips.followThrough` (`FollowThroughChips`) after the started chats.
+        let follow_through = aiden_feature_composer::follow_through_chips(self, p, t);
+        let mut items: Vec<El> =
+            [machine, branch, pr_chip, started_chip, follow_through].into_iter().flatten().collect();
+        match items.len() {
+            0 => None,
+            1 => items.pop(),
+            _ => {
+                // NOTE S-final3: shrinks like the strip inside it, so the chips truncate.
+                let mut strip = rune::row().items_center().gap(2.0).min_w(0.0).shrink();
+                for item in items {
+                    strip = strip.child(item);
+                }
+                Some(strip)
             }
-            (branch, chip) => branch.or(chip),
         }
     }
 
@@ -868,8 +958,14 @@ pub(crate) fn read_attachment(path: &Path) -> Result<aiden_protocol::Attachment,
 /// Queues a draft (text and/or attachments) behind the running reply, with the TS validation copies.
 fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
     let chat_id = app.composer_chat_id();
-    let row =
-        QueuedChatMessage { attachments: draft.attachments, ..QueuedChatMessage::text(app.env.ids.uuid(), draft.text) };
+    // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
+    let grabbed_elements = (!draft.grabbed_elements.is_empty())
+        .then(|| draft.grabbed_elements.iter().map(|e| e.to_aiden_value()).collect());
+    let row = QueuedChatMessage {
+        attachments: draft.attachments,
+        grabbed_elements,
+        ..QueuedChatMessage::text(app.env.ids.uuid(), draft.text)
+    };
     queue::queue_row(app, &chat_id, row).map_err(queue_error_message)
 }
 
@@ -945,4 +1041,45 @@ struct ActiveWorkspace {
     folder_path: Option<String>,
     no_workspace: bool,
     permission: Option<String>,
+}
+
+impl aiden_feature_composer::StartedChatsChipHost for App {
+    fn started_chats_views(&self) -> &[aiden_shared::child_chats::StartedChatView] {
+        &self.child_chats.views
+    }
+
+    fn started_chats_chip_state(&self) -> &aiden_feature_composer::StartedChatsChipState {
+        &self.child_chats.chip
+    }
+
+    fn started_chats_chip_state_mut(&mut self) -> &mut aiden_feature_composer::StartedChatsChipState {
+        &mut self.child_chats.chip
+    }
+
+    fn open_started_chat(&mut self, chat_id: &str, _tx: &mut Tx) {
+        self.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.to_owned() });
+    }
+
+    fn stop_started_chat(&mut self, chat_id: &str, _tx: &mut Tx) {
+        let lead_chat_id = self.open_chat_id().map(str::to_owned);
+        match (lead_chat_id, self.services.background.as_ref()) {
+            (Some(lead_chat_id), Some(bg)) => {
+                self.services.child_chats.spawn_stop(lead_chat_id, chat_id.to_owned(), bg.runtime.handle());
+            }
+            // Nothing can stop it from here: put the row back instead of leaving it "Stopping…".
+            _ => {
+                self.child_chats.chip.stopping.remove(chat_id);
+            }
+        }
+    }
+
+    fn stop_all_started_chats(&mut self, _tx: &mut Tx) {
+        let lead_chat_id = self.open_chat_id().map(str::to_owned);
+        match (lead_chat_id, self.services.background.as_ref()) {
+            (Some(lead_chat_id), Some(bg)) => {
+                self.services.child_chats.spawn_stop_all(lead_chat_id, bg.runtime.handle());
+            }
+            _ => self.child_chats.chip.stopping.clear(),
+        }
+    }
 }

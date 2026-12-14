@@ -231,6 +231,8 @@ fn release_no_workspace(s: &App, workspace: &Value) {
         eprintln!("aiden: could not release no-workspace record {id}: {err}");
         return;
     }
+    // `remove`: the workspace's artifacts go with it; a failure there does not undo the removal.
+    crate::artifacts_ui::remove_workspace_artifacts(&s.paths.user_data, id);
     if let Err(err) = s.services.rules.forget_workspace(id) {
         eprintln!("aiden: could not clear remembered tool approval rules for {id}: {err}");
     }

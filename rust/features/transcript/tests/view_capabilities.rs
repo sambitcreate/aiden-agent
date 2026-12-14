@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests fail loudly")]
 
 use aiden_feature_transcript::fakes::{FakeHost, solid_image};
+use aiden_feature_transcript::link_open::LINK_CONTEXT_MENU_KEY;
 use aiden_feature_transcript::list::{SCROLL_KEY, STACK_KEY, TRANSCRIPT_KEY, column_gutter};
 use aiden_feature_transcript::{
     TranscriptActions, TranscriptChrome, TranscriptClock, TranscriptHost, TranscriptSnapshot, TranscriptSource,
@@ -492,4 +493,36 @@ fn view_with_chrome_preserves_stack_under_empty_chrome() {
     h.settle();
     assert!(h.by_key(TRANSCRIPT_KEY).is_some());
     assert!(h.by_key(STACK_KEY).is_some());
+}
+
+/// A right-clicked link's menu opens where the pointer was (`link-opener.tsx` `setMenu({ x:
+/// event.clientX, y: event.clientY })`), not at a fixed corner of the transcript.
+#[test]
+fn link_context_menu_opens_at_the_right_clicked_point() {
+    let mut host = FakeHost::new(
+        "chat-links",
+        FakeHost::messages(json!([
+            { "id": "user-1", "role": "user", "content": "Where are the docs?", "createdAt": 1 },
+            {
+                "id": "assistant-1",
+                "role": "assistant",
+                "content": "Some filler text first, then the [reference docs](https://example.com/docs) for you.",
+                "createdAt": 2
+            }
+        ])),
+    );
+    host.reduced = true;
+    let mut h = mount_sized(host, (900.0, 700.0));
+
+    let link = h.by_role("link", "reference docs").expect("the markdown link renders");
+    let (x, y) = link.center();
+    assert!(x > 100.0 && y > 60.0, "the link sits away from the top-left inset ({x}, {y})");
+    h.rt.secondary_down(x, y);
+    h.rt.secondary_up(x, y);
+    h.settle();
+
+    let menu = h.by_key(LINK_CONTEXT_MENU_KEY).expect("the link menu opens");
+    let [left, top, ..] = menu.info.rect;
+    assert!((left - x).abs() <= 12.0, "menu left {left} starts at the pointer x {x}");
+    assert!((top - y).abs() <= 12.0, "menu top {top} starts at the pointer y {y}");
 }

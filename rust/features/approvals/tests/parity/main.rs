@@ -5,6 +5,9 @@
 
 mod agent_approval_card;
 mod chat_approval_card;
+mod computer_use_access_approval;
+mod form_fill_approval;
+mod subagent_shell_approval;
 
 use aiden_rune_test::Harness;
 use rune::runtime::ElementInfo;

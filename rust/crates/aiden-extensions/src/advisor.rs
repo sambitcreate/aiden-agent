@@ -11,6 +11,10 @@ use std::time::Duration;
 use aiden_agent_core::{AgentMessage, AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
 use aiden_agent_runtime::harness_context::{GenerationContextOptions, compact_generation_context};
 use aiden_agent_runtime::ports::RuntimeExtension;
+use aiden_agent_runtime::side_call_prefix::{
+    SideCallContinuationOptions, SideCallContinuationRequestOptions, SideCallPrefix, side_call_continuation,
+    side_call_model_key,
+};
 use aiden_composer_core::ask_user_question::{
     ASK_USER_MAX_LABEL_LENGTH, AskUserQuestion, AskUserQuestionAnswer, AskUserQuestionOption, AskUserQuestionResponse,
     parse_ask_user_questions,
@@ -1019,6 +1023,7 @@ pub fn project_advisor_context(input: ProjectAdvisorContextInput<'_>) -> Advisor
             provider_id: None,
             model_id: None,
             retains_system_updates: false,
+            ..GenerationContextOptions::default()
         },
     );
     let compacted_msgs: Vec<Message> = compacted
@@ -1405,6 +1410,11 @@ pub struct AdvisorStreamOptions {
     pub max_retries: u32,
     /// Timeout (ms).
     pub timeout_ms: u64,
+    /// A same-model review sent as the continuation of the executor's request
+    /// (`sideCallContinuation(prefix, messages, callOptions).options`): the context is the
+    /// executor's whole request (system head and tool declarations included) and goes out as is
+    /// with these replayed options (`cacheRetention: "short"`, `disableContinuation: true`).
+    pub continuation: Option<SideCallContinuationRequestOptions>,
 }
 
 /// Resolved reviewer model runtime.
@@ -1493,6 +1503,110 @@ pub struct AdvisorExtensionInput {
     pub request_questionnaire: Option<AdvisorQuestionnaireFn>,
     /// Whether chooser availability can change per turn.
     pub chooser_by_turn: bool,
+    /// `sideCallPrefix()`: the chat's last foreground request while its prompt cache is live.
+    /// When the reviewer is the executor's own model and that request's reply holds this advisor
+    /// call, the review continues it instead of sending a separate request.
+    pub side_call_prefix: Option<AdvisorSideCallPrefixFn>,
+}
+
+/// Reads the chat's live side-call prefix ([`AdvisorExtensionInput::side_call_prefix`]).
+pub type AdvisorSideCallPrefixFn =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<SideCallPrefix>> + Send>> + Send + Sync>;
+
+/// `advisorContinuationMessages(prefix, toolCallId, liveMessages)`: the messages a same-model
+/// review appends to the executor's request: a result for each tool call in its reply and the
+/// review instruction. Tools run in order and the advisor runs alone, so each call before it has
+/// finished and gets its real result from the live turn; a call after it has not run. `None`
+/// when an earlier call's result is missing.
+pub fn advisor_continuation_messages(
+    prefix: &SideCallPrefix,
+    tool_call_id: &str,
+    live_messages: &[AgentMessage],
+    timestamp: f64,
+) -> Option<Vec<Message>> {
+    let mut completed: HashMap<&str, Message> = HashMap::new();
+    for message in live_messages {
+        if let AgentMessage::ToolResult(result) = message {
+            completed.insert(
+                result.tool_call_id.as_str(),
+                Message::ToolResult(ToolResultMessage {
+                    tool_call_id: result.tool_call_id.clone(),
+                    tool_name: result.tool_name.clone(),
+                    content: result.content.clone(),
+                    details: None,
+                    is_error: result.is_error,
+                    timestamp: result.timestamp,
+                }),
+            );
+        }
+    }
+    let calls: Vec<&ToolCall> = prefix
+        .response
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            Content::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+    // `findIndex` (-1 when absent): every call is then after the advisor.
+    let advisor_at = calls.iter().position(|call| call.id == tool_call_id).map_or(-1, |i| i as i64);
+    let mut out: Vec<Message> = Vec::with_capacity(calls.len() + 1);
+    for (index, call) in calls.iter().enumerate() {
+        let index = index as i64;
+        if index < advisor_at {
+            out.push(completed.get(call.id.as_str())?.clone());
+            continue;
+        }
+        out.push(Message::ToolResult(ToolResultMessage {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            content: vec![Content::Text(TextContent {
+                text: if index == advisor_at {
+                    "Advisor review requested; the instruction follows."
+                } else {
+                    "Not run: the task is paused for an advisor review."
+                }
+                .to_owned(),
+                text_signature: None,
+            })],
+            details: None,
+            is_error: false,
+            timestamp,
+        }));
+    }
+    out.push(Message::User(UserMessage {
+        content: MessageContent::Blocks(vec![Content::Text(TextContent {
+            text: ADVISOR_CONTINUATION_INSTRUCTION.to_owned(),
+            text_signature: None,
+        })]),
+        timestamp,
+    }));
+    Some(out)
+}
+
+/// `continuableAdvisorPrefix(input, selection, toolCallId)`: the executor's request this review
+/// may continue: the reviewer is the executor's model at the executor's effort, and that
+/// request's reply holds this advisor call. A different effort changes the thinking settings the
+/// cached prefix was written with, so that review is a separate request.
+async fn continuable_advisor_prefix(
+    input: &AdvisorExtensionInput,
+    selection: &AdvisorSelectionV1,
+    tool_call_id: &str,
+) -> Option<SideCallPrefix> {
+    if selection.provider_id != input.executor.provider_id || selection.model_id != input.executor.model_id {
+        return None;
+    }
+    let prefix = (input.side_call_prefix.as_ref()?)().await?;
+    if !prefix.response.content.iter().any(|part| matches!(part, Content::ToolCall(call) if call.id == tool_call_id)) {
+        return None;
+    }
+    if let Some(effort) = &selection.effort
+        && prefix.options.reasoning.as_deref() != Some(effort.as_str())
+    {
+        return None;
+    }
+    Some(prefix)
 }
 
 fn questionnaire_selection(
@@ -1763,19 +1877,33 @@ impl AgentTool for AdvisorTool {
             },
         ));
 
+        let mut parent_prefix = continuable_advisor_prefix(&self.input, &selection, tool_call_id).await;
+        let continuation = match &parent_prefix {
+            Some(prefix) => advisor_continuation_messages(
+                prefix,
+                tool_call_id,
+                &(self.input.get_live_messages)(tool_call_id),
+                default_now_ms(),
+            ),
+            None => None,
+        };
+        if continuation.is_none() {
+            parent_prefix = None;
+        }
+
         // Resolve runtime & preflight auth
         let runtime = match async {
             if is_acp_harness_provider(&selection.provider_id) {
                 return Err("Agent-backed models cannot review another model's work.".to_owned());
             }
+            // A review that continues the executor's request uses the chat's conversation id, as
+            // that request did. A separate review is a one-shot call; a fresh id still satisfies
+            // gateway per-request attribution.
+            let conversation_id =
+                parent_prefix.as_ref().map_or_else(|| Uuid::new_v4().to_string(), |p| p.conversation_id.clone());
             let rt = self
                 .deps
-                .resolve_runtime(
-                    &selection.provider_id,
-                    &selection.model_id,
-                    signal.clone(),
-                    &Uuid::new_v4().to_string(),
-                )
+                .resolve_runtime(&selection.provider_id, &selection.model_id, signal.clone(), &conversation_id)
                 .await?;
             if rt.provider().id != selection.provider_id || rt.model().id != selection.model_id {
                 return Err("The resolved advisor identity does not match the selection.".to_owned());
@@ -1808,59 +1936,141 @@ impl AgentTool for AdvisorTool {
                 ));
             }
         };
+        if parent_prefix.as_ref().is_some_and(|prefix| prefix.model_key != side_call_model_key(runtime.model())) {
+            parent_prefix = None;
+        }
 
-        // Project context
-        let live_messages = (self.input.get_live_messages)(tool_call_id);
-        let projection = project_advisor_context(ProjectAdvisorContextInput {
-            live_messages: &live_messages,
-            inflight_tool_call_id: tool_call_id,
-            executor_tools: &self.input.executor_tools,
-            reviewer_context_window: runtime.model().context_window,
-            reviewer_supports_images: runtime.model().input.iter().any(|i| i == "image"),
-            reviewer_system_prompt: ADVISOR_REVIEWER_SYSTEM_PROMPT,
-            timestamp: None,
-        });
+        // A same-model review continues the executor's request. When that fails or answers
+        // nothing, the separate tool-free review follows, as if there had been no prefix; a
+        // cancelled or timed-out one does not, since the time is spent.
+        let mut outcome: Option<ConsultOutcome> = None;
+        let continued = match (&parent_prefix, &continuation) {
+            (Some(prefix), Some(append)) => {
+                let request = side_call_continuation(
+                    prefix,
+                    append,
+                    &SideCallContinuationOptions {
+                        api_key: runtime.api_key().map(str::to_owned),
+                        headers: runtime
+                            .headers()
+                            .map(|headers| headers.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect())
+                            .unwrap_or_default(),
+                        timeout_ms: Some(ADVISOR_TIMEOUT_MS as f64),
+                        max_retries: Some(0),
+                        max_retry_delay_ms: Some(0.0),
+                        ..SideCallContinuationOptions::default()
+                    },
+                );
+                let options = AdvisorStreamOptions {
+                    api_key: runtime.api_key().map(str::to_owned),
+                    headers: runtime.headers().cloned(),
+                    reasoning: request.options.stream.reasoning.clone(),
+                    cache_retention: Some("short".into()),
+                    max_retries: 0,
+                    timeout_ms: ADVISOR_TIMEOUT_MS,
+                    continuation: Some(request.options),
+                };
+                outcome = self
+                    .consult_once(runtime.as_ref(), TranscriptContext { messages: request.messages }, options, &signal)
+                    .await;
+                true
+            }
+            _ => false,
+        };
+        if !continued || outcome.as_ref().is_some_and(|o| o.state == AdvisorAttemptState::Failed) {
+            let live_messages = (self.input.get_live_messages)(tool_call_id);
+            let projection = project_advisor_context(ProjectAdvisorContextInput {
+                live_messages: &live_messages,
+                inflight_tool_call_id: tool_call_id,
+                executor_tools: &self.input.executor_tools,
+                reviewer_context_window: runtime.model().context_window,
+                reviewer_supports_images: runtime.model().input.iter().any(|i| i == "image"),
+                reviewer_system_prompt: ADVISOR_REVIEWER_SYSTEM_PROMPT,
+                timestamp: None,
+            });
+            let options = AdvisorStreamOptions {
+                api_key: runtime.api_key().map(str::to_owned),
+                headers: runtime.headers().cloned(),
+                reasoning: selection.effort.clone(),
+                cache_retention: Some("none".into()),
+                max_retries: 0,
+                timeout_ms: ADVISOR_TIMEOUT_MS,
+                continuation: None,
+            };
+            outcome = self
+                .consult_once(runtime.as_ref(), TranscriptContext { messages: projection.messages }, options, &signal)
+                .await;
+        }
+        let Some(outcome) = outcome else {
+            return Ok(normal_result(
+                "Aiden could not durably begin the advisor consultation, so no reviewer request was sent.",
+                AdvisorToolDetails { status: "failed".into(), advisor_model: Some(advisor_label), effort: None },
+            ));
+        };
 
+        if outcome.state == AdvisorAttemptState::Completed
+            && let Some(resp) = outcome.response
+        {
+            return Ok(normal_result(
+                format!(
+                    "Advisor transfer notice for the visible reply: {ADVISOR_TRANSFER_NOTICE}\n\nAdvisor guidance:\n{}",
+                    response_text(&resp)
+                ),
+                AdvisorToolDetails {
+                    status: "completed".into(),
+                    advisor_model: Some(advisor_label),
+                    effort: selection.effort,
+                },
+            ));
+        }
+        if outcome.state == AdvisorAttemptState::Cancelled {
+            return Ok(normal_result(
+                "The advisor consultation was cancelled before it completed.",
+                AdvisorToolDetails { status: "cancelled".into(), advisor_model: Some(advisor_label), effort: None },
+            ));
+        }
+        Ok(normal_result(
+            "The advisor could not return usable guidance. Continue without it.",
+            AdvisorToolDetails { status: "failed".into(), advisor_model: Some(advisor_label), effort: None },
+        ))
+    }
+}
+
+/// One consultation's result (`consult(request)`).
+struct ConsultOutcome {
+    state: AdvisorAttemptState,
+    response: Option<AssistantMessage>,
+}
+
+impl AdvisorTool {
+    /// `consult(request)`: one consultation, with its own attempt record and usage, whatever it
+    /// returns. `None` when the attempt could not be durably begun (no request was sent).
+    async fn consult_once(
+        &self,
+        runtime: &dyn AdvisorResolvedRuntime,
+        context: TranscriptContext,
+        options: AdvisorStreamOptions,
+        signal: &CancelSignal,
+    ) -> Option<ConsultOutcome> {
         let attempt_id = Uuid::new_v4().to_string();
         if let Err(err) = self.deps.attempts().prepare(&attempt_id, &runtime.provider().id, &runtime.model().id).await {
             self.deps.report_failure("journal", &err);
-            return Ok(normal_result(
-                "Aiden could not durably begin the advisor consultation, so no reviewer request was sent.",
-                AdvisorToolDetails { status: "failed".into(), advisor_model: Some(advisor_label), effort: None },
-            ));
+            return None;
         }
         if let Err(err) = self.deps.attempts().mark_dispatch_started(&attempt_id).await {
             self.deps.report_failure("journal", &err);
-            return Ok(normal_result(
-                "Aiden could not durably begin the advisor consultation, so no reviewer request was sent.",
-                AdvisorToolDetails { status: "failed".into(), advisor_model: Some(advisor_label), effort: None },
-            ));
+            return None;
         }
 
-        let call_options = AdvisorStreamOptions {
-            api_key: runtime.api_key().map(str::to_owned),
-            headers: runtime.headers().cloned(),
-            reasoning: selection.effort.clone(),
-            cache_retention: Some("none".into()),
-            max_retries: 0,
-            timeout_ms: ADVISOR_TIMEOUT_MS,
-        };
-        let req_ctx = TranscriptContext { messages: projection.messages };
-
-        let timed_out = Arc::new(AtomicBool::new(false));
-        let req_signal = signal.clone();
         let timeout_fut = tokio::time::timeout(
             Duration::from_millis(ADVISOR_TIMEOUT_MS),
-            runtime.consult(req_ctx, call_options, req_signal),
+            runtime.consult(context, options, signal.clone()),
         );
-
         let mut response: Option<AssistantMessage> = None;
         let state: AdvisorAttemptState;
         let failure: AdvisorAttemptFailure;
-
         match timeout_fut.await {
             Err(_) => {
-                timed_out.store(true, Ordering::Release);
                 self.deps.report_failure("dispatch", "Advisor call timed out.");
                 state = AdvisorAttemptState::Cancelled;
                 failure = AdvisorAttemptFailure::Timeout;
@@ -1876,6 +2086,8 @@ impl AgentTool for AdvisorTool {
                 }
             }
             Ok(Ok(mut resp)) => {
+                // Providers can turn an abort into a synthetic error response. Preserve the
+                // caller's cancellation in both the attempt and usage ledger.
                 if signal.is_cancelled() {
                     resp.stop_reason = StopReason::Aborted;
                 }
@@ -1902,12 +2114,11 @@ impl AgentTool for AdvisorTool {
         if let Err(err) = self.deps.attempts().settle(&attempt_id, state, failure).await {
             self.deps.report_failure("settle", &err);
         }
-
         let usage_res = match &response {
-            Some(resp) => self.deps.record_usage(resp, runtime.as_ref(), &attempt_id).await,
+            Some(resp) => self.deps.record_usage(resp, runtime, &attempt_id).await,
             None => {
                 let status = if state == AdvisorAttemptState::Cancelled { "cancelled" } else { "failed" };
-                self.deps.record_unreported_usage(runtime.as_ref(), status, &attempt_id).await
+                self.deps.record_unreported_usage(runtime, status, &attempt_id).await
             }
         };
         match usage_res {
@@ -1916,36 +2127,9 @@ impl AgentTool for AdvisorTool {
                     self.deps.report_failure("usage", &err);
                 }
             }
-            Err(err) => {
-                self.deps.report_failure("usage", &err);
-            }
+            Err(err) => self.deps.report_failure("usage", &err),
         }
-
-        if state == AdvisorAttemptState::Completed
-            && let Some(resp) = response
-        {
-            return Ok(normal_result(
-                format!(
-                    "Advisor transfer notice for the visible reply: {ADVISOR_TRANSFER_NOTICE}\n\nAdvisor guidance:\n{}",
-                    response_text(&resp)
-                ),
-                AdvisorToolDetails {
-                    status: "completed".into(),
-                    advisor_model: Some(advisor_label),
-                    effort: selection.effort,
-                },
-            ));
-        }
-        if state == AdvisorAttemptState::Cancelled {
-            return Ok(normal_result(
-                "The advisor consultation was cancelled before it completed.",
-                AdvisorToolDetails { status: "cancelled".into(), advisor_model: Some(advisor_label), effort: None },
-            ));
-        }
-        Ok(normal_result(
-            "The advisor could not return usable guidance. Continue without it.",
-            AdvisorToolDetails { status: "failed".into(), advisor_model: Some(advisor_label), effort: None },
-        ))
+        Some(ConsultOutcome { state, response })
     }
 }
 

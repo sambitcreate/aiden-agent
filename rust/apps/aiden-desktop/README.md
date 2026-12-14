@@ -1,6 +1,6 @@
 # aiden-desktop
 
-The Aiden desktop app on Rune (v0.2 daily driver: plan section 10). The library holds the app; `src/main.rs` is a thin binary.
+The Aiden desktop app on Rune (v0.4 peers and delegation: plan section 10). The library holds the app; `src/main.rs` is a thin binary.
 
 - `App::new(paths, env)` and `view::view` build the app. `aiden-e2e`'s `AppHarness` hosts them in-process on a plain Rune runtime, and the binary opens the window.
 - The window opens at the size saved in `main-window-state.json` (else 1280x800, with a minimum of 390x456) and restores maximized. On macOS it uses an inset, title-less bar with the traffic lights at (14, 20). On macOS the app keeps running when its last window closes, and reopening it shows the window again.
@@ -85,6 +85,13 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
   live run, active compaction or pending effects, then cleans the run journals. `No workspace`
   chats get private `<userData>/chat-folders/<slug>` folders and one `"Chats"` group; legacy
   folderless `default` workspaces migrate at startup.
+- **Peers, subagents, browser, Computer Use & artifacts (v0.4).** `peer_storage.rs` persists
+  `paired-hosts.json` and `peer-pending-requests.json` (`0600`, atomic writes) encrypted through
+  Electron-compatible Safe Storage (importing and removing legacy plaintext dev files on first
+  load). Subagents run through `aiden-subagents` (v2 run store, foreground supervisor, background
+  coordinator, QuickJS workflow sandbox, ACP harnesses, panel and helper chat). The browser sidecar
+  (`Aiden Browser Engine.app`) starts only on explicit use, with Keychain-backed cookie encryption
+  on lasting profiles (mock key in tests).
 
 ## Known gaps
 

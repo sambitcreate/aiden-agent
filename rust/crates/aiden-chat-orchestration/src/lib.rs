@@ -30,6 +30,7 @@
 pub mod admission;
 pub mod background_job_tool;
 pub mod background_jobs;
+pub mod child_chats;
 pub mod first_message_commit;
 pub mod follow_through;
 pub mod fork_journal;
@@ -39,7 +40,9 @@ pub mod goal;
 pub mod history;
 pub mod host_runs;
 pub mod interrupted_wait;
+pub mod listening_ports;
 pub mod mcp;
+pub mod notice_delivery;
 pub mod owed_turn_approvals;
 pub mod owed_turns;
 pub mod owner;
@@ -53,6 +56,7 @@ pub mod rules_file;
 pub mod run_approval;
 pub mod service;
 pub mod title;
+pub mod unattended_turn;
 pub mod usage;
 
 pub use admission::{

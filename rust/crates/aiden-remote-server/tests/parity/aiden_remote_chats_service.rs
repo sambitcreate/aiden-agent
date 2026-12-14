@@ -1838,3 +1838,141 @@ mod skills {
         }
     }
 }
+
+/// ts: an outside MCP app's turns are never offered child_chats; a phone's are
+#[tokio::test]
+async fn an_outside_mcp_apps_turns_are_never_offered_child_chats_a_phones_are() {
+    let lookup = || -> aiden_remote_server::chats::AsyncFlagLookup {
+        Arc::new(|device_id: &str| {
+            let outside = device_id == "mcp-app-1";
+            Box::pin(async move { outside })
+        })
+    };
+    let remote = fixture(FixtureOptions { device_is_outside_app: Some(lookup()), ..FixtureOptions::default() });
+    remote
+        .service
+        .start_turn("mcp-app-1", &remote.chat_id, "outside-app-turn-001", &json!({ "text": "start some chats" }))
+        .await
+        .unwrap();
+    let excluded = remote.turns.excluded_tools.lock().unwrap().last().cloned().unwrap();
+    assert!(excluded.contains("child_chats"), "outside MCP app must exclude child_chats");
+
+    let phone = fixture(FixtureOptions { device_is_outside_app: Some(lookup()), ..FixtureOptions::default() });
+    phone
+        .service
+        .start_turn("device-1", &phone.chat_id, "phone-turn-00001", &json!({ "text": "start some chats" }))
+        .await
+        .unwrap();
+    let excluded = phone.turns.excluded_tools.lock().unwrap().last().cloned().unwrap();
+    assert!(excluded.is_empty(), "phone turns must not exclude child_chats");
+}
+
+/// ts: a lead chat's started chat records its lead, sends no usage data and can ask questions
+#[tokio::test]
+async fn a_lead_chats_started_chat_records_its_lead_sends_no_usage_data_and_can_ask_questions() {
+    use aiden_remote_server::chats::{ChatAnalytics, ChatBackend, ChatCreateOptions, SentMessageFacts};
+
+    struct RecordingBackend {
+        inner: Arc<aiden_chats::store::ChatStore>,
+        create_options: Arc<Mutex<Vec<ChatCreateOptions>>>,
+    }
+
+    impl ChatBackend for RecordingBackend {
+        fn list_summary_metadata(&self) -> aiden_remote_host::HostResult<Vec<aiden_json::Object>> {
+            ChatBackend::list_summary_metadata(self.inner.as_ref())
+        }
+        fn list_all(&self) -> aiden_remote_host::HostResult<Vec<aiden_json::Object>> {
+            ChatBackend::list_all(self.inner.as_ref())
+        }
+        fn list_regular(&self, workspace_id: Option<&str>) -> aiden_remote_host::HostResult<Vec<aiden_json::Object>> {
+            ChatBackend::list_regular(self.inner.as_ref(), workspace_id)
+        }
+        fn get(&self, chat_id: &str) -> aiden_remote_host::HostResult<Option<aiden_json::Object>> {
+            ChatBackend::get(self.inner.as_ref(), chat_id)
+        }
+        fn create(
+            &self,
+            workspace_id: &str,
+            provider_id: Option<&str>,
+            model: Option<&str>,
+        ) -> aiden_remote_host::HostResult<aiden_json::Object> {
+            ChatBackend::create(self.inner.as_ref(), workspace_id, provider_id, model)
+        }
+        fn create_with(
+            &self,
+            workspace_id: &str,
+            provider_id: Option<&str>,
+            model: Option<&str>,
+            options: &ChatCreateOptions,
+        ) -> aiden_remote_host::HostResult<aiden_json::Object> {
+            self.create_options.lock().unwrap().push(options.clone());
+            ChatBackend::create_with(self.inner.as_ref(), workspace_id, provider_id, model, options)
+        }
+        fn append(
+            &self,
+            chat_id: &str,
+            message: &Value,
+            provider_id: &str,
+            model: &str,
+        ) -> aiden_remote_host::HostResult<aiden_json::Object> {
+            ChatBackend::append(self.inner.as_ref(), chat_id, message, provider_id, model)
+        }
+    }
+
+    let create_options = Arc::new(Mutex::new(Vec::new()));
+    let sent: Arc<Mutex<Vec<SentMessageFacts>>> = Arc::default();
+    let sent_sink = Arc::clone(&sent);
+    let recorded_options = Arc::clone(&create_options);
+
+    let app = fixture(FixtureOptions {
+        workspace_id: Some("workspace-9".to_owned()),
+        backend: Some(Box::new(move |store| {
+            Arc::new(RecordingBackend { inner: store, create_options: recorded_options })
+        })),
+        analytics: Some(ChatAnalytics {
+            device_reports: Some(Arc::new(|_| Box::pin(async { true }))),
+            sink: Some(Arc::new(move |facts| sent_sink.lock().unwrap().push(facts))),
+            ..ChatAnalytics::default()
+        }),
+        ..FixtureOptions::default()
+    });
+
+    app.service.create("chat:lead-1", "agent-chat:lead-1:k:0", &json!({ "workspaceId": "workspace-1" })).await.unwrap();
+    app.service.create("device-1", "chat-create-key-phone9", &json!({ "workspaceId": "workspace-1" })).await.unwrap();
+    {
+        let opts = create_options.lock().unwrap();
+        assert!(!opts[0].report_analytics);
+        assert_eq!(opts[0].started_by.as_ref().and_then(|v| v.get("chatId")).and_then(Value::as_str), Some("lead-1"));
+        assert!(opts[1].started_by.is_none());
+    }
+
+    app.service
+        .start_turn("chat:lead-1", &app.chat_id, "agent-turn-0000000001", &json!({ "text": "Run the tests" }))
+        .await
+        .unwrap();
+    assert!(sent.lock().unwrap().is_empty(), "lead chat turn sends no analytics");
+    assert_eq!(app.turns.lead_chat_turns.lock().unwrap().last().copied(), Some(true));
+    assert_eq!(app.turns.question_prompts_unavailable.lock().unwrap().last().copied(), Some(false));
+
+    let last_user_message = |store: &aiden_chats::store::ChatStore, id: &str| {
+        let chat = store.get(id).unwrap().unwrap();
+        chat.get("messages")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .rfind(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            .cloned()
+            .unwrap()
+    };
+    let lead_msg = last_user_message(&app.store, &app.chat_id);
+    assert_eq!(lead_msg.get("content").and_then(Value::as_str), Some("Run the tests"));
+    assert_eq!(lead_msg.get("fromLeadChat").and_then(Value::as_bool), Some(true));
+
+    app.service
+        .start_turn("device-1", &app.chat_id, "agent-turn-0000000002", &json!({ "text": "From the phone" }))
+        .await
+        .unwrap();
+    let phone_msg = last_user_message(&app.store, &app.chat_id);
+    assert_eq!(phone_msg.get("content").and_then(Value::as_str), Some("From the phone"));
+    assert_eq!(phone_msg.get("fromLeadChat"), None);
+}

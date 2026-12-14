@@ -323,4 +323,22 @@ pub struct ComposerState {
     pub busy_item_rects: [Option<[f32; 4]>; 2],
     /// Client-side blocked-send explanation (e.g. >1 MiB UTF-8 or steer receipt/validation), cleared on draft edit.
     pub client_send_blocked_reason: Option<String>,
+    /// Grabbed browser elements staged for the next send (`grabbedElements`, in memory only).
+    pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
+    /// The polite status line for grabbed elements (`attachmentStatus`).
+    pub grabbed_status: Option<String>,
+    /// The grabbed element chip whose inspect popover is open.
+    pub grabbed_chip_open: Option<String>,
+    /// The open popover was pinned by a click (not a hover preview).
+    pub grabbed_chip_pinned: bool,
+    /// The open popover shows its extra details.
+    pub grabbed_details_open: bool,
+    /// The open popover's context was just copied (`Copied` for 1.5 s).
+    pub grabbed_copied: bool,
+    /// `hoverTimerRef` (open): the chip whose hover preview opens at this time (ms).
+    pub grabbed_hover_open_at: Option<(String, i64)>,
+    /// `hoverTimerRef` (close): an unpinned popover's grace period ends at this time (ms).
+    pub grabbed_close_at: Option<i64>,
+    /// `copyTimerRef`: "Copied element context" turns back at this time (ms).
+    pub grabbed_copied_until: Option<i64>,
 }

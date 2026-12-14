@@ -93,6 +93,11 @@ pub struct GroupModel {
     pub hidden: usize,
     pub latest: Option<String>,
     pub can_move: (bool, bool),
+    /// A paired computer's workspace (TS `isRemoteSidebarProject(primary)`); `workspace.id` is
+    /// then its host-qualified key.
+    pub remote: Option<crate::host::SidebarRemoteProject>,
+    /// The machines a cross-machine group spans (TS `MachineBadges`); empty for one machine.
+    pub machine_labels: Vec<String>,
 }
 
 /// One Recent section.
@@ -293,9 +298,33 @@ impl SidebarModel {
         let ui = h.ui();
         let search = ui.search.text.clone();
         let searching = !search.trim().is_empty();
-        let projects = local_sidebar_projects(&data.workspaces);
-        let (drafts, saved): (Vec<&SidebarChat>, Vec<&SidebarChat>) = data.chats.iter().partition(|c| c.draft);
-        let summaries: Vec<SidebarChatSummary<SidebarChat>> = saved
+        // Paired computers' rows join this computer's before organizing (TS `combineSidebarRows`
+        // then `organizeSidebar`); the machine filter may hide this computer's.
+        let remote = h.remote_sidebar();
+        let show_local = remote.is_none_or(|r| r.show_local);
+        let mut projects = if show_local { local_sidebar_projects(&data.workspaces) } else { Vec::new() };
+        let remote_projects: BTreeMap<&str, &crate::host::SidebarRemoteProject> =
+            remote.map(|r| r.projects.iter().map(|p| (p.key.as_str(), p)).collect()).unwrap_or_default();
+        if let Some(r) = remote {
+            projects.extend(r.projects.iter().map(|p| aiden_shell_core::sidebar::SidebarProjectSummary {
+                key: p.key.clone(),
+                name: p.name.clone(),
+                search_text: p.search_text.clone(),
+                created_at: p.created_at,
+                last_activity_at: p.last_activity_at,
+                data: SidebarWorkspace {
+                    id: p.key.clone(),
+                    name: p.name.clone(),
+                    folder_path: None,
+                    no_workspace: false,
+                    created_at: p.created_at.unwrap_or(0.0),
+                    updated_at: p.last_activity_at.unwrap_or(0.0),
+                },
+            }));
+        }
+        let (drafts, saved): (Vec<&SidebarChat>, Vec<&SidebarChat>) =
+            if show_local { data.chats.iter().partition(|c| c.draft) } else { (Vec::new(), Vec::new()) };
+        let mut summaries: Vec<SidebarChatSummary<SidebarChat>> = saved
             .iter()
             .map(|c| SidebarChatSummary {
                 key: c.id.clone(),
@@ -306,6 +335,25 @@ impl SidebarModel {
                 data: (*c).clone(),
             })
             .collect();
+        if let Some(r) = remote {
+            // A paired computer's chat names its (possibly merged) group's key in `workspace_id`.
+            summaries.extend(r.chats.iter().map(|c| SidebarChatSummary {
+                key: c.id.clone(),
+                project_key: c.workspace_id.clone(),
+                title: c.title.clone(),
+                created_at: Some(c.created_at),
+                last_activity_at: Some(c.last_activity_at),
+                data: c.clone(),
+            }));
+        }
+        let open_remote = remote.and_then(|r| r.open_key.as_deref());
+        let is_open = |c: &SidebarChat| {
+            if c.remote.is_some() {
+                open_remote == Some(c.id.as_str())
+            } else {
+                data.open_chat.as_deref() == Some(c.id.as_str())
+            }
+        };
         let organized = organize_sidebar(&SidebarOrganizeInput {
             projects: &projects,
             chats: &summaries,
@@ -317,10 +365,20 @@ impl SidebarModel {
             now: data.now,
             utc_offset_ms: data.utc_offset_ms,
         });
-        let expanded =
-            |p: &aiden_shell_core::sidebar::SidebarProjectSummary<SidebarWorkspace>| ui.expanded.contains(&p.data.id);
-        let revealed =
-            |p: &aiden_shell_core::sidebar::SidebarProjectSummary<SidebarWorkspace>| ui.revealed.contains(&p.data.id);
+        let expanded = |p: &aiden_shell_core::sidebar::SidebarProjectSummary<SidebarWorkspace>| {
+            if remote_projects.contains_key(p.key.as_str()) {
+                ui.expanded_remote.contains(&p.key)
+            } else {
+                ui.expanded.contains(&p.data.id)
+            }
+        };
+        let revealed = |p: &aiden_shell_core::sidebar::SidebarProjectSummary<SidebarWorkspace>| {
+            if remote_projects.contains_key(p.key.as_str()) {
+                ui.revealed_remote.contains(&p.key)
+            } else {
+                ui.revealed.contains(&p.data.id)
+            }
+        };
         let options = SidebarDisplayOptions {
             search: &search,
             is_expanded: &expanded,
@@ -337,9 +395,15 @@ impl SidebarModel {
         if ui.view == SidebarView::Projects {
             for g in &organized.project_groups {
                 let ws = g.project.data.clone();
+                let remote_project = remote_projects.get(g.project.key.as_str()).map(|p| (*p).clone());
                 let chats_group = ws.no_workspace;
                 let name = if chats_group { NO_WORKSPACE_GROUP_LABEL.to_owned() } else { ws.name.clone() };
-                let is_expanded = searching || ui.expanded.contains(&ws.id);
+                let is_expanded = searching
+                    || if remote_project.is_some() {
+                        ui.expanded_remote.contains(&g.project.key)
+                    } else {
+                        ui.expanded.contains(&ws.id)
+                    };
                 let header = group_key(&ws.id);
                 // Typeahead matches the visible text: the group's name.
                 rows.push(RovingItem::new(header.clone(), name.clone()).expanded(is_expanded));
@@ -359,13 +423,17 @@ impl SidebarModel {
                     for c in &visible {
                         rows.push(
                             RovingItem::new(chat_key(&c.id), c.title.clone())
-                                .current(open == Some(c.id.as_str()))
+                                .current(is_open(c))
                                 .in_folder(header.clone()),
                         );
-                        selectable.push(c.id.clone());
+                        if c.remote.is_none() {
+                            selectable.push(c.id.clone());
+                        }
                     }
                     if g.chats.is_empty() && group_drafts.is_empty() {
-                        rows.push(RovingItem::new(format!("{header}-new-chat"), "New chat").in_folder(header.clone()));
+                        // A paired computer's empty workspace says "No chats yet" (disabled).
+                        let label = if remote_project.is_some() { "No chats yet" } else { "New chat" };
+                        rows.push(RovingItem::new(format!("{header}-new-chat"), label).in_folder(header.clone()));
                     }
                     if hidden > 0 {
                         rows.push(
@@ -389,6 +457,11 @@ impl SidebarModel {
                     drafts: group_drafts,
                     chats: visible,
                     hidden,
+                    machine_labels: remote
+                        .and_then(|r| r.machine_labels.get(&g.project.key))
+                        .cloned()
+                        .unwrap_or_default(),
+                    remote: remote_project,
                 });
             }
         } else if ui.view == SidebarView::Inbox {
@@ -442,8 +515,10 @@ impl SidebarModel {
             for s in &organized.chat_sections {
                 let chats: Vec<SidebarChat> = s.chats.iter().map(|c| c.data.clone()).collect();
                 for c in &chats {
-                    rows.push(RovingItem::new(chat_key(&c.id), c.title.clone()).current(open == Some(c.id.as_str())));
-                    selectable.push(c.id.clone());
+                    rows.push(RovingItem::new(chat_key(&c.id), c.title.clone()).current(is_open(c)));
+                    if c.remote.is_none() {
+                        selectable.push(c.id.clone());
+                    }
                 }
                 sections.push(SectionModel { id: s.id.clone(), label: s.label.clone(), chats });
             }
@@ -526,6 +601,14 @@ pub fn sync_rows<H: SidebarHost>(s: &mut H, tx: &mut Tx) {
 }
 
 fn toggle_group<H: SidebarHost>(s: &mut H, workspace_id: &str) {
+    // A paired computer's workspace expands in memory only (TS `toggleRemoteProject`).
+    if s.remote_sidebar().is_some_and(|r| r.projects.iter().any(|p| p.key == workspace_id)) {
+        let ui = s.ui_mut();
+        if !ui.expanded_remote.remove(workspace_id) {
+            ui.expanded_remote.insert(workspace_id.to_owned());
+        }
+        return;
+    }
     let ui = s.ui_mut();
     if !ui.expanded.remove(workspace_id) {
         ui.expanded.insert(workspace_id.to_owned());
@@ -791,6 +874,9 @@ fn chat_row_el<H: SidebarHost>(
     shared: &Shared,
     look: &Look,
 ) -> El {
+    if let Some(remote) = &chat.remote {
+        return remote_chat_row_el(h, model, chat, remote, indented, tab_stop, shared, look);
+    }
     let data = h.sidebar();
     let ui = h.ui();
     let key = if chat.draft { draft_key(&chat.id) } else { chat_key(&chat.id) };
@@ -836,6 +922,199 @@ fn chat_row_el<H: SidebarHost>(
         r.menu_open = matches!(&ui.menu, Some(OpenMenu::Row { chat: c, .. } | OpenMenu::InboxSnooze { chat: c, .. }) if *c == chat.id);
     }
     r.build(look)
+}
+
+/// A paired computer's chat (TS `renderRemoteChatRow`): the same row, its host's globe marker,
+/// a secondary title while the host is offline, and Open on press.
+#[allow(clippy::too_many_arguments, reason = "the row's parts, as chat_row_el")]
+fn remote_chat_row_el<H: SidebarHost>(
+    h: &H,
+    model: &SidebarModel,
+    chat: &SidebarChat,
+    remote: &crate::host::SidebarRemoteChatRef,
+    indented: bool,
+    tab_stop: Option<&str>,
+    shared: &Shared,
+    look: &Look,
+) -> El {
+    let ui = h.ui();
+    let key = chat_key(&chat.id);
+    let open: RowAction<H> = {
+        let (host_id, chat_id) = (remote.host_id.clone(), remote.chat_id.clone());
+        Rc::new(move |s: &mut H, tx: &mut Tx| {
+            s.ui_mut().selection.clear();
+            s.open_remote_chat(&host_id, &chat_id, tx);
+        })
+    };
+    let mut r = ChatRow::<H>::new(key.clone(), chat.title.clone(), open);
+    r.state = chat.state;
+    r.unread = chat.unread;
+    r.failed = chat.failed;
+    r.selected = h.remote_sidebar().and_then(|rs| rs.open_key.as_deref()) == Some(chat.id.as_str());
+    r.indented = indented;
+    r.remote = Some((remote.host_label.clone(), remote.stale));
+    r.shortcut_hint = model.hints.get(&chat.id).cloned();
+    r.shortcuts_revealed = ui.shortcuts_revealed;
+    r.tab_stop = tab_stop == Some(key.as_str());
+    r.mark_time = ui.mark_time;
+    r.on_focus = Some(row_focus::<H>(&key, shared.keys.clone()));
+    r.hot = ui.row_hot(&key);
+    r.on_hover = Some(row_hot::<H>(&key, |ui| &mut ui.hovered_row));
+    r.on_focus_within = Some(row_hot::<H>(&key, |ui| &mut ui.focused_row));
+    r.build(look)
+}
+
+/// A workspace that lives only on a paired computer (TS `renderRemoteProjectGroup`): its rows are
+/// last-known while the computer is unreachable, and nothing here changes the computer's data.
+#[allow(clippy::too_many_arguments, reason = "a group's parts, as group_el")]
+fn remote_group_el<H: SidebarHost>(
+    h: &H,
+    model: &SidebarModel,
+    g: &GroupModel,
+    remote: &crate::host::SidebarRemoteProject,
+    tab_stop: Option<&str>,
+    shared: &Shared,
+    look: &Look,
+) -> El {
+    let ui = h.ui();
+    let p = &look.p;
+    let project_key = g.project_key.clone();
+    let key = group_key(&g.workspace.id);
+    let head_key = format!("{key}-head");
+    let head_hot = ui.focused_row.as_deref() == Some(head_key.as_str());
+    let own_tab = if tab_stop == Some(key.as_str()) { 0 } else { -1 };
+    let accessible_name =
+        format!("{}, on {}{}", g.name, remote.host_label, if remote.stale { ", offline" } else { "" });
+    let menu_open = ui.menu_open(&OpenMenu::Group(g.workspace.id.clone()));
+    let more = {
+        let ws = g.workspace.id.clone();
+        Button::<H>::new(format!("{key}-more"), format!("Actions for {accessible_name}"))
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .icon(&lucide::ELLIPSIS)
+            .icon_only()
+            .expanded(menu_open)
+            .on_press(move |s: &mut H, tx| {
+                let keyboard = tx.focus_visible();
+                open_menu(s, OpenMenu::Group(ws.clone()), GROUP_MENU, Some("open-latest"), keyboard, tx);
+            })
+            .build(&look.p, &look.t)
+            .press_on_return()
+            .has_popup(rune::HasPopup::Menu)
+            .tab_index(own_tab)
+    };
+    let more = if menu_open || head_hot { more.opacity(1.0) } else { more.group_opacity(0.0, 1.0) };
+    let mut rows = Vec::new();
+    for c in &g.chats {
+        rows.push(chat_row_el(h, model, c, true, tab_stop, shared, look));
+    }
+    if g.total == 0 {
+        let empty_key = format!("{key}-new-chat");
+        rows.push(
+            list_item::<H>(
+                &empty_key,
+                "No chats yet",
+                None,
+                false,
+                true,
+                Some(36.0),
+                true,
+                Rc::new(|_: &mut H, _: &mut Tx| {}),
+                look,
+            )
+            .tab_index(if tab_stop == Some(empty_key.as_str()) { 0 } else { -1 }),
+        );
+    }
+    if g.hidden > 0 {
+        let more_key = format!("{key}-show-more");
+        let pk = project_key.clone();
+        rows.push(
+            list_item::<H>(
+                &more_key,
+                &show_more_label(g.hidden),
+                None,
+                false,
+                false,
+                Some(36.0),
+                true,
+                Rc::new(move |s: &mut H, _tx: &mut Tx| {
+                    s.ui_mut().revealed_remote.insert(pk.clone());
+                }),
+                look,
+            )
+            .tab_index(if tab_stop == Some(more_key.as_str()) { 0 } else { -1 }),
+        );
+    }
+    let toggle: RowAction<H> = {
+        let pk = project_key.clone();
+        Rc::new(move |s: &mut H, _tx: &mut Tx| toggle_group(s, &pk))
+    };
+    // `flex min-w-0 flex-col`: the name (secondary while offline), `branch ·` and the host in
+    // `text-small text-tertiary`, then the machine badges of a cross-machine group.
+    let mut subtitle = row().key(format!("{key}-host")).min_w(0.0).items_center().gap(4.0);
+    if let Some(branch) = &remote.branch_name {
+        subtitle = subtitle.child(text(format!("{branch} ·")).font(look.t.small).color(p.text3).truncate());
+    }
+    subtitle = subtitle.child(text(remote.host_label.clone()).font(look.t.small).color(p.text3).truncate().min_w(0.0));
+    let mut label = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(
+            text(g.name.clone())
+                .font(look.t.regular)
+                .color(if remote.stale { p.text2 } else { p.text })
+                .truncate()
+                .w_full()
+                .min_w(0.0),
+        )
+        .child(subtitle);
+    if let Some(badges) = machine_badges(&key, &g.machine_labels, look) {
+        label = label.child(badges);
+    }
+    row_group_with_focus(
+        &key,
+        g.expanded,
+        &lucide::FOLDER,
+        &g.name,
+        None,
+        &accessible_name,
+        tab_stop == Some(key.as_str()),
+        toggle,
+        Some(row().items_center().gap(2.0).child(more)),
+        rows,
+        None,
+        None,
+        row_hot::<H>(&head_key, |ui| &mut ui.focused_row),
+        Some(label),
+        look,
+    )
+}
+
+/// TS `MachineBadges`: small pills naming each machine of a cross-machine group, none for one.
+fn machine_badges(key: &str, labels: &[String], look: &Look) -> Option<El> {
+    if labels.len() < 2 {
+        return None;
+    }
+    // `flex min-w-0 flex-wrap items-center gap-1`, named "On a, b"; each pill `h-4 px-1.5
+    // rounded-pill bg-control text-mini font-medium text-tertiary`, hidden from assistive tech.
+    let mut badges = row()
+        .key(format!("{key}-machines"))
+        .min_w(0.0)
+        .wrap()
+        .items_center()
+        .gap(4.0)
+        .label(format!("On {}", labels.join(", ")));
+    for label in labels {
+        badges = badges.child(
+            el().a11y_hidden().h(16.0).px(6.0).items_center().radius(RADII.pill).fill(look.p.control).child(
+                text(label.clone())
+                    .font(rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..look.t.mini })
+                    .color(look.p.text3)
+                    .truncate(),
+            ),
+        );
+    }
+    Some(badges)
 }
 
 /// Tracks the hovered or focused chat row in `slot`: set while `on`, cleared only when this row
@@ -891,6 +1170,10 @@ fn group_el<H: SidebarHost>(
     shared: &Shared,
     look: &Look,
 ) -> El {
+    if let Some(remote) = &g.remote {
+        let _ = cx;
+        return remote_group_el(h, model, g, remote, tab_stop, shared, look);
+    }
     let data = h.sidebar();
     let ui = h.ui();
     let key = group_key(&g.workspace.id);
@@ -1052,6 +1335,7 @@ fn group_el<H: SidebarHost>(
         drop_indicator,
         on_drag,
         row_hot::<H>(&head_key, |ui| &mut ui.focused_row),
+        None,
         look,
     );
     group_el.on_focus_within_change({
@@ -1240,6 +1524,9 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     // Blocks: the list's virtual rows. Each group or section is one row, so a sticky header
     // shows while any of its section does.
     let mut blocks: Vec<(String, El)> = vec![("nav".to_owned(), nav)];
+    if let Some(peers_section) = h.peer_hosts_section() {
+        blocks.push(("peer-hosts".to_owned(), peers_section));
+    }
     let header_actions = |with_add: bool| -> El {
         let mut a = row().items_center().gap(2.0).child(organize_trigger(h, look));
         if with_add {
@@ -1583,7 +1870,7 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
             look,
         ));
     }
-    footer = footer.child(list_item::<H>(
+    let settings_item = list_item::<H>(
         SETTINGS_KEY,
         "Settings",
         Some(&lucide::SETTINGS),
@@ -1593,7 +1880,20 @@ pub fn sidebar<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         false,
         Rc::new(|s: &mut H, tx: &mut Tx| s.navigate("/settings", tx)),
         look,
-    ));
+    );
+    if let Some(accessory) = h.remote_connection_accessory() {
+        footer = footer.child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(2.0)
+                .child(settings_item.grow(1.0).min_w(0.0))
+                .child(accessory),
+        );
+    } else {
+        footer = footer.child(settings_item);
+    }
     if let Some(reason) = &data.settings_blocked {
         footer = footer.help(reason.clone());
     }
@@ -1675,6 +1975,62 @@ pub fn sidebar_menu<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> Option<El
             let model = SidebarModel::of(h);
             let g = model.groups.iter().find(|g| g.workspace.id == ws)?.clone();
             let trigger = format!("{}-more", group_key(&ws));
+            if let Some(remote) = g.remote.clone() {
+                // TS `renderRemoteProjectGroup` actions: Open latest chat, New chat on {host}, and
+                // the manual-order move items.
+                let manual = ui.project_sort == SidebarProjectSort::Manual;
+                let mut entries = vec![
+                    MenuEntry::Item(MenuItem::new("open-latest", "Open latest chat").disabled(g.total == 0)),
+                    MenuEntry::Item(
+                        MenuItem::new("new-remote-chat", &format!("New chat on {}", remote.host_label))
+                            .disabled(remote.stale),
+                    ),
+                ];
+                if manual {
+                    entries.push(MenuEntry::Separator);
+                    entries.push(MenuEntry::Item(
+                        MenuItem::new("move-up", GroupMenuItem::MoveUp.label()).disabled(!g.can_move.0),
+                    ));
+                    entries.push(MenuEntry::Item(
+                        MenuItem::new("move-down", GroupMenuItem::MoveDown.label()).disabled(!g.can_move.1),
+                    ));
+                }
+                let order = model.project_order.clone();
+                let latest = g.latest.clone();
+                let latest_chat = latest.as_deref().and_then(|k| model.chat(k)).and_then(|c| c.remote.clone());
+                let accessible_name =
+                    format!("{}, on {}{}", g.name, remote.host_label, if remote.stale { ", offline" } else { "" });
+                let select: MenuSelect<H> = Rc::new(move |s: &mut H, id: &str, tx: &mut Tx| match id {
+                    "open-latest" => {
+                        if let Some(c) = &latest_chat {
+                            s.open_remote_chat(&c.host_id, &c.chat_id, tx);
+                        } else if let Some(local) = &latest {
+                            s.open_chat(local, tx);
+                        }
+                    }
+                    "new-remote-chat" => s.new_remote_chat(&remote.host_id, Some(&remote.workspace_id), tx),
+                    "move-up" | "move-down" => {
+                        let offset = if id == "move-up" { -1 } else { 1 };
+                        let next = move_project_key(&order, &g.project_key, offset);
+                        s.persist("aiden-agent.sidebar.v1:projectOrder", next.join(","));
+                        s.ui_mut().project_order = next;
+                    }
+                    _ => {}
+                });
+                return Some(
+                    shell_menu(
+                        h,
+                        GROUP_MENU,
+                        &trigger,
+                        &format!("Actions for {accessible_name}"),
+                        entries,
+                        sidebar_placement(cx.window_layout(&trigger), sidebar_right, vh),
+                        select,
+                        look,
+                    )
+                    .w(256.0),
+                );
+            }
             let mut entries =
                 group_menu_entries(&g, h.sidebar().workspaces.len(), ui.project_sort == SidebarProjectSort::Manual);
             if h.workspace_is_managed_worktree(&ws) {
@@ -2141,25 +2497,29 @@ fn row_group_with_focus<S: 'static>(
     drop_indicator: Option<DropPlacement>,
     on_drag: Option<GroupDrag<S>>,
     on_head_focus_within: RowFocus<S>,
+    label: Option<El>,
     look: &Look,
 ) -> El {
     let p = &look.p;
-    let label_child = match secondary {
-        Some((path_key, path_text, full_path)) => col()
-            .grow(1.0)
-            .min_w(0.0)
-            .child(text(title.to_owned()).font(look.t.regular).color(p.text).truncate().w_full().min_w(0.0))
-            .child(
-                text(path_text.to_owned())
-                    .key(path_key.to_owned())
-                    .font(look.t.small)
-                    .color(p.text3)
-                    .truncate()
-                    .w_full()
-                    .min_w(0.0)
-                    .help(full_path.to_owned()),
-            ),
-        None => text(title.to_owned()).font(look.t.regular).color(p.text).truncate().grow(1.0).min_w(0.0),
+    let label_child = match (label, secondary) {
+        (Some(label), _) => label,
+        (None, secondary) => match secondary {
+            Some((path_key, path_text, full_path)) => col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(text(title.to_owned()).font(look.t.regular).color(p.text).truncate().w_full().min_w(0.0))
+                .child(
+                    text(path_text.to_owned())
+                        .key(path_key.to_owned())
+                        .font(look.t.small)
+                        .color(p.text3)
+                        .truncate()
+                        .w_full()
+                        .min_w(0.0)
+                        .help(full_path.to_owned()),
+                ),
+            None => text(title.to_owned()).font(look.t.regular).color(p.text).truncate().grow(1.0).min_w(0.0),
+        },
     };
     let mut header = row()
         .key(key.to_owned())

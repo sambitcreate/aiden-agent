@@ -3,6 +3,7 @@
 //! approval sheet (`remote-pairing-request-sheet.tsx`, `remote-connection-requests-field.tsx`).
 
 pub mod lifecycle;
+pub mod peer_hosts;
 pub mod polling;
 pub mod request_sheet;
 pub mod view;
@@ -19,6 +20,11 @@ pub use lifecycle::{
     group_remote_devices, local_computer_noun, remote_connection_summary, remote_device_type_label,
     remote_pairing_presentation, this_computer_label,
 };
+pub use peer_hosts::{
+    PEER_ADD_DEVICE_BTN_KEY, PEER_ADD_SHEET_KEY, PEER_HOSTS_PAGE_KEY, PEER_LINK_INPUT_KEY, PEER_RENAME_INPUT_KEY,
+    PEER_SETUP_ADDRESS_KEY, PEER_SETUP_CODE_KEY, PeerAddDeviceStep, PeerAddRetryTarget, PeerHostsUi, PickedPeerDevice,
+    page as peer_hosts_page,
+};
 pub use polling::{
     AIDEN_REMOTE_IDLE_POLL_MS, AIDEN_REMOTE_LIVE_POLL_MS, RemoteSettingsPollOptions, RemoteSettingsPoller,
     WindowActivity,
@@ -26,7 +32,7 @@ pub use polling::{
 pub use request_sheet::{
     NextPairingRequest, PAIRING_ALLOW_ARM_MS, RemotePairingRequestPrompt, accept_connection_requests_field,
     format_countdown, format_pairing_match_code, next_pairing_request, pairing_request_overlay,
-    pairing_request_seconds_left, pairing_request_sheet_body, parse_iso_timestamp_ms,
+    pairing_request_seconds_left, pairing_request_sheet_body, parse_iso_timestamp_ms, sync_pairing_request_sheet,
 };
 pub use view::{close_open_pairing, page, sync_remote_snapshot, tick_live_poll};
 
@@ -211,6 +217,10 @@ pub struct RemoteAccessUi {
     pub pairing_request_seen: Vec<(String, i64)>,
     /// Requests whose Allow is live.
     pub pairing_request_armed: Vec<String>,
+    /// The request id currently focused in the pairing-request sheet (so a replacement resets focus to Deny).
+    pub pairing_request_active_id: Option<String>,
+    /// Settings → Connections → Control other devices UI state.
+    pub peers: PeerHostsUi,
 }
 
 impl Default for RemoteAccessUi {
@@ -253,6 +263,8 @@ impl Default for RemoteAccessUi {
             pairing_request_pending: None,
             pairing_request_seen: Vec::new(),
             pairing_request_armed: Vec::new(),
+            pairing_request_active_id: None,
+            peers: PeerHostsUi::default(),
         }
     }
 }

@@ -13,14 +13,16 @@ use std::sync::{Arc, Mutex};
 use aiden_agent_core::AgentTool;
 use aiden_agent_runtime::effects::EffectStore;
 use aiden_agent_runtime::session::MemorySession;
-use aiden_agent_runtime::{CompactionAppend, SessionError, SessionPort};
+use aiden_agent_runtime::{CompactionAppend, RuntimeExtension, SessionError, SessionPort};
 use aiden_agent_testkit::{
     FakeLimits, FakeTool, FauxModel, FauxStep, TEST_EPOCH_MS, clock, error_reply, ids, llm_text, memory_session, reply,
     text_reply, tool_reply,
 };
 use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval_block_reason};
 use aiden_approvals::rules::{SCOPED_APPROVAL_OFFER, ToolApprovalRuleTarget, WorkspaceApprovalIdentity};
+use aiden_chat_orchestration::mcp::McpTurnTools;
 use aiden_chat_orchestration::projection::Deployment;
+use aiden_chat_orchestration::service::TurnToolContext;
 use aiden_chat_orchestration::{
     ApprovalAsk, ApprovalNeed, ApprovalPolicy, ChatRunInputAdmissionRequest, ChatRunInputMode, CommandSender,
     GenerationService, GenerationSink, ModelCatalog, OwedTurnContext, OwedTurnHost, OwedTurnPlan, PromptSource,
@@ -35,7 +37,8 @@ use aiden_generation_core::contracts::{
     PortError, StartReceipt, StartTurnParams, StatusPhase, ToolPhase, UsageLimitWaitView, UsageOwner,
 };
 use aiden_json::{JsString, Object, Value, json};
-use aiden_pi_ai::{Model, StopReason};
+use aiden_mcp::identity::{McpAgentTool, McpAgentToolIdentity, ToolDiscoveryMetadata};
+use aiden_pi_ai::{Message, Model, StopReason};
 use aiden_protocol::GenerationCancellationOrigin;
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -784,6 +787,351 @@ async fn prompt_sections_stay_in_context_meter_while_system_sections_accept_only
             assert_eq!(sections.get("agents-instructions-abc").and_then(Value::as_str), Some("agents guidance"));
         }
         other => panic!("expected head SystemMessage, got {other:?}"),
+    }
+}
+
+/// A turn with a runtime extension and a connected MCP server carries the `<mcp_servers>`
+/// section once on the wire: composing the extension's prompt onto the head must not fold the
+/// section patch into the head's own text (which then also stays in the transcript as a patch).
+#[tokio::test(start_paused = true)]
+async fn an_mcp_servers_section_appears_once_when_runtime_extensions_compose_the_prompt() {
+    struct PromptExtension;
+    impl RuntimeExtension for PromptExtension {
+        fn id(&self) -> &str {
+            "prompt-extension"
+        }
+        fn system_prompt(&self) -> Option<String> {
+            Some("Extension instructions.".to_owned())
+        }
+    }
+    struct ExtensionPrompt;
+    impl PromptSource for ExtensionPrompt {
+        fn system_prompt(&self, _chat_id: &str, _model: &Model) -> String {
+            "You are Aiden.".to_owned()
+        }
+        fn turn_extensions(&self, _chat_id: &str) -> Vec<Arc<dyn RuntimeExtension>> {
+            vec![Arc::new(PromptExtension)]
+        }
+    }
+    struct ServerTools(Arc<dyn AgentTool>);
+    impl ToolCatalog for ServerTools {
+        fn tools(&self, _chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
+            Vec::new()
+        }
+        fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> McpTurnTools {
+            McpTurnTools {
+                tools: vec![self.0.clone()],
+                metadata: vec![McpAgentTool {
+                    name: "fixture__echo".to_owned(),
+                    label: Some("fixture/echo".to_owned()),
+                    description: "Echo.".to_owned(),
+                    identity: Some(McpAgentToolIdentity {
+                        server_id: "fixture".to_owned(),
+                        tool_name: "echo".to_owned(),
+                    }),
+                    discovery: Some(ToolDiscoveryMetadata {
+                        namespace: "mcp:fixture".to_owned(),
+                        label: "Fixture".to_owned(),
+                        alias: Some("fixture".to_owned()),
+                        description: Some("Echo tools.".to_owned()),
+                        instructions: None,
+                    }),
+                    ..McpAgentTool::default()
+                }],
+                late: None,
+            }
+        }
+    }
+    let model = FauxModel::new(vec![text("Ok.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let echo: Arc<dyn AgentTool> = Arc::new(FakeTool::text("fixture__echo", "hello"));
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(ServerTools(echo)),
+        prompts: Arc::new(ExtensionPrompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    });
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-section".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-section".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("hi"),
+            attachments: Vec::new(),
+            turn_id: None,
+            visible_message_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            break;
+        }
+    }
+
+    let requests = model.requests();
+    let messages = &requests[0];
+    // Non-retaining wire projection: system messages collapse into the leading one.
+    let collapsed = aiden_pi_ai::transcript::collapse_system_messages(messages);
+    let collapsed_text = match &collapsed[0] {
+        Message::System(sys) => aiden_pi_ai::transcript::system_message_text(sys),
+        other => panic!("expected leading SystemMessage, got {other:?}"),
+    };
+    assert_eq!(
+        collapsed_text.matches("<mcp_servers>").count(),
+        1,
+        "expected one mcp_servers section on the wire: {collapsed_text}"
+    );
+    assert!(collapsed_text.contains("- fixture: Fixture (direct tools)"), "server listed: {collapsed_text}");
+    assert!(collapsed_text.contains("Extension instructions."), "extension prompt composed: {collapsed_text}");
+
+    // Retaining wire projection: the head, then later system updates.
+    let mut retaining_text = String::new();
+    let mut head = true;
+    for message in messages {
+        if let Message::System(system) = message {
+            let text = if head {
+                head = false;
+                aiden_pi_ai::transcript::system_message_text(system)
+            } else {
+                aiden_pi_ai::transcript::render_system_message_update(system)
+            };
+            retaining_text.push_str(&text);
+            retaining_text.push('\n');
+        }
+    }
+    assert_eq!(
+        retaining_text.matches("<mcp_servers>").count(),
+        1,
+        "expected one mcp_servers section on the retaining wire: {retaining_text}"
+    );
+}
+
+/// A fresh chat and its resumed next turn both carry the `AGENTS.md` and `mcp_servers` sections
+/// once on either wire projection: the extension prompt composes onto the head alone (never
+/// pasting a patch into the head's text), and the harness's run-start reseed folds the patches
+/// in as the head's sections ahead of the replayed turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_and_mcp_sections_appear_once_on_a_fresh_and_a_resumed_turn() {
+    struct PromptExtension;
+    impl RuntimeExtension for PromptExtension {
+        fn id(&self) -> &str {
+            "prompt-extension"
+        }
+        fn system_prompt(&self) -> Option<String> {
+            Some("Extension instructions.".to_owned())
+        }
+    }
+    struct RefreshingPrompt {
+        user_data: std::path::PathBuf,
+        global: std::path::PathBuf,
+    }
+    impl PromptSource for RefreshingPrompt {
+        fn system_prompt(&self, _chat_id: &str, _model: &Model) -> String {
+            "You are Aiden.".to_owned()
+        }
+        fn turn_extensions(&self, _chat_id: &str) -> Vec<Arc<dyn RuntimeExtension>> {
+            vec![Arc::new(PromptExtension)]
+        }
+        fn agents_instruction_refresher(
+            &self,
+            chat_id: &str,
+        ) -> Option<aiden_chat_orchestration::prompt::AgentsInstructionRefresher> {
+            Some(
+                aiden_chat_orchestration::prompt::AgentsInstructionRefresher::new(
+                    &self.user_data,
+                    chat_id,
+                    &self.global,
+                    None,
+                    Arc::new(|| 1.0),
+                )
+                .unwrap(),
+            )
+        }
+    }
+    struct ServerTools(Arc<dyn AgentTool>);
+    impl ToolCatalog for ServerTools {
+        fn tools(&self, _chat_id: &str) -> Vec<Arc<dyn AgentTool>> {
+            Vec::new()
+        }
+        fn mcp_turn(&self, _chat_id: &str, _turn: &TurnToolContext<'_>) -> McpTurnTools {
+            McpTurnTools {
+                tools: vec![self.0.clone()],
+                metadata: vec![McpAgentTool {
+                    name: "fixture__echo".to_owned(),
+                    label: Some("fixture/echo".to_owned()),
+                    description: "Echo.".to_owned(),
+                    identity: Some(McpAgentToolIdentity {
+                        server_id: "fixture".to_owned(),
+                        tool_name: "echo".to_owned(),
+                    }),
+                    discovery: Some(ToolDiscoveryMetadata {
+                        namespace: "mcp:fixture".to_owned(),
+                        label: "Fixture".to_owned(),
+                        alias: Some("fixture".to_owned()),
+                        description: Some("Echo tools.".to_owned()),
+                        instructions: None,
+                    }),
+                    ..McpAgentTool::default()
+                }],
+                late: None,
+            }
+        }
+    }
+    async fn start_turn(commands: &CommandSender, stream_id: &str, text: &str) {
+        let (rtx, rrx) = oneshot::channel();
+        assert!(commands.send(AgentCommand::StartTurn {
+            stream_id: stream_id.to_owned(),
+            owner: owner("doc-1"),
+            params: Box::new(StartTurnParams {
+                chat_id: "chat-sections".to_owned(),
+                provider_id: "faux".to_owned(),
+                model: "faux".to_owned(),
+                thinking_level: None,
+                content: JsString::from(text),
+                attachments: Vec::new(),
+                turn_id: None,
+                visible_message_id: None,
+                extra: Object::new(),
+            }),
+            reply: Box::new(move |res| {
+                rtx.send(res).ok();
+            }),
+        }));
+        rrx.await.unwrap().unwrap();
+    }
+
+    // Two turns of one chat; `retains` picks a model that keeps later system messages in place
+    // (`resolveTranscript`) or one whose request folds them into the head (`collapseSystemMessages`).
+    async fn two_turns(retains: bool) -> Vec<Vec<Message>> {
+        let data = tempfile::tempdir().unwrap();
+        let user_data = data.path().join("userData");
+        let global = data.path().join("config");
+        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::create_dir_all(&global).unwrap();
+        std::fs::write(global.join("AGENTS.md"), "AGENTS-RULE-42: prefer small diffs.").unwrap();
+
+        let session = memory_session("chat-sections");
+        let mut wire_model = FauxModel::new(Vec::new()).model();
+        let mut compat = Object::new();
+        compat.insert("supportsMidConvoSystemMessages", Value::Bool(retains));
+        wire_model.compat = Some(compat);
+        let model = FauxModel::with_model(wire_model, vec![text("First."), text("Second.")]);
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let echo: Arc<dyn AgentTool> = Arc::new(FakeTool::text("fixture__echo", "hello"));
+        let service = GenerationService::new(ServiceDeps {
+            runtime: Arc::new(model.clone()),
+            models: Arc::new(Models(model.model())),
+            tools: Arc::new(ServerTools(echo)),
+            prompts: Arc::new(RefreshingPrompt { user_data, global }),
+            approvals: Arc::new(AllowAllTools),
+            rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+            limits: Arc::new(FakeLimits::default()),
+            usage: None,
+            spending: None,
+            sessions: Arc::new(OneSession(Arc::clone(&session))),
+            sink: Arc::new(Sink(tx)),
+            provider_retry: ProviderRetry::default(),
+            show_local_model_reasoning: None,
+            clock: clock(),
+            ids: ids(),
+        });
+        let commands = service.start();
+        for (stream, prompt) in [("s-sections-1", "first question"), ("s-sections-2", "second question")] {
+            start_turn(&commands, stream, prompt).await;
+            while let Some(event) = events.recv().await {
+                if event.is_terminal() {
+                    break;
+                }
+            }
+            assert!(service.commit_visible_turn(stream, &format!("visible-{stream}"), false));
+        }
+        let requests = model.requests();
+        assert_eq!(requests.len(), 2, "one request per turn");
+        requests
+    }
+
+    for retains in [false, true] {
+        let requests = two_turns(retains).await;
+        for (turn, messages) in requests.iter().enumerate() {
+            // The head carries the composed prompt and never a section's text.
+            let head = system_text(&messages[0]);
+            assert!(head.contains("Extension instructions."), "retains={retains} turn {turn} head: {head}");
+            assert!(
+                !head.contains("<mcp_servers>") && !head.contains("AGENTS-RULE-42"),
+                "retains={retains} turn {turn} head: {head}"
+            );
+
+            // Non-retaining wire text: every system message folds into the leading one.
+            let collapsed = aiden_pi_ai::transcript::collapse_system_messages(messages);
+            let Message::System(sys) = &collapsed[0] else { panic!("expected a leading system message") };
+            let collapsed_text = aiden_pi_ai::transcript::system_message_text(sys);
+            // Retaining wire text: the head, then each later system update.
+            let mut retaining_text = String::new();
+            for (index, message) in messages.iter().enumerate() {
+                if let Message::System(system) = message {
+                    retaining_text.push_str(&if index == 0 {
+                        aiden_pi_ai::transcript::system_message_text(system)
+                    } else {
+                        aiden_pi_ai::transcript::render_system_message_update(system)
+                    });
+                    retaining_text.push('\n');
+                }
+            }
+            for wire in [&collapsed_text, &retaining_text] {
+                assert_eq!(wire.matches("<mcp_servers>").count(), 1, "retains={retains} turn {turn}: {wire}");
+                assert_eq!(wire.matches("AGENTS-RULE-42").count(), 1, "retains={retains} turn {turn}: {wire}");
+                assert_eq!(wire.matches("Extension instructions.").count(), 1, "retains={retains} turn {turn}: {wire}");
+            }
+        }
+        // `prepareForPrompt` reseeds every run from the journal (`installCompactedMessages`): the
+        // live head with every section patch folded in leads, then the replayed turn, then the new
+        // prompt. The head's text stays the composed prompt; the patches ride as its sections.
+        let second = &requests[1];
+        let systems: Vec<usize> = second
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| matches!(message, Message::System(_)))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(systems, vec![0], "retains={retains}: one leading system message: {second:?}");
+        let Message::System(head) = &second[0] else { unreachable!() };
+        let sections = head.sections.as_ref().expect("the folded patches");
+        assert!(sections.contains_key("mcp-servers"), "retains={retains}: {sections:?}");
+        assert!(sections.keys().any(|key| key.starts_with("agents-instructions-")), "retains={retains}: {sections:?}");
+        let position = |needle: &str| {
+            second
+                .iter()
+                .position(|message| matches!(message, Message::User(_)) && message_text(message).contains(needle))
+                .unwrap_or_else(|| panic!("{needle} in {second:?}"))
+        };
+        let first_prompt = position("first question");
+        let second_prompt = position("second question");
+        assert!(
+            matches!(&second[first_prompt + 1], Message::Assistant(_)) && first_prompt + 1 < second_prompt,
+            "retains={retains}: the first turn replays before the new prompt: {second:?}"
+        );
     }
 }
 
@@ -1622,4 +1970,231 @@ async fn a_local_turn_reads_reasoning_visibility_when_it_starts() {
     assert!(!reasoned(&turn("s1", "first").await), "hidden while the setting is off");
     visible.store(true, Ordering::SeqCst);
     assert!(reasoned(&turn("s2", "second").await), "the next turn reads the setting again");
+}
+
+/// `interruptedStarts`: a lead whose `child_chats` start Aiden quit in the middle of.
+struct InterruptedStarts;
+impl ApprovalPolicy for InterruptedStarts {
+    fn review(&self, _chat_id: &str, _tool_name: &str, _args: &Object) -> ApprovalNeed {
+        ApprovalNeed::Allow
+    }
+
+    fn interrupted_child_chat_starts(&self, lead_chat_id: &str, call_keys: &[String]) -> Option<String> {
+        (lead_chat_id == "chat-resume" && call_keys == ["call-start"]).then(|| {
+            "Your child_chats start call \"call-start\" had already started \"Run tests\" (chat_id child-1). \
+             Do not start these again: use child_chats list or wait to follow them."
+                .to_owned()
+        })
+    }
+}
+
+/// `listEffectsNeedingRecoveryByChat` + `recordPiEffectRecoveryBoundary(promptJournal, effects,
+/// interruptedStarts)` (`llm-client.ts`): the turn after Aiden quit mid-`child_chats` start
+/// journals one no-repeat boundary naming the chats that start already made, before the model
+/// reads the turn, and the effect is marked recovered so the next turn adds nothing.
+#[tokio::test(start_paused = true)]
+async fn a_resumed_lead_reads_the_chats_its_interrupted_start_already_made() {
+    use aiden_agent_runtime::effects::{EffectState, Lane, PrepareEffect, Replay, StartOperation, terminal_digest};
+    let data = tempfile::tempdir().unwrap();
+    let effects = Arc::new(EffectStore::open(data.path(), clock()));
+    effects.initialize().unwrap();
+    let operation = StartOperation {
+        operation_id: "op-start".to_owned(),
+        run_id: "run-start".to_owned(),
+        session_id: "session-chat-resume".to_owned(),
+        chat_id: "chat-resume".to_owned(),
+        lane: Lane::Foreground,
+        contribution_revision: 0,
+    };
+    effects.start_operation(&operation).unwrap();
+    let start = PrepareEffect {
+        operation: operation.clone(),
+        effect_id: "effect-start".to_owned(),
+        turn_id: "turn-start".to_owned(),
+        tool_call_id: "call-start".to_owned(),
+        tool_name: "child_chats".to_owned(),
+        replay: Replay::Never,
+        arguments: json!({ "action": "start" }),
+    };
+    effects.prepare_effect(&start).unwrap();
+    let effect_owner = aiden_agent_runtime::effects::EffectOwner {
+        effect_id: "effect-start".to_owned(),
+        operation_id: "op-start".to_owned(),
+        run_id: "run-start".to_owned(),
+        chat_id: "chat-resume".to_owned(),
+    };
+    effects.mark_dispatch_started(&effect_owner).unwrap();
+    effects.finish_effect(&effect_owner, EffectState::Interrupted, &terminal_digest("quit")).unwrap();
+    assert_eq!(effects.effects_needing_recovery("chat-resume").unwrap().len(), 1);
+
+    let model = FauxModel::new(vec![text("Following the started chat.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(model.clone()),
+        models: Arc::new(Models(model.model())),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(Prompt),
+        approvals: Arc::new(InterruptedStarts),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    })
+    .with_effect_store(effects.clone());
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: "s-resume".to_owned(),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: "chat-resume".to_owned(),
+            provider_id: "faux".to_owned(),
+            model: "faux".to_owned(),
+            thinking_level: None,
+            content: JsString::from("Resume"),
+            attachments: Vec::new(),
+            turn_id: None,
+            visible_message_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            break;
+        }
+    }
+
+    let requests = model.requests();
+    let first = aiden_json::to_string(&Value::Array(
+        requests[0].iter().map(|message| Value::from(llm_text(message))).collect(),
+    ));
+    assert!(first.contains("Aiden recovery boundary"), "{first}");
+    assert!(first.contains("Tools involved: child_chats."), "{first}");
+    assert!(first.contains("had already started \\\"Run tests\\\" (chat_id child-1)"), "{first}");
+    assert!(effects.effects_needing_recovery("chat-resume").unwrap().is_empty(), "the boundary is recorded once");
+}
+
+/// A chat whose prompt states an approved memory fact, with the store read behind
+/// `PromptSource::approved_memory_facts` (TS llm-client `approvedChatMemoryFacts`).
+struct FactStatingPrompt {
+    approved: Arc<Mutex<Vec<String>>>,
+    hooked: bool,
+}
+
+const APPROVED_FACT: &str = "- [memory:fact-1] Prefers tabs over spaces.";
+
+impl PromptSource for FactStatingPrompt {
+    fn system_prompt(&self, _chat_id: &str, _model: &Model) -> String {
+        format!("You are Aiden.\n\n{APPROVED_FACT}")
+    }
+
+    fn approved_memory_facts(
+        &self,
+        _chat_id: &str,
+    ) -> Option<aiden_agent_runtime::side_call_prefix::ApprovedMemoryFacts> {
+        if !self.hooked {
+            return None;
+        }
+        let approved = Arc::clone(&self.approved);
+        Some(Arc::new(move || {
+            let lines = approved.lock().unwrap().clone();
+            Box::pin(async move { Ok(lines) })
+        }))
+    }
+}
+
+/// Runs one turn of `chat_id` on a model with a documented prompt-cache lifetime.
+async fn run_fact_stating_turn(chat_id: &str, prompt: FactStatingPrompt) {
+    let model = Model {
+        id: "claude-sonnet-4-6".to_owned(),
+        provider: "anthropic".to_owned(),
+        api: "anthropic-messages".to_owned(),
+        ..aiden_pi_ai::faux::faux_model()
+    };
+    assert!(
+        aiden_agent_runtime::side_call_prefix::model_prompt_cache_ttl_ms(&model, None) > 0.0,
+        "the model's prompt cache has a documented lifetime"
+    );
+    let faux = FauxModel::with_model(model.clone(), vec![text("Noted.")]);
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let data = tempfile::tempdir().unwrap();
+    let service = GenerationService::new(ServiceDeps {
+        runtime: Arc::new(faux.clone()),
+        models: Arc::new(Models(model)),
+        tools: Arc::new(Tools(Vec::new())),
+        prompts: Arc::new(prompt),
+        approvals: Arc::new(AllowAllTools),
+        rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
+        limits: Arc::new(FakeLimits::default()),
+        usage: None,
+        spending: None,
+        sessions: Arc::new(Sessions::default()),
+        sink: Arc::new(Sink(tx)),
+        provider_retry: ProviderRetry::default(),
+        show_local_model_reasoning: None,
+        clock: clock(),
+        ids: ids(),
+    });
+    let commands = service.start();
+    let (rtx, rrx) = oneshot::channel();
+    commands.send(AgentCommand::StartTurn {
+        stream_id: format!("s-{chat_id}"),
+        owner: owner("doc-1"),
+        params: Box::new(StartTurnParams {
+            chat_id: chat_id.to_owned(),
+            provider_id: "anthropic".to_owned(),
+            model: "claude-sonnet-4-6".to_owned(),
+            thinking_level: None,
+            content: JsString::from("Indent this file."),
+            attachments: Vec::new(),
+            turn_id: None,
+            visible_message_id: None,
+            extra: Object::new(),
+        }),
+        reply: Box::new(move |res| {
+            rtx.send(res).ok();
+        }),
+    });
+    rrx.await.unwrap().unwrap();
+    while let Some(ev) = events.recv().await {
+        if ev.is_terminal() {
+            break;
+        }
+    }
+    let requests = faux.requests();
+    let head = aiden_json::to_string(&aiden_json::to_value(&requests[0][0]).unwrap());
+    assert!(head.contains("Prefers tabs over spaces."), "the chat's request states the fact: {head}");
+}
+
+/// The chat ledger reads the memory store behind the chat's request: while the fact it states is
+/// approved, a side call (btw, the advisor, a cached fork) may continue that request; once the
+/// fact is removed, none does. Without the hook a fact-stating request is never handed out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_request_stating_an_approved_memory_fact_stays_continuable_until_the_fact_is_removed() {
+    let ledger = aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes();
+    let approved = Arc::new(Mutex::new(vec![APPROVED_FACT.to_owned()]));
+    run_fact_stating_turn("chat-approved-fact", FactStatingPrompt { approved: Arc::clone(&approved), hooked: true })
+        .await;
+    let prefix = ledger.latest("chat-approved-fact").await;
+    assert!(prefix.is_some(), "the approved fact keeps the chat's request continuable");
+    assert!(prefix.unwrap().approved_memory_facts.is_some(), "the prefix carries the store read");
+
+    approved.lock().unwrap().clear();
+    assert!(ledger.latest("chat-approved-fact").await.is_none(), "a removed fact is never replayed");
+
+    run_fact_stating_turn("chat-unhooked-fact", FactStatingPrompt { approved, hooked: false }).await;
+    assert!(
+        ledger.latest("chat-unhooked-fact").await.is_none(),
+        "without the store read, a fact-stating request is never handed out"
+    );
 }

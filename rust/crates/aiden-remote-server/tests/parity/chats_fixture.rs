@@ -70,6 +70,10 @@ pub struct FakeTurns {
     pub question_prompts_unavailable: Mutex<Vec<bool>>,
     /// Each started turn's `inlineVisuals` (`lastParams()`).
     pub inline_visuals: Mutex<Vec<Option<String>>>,
+    /// Each started turn's `leadChatTurn`.
+    pub lead_chat_turns: Mutex<Vec<bool>>,
+    /// Each started turn's `excludeToolNames`.
+    pub excluded_tools: Mutex<Vec<std::collections::BTreeSet<String>>>,
 }
 
 impl TurnRunner for FakeTurns {
@@ -83,6 +87,8 @@ impl TurnRunner for FakeTurns {
             self.levels.lock().unwrap().push(start.thinking_level.clone());
             self.question_prompts_unavailable.lock().unwrap().push(start.question_prompts_unavailable);
             self.inline_visuals.lock().unwrap().push(start.inline_visuals.clone());
+            self.lead_chat_turns.lock().unwrap().push(start.lead_chat_turn);
+            self.excluded_tools.lock().unwrap().push(start.exclude_tool_names.clone());
             if let Some(prepared) = start.skill.clone() {
                 self.prepared.lock().unwrap().push(prepared);
             }
@@ -167,6 +173,8 @@ pub struct FixtureOptions {
     pub inline_visuals: Option<aiden_remote_server::chats::InlineVisualsLookup>,
     /// `chat_message_sent`'s lookups and sink.
     pub analytics: Option<aiden_remote_server::chats::ChatAnalytics>,
+    /// `deviceIsOutsideApp`: whether a device is an outside MCP app.
+    pub device_is_outside_app: Option<aiden_remote_server::chats::AsyncFlagLookup>,
 }
 
 impl Default for FixtureOptions {
@@ -192,6 +200,7 @@ impl Default for FixtureOptions {
             continue_in_new_chat: None,
             inline_visuals: None,
             analytics: None,
+            device_is_outside_app: None,
         }
     }
 }
@@ -303,6 +312,10 @@ pub fn fixture(options: FixtureOptions) -> Fixture {
     };
     let service = match options.analytics {
         Some(analytics) => service.with_analytics(analytics),
+        None => service,
+    };
+    let service = match options.device_is_outside_app {
+        Some(lookup) => service.with_device_is_outside_app(lookup),
         None => service,
     };
     Fixture { service, store, streams, turns, dir, chat_id }

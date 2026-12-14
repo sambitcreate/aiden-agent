@@ -48,21 +48,23 @@ fn strip_prolog(source: &str) -> &str {
     }
     s = skip_comments(s);
     if let Some(rest) = s.strip_prefix("<!DOCTYPE") {
-        let mut end = None;
-        let mut depth = 0;
-        for (i, c) in rest.char_indices() {
-            match c {
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                '>' if depth <= 0 => {
-                    end = Some(i);
-                    break;
-                }
-                _ => {}
-            }
-        }
+        // `<!DOCTYPE[^>\[]*(?:\[[\s\S]*?\])?\s*>`: an internal subset ends at the first `]`
+        // followed by optional space and `>`, so a `]` or `>` inside an entity value stays inside.
+        let head_len = rest.find(['>', '[']).unwrap_or(rest.len());
+        let after_head = &rest[head_len..];
+        let end = if let Some(subset) = after_head.strip_prefix('[') {
+            subset
+                .match_indices(']')
+                .find_map(|(i, _)| {
+                    let tail = subset[i + 1..].trim_start();
+                    tail.starts_with('>').then(|| subset.len() - tail.len() + 1)
+                })
+                .map(|n| rest.len() - subset.len() + n)
+        } else {
+            after_head.starts_with('>').then_some(head_len + 1)
+        };
         if let Some(end) = end {
-            s = rest[end + 1..].trim_start();
+            s = rest[end..].trim_start();
         }
     }
     skip_comments(s)

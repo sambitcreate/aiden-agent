@@ -14,16 +14,20 @@ use crate::app::App;
 
 impl TranscriptSource for App {
     fn transcript(&self) -> &TranscriptSnapshot {
-        &self.transcript
+        // NOTE O-peers3: a remote chat draws its host's transcript in the shared list.
+        crate::remote_chat::transcript(self).unwrap_or(&self.transcript)
     }
 
     fn live_timeline(&self) -> Option<&aiden_protocol::GenerationTimeline> {
-        self.transcript.timeline.as_ref()
+        TranscriptSource::transcript(self).timeline.as_ref()
     }
 }
 
 impl TranscriptActions for App {
     fn transcript_effect(&mut self, effect: TranscriptEffect, tx: &mut Tx) {
+        if crate::remote_chat::transcript_effect(self, &effect, tx) {
+            return;
+        }
         match effect {
             TranscriptEffect::CopyText(text) => tx.copy(text),
             TranscriptEffect::OpenLink(url) => {
@@ -66,9 +70,82 @@ impl TranscriptActions for App {
             _ => {}
         }
     }
+
+    fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
+        use aiden_browser::link_opener::LinkOpenerEffect;
+        match effect {
+            LinkOpenerEffect::OpenExternal { url } => {
+                if let Err(e) = crate::links::open_external(self, &url) {
+                    self.toast_error_now("The link could not be opened.", Some(&e));
+                }
+            }
+            LinkOpenerEffect::OpenInBrowser { workspace_id, url, chat_id } => {
+                if let Err(reason) = self.open_link_in_browser(&workspace_id, &url, chat_id.as_deref(), tx) {
+                    let fallbacks =
+                        aiden_browser::link_opener::LinkOpenerState::on_open_in_browser_failed(&url, Some(&reason));
+                    for fb in fallbacks {
+                        self.link_opener_effect(fb, tx);
+                    }
+                }
+            }
+            LinkOpenerEffect::PreviewFile { workspace_id, path, chat_id } => {
+                // TS `previewFile` → `browserApi.command(target, { action: "open_file", path })`: a
+                // direct user open discovers static local dependencies (`prepareUserPreview`),
+                // reserves the private loopback origin, opens a new shown tab on it, hands the lease
+                // to that tab and releases the reservation; any failure is the renderer's toast.
+                if let Err(e) = self.preview_workspace_file(&workspace_id, &path, chat_id.as_deref(), tx) {
+                    self.toast_error_now(&e, None);
+                }
+            }
+            LinkOpenerEffect::OpenInFiles { workspace_path } => {
+                self.open_environment_tab(crate::environment_ui::EnvironmentTab::Files, tx);
+                if !workspace_path.is_empty() {
+                    self.reveal_workspace_path(&workspace_path, tx);
+                }
+            }
+            LinkOpenerEffect::OpenFileExternal { workspace_id, workspace_path } => {
+                // `browser:open-file-external`: only a workspace HTML/PDF file, resolved through
+                // symlinks inside the workspace (`resolveExternalWorkspaceDocument`), reaches the
+                // system's default app; any refusal is the renderer's "Couldn't open this file." toast.
+                let folder = self
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == workspace_id && !w.no_workspace)
+                    .and_then(|w| w.folder_path.clone())
+                    .filter(|p| !p.is_empty() && self.workspace_permission_for(&workspace_id) != "none");
+                let result = match folder {
+                    None => Err("Workspace file access is not available.".to_owned()),
+                    Some(folder) => aiden_browser::external_document::resolve_external_workspace_document(
+                        std::path::Path::new(&folder),
+                        &workspace_path,
+                    )
+                    .and_then(|real| self.env.opener.open(aiden_core::OpenRequest::Path(real))),
+                };
+                if let Err(error) = result {
+                    self.toast_error_now(&error, None);
+                }
+            }
+            LinkOpenerEffect::SavePreference { preference } => {
+                self.set_link_opening_preference(preference);
+            }
+            LinkOpenerEffect::CopyText { text, success_toast } => {
+                tx.copy(text);
+                self.toast_now(aiden_ui::toast::ToastKind::Success, &success_toast, None);
+            }
+            LinkOpenerEffect::ToastError(msg) => {
+                self.toast_error_now(&msg, None);
+            }
+            LinkOpenerEffect::ToastMessage(msg) => {
+                self.toast_now(aiden_ui::toast::ToastKind::Info, &msg, None);
+            }
+        }
+    }
     /// `useProviderFailureAction`: Open Providers opens Settings; Try again and Continue send
     /// their visible follow-up turn; Compact runs a manual compaction that holds the queue.
     fn provider_failure_action(&mut self, _message_id: &str, action: ProviderFailureAction, _tx: &mut Tx) {
+        if crate::remote_chat::provider_failure_action(self, action) {
+            return;
+        }
         match action {
             ProviderFailureAction::OpenProviders => {
                 App::navigate(self, Route::Settings { section: Some("providers".to_owned()) });
@@ -100,12 +177,33 @@ impl TranscriptActions for App {
         }
     }
     fn switch_model(&mut self, tx: &mut Tx) {
+        if crate::remote_chat::switch_model(self) {
+            return;
+        }
         aiden_feature_models::popover::open_model_popover(self, tx);
     }
     fn retry_usage_limit(&mut self, _tx: &mut Tx) {
         let Some(chat_id) = self.open_chat_id().map(str::to_owned) else { return };
         let owner = aiden_generation_core::contracts::UsageOwner::Chat(chat_id);
         self.services.limits.retry_now_for(&owner);
+    }
+    fn open_subagent(&mut self, run_id: &str, tx: &mut Tx) {
+        self.open_subagents_panel(Some(run_id), None, tx);
+    }
+    fn follow_up_subagent(&mut self, run_id: &str, label: &str, tx: &mut Tx) {
+        self.follow_up_with_subagent(run_id, label, tx);
+    }
+    fn subagent_follow_up_enabled(&self) -> bool {
+        self.subagents_enabled()
+    }
+    /// `subagentsApi.get(chatId, runId)`: the chat's recorded snapshot for `run_id`.
+    fn read_subagent_findings(&mut self, run_id: &str) -> Option<aiden_subagents::wire::SubagentRunSnapshot> {
+        let chat_id = self.open_chat_id()?;
+        self.subagents_ui
+            .live_for_chat(chat_id)
+            .iter()
+            .find(|s| aiden_transcript_core::subagent_view::snapshot_fields(s).run_id == run_id)
+            .cloned()
     }
     /// `handleVisualPrompt`: while a reply runs the follow-up lands in the composer draft
     /// (`stageComposerText`); otherwise it sends like typed input, and a failed send stages it.
@@ -131,6 +229,21 @@ impl TranscriptActions for App {
     /// `chats:exportHtmlArtifact` (`exportStoredHtmlArtifact`): the save dialog (`Export artifact`,
     /// `<title>.html`, HTML filter), then the standalone document with the vendored host libraries,
     /// written owner-only. A cancelled dialog does nothing.
+    /// NOTE O-browser7b: `chatsApi.htmlArtifactSrcdoc` -> `wrapStoredHtmlArtifact`.
+    fn html_artifact_preview(
+        &mut self,
+        chat_id: &str,
+        media_id: &str,
+        theme: &serde_json::Value,
+    ) -> Option<Result<Option<String>, String>> {
+        Some(crate::html_guests::artifact_preview(self, chat_id, media_id, theme))
+    }
+    fn post_to_html_guest(&mut self, media_id: &str, message: serde_json::Value) {
+        crate::html_guests::post(self, media_id, &message);
+    }
+    fn html_guest_surface(&self, frame: &aiden_feature_transcript::html_frame::HtmlGuestFrame) -> Option<rune::El> {
+        crate::html_guests::surface_view(self, frame)
+    }
     fn export_html_visual(&mut self, media_id: &str, _title: &str, tx: &mut Tx) {
         let chat_id = self.transcript.chat_id.clone();
         let store = std::sync::Arc::clone(self.services.extensions.generative_ui_artifacts());
@@ -222,6 +335,21 @@ impl TranscriptActions for App {
             eprintln!("aiden: could not save a visual's state: {error}");
         }
     }
+    fn artifact_ui_action(
+        &mut self,
+        _visual_id: &str,
+        action: aiden_feature_transcript::visuals::AidenUiEvaluatedAction,
+        tx: &mut Tx,
+    ) {
+        crate::artifacts_ui::on_artifact_ui_action(self, action, tx);
+    }
+    fn keep_ui_visual(&mut self, chat_id: &str, message_id: &str, visual_id: &str, _tx: &mut Tx) -> Result<(), String> {
+        let res = self.services.artifacts.keep_visual_sync(chat_id, message_id, visual_id);
+        if res.is_ok() {
+            crate::artifacts_ui::sync_artifacts(self);
+        }
+        res
+    }
 }
 
 impl TranscriptClock for App {
@@ -234,13 +362,40 @@ impl TranscriptHost for App {
     fn transcript_ui(&self) -> &TranscriptUi {
         &self.transcript_ui
     }
+    fn subagent_group_visibility_changed(&mut self, group_key: &str, slot_id: &str, on: bool) {
+        self.transcript_ui.set_subagent_group_on_screen(group_key, slot_id, on);
+        // A settled batch whose card is back on screen has been seen (`chat-pane.tsx`).
+        self.sync_subagents_pill_for_open_chat();
+    }
+    /// NOTE R-browser / O-browser7b: guest HTML visuals draw in an offline browser engine tab
+    /// (`crate::html_guests`); when the engine cannot run here the frame shows React's preview
+    /// error (`Could not load this visualization.` + cause) instead of an endless loading well.
+    fn html_visual_unavailable(&self) -> Option<String> {
+        let error = match self.services.browser.engine().availability() {
+            Err(error) => error.to_string(),
+            Ok(()) => self.html_guests.error()?.to_owned(),
+        };
+        Some(format!("Could not load this visualization. {error}"))
+    }
+    /// NOTE O-browser6: the agent's browser recording under its activity line.
+    fn browser_recording_view(&self, key: &str, recording: &aiden_protocol::Value) -> Option<rune::El> {
+        crate::browser_recording_ui::card_view(self, key, recording)
+    }
     fn transcript_ui_mut(&mut self) -> &mut TranscriptUi {
         &mut self.transcript_ui
     }
     fn reduced_motion(&self) -> bool {
         self.applied.reduce_motion
     }
+    /// NOTE O-peers8: another computer's chat offers no Copy or Save on its images
+    /// (`RemoteChatPane` passes no `imageActions`); they still Expand.
+    fn image_actions_offered(&self) -> bool {
+        crate::remote_chat::transcript(self).is_none()
+    }
     fn attachment_image(&self, attachment: &aiden_protocol::Attachment) -> aiden_feature_transcript::AttachmentImage {
+        if let Some(image) = crate::remote_chat::attachment_image(self, attachment) {
+            return image;
+        }
         let Some(image) = crate::turns::queue::attachment_thumbnail(self, attachment) else {
             return aiden_feature_transcript::AttachmentImage::Failed;
         };
@@ -279,9 +434,15 @@ impl TranscriptHost for App {
         Some(std::rc::Rc::clone(&self.markdown_math))
     }
     fn fork_summary_slot(&self, after_message_id: &str) -> Option<El> {
+        if let Some(slot) = crate::remote_chat::fork_summary_slot(self, after_message_id) {
+            return slot;
+        }
         crate::chat_copy_export::fork_summary_slot(self, after_message_id)
     }
     fn empty_state_slot(&self) -> Option<El> {
+        if let Some(slot) = crate::remote_chat::empty_state(self) {
+            return slot;
+        }
         crate::view::chat_empty_state(self)
     }
     fn svg_drawer(&self) -> std::rc::Rc<dyn Fn(&str) -> aiden_markdown::SvgDrawing> {
@@ -420,16 +581,6 @@ impl App {
         } else {
             aiden_chat_orchestration::prompt::ChatSystemPromptPermission::Ask
         });
-        let base = aiden_chat_orchestration::prompt::build_workspace_chat_base_prompt(
-            &aiden_chat_orchestration::prompt::WorkspaceChatBasePromptInput {
-                folder_path: folder_path.clone(),
-                branch: None,
-                permission,
-                skill_snapshot: None,
-                tool_names: Vec::new(),
-                no_workspace,
-            },
-        );
         let mut messages = Vec::with_capacity(self.transcript.messages.len() + 2);
         for m in &self.transcript.messages {
             if m.hook_blocked.is_some() {
@@ -473,9 +624,34 @@ impl App {
             cache.get(chat_id).filter(|profile| profile.key == key).map(|profile| profile.options.clone())
         };
         let mut options = cached.unwrap_or_else(|| {
+            // `buildAgentTools(...)` (context-pressure.ts): the base tools a turn declares, whose
+            // names the system prompt is built for.
+            let permission_name = permission_key(permission);
+            let base_tools = crate::turns::tools::ambient_base_tools(
+                &self.services,
+                &self.env,
+                chat_id,
+                workspace_id,
+                folder_path.as_deref().map(std::path::Path::new),
+                Some(permission_name),
+            );
+            let base = aiden_chat_orchestration::prompt::build_workspace_chat_base_prompt(
+                &aiden_chat_orchestration::prompt::WorkspaceChatBasePromptInput {
+                    folder_path: folder_path.clone(),
+                    branch: None,
+                    permission,
+                    skill_snapshot: None,
+                    tool_names: base_tools.iter().map(|tool| tool.name().to_owned()).collect(),
+                    no_workspace,
+                },
+            );
             let built = aiden_chat_orchestration::generation::GenerationContextOptions {
                 context_window: model.context_window,
                 system_prompt: base.system_prompt,
+                tools: base_tools
+                    .iter()
+                    .map(|tool| aiden_chat_orchestration::generation::ContextTool::from_agent_tool(tool.as_ref()))
+                    .collect(),
                 provider_id: Some(provider_id.to_owned()),
                 model_id: Some(model_id.to_owned()),
                 retains_system_updates: aiden_chat_orchestration::generation::model_retains_system_updates(&model),
@@ -487,11 +663,18 @@ impl App {
             built
         });
         // `withRuntimeTools` (context-pressure.ts): the MCP tools this process already built for
-        // the chat's enabled, tool-offering servers, never connecting. Every Rust turn is a direct
-        // turn until codemode (plan v0.4), so they are declared as-is, capped.
-        options.tools = aiden_chat_orchestration::generation::ambient_runtime_tool_estimate(
+        // the chat's enabled, tool-offering servers, never connecting. Codemode turns (a workspace
+        // chat with its folder and access) declare codemode + tool_search instead of deferred MCP
+        // tools; other turns declare the MCP tools directly.
+        let codemode = workspace_id.is_some()
+            && folder_path.is_some()
+            && ws_record.and_then(|w| w.get("permission")).and_then(aiden_json::Value::as_str) != Some("none");
+        let extra = aiden_chat_orchestration::generation::ambient_runtime_tool_estimate_for(
+            codemode,
             &self.services.mcp.peek_built_context_tools(&mcp_server_ids),
         );
+        let names: std::collections::HashSet<String> = options.tools.iter().map(|tool| tool.name.clone()).collect();
+        options.tools.extend(extra.into_iter().filter(|tool| !names.contains(&tool.name)));
         let pressure =
             aiden_chat_orchestration::generation::project_chat_context_pressure(&messages, &options, now_ms as f64);
         Some(to_composer_pressure(pressure))
@@ -643,6 +826,13 @@ mod tests {
         assert!(app.composer_snap.show_context_meter);
         assert!(empty.static_tokens > 0.0);
         assert_eq!(empty.context_window, 32_768.0);
+        // `ambientContextOptions` counts `buildAgentTools(...)`: at least the scheduling tools.
+        let builtin = empty
+            .breakdown
+            .as_ref()
+            .and_then(|b| b.categories.iter().find(|c| c.id == "builtin-tools"))
+            .map_or(0.0, |c| c.tokens);
+        assert!(builtin > 0.0, "the estimate counts the base tool declarations: {:?}", empty.breakdown);
 
         // Persisted chat model fallback works when composer selection is temporarily empty.
         app.providers.selection.provider_id.clear();

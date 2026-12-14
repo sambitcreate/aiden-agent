@@ -21,10 +21,13 @@ use aiden_analytics::diagnostic_ref_salt::{
     DIAGNOSTIC_REF_SALT_FILE, bind_diagnostic_ref_salt_journal, diagnostic_ref_salt, forget_diagnostic_ref_salt,
 };
 use aiden_analytics::diagnostic_support::{
-    ExportOptions, MAX_CRASH_DUMP_BYTES, SupportFaults, SupportRoots, create_diagnostic_export,
-    delete_all_diagnostic_data, delete_all_diagnostic_data_with_faults, diagnostic_mode_status,
-    diagnostic_support_status, enable_local_crash_capture, prune_expired_diagnostic_crash_dumps,
-    read_diagnostic_export,
+    ExportOptions, MAX_CRASH_DUMP_BYTES, NoSupportFaults, SupportFaults, SupportRoots, create_diagnostic_export,
+    create_diagnostic_export_with_subagents, delete_all_diagnostic_data, delete_all_diagnostic_data_with_faults,
+    delete_all_diagnostic_data_with_subagents, diagnostic_mode_status, diagnostic_support_status,
+    enable_local_crash_capture, prune_expired_diagnostic_crash_dumps, read_diagnostic_export,
+};
+use aiden_analytics::subagent_diagnostics::{
+    SubagentProcessDiagnostic, SubagentRuntimeFailureRecord, SubagentRuntimeJournal,
 };
 use aiden_core::{Clock, FakeClock, RandomIds, SystemClock};
 use aiden_json::Value;
@@ -512,9 +515,8 @@ fn an_export_after_a_long_idle_period_sweeps_expired_general_fatal_and_subagent_
     journal.write_event_sync(sequenced(Level::Fatal, Area::App, "app-failed", 1));
     assert!(journal.flush(None));
 
-    // The subagent runtime journal is v0.4: Rust never reads `subagent-runtime.log`, so the
-    // expired subagent record cannot reach the bundle either.
     let subagent = fixture.logs.join("subagent-runtime.log");
+    let subagent_journal = SubagentRuntimeJournal::open(&subagent, Arc::new(FakeClock::new(first_day)));
     write_private(
         &subagent,
         "{\"at\":\"2026-08-01T00:00:00.000Z\",\"diagnosticId\":\"SA-expired\",\"providerId\":\"custom:test\",\"modelId\":\"test-model\",\"failure\":\"provider\",\"attempts\":1,\"diagnostics\":[{\"stage\":\"provider\",\"code\":\"provider_failure\"}]}\n",
@@ -529,8 +531,14 @@ fn an_export_after_a_long_idle_period_sweeps_expired_general_fatal_and_subagent_
     let destination = fixture.root.join("idle-export.json.gz");
     let mut options = fixture.export_options(&destination, false);
     options.now_ms = ninth_day;
-    let manifest =
-        create_diagnostic_export(&journal, &fixture.health(), &fixture.logs, &options).expect("an idle export");
+    let manifest = create_diagnostic_export_with_subagents(
+        &journal,
+        &fixture.health(),
+        Some(&subagent_journal),
+        &fixture.logs,
+        &options,
+    )
+    .expect("an idle export");
     let included = manifest.get("included").expect("included counts");
     assert_eq!(included.get("generalRecords").and_then(Value::as_f64), Some(0.0));
     assert_eq!(included.get("subagentRecords").and_then(Value::as_f64), Some(0.0));
@@ -641,4 +649,185 @@ fn support_deletion_preserves_new_production_journal_records_through_its_final_s
 #[test]
 fn support_deletion_preserves_new_development_journal_records_through_its_final_sweep() {
     support_deletion_preserves_new_journal_records_through_its_final_sweep(JournalProfile::Development);
+}
+
+/// ts: export is manifest-first, projects subagent identifiers, and validates its round trip
+#[test]
+fn export_is_manifest_first_projects_subagent_identifiers_and_validates_its_round_trip() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let mut input = EventInput::new(Level::Error, Area::Providers, "provider-failed");
+    input.code = Some("provider-failed");
+    journal.write_event(input);
+    assert!(journal.flush(None));
+
+    let subagent_path = fixture.logs.join("subagent-runtime.log");
+    let subagent_journal = SubagentRuntimeJournal::open_default(&subagent_path);
+    write_private(
+        &subagent_path,
+        &format!(
+            "{}\n",
+            aiden_json::to_string(&aiden_json::json!({
+                "at": "2026-08-27T12:00:00.000Z",
+                "diagnosticId": "private-diagnostic-id",
+                "runId": "private-run-id",
+                "providerId": "private-provider-id",
+                "modelId": "private-model-id",
+                "failure": "provider",
+                "attempts": 2,
+                "diagnostics": [{ "stage": "provider", "code": "provider_failure", "detail": "private detail" }]
+            }))
+        ),
+    );
+    let destination = fixture.root.join("export.json.gz");
+    let manifest = create_diagnostic_export_with_subagents(
+        &journal,
+        &fixture.health(),
+        Some(&subagent_journal),
+        &fixture.logs,
+        &fixture.export_options(&destination, false),
+    )
+    .expect("an export");
+    let included = manifest.get("included").expect("included counts");
+    assert_eq!(included.get("generalRecords").and_then(Value::as_f64), Some(2.0));
+    assert_eq!(included.get("subagentRecords").and_then(Value::as_f64), Some(1.0));
+    assert_eq!(included.get("healthDays").and_then(Value::as_f64), Some(0.0));
+    assert_eq!(included.get("crashDumps").and_then(Value::as_f64), Some(0.0));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&destination).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let bundle = read_diagnostic_export(&destination).expect("a readable export");
+    let text = aiden_json::to_string(&bundle);
+    for forbidden in
+        ["private-diagnostic-id", "private-run-id", "private-provider-id", "private-model-id", "private detail"]
+    {
+        assert!(!text.contains(forbidden), "leaked {forbidden}: {text}");
+    }
+    assert!(text.contains("provider_failure"), "{text}");
+}
+
+/// ts: export snapshots every subagent record accepted before its queue barrier
+#[test]
+fn export_snapshots_every_subagent_record_accepted_before_its_queue_barrier() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let subagent_path = fixture.logs.join("subagent-runtime.log");
+    let subagent_journal = SubagentRuntimeJournal::open_default(&subagent_path);
+    for index in 0..100 {
+        subagent_journal.write_failure(&SubagentRuntimeFailureRecord {
+            diagnostic_id: format!("SA-backlog-{index}"),
+            run_id: None,
+            generation_id: None,
+            child_id: None,
+            provider_id: "custom:test".to_owned(),
+            model_id: "test-model".to_owned(),
+            failure: "provider".to_owned(),
+            attempts: 1,
+            diagnostics: vec![SubagentProcessDiagnostic {
+                stage: "provider".to_owned(),
+                code: "provider_failure".to_owned(),
+                duration_ms: None,
+                exit_code: None,
+                provider_category: None,
+                detail: None,
+            }],
+        });
+    }
+    let destination = fixture.root.join("backlog.json.gz");
+    let mut opts = fixture.export_options(&destination, false);
+    opts.now_ms = SystemClock::new().now_ms();
+    let manifest = create_diagnostic_export_with_subagents(
+        &journal,
+        &fixture.health(),
+        Some(&subagent_journal),
+        &fixture.logs,
+        &opts,
+    )
+    .expect("backlog export");
+    assert_eq!(
+        manifest.get("included").and_then(|inc| inc.get("subagentRecords")).and_then(Value::as_f64),
+        Some(100.0)
+    );
+}
+
+/// ts: subagent export rejects open-string categorical fields
+#[test]
+fn subagent_export_rejects_open_string_categorical_fields() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let subagent_path = fixture.logs.join("subagent-runtime.log");
+    let subagent_journal = SubagentRuntimeJournal::open_default(&subagent_path);
+    let now_iso = aiden_analytics::diagnostic_contract::iso_from_ms(SystemClock::new().now_ms());
+    write_private(
+        &subagent_path,
+        &format!(
+            "{}\n",
+            aiden_json::to_string(&aiden_json::json!({
+                "at": now_iso,
+                "diagnosticId": "SA-forged",
+                "providerId": "private",
+                "modelId": "private",
+                "failure": "plaintext-private-value",
+                "attempts": 1,
+                "diagnostics": []
+            }))
+        ),
+    );
+    let destination = fixture.root.join("forged-subagent.json.gz");
+    let mut opts = fixture.export_options(&destination, false);
+    opts.now_ms = SystemClock::new().now_ms();
+    let err = create_diagnostic_export_with_subagents(
+        &journal,
+        &fixture.health(),
+        Some(&subagent_journal),
+        &fixture.logs,
+        &opts,
+    );
+    assert!(
+        err.as_ref().is_err_and(|e| e.to_string().contains("unknown record")),
+        "forged categorical failure must reject export: {err:?}"
+    );
+}
+
+/// ts: delete is ordered after already accepted subagent writes
+#[test]
+fn delete_is_ordered_after_already_accepted_subagent_writes() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let subagent_path = fixture.logs.join("subagent-runtime.log");
+    let subagent_prev = fixture.logs.join("subagent-runtime.prev.log");
+    let subagent_journal = SubagentRuntimeJournal::open_default(&subagent_path);
+    for index in 0..100 {
+        subagent_journal.write_failure(&SubagentRuntimeFailureRecord {
+            diagnostic_id: format!("SA-delete-{index}"),
+            run_id: None,
+            generation_id: None,
+            child_id: None,
+            provider_id: "custom:test".to_owned(),
+            model_id: "test-model".to_owned(),
+            failure: "policy".to_owned(),
+            attempts: 1,
+            diagnostics: vec![SubagentProcessDiagnostic {
+                stage: "runtime".to_owned(),
+                code: "unknown".to_owned(),
+                duration_ms: None,
+                exit_code: None,
+                provider_category: None,
+                detail: None,
+            }],
+        });
+    }
+    delete_all_diagnostic_data_with_subagents(
+        &journal,
+        &fixture.health(),
+        Some(&subagent_journal),
+        &fixture.roots(),
+        &NoSupportFaults,
+    )
+    .expect("delete");
+    assert!(subagent_journal.flush(None));
+    assert!(!subagent_path.exists());
+    assert!(!subagent_prev.exists());
 }

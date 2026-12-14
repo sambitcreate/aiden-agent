@@ -29,9 +29,7 @@ use aiden_mcp::discovery::{
     McpBuiltToolsMemo, McpConnectionActivity, McpRecentFailures, McpServerDiscoveryResult, Settled,
     mcp_request_deadline, mcp_server_discovery_budget_ms, merge_mcp_server_discovery, race_deadline,
 };
-use aiden_mcp::exposure::{
-    mark_mcp_tool_exposure, mcp_server_offers_tools, partition_mcp_tools, plan_mcp_server_exposure,
-};
+use aiden_mcp::exposure::{mark_mcp_tool_exposure, mcp_server_offers_tools, plan_mcp_server_exposure};
 use aiden_mcp::failure_diagnostics::{
     McpDiagnosticPhase, McpDiagnosticServer, McpDiagnosticsReporter, McpFailureReport,
 };
@@ -93,6 +91,80 @@ pub struct McpTurnTools {
     pub tools: Vec<Arc<dyn AgentTool>>,
     /// The same tools' MCP metadata (name, identity, discovery), in the same order.
     pub metadata: Vec<McpAgentTool>,
+    /// `lateMcpDiscovery`: in the workspace codemode lane, servers that were still discovering
+    /// when the admission window closed. They keep discovering and join the turn behind
+    /// codemode / tool_search as they finish (`lateDeferredTools`). `None` outside that lane.
+    pub late: Option<McpLateTurnTools>,
+}
+
+/// Each discovered tool's executable, by `(server id, tool name)`.
+type McpToolExecutables = Arc<Mutex<HashMap<(String, String), Arc<dyn AgentTool>>>>;
+
+/// `McpLateDiscovery` with each late tool's executable: the tools servers admitted after the turn
+/// started, how many servers are still discovering, and a wait for them all to settle.
+#[derive(Clone)]
+pub struct McpLateTurnTools {
+    late: aiden_mcp::discovery::McpLateDiscovery,
+    exec: McpToolExecutables,
+    exposed: Arc<Mutex<HashMap<String, Arc<dyn AgentTool>>>>,
+    shared: Arc<McpExposedTools>,
+    namespaces: Arc<Vec<(String, String)>>,
+}
+
+impl McpLateTurnTools {
+    /// `late.tools()`: the accepted late tools' MCP metadata, in completion order.
+    pub fn metadata(&self) -> Vec<McpAgentTool> {
+        self.late.tools()
+    }
+
+    /// The accepted late tools, executable and carrying their codemode/discovery/identity facts.
+    /// The same tool object is returned on every call.
+    pub fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
+        let mut out = Vec::new();
+        for tool in self.late.tools() {
+            if let Some(existing) = lock(&self.exposed).get(&tool.name) {
+                out.push(Arc::clone(existing));
+                continue;
+            }
+            let server_id = mcp_tool_server_id(&tool, |namespace| {
+                self.namespaces.iter().find(|(ns, _)| ns == namespace).map(|(_, id)| id.clone())
+            });
+            let Some(executable) = lock(&self.exec).get(&(server_id, tool.name.clone())).cloned() else { continue };
+            let exposed = self.shared.expose(executable, &tool);
+            lock(&self.exposed).insert(tool.name.clone(), Arc::clone(&exposed));
+            out.push(exposed);
+        }
+        out
+    }
+
+    /// `late.pending()`: servers still discovering.
+    pub fn pending(&self) -> usize {
+        self.late.pending()
+    }
+
+    /// `late.settled(signal)`: resolves once no server is still discovering; `signal` stops only
+    /// this wait.
+    pub fn settled(&self, signal: CancelSignal) -> BoxFuture<'static, Result<(), String>> {
+        let late = self.late.clone();
+        Box::pin(async move {
+            if signal.is_cancelled() {
+                return Err("This operation was aborted".to_owned());
+            }
+            tokio::select! {
+                result = late.settled(None) => result.map_err(|error| error.to_string()),
+                () = signal.cancelled() => Err("This operation was aborted".to_owned()),
+            }
+        })
+    }
+}
+
+/// The configured server a merged MCP tool belongs to: its identity, else its namespace.
+fn mcp_tool_server_id(tool: &McpAgentTool, by_namespace: impl Fn(&str) -> Option<String>) -> String {
+    tool.identity
+        .as_ref()
+        .map(|identity| identity.server_id.clone())
+        .or_else(|| by_namespace(&tool.discovery.as_ref()?.namespace))
+        .unwrap_or_default()
 }
 
 impl std::fmt::Debug for McpTurnTools {
@@ -116,6 +188,9 @@ pub fn mcp_context_tools(tools: &[Arc<dyn AgentTool>], metadata: &[McpAgentTool]
             let mut context = ContextTool::from_agent_tool(tool.as_ref());
             if let Some(mcp) = metadata.iter().find(|entry| entry.name == context.name) {
                 context.codemode = mcp.codemode;
+                // TS MCP agent tools carry `alwaysDeclared` themselves; the codemode-lane estimate
+                // counts only these ("Always visible" servers).
+                context.always_declared = context.always_declared || mcp.always_declared;
                 context.discovery = mcp.discovery.as_ref().map(|discovery| ContextToolDiscovery {
                     namespace: discovery.namespace.clone(),
                     label: discovery.label.clone(),
@@ -150,6 +225,9 @@ pub struct McpManager {
     admission: Arc<McpAdmissionQueue>,
     leases: McpConfigurationLeaseRegistry,
     recent_failures: Arc<McpRecentFailures>,
+    /// `markMcpToolExposure` marks the built tool object itself, so a turn, a later turn and
+    /// `peekBuiltTools` all see one object: each built tool's exposed wrapper, by its address.
+    exposed: Arc<McpExposedTools>,
     activity: Arc<McpConnectionActivity>,
     status_registry: McpLiveStatusRegistry,
     runtime: OnceLock<tokio::runtime::Runtime>,
@@ -324,6 +402,7 @@ impl McpManager {
             admission: Arc::new(McpAdmissionQueue::new()),
             leases: McpConfigurationLeaseRegistry::new(),
             recent_failures: Arc::new(McpRecentFailures::new(MCP_RECENT_FAILURE_MS, Arc::clone(&now_i64))),
+            exposed: Arc::new(McpExposedTools::default()),
             activity: Arc::new(McpConnectionActivity::new(now_i64)),
             status_registry,
             runtime: OnceLock::new(),
@@ -622,15 +701,63 @@ impl McpManager {
         codemode: bool,
         allow_provider_auth: bool,
     ) -> McpTurnTools {
+        let Some((active, naming)) = self.turn_servers(scope, disabled_ids, allow_provider_auth) else {
+            return McpTurnTools::default();
+        };
+        self.run_on_runtime(|| self.discover_turn_tools(&active, &naming, codemode))
+    }
+
+    /// `collectMcpAgentTools(servers, { deferral })` for a turn in the workspace codemode lane,
+    /// where the turn's MCP tools sit behind codemode / tool_search: the turn starts with the
+    /// servers ready within `MCP_DEFERRED_ADMISSION_WINDOW_MS` ("Always visible" servers are
+    /// declared at turn start, so the turn waits for them); the others keep discovering on the
+    /// MCP runtime and are handed over through [`McpTurnTools::late`].
+    pub fn turn_tools_deferring(
+        self: &Arc<Self>,
+        scope: Option<&[String]>,
+        disabled_ids: Option<&[String]>,
+        allow_provider_auth: bool,
+    ) -> McpTurnTools {
+        self.turn_tools_deferring_within(
+            scope,
+            disabled_ids,
+            allow_provider_auth,
+            aiden_mcp::discovery::MCP_DEFERRED_ADMISSION_WINDOW_MS,
+        )
+    }
+
+    /// [`McpManager::turn_tools_deferring`] with an explicit admission window (`deferral.windowMs`).
+    pub fn turn_tools_deferring_within(
+        self: &Arc<Self>,
+        scope: Option<&[String]>,
+        disabled_ids: Option<&[String]>,
+        allow_provider_auth: bool,
+        window_ms: u64,
+    ) -> McpTurnTools {
+        let Some((active, naming)) = self.turn_servers(scope, disabled_ids, allow_provider_auth) else {
+            return McpTurnTools::default();
+        };
+        let manager = Arc::clone(self);
+        self.run_on_runtime(move || manager.admit_turn_tools(active, naming, window_ms))
+    }
+
+    /// The servers a turn discovers and the naming set their tool prefixes are drawn against, or
+    /// `None` when the turn contacts no connector.
+    fn turn_servers(
+        &self,
+        scope: Option<&[String]>,
+        disabled_ids: Option<&[String]>,
+        allow_provider_auth: bool,
+    ) -> Option<(Vec<McpServer>, Vec<McpToolNamingServer>)> {
         // `withConfiguredMcp`: a cleanup still pending (a failed or interrupted one) finishes
         // before any connector is admitted; until it does, no connector is contacted.
         if self.reconcile_for_admission().is_err() {
-            return McpTurnTools::default();
+            return None;
         }
         let all_configured = self.configured_servers();
         let configured = without_workspace_disabled_mcp_servers(all_configured.clone(), disabled_ids);
         let Ok(selected) = selected_mcp_servers(&configured, scope) else {
-            return McpTurnTools::default();
+            return None;
         };
         let active: Vec<McpServer> = selected
             .into_iter()
@@ -638,7 +765,7 @@ impl McpManager {
             .filter(|server| server.enabled && mcp_server_offers_tools(Some(server.exposure)))
             .collect();
         if active.is_empty() {
-            return McpTurnTools::default();
+            return None;
         }
         // `configuredMcpToolNamingServers`: names are disambiguated against every configured
         // server (enabled or not, selected or not), so enabling, disabling or selecting servers
@@ -652,7 +779,7 @@ impl McpManager {
                 naming.push(McpToolNamingServer::new(server.id.clone(), server.name.clone()));
             }
         }
-        self.run_on_runtime(|| self.discover_turn_tools(&active, &naming, codemode))
+        Some((active, naming))
     }
 
     /// Inspects one configured server's live status (`mcp:status`), connecting on demand if needed.
@@ -762,7 +889,12 @@ impl McpManager {
     /// (`peekBuiltTools`). Never connects, lists or builds anything; a server whose configuration
     /// lease is no longer current (disconnect, save, credential change) has none.
     pub fn peek_built_tools(&self, server_ids: &[String]) -> Vec<Arc<dyn AgentTool>> {
-        server_ids.iter().filter_map(|id| self.built.peek(id)).flat_map(|built| built.tools.to_vec()).collect()
+        server_ids
+            .iter()
+            .filter_map(|id| self.built.peek(id))
+            .flat_map(|built| built.tools.to_vec())
+            .map(|tool| self.exposed.peek(&tool).unwrap_or(tool))
+            .collect()
     }
 
     /// [`McpManager::peek_built_tools`] as context-meter descriptors carrying each tool's MCP
@@ -837,19 +969,22 @@ impl McpManager {
                             // initialization must also keep a dead client out of the cache.
                             let closed_client = Arc::downgrade(&client);
                             let closed_cache = Arc::clone(&watch_cache);
-                            client.on_close(Arc::new(move || {
+                            let closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                                 if let Some(closed) = closed_client.upgrade() {
                                     let closed: Arc<dyn McpInventoryClient> = closed;
                                     closed_cache.forget(&closed);
                                 }
                                 on_closed();
-                            }));
+                            });
+                            client.on_close(Arc::clone(&closed));
                             let watched: Arc<dyn McpInventoryClient> = client.clone();
                             watch_cache.watch(&watched);
                             let is_current: Current =
                                 Arc::new(move || connect_lease.assert_current().is_ok() && connection_is_current());
                             deps.is_current = Some(Arc::clone(&is_current));
-                            Box::pin(async move { factory.connect(&target, &deps, &client, is_current).await })
+                            Box::pin(
+                                async move { factory.connect(&target, &deps, &client, is_current, Some(closed)).await },
+                            )
                         },
                         move |client| {
                             let forgotten: Arc<dyn McpInventoryClient> = client.clone();
@@ -1220,23 +1355,144 @@ impl McpManager {
         let merged =
             merge_mcp_server_discovery(&discovery_servers, &settled, false, Some(&on_unavailable)).unwrap_or_default();
 
-        let (declared, _deferred) = partition_mcp_tools(&merged, codemode);
+        // `collectMcpAgentTools` returns every admitted tool: Auto servers' tools carry codemode
+        // and discovery metadata, and the turn's prompt assembly (`partitionPiCodemodeTools`)
+        // defers them behind codemode / tool_search in the workspace codemode lane. Dropping them
+        // here would leave a codemode turn with no way to reach its connectors.
+        // Late admission (`admitMcpServerDiscovery`) is [`McpManager::turn_tools_deferring`]'s
+        // path; this one awaits every server within its discovery budget.
+        let _ = codemode;
         let mut turn = McpTurnTools::default();
-        for tool in declared {
-            let server_id = tool
-                .identity
-                .as_ref()
-                .map(|identity| identity.server_id.clone())
-                .or_else(|| {
-                    let namespace = tool.discovery.as_ref()?.namespace.clone();
-                    servers.iter().find(|server| mcp_namespace(&server.id) == namespace).map(|server| server.id.clone())
-                })
-                .unwrap_or_default();
+        for tool in merged {
+            let server_id = mcp_tool_server_id(&tool, |namespace| {
+                servers.iter().find(|server| mcp_namespace(&server.id) == namespace).map(|server| server.id.clone())
+            });
             if let Some(executable) = exec.remove(&(server_id, tool.name.clone())) {
-                turn.tools.push(executable);
+                turn.tools.push(self.exposed.expose(executable, &tool));
                 turn.metadata.push(tool);
             }
         }
+        turn
+    }
+
+    /// `admitMcpServerDiscovery(enabled, discover, { budgetMs, windowMs, awaitServer, onUnavailable })`:
+    /// every server discovers concurrently under its own budget on the MCP runtime. The turn takes
+    /// the servers settled once the window has passed and every "Always visible" server has
+    /// settled (or once all have); the rest keep going, and each one that finishes later is
+    /// accepted into [`McpTurnTools::late`] unless its names collide.
+    async fn admit_turn_tools(
+        self: Arc<Self>,
+        servers: Vec<McpServer>,
+        naming: Vec<McpToolNamingServer>,
+        window_ms: u64,
+    ) -> McpTurnTools {
+        let budget_ms = mcp_server_discovery_budget_ms(MCP_DISCOVERY_DEADLINES);
+        let servers = Arc::new(servers);
+        let naming = Arc::new(naming);
+        let recent: Arc<Mutex<HashSet<String>>> = Arc::default();
+        // The connection generation each discovery started under (`recordFailure(id, generation,
+        // error)`): a failure a disconnect superseded is never remembered for the replacement.
+        let started: Arc<Mutex<HashMap<String, u64>>> = Arc::default();
+        let exec: McpToolExecutables = Arc::default();
+
+        let discover = {
+            let (manager, servers, naming) = (Arc::clone(&self), Arc::clone(&servers), Arc::clone(&naming));
+            let (recent, started, exec) = (Arc::clone(&recent), Arc::clone(&started), Arc::clone(&exec));
+            move |entry: DiscoveryServer| -> McpFuture<'static, Result<McpServerDiscoveryResult, McpError>> {
+                let (manager, servers, naming) = (Arc::clone(&manager), Arc::clone(&servers), Arc::clone(&naming));
+                let (recent, started, exec) = (Arc::clone(&recent), Arc::clone(&started), Arc::clone(&exec));
+                Box::pin(async move {
+                    let Some(server) = servers.iter().find(|server| server.id == entry.name).cloned() else {
+                        return Ok(McpServerDiscoveryResult::default());
+                    };
+                    let generation = manager.clients.generation(&server.id);
+                    lock(&started).insert(server.id.clone(), generation);
+                    if manager.recent_failures.recent(&server.id, generation).is_some() {
+                        lock(&recent).insert(server.id.clone());
+                    }
+                    let tools = manager.discover_server(&server, &naming).await?;
+                    manager.recent_failures.clear(&server.id);
+                    manager.diagnostics().recovered(&McpDiagnosticServer::from(&server));
+                    let mut exec = lock(&exec);
+                    for (name, tool) in tools.exec {
+                        exec.insert((server.id.clone(), name), tool);
+                    }
+                    Ok(McpServerDiscoveryResult { tools: tools.metadata })
+                })
+            }
+        };
+        let on_unavailable: Arc<aiden_mcp::discovery::UnavailableHandler<'static>> = {
+            let (manager, servers) = (Arc::clone(&self), Arc::clone(&servers));
+            let (recent, started) = (Arc::clone(&recent), Arc::clone(&started));
+            Arc::new(move |entry: &DiscoveryServer, error: McpError| {
+                let Some(server) = servers.iter().find(|server| server.id == entry.name) else { return };
+                let diagnostic = McpDiagnosticServer::from(server);
+                if lock(&recent).contains(&server.id) {
+                    manager.diagnostics().degraded(
+                        Some(&diagnostic),
+                        &error,
+                        &McpFailureReport::new(McpDiagnosticPhase::RecentFailure),
+                    );
+                    return;
+                }
+                // A missed deadline is remembered like any failure (a later success clears it);
+                // cancellation says nothing about the server.
+                let generation = lock(&started).get(&server.id).copied();
+                if generation == Some(manager.clients.generation(&server.id))
+                    && !matches!(error.kind(), aiden_mcp::rpc::McpErrorKind::Cancelled)
+                {
+                    manager.recent_failures.record(&server.id, manager.clients.generation(&server.id), error.clone());
+                }
+                manager.diagnostics().degraded(
+                    Some(&diagnostic),
+                    &error,
+                    &McpFailureReport::new(McpDiagnosticPhase::ToolDiscovery),
+                );
+            })
+        };
+        // "Always visible" servers are declared at turn start, so the turn waits for them.
+        let await_server: Arc<aiden_mcp::discovery::AwaitServerHandler> = {
+            let servers = Arc::clone(&servers);
+            Arc::new(move |entry: &DiscoveryServer| {
+                servers.iter().find(|server| server.id == entry.name).is_some_and(|server| {
+                    aiden_mcp::exposure::mcp_server_exposure(Some(server.exposure))
+                        == aiden_mcp::exposure::McpExposure::Direct
+                })
+            })
+        };
+        let entries: Vec<DiscoveryServer> =
+            servers.iter().map(|server| DiscoveryServer::new(server.id.clone())).collect();
+        let admission = aiden_mcp::discovery::admit_mcp_server_discovery(
+            &entries,
+            discover,
+            budget_ms,
+            window_ms,
+            None,
+            Some(on_unavailable),
+            Some(await_server),
+        )
+        .await;
+
+        let namespaces: Arc<Vec<(String, String)>> =
+            Arc::new(servers.iter().map(|server| (mcp_namespace(&server.id), server.id.clone())).collect());
+        let mut turn = McpTurnTools::default();
+        for tool in admission.tools {
+            let server_id = mcp_tool_server_id(&tool, |namespace| {
+                namespaces.iter().find(|(ns, _)| ns == namespace).map(|(_, id)| id.clone())
+            });
+            let executable = lock(&exec).get(&(server_id, tool.name.clone())).cloned();
+            if let Some(executable) = executable {
+                turn.tools.push(self.exposed.expose(executable, &tool));
+                turn.metadata.push(tool);
+            }
+        }
+        turn.late = Some(McpLateTurnTools {
+            late: admission.late,
+            exec,
+            exposed: Arc::default(),
+            shared: Arc::clone(&self.exposed),
+            namespaces,
+        });
         turn
     }
 
@@ -1306,7 +1562,7 @@ impl McpManager {
                 &server.id,
                 move |client, connection_is_current| {
                     deps.is_current = Some(Arc::clone(&connection_is_current));
-                    Box::pin(async move { factory.connect(&target, &deps, &client, connection_is_current).await })
+                    Box::pin(async move { factory.connect(&target, &deps, &client, connection_is_current, None).await })
                 },
                 Arc::new(|| true),
             )
@@ -1409,9 +1665,15 @@ impl TransportFactory {
         deps: &ManagerCredentialDeps,
         client: &Arc<McpClient>,
         is_current: Current,
+        on_terminal_failure: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<(), McpError> {
         let resolved = resolve_mcp_connection_credentials(server, deps).await.map_err(McpError::io)?;
         let transport = self.make_transport(&resolved, is_current)?;
+        // `makeTransport(..., { onTerminalFailure: closed })`: a proven session loss releases the
+        // cached client at once, before the transport finishes closing.
+        if let Some(on_terminal_failure) = on_terminal_failure {
+            transport.set_terminal_failure_listener(on_terminal_failure);
+        }
         client.connect(transport).await
     }
 }
@@ -1637,6 +1899,148 @@ fn cancel_on(signal: CancelSignal) -> (AbortSignal, tokio::task::JoinHandle<()>)
         abort_for_cancel.abort(McpError::cancelled("The tool call was aborted."));
     });
     (abort, task)
+}
+
+/// Each built MCP tool's [`ExposedMcpAgentTool`], keyed by the built tool's address. An entry holds
+/// its built tool, so the address is never reused while the entry lives; entries whose built tool
+/// nothing else holds any more are dropped on the next insert.
+#[derive(Default)]
+struct McpExposedTools(Mutex<HashMap<usize, McpExposedTool>>);
+
+struct McpExposedTool {
+    built: Arc<dyn AgentTool>,
+    codemode: bool,
+    always_declared: bool,
+    exposed: Arc<dyn AgentTool>,
+}
+
+impl McpExposedTools {
+    fn address(tool: &Arc<dyn AgentTool>) -> usize {
+        Arc::as_ptr(tool).cast::<()>() as usize
+    }
+
+    /// The exposed wrapper a turn built for `built`, if any.
+    fn peek(&self, built: &Arc<dyn AgentTool>) -> Option<Arc<dyn AgentTool>> {
+        lock(&self.0).get(&Self::address(built)).map(|entry| Arc::clone(&entry.exposed))
+    }
+
+    /// `markMcpToolExposure(tool, exposure)`: the same object for the same built tool and exposure.
+    fn expose(&self, built: Arc<dyn AgentTool>, metadata: &McpAgentTool) -> Arc<dyn AgentTool> {
+        let mut entries = lock(&self.0);
+        let address = Self::address(&built);
+        if let Some(entry) = entries.get(&address)
+            && entry.codemode == metadata.codemode
+            && entry.always_declared == metadata.always_declared
+        {
+            return Arc::clone(&entry.exposed);
+        }
+        entries.retain(|_, entry| Arc::strong_count(&entry.built) > 1);
+        let exposed: Arc<dyn AgentTool> = Arc::new(ExposedMcpAgentTool::new(Arc::clone(&built), metadata));
+        entries.insert(
+            address,
+            McpExposedTool {
+                built,
+                codemode: metadata.codemode,
+                always_declared: metadata.always_declared,
+                exposed: Arc::clone(&exposed),
+            },
+        );
+        exposed
+    }
+}
+
+/// A turn's MCP tool with the exposure facts `markMcpToolExposure` puts on the TS tool object
+/// (`codemode`, `alwaysDeclared`, `discovery`, the MCP identity), so the harness's
+/// `partitionPiCodemodeTools`, `tool_search` and codemode see an Auto server's tools as deferred and
+/// a Direct server's as always declared.
+struct ExposedMcpAgentTool {
+    inner: Arc<dyn AgentTool>,
+    codemode: bool,
+    always_declared: bool,
+    discovery: Option<aiden_agent_core::ToolDiscoveryMetadata>,
+    identity: Option<(String, String)>,
+}
+
+impl ExposedMcpAgentTool {
+    fn new(inner: Arc<dyn AgentTool>, metadata: &McpAgentTool) -> Self {
+        Self {
+            inner,
+            codemode: metadata.codemode,
+            always_declared: metadata.always_declared,
+            discovery: metadata.discovery.as_ref().map(|discovery| aiden_agent_core::ToolDiscoveryMetadata {
+                namespace: discovery.namespace.clone(),
+                label: discovery.label.clone(),
+                alias: discovery.alias.clone(),
+                description: discovery.description.clone(),
+                instructions: discovery.instructions.clone(),
+            }),
+            identity: metadata
+                .identity
+                .as_ref()
+                .map(|identity| (identity.server_id.clone(), identity.tool_name.clone())),
+        }
+    }
+}
+
+#[async_trait]
+impl AgentTool for ExposedMcpAgentTool {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn label(&self) -> &str {
+        self.inner.label()
+    }
+
+    fn description(&self) -> &str {
+        self.inner.description()
+    }
+
+    fn parameters(&self) -> &Value {
+        self.inner.parameters()
+    }
+
+    fn execution_mode(&self) -> Option<aiden_tools::seam::ExecutionMode> {
+        self.inner.execution_mode()
+    }
+
+    fn replay(&self) -> Option<aiden_tools::seam::ReplayPolicy> {
+        self.inner.replay()
+    }
+
+    fn output_schema(&self) -> Option<&Value> {
+        self.inner.output_schema()
+    }
+
+    fn codemode(&self) -> Option<bool> {
+        if self.codemode { Some(true) } else { self.inner.codemode() }
+    }
+
+    fn always_declared(&self) -> bool {
+        self.always_declared || self.inner.always_declared()
+    }
+
+    fn discovery(&self) -> Option<aiden_agent_core::ToolDiscoveryMetadata> {
+        self.discovery.clone().or_else(|| self.inner.discovery())
+    }
+
+    fn mcp_identity(&self) -> Option<(String, String)> {
+        self.identity.clone().or_else(|| self.inner.mcp_identity())
+    }
+
+    fn prepare_arguments(&self, arguments: &Object) -> Option<Object> {
+        self.inner.prepare_arguments(arguments)
+    }
+
+    async fn execute(
+        &self,
+        tool_call_id: &str,
+        arguments: Object,
+        signal: CancelSignal,
+        updates: ToolUpdates,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        self.inner.execute(tool_call_id, arguments, signal, updates).await
+    }
 }
 
 #[async_trait]

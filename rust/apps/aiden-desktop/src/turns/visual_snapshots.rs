@@ -1,26 +1,35 @@
 //! Offscreen snapshots of a reply's visuals for phones (`main/services/visual-snapshot-main.ts`
 //! over the ported `visual-snapshot-core` queue): each settled reply with visuals queues one job;
-//! the queue's worker draws each native (`render_ui`) visual through a headless Rune runtime
-//! (`aiden_feature_transcript::visuals::native_visual_snapshot`: light tokens, no caption, 720 pt
-//! column or 1024 pt wide inside a 16 pt canvas padding) and stores the PNGs as reserved
-//! `visualSnapshots` attachments on the message. Nothing shows a window.
-//!
-//! HTML (`render_artifact`) visuals get no snapshot in v0.3: drawing guest HTML needs the browser
-//! surface the plan schedules for v0.4 ("browser (CEF sidecar on explicit use), artifacts"). A
-//! capture that returns nothing stores nothing, exactly as the TS queue does for a failed capture.
+//! native (`render_ui`) visuals draw through a headless Rune runtime
+//! (`aiden_feature_transcript::visuals::native_visual_snapshot`), and HTML (`render_artifact`)
+//! visuals build the offline guest document (`wrap_generative_ui_html` + inlined host libraries,
+//! zero network) and capture through [`aiden_browser::engine::BrowserService::engine`] (the CEF
+//! sidecar protocol on explicit use). Nothing shows a window.
 
 use std::io::Cursor;
 use std::sync::Arc;
 
+use aiden_browser::engine::{BrowserService, HtmlSnapshotRequest};
+use aiden_browser::ui_state::referenced_library;
+use aiden_chats::generative_ui_store::GenerativeUiArtifactStore;
 use aiden_chats::store::ChatStore;
+use aiden_genui_core::generative_ui::GENERATIVE_UI_KIT_LIB;
+use aiden_genui_core::host_libraries::{generative_ui_library_directory, load_generative_ui_host_libraries_in};
+use aiden_genui_core::html::{GenerativeUiWrapOptions, inline_generative_ui_host_libraries, wrap_generative_ui_html};
 use aiden_genui_core::snapshot_core::{
-    CapturedImage, SnapshotAttachment, SnapshotVisual, VISUAL_SNAPSHOT_TIMEOUT_MS, VisualSnapshotQueue,
-    snapshot_attachment,
+    CancelSignal, CapturedImage, SnapshotAttachment, SnapshotVisual, VISUAL_SNAPSHOT_TIMEOUT_MS, VisualSnapshotJob,
+    VisualSnapshotQueue, snapshot_attachment,
 };
 use aiden_json::{Value, json};
 
 /// `MAX_PNG_BYTES`: a larger capture is stored as JPEG (quality 88) instead.
 const MAX_PNG_BYTES: usize = 2 * 1024 * 1024;
+/// Standard inline visual column width in CSS pixels.
+const STANDARD_COLUMN_WIDTH: u32 = 720;
+/// Wide inline visual column width in CSS pixels.
+const WIDE_COLUMN_WIDTH: u32 = 1024;
+/// Outer canvas padding on each side in CSS pixels (`16px`).
+const CANVAS_PADDING: u32 = 16;
 
 /// The message images a snapshot may show, decoded for drawing (`attachments` in the TS job, which
 /// the snapshot page turns into `<img>` sources). An image that does not decode is left out, so its
@@ -54,11 +63,8 @@ fn snapshot_pictures(attachments: &[SnapshotAttachment]) -> Vec<(aiden_protocol:
         .collect()
 }
 
-/// Draws one queued visual; `None` stores nothing for it.
-fn capture(visual: &SnapshotVisual) -> Option<CapturedImage> {
-    let SnapshotVisual::Ui { visual, attachments, .. } = visual else { return None };
-    let pixels = aiden_feature_transcript::visuals::native_visual_snapshot(visual, &snapshot_pictures(attachments))?;
-    let image = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba)?;
+fn encode_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<CapturedImage> {
+    let image = image::RgbaImage::from_raw(width, height, rgba)?;
     let mut png = Vec::new();
     image.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
     if png.len() <= MAX_PNG_BYTES {
@@ -70,10 +76,71 @@ fn capture(visual: &SnapshotVisual) -> Option<CapturedImage> {
     Some(CapturedImage { bytes: jpeg, mime_type: "image/jpeg" })
 }
 
+fn capture_html(
+    visual_id: &str,
+    title: &str,
+    layout: Option<&str>,
+    signal: &CancelSignal,
+    job: &VisualSnapshotJob,
+    artifacts: &GenerativeUiArtifactStore,
+    browser: &BrowserService,
+) -> Option<CapturedImage> {
+    if signal.is_aborted() {
+        return None;
+    }
+    let html = artifacts.html_for(&job.chat_id, visual_id).ok().flatten()?;
+    let wrap_opts = GenerativeUiWrapOptions { inline: true, bridge_nonce: None, still_image: true };
+    let wrapped = wrap_generative_ui_html(&html, title, None, &wrap_opts).ok()?;
+    let libs = load_generative_ui_host_libraries_in(&generative_ui_library_directory()).unwrap_or_default();
+    let guest_html = inline_generative_ui_host_libraries(&wrapped, &libs, |lib| {
+        lib == GENERATIVE_UI_KIT_LIB || (referenced_library(&html, lib) && libs.contains_key(lib))
+    })
+    .ok()?;
+    if signal.is_aborted() {
+        return None;
+    }
+    let column_width = if layout == Some("wide") { WIDE_COLUMN_WIDTH } else { STANDARD_COLUMN_WIDTH };
+    let request = HtmlSnapshotRequest {
+        guest_html,
+        column_width,
+        padding: CANVAS_PADDING,
+        timeout_ms: VISUAL_SNAPSHOT_TIMEOUT_MS,
+    };
+    let captured = browser.engine().capture_html_snapshot(&request).ok()?;
+    if signal.is_aborted() {
+        return None;
+    }
+    Some(CapturedImage { bytes: captured.png, mime_type: "image/png" })
+}
+
+/// Draws one queued visual; `None` stores nothing for it.
+fn capture(
+    visual: &SnapshotVisual,
+    signal: &CancelSignal,
+    job: &VisualSnapshotJob,
+    artifacts: &GenerativeUiArtifactStore,
+    browser: &BrowserService,
+) -> Option<CapturedImage> {
+    match visual {
+        SnapshotVisual::Ui { visual, attachments, .. } => {
+            let pixels =
+                aiden_feature_transcript::visuals::native_visual_snapshot(visual, &snapshot_pictures(attachments))?;
+            encode_rgba(pixels.width, pixels.height, pixels.rgba)
+        }
+        SnapshotVisual::Html { visual_id, title, layout } => {
+            capture_html(visual_id, title, layout.as_deref(), signal, job, artifacts, browser)
+        }
+    }
+}
+
 /// The desktop's snapshot queue, storing into `chats`.
-pub fn queue(chats: Arc<ChatStore>) -> VisualSnapshotQueue {
+pub fn queue(
+    chats: Arc<ChatStore>,
+    artifacts: Arc<GenerativeUiArtifactStore>,
+    browser: Arc<BrowserService>,
+) -> VisualSnapshotQueue {
     VisualSnapshotQueue::new(
-        |visual, _signal, _job| capture(visual),
+        move |visual, signal, job| capture(visual, signal, job, &artifacts, &browser),
         move |chat_id, message_id, snapshots| {
             let entries: Vec<(String, Value)> = snapshots
                 .iter()

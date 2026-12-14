@@ -274,6 +274,12 @@
                                     },
                                     {
                                       "role": "button",
+                                      "name": "Show Browser",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
                                       "name": "Show Files",
                                       "states": [],
                                       "children": []

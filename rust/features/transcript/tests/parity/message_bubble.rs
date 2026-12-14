@@ -666,3 +666,268 @@ fn a_forks_summary_card_sits_after_its_last_copied_message() {
     assert!(card_top > top_of(&h, "Copied answer"), "card after copied answer");
     assert!(card_top < top_of(&h, "New question in the fork"), "card before new fork question");
 }
+
+/// ts: user messages render read-only grabbed element chips and filter linked grab thumbnails from MessageAttachments
+#[test]
+fn user_messages_render_read_only_grabbed_element_chips_and_filter_linked_grab_thumbnails_from_message_attachments() {
+    use aiden_feature_transcript::attachments::partition_message_attachments;
+    use aiden_protocol::Attachment;
+
+    let thumb_val = png_attachment("grab-thumb_el-hero");
+    let photo_val = png_attachment("user-photo-1");
+    let thumb: Attachment = serde_json::from_value(thumb_val.clone()).unwrap();
+    let photo: Attachment = serde_json::from_value(photo_val.clone()).unwrap();
+
+    let att_slice = [thumb, photo];
+    let partitioned = partition_message_attachments(&att_slice);
+    let image_ids: Vec<&str> = partitioned.images.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(image_ids, vec!["user-photo-1"], "grab-thumb_* is omitted from generic image attachment partitioning");
+
+    let element = json!({
+        "version": 1,
+        "id": "el-hero",
+        "label": "<LandingHeroClient />",
+        "framework": "react",
+        "componentName": "LandingHeroClient",
+        "tagName": "section",
+        "selector": "main > section.hero",
+        "htmlSnippet": "<section></section>",
+        "boundingBox": { "x": 0, "y": 0, "width": 640, "height": 240 },
+        "pageUrl": "http://localhost:3000/",
+        "thumbnailAttachmentId": "grab-thumb_el-hero",
+        "capturedAt": 1
+    });
+
+    let mut fake = FakeHost::new(
+        "chat-1",
+        messages(json!([{
+            "id": "m",
+            "role": "user",
+            "content": "Tighten the spacing here.",
+            "attachments": [thumb_val, photo_val],
+            "grabbedElements": [element],
+            "createdAt": 1
+        }])),
+    );
+    fake.images.insert("grab-thumb_el-hero".to_owned(), Some(solid_image(4, 4)));
+    fake.images.insert("user-photo-1".to_owned(), Some(solid_image(4, 4)));
+    let mut h = Harness::mount(Bubble { host: fake, show_copy: true }, bubble_view, (900.0, 1200.0), false);
+    h.update(|_, _| {});
+
+    assert!(h.by_key("message:m-grabbed-element-chip-el-hero").is_some(), "chip renders");
+    let rendered = bubble_text(&h);
+    assert!(rendered.contains("<LandingHeroClient />"), "{rendered}");
+    assert!(
+        !h.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.contains("remove"))),
+        "transcript chip is read-only"
+    );
+    assert!(
+        h.by_key("message:m-attachment-grab-thumb_el-hero-preview").is_none(),
+        "linked thumbnail does not duplicate as photo card"
+    );
+    assert!(h.by_key("message:m-attachment-user-photo-1-preview").is_some(), "ordinary user photo stays visible");
+}
+
+fn html_artifact_item(media_id: &str, id: &str) -> aiden_feature_transcript::host::HtmlVisualItem {
+    aiden_feature_transcript::host::HtmlVisualItem {
+        id: id.to_owned(),
+        title: "Dependencies".to_owned(),
+        media_id: media_id.to_owned(),
+        size: 12,
+    }
+}
+
+fn html_artifact_json(media_id: &str, id: &str) -> Value {
+    json!({
+        "version": 1,
+        "kind": "html",
+        "id": id,
+        "title": "Dependencies",
+        "mimeType": "text/html",
+        "size": 12,
+        "mediaId": media_id
+    })
+}
+
+fn count_html_artifact_cards(h: &H, media_id: &str) -> usize {
+    let tag = format!("data-html-artifact={media_id}");
+    h.elements().into_iter().filter(|e| e.description.as_deref() == Some(tag.as_str())).count()
+}
+
+/// ts: HTML artifacts render a sandboxed frame chrome before preview loads
+#[test]
+fn html_artifacts_render_sandboxed_frame_chrome_before_preview_loads() {
+    let msgs = messages(json!([{
+        "id": "assistant-html",
+        "role": "assistant",
+        "content": "",
+        "createdAt": 1,
+        "htmlArtifacts": [html_artifact_json("media-1", "html-1")]
+    }]));
+    let h = mount(FakeHost::new("chat-html", msgs));
+    assert_eq!(count_html_artifact_cards(&h, "media-1"), 1);
+    let txt = all_text(&h);
+    assert!(txt.contains("Dependencies"), "{txt}");
+    assert!(txt.contains("Loading visualization"), "{txt}");
+    assert!(!txt.contains("<iframe") && !txt.contains("allow-same-origin") && !txt.contains("<p>hello"), "{txt}");
+}
+
+/// ts: the handoff window keeps exactly one live HTML artifact card
+#[test]
+fn handoff_window_keeps_exactly_one_live_html_artifact_card() {
+    let msgs = messages(json!([{
+        "id": "assistant-html",
+        "role": "assistant",
+        "content": "Done.",
+        "createdAt": 1,
+        "htmlArtifacts": [html_artifact_json("media-1", "html-1")]
+    }]));
+    let mut fake = FakeHost::new("chat-html", msgs);
+    fake.snapshot.streaming_text = Some("Done.".to_owned());
+    fake.snapshot.streaming_html_artifacts = vec![html_artifact_item("media-1", "html-1")];
+    let h = mount(fake);
+    assert_eq!(count_html_artifact_cards(&h, "media-1"), 1);
+}
+
+/// ts: HTML artifact reconciliation keeps one stable transcript key across handoff
+#[test]
+fn html_artifact_reconciliation_keeps_one_stable_transcript_key_across_handoff() {
+    use aiden_feature_transcript::visuals::html_artifact_transcript_plan;
+
+    let live = html_artifact_item("media-1", "html-live");
+    let persisted = messages(json!([{
+        "id": "assistant-html",
+        "role": "assistant",
+        "content": "Done.",
+        "createdAt": 1,
+        "htmlArtifacts": [html_artifact_json("media-1", "html-persisted")]
+    }]));
+
+    let live_only = html_artifact_transcript_plan(&[], std::slice::from_ref(&live), true);
+    let during_handoff = html_artifact_transcript_plan(&persisted, std::slice::from_ref(&live), true);
+    let persisted_only = html_artifact_transcript_plan(&persisted, &[], false);
+
+    assert_eq!(
+        [live_only[0].key.as_str(), during_handoff[0].key.as_str(), persisted_only[0].key.as_str()],
+        ["html:media-1", "html:media-1", "html:media-1"]
+    );
+    assert_eq!(during_handoff.len(), 1);
+    assert_eq!(during_handoff[0].source, "live");
+    assert_eq!(during_handoff[0].artifact.id, "html-live");
+    assert_eq!(live_only[0].anchor, "streaming");
+    assert_eq!(persisted_only[0].anchor, "message:assistant-html");
+}
+
+/// ts: a same-title replace keeps one card and the persisted copy returns after handoff
+#[test]
+fn same_title_replace_keeps_one_card_and_persisted_copy_returns_after_handoff() {
+    let during_msgs = messages(json!([{
+        "id": "assistant-html",
+        "role": "assistant",
+        "content": "Done.",
+        "createdAt": 1,
+        "htmlArtifacts": [html_artifact_json("media-1", "html-1")]
+    }]));
+    let mut during = FakeHost::new("chat-html", during_msgs);
+    during.snapshot.streaming_text = Some("Done.".to_owned());
+    during.snapshot.streaming_html_artifacts = vec![html_artifact_item("media-1", "html-2")];
+    let h_during = mount(during);
+    assert_eq!(count_html_artifact_cards(&h_during, "media-1"), 1);
+
+    let after_msgs = messages(json!([{
+        "id": "assistant-html",
+        "role": "assistant",
+        "content": "Done.",
+        "createdAt": 1,
+        "htmlArtifacts": [html_artifact_json("media-1", "html-2")]
+    }]));
+    let h_after = mount(FakeHost::new("chat-html", after_msgs));
+    assert_eq!(count_html_artifact_cards(&h_after, "media-1"), 1);
+}
+
+/// ts: a placed HTML artifact renders between the prose around its tool call
+#[test]
+fn placed_html_artifact_renders_between_prose_around_its_tool_call() {
+    let render_step = json!({
+        "id": "tool-1",
+        "order": 0,
+        "kind": "tool",
+        "toolCallId": "call-1",
+        "toolName": "render_artifact",
+        "label": "Render artifact",
+        "status": "completed",
+        "startedAt": 1,
+        "updatedAt": 2,
+        "finishedAt": 2,
+        "contentOffset": "Before chart.".len()
+    });
+    let base_msg = |placed: bool| {
+        let mut msg = json!({
+            "id": "assistant-placed",
+            "role": "assistant",
+            "content": "Before chart. After chart.",
+            "createdAt": 1,
+            "timeline": {
+                "version": 3,
+                "generationId": "generation-1",
+                "status": "completed",
+                "startedAt": 1,
+                "finishedAt": 2,
+                "steps": [render_step]
+            },
+            "htmlArtifacts": [html_artifact_json("media-placed", "html-placed")]
+        });
+        if placed {
+            msg["htmlArtifactPlacements"] = json!([{ "mediaId": "media-placed", "toolCallId": "call-1" }]);
+        }
+        messages(json!([msg]))
+    };
+
+    let h_placed = mount(FakeHost::new("chat-html", base_msg(true)));
+    assert_eq!(count_html_artifact_cards(&h_placed, "media-placed"), 1);
+    let before_y = top_of(&h_placed, "Before chart.");
+    let frame_y = h_placed.by_key("html-artifact-media-placed").expect("placed frame").info.rect[1];
+    let after_y = top_of(&h_placed, "After chart.");
+    assert!(frame_y > before_y && frame_y < after_y, "before={before_y} frame={frame_y} after={after_y}");
+
+    let h_legacy = mount(FakeHost::new("chat-html", base_msg(false)));
+    assert_eq!(count_html_artifact_cards(&h_legacy, "media-placed"), 1);
+    let legacy_frame_y = h_legacy.by_key("html-artifact-media-placed").expect("legacy frame").info.rect[1];
+    let legacy_after_y = top_of(&h_legacy, "After chart.");
+    assert!(legacy_frame_y > legacy_after_y, "frame={legacy_frame_y} after={legacy_after_y}");
+}
+
+/// ts: an in-flight render_artifact call stays at its tool row
+#[test]
+fn in_flight_render_artifact_call_stays_at_its_tool_row() {
+    let mut fake = FakeHost::new("chat-html", Vec::new());
+    fake.snapshot.streaming_text = Some(String::new());
+    fake.snapshot.timeline = Some(timeline(json!({
+        "version": 3,
+        "generationId": "generation-1",
+        "status": "running",
+        "startedAt": 1,
+        "steps": [{
+            "id": "tool-1",
+            "order": 0,
+            "kind": "tool",
+            "toolCallId": "call-1",
+            "toolName": "render_artifact",
+            "label": "Render artifact",
+            "status": "pending",
+            "startedAt": 1,
+            "updatedAt": 1
+        }]
+    })));
+    let h = mount(fake);
+    assert!(
+        h.elements().iter().any(|e| e.label.as_deref() == Some("Preparing Render artifact")
+            || e.text.as_deref().is_some_and(|t| t.contains("Render artifact"))),
+        "expected pending render_artifact tool row, got: {:?}",
+        h.elements().iter().filter_map(|e| e.label.as_deref().or(e.text.as_deref())).collect::<Vec<_>>()
+    );
+    assert!(
+        !h.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.contains("reasoning"))),
+        "must not render as a reasoning surface"
+    );
+}

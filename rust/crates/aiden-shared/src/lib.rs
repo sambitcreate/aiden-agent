@@ -10,8 +10,11 @@
 pub mod assistant_turn_stats;
 pub mod attachment_contract;
 pub mod bot_routine_thinking;
+pub mod browser_element_grab;
 pub mod chat_row_state;
+pub mod child_chats;
 pub mod command_reading;
+pub mod follow_through;
 pub mod generation_thinking;
 pub mod google_provider;
 pub mod js;

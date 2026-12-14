@@ -6,4 +6,5 @@
 mod code_block;
 mod markdown_math;
 mod support;
+mod svg_fence_preview;
 mod syntax_highlight;

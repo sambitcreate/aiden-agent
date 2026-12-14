@@ -371,6 +371,10 @@ pub struct Model {
     pub sampling_params: Option<Object>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampling_params_by_thinking_level: Option<Object>,
+    /// `promptCache`: the provider's documented cache lifetimes in seconds (`{ short, long }`),
+    /// read by [`crate::prompt_cache_lifetimes::prompt_cache_ttl_ms`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache: Option<crate::prompt_cache_lifetimes::PromptCacheConfig>,
 }
 
 impl Model {

@@ -35,7 +35,7 @@ use aiden_compaction::branch_summary::{
 use aiden_compaction::session_store::PiCompactionSessionStore;
 use aiden_compaction::{AccountedSummaryRuntime, SummaryRuntimePort};
 use aiden_core::{Clock, IdSource};
-use aiden_generation_core::messages::{NoGrabbedElements, PiModelRef, chat_message_to_pi_message};
+use aiden_generation_core::messages::{PiModelRef, StandardGrabbedElements, chat_message_to_pi_message};
 use aiden_json::{Object, Value};
 use aiden_pi_ai::{AssistantMessage, Model};
 use aiden_protocol::ChatMessage;
@@ -288,7 +288,7 @@ fn visible_entries(visible: &[Value], model: &Model) -> Vec<SessionEntry> {
     let mut entries = Vec::with_capacity(messages.len());
     let mut parent: Option<String> = None;
     for message in &messages {
-        let value = chat_message_to_pi_message(message, &model, false, None, &NoGrabbedElements);
+        let value = chat_message_to_pi_message(message, &model, false, None, &StandardGrabbedElements);
         let Ok(pi) = aiden_json::from_value::<AgentMessage>(value) else { continue };
         let id = format!("fork-summary-visible-{}", message.id);
         entries.push(SessionEntry {

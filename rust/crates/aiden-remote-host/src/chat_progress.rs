@@ -19,6 +19,10 @@ use aiden_remote_proto::{Capability, ErrorCode};
 use indexmap::IndexMap;
 use tokio::sync::watch;
 
+use crate::chat_progress_agents::{
+    AgentProgressPorts, AgentRosterProjectionOptions, ParsedRunSnapshot, build_roster_value, decode_agent_list,
+    mint_public_id, project_pending_questions, validate_roster,
+};
 use crate::chat_progress_authorize::AuthorizedProgressChat;
 use crate::error::{HostError, HostResult, ServiceError};
 use crate::host_runs::iso;
@@ -35,6 +39,7 @@ pub const PROGRESS_RETRY_AFTER_SECONDS: u64 = 5;
 pub const PROGRESS_HEARTBEAT_MS: u64 = 15_000;
 
 const TASK_UPDATE: &str = "task_update";
+const AGENTS_UPDATE: &str = "agents_update";
 const APP_CONTROLS_CHANGED: &str = "app_controls_changed";
 
 type AuthorizeFn =
@@ -92,6 +97,8 @@ pub struct StreamState {
     device_id: String,
     chat_id: String,
     tasks: bool,
+    agents: bool,
+    agent_options: AgentRosterProjectionOptions,
     controls: bool,
     /// Snapshot revisions this stream delivered, per event type.
     sent: Mutex<HashMap<String, u64>>,
@@ -254,9 +261,10 @@ impl ProgressCursor for ProgressStream {
     }
 }
 
-/// `AidenRemoteChatProgressService` (task and app-controls projections).
+/// `AidenRemoteChatProgressService` (task, agent roster and app-controls projections).
 pub struct ChatProgressService {
     ports: ChatProgressPorts,
+    agent_ports: AgentProgressPorts,
     epoch: String,
     revision: Mutex<u64>,
     versions: Mutex<IndexMap<String, Version>>,
@@ -276,6 +284,7 @@ impl ChatProgressService {
     pub fn new(ports: ChatProgressPorts, epoch: impl Into<String>) -> Self {
         Self {
             ports,
+            agent_ports: AgentProgressPorts::default(),
             epoch: epoch.into(),
             revision: Mutex::new(0),
             versions: Mutex::new(IndexMap::new()),
@@ -283,6 +292,40 @@ impl ChatProgressService {
             cursors: Mutex::new(IndexMap::new()),
             streams: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Attach optional delegated-agent roster/control/question/workflow ports.
+    pub fn with_agent_ports(mut self, agent_ports: AgentProgressPorts) -> Self {
+        self.agent_ports = agent_ports;
+        self
+    }
+
+    /// Deterministic Mac-scoped public identifier (`publicId`).
+    pub fn public_id(&self, kind: &str, chat_id: &str, private_id: &str) -> String {
+        mint_public_id(&self.ports.instance_id, kind, chat_id, private_id)
+    }
+
+    /// `supportsAgentInterrupt`.
+    pub fn supports_agent_interrupt(&self) -> bool {
+        self.agent_ports.stop_agent.is_some()
+    }
+
+    /// `supportsAgentControl`.
+    pub fn supports_agent_control(&self) -> bool {
+        self.agent_ports.steer_agent.is_some()
+            || self.agent_ports.retry_agent.is_some()
+            || self.agent_ports.detach_agent.is_some()
+            || self.agent_ports.discard_agent_worktree.is_some()
+    }
+
+    /// `supportsAgentQuestions`.
+    pub fn supports_agent_questions(&self) -> bool {
+        self.agent_ports.read_agent_questions.is_some() && self.agent_ports.answer_agent_question.is_some()
+    }
+
+    /// `supportsWorkflowResume`.
+    pub fn supports_workflow_resume(&self) -> bool {
+        self.agent_ports.resume_workflow.is_some()
     }
 
     /// This process's epoch (`epoch`).
@@ -384,6 +427,415 @@ impl ChatProgressService {
         }
     }
 
+    /// `agentRoster(deviceId, chatId, turnId?, options?)`.
+    pub async fn agent_roster(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        turn_id: Option<&str>,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let version_key = format!("agents:{chat_id}:{}{}", turn_id.unwrap_or("current"), options.version_suffix());
+        loop {
+            let ticket = self.ports.events.revision(chat_id);
+            let chat = (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsRead).await?;
+            let raw_runs = if let Some(ref read_agents) = self.agent_ports.read_agents {
+                read_agents(chat_id.to_owned()).await?
+            } else {
+                crate::chat_progress_agents::AgentSnapshotList::Untrusted(Vec::new())
+            };
+            let raw_questions = if options.include_questions
+                && let Some(ref read_q) = self.agent_ports.read_agent_questions
+            {
+                read_q(chat_id.to_owned()).await?
+            } else {
+                Vec::new()
+            };
+            let pending_questions = project_pending_questions(&self.ports.instance_id, chat_id, &raw_questions);
+            let decoded = decode_agent_list(&raw_runs);
+            let invalid = decoded.iter().any(|opt| match opt {
+                None => true,
+                Some(run) => run.chat_id != chat_id,
+            });
+            if invalid {
+                let mut value = Object::new();
+                value.insert("version", 1.into());
+                value.insert("chatId", chat_id.into());
+                value.insert("availability", "unavailable".into());
+                value.insert("unavailableReason", "invalid_snapshot".into());
+                value.insert("agents", Value::Array(Vec::new()));
+                (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsRead).await?;
+                if ticket != self.ports.events.revision(chat_id) {
+                    continue;
+                }
+                let mut wire = Value::Object(value);
+                let version = self.version(&version_key, &wire);
+                if let Some(obj) = wire.as_object_mut() {
+                    for (k, v) in version {
+                        obj.insert(k, v);
+                    }
+                }
+                validate_roster(&wire)?;
+                return Ok(wire);
+            }
+            let snapshots: Vec<ParsedRunSnapshot> = decoded.into_iter().flatten().collect();
+            let active = self.ports.events.current(chat_id);
+            let mut wire = build_roster_value(
+                &self.ports.instance_id,
+                chat_id,
+                turn_id,
+                active.as_ref().map(|a| a.generation_id.as_str()),
+                chat.latest_generation_id.as_deref(),
+                self.agent_ports.public_turn_id.as_ref(),
+                &snapshots,
+                &pending_questions,
+                options,
+            )?;
+            (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsRead).await?;
+            if ticket != self.ports.events.revision(chat_id) {
+                continue;
+            }
+            let version = self.version(&version_key, &wire);
+            if let Some(obj) = wire.as_object_mut() {
+                for (k, v) in version {
+                    obj.insert(k, v);
+                }
+            }
+            validate_roster(&wire)?;
+            return Ok(wire);
+        }
+    }
+
+    async fn resolve_owned_target_agent(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<ParsedRunSnapshot> {
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsRead).await?;
+        let raw_runs = if let Some(ref read_agents) = self.agent_ports.read_agents {
+            read_agents(chat_id.to_owned()).await?
+        } else {
+            crate::chat_progress_agents::AgentSnapshotList::Untrusted(Vec::new())
+        };
+        let decoded = decode_agent_list(&raw_runs);
+        let target = decoded
+            .into_iter()
+            .flatten()
+            .find(|run| run.chat_id == chat_id && self.public_id("agent", chat_id, &run.run_id) == agent_id);
+        let Some(target) = target else {
+            return Err(HostError::service(ErrorCode::NotFound, "This agent is unavailable.", 404));
+        };
+        let is_bg = target.version == 2 && target.execution == "background";
+        if is_bg && !options.include_background {
+            return Err(HostError::service(ErrorCode::NotFound, "This agent is unavailable.", 404));
+        }
+        Ok(target)
+    }
+
+    /// `interruptAgent(deviceId, chatId, agentId, options?)`.
+    pub async fn interrupt_agent(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let Some(ref stop_agent) = self.agent_ports.stop_agent else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        let target = self.resolve_owned_target_agent(device_id, chat_id, agent_id, options).await?;
+        let is_bg = target.version == 2 && target.execution == "background";
+        let active = self.ports.events.current(chat_id);
+        let live = !aiden_remote_proto::agent_roster::CHAT_AGENT_TERMINAL_STATES.contains(&target.state.as_str())
+            && (active.as_ref().is_some_and(|a| a.generation_id == target.generation_id) || is_bg);
+        if live {
+            if target.version != 2 {
+                return Err(HostError::service(
+                    ErrorCode::OperationStale,
+                    "This agent cannot be stopped from this device.",
+                    409,
+                ));
+            }
+            (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsRead).await?;
+            let handled = stop_agent(chat_id.to_owned(), target.run_id.clone()).await.unwrap_or(false);
+            if !handled {
+                return Err(HostError::service(
+                    ErrorCode::OperationStale,
+                    "This agent is no longer controllable. Refresh and try again.",
+                    409,
+                ));
+            }
+        }
+        self.agent_roster(device_id, chat_id, None, options).await
+    }
+
+    /// `steerAgent(deviceId, chatId, agentId, instruction, options?)`.
+    pub async fn steer_agent(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        instruction: &str,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let Some(ref steer_agent) = self.agent_ports.steer_agent else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        let target = self.resolve_owned_target_agent(device_id, chat_id, agent_id, options).await?;
+        let is_bg = target.version == 2 && target.execution == "background";
+        let active = self.ports.events.current(chat_id);
+        let live = !aiden_remote_proto::agent_roster::CHAT_AGENT_TERMINAL_STATES.contains(&target.state.as_str())
+            && (active.as_ref().is_some_and(|a| a.generation_id == target.generation_id) || is_bg);
+        if !live || target.version != 2 {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This agent is no longer active to steer. Refresh and try again.",
+                409,
+            ));
+        }
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsControlV1).await?;
+        let handled =
+            steer_agent(chat_id.to_owned(), target.run_id.clone(), instruction.to_owned()).await.unwrap_or(false);
+        if !handled {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This agent could not be steered. Refresh and try again.",
+                409,
+            ));
+        }
+        self.agent_roster(device_id, chat_id, None, options).await
+    }
+
+    /// `retryAgent(deviceId, chatId, agentId, options?)`.
+    pub async fn retry_agent(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let Some(ref retry_agent) = self.agent_ports.retry_agent else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        let target = self.resolve_owned_target_agent(device_id, chat_id, agent_id, options).await?;
+        if target.version != 2
+            || !aiden_remote_proto::agent_roster::CHAT_AGENT_TERMINAL_STATES.contains(&target.state.as_str())
+        {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "Only finished agents can be run again. Refresh and try again.",
+                409,
+            ));
+        }
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsControlV1).await?;
+        let handled = retry_agent(chat_id.to_owned(), target.run_id.clone()).await.unwrap_or(false);
+        if !handled {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This agent could not be run again. Refresh and try again.",
+                409,
+            ));
+        }
+        self.agent_roster(device_id, chat_id, None, options).await
+    }
+
+    /// `detachAgent(deviceId, chatId, agentId, options?)`.
+    pub async fn detach_agent(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let Some(ref detach_agent) = self.agent_ports.detach_agent else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        if !options.include_background {
+            return Err(HostError::service(
+                ErrorCode::CapabilityDenied,
+                "Detaching an agent to the background requires agents:background-v1.",
+                403,
+            ));
+        }
+        let target = self.resolve_owned_target_agent(device_id, chat_id, agent_id, options).await?;
+        let active = self.ports.events.current(chat_id);
+        let detachable = target.version == 2
+            && target.execution == "foreground"
+            && target.depth == 1
+            && target.parent_run_id.is_none()
+            && target.context == "fresh"
+            && !aiden_remote_proto::agent_roster::CHAT_AGENT_TERMINAL_STATES.contains(&target.state.as_str())
+            && active.as_ref().is_some_and(|a| a.generation_id == target.generation_id);
+        if !detachable {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "Only active foreground helpers can be detached to the background.",
+                409,
+            ));
+        }
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsControlV1).await?;
+        let handled = detach_agent(chat_id.to_owned(), target.run_id.clone()).await.unwrap_or(false);
+        if !handled {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This agent could not be detached to the background. Refresh and try again.",
+                409,
+            ));
+        }
+        self.agent_roster(device_id, chat_id, None, options).await
+    }
+
+    /// `discardAgentWorktree(deviceId, chatId, agentId, confirmed, options?)`.
+    pub async fn discard_agent_worktree(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        confirmed: bool,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let Some(ref discard) = self.agent_ports.discard_agent_worktree else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        if !options.include_worktrees {
+            return Err(HostError::service(
+                ErrorCode::CapabilityDenied,
+                "Discarding a worktree requires agents:worktrees.",
+                403,
+            ));
+        }
+        if !confirmed {
+            return Err(HostError::service(
+                ErrorCode::InvalidRequest,
+                "Discarding a worktree requires explicit confirmation.",
+                400,
+            ));
+        }
+        let target = self.resolve_owned_target_agent(device_id, chat_id, agent_id, options).await?;
+        let disposition = target.worktree_summary.as_ref().map(|w| w.disposition.as_str());
+        if target.version != 2
+            || !aiden_remote_proto::agent_roster::CHAT_AGENT_TERMINAL_STATES.contains(&target.state.as_str())
+            || !matches!(disposition, Some("retained_dirty" | "retained_commits"))
+        {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This agent does not have a retained worktree to discard.",
+                409,
+            ));
+        }
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsControlV1).await?;
+        let handled = discard(chat_id.to_owned(), target.run_id.clone(), true).await.unwrap_or(false);
+        if !handled {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This worktree could not be discarded. Refresh and try again.",
+                409,
+            ));
+        }
+        self.agent_roster(device_id, chat_id, None, options).await
+    }
+
+    /// `answerAgentQuestion(deviceId, chatId, agentId, questionId, reply, options?)`.
+    pub async fn answer_agent_question(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        agent_id: &str,
+        question_id: &str,
+        reply: &str,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let (Some(read_q), Some(answer_q)) =
+            (&self.agent_ports.read_agent_questions, &self.agent_ports.answer_agent_question)
+        else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsQuestionsV1).await?;
+        let target = self.resolve_owned_target_agent(device_id, chat_id, agent_id, options).await?;
+        if target.version != 2
+            || aiden_remote_proto::agent_roster::CHAT_AGENT_TERMINAL_STATES.contains(&target.state.as_str())
+        {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This question is no longer waiting for an answer. Refresh and try again.",
+                409,
+            ));
+        }
+        let pending_questions = read_q(chat_id.to_owned()).await?;
+        let pending = pending_questions.into_iter().find(|entry| {
+            entry.chat_id == chat_id
+                && entry.workspace_id == target.workspace_id
+                && entry.run_id == target.run_id
+                && self.public_id("question", chat_id, &entry.escalation_id) == question_id
+        });
+        let Some(pending) = pending else {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This question is no longer waiting for an answer. Refresh and try again.",
+                409,
+            ));
+        };
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsQuestionsV1).await?;
+        let handled =
+            answer_q(chat_id.to_owned(), target.run_id.clone(), pending.escalation_id.clone(), reply.to_owned())
+                .await
+                .unwrap_or(false);
+        if !handled {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This question has already been answered or expired. Refresh and try again.",
+                409,
+            ));
+        }
+        self.agent_roster(device_id, chat_id, None, options).await
+    }
+
+    /// `resumeWorkflow(deviceId, chatId, publicWorkflowId, options?)`.
+    pub async fn resume_workflow(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        public_workflow_id: &str,
+        options: AgentRosterProjectionOptions,
+    ) -> HostResult<Value> {
+        let Some(ref resume_wf) = self.agent_ports.resume_workflow else {
+            return Err(HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404));
+        };
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsWorkflowResumeV1).await?;
+        let raw_runs = if let Some(ref read_agents) = self.agent_ports.read_agents {
+            read_agents(chat_id.to_owned()).await?
+        } else {
+            crate::chat_progress_agents::AgentSnapshotList::Untrusted(Vec::new())
+        };
+        let decoded = decode_agent_list(&raw_runs);
+        let matched_wf_id = decoded.into_iter().flatten().find_map(|run| {
+            if run.version == 2
+                && run.chat_id == chat_id
+                && let Some(ref wf) = run.workflow
+                && self.public_id("workflow", chat_id, &wf.workflow_id) == public_workflow_id
+            {
+                Some(wf.workflow_id.clone())
+            } else {
+                None
+            }
+        });
+        let Some(real_workflow_id) = matched_wf_id else {
+            return Err(HostError::service(ErrorCode::NotFound, "This workflow is unavailable in this chat.", 404));
+        };
+        (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AgentsWorkflowResumeV1).await?;
+        let handled = resume_wf(chat_id.to_owned(), real_workflow_id).await.unwrap_or(false);
+        if !handled {
+            return Err(HostError::service(
+                ErrorCode::OperationStale,
+                "This workflow could not be resumed. Refresh and try again.",
+                409,
+            ));
+        }
+        self.agent_roster(device_id, chat_id, None, options).await
+    }
+
     /// `openEvents(deviceId, chatId, grants, after, epoch?)`.
     pub async fn open_events(
         self: &Arc<Self>,
@@ -393,14 +845,17 @@ impl ChatProgressService {
         after: u64,
         epoch: Option<&str>,
     ) -> HostResult<ProgressStream> {
-        let observes_controls =
+        let mut observes_controls =
             grants.contains(&Capability::AppControlsRead) && self.ports.app_controls_enabled.is_some();
         if observes_controls {
             match (self.ports.authorize)(device_id.to_owned(), chat_id.to_owned(), Capability::AppControlsRead).await {
                 Ok(_) => {}
                 Err(error)
                     if matches!(error.code(), Some(ErrorCode::NotFound | ErrorCode::CapabilityDenied))
-                        && (grants.contains(&Capability::TasksRead) || grants.contains(&Capability::AgentsRead)) => {}
+                        && (grants.contains(&Capability::TasksRead) || grants.contains(&Capability::AgentsRead)) =>
+                {
+                    observes_controls = false;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -459,9 +914,9 @@ impl ChatProgressService {
         let state = Arc::new(StreamState {
             device_id: device_id.to_owned(),
             chat_id: chat_id.to_owned(),
-            // The roster projection needs the v0.4 subagent-run model; only a host that serves it
-            // advertises `agents:read`, and it never reaches this port.
             tasks: grants.contains(&Capability::TasksRead),
+            agents: grants.contains(&Capability::AgentsRead),
+            agent_options: AgentRosterProjectionOptions::from_grants(grants),
             controls: observes_controls,
             sent: Mutex::new(sent),
             pending: Mutex::new(IndexMap::new()),
@@ -561,6 +1016,10 @@ impl ChatProgressService {
             let snapshot = self.task_snapshot(&state.device_id, &state.chat_id).await?;
             offer(state, TASK_UPDATE, snapshot);
         }
+        if state.agents {
+            let roster = self.agent_roster(&state.device_id, &state.chat_id, None, state.agent_options).await?;
+            offer(state, AGENTS_UPDATE, roster);
+        }
         if state.controls {
             self.authorize_controls(&state.device_id, &state.chat_id).await?;
             let mut snapshot = Object::new();
@@ -574,6 +1033,9 @@ impl ChatProgressService {
     async fn revalidate(&self, state: &StreamState) -> HostResult<()> {
         if state.tasks {
             (self.ports.authorize)(state.device_id.clone(), state.chat_id.clone(), Capability::TasksRead).await?;
+        }
+        if state.agents {
+            (self.ports.authorize)(state.device_id.clone(), state.chat_id.clone(), Capability::AgentsRead).await?;
         }
         if state.controls {
             self.authorize_controls(&state.device_id, &state.chat_id).await?;

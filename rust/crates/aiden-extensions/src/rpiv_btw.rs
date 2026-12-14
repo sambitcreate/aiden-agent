@@ -8,9 +8,13 @@ use std::time::Duration;
 
 use aiden_agent_core::{AgentMessage, CancelSignal};
 use aiden_agent_runtime::harness_context::{GenerationContextOptions, compact_generation_context};
+use aiden_agent_runtime::side_call_prefix::{
+    SideCallContinuationOptions, SideCallContinuationRequestOptions, SideCallPrefix, one_off_call_options,
+    side_call_continuation, side_call_model_key,
+};
 use aiden_pi_ai::{
-    AssistantMessage, AssistantMessageEvent, Content, Message, MessageContent, Model, StopReason, TextContent,
-    TranscriptContext, Usage, UserMessage,
+    AssistantMessage, AssistantMessageEvent, Content, Context, Message, MessageContent, Model, SimpleStreamOptions,
+    StopReason, TextContent, TranscriptContext, Usage, UserMessage,
 };
 use async_trait::async_trait;
 use tokio::sync::{Notify, mpsc};
@@ -164,6 +168,19 @@ pub struct BtwChatMessage {
     pub hook_blocked: bool,
     /// Timestamp (ms).
     pub created_at: f64,
+    /// The assistant reply's `pi` identity (`timestamp`, `provider`, `model`), when saved.
+    pub pi: Option<BtwReplyIdentity>,
+}
+
+/// The identity of a saved assistant reply (`message.pi.timestamp/provider/model`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BtwReplyIdentity {
+    /// `pi.timestamp`.
+    pub timestamp: f64,
+    /// `pi.provider`.
+    pub provider: String,
+    /// `pi.model`.
+    pub model: String,
 }
 
 /// `completedVisibleContext`.
@@ -290,6 +307,7 @@ pub fn build_btw_context(input: BuildBtwContextInput<'_>) -> BuildBtwContextOutp
             provider_id: Some(input.model.provider.clone()),
             model_id: Some(input.model.id.clone()),
             retains_system_updates: false,
+            ..GenerationContextOptions::default()
         },
     );
     let messages: Vec<Message> = transformed
@@ -565,14 +583,41 @@ pub type BtwStreamFn = Arc<
     dyn Fn(&Model, TranscriptContext, CancelSignal) -> mpsc::UnboundedReceiver<AssistantMessageEvent> + Send + Sync,
 >;
 
+/// One BTW request with its stream options (`streamSimple(model, context, options)`): the whole
+/// normalized context (system head and tool declarations included) and the options a
+/// continuation replays (`cacheRetention: "short"`, `disableContinuation`) or a one-off sends
+/// (`cacheRetention: "none"`).
+#[derive(Debug, Clone)]
+pub struct BtwRequest {
+    /// The request's messages, sent as is.
+    pub messages: Vec<Message>,
+    /// The request's options.
+    pub options: SideCallContinuationRequestOptions,
+    /// Cancellation.
+    pub signal: CancelSignal,
+}
+
+/// Starts one [`BtwRequest`]. An `Err` is a dispatch that threw before any event.
+pub type BtwRequestFn =
+    Arc<dyn Fn(&Model, BtwRequest) -> Result<mpsc::UnboundedReceiver<AssistantMessageEvent>, String> + Send + Sync>;
+
 /// Resolved provider/model runtime for a BTW call.
 pub struct BtwResolvedRuntime {
     /// Provider id.
     pub provider_id: String,
     /// Resolved Pi model.
     pub model: Model,
-    /// Stream producer.
+    /// Stream producer for an isolated request without stream options (a runtime with no
+    /// [`BtwResolvedRuntime::request_fn`]).
     pub stream_fn: BtwStreamFn,
+    /// `runtime.apiKey`: the side question's own credentials.
+    pub api_key: Option<String>,
+    /// `runtime.headers`.
+    pub headers: Vec<(String, Option<String>)>,
+    /// `runtime.streams.streamSimple` with its options. When set, every request goes through it
+    /// and a side question may continue the chat's cached prefix; without it only the isolated
+    /// request is sent.
+    pub request_fn: Option<BtwRequestFn>,
 }
 
 /// `BtwServiceDependencies`.
@@ -598,6 +643,35 @@ pub trait BtwServiceDependencies: Send + Sync {
     fn before_thread_access(&self, _chat_id: &str) -> Result<(), String> {
         Ok(())
     }
+    /// `parentPrefix(chatId)`: the chat's last foreground request while its prompt cache is
+    /// live. A side question continues it when it still matches the chat and the model. The
+    /// ledger hands it out only while every memory fact it states is still approved.
+    async fn parent_prefix(&self, _chat_id: &str) -> Option<SideCallPrefix> {
+        None
+    }
+}
+
+/// `continuablePrefix(prefix, chat, runtime)`: the parent prefix a side question may continue:
+/// the same model, and a reply that is still the chat's latest message, so no later turn, edit
+/// or compaction is missing from it.
+fn continuable_prefix(prefix: Option<SideCallPrefix>, chat: &BtwChatSnapshot, model: &Model) -> Option<SideCallPrefix> {
+    let prefix = prefix?;
+    if prefix.conversation_id != chat.id || prefix.model_key != side_call_model_key(model) {
+        return None;
+    }
+    let last = chat.messages.last()?;
+    if last.role != "assistant" {
+        return None;
+    }
+    let pi = last.pi.as_ref()?;
+    let reply = &prefix.response;
+    (pi.timestamp == reply.timestamp && pi.provider == reply.provider && pi.model == reply.model).then_some(prefix)
+}
+
+/// `BtwAttempt`.
+enum BtwAttempt {
+    Continuation(Box<SideCallPrefix>),
+    Isolated { retry: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -862,18 +936,106 @@ async fn run_btw_task(
             context_trimmed: false,
         });
 
+        // A side question on a live parent prefix reads the parent's cache. Any failure there
+        // falls back to the isolated, tool-free request.
+        let prefix = match runtime.request_fn {
+            Some(_) => continuable_prefix(deps.parent_prefix(&chat.id).await, &latest, &runtime.model),
+            None => None,
+        };
+        let mut attempts: Vec<BtwAttempt> = Vec::with_capacity(3);
+        if let Some(prefix) = prefix {
+            attempts.push(BtwAttempt::Continuation(Box::new(prefix)));
+        }
+        attempts.push(BtwAttempt::Isolated { retry: false });
+        attempts.push(BtwAttempt::Isolated { retry: true });
+        // `Math.min(4_096, runtime.model.maxTokens)`.
+        let max_tokens = runtime.model.max_tokens.min(4_096.0);
+        let record_failure = |status: &'static str| BtwUsageRecord {
+            source: "btw",
+            provider_id: runtime.provider_id.clone(),
+            model_id: runtime.model.id.clone(),
+            status,
+            total_tokens: None,
+        };
+
         let mut final_response: Option<AssistantMessage> = None;
-        for retry in [false, true] {
-            let built = build_btw_context(BuildBtwContextInput {
-                branch: &branch,
-                history: &history,
-                question: &question,
-                model: &runtime.model,
-                retry,
-            });
-            context_trimmed |= built.trimmed;
-            let ctx = TranscriptContext { messages: built.messages };
-            let mut stream = (runtime.stream_fn)(&runtime.model, ctx, signal.clone());
+        for attempt in attempts {
+            let continuation = matches!(attempt, BtwAttempt::Continuation(_));
+            let started = match (&attempt, &runtime.request_fn) {
+                (BtwAttempt::Continuation(prefix), Some(request_fn)) => {
+                    let request = side_call_continuation(
+                        prefix,
+                        &[btw_continuation_prompt(&history, &question)],
+                        &SideCallContinuationOptions {
+                            api_key: runtime.api_key.clone(),
+                            headers: runtime.headers.clone(),
+                            max_tokens: Some(max_tokens),
+                            max_retries: Some(0),
+                            timeout_ms: Some(BTW_TIMEOUT_MS as f64),
+                            ..SideCallContinuationOptions::default()
+                        },
+                    );
+                    request_fn(
+                        &runtime.model,
+                        BtwRequest { messages: request.messages, options: request.options, signal: signal.clone() },
+                    )
+                }
+                (BtwAttempt::Isolated { retry }, request_fn) => {
+                    let built = build_btw_context(BuildBtwContextInput {
+                        branch: &branch,
+                        history: &history,
+                        question: &question,
+                        model: &runtime.model,
+                        retry: *retry,
+                    });
+                    context_trimmed |= built.trimmed;
+                    match request_fn {
+                        Some(request_fn) => {
+                            let messages: Vec<Message> =
+                                built.messages.into_iter().filter(|m| !matches!(m, Message::System(_))).collect();
+                            let context = aiden_pi_ai::transcript::normalize_context(&Context {
+                                system_prompt: Some(BTW_SYSTEM_PROMPT.to_owned()),
+                                messages,
+                                tools: Some(Vec::new()),
+                            });
+                            let options = SideCallContinuationRequestOptions {
+                                stream: one_off_call_options(SimpleStreamOptions {
+                                    api_key: runtime.api_key.clone(),
+                                    headers: runtime.headers.clone(),
+                                    max_tokens: Some(max_tokens),
+                                    ..SimpleStreamOptions::default()
+                                }),
+                                max_retries: Some(0),
+                                timeout_ms: Some(BTW_TIMEOUT_MS as f64),
+                                ..SideCallContinuationRequestOptions::default()
+                            };
+                            request_fn(
+                                &runtime.model,
+                                BtwRequest { messages: context, options, signal: signal.clone() },
+                            )
+                        }
+                        None => Ok((runtime.stream_fn)(
+                            &runtime.model,
+                            TranscriptContext { messages: built.messages },
+                            signal.clone(),
+                        )),
+                    }
+                }
+                (BtwAttempt::Continuation(_), None) => continue,
+            };
+            let mut stream = match started {
+                Ok(stream) => stream,
+                Err(error) => {
+                    deps.record_usage(record_failure(if signal.is_cancelled() { "cancelled" } else { "failed" }))
+                        .await
+                        .ok();
+                    if !continuation || signal.is_cancelled() {
+                        return Err(error);
+                    }
+                    publish(BtwEventPayload::Reset);
+                    continue;
+                }
+            };
             let mut streamed = String::new();
             let mut aborted_output_bound = false;
             let mut terminal_msg: Option<AssistantMessage> = None;
@@ -910,31 +1072,20 @@ async fn run_btw_task(
             }
 
             if aborted_output_bound || signal.is_cancelled() {
-                deps.record_usage(BtwUsageRecord {
-                    source: "btw",
-                    provider_id: runtime.provider_id.clone(),
-                    model_id: runtime.model.id.clone(),
-                    status: "cancelled",
-                    total_tokens: None,
-                })
-                .await
-                .ok();
+                deps.record_usage(record_failure("cancelled")).await.ok();
                 return Err("Side question cancelled.".to_owned());
             }
 
             let resp = match terminal_msg {
                 Some(r) => r,
                 None => {
-                    deps.record_usage(BtwUsageRecord {
-                        source: "btw",
-                        provider_id: runtime.provider_id.clone(),
-                        model_id: runtime.model.id.clone(),
-                        status: "failed",
-                        total_tokens: None,
-                    })
-                    .await
-                    .ok();
-                    return Err("Provider side question failed.".to_owned());
+                    // The stream ended without a reply (a rejected `stream.result()`).
+                    deps.record_usage(record_failure("failed")).await.ok();
+                    if !continuation {
+                        return Err("Provider side question failed.".to_owned());
+                    }
+                    publish(BtwEventPayload::Reset);
+                    continue;
                 }
             };
             deps.record_usage(BtwUsageRecord {
@@ -951,7 +1102,18 @@ async fn run_btw_task(
             .await
             .ok();
 
-            if !retry
+            if continuation {
+                if !matches!(resp.stop_reason, StopReason::Error | StopReason::Aborted)
+                    && !assistant_text(&resp).trim().is_empty()
+                {
+                    final_response = Some(resp);
+                    break;
+                }
+                // The side panel drops the continuation's partial answer.
+                publish(BtwEventPayload::Reset);
+                continue;
+            }
+            if matches!(attempt, BtwAttempt::Isolated { retry: false })
                 && resp.stop_reason == StopReason::Error
                 && resp.error_message.as_deref().is_some_and(|m| m.to_ascii_lowercase().contains("context"))
             {

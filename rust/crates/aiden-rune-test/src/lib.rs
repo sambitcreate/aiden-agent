@@ -16,7 +16,19 @@ pub use harness::{FileDialogCall, Harness, Node, RENDER_SCALE, Snap};
 pub use keys::parse_chord;
 
 /// The repository root (`rust/crates/aiden-rune-test/../../..`).
+///
+/// Prefers the checkout of the test that is running (cargo sets `CARGO_MANIFEST_DIR` for test
+/// processes): `env!` is fixed when this crate compiles, and two copies of the workspace that
+/// share one target directory share this crate's build too, so a build from another copy would
+/// otherwise point every golden at that copy's references.
 pub fn repo_root() -> std::path::PathBuf {
+    let runtime = aiden_core::EnvSnapshot::capture(["CARGO_MANIFEST_DIR"]);
+    if let Some(dir) = runtime.get("CARGO_MANIFEST_DIR")
+        && let Some(root) =
+            std::path::Path::new(dir).ancestors().find(|p| p.join("rust/tools/reference-shots").is_dir())
+    {
+        return root.to_path_buf();
+    }
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     here.ancestors().nth(3).map_or_else(|| here.to_path_buf(), std::path::Path::to_path_buf)
 }

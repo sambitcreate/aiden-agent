@@ -140,6 +140,13 @@ pub struct ChatRow<S> {
     pub mark_time: f64,
     /// A generated-title reveal playing in this row (TS `GeneratedTitleReveal`).
     pub reveal: Option<crate::top_bar_presence::TitleReveal>,
+    /// A paired computer's chat: its host label and whether the host is offline (TS `remote`).
+    pub remote: Option<(String, bool)>,
+}
+
+/// TS `remoteHostMarkerLabel`.
+pub fn remote_host_marker_label(host_label: &str, stale: bool) -> String {
+    if stale { format!("On {host_label}, offline") } else { format!("On {host_label}") }
 }
 
 impl<S: 'static> ChatRow<S> {
@@ -170,6 +177,7 @@ impl<S: 'static> ChatRow<S> {
             on_focus_within: None,
             mark_time: 0.0,
             reveal: None,
+            remote: None,
         }
     }
 
@@ -208,6 +216,21 @@ impl<S: 'static> ChatRow<S> {
             name.extend(labels);
             trailing = trailing.child(ctx);
         }
+        if let Some((host_label, stale)) = &self.remote {
+            // TS `RemoteHostMarker`: a soft globe, `role="img"` named "On {host}" (", offline").
+            let label = crate::chat_row::remote_host_marker_label(host_label, *stale);
+            name.push(label.clone());
+            trailing = trailing.child(
+                el().key(format!("{key}-remote"))
+                    .role("img")
+                    .label(label.clone())
+                    .help(label)
+                    .size(20.0, 20.0)
+                    .items_center()
+                    .justify_center()
+                    .child(icon(&lucide::GLOBE, 14.0).color(p.text3).a11y_hidden()),
+            );
+        }
         if let Some((st, labels)) = status {
             name.extend(labels);
             trailing = trailing.child(st);
@@ -228,7 +251,8 @@ impl<S: 'static> ChatRow<S> {
         .into_iter()
         .flatten()
         .collect();
-        let title_ink = p.text;
+        // A paired computer's chat reads secondary while its host is offline (TS `remote.stale`).
+        let title_ink = if self.remote.as_ref().is_some_and(|(_, stale)| *stale) { p.text2 } else { p.text };
         let title_el = if let Some(reveal) = &self.reveal {
             // TS plays `GeneratedTitleReveal` in the renamed chat's sidebar row, not the header.
             crate::top_bar_presence::title_reveal_text(reveal, look.t.regular, title_ink, look.reduced)

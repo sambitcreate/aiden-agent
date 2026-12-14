@@ -415,6 +415,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+static NEXT_EPOCH_ID: AtomicU64 = AtomicU64::new(0);
+
+type RunWakeSubscriber = (u64, String, Arc<dyn Fn() + Send + Sync>);
+
 /// `hostRunRegistry`: the bounded journal of every run.
 pub struct HostRunRegistry {
     options: HostRunOptions,
@@ -422,6 +426,7 @@ pub struct HostRunRegistry {
     epoch: String,
     version: watch::Sender<u64>,
     listeners: Arc<Mutex<Vec<(u64, RunChangeListener)>>>,
+    subscribers: Arc<Mutex<Vec<RunWakeSubscriber>>>,
     next_listener: AtomicU64,
 }
 
@@ -598,7 +603,10 @@ impl HostRunRegistry {
     /// A new registry.
     pub fn new(options: HostRunOptions) -> Self {
         let now = (options.now)();
-        let epoch = options.epoch.clone().unwrap_or_else(|| format!("epoch-{}", iso(now)));
+        let epoch = options.epoch.clone().unwrap_or_else(|| {
+            let seq = NEXT_EPOCH_ID.fetch_add(1, Ordering::SeqCst) + 1;
+            format!("epoch-{seq}-{}", iso(now))
+        });
         Self {
             options,
             state: Mutex::new(State {
@@ -610,6 +618,7 @@ impl HostRunRegistry {
             epoch,
             version: watch::channel(0).0,
             listeners: Arc::default(),
+            subscribers: Arc::default(),
             next_listener: AtomicU64::new(0),
         }
     }
@@ -673,10 +682,15 @@ impl HostRunRegistry {
         let pending =
             PendingEvent { r#type: "run_started".to_owned(), payload: pending, terminal: false, outcome: None };
         let mut state = lock(&self.state);
-        self.append(&mut state, &mut run, &pending, now);
+        let evicted = self.append(&mut state, &mut run, &pending, now);
         state.runs.insert(run_id.to_owned(), run);
         drop(state);
+        for summary in evicted {
+            self.wake_run(&summary.run_id);
+            self.notify_summary(&summary, true);
+        }
         self.notify_change(run_id, false);
+        self.wake_run(run_id);
     }
 
     /// `publish(runId, channel, rawPayload)`.
@@ -755,13 +769,17 @@ impl HostRunRegistry {
             run.prompt_raised_at.insert(id.clone(), now);
         }
         let attention = approval_id.is_some() || question_id.is_some();
-        let changed = self.commit(&mut state, &mut run, &pending, attention, now);
+        let (changed, evicted) = self.commit(&mut state, &mut run, &pending, attention, now);
         state.runs.insert(run_id.to_owned(), run);
         drop(state);
+        for summary in evicted {
+            self.wake_run(&summary.run_id);
+            self.notify_summary(&summary, true);
+        }
         if changed {
             self.notify_change(run_id, false);
         }
-        self.wake();
+        self.wake_run(run_id);
     }
 
     fn approval_event(&self, payload: &Object, approval_id: &str) -> PendingEvent {
@@ -843,13 +861,17 @@ impl HostRunRegistry {
                 payload.insert("decision", decision.into());
             }
             let pending = PendingEvent { r#type: "approval_resolved".into(), payload, terminal: false, outcome: None };
-            let changed = commit_locked(self, &mut state, &mut run, &pending, true, now);
+            let (changed, evicted) = commit_locked(self, &mut state, &mut run, &pending, true, now);
             state.runs.insert(run_id.clone(), run);
             drop(state);
+            for summary in evicted {
+                self.wake_run(&summary.run_id);
+                self.notify_summary(&summary, true);
+            }
             if changed {
                 self.notify_change(&run_id, false);
             }
-            self.wake();
+            self.wake_run(&run_id);
             return;
         }
         let Some(index) = run.pending_question_ids.iter().position(|pending| pending == id) else {
@@ -868,13 +890,17 @@ impl HostRunRegistry {
             payload.insert("outcome", outcome.into());
         }
         let pending = PendingEvent { r#type: "question_resolved".into(), payload, terminal: false, outcome: None };
-        let changed = commit_locked(self, &mut state, &mut run, &pending, true, now);
+        let (changed, evicted) = commit_locked(self, &mut state, &mut run, &pending, true, now);
         state.runs.insert(run_id.clone(), run);
         drop(state);
+        for summary in evicted {
+            self.wake_run(&summary.run_id);
+            self.notify_summary(&summary, true);
+        }
         if changed {
             self.notify_change(&run_id, false);
         }
-        self.wake();
+        self.wake_run(&run_id);
     }
 
     /// `runForPrompt(id)`.
@@ -922,11 +948,15 @@ impl HostRunRegistry {
         payload.insert("message", "The run ended without reporting an outcome.".into());
         let pending =
             PendingEvent { r#type: "error".into(), payload, terminal: true, outcome: Some(HostRunState::Failed) };
-        commit_locked(self, &mut state, &mut run, &pending, true, now);
+        let (_, evicted) = commit_locked(self, &mut state, &mut run, &pending, true, now);
         state.runs.insert(run_id.to_owned(), run);
         drop(state);
+        for summary in evicted {
+            self.wake_run(&summary.run_id);
+            self.notify_summary(&summary, true);
+        }
         self.notify_change(run_id, false);
-        self.wake();
+        self.wake_run(run_id);
     }
 
     /// `summary(runId)`.
@@ -1029,15 +1059,14 @@ impl HostRunRegistry {
         self.version.subscribe()
     }
 
-    /// `subscribe(runId, wake)`: returns the unsubscribe.
-    pub fn subscribe(&self, _run_id: &str, wake: Arc<dyn Fn() + Send + Sync>) -> Box<dyn FnOnce() + Send> {
-        let mut receiver = self.version.subscribe();
-        let handle = tokio::spawn(async move {
-            while receiver.changed().await.is_ok() {
-                wake();
-            }
-        });
-        Box::new(move || handle.abort())
+    /// `subscribe(runId, wake)`: returns the unsubscribe. Wakes synchronously per append for `run_id`.
+    pub fn subscribe(&self, run_id: &str, wake: Arc<dyn Fn() + Send + Sync>) -> Box<dyn FnOnce() + Send> {
+        let id = self.next_listener.fetch_add(1, Ordering::SeqCst);
+        lock(&self.subscribers).push((id, run_id.to_owned(), wake));
+        let subscribers = Arc::clone(&self.subscribers);
+        Box::new(move || {
+            lock(&subscribers).retain(|(sub_id, _, _)| *sub_id != id);
+        })
     }
 
     /// `onChange(listener)`: returns the unsubscribe.
@@ -1054,13 +1083,29 @@ impl HostRunRegistry {
         self.version.send_modify(|version| *version += 1);
     }
 
+    fn wake_run(&self, run_id: &str) {
+        self.wake();
+        let subs: Vec<Arc<dyn Fn() + Send + Sync>> = lock(&self.subscribers)
+            .iter()
+            .filter(|(_, target, _)| target == run_id)
+            .map(|(_, _, wake)| Arc::clone(wake))
+            .collect();
+        for wake in subs {
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wake())));
+        }
+    }
+
+    fn notify_summary(&self, summary: &HostRunSummary, removed: bool) {
+        let listeners: Vec<_> = lock(&self.listeners).iter().map(|(_, listener)| Arc::clone(listener)).collect();
+        for listener in listeners {
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener(summary, removed))));
+        }
+    }
+
     fn notify_change(&self, run_id: &str, removed: bool) {
         let summary = lock(&self.state).runs.get(run_id).map(summarize);
         let Some(summary) = summary else { return };
-        let listeners: Vec<_> = lock(&self.listeners).iter().map(|(_, listener)| Arc::clone(listener)).collect();
-        for listener in listeners {
-            listener(&summary, removed);
-        }
+        self.notify_summary(&summary, removed);
     }
 
     /// `remove(runId)`.
@@ -1071,9 +1116,10 @@ impl HostRunRegistry {
             state.prompt_runs.remove(id);
         }
         state.total_event_bytes = state.total_event_bytes.saturating_sub(run.event_bytes);
+        let summary = summarize(&run);
         drop(state);
-        self.wake();
-        self.notify_change(run_id, true);
+        self.wake_run(run_id);
+        self.notify_summary(&summary, true);
     }
 
     fn prune_resolutions(&self) {
@@ -1099,7 +1145,7 @@ impl HostRunRegistry {
         self.prune_resolutions();
     }
 
-    /// Append, settle the state, then announce any change. Returns whether listeners must hear.
+    /// Append, settle the state, then announce any change. Returns `(changed, evicted_summaries)`.
     fn commit(
         &self,
         state: &mut State,
@@ -1107,15 +1153,17 @@ impl HostRunRegistry {
         pending: &PendingEvent,
         attention_changed: bool,
         now: f64,
-    ) -> bool {
+    ) -> (bool, Vec<HostRunSummary>) {
         commit_locked(self, state, run, pending, attention_changed, now)
     }
 
-    /// `append`: journal the event, folding an unread delta tail.
-    fn append(&self, state: &mut State, run: &mut RunRecord, pending: &PendingEvent, now: f64) {
+    /// `append`: journal the event, folding an unread delta tail. Returns evicted terminal summaries.
+    fn append(&self, state: &mut State, run: &mut RunRecord, pending: &PendingEvent, now: f64) -> Vec<HostRunSummary> {
         run.transcript.apply(&pending.r#type, &pending.payload);
-        if !pending.terminal && self.extend_open_delta(state, run, pending, now) {
-            return;
+        if !pending.terminal
+            && let Some(evicted) = self.extend_open_delta(state, run, pending, now)
+        {
+            return evicted;
         }
         let event = HostRunEvent {
             run_id: run.run_id.clone(),
@@ -1129,50 +1177,54 @@ impl HostRunRegistry {
         run.updated_at = now;
         run.open_delta = is_coalescible_delta(&event.r#type).then_some((event.sequence, now));
         let bytes = event.serialized_bytes();
-        add_bytes(run, bytes as isize);
+        add_bytes(state, run, bytes as isize);
         run.events.push_back(event);
-        self.trim_run(state, run);
+        self.trim_run(state, run)
     }
 
-    fn extend_open_delta(&self, state: &mut State, run: &mut RunRecord, pending: &PendingEvent, now: f64) -> bool {
-        let Some((sequence, opened_at)) = run.open_delta else { return false };
-        let Some(tail) = run.events.back() else { return false };
+    fn extend_open_delta(
+        &self,
+        state: &mut State,
+        run: &mut RunRecord,
+        pending: &PendingEvent,
+        now: f64,
+    ) -> Option<Vec<HostRunSummary>> {
+        let (sequence, opened_at) = run.open_delta?;
+        let tail = run.events.back()?;
         if tail.sequence != sequence || tail.r#type != pending.r#type {
-            return false;
+            return None;
         }
         if now - opened_at >= self.options.delta_coalesce_ms {
-            return false;
+            return None;
         }
-        let Some(merged) = merge_delta_payload(&pending.r#type, &tail.payload, &pending.payload) else {
-            return false;
-        };
+        let merged = merge_delta_payload(&pending.r#type, &tail.payload, &pending.payload)?;
         let mut event = tail.clone();
         event.payload = merged;
         let bytes = event.serialized_bytes();
         if bytes > crate::streams::project::MAX_COALESCED_DELTA_EVENT_BYTES {
-            return false;
+            return None;
         }
         let previous = tail.serialized_bytes();
         run.updated_at = now;
-        add_bytes(run, bytes as isize - previous as isize);
+        add_bytes(state, run, bytes as isize - previous as isize);
         run.events.pop_back();
         run.events.push_back(event);
-        self.trim_run(state, run);
-        true
+        Some(self.trim_run(state, run))
     }
 
-    fn trim_run(&self, state: &mut State, run: &mut RunRecord) {
+    fn trim_run(&self, state: &mut State, run: &mut RunRecord) -> Vec<HostRunSummary> {
         while run.events.len() > self.options.max_events_per_run
             || (run.event_bytes > self.options.max_event_bytes_per_run && run.events.len() > 1)
         {
-            drop_oldest(run);
+            drop_oldest(state, run);
         }
-        self.enforce_total_budget(state, run);
+        self.enforce_total_budget(state, run)
     }
 
-    fn enforce_total_budget(&self, state: &mut State, current: &mut RunRecord) {
+    fn enforce_total_budget(&self, state: &mut State, current: &mut RunRecord) -> Vec<HostRunSummary> {
+        let mut evicted = Vec::new();
         if state.total_event_bytes <= self.options.max_total_event_bytes {
-            return;
+            return evicted;
         }
         let mut terminal: Vec<String> = state
             .runs
@@ -1191,15 +1243,16 @@ impl HostRunRegistry {
                 state.prompt_runs.remove(id);
             }
             state.total_event_bytes = state.total_event_bytes.saturating_sub(run.event_bytes);
+            evicted.push(summarize(&run));
             if state.total_event_bytes <= self.options.max_total_event_bytes {
-                return;
+                return evicted;
             }
         }
         loop {
             if state.total_event_bytes <= self.options.max_total_event_bytes {
-                return;
+                return evicted;
             }
-            let candidate = state
+            let other = state
                 .runs
                 .values()
                 .filter(|run| run.events.len() > 1)
@@ -1207,10 +1260,24 @@ impl HostRunRegistry {
                     let live = |run: &RunRecord| !run.state.is_terminal();
                     live(left).cmp(&live(right)).then(left.event_bytes.cmp(&right.event_bytes))
                 })
-                .map(|run| run.run_id.clone());
-            let Some(candidate) = candidate else { return };
-            if let Some(run) = state.runs.get_mut(&candidate) {
-                drop_oldest(run);
+                .map(|run| (run.run_id.clone(), !run.state.is_terminal(), run.event_bytes));
+            let current_eligible = current.events.len() > 1;
+            let trim_current = match (&other, current_eligible) {
+                (None, false) => return evicted,
+                (None, true) => true,
+                (Some(_), false) => false,
+                (Some((_, other_live, other_bytes)), true) => {
+                    let cur_live = !current.state.is_terminal();
+                    (cur_live, current.event_bytes) >= (*other_live, *other_bytes)
+                }
+            };
+            if trim_current {
+                drop_oldest(state, current);
+            } else if let Some((candidate, _, _)) = other
+                && let Some(mut run) = state.runs.shift_remove(&candidate)
+            {
+                drop_oldest(state, &mut run);
+                state.runs.insert(candidate, run);
             }
         }
     }
@@ -1252,7 +1319,7 @@ fn commit_locked(
     pending: &PendingEvent,
     attention_changed: bool,
     now: f64,
-) -> bool {
+) -> (bool, Vec<HostRunSummary>) {
     let previous = run.state;
     let mut attention_changed = attention_changed;
     if pending.terminal {
@@ -1291,21 +1358,23 @@ fn commit_locked(
             }
         }
     }
-    registry.append(state, run, pending, now);
-    attention_changed || run.state != previous
+    let evicted = registry.append(state, run, pending, now);
+    (attention_changed || run.state != previous, evicted)
 }
 
-fn add_bytes(run: &mut RunRecord, delta: isize) {
+fn add_bytes(state: &mut State, run: &mut RunRecord, delta: isize) {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "journal sizes are bounded")]
     {
         run.event_bytes = (run.event_bytes as isize + delta).max(0) as usize;
+        state.total_event_bytes = (state.total_event_bytes as isize + delta).max(0) as usize;
     }
 }
 
-fn drop_oldest(run: &mut RunRecord) {
+fn drop_oldest(state: &mut State, run: &mut RunRecord) {
     if let Some(removed) = run.events.pop_front() {
         let bytes = removed.serialized_bytes();
         run.event_bytes = run.event_bytes.saturating_sub(bytes);
+        state.total_event_bytes = state.total_event_bytes.saturating_sub(bytes);
     }
 }
 
@@ -2420,5 +2489,133 @@ impl HostRunCursor {
 impl Drop for HostRunCursor {
     fn drop(&mut self) {
         self.close_now();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `main/services/host-runs.ts`: owner-origin mapping and fault-isolated recorders
+// ---------------------------------------------------------------------------
+
+/// `Pick<ChatGenerationOwner, "kind" | "id">`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostRunOwner {
+    pub kind: Option<&'static str>,
+    pub id: i64,
+}
+
+/// `hostRunOriginFor(owner)`.
+pub fn host_run_origin_for(owner: HostRunOwner) -> HostRunOrigin {
+    if owner.kind == Some("remote") {
+        HostRunOrigin::Remote
+    } else if owner.id > 0 {
+        HostRunOrigin::Renderer
+    } else {
+        HostRunOrigin::Headless
+    }
+}
+
+/// Minimal sink trait so fault-isolation tests can inject a throwing journal (`HostRunRegistry`).
+pub trait HostRunJournalSink {
+    fn begin(&self, run_id: &str, chat_id: &str, origin: HostRunOrigin);
+    fn publish(&self, run_id: &str, channel: &str, raw_payload: &Value);
+    fn resolve_attention(&self, id: &str, resolution: Option<HostRunPromptResolution>);
+    fn settle(&self, run_id: &str);
+}
+
+impl HostRunJournalSink for HostRunRegistry {
+    fn begin(&self, run_id: &str, chat_id: &str, origin: HostRunOrigin) {
+        HostRunRegistry::begin(self, run_id, chat_id, origin);
+    }
+
+    fn publish(&self, run_id: &str, channel: &str, raw_payload: &Value) {
+        HostRunRegistry::publish(self, run_id, channel, raw_payload);
+    }
+
+    fn resolve_attention(&self, id: &str, resolution: Option<HostRunPromptResolution>) {
+        HostRunRegistry::resolve_attention(self, id, resolution);
+    }
+
+    fn settle(&self, run_id: &str) {
+        HostRunRegistry::settle(self, run_id);
+    }
+}
+
+/// `HostRunWarn`.
+pub type HostRunWarn = Arc<dyn Fn(&'static str, String, String) + Send + Sync>;
+
+/// `HostRunRecorders` (`createHostRunRecorders`): the only way generation lifecycle feeds the journal.
+/// Any journal fault is reported through `warn` with scope `"remote"` and never breaks generation.
+#[derive(Clone)]
+pub struct HostRunRecorders {
+    warn: HostRunWarn,
+}
+
+impl HostRunRecorders {
+    /// `createHostRunRecorders(warn)`.
+    pub fn new(warn: HostRunWarn) -> Self {
+        Self { warn }
+    }
+
+    /// `recordRunBegin`.
+    pub fn record_run_begin(
+        &self,
+        registry: &dyn HostRunJournalSink,
+        stream_id: &str,
+        chat_id: &str,
+        owner: HostRunOwner,
+    ) {
+        if let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registry.begin(stream_id, chat_id, host_run_origin_for(owner));
+        })) {
+            (self.warn)("remote", format!("Could not journal the start of run {stream_id}."), panic_message(&err));
+        }
+    }
+
+    /// `recordRunNotification`.
+    pub fn record_run_notification(
+        &self,
+        registry: &dyn HostRunJournalSink,
+        stream_id: &str,
+        channel: &str,
+        payload: &Value,
+    ) {
+        if let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registry.publish(stream_id, channel, payload);
+        })) {
+            (self.warn)("remote", format!("Could not journal {channel} for run {stream_id}."), panic_message(&err));
+        }
+    }
+
+    /// `recordRunAttentionResolved`.
+    pub fn record_run_attention_resolved(
+        &self,
+        registry: &dyn HostRunJournalSink,
+        prompt_id: &str,
+        resolution: Option<HostRunPromptResolution>,
+    ) {
+        if let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registry.resolve_attention(prompt_id, resolution);
+        })) {
+            (self.warn)("remote", "Could not journal a resolved run prompt.".to_owned(), panic_message(&err));
+        }
+    }
+
+    /// `recordRunSettled`.
+    pub fn record_run_settled(&self, registry: &dyn HostRunJournalSink, stream_id: &str) {
+        if let Err(err) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            registry.settle(stream_id);
+        })) {
+            (self.warn)("remote", format!("Could not journal the end of run {stream_id}."), panic_message(&err));
+        }
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "journal fault".to_owned()
     }
 }

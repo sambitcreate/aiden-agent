@@ -29,6 +29,7 @@ pub mod git_query_sync;
 pub mod git_remover;
 pub mod managed_git;
 pub mod params;
+pub mod peer_project_file_io;
 pub mod provisioner;
 pub mod remote_git_cache;
 pub mod remote_new_worktree;

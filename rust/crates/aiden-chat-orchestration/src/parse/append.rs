@@ -413,6 +413,8 @@ pub struct ParsedChatAppend {
     pub message_model: Option<String>,
     /// Attachments, when supplied.
     pub attachments: Option<Vec<ParsedAttachment>>,
+    /// Grabbed browser elements, when supplied.
+    pub grabbed_elements: Option<Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>>,
     /// Provider from the metadata, when supplied.
     pub provider_id: Option<String>,
     /// Model from the metadata, when supplied.
@@ -463,13 +465,25 @@ pub fn parse_chat_append(
     let message_model =
         bounded_string(message.get("model"), "message model", MAX_MODEL_ID_CHARS, MAX_MODEL_ID_BYTES, true)?;
     let attachments = parse_attachments(message.get("attachments"))?;
-    // Browser `grabbedElements` are v0.4. An empty list is the renderer's default and is dropped;
-    // anything else is refused rather than partially understood.
-    if let Some(grabbed) = message.get("grabbedElements") {
-        match grabbed {
-            Value::Array(items) if items.is_empty() => {}
-            Value::Array(_) => return Err(ParseError::new("Grabbed elements are not available in this build.")),
-            _ => return Err(ParseError::new("Invalid grabbedElements.")),
+    let mut grabbed_elements = aiden_shared::browser_element_grab::parse_grabbed_elements(
+        message.get("grabbedElements"),
+        aiden_shared::browser_element_grab::GrabbedElementsParseMode::Append,
+    )
+    .map_err(ParseError::new)?;
+    if let Some(elements) = grabbed_elements.as_mut() {
+        let image_ids: std::collections::HashSet<&str> = attachments
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| a.kind == ParsedAttachmentKind::Image)
+            .map(|a| a.id.as_str())
+            .collect();
+        for element in elements.iter_mut() {
+            if let Some(thumb_id) = element.thumbnail_attachment_id.as_deref()
+                && !image_ids.contains(thumb_id)
+            {
+                element.thumbnail_attachment_id = None;
+            }
         }
     }
     let provider_id =
@@ -501,6 +515,9 @@ pub fn parse_chat_append(
     retained_bytes += super::byte_len(provider_id.as_ref()) + super::byte_len(meta_model.as_ref());
     retained_bytes += turn_id.len() as f64;
     retained_bytes += attachment_representation_bytes(attachments.as_deref());
+    if let Some(elements) = &grabbed_elements {
+        retained_bytes += aiden_shared::browser_element_grab::grabbed_elements_representation_bytes(elements) as f64;
+    }
     if let Some(skill) = &skill_reference {
         retained_bytes += skill.invocation_id.len() as f64;
         retained_bytes += skill.display_name.len() as f64;
@@ -515,6 +532,7 @@ pub fn parse_chat_append(
         content,
         message_model,
         attachments,
+        grabbed_elements,
         provider_id,
         meta_model,
         auto_title,

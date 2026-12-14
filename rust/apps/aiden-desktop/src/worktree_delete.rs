@@ -485,7 +485,10 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         self.app.services.stores.save_workspace(&workspace, None).map_err(|error| error.to_string().into())
     }
     fn remove_workspace(&mut self, workspace_id: &str) -> ServiceResult<()> {
-        self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string().into())
+        self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
+        // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
+        crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
+        Ok(())
     }
     fn begin_workspace_mutation(&mut self, _workspace_id: &str) {}
     fn finish_workspace_mutation(&mut self, _workspace_id: &str) {}
@@ -642,7 +645,10 @@ impl ManagedWorktreeDeletionRecovery for Recovery<'_> {
         delete_with_git(&self.git, &managed, None).map(|_| ()).map_err(|error| error.message)
     }
     fn remove_workspace_record(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())
+        self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
+        // `removeWorkspaceRecord`: artifacts first after the record, so nothing is left behind.
+        crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
+        Ok(())
     }
     fn finalize_deletion(&mut self, workspace: &RecoveryWorkspace) -> Result<(), String> {
         // The record is removed by now: finalize with the record captured before the deletion.

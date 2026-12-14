@@ -1,17 +1,19 @@
 //! port-of: tests/e2e/remote-access-lifecycle.spec.ts
 //!
-//! Case 1 (`guided phone setup asks once, enables access, and survives closing the main window`)
-//! runs end-to-end over the real desktop app and its loopback `RemoteAccessService` listener.
-//! Cases 2–4 (desktop-to-desktop pairing requests `/pairing/requests` and Paired computers
-//! "Control other devices" / `remote:peers*`) belong to v0.4 Paired computers (plan §10) and are
-//! excluded to `v0.4` in `rust/parity/entries/later-remote.json`.
+//! All 4 cases run end-to-end over the real desktop app (`AppHarness`) and its loopback
+//! `RemoteAccessService` + `DesktopPeersHost` listeners.
 
 use std::process::Command;
 
 use aiden_core::Platform;
 use aiden_e2e::{AppHarness, Options};
-use aiden_feature_settings::remote_access::view;
+use aiden_feature_settings::remote_access::{
+    PEER_ADD_DEVICE_BTN_KEY, PEER_SETUP_ADDRESS_KEY, PEER_SETUP_CODE_KEY, RemotePairingTransport, view,
+};
 use aiden_json::Value;
+use aiden_peer::types::{PeerConnectionState, PeerHostView};
+use aiden_remote_crypto::{OsRandom, RandomSource as _};
+use base64::Engine as _;
 
 fn remote_health(port: u32) -> (u16, Value) {
     let url = format!("https://127.0.0.1:{port}/api/aiden/v1/health");
@@ -140,4 +142,265 @@ fn assert_owner_only(path: &std::path::Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     let actual = std::fs::metadata(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).permissions().mode();
     assert_eq!(actual & 0o777, mode, "{} is {:o}", path.display(), actual & 0o777);
+}
+
+fn host_request(port: u32, method: &str, path: &str, secret: Option<&str>, body: Option<&str>) -> (u16, Value) {
+    let url = format!("https://127.0.0.1:{port}/api/aiden/v1{path}");
+    let mut cmd = Command::new("curl");
+    cmd.args(["-s", "-k", "--max-time", "5", "-X", method, "-H", "Aiden-Protocol-Version: 1"]);
+    if let Some(secret) = secret {
+        cmd.args(["-H", &format!("aiden-pairing-secret: {secret}")]);
+    }
+    if let Some(body) = body {
+        cmd.args(["-H", "Content-Type: application/json", "-d", body]);
+    }
+    cmd.args(["-w", "\n%{http_code}", &url]);
+    let out = cmd.output().expect("curl pairing request");
+    assert!(out.status.success(), "curl failed: {}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (resp_body, code_str) = text.rsplit_once('\n').expect("status line");
+    let status: u16 = code_str.trim().parse().expect("status code");
+    let parsed = aiden_json::parse(resp_body.trim()).unwrap_or_else(|e| panic!("JSON body ({resp_body}): {e}"));
+    (status, parsed)
+}
+
+fn open_connection_request(port: u32, device_name: &str) -> (String, String) {
+    let kp = aiden_remote_crypto::generate_pairing_request_key_pair(&OsRandom).expect("pairing kp");
+    let create_body = serde_json::json!({
+        "deviceName": device_name,
+        "deviceType": "mac",
+        "publicKey": kp.public_key,
+    })
+    .to_string();
+    let (created_status, created) = host_request(port, "POST", "/pairing/requests", None, Some(&create_body));
+    assert_eq!(created_status, 201, "create pairing request failed: {created:?}");
+    let request_id = created.get("requestId").and_then(Value::as_str).expect("requestId").to_owned();
+    let poll_secret = created.get("pollSecret").and_then(Value::as_str).expect("pollSecret").to_owned();
+    let nonce = OsRandom.bytes(32).expect("requester nonce");
+    let reveal_body = serde_json::json!({
+        "requesterNonce": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&nonce),
+    })
+    .to_string();
+    let (reveal_status, revealed) = host_request(
+        port,
+        "POST",
+        &format!("/pairing/requests/{request_id}/reveal"),
+        Some(&poll_secret),
+        Some(&reveal_body),
+    );
+    assert_eq!(reveal_status, 200, "reveal pairing request failed: {revealed:?}");
+    (request_id, poll_secret)
+}
+
+fn open_control_other_devices(app: &mut AppHarness) {
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Connections");
+    app.wait_until("Control other devices tab", |a| a.role("tab", "Control other devices").is_some());
+    app.click_role("tab", "Control other devices");
+    app.wait_until("Paired computers section", |a| a.has_text("Paired computers"));
+}
+
+/// ts: a connection request that replaces the one on screen starts back on Deny
+#[test]
+fn a_connection_request_that_replaces_the_one_on_screen_starts_back_on_deny() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut app = AppHarness::launch(
+        Options::default().with_env("AIDEN_ANALYTICS", "0").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
+    );
+    app.finish_lm_studio_onboarding();
+
+    // Enable Remote Access on this desktop host.
+    let lan_port = {
+        let rt = &app.h.state().services.background.as_ref().expect("bg").runtime;
+        let _ = app.h.state().services.remote.set_enabled(rt, true).expect("enable remote");
+        app.h.state().services.remote.snapshot(Some(rt)).status.lan_port
+    };
+    assert_health(lan_port);
+
+    // Enabling Remote alone never invites unknown computers: host must accept requests
+    // and open its own Add device pairing window first.
+    let uninvited_kp = aiden_remote_crypto::generate_pairing_request_key_pair(&OsRandom).expect("uninvited kp");
+    let uninvited_body = serde_json::json!({
+        "deviceName": "Uninvited Mac",
+        "deviceType": "mac",
+        "publicKey": uninvited_kp.public_key,
+    })
+    .to_string();
+    let (refused_status, refused_body) =
+        host_request(lan_port, "POST", "/pairing/requests", None, Some(&uninvited_body));
+    assert_eq!(refused_status, 403);
+    assert_eq!(refused_body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str), Some("pairing_closed"),);
+
+    {
+        let rt = &app.h.state().services.background.as_ref().expect("bg").runtime;
+        app.h.state().services.remote.set_accept_pairing_requests(true).expect("accept requests");
+        let _ = app.h.state().services.remote.begin_pairing(rt, RemotePairingTransport::Lan).expect("begin pairing");
+    }
+
+    // Send and reveal two real loopback HTTPS connection requests (advancing FakeClock so
+    // First Mac has an earlier created_at than Second Mac).
+    let (first_id, first_secret) = open_connection_request(lan_port, "First Mac");
+    app.advance_clock(100);
+    let (second_id, second_secret) = open_connection_request(lan_port, "Second Mac");
+
+    let host_noun = if app.h.state().env.platform == Platform::MacOs { "Mac" } else { "computer" };
+    let first_title = format!("First Mac wants to control this {host_noun}");
+    let second_title = format!("Second Mac wants to control this {host_noun}");
+
+    app.wait_until("first pairing request dialog", |a| a.role("dialog", &first_title).is_some());
+    assert!(app.is_disabled("button", "Allow"));
+    app.wait_until("first request focuses Deny", |a| {
+        a.h.elements().into_iter().any(|e| e.focused && e.role == "button" && e.label.as_deref() == Some("Deny"))
+    });
+
+    // The person compares the first code and moves focus to Allow, then that requester cancels.
+    app.advance_clock(1_200);
+    app.wait_until("Allow armed", |a| !a.is_disabled("button", "Allow"));
+    let first_allow_key = format!("remote-pairing-request-sheet-{first_id}-confirm");
+    app.h.update(|_, tx| tx.focus(first_allow_key.clone(), false));
+    app.pump();
+    assert!(
+        app.h.elements().into_iter().any(|e| e.focused && e.role == "button" && e.label.as_deref() == Some("Allow")),
+        "Allow button should be focused before first request cancels"
+    );
+
+    let (cancel_status, cancel_body) =
+        host_request(lan_port, "DELETE", &format!("/pairing/requests/{first_id}"), Some(&first_secret), None);
+    assert_eq!(cancel_status, 200);
+    assert_eq!(cancel_body.get("state").and_then(Value::as_str), Some("cancelled"));
+
+    // The next device replaces it on screen and must not inherit the focused Allow:
+    // Allow starts disabled again, Deny is focused, and Enter denies it.
+    app.wait_until("second pairing request dialog", |a| a.role("dialog", &second_title).is_some());
+    assert!(app.is_disabled("button", "Allow"), "replacement request must re-arm Allow");
+    app.wait_until("replacement request resets focus back to Deny", |a| {
+        a.h.elements().into_iter().any(|e| e.focused && e.role == "button" && e.label.as_deref() == Some("Deny"))
+    });
+
+    app.press("Enter");
+    app.wait_until("second dialog closed by Enter", |a| a.role("dialog", &second_title).is_none());
+
+    let (outcome_status, outcome_body) =
+        host_request(lan_port, "GET", &format!("/pairing/requests/{second_id}"), Some(&second_secret), None);
+    assert_eq!(outcome_status, 200);
+    assert_eq!(outcome_body.get("state").and_then(Value::as_str), Some("denied"));
+    assert!(outcome_body.get("envelope").is_none(), "denied request must not return an envelope");
+}
+
+/// The focused element's accessible name.
+fn focused_name(app: &AppHarness) -> Option<String> {
+    app.h.focused_node().and_then(|n| n.info.label.clone().or(n.info.text.clone()))
+}
+
+/// ts: adding another computer by setup code reports an unreachable address and returns to the form
+#[test]
+fn adding_another_computer_by_setup_code_reports_an_unreachable_address_and_returns_to_the_form() {
+    let mut app = AppHarness::launch(
+        Options::default().with_env("AIDEN_ANALYTICS", "0").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
+    );
+    app.finish_lm_studio_onboarding();
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Connections");
+    app.wait_until("Connections tabs", |a| a.role("tab", "Control this device").is_some());
+
+    // R-peers: the segmented control is walked with the arrow keys as in TS. The Rust Connections
+    // page has no Telegram tab yet (not in any port milestone), so the walk stops at Apps using Aiden.
+    assert!(app.has_state("tab", "Control this device", "selected"));
+    let this_device = app.role("tab", "Control this device").expect("tab").key().to_owned();
+    app.h.focus(&this_device);
+    app.press("ArrowRight");
+    assert_eq!(focused_name(&app).as_deref(), Some("Control other devices"));
+    assert!(app.has_state("tab", "Control other devices", "selected"));
+    app.wait_until("No computers yet", |a| a.has_text("No computers yet"));
+    app.press("ArrowRight");
+    assert_eq!(focused_name(&app).as_deref(), Some("Apps using Aiden"));
+    assert!(app.has_state("tab", "Apps using Aiden", "selected"));
+    app.press("ArrowLeft");
+    assert_eq!(focused_name(&app).as_deref(), Some("Control other devices"));
+    app.wait_until("No computers yet again", |a| a.has_text("No computers yet"));
+
+    app.click_key(PEER_ADD_DEVICE_BTN_KEY);
+    app.wait_until("Add device dialog", |a| a.role("dialog", "Add device").is_some());
+    app.click_button("Enter setup code");
+    app.wait_until("Enter setup code dialog", |a| a.role("dialog", "Enter setup code").is_some());
+    assert_eq!(focused_name(&app).as_deref(), Some("Computer address"), "the address field takes focus");
+    assert!(app.is_disabled("button", "Pair"), "Pair waits for an address and a code");
+
+    // Nothing listens on port 1, so the attempt fails without leaving this machine.
+    app.fill(PEER_SETUP_ADDRESS_KEY, "127.0.0.1:1");
+    app.fill(PEER_SETUP_CODE_KEY, "ABCD-EFGH-JKLM");
+    app.click_button("Pair");
+    app.wait_until("the failure alert", |a| {
+        a.h.tree().as_array().into_iter().flatten().any(|n| n.get("role").and_then(|r| r.as_str()) == Some("alert"))
+    });
+    app.click_button("Back");
+    app.wait_until("back on the setup code form", |a| a.role("dialog", "Enter setup code").is_some());
+
+    app.press("Escape");
+    app.wait_until("the dialog closed", |a| {
+        !a.h.tree().as_array().into_iter().flatten().any(|n| n.get("role").and_then(|r| r.as_str()) == Some("dialog"))
+    });
+    assert!(app.has_text("No computers yet"));
+}
+
+/// ts: paired-computer load and removal failures preserve context and offer recovery
+#[test]
+fn paired_computer_load_and_removal_failures_preserve_context_and_offer_recovery() {
+    let mut app = AppHarness::launch(
+        Options::default().with_env("AIDEN_ANALYTICS", "0").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
+    );
+    app.finish_lm_studio_onboarding();
+
+    // Inject a load failure first and verify recovery via Try again.
+    {
+        let mut faults = app.h.state().peers.faults.lock().unwrap();
+        faults.list_error = Some("Saved connections are temporarily unavailable.".to_owned());
+        faults.override_hosts = Some(vec![PeerHostView {
+            id: "host-studio".into(),
+            name: "Studio Mac".into(),
+            enabled: true,
+            state: PeerConnectionState::Connected,
+            features: vec![],
+            capabilities: vec!["chat:read".into()],
+            active_route_kind: None,
+            routes: None,
+            has_suppressed_routes: None,
+        }]);
+        faults.remove_failures = (1, "Couldn't forget Studio Mac right now.".to_owned());
+    }
+    app.h.update(|s, _| s.peers.refresh_sync());
+    open_control_other_devices(&mut app);
+
+    app.wait_until("load failure alert", |a| a.has_text_containing("Couldn't load paired computers"));
+    assert!(!app.has_text("No computers yet"), "load failure must not masquerade as empty state");
+
+    // Clear the load fault and click Try again -> Studio Mac appears.
+    app.h.state().peers.faults.lock().unwrap().list_error = None;
+    app.click_button("Try again");
+    app.wait_until("Studio Mac listed", |a| a.has_text("Studio Mac"));
+
+    // Open More menu -> Forget… -> confirm Forget; first attempt fails, keeping Studio Mac visible.
+    app.click_key("peer-more-trigger-host-studio");
+    app.wait_until("Forget menu item", |a| a.role("menuitem", "Forget…").is_some());
+    app.click_role("menuitem", "Forget…");
+    app.wait_until("Forget confirmation", |a| a.button("Forget").is_some());
+    app.click_button("Forget");
+    app.wait_until("removal failure preserved", |a| {
+        a.role("alert", "Couldn't forget Studio Mac right now.").is_some()
+            || a.has_text_containing("Couldn't forget")
+            || a.state().live_toasts().iter().any(|t| t.contains("Couldn't forget"))
+    });
+    assert!(app.has_text_containing("Forget Studio Mac?"));
+
+    // Second attempt succeeds and removes Studio Mac cleanly.
+    if app.button("Forget").is_none() {
+        app.click_key("peer-more-trigger-host-studio");
+        app.wait_until("Forget menu item 2", |a| a.role("menuitem", "Forget…").is_some());
+        app.click_role("menuitem", "Forget…");
+        app.wait_until("Forget confirmation 2", |a| a.button("Forget").is_some());
+    }
+    app.click_button("Forget");
+    app.wait_until("Studio Mac removed", |a| !a.has_text("Studio Mac"));
 }

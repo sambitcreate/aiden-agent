@@ -3,13 +3,17 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use aiden_agent_core::{AgentTool, AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
 use aiden_agent_runtime::RuntimeExtension;
+use aiden_artifacts::check::check_workspace_artifact_page;
+use aiden_artifacts::check_report::{CheckReport, format_check_report};
+use aiden_artifacts::markup_edits::{MAX_MARKUP_EDITS, apply_markup_edits, parse_markup_edits, utf16_len};
 use aiden_chats::generative_ui_store::{ChatHtmlArtifact, GenerativeUiArtifactStore, RecoveryChat, StoreAvailability};
 use aiden_genui_core::aiden_ui::{
-    AIDEN_UI_CATALOG_VERSION, AIDEN_UI_LIMITS, ChatUiVisualV1, CompileAumOptions, compile_aum, parse_chat_ui_visual_v1,
+    AIDEN_UI_CATALOG_VERSION, AIDEN_UI_LIMITS, AidenUiDiagnostic, AidenUiDiagnosticCode, ChatUiVisualV1,
+    CompileAumOptions, compile_aum, parse_chat_ui_visual_v1,
 };
 use aiden_genui_core::generative_ui::{
     HTML_ARTIFACT_MIME_TYPE, MAX_HTML_ARTIFACT_BYTES, MAX_HTML_ARTIFACT_BYTES_PER_CHAT, MAX_HTML_ARTIFACT_TITLE_CHARS,
@@ -330,23 +334,15 @@ pub fn create_generative_ui_extension_runtime(options: GenerativeUiExtensionOpti
     }));
 
     if let Some(on_ui_visual) = options.on_ui_visual {
-        tools.push(Arc::new(RenderUiTool {
-            namespace: options.artifact_namespace.clone(),
-            existing_chat_ui_count: options.existing_chat_ui_count,
-            on_request: options.on_request,
-            visualize: options.prefer_artifact_this_turn,
-            on_ui_visual,
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "title": { "type": "string", "minLength": 1, "maxLength": 120 },
-                    "layout": { "type": "string", "enum": ["column", "wide"] },
-                    "markup": { "type": "string", "minLength": 1 }
-                },
-                "required": ["title"]
-            }),
-            state: Mutex::new(RenderUiState::default()),
-        }));
+        tools.push(create_render_ui_tool_with_gate(
+            RenderUiToolOptions {
+                namespace: options.artifact_namespace.clone(),
+                existing_chat_ui_count: options.existing_chat_ui_count,
+                on_ui_visual,
+            },
+            options.on_request,
+            options.prefer_artifact_this_turn,
+        ));
     }
 
     tools.push(create_visualize_guide_tool(true));
@@ -388,9 +384,134 @@ pub fn create_generative_ui_extension_runtime(options: GenerativeUiExtensionOpti
 
 // --- render_ui tool ---
 
+/// `RenderUiToolOptions` (`main/services/aiden-ui-tool.ts`).
+pub struct RenderUiToolOptions {
+    /// Unique per generation, so visual ids never collide across responses.
+    pub namespace: String,
+    /// Existing native visuals already on the chat.
+    pub existing_chat_ui_count: usize,
+    /// Called with `(visual, placement_tool_call_id)`; returning `Ok(false)` means the host did not show it.
+    pub on_ui_visual: OnUiVisualFn,
+}
+
+/// `createRenderUiTool(options)`.
+pub fn create_render_ui_tool(options: RenderUiToolOptions) -> Arc<dyn AgentTool> {
+    create_render_ui_tool_with_gate(options, false, false)
+}
+
+fn create_render_ui_tool_with_gate(
+    options: RenderUiToolOptions,
+    on_request: bool,
+    visualize: bool,
+) -> Arc<dyn AgentTool> {
+    Arc::new(RenderUiTool {
+        namespace: options.namespace,
+        existing_chat_ui_count: options.existing_chat_ui_count,
+        on_request,
+        visualize,
+        on_ui_visual: options.on_ui_visual,
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+                "layout": { "type": "string", "enum": ["column", "wide"] },
+                "markup": { "type": "string", "minLength": 1, "maxLength": MAX_MARKUP_CHARS },
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_MARKUP_EDITS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old": { "type": "string", "minLength": 1 },
+                            "new": { "type": "string" }
+                        },
+                        "required": ["old", "new"]
+                    }
+                }
+            },
+            "required": ["title"]
+        }),
+        state: tokio::sync::Mutex::new(RenderUiState::default()),
+    })
+}
+
+fn format_us_int(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn diagnostic_code_str(code: AidenUiDiagnosticCode) -> &'static str {
+    match code {
+        AidenUiDiagnosticCode::UnknownElement => "unknown_element",
+        AidenUiDiagnosticCode::UnknownProp => "unknown_prop",
+        AidenUiDiagnosticCode::InvalidLiteral => "invalid_literal",
+        AidenUiDiagnosticCode::InvalidExpression => "invalid_expression",
+        AidenUiDiagnosticCode::Limit => "limit",
+        AidenUiDiagnosticCode::Recovered => "recovered",
+        AidenUiDiagnosticCode::DataInvalid => "data_invalid",
+        AidenUiDiagnosticCode::BadChild => "bad_child",
+    }
+}
+
+fn describe_ui_diagnostics(diagnostics: &[AidenUiDiagnostic]) -> String {
+    if diagnostics.is_empty() {
+        return String::new();
+    }
+    let mut lines: Vec<String> = diagnostics
+        .iter()
+        .take(MAX_REPORTED_DIAGNOSTICS)
+        .map(|d| format!("- {}: {}", diagnostic_code_str(d.code), d.message))
+        .collect();
+    if diagnostics.len() > MAX_REPORTED_DIAGNOSTICS {
+        lines.push(format!("- …and {} more", diagnostics.len() - MAX_REPORTED_DIAGNOSTICS));
+    }
+    format!(
+        "\nRepairs Aiden made (the visual shows with them; if one changed what you meant, call render_ui again with the same title to replace it, and avoid them from now on):\n{}",
+        lines.join("\n")
+    )
+}
+
+fn describe_visual_check(visual: &ChatUiVisualV1) -> String {
+    let clock = aiden_core::SystemClock::new();
+    let start = aiden_core::Clock::monotonic(&clock);
+    let now_ms = || aiden_core::Clock::monotonic(&clock).saturating_sub(start).as_millis() as u64;
+    let check = check_workspace_artifact_page(visual, &[], &[], None, &now_ms);
+    if check.findings.is_empty() {
+        return String::new();
+    }
+    format_check_report(&CheckReport {
+        label: "Visual check",
+        findings: &check.findings,
+        fix: "These draw empty; fix them and call render_ui again with the same title to replace the visual.",
+        unchecked: &[],
+        clean: None,
+    })
+}
+
+fn count_tree_nodes(tree: &aiden_genui_core::aiden_ui::AidenUiNodeV1) -> usize {
+    let json_text = serde_json::to_string(tree).unwrap_or_default();
+    json_text.matches("\"t\":").count()
+}
+
+#[derive(Clone)]
+struct DrawnUiVisual {
+    id: String,
+    tool_call_id: String,
+    markup: String,
+    layout: &'static str,
+}
+
 #[derive(Default)]
 struct RenderUiState {
-    titles: HashMap<String, (String, String, String)>, // title -> (id, toolCallId, markup)
+    titles: HashMap<String, DrawnUiVisual>,
     presented_count: usize,
 }
 
@@ -401,7 +522,7 @@ struct RenderUiTool {
     visualize: bool,
     on_ui_visual: OnUiVisualFn,
     parameters: Value,
-    state: Mutex<RenderUiState>,
+    state: tokio::sync::Mutex<RenderUiState>,
 }
 
 #[async_trait]
@@ -433,6 +554,7 @@ impl AgentTool for RenderUiTool {
         cancel: CancelSignal,
         _updates: ToolUpdates,
     ) -> Result<AgentToolResult, ToolFailure> {
+        let mut st = self.state.lock().await;
         if let Some(reason) = generative_ui_unavailable_reason(RENDER_UI_TOOL_NAME, self.on_request, self.visualize) {
             return Err(ToolFailure(reason));
         }
@@ -441,53 +563,87 @@ impl AgentTool for RenderUiTool {
         }
         let raw_title = obj.get("title").and_then(Value::as_str).unwrap_or("");
         let title = require_generative_ui_title(raw_title, RENDER_UI_TOOL_NAME).map_err(tool_fail)?;
-        let layout = match obj.get("layout") {
-            None => "column",
+        let requested_layout = match obj.get("layout") {
+            None | Some(Value::Null) => None,
             Some(v) => match v.as_str() {
-                Some("column") => "column",
-                Some("wide") => "wide",
+                Some("column") => Some("column"),
+                Some("wide") => Some("wide"),
                 _ => return Err(tool_fail(r#"render_ui layout must be "column" or "wide"."#)),
             },
         };
-        let markup = obj.get("markup").and_then(Value::as_str).ok_or_else(|| tool_fail("render_ui needs markup."))?;
-        if markup.len() > MAX_MARKUP_CHARS {
-            return Err(tool_fail("render_ui markup is too long."));
-        }
-        let compiled = compile_aum(markup, CompileAumOptions::default());
-        let Some(tree) = compiled.tree else {
-            let mut msg = "render_ui produced no visual.".to_owned();
-            if !compiled.diagnostics.is_empty() {
-                msg.push_str("\nRepairs Aiden made:\n");
-                for d in compiled.diagnostics.iter().take(MAX_REPORTED_DIAGNOSTICS) {
-                    msg.push_str(&format!("- {:?}: {}\n", d.code, d.message));
-                }
+        let mut layout = requested_layout.unwrap_or("column");
+        let raw_markup = obj.get("markup").filter(|v| !matches!(v, Value::Null));
+        let raw_edits = obj.get("edits").filter(|v| !matches!(v, Value::Null));
+        let markup: String = if let Some(edits_val) = raw_edits {
+            if raw_markup.is_some() {
+                return Err(tool_fail("render_ui takes either markup or edits, not both."));
             }
-            return Err(tool_fail(msg));
+            let Some(earlier) = st.titles.get(title) else {
+                return Err(tool_fail(format!(
+                    "render_ui edits redraw a visual drawn earlier in this reply, and none is titled {}; send the whole markup.",
+                    serde_json::to_string(title).unwrap_or_else(|_| format!("\"{title}\""))
+                )));
+            };
+            let serde_edits: serde_json::Value = serde_json::to_value(edits_val).unwrap_or(serde_json::Value::Null);
+            let parsed_edits = parse_markup_edits(Some(&serde_edits)).map_err(tool_fail)?;
+            let edited = apply_markup_edits(
+                &earlier.markup,
+                &parsed_edits,
+                "Send the edits again against the markup you last drew, or the whole markup.",
+            )
+            .map_err(tool_fail)?;
+            layout = requested_layout.unwrap_or(earlier.layout);
+            let edited_len = utf16_len(&edited);
+            if edited_len > MAX_MARKUP_CHARS {
+                return Err(tool_fail(format!(
+                    "render_ui edits made the markup too long: {} characters, over the {} a visual can be. Nothing was drawn; send edits that remove more than they add, or shorter whole markup.",
+                    format_us_int(edited_len),
+                    format_us_int(MAX_MARKUP_CHARS)
+                )));
+            }
+            edited
+        } else {
+            let s = raw_markup.and_then(Value::as_str).ok_or_else(|| tool_fail("render_ui needs markup."))?;
+            let len = utf16_len(s);
+            if len > MAX_MARKUP_CHARS {
+                return Err(tool_fail(format!(
+                    "render_ui markup is too long: {} characters, over the {} a visual can be.",
+                    format_us_int(len),
+                    format_us_int(MAX_MARKUP_CHARS)
+                )));
+            }
+            s.to_owned()
         };
 
-        let (id, replacing) = {
-            let st = self.state.lock().map_err(|_| tool_fail("lock poisoned"))?;
-            if let Some((existing_id, _, _)) = st.titles.get(title) {
-                (existing_id.clone(), true)
-            } else {
-                if st.presented_count >= AIDEN_UI_LIMITS.per_response {
-                    return Err(tool_fail(format!(
-                        "Up to {} visuals can be drawn in one response.",
-                        AIDEN_UI_LIMITS.per_response
-                    )));
-                }
-                if self.existing_chat_ui_count + st.presented_count >= AIDEN_UI_LIMITS.per_chat {
-                    return Err(tool_fail(format!(
-                        "This chat has reached its {}-visual limit.",
-                        AIDEN_UI_LIMITS.per_chat
-                    )));
-                }
+        let compiled = compile_aum(&markup, CompileAumOptions::default());
+        let Some(tree) = compiled.tree else {
+            return Err(tool_fail(format!(
+                "render_ui produced no visual.{}",
+                describe_ui_diagnostics(&compiled.diagnostics)
+            )));
+        };
+
+        let replacing = st.titles.get(title).cloned();
+        if replacing.is_none() {
+            if st.presented_count >= AIDEN_UI_LIMITS.per_response {
+                return Err(tool_fail(format!(
+                    "Up to {} visuals can be drawn in one response.",
+                    AIDEN_UI_LIMITS.per_response
+                )));
+            }
+            if self.existing_chat_ui_count + st.presented_count >= AIDEN_UI_LIMITS.per_chat {
+                return Err(tool_fail(format!("This chat has reached its {}-visual limit.", AIDEN_UI_LIMITS.per_chat)));
+            }
+        }
+        let id = match &replacing {
+            Some(prev) => prev.id.clone(),
+            None => {
                 let mut h = Sha256::new();
                 h.update(self.namespace.as_bytes());
                 h.update([0u8]);
                 h.update(tool_call_id.as_bytes());
                 let hex: String = h.finalize().iter().take(20).map(|b| format!("{b:02x}")).collect();
-                (format!("ui-{hex}"), false)
+                format!("ui-{hex}")
             }
         };
 
@@ -505,21 +661,48 @@ impl AgentTool for RenderUiTool {
             layout: if layout == "wide" { Some("wide".to_owned()) } else { None },
         };
         let validated = parse_chat_ui_visual_v1(&visual.to_aiden_value())
-            .ok_or_else(|| tool_fail("Compiled visual failed wire validation."))?;
+            .ok_or_else(|| tool_fail("render_ui produced a visual Aiden cannot store; simplify it."))?;
+        if cancel.is_cancelled() {
+            return Err(ToolFailure("Rendering the visual was cancelled.".to_owned()));
+        }
 
-        let shown = (self.on_ui_visual)(validated, tool_call_id.to_owned()).map_err(tool_fail)?;
-        if !shown {
-            return Ok(AgentToolResult::text(format!(r#"Not shown: the host did not display the visual "{title}"."#)));
-        }
-        {
-            let mut st = self.state.lock().map_err(|_| tool_fail("lock poisoned"))?;
-            if !replacing {
+        let placement_call_id = replacing.as_ref().map_or(tool_call_id, |r| r.tool_call_id.as_str()).to_owned();
+        let nodes = count_tree_nodes(&validated.tree);
+        let check_report = describe_visual_check(&validated);
+        let presented = (self.on_ui_visual)(validated, placement_call_id).map_err(tool_fail)?;
+        if presented {
+            if let Some(prev) = &replacing {
+                st.titles.insert(
+                    title.to_owned(),
+                    DrawnUiVisual { id: prev.id.clone(), tool_call_id: prev.tool_call_id.clone(), markup, layout },
+                );
+            } else {
                 st.presented_count += 1;
+                st.titles.insert(
+                    title.to_owned(),
+                    DrawnUiVisual { id, tool_call_id: tool_call_id.to_owned(), markup, layout },
+                );
             }
-            st.titles.insert(title.to_owned(), (id, tool_call_id.to_owned(), markup.to_owned()));
         }
-        let verb = if replacing { "Updated" } else { "Rendered" };
-        Ok(AgentToolResult::text(format!(r#"{verb} native visual "{title}" inline."#)))
+        let text = if !presented {
+            if replacing.is_some() {
+                format!(
+                    "Aiden could not show this redraw of the visual \"{title}\" ({nodes} components); the person still sees the version drawn earlier in this reply, and later edits apply to that version's markup."
+                )
+            } else {
+                format!(
+                    "Aiden could not show the visual \"{title}\" ({nodes} components); the person does not see it, and edits later in this reply have no markup of it to change."
+                )
+            }
+        } else {
+            let lead = if replacing.is_some() {
+                format!("Replaced the visual \"{title}\" in place; the person now sees this version")
+            } else {
+                format!("Rendered visual \"{title}\"")
+            };
+            format!("{lead} ({nodes} components).{}{}", describe_ui_diagnostics(&compiled.diagnostics), check_report)
+        };
+        Ok(AgentToolResult::text(text))
     }
 }
 

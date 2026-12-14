@@ -51,6 +51,8 @@ pub struct DesktopWorkspaceApplication {
     ids: Arc<dyn IdSource>,
     clock: Arc<dyn Clock>,
     home: PathBuf,
+    /// The profile whose workspace artifacts a removal drops (`deps.workspaceArtifacts`).
+    user_data: PathBuf,
 }
 
 impl DesktopWorkspaceApplication {
@@ -60,9 +62,9 @@ impl DesktopWorkspaceApplication {
         ids: Arc<dyn IdSource>,
         clock: Arc<dyn Clock>,
         home: PathBuf,
-        _user_data: PathBuf,
+        user_data: PathBuf,
     ) -> Self {
-        Self { stores, ids, clock, home }
+        Self { stores, ids, clock, home, user_data }
     }
 
     fn scratch_root(&self) -> PathBuf {
@@ -217,7 +219,10 @@ impl WorkspaceApplicationPort for DesktopWorkspaceApplication {
         crate::schedule_runtime::remove_workspace_with_schedules(stores, workspace_id, permission, || {
             stores.remove_workspace(workspace_id).map_err(|error| error.to_string())
         })
-        .map_err(HostError::msg)
+        .map_err(HostError::msg)?;
+        // `deps.workspaceArtifacts?.removeWorkspace(id)`: a failure there does not undo the removal.
+        crate::artifacts_ui::remove_workspace_artifacts(&self.user_data, workspace_id);
+        Ok(())
     }
 }
 

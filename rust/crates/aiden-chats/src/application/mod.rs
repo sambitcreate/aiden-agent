@@ -725,7 +725,8 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
         let chat = self.store().get(chat_id)?;
         let staged_image = images_available && images.has_pending(chat_id)?;
         let staged_html = html_available && html.has_pending(chat_id)?;
-        reconciliation_required |= generation.is_chat_owned_by_inactive_renderer(chat_id);
+        // TS `||=`: a timed-out wait already decided; no second owner check.
+        reconciliation_required = reconciliation_required || generation.is_chat_owned_by_inactive_renderer(chat_id);
         let pending = if (staged_image || staged_html) && !generation.is_chat_busy(chat_id) {
             let still_image = staged_image && images.has_pending(chat_id)?;
             let still_html = !still_image && staged_html && html.has_pending(chat_id)?;

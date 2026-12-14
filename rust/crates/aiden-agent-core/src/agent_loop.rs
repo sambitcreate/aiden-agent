@@ -278,6 +278,17 @@ pub struct StreamRequest {
     pub api_key: Option<String>,
     /// Session id for cache-aware providers.
     pub session_id: Option<String>,
+    /// `cacheRetention`: `None` sends the transport's own retention (the provider default,
+    /// `"short"`). A side call continuing a recorded request asks for `"short"`
+    /// ([`aiden_pi_ai::CacheRetention::Short`]); a one-off call for `"none"`.
+    pub cache_retention: Option<aiden_pi_ai::CacheRetention>,
+    /// `disableContinuation`: the request never continues (or replaces) the conversation's
+    /// server-side continuation state (pi-ai's Anthropic message threads). The Rust transports
+    /// keep no such state, so every request already sends its whole context; the flag is carried
+    /// so a transport that adds one honours it.
+    pub disable_continuation: bool,
+    /// `toolChoice` (`auto` | `none`); `None` sends the provider default.
+    pub tool_choice: Option<String>,
     /// The run's cancellation.
     pub signal: CancelSignal,
 }
@@ -659,6 +670,9 @@ async fn stream_assistant_response(
             reasoning: config.reasoning.clone(),
             api_key,
             session_id: config.session_id.clone(),
+            cache_retention: None,
+            disable_continuation: false,
+            tool_choice: None,
             signal: signal.clone(),
         })
         .await?;

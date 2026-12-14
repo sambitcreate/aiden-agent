@@ -34,6 +34,18 @@ pub enum ProvidersRequest {
     SetBuiltinKey { provider_id: String, key: String },
     /// Pi's native provider setup by sign-in (`providers:auth:start`).
     StartBuiltinAuth { provider_id: String, method: String },
+    /// Submit a manual redirect URL / code response during an interactive sign-in (`providers:auth:respond`).
+    RespondBuiltinAuth { provider_id: String, value: String },
+    /// Cancel an in-flight interactive sign-in (`providers:auth:cancel`).
+    CancelBuiltinAuth { provider_id: String },
+    /// Read an ACP harness's runtime status (`providers:harness:status`).
+    HarnessStatus { provider_id: String },
+    /// Manually install/update an ACP harness runtime (`providers:harness:install`).
+    HarnessInstall { provider_id: String },
+    /// Cancel an in-flight ACP harness install (`providers:harness:cancel`).
+    HarnessCancelInstall { provider_id: String },
+    /// Remove an installed ACP harness runtime (`providers:harness:remove`).
+    HarnessRemove { provider_id: String },
 }
 
 /// What the models.dev side of a catalog update did.
@@ -71,6 +83,21 @@ pub enum ProvidersReply {
     Discovered(Result<Discovery, String>),
     Removed(Result<(), String>),
     Catalogs(Result<CatalogUpdate, String>),
+    /// Answer to `HarnessStatus`, `HarnessInstall`, or `HarnessRemove`.
+    HarnessStatus(Result<aiden_acp::shared::AcpHarnessStatus, String>),
+    /// Answer to `HarnessCancelInstall`.
+    HarnessCancelled,
+    /// Answer to `RespondBuiltinAuth` or `CancelBuiltinAuth`.
+    AuthAcknowledged,
+}
+
+/// Live UI update pushed during an interactive sign-in (`providers:auth:event` / `providers:auth:prompt`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuiltinAuthUiEvent {
+    Progress { provider_id: String, message: String },
+    AuthUrl { provider_id: String, url: String, instructions: String },
+    ManualCodePrompt { provider_id: String, message: String, placeholder: String },
+    Info { provider_id: String, message: String },
 }
 
 /// `useModelCatalogStatus`.
@@ -162,6 +189,17 @@ pub struct BuiltinSetupUi {
     pub error: Option<String>,
     /// Voice-only setup (`requireChatModel: false`): accept a saved key without a chat model.
     pub allow_no_chat_model: bool,
+    /// Managed runtime UI state for ACP harness providers (e.g. Google Antigravity).
+    pub harness: crate::harness_runtime::HarnessRuntimeUi,
+    /// Live sign-in status message pushed during interactive OAuth (`message`).
+    pub auth_status: Option<String>,
+    /// Validated authorization URL; opened only on explicit button press (`authLink`).
+    pub auth_url: Option<String>,
+    /// Optional manual callback fallback prompt `(message, placeholder)`.
+    pub manual_code_prompt: Option<(String, String)>,
+    /// Manual callback redirect URL input.
+    pub manual_code: TextEdit,
+    pub manual_code_focused: bool,
     pub dialog: DialogState,
 }
 
@@ -311,4 +349,8 @@ pub trait ProvidersHost: AppEnv + AppFeedback {
     }
     /// Persist a new `settings.chatTitleProviderId`.
     fn set_chat_title_provider_id(&mut self, _value: &str) {}
+    /// Open an external URL in the system browser (only on explicit user click).
+    fn open_external(&mut self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
 }

@@ -9,6 +9,7 @@
     "rust": [
       "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol.rs",
       "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v03.rs",
+      "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v04.rs",
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_protocol_host_signals.rs"
     ],
     "portedAgainst": {
@@ -200,66 +201,6 @@
         "title": "revision 68 Bot summaries carry needsYou only as true, and the opt-in is negotiable",
         "reason": "Bot, simulator, voice and spending contracts port with the Bot and phone-direction milestone",
         "milestone": "v0.5"
-      },
-      {
-        "title": "agent interrupt fixture stops one current-turn agent and rejects rosters that do not",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "agent roster historical turn selectors are bounded, newest-first, and current-turn-free",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:worktrees decodes shared fixture, validates OpenAPI, and rejects unsafe fields",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:background-v1 decodes shared fixture, validates OpenAPI, and rejects invalid execution",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:control-v1 decodes shared fixture, validates OpenAPI, and enforces strict request guards",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:questions-v1 decodes shared fixture, validates OpenAPI, and enforces strict request & pendingQuestion guards",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:acceptance-v1 decodes shared fixture, validates OpenAPI, and enforces closed-enum acceptanceStatus and verifying milestone",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:custom-v1 decodes shared fixture, validates OpenAPI, and enforces safe agentName slug",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:usage-v1 decodes shared fixture, validates OpenAPI, and enforces strict numeric usage & forbidden wire keys",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:watchdog-v1 decodes shared fixture, validates OpenAPI, and enforces closed watchdogStatus & forbidden wire keys",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:workflows-v1 decodes shared fixture, validates OpenAPI, and enforces closed workflow & forbidden wire keys",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
-      },
-      {
-        "title": "revision 73 agents:workflow-resume-v1 decodes shared fixture, enforces forbidden wire keys, and validates OpenAPI",
-        "milestone": "v0.4",
-        "reason": "The agents roster, its interrupt/steer/retry/detach/discard-worktree control and the ten agents:* sections are the subagent and agents-roster wire (parseAidenRemoteChatAgentRoster and its worktree/execution/pendingQuestion/acceptance/custom/usage/watchdog/workflow fields); plan section 10 v0.4 'Peers ..., subagents, child chats'."
       }
     ],
     "reason": "Every v0.3-or-earlier case ported: contract fixture core, context pressure, task progress, schedule cards, pairing requests, provider creation, fork lineage/prefill, Continue in a new chat, new worktree, background jobs and revision-63 stopped jobs, revision-19 host health/feed/run/control, phone run events, revision-52 Inbox signals. The 12 agents-roster cases (agent interrupt, historical turn selectors, and the ten agents:* revision-73 sections) are the v0.4 subagent and agents-roster wire and are excluded to v0.4 with plan section 10 'Peers ..., subagents, child chats'."

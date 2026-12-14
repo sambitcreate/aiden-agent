@@ -119,7 +119,10 @@ pub fn parse_chat_first_message(input: Option<&Value>) -> Result<ParsedChatFirst
         meta.insert("inputSource", input_source.clone());
     }
     let append = parse_chat_append(record.get("draftId"), record.get("message"), Some(&Value::Object(meta)))?;
-    if js_trim(&append.content).is_empty() && append.attachments.as_ref().is_none_or(Vec::is_empty) {
+    if js_trim(&append.content).is_empty()
+        && append.attachments.as_ref().is_none_or(Vec::is_empty)
+        && append.grabbed_elements.as_ref().is_none_or(Vec::is_empty)
+    {
         return Err(ParseError::new("Add a message or attachment before sending."));
     }
     // Checked like `chats:setModel`'s level: a known level, or none (undefined or null).

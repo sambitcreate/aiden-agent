@@ -196,6 +196,7 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root = root.children(crate::about::diagnostics_overlays(host, look, viewport));
     root = root.children(crate::approval_rules::overlays(host, look, viewport));
     root = root.children(crate::app_controls::overlays(host, look));
+    root = root.children(crate::computer_use::overlays(host, look, viewport));
     if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {
         root = root.child(sheet);
     }
@@ -462,6 +463,7 @@ pub fn section_body<H: SettingsHost + 'static>(
             .map_or_else(|| crate::limits::page(host, look), |view| view(host, section, look)),
         // NOTE G-sched: SettingsSection::OtherApps ("Apps using Aiden") dispatches via page_registry.
         SettingsPageId::Connections => match section {
+            SettingsSection::PeerHosts => crate::remote_access::peer_hosts_page(host, look),
             SettingsSection::OtherApps => host
                 .page_registry()
                 .and_then(|r| r.get(SettingsPageId::Connections))
@@ -469,9 +471,22 @@ pub fn section_body<H: SettingsHost + 'static>(
             _ => crate::remote_access::page(host, look),
         },
         SettingsPageId::Shortcut => crate::shortcuts::page(host, look),
+        SettingsPageId::Subagents => match section {
+            SettingsSection::SubagentModels => crate::subagents::models_page(host, look),
+            SettingsSection::Subagents => crate::subagents::agents_page(host, look),
+            SettingsSection::SubagentWatchdog => crate::subagents::watchdog_page(host, look),
+            _ => crate::subagents::models_page(host, look),
+        },
         SettingsPageId::Skills => crate::skills::page(host, look),
         SettingsPageId::Mcp => crate::mcp::page(host, look),
         SettingsPageId::Hooks => crate::hooks::page(host, look),
+        SettingsPageId::Computers => match section {
+            SettingsSection::ComputerUse => crate::computer_use::page(host, look),
+            _ => host
+                .page_registry()
+                .and_then(|r| r.get(SettingsPageId::Computers))
+                .map_or_else(el, |view| view(host, section, look)),
+        },
         SettingsPageId::Websearch => crate::web_search::page(host, look),
         SettingsPageId::About => crate::about::page(host, look),
         other => host.page_registry().and_then(|r| r.get(other)).map_or_else(el, |view| view(host, section, look)),

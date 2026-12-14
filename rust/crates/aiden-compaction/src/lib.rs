@@ -66,6 +66,7 @@
 #![forbid(unsafe_code)]
 
 pub mod branch_summary;
+pub mod cached_prefix;
 pub mod chat_sync;
 pub mod classify;
 pub mod coordinator;

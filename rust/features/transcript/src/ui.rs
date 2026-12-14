@@ -149,13 +149,95 @@ pub struct TranscriptUi {
     pub visual_pending_prompts: BTreeMap<String, String>,
     /// Currently expanded HTML visual `(media_id, title)` if any.
     pub visual_expanded_html: Option<(String, String)>,
+    /// Every mounted `HtmlArtifactFrame` plus the preview cache and draft heights, which outlive
+    /// a chat switch as the TS module-level maps do.
+    pub html_frames: crate::html_frame::HtmlFrames,
+    /// Per-HTML-artifact error callout (`media_id -> (kind, message)`), e.g. previous-version
+    /// load fallback or export failure.
+    pub visual_html_errors: BTreeMap<String, (String, String)>,
+    /// Native visual id whose caption "Actions for <title>" menu is open.
+    pub visual_menu_open: Option<String>,
+    /// Keep-in-Artifacts feedback per native visual id (`Ok("Kept in Artifacts.")` or `Err(reason)`).
+    pub visual_keep_status: BTreeMap<String, Result<String, String>>,
     /// A native visual's `<Disclosure>` open state flipped from its `open` default, keyed by the
     /// node key (`Disclosure`'s own React state; never saved with the visual).
     pub visual_disclosures_toggled: BTreeSet<String>,
     /// A link a visual asked to open, waiting in the "Open this link?" dialog.
     pub link_prompt: Option<String>,
+    /// Full v0.4 link-opener state (surface/blocker counts, saved preference, prompt, context menu).
+    pub link_opener: aiden_browser::link_opener::LinkOpenerState,
+    /// Checkbox state for "Remember my choice" inside `LinkOpenDialog` (defaults to `true` on open).
+    pub link_prompt_remember: bool,
+    /// Highlighted row in the open link right-click context menu.
+    pub link_menu_highlighted: Option<usize>,
+    /// Where the open link context menu was asked for, in window points (`clientX`/`clientY`);
+    /// `None` opens it at the transcript's top-left inset.
+    pub link_menu_at: Option<(i32, i32)>,
+    /// Open grabbed-element inspector chip key (`{key}-grabbed-element-chip-{id}`), if any.
+    pub grabbed_chip_open: Option<String>,
+    /// Grabbed-element chips with "Show more details" expanded.
+    pub grabbed_chip_details_open: BTreeSet<String>,
     /// The chart marks under the pointer, which draw Chart.js's hover tooltip.
     pub chart_hover: Option<ChartHover>,
+    /// Collapsed subagent generation groups (persists across live-to-saved handoff).
+    pub collapsed_subagent_groups: BTreeSet<String>,
+    /// Subagent run IDs whose inline Findings disclosure is open.
+    pub open_subagent_findings: BTreeSet<String>,
+    /// Findings read on open for runs the card has no snapshot for (TS `SubagentRunRow`
+    /// `saved` / `readState`): `Some` is the saved snapshot, `None` means it was unavailable.
+    pub subagent_findings_reads: BTreeMap<String, Option<Box<aiden_subagents::wire::SubagentRunSnapshot>>>,
+    /// Currently focused subagent toggle or chip key, for focus handoff when a group moves.
+    pub focused_subagent_key: Option<String>,
+    /// Whether that subagent focus showed keyboard focus ring.
+    pub focused_subagent_ring: bool,
+    /// Last rendered live subagent slot (`"standalone"` vs `"step"`), to detect slot migration.
+    pub live_subagent_slot: Option<&'static str>,
+    /// Focus key queued for restoration across an unmount/remount slot migration.
+    pub pending_subagent_focus: Option<String>,
+    /// Subagent cards on screen right now, per group key (generation id) -> mount slots
+    /// (`subagent-group-visibility.ts`). The composer pill steps aside while any card of its
+    /// batch is on screen.
+    pub subagent_groups_on_screen: aiden_transcript_core::subagent_group_visibility::SubagentGroupVisibility,
+    /// Card elements (`group:slot`) the latest transcript view drew. Rune reports no
+    /// `on_visible(false)` for an element that leaves the tree, so `sync` forgets observed cards
+    /// that are no longer drawn (`useObserveSubagentGroup`'s unmount cleanup).
+    pub drawn_subagent_cards: RefCell<BTreeSet<String>>,
+}
+
+impl TranscriptUi {
+    /// True while any of these groups' cards is on screen (`isAnySubagentGroupOnScreen`).
+    pub fn is_any_subagent_group_on_screen<'a>(&self, group_keys: impl IntoIterator<Item = &'a str>) -> bool {
+        self.subagent_groups_on_screen.is_any_on_screen(group_keys)
+    }
+
+    /// Records one card slot coming on screen or leaving it (`observeSubagentGroup`).
+    pub fn set_subagent_group_on_screen(&mut self, group_key: &str, slot_id: &str, on: bool) {
+        let element = format!("{group_key}:{slot_id}");
+        let tracker = &mut self.subagent_groups_on_screen;
+        if on && !tracker.is_observed(&element) {
+            tracker.observe(&element, group_key);
+        }
+        tracker.report(&[(element.as_str(), on)]);
+    }
+
+    /// Observed cards the latest view no longer drew, as `(group_key, slot_id)`: they left the
+    /// tree, so their `useObserveSubagentGroup` cleanup is due.
+    pub fn undrawn_subagent_cards(&self) -> Vec<(String, String)> {
+        let drawn = self.drawn_subagent_cards.borrow();
+        self.subagent_groups_on_screen
+            .observed_elements()
+            .filter(|(element, _)| !drawn.contains(*element))
+            .filter_map(|(element, group)| {
+                let slot = element.strip_prefix(group)?.strip_prefix(':')?;
+                Some((group.to_owned(), slot.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The card left the tree (`useObserveSubagentGroup` cleanup).
+    pub fn forget_subagent_group_card(&mut self, group_key: &str, slot_id: &str) {
+        self.subagent_groups_on_screen.unobserve(&format!("{group_key}:{slot_id}"));
+    }
 }
 
 /// Chart.js's active tooltip elements: the chart's key, each mark's `(dataset, row)`, and the
@@ -217,9 +299,31 @@ impl Default for TranscriptUi {
             visual_states: BTreeMap::new(),
             visual_pending_prompts: BTreeMap::new(),
             visual_expanded_html: None,
+            html_frames: crate::html_frame::HtmlFrames::default(),
+            visual_html_errors: BTreeMap::new(),
+            visual_menu_open: None,
+            visual_keep_status: BTreeMap::new(),
             visual_disclosures_toggled: BTreeSet::new(),
             link_prompt: None,
+            link_opener: aiden_browser::link_opener::LinkOpenerState::new(
+                None,
+                aiden_browser::link_routing::BrowserLinkOpening::Ask,
+            ),
+            link_prompt_remember: true,
+            link_menu_highlighted: None,
+            link_menu_at: None,
+            grabbed_chip_open: None,
+            grabbed_chip_details_open: BTreeSet::new(),
             chart_hover: None,
+            collapsed_subagent_groups: BTreeSet::new(),
+            open_subagent_findings: BTreeSet::new(),
+            subagent_findings_reads: BTreeMap::new(),
+            focused_subagent_key: None,
+            focused_subagent_ring: false,
+            live_subagent_slot: None,
+            pending_subagent_focus: None,
+            drawn_subagent_cards: RefCell::new(BTreeSet::new()),
+            subagent_groups_on_screen: Default::default(),
         }
     }
 }
@@ -243,6 +347,10 @@ impl TranscriptUi {
             following.set(true);
             let viewport_live = self.viewport_live.clone();
             let sticky_top = self.sticky_top.clone();
+            let mut link_opener = self.link_opener.clone();
+            let html_frames = std::mem::take(&mut self.html_frames);
+            link_opener.cancel_prompt();
+            link_opener.close_menu();
             *self = TranscriptUi {
                 chat_id: chat_id.to_owned(),
                 port,
@@ -250,6 +358,8 @@ impl TranscriptUi {
                 following,
                 viewport_live,
                 sticky_top,
+                link_opener,
+                html_frames,
                 ..TranscriptUi::default()
             };
             if let Some(port) = &mut self.port {

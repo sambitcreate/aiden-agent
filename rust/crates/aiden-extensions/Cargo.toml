@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 aiden-agent-core.workspace = true
 aiden-agent-runtime.workspace = true
+aiden-artifacts.workspace = true
 aiden-chats.workspace = true
 aiden-composer-core.workspace = true
 aiden-core.workspace = true

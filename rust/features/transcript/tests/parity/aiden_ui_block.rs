@@ -714,3 +714,34 @@ fn a_visual_snapshot_draws_its_message_image() {
     assert!(!without.rgba.chunks(4).any(is_red), "without the picture the snapshot shows its alt text");
     assert!(with.rgba.chunks(4).any(is_red), "the snapshot draws the message's picture");
 }
+
+/// ts: an artifact page's run() and compose() buttons hand the host the evaluated values
+#[test]
+fn artifact_pages_run_and_compose_buttons_hand_host_the_evaluated_values() {
+    use aiden_feature_transcript::visuals::AidenUiEvaluatedAction;
+    let markup = r#"<Visual title="PRs"><Each in={$pulls} as="pr"><Button action={run("merge", $pr.number, "squash")}>{"Merge #" + $pr.number}</Button></Each><Button action={compose("Review #" + $pulls[0].number)}>Draft</Button></Visual>"#;
+    let compiled = compile_aum(markup, CompileAumOptions { artifact_actions: true, ..Default::default() });
+    let tree = compiled.tree.expect("compiled tree");
+    let visual = json!({
+        "version": 1,
+        "kind": "ui",
+        "id": "art",
+        "title": "PRs",
+        "catalogVersion": 1,
+        "tree": serde_json::to_value(&tree).expect("tree json"),
+        "dataJson": r#"{"pulls":[{"number":12},{"number":15}]}"#,
+        "fallbackText": ""
+    });
+    let mut h = render(visual);
+    click_role(&mut h, "button", "Merge #15");
+    click_role(&mut h, "button", "Draft");
+    // Neither waits on an in-block confirmation: the host confirms commands and the person sends composed text.
+    assert!(h.state().ui.visual_pending_prompts.is_empty());
+    assert_eq!(
+        h.state().artifact_ui_actions,
+        vec![
+            AidenUiEvaluatedAction::Run { name: "merge".to_owned(), args: vec![json!(15), json!("squash")] },
+            AidenUiEvaluatedAction::Compose { text: "Review #12".to_owned() },
+        ]
+    );
+}

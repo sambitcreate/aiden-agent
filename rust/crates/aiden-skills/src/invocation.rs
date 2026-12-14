@@ -8,7 +8,9 @@
 use std::path::Path;
 
 use aiden_chat_orchestration::admission::PreparedSkillInvocation;
-use aiden_generation_core::messages::{NoGrabbedElements, SKILL_INVOCATION_TOO_LARGE, chat_user_text_with_attachments};
+use aiden_generation_core::messages::{
+    SKILL_INVOCATION_TOO_LARGE, StandardGrabbedElements, chat_user_text_with_attachments,
+};
 use aiden_json::Value;
 use aiden_protocol::chat_message_contract::MAX_CHAT_MESSAGE_CONTENT_BYTES;
 use aiden_protocol::{Attachment, ChatRole};
@@ -131,7 +133,7 @@ pub async fn prepare_skill_invocation_for_append(
         input.attachments,
         FORMATTED_INVOCATION_BYTES as f64,
         input.grabbed_elements,
-        &NoGrabbedElements,
+        &StandardGrabbedElements,
     )?;
     format_prepared_skill_invocation(&skill, &additional, input.workspace_id, input.user_message_id)
 }

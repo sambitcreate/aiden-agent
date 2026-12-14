@@ -146,10 +146,16 @@ pub fn parse_html_artifact_placements(value: &Value) -> Option<Vec<HtmlArtifactP
     let arr = value.as_array()?;
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for item in arr {
+    for item in arr.iter().take(40) {
         let Some(obj) = item.as_object() else { continue };
-        let Some(media_id) = obj.get("mediaId").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
-        let Some(tool_call_id) = obj.get("toolCallId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(media_id) =
+            obj.get("mediaId").and_then(Value::as_str).filter(|s| crate::generative_ui::is_html_artifact_media_id(s))
+        else {
+            continue;
+        };
+        let Some(tool_call_id) =
+            obj.get("toolCallId").and_then(Value::as_str).filter(|s| !s.is_empty() && s.encode_utf16().count() <= 256)
+        else {
             continue;
         };
         if !seen.insert(media_id.to_owned()) {

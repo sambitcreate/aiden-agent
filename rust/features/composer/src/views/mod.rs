@@ -2,8 +2,11 @@
 
 pub mod approvals;
 pub mod btw_card;
+pub mod context_breakdown;
 pub mod context_panel;
+pub mod follow_through_chips;
 pub mod goal_bar;
+pub mod grabbed_chips;
 pub mod headline;
 pub mod history;
 pub mod mentions;
@@ -12,6 +15,8 @@ pub mod notices;
 pub mod picker;
 pub mod question;
 pub mod shell;
+pub mod started_chats_chip;
+pub mod subagent_composer_pill;
 pub mod todo;
 
 use aiden_theme::Scheme;

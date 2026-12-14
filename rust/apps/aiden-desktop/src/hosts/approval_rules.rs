@@ -13,7 +13,7 @@ use aiden_approvals::rules::ToolApprovalRuleBook;
 use aiden_approvals::rules_host::CHANGED_CHANNEL;
 use aiden_approvals::rules_page::{
     ApprovalRuleBook, ApprovalRulePickerOption, ApprovalRuleRow, ApprovalRulesPage, ApprovalRulesPagePorts,
-    ApprovalRulesPageWorkspace, ExactRulePort, file_approval_rule_store,
+    ApprovalRulesPageWorkspace, ComputerUseEverywherePort, ExactRulePort, file_approval_rule_store,
 };
 use aiden_core::Clock;
 use aiden_json::Value;
@@ -136,13 +136,37 @@ fn build_page(app: &App) -> ApprovalRulesPage {
             description: None,
         });
     }
+    struct DesktopComputerUseEverywhere {
+        stores: Arc<aiden_config::PortableConfigStores>,
+        computer_use: Arc<crate::computer_use::DesktopComputerUse>,
+    }
+
+    impl ComputerUseEverywherePort for DesktopComputerUseEverywhere {
+        fn get(&self) -> bool {
+            self.stores.settings.load().ok().and_then(|doc| {
+                doc.get("settings").and_then(|s| s.get("computerUseAlwaysAllow")).and_then(Value::as_bool)
+            }) == Some(true)
+        }
+
+        fn turn_off(&self) {
+            let computer_use = &self.computer_use;
+            drop(computer_use.reset_chat_grants(&|| computer_use.clear_always_allow()));
+        }
+    }
+
+    let computer_use_everywhere: Option<Arc<dyn ComputerUseEverywherePort>> =
+        Some(Arc::new(DesktopComputerUseEverywhere {
+            stores: Arc::clone(&app.services.stores),
+            computer_use: Arc::clone(&app.services.computer_use),
+        }));
+
     ApprovalRulesPage::new(ApprovalRulesPagePorts {
         book,
         workspace_exact: exact,
         bot_allowed: None,
         bot_rules: None,
         bot_chat_mac: None,
-        computer_use_everywhere: None,
+        computer_use_everywhere,
         bots: Arc::new(Vec::new),
         workspaces: Arc::new(move || workspaces_snapshot.clone()),
         revoke_workspace_mac,

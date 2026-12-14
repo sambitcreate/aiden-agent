@@ -52,24 +52,46 @@
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-acp/tests/parity/antigravity_auth.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "b51176bbd5a0a52cde8093ba737d44e1d9677a2f9fcfad8bd1f9f8eead559631"
+    }
   },
   {
     "ts": "main/services/antigravity/definition.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-acp/tests/parity/antigravity_definition.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "6ad4477fa0cb78d75c1d04b3ccf909f7096be30aec56b4ebcf305e6116e9fb28"
+    },
+    "reason": "9/9 cases; AntigravityDefinition (validate_initialize at install-time validation, prepare_launch for every launch) is reached from Settings → Providers → Install (R-subtools)."
   },
   {
     "ts": "main/services/antigravity/service.test.ts",
     "area": "providers",
     "spec": "docs/plans/rust-rune-port/providers.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-acp/tests/parity/antigravity_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e44114624f9281e1cb3d03d6d11db8a9878d1c75f2783bf7c111361ada7dbd0c"
+    }
   },
   {
     "ts": "main/services/codex-provider.test.ts",

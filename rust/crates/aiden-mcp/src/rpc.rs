@@ -400,6 +400,18 @@ pub fn mcp_request<'a, R: McpRequester + ?Sized>(
     Box::pin(async move { requester.request(method, params, options).await })
 }
 
+/// `notifications/cancelled` for request `id`.
+fn cancellation_notice(id: i64, reason: String) -> Value {
+    let mut params = Object::new();
+    params.insert("requestId", Value::from(id));
+    params.insert("reason", Value::from(reason));
+    let mut message = Object::new();
+    message.insert("jsonrpc", Value::from("2.0"));
+    message.insert("method", Value::from("notifications/cancelled"));
+    message.insert("params", Value::Object(params));
+    Value::Object(message)
+}
+
 /// One notification listener.
 pub type NotificationListener = Arc<dyn Fn(Value) + Send + Sync>;
 
@@ -413,6 +425,36 @@ pub trait Transport: Send + Sync {
     fn close(&self) -> McpFuture<'_, Result<(), McpError>>;
     /// Install the only listener; called before [`Self::start`].
     fn set_listener(&self, listener: Arc<dyn TransportListener>);
+
+    /// Write one message for a request (Pi's `send(message, { signal })` with Aiden's
+    /// `mcpToolSendGuard`). `options.guard` carries a `tools/call`'s authority; `options.signal`
+    /// only stops dispatch. A transport that dispatches more than once (the Streamable HTTP
+    /// retry after a 401) rechecks both before every dispatch; the default checks them once,
+    /// right before [`Self::send`].
+    fn send_with(&self, message: Value, options: SendOptions) -> McpFuture<'_, Result<(), McpError>> {
+        Box::pin(async move {
+            if let Some(signal) = &options.signal {
+                signal.check()?;
+            }
+            if let Some(guard) = &options.guard {
+                guard()?;
+            }
+            self.send(message).await
+        })
+    }
+
+    /// `onTerminalFailure`: called once when the transport proves its session gone, before it
+    /// closes, so the connection cache releases it at once. Transports without sessions ignore it.
+    fn set_terminal_failure_listener(&self, _listener: Arc<dyn Fn() + Send + Sync>) {}
+}
+
+/// One send's dispatch options ([`Transport::send_with`]).
+#[derive(Clone, Default)]
+pub struct SendOptions {
+    /// The request's cancellation; it stops dispatch, never a shared authorization recovery.
+    pub signal: Option<AbortSignal>,
+    /// The `tools/call` authority, rechecked immediately before each dispatch.
+    pub guard: Option<Arc<dyn Fn() -> Result<(), McpError> + Send + Sync>>,
 }
 
 /// Transport lifecycle callbacks.
@@ -433,6 +475,9 @@ struct PendingRequest {
     progress_tick: Arc<Notify>,
 }
 
+/// A transport-error observer registered with [`McpClient::on_error`].
+type ErrorListener = Arc<dyn Fn(McpError) + Send + Sync>;
+
 /// An initialized MCP client over one transport.
 pub struct McpClient {
     name: String,
@@ -442,6 +487,7 @@ pub struct McpClient {
     transport: Mutex<Option<Arc<dyn Transport>>>,
     closed: AtomicBool,
     close_listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    error_listeners: Mutex<Vec<ErrorListener>>,
     notifications: Mutex<HashMap<String, Vec<NotificationListener>>>,
     protocol_version: Mutex<Option<String>>,
     server_info: Mutex<Option<Value>>,
@@ -473,6 +519,7 @@ impl McpClient {
             transport: Mutex::new(None),
             closed: AtomicBool::new(false),
             close_listeners: Mutex::new(Vec::new()),
+            error_listeners: Mutex::new(Vec::new()),
             notifications: Mutex::new(HashMap::new()),
             protocol_version: Mutex::new(None),
             server_info: Mutex::new(None),
@@ -530,6 +577,19 @@ impl McpClient {
     /// Observe transport closure.
     pub fn on_close(&self, listener: Arc<dyn Fn() + Send + Sync>) {
         self.close_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+    }
+
+    /// Observe transport-level failures (`client.onError`): a server-to-client stream that
+    /// could not be reopened, a proven session loss, an authorization recovery that failed.
+    pub fn on_error(&self, listener: Arc<dyn Fn(McpError) + Send + Sync>) {
+        self.error_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+    }
+
+    fn transport_error(&self, error: McpError) {
+        let listeners = self.error_listeners.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for listener in listeners {
+            listener(error.clone());
+        }
     }
 
     /// Connect: start the transport, `initialize`, then `notifications/initialized`.
@@ -724,7 +784,11 @@ impl TransportListener for ClientListener {
         }
     }
 
-    fn error(&self, _error: McpError) {}
+    fn error(&self, error: McpError) {
+        if let Some(client) = self.client.upgrade() {
+            client.transport_error(error);
+        }
+    }
 
     fn closed(&self) {
         if let Some(client) = self.client.upgrade() {
@@ -746,9 +810,6 @@ impl McpRequester for McpClient {
             }
             if let Some(signal) = options.signal.as_ref() {
                 signal.check()?;
-            }
-            if let Some(before_send) = options.before_send.as_ref() {
-                before_send()?;
             }
             let transport = self.transport().ok_or_else(McpError::closed)?;
             let id = self.allocate_id();
@@ -784,16 +845,8 @@ impl McpRequester for McpClient {
                 }
                 message.insert("params", params);
             }
-            if let Err(error) = transport.send(Value::Object(message)).await {
-                self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-                return Err(error);
-            }
             // Pi: the spec forbids cancelling `initialize`, so it never gets `notifications/cancelled`.
             let cancellable = method != "initialize";
-            // Pi: `timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS`; a non-positive bound arms no timer.
-            let timeout_ms = options.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
-            let rearm_on_progress = options.on_progress.is_some();
-            let mut receiver = receiver;
             let signal = options.signal.clone();
             let aborted = async move {
                 match signal {
@@ -802,6 +855,36 @@ impl McpRequester for McpClient {
                 }
             };
             tokio::pin!(aborted);
+            // The caller's abort settles the request even while the transport is still sending it
+            // (a 401 recovery may be refreshing tokens): Pi rejects at once, and the transport
+            // never dispatches a request whose signal fired (`send(message, { signal })`).
+            let send_options = SendOptions { signal: options.signal.clone(), guard: options.before_send.clone() };
+            let canceller = transport.clone();
+            let sent = transport.send_with(Value::Object(message), send_options);
+            tokio::pin!(sent);
+            let sent = tokio::select! {
+                sent = &mut sent => sent,
+                reason = &mut aborted => {
+                    self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                    // The caller is answered now; the cancellation goes out on its own (it may wait
+                    // for the transport's pending authorization recovery, then uses its token).
+                    if cancellable && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                        let notice = cancellation_notice(id, reason.message().to_owned());
+                        runtime.spawn(async move {
+                            canceller.send(notice).await.ok();
+                        });
+                    }
+                    return Err(reason);
+                }
+            };
+            if let Err(error) = sent {
+                self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+                return Err(error);
+            }
+            // Pi: `timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS`; a non-positive bound arms no timer.
+            let timeout_ms = options.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
+            let rearm_on_progress = options.on_progress.is_some();
+            let mut receiver = receiver;
             let outcome = loop {
                 let sleep = async {
                     if timeout_ms == 0 {

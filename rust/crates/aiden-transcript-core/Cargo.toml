@@ -8,10 +8,12 @@ description = "Transcript rows, steps and activity copy, reveal parser and gate,
 
 [dependencies]
 aiden-core.workspace = true
+aiden-composer-core.workspace = true
 aiden-genui-core.workspace = true
 aiden-json.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
+aiden-subagents.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true

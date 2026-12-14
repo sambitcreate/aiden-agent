@@ -5,10 +5,16 @@
 
 mod activity_feed;
 mod aiden_ui_block;
+mod artifacts_panel;
 mod ask_user_question_recap;
 mod chat_find_bar;
+mod follow_through_chips;
 mod fork_summary_card;
+mod generative_ui_html_chrome;
+mod grabbed_element_chip;
+mod html_artifact_frame;
 mod interface_polish;
+mod link_open_dialog;
 mod link_opener;
 mod markdown_math;
 mod message_attachments_snapshots;
@@ -21,5 +27,8 @@ mod scroll_area_follow;
 mod sticky_section;
 mod streaming_markdown_reveal;
 mod streaming_motion_contract;
+mod subagent_chips;
+mod subagent_status_groups;
 mod support;
 mod transcript_image;
+mod web_extract_recap;

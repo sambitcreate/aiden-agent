@@ -14,7 +14,7 @@
 #![forbid(unsafe_code)]
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::Duration;
 
 use aiden_core::{FakeClock, Platform, RecordingOpener, SequentialIds};
@@ -44,6 +44,10 @@ pub const DEFAULT_LM_STUDIO_ORIGIN: &str = "http://127.0.0.1:1234";
 pub const START_MS: i64 = 1_767_225_600_000;
 /// How long [`AppHarness::wait_until`] waits by default (Playwright's `expect` timeout).
 pub const DEFAULT_WAIT_MS: u64 = 10_000;
+
+/// How much of an [`AppHarness::advance_clock`] jump is drawn frame by frame at 60 Hz (all of a
+/// shorter one); the rest is fast-forwarded in one-second steps.
+pub const ADVANCE_CLOCK_FRAMED_MS: u64 = 10_000;
 
 /// `PortableConfigSeed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -213,6 +217,66 @@ fn write_private_json(path: &Path, value: &serde_json::Value) {
     }
 }
 
+/// Real elapsed time for waits on work outside the app's fake clock (child processes, the
+/// browser engine, loopback servers, tokio timers). Reads the one allowlisted real clock,
+/// [`aiden_core::SystemClock`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Stopwatch(aiden_core::SystemClock);
+
+impl Stopwatch {
+    /// A stopwatch started now.
+    pub fn start() -> Self {
+        Self(aiden_core::SystemClock::new())
+    }
+
+    /// Real time since [`Self::start`].
+    pub fn elapsed(&self) -> Duration {
+        aiden_core::Clock::monotonic(&self.0)
+    }
+
+    /// Whether `limit` of real time has passed since [`Self::start`].
+    pub fn passed(&self, limit: Duration) -> bool {
+        self.elapsed() >= limit
+    }
+}
+
+/// Launches hold this shared; [`hold_process_seams`] holds it alone.
+static PROCESS_SEAMS: RwLock<()> = RwLock::new(());
+
+std::thread_local! {
+    static HOLDS_PROCESS_SEAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The process-global seams a launch installs (the analytics reporter, `install_reporter`) are one
+/// per process, as in Electron, but `cargo test` runs many harnesses in one process: a harness that
+/// launches later replaces an earlier one's. A test that reads those seams holds this guard; no
+/// other harness launches until it drops (this thread's own launches still run).
+pub struct ProcessSeams {
+    _guard: RwLockWriteGuard<'static, ()>,
+}
+
+impl Drop for ProcessSeams {
+    fn drop(&mut self) {
+        HOLDS_PROCESS_SEAMS.with(|held| held.set(false));
+    }
+}
+
+/// See [`ProcessSeams`].
+pub fn hold_process_seams() -> ProcessSeams {
+    let guard = PROCESS_SEAMS.write().unwrap_or_else(PoisonError::into_inner);
+    HOLDS_PROCESS_SEAMS.with(|held| held.set(true));
+    ProcessSeams { _guard: guard }
+}
+
+/// Blocks the calling test thread for at least `duration` of real time (parks until the
+/// [`Stopwatch`] says it passed, so an early unpark never shortens it).
+pub fn pause(duration: Duration) {
+    let watch = Stopwatch::start();
+    while let Some(left) = duration.checked_sub(watch.elapsed()).filter(|d| !d.is_zero()) {
+        std::thread::park_timeout(left);
+    }
+}
+
 /// Serializes the tests whose app runs a Remote Access listener. The listener binds the first
 /// free port of a fixed per-profile range (`aiden_remote_host::lan_ports`), as one app per
 /// machine does, so two apps in this test process share that range: one app's freed port is
@@ -309,8 +373,24 @@ impl Signal {
     }
 }
 
+/// Ends the fake provider's still-open responses when the test is over, before the app quits. A
+/// test that leaves a streamed reply unfinished (a helper it never needed again) would otherwise
+/// keep the app's model request blocked on the socket, and quitting waits for that request: the
+/// test hangs at teardown. A real server going away closes the connection the same way. (A
+/// relaunch drops it after the old app instead: see [`AppHarness::relaunch_with`].)
+struct OpenStreamsCloser(Arc<FakeProvider>);
+
+impl Drop for OpenStreamsCloser {
+    fn drop(&mut self) {
+        self.0.close_open_streams();
+    }
+}
+
 /// The running app over a temp profile (`AidenE2e`).
 pub struct AppHarness {
+    /// Declared first so it drops first: ends the fake provider's open responses before the
+    /// app quits (see [`OpenStreamsCloser`]).
+    closer: OpenStreamsCloser,
     /// The mounted main window.
     pub h: Harness<App>,
     /// The mounted Quick Chat secondary window (`WindowOptions::launcher_panel()`).
@@ -353,6 +433,9 @@ impl AppHarness {
     }
 
     fn start(provider: Arc<FakeProvider>, profile: Arc<Profile>, options: Options, clock: Arc<FakeClock>) -> Self {
+        // A launch installs process-global seams; wait for a test that holds them (`hold_process_seams`).
+        let _seams = (!HOLDS_PROCESS_SEAMS.with(std::cell::Cell::get))
+            .then(|| PROCESS_SEAMS.read().unwrap_or_else(PoisonError::into_inner));
         let lease = match aiden_desktop::launch::take_lease(&profile.paths) {
             Ok(lease) => lease,
             Err(e) => panic!("the profile lease was refused: {e}"),
@@ -380,6 +463,9 @@ impl AppHarness {
             ("AIDEN_E2E_KEEP_AWAKE_LOG".to_owned(), if cfg!(windows) { "NUL" } else { "/dev/null" }.to_owned()),
             ("AIDEN_E2E_KEEP_AWAKE_IDLE_SECONDS".to_owned(), "0".to_owned()),
             ("AIDEN_E2E_KEEP_AWAKE_ON_BATTERY".to_owned(), "0".to_owned()),
+            // Never auto-discover the dev CEF bundle: a test that needs the real engine injects
+            // one (`SidecarBrowserEngine::with_binary`) and serves loopback pages itself.
+            ("AIDEN_BROWSER_ENGINE_DISCOVERY".to_owned(), "off".to_owned()),
         ];
         if !options.chat_titles {
             env_pairs.push((aiden_desktop::turns::titles::DISABLE_CHAT_TITLES_ENV.to_owned(), "1".to_owned()));
@@ -442,7 +528,9 @@ impl AppHarness {
         let signal = Arc::new(Signal::default());
         let wake = signal.clone();
         h.update(move |s, _| s.start(Arc::new(move || wake.wake())));
-        let mut harness = Self { h, quick_chat, provider, clock, opener, profile, options, signal, lease: Some(lease) };
+        let closer = OpenStreamsCloser(Arc::clone(&provider));
+        let mut harness =
+            Self { closer, h, quick_chat, provider, clock, opener, profile, options, signal, lease: Some(lease) };
         harness.pump();
         if harness.options.golden {
             harness.h.settle();
@@ -457,9 +545,13 @@ impl AppHarness {
 
     /// Quits, runs `between` on the profile directory, and launches again (`aiden.relaunch(fn)`).
     pub fn relaunch_with(self, between: impl FnOnce(&Profile)) -> Self {
-        let Self { h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        let Self { closer, h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        // A relaunch quits with its replies still open (a reply cut short by the quit is the
+        // point of many relaunch tests), so the old app goes first and only then are the
+        // responses it left open ended.
         drop(quick_chat);
         drop(h);
+        drop(closer);
         if let Some(l) = lease {
             drop(l.release());
         }
@@ -474,9 +566,13 @@ impl AppHarness {
             s.goals.suppress_graceful_shutdown = true;
             s.suppress_graceful_shutdown.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        let Self { h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        let Self { closer, h, quick_chat, provider, clock, profile, options, lease, .. } = self;
+        // A relaunch quits with its replies still open (a reply cut short by the quit is the
+        // point of many relaunch tests), so the old app goes first and only then are the
+        // responses it left open ended.
         drop(quick_chat);
         drop(h);
+        drop(closer);
         if let Some(l) = lease {
             drop(l.release());
         }
@@ -731,9 +827,21 @@ impl AppHarness {
     }
 
     /// Advances the app's clock (toasts, relative times) and pumps.
+    ///
+    /// A jump longer than [`ADVANCE_CLOCK_FRAMED_MS`] fast-forwards all but its last
+    /// [`ADVANCE_CLOCK_FRAMED_MS`] in one-second steps ([`Harness::advance_in_steps`]): Rune still
+    /// polls at every timer the app asked for inside a step, as an idle window wakes for them, and
+    /// the last stretch runs at 60 Hz so motion lands as before. Drawing every 16 ms of a 5-minute
+    /// jump took about two minutes of wall time, long enough for the app's real-time timers (a
+    /// Remote approval's 5-minute lifetime) to fire first under load.
     pub fn advance_clock(&mut self, ms: u64) {
         self.clock.advance(ms);
-        self.h.advance(ms as f64);
+        if ms > ADVANCE_CLOCK_FRAMED_MS {
+            self.h.advance_in_steps((ms - ADVANCE_CLOCK_FRAMED_MS) as f64, 1_000.0);
+            self.h.advance(ADVANCE_CLOCK_FRAMED_MS as f64);
+        } else {
+            self.h.advance(ms as f64);
+        }
         self.pump();
     }
 

@@ -60,6 +60,8 @@ fn opening_and_rendering_the_maximum_slash_catalog_stays_within_the_release_late
     );
 
     let mut host = FakeComposerHost::new();
+    // Local skills are read for the composer's workspace (`useDiscoveredSkills(workspace?.id)`).
+    host.snap.active_workspace_id = Some("workspace-perf".to_owned());
     host.skills = catalog.clone();
     let p = aiden_ui::Pal::fallback(aiden_theme::Scheme::Light);
     let t = aiden_ui::Type::at(14.0, 12.0);

@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent_roster;
 pub mod agent_slider;
 pub mod approval_card;
 pub mod background_jobs;

@@ -24,6 +24,8 @@ pub use context::{
     retained_tail_system_tokens, screenshots_left_out, trim_request_screenshots, trim_screenshots,
     update_generation_context_options, without_agents_instructions, without_mcp_servers_section,
 };
-pub use context_pressure_tools::{MAX_AMBIENT_MCP_TOOLS, ambient_runtime_tool_estimate};
+pub use context_pressure_tools::{
+    MAX_AMBIENT_MCP_TOOLS, ambient_runtime_tool_estimate, ambient_runtime_tool_estimate_for,
+};
 pub use emergency_outcome::generation_emergency_user_error;
 pub use turn_prep::{PiTurnContextPreparation, TurnPreparationOptions};

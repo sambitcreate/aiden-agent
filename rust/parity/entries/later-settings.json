@@ -284,8 +284,22 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "b9d129a9e80d3fddeffa037d00c0178af2efeb63d0a4e67a59037f0db12f9694"
+    },
+    "rust": [
+      "rust/features/browser/tests/parity/browser_settings.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "Live may not grant browser access: the access controls and their portaled options stay user-only",
+        "milestone": "v0.5",
+        "reason": "R-browser: asserts data-live-guard=\"you\" on the access controls for Gemini Live actions; Live voice is v0.5 (plan §10) and Rust has no Live guard yet. G-browser passed it with a test that only checked the controls exist (removed)."
+      }
+    ]
   },
   {
     "ts": "renderer/components/chat-preferences.test.tsx",
@@ -429,8 +443,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/computer_use_settings.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-settings::computer_use and mounted at Settings -> Computers & VMs in aiden-desktop.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e68a3385c12e55b42cef03a26478ec60b4c304f3a914be3787ff6bc850f59594"
+    }
   },
   {
     "ts": "renderer/components/settings/connections-settings.test.tsx",
@@ -540,8 +562,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/providers/tests/parity/harness_runtime_section.rs"
+    ],
+    "reason": "1:1 Rust port (rust/features/providers/tests/parity/harness_runtime_section.rs) wired into aiden-desktop non-test runtime.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "1c741f61a7a6aa9082480a3a50abef9cb37b1d43cf700c1ec22a7cdf267550a3"
+    }
   },
   {
     "ts": "renderer/components/settings/hooks-settings.test.tsx",
@@ -572,8 +602,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "69e9ebdff25a383e4f2ba079d10a50596b6febc5cbc1f42aa441f1ddcd86b4da"
+    },
+    "rust": [
+      "rust/features/browser/tests/parity/links_settings.rs"
+    ]
   },
   {
     "ts": "renderer/components/settings/live-chat-access-settings.test.tsx",
@@ -758,32 +795,63 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/subagent_agent_detail_sheet.rs"
+    ],
+    "reason": "Both TS cases ported (features/settings subagent_agent_detail_sheet) and pass. Desktop host is real end to end: custom-agent approve/revoke via agent_discovery + trust store (O-subui4), and since O-subui5 refinement view/suggest/apply/rollback/clear delegate to apps/aiden-desktop/src/subagent_refinements.rs over aiden_subagents::refinements (store + one tool-free model call with spending/usage recording).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "9dcd043641cd4979785d4f4d7113161f2f39d234d1804841d50239c8822fadcc"
+    }
   },
   {
     "ts": "renderer/components/settings/subagent-agents-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/subagent_agents_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "9d652cecde9a97af3155d73bde2b4915efa788352bc82ca6d8b50c146d458a7d"
+    }
   },
   {
     "ts": "renderer/components/settings/subagent-models-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/subagent_models_settings.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-settings::subagents, wired into desktop SettingsHost.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "894e17322ef6a4e430af93bd07d8e74bde57af72d72aec0627cefb65fe3d17ca"
+    }
   },
   {
     "ts": "renderer/components/settings/subagent-watchdog-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/subagent_watchdog_settings.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-settings::subagents, wired into desktop SettingsHost.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "adc5eb4d0e450034cca1d788fa2d2e94659dd723c689859be210c4a39cf0cbdb"
+    }
   },
   {
     "ts": "renderer/components/settings/telegram-settings.test.tsx",
@@ -1034,8 +1102,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/aiden_mcp_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
+      "sha256": "2b0e9a5afc4c41b2828953508e1c0a1b9b084a595eb21e4cce2a066c38f93213"
+    }
   },
   {
     "ts": "tests/e2e/crash-reporting.spec.ts",

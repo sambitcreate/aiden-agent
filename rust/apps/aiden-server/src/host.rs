@@ -804,6 +804,7 @@ impl Host {
             ))
             .with_skills(server_chat_skills(host_skills_for_chats, registry.clone()))
             .with_question_prompts(device_question_prompts(registry.clone()))
+            .with_device_is_outside_app(server_device_is_outside_app(registry.clone()))
             // `chat_message_sent` (`server-analytics.ts`): registry events only, and an outside
             // MCP app's messages are never counted.
             .with_analytics(server_chat_analytics(registry.clone(), workspaces.clone()))
@@ -1226,6 +1227,22 @@ fn device_question_prompts(registry: Arc<StateRegistry>) -> aiden_remote_server:
 /// `chat_message_sent` on `aiden serve` (`packages/cli/src/remote-chats.ts` and
 /// `server-analytics.ts`): the same registry event the desktop sends, never a Bot, a lead chat or
 /// an outside MCP app.
+fn server_device_is_outside_app(registry: Arc<StateRegistry>) -> aiden_remote_server::chats::AsyncFlagLookup {
+    Arc::new(move |device_id: &str| {
+        let registry = Arc::clone(&registry);
+        let device_id = device_id.to_owned();
+        Box::pin(async move {
+            registry.snapshot().await.is_ok_and(|document| {
+                document
+                    .devices
+                    .iter()
+                    .find(|device| device.id == device_id)
+                    .is_some_and(|device| device.device_type == DeviceType::Agent)
+            })
+        })
+    })
+}
+
 fn server_chat_analytics(
     registry: Arc<StateRegistry>,
     workspaces: Arc<Workspaces>,

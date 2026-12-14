@@ -226,8 +226,13 @@ fn confirm_fork_summary(app: &mut App, tx: &mut Tx) {
         let trimmed = instructions.trim();
         (!trimmed.is_empty()).then_some(trimmed)
     };
-    match crate::turns::fork::fork_with_summary(app, &chat_id, &message_id, position, focus) {
-        Ok(_) => {
+    // NOTE O-peers3: on a remote chat the fork is made on its host.
+    let result = match crate::remote_chat::fork_with_summary(app, &message_id, position, focus) {
+        Some(remote) => remote,
+        None => crate::turns::fork::fork_with_summary(app, &chat_id, &message_id, position, focus).map(drop),
+    };
+    match result {
+        Ok(()) => {
             close_fork_summary_dialog(app, tx);
             let toast = if position == ForkPosition::Before { FORK_SUMMARY_EDIT_TOAST } else { FORK_SUMMARY_TOAST };
             app.toast_now(ToastKind::Success, toast, None);
@@ -672,7 +677,7 @@ pub fn export_chat_to_path(app: &App, chat_id: &str, path: &Path) -> Result<(), 
     write_aiden_chat_export_for_renderer(path, &chat)
 }
 
-fn summary_from_json(value: &Value) -> Option<ForkSummary> {
+pub(crate) fn summary_from_json(value: &Value) -> Option<ForkSummary> {
     let parsed = parse_chat_fork_summary_v1(value)?;
     let obj = parsed.as_object()?;
     let state = match obj.get("state")?.as_str()? {

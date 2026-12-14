@@ -338,6 +338,34 @@ fn a_streamed_reply_buffers_pushes_until_the_request_arrives_and_streams_the_res
 }
 
 #[test]
+fn closing_open_streams_ends_an_unfinished_reply_and_later_replies_stream_normally() {
+    let provider = FakeProvider::start().unwrap();
+    let reply = provider.enqueue_streamed_reply("never finished").unwrap();
+    reply.push("Partial");
+    let mut reader = send(&provider, "POST", "/v1/chat/completions", Some(&agent_completion("never finished")));
+    read_head(&mut reader);
+    read_frame(&mut reader);
+    assert!(read_frame(&mut reader).contains(r#""delta":{"content":"Partial"}"#));
+    assert!(stays_quiet(&mut reader), "the reply waits for its controller");
+    provider.close_open_streams();
+    // The connection ends without a finish, as when a real server goes away.
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    assert!(!rest.contains("finish_reason"), "{rest:?}");
+    // A reply enqueued afterwards is served and finished by its own controller.
+    let next = provider.enqueue_streamed_reply("after the close").unwrap();
+    let mut reader = send(&provider, "POST", "/v1/chat/completions", Some(&agent_completion("after the close")));
+    read_head(&mut reader);
+    read_frame(&mut reader);
+    assert!(stays_quiet(&mut reader), "a later reply still waits for its controller");
+    next.push("Whole");
+    next.finish(false);
+    assert!(read_frame(&mut reader).contains(r#""delta":{"content":"Whole"}"#));
+    assert!(read_frame(&mut reader).contains(r#""finish_reason":"stop""#));
+    assert_eq!(read_frame(&mut reader), "data: [DONE]\n");
+}
+
+#[test]
 fn held_completions_wait_for_release_after_their_first_chunk() {
     let provider = FakeProvider::start().unwrap();
     provider.hold_completions();

@@ -438,6 +438,104 @@ fn run(expr: &AidenUiExprV1, scope: &AidenUiScope, steps: &mut i32) -> Result<Op
     }
 }
 
+/// One read observed during [`evaluate_with_read`].
+#[derive(Debug)]
+pub enum AidenUiRead<'expr, 'val> {
+    /// Variable lookup `$name`.
+    Var {
+        /// The variable expression.
+        expr: &'expr AidenUiExprV1,
+        /// Variable name.
+        name: &'expr str,
+        /// Whether the variable existed in scope.
+        found: bool,
+    },
+    /// Member lookup `of[key]`.
+    Get {
+        /// The `get` expression (address-stable pointer in the tree).
+        expr: &'expr AidenUiExprV1,
+        /// Evaluated receiver.
+        object: Option<&'val Value>,
+        /// Evaluated key.
+        key: Option<&'val Value>,
+        /// Resolved member value, if any.
+        value: Option<&'val Value>,
+    },
+}
+
+/// Sentinel returned by [`evaluate_with_read`] when the observer aborts evaluation or the step budget expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AidenUiReadStopped;
+
+fn run_observed<'expr>(
+    expr: &'expr AidenUiExprV1,
+    scope: &AidenUiScope,
+    steps: &mut i32,
+    on_read: &mut dyn FnMut(AidenUiRead<'expr, '_>) -> Result<(), AidenUiReadStopped>,
+) -> Result<Option<Value>, AidenUiReadStopped> {
+    *steps -= 1;
+    if *steps < 0 {
+        return Err(AidenUiReadStopped);
+    }
+    match expr {
+        AidenUiExprV1::Lit { v } | AidenUiExprV1::Json { v } => Ok(Some(v.clone())),
+        AidenUiExprV1::Var { name } => {
+            let found = scope.vars.get(name);
+            on_read(AidenUiRead::Var { expr, name, found: found.is_some() })?;
+            Ok(found.cloned())
+        }
+        AidenUiExprV1::Get { of, key } => {
+            let obj = run_observed(of, scope, steps, on_read)?;
+            let k = run_observed(key, scope, steps, on_read)?;
+            let val = read_member(obj.as_ref(), k.as_ref());
+            on_read(AidenUiRead::Get { expr, object: obj.as_ref(), key: k.as_ref(), value: val.as_ref() })?;
+            Ok(val)
+        }
+        AidenUiExprV1::Not { e } => {
+            let val = run_observed(e, scope, steps, on_read)?;
+            Ok(Some(Value::Bool(!truthy(val.as_ref()))))
+        }
+        AidenUiExprV1::If { test, then, otherwise } => {
+            let cond = run_observed(test, scope, steps, on_read)?;
+            if truthy(cond.as_ref()) {
+                run_observed(then, scope, steps, on_read)
+            } else {
+                run_observed(otherwise, scope, steps, on_read)
+            }
+        }
+        AidenUiExprV1::Bin { o, l, r } => {
+            if o == "&&" {
+                let left = run_observed(l, scope, steps, on_read)?;
+                return if truthy(left.as_ref()) { run_observed(r, scope, steps, on_read) } else { Ok(left) };
+            }
+            if o == "||" {
+                let left = run_observed(l, scope, steps, on_read)?;
+                return if truthy(left.as_ref()) { Ok(left) } else { run_observed(r, scope, steps, on_read) };
+            }
+            let left = run_observed(l, scope, steps, on_read)?;
+            let right = run_observed(r, scope, steps, on_read)?;
+            Ok(binary(o, left, right))
+        }
+        AidenUiExprV1::Call { func, a } => {
+            let mut vals = Vec::with_capacity(a.len());
+            for arg in a {
+                vals.push(run_observed(arg, scope, steps, on_read)?);
+            }
+            Ok(call_function(func, &vals, scope))
+        }
+    }
+}
+
+/// `evaluate` with a read observer; returning `Err(AidenUiReadStopped)` from `on_read` aborts evaluation immediately.
+pub fn evaluate_with_read<'expr>(
+    expr: &'expr AidenUiExprV1,
+    scope: &AidenUiScope,
+    on_read: &mut dyn FnMut(AidenUiRead<'expr, '_>) -> Result<(), AidenUiReadStopped>,
+) -> Result<Option<Value>, AidenUiReadStopped> {
+    let mut steps = scope.max_steps.unwrap_or(DEFAULT_STEPS);
+    run_observed(expr, scope, &mut steps, on_read)
+}
+
 /// `evaluate`.
 pub fn evaluate(expr: &AidenUiExprV1, scope: &AidenUiScope) -> Option<Value> {
     let mut steps = scope.max_steps.unwrap_or(DEFAULT_STEPS);

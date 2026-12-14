@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
+mod harness_runtime_section;
 mod provider_actions;
 mod providers_settings;
 mod rust_only;

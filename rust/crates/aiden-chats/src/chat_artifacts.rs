@@ -577,3 +577,220 @@ pub fn stored_attachment_ids(messages: &[Value]) -> HashSet<String> {
     }
     ids
 }
+
+/// `ChatArtifactV1`: union of image and HTML chat artifacts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatArtifactV1 {
+    Image(ChatImageArtifact),
+    Html(crate::generative_ui_store::ChatHtmlArtifact),
+}
+
+impl ChatArtifactV1 {
+    pub fn to_value(&self) -> Value {
+        match self {
+            Self::Image(img) => img.to_value(),
+            Self::Html(html) => html.to_value(),
+        }
+    }
+}
+
+/// `parseChatArtifactV1`: fail-closed parser accepting image or HTML v1 artifacts.
+pub fn parse_chat_artifact_v1(value: &Value) -> Option<ChatArtifactV1> {
+    if !value.is_object() {
+        return None;
+    }
+    if string_field(value, "kind") == Some("html") {
+        crate::generative_ui_store::parse_chat_html_artifact_v1(value).map(ChatArtifactV1::Html)
+    } else {
+        parse_chat_image_artifact_v1(value).map(ChatArtifactV1::Image)
+    }
+}
+
+/// `ChatArtifactEventV1`: live generation artifact event envelope.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatArtifactEventV1 {
+    Present { artifact: ChatArtifactV1, tool_call_id: Option<String>, src: Option<String>, layout: Option<String> },
+    Reset,
+    Draft { tool_call_id: String, title: Option<String>, src: String, layout: Option<String> },
+    DraftEnd { tool_call_id: String },
+    Ui { visual: aiden_genui_core::aiden_ui::types::ChatUiVisualV1 },
+    UiDraft { tool_call_id: String, visual: aiden_genui_core::aiden_ui::types::ChatUiVisualV1 },
+}
+
+impl ChatArtifactEventV1 {
+    pub fn to_value(&self) -> Value {
+        let mut obj = Object::new();
+        obj.insert("version", Value::from(CHAT_ARTIFACT_VERSION));
+        match self {
+            Self::Reset => {
+                obj.insert("operation", Value::from("reset"));
+            }
+            Self::Present { artifact, tool_call_id, src, layout } => {
+                obj.insert("operation", Value::from("present"));
+                obj.insert("artifact", artifact.to_value());
+                if let Some(id) = tool_call_id {
+                    obj.insert("toolCallId", Value::from(id.as_str()));
+                }
+                if let Some(s) = src {
+                    obj.insert("src", Value::from(s.as_str()));
+                }
+                if let Some(l) = layout {
+                    obj.insert("layout", Value::from(l.as_str()));
+                }
+            }
+            Self::Draft { tool_call_id, title, src, layout } => {
+                obj.insert("operation", Value::from("draft"));
+                obj.insert("toolCallId", Value::from(tool_call_id.as_str()));
+                if let Some(t) = title {
+                    obj.insert("title", Value::from(t.as_str()));
+                }
+                obj.insert("src", Value::from(src.as_str()));
+                if let Some(l) = layout {
+                    obj.insert("layout", Value::from(l.as_str()));
+                }
+            }
+            Self::DraftEnd { tool_call_id } => {
+                obj.insert("operation", Value::from("draft_end"));
+                obj.insert("toolCallId", Value::from(tool_call_id.as_str()));
+            }
+            Self::Ui { visual } => {
+                obj.insert("operation", Value::from("ui"));
+                obj.insert("visual", visual.to_aiden_value());
+            }
+            Self::UiDraft { tool_call_id, visual } => {
+                obj.insert("operation", Value::from("ui_draft"));
+                obj.insert("toolCallId", Value::from(tool_call_id.as_str()));
+                obj.insert("visual", visual.to_aiden_value());
+            }
+        }
+        Value::Object(obj)
+    }
+}
+
+fn is_tool_call_id(value: Option<&Value>) -> Option<String> {
+    let s = value.and_then(Value::as_str)?;
+    if s.is_empty() || s.encode_utf16().count() > MAX_ARTIFACT_ID_CHARS {
+        return None;
+    }
+    Some(s.to_owned())
+}
+
+/// `parseChatArtifactEventV1`.
+pub fn parse_chat_artifact_event_v1(value: &Value) -> Option<ChatArtifactEventV1> {
+    let obj = value.as_object()?;
+    if number_field(value, "version") != Some(CHAT_ARTIFACT_VERSION) {
+        return None;
+    }
+    match string_field(value, "operation")? {
+        "reset" => {
+            if has_exact_keys(value, &["version", "operation"], &[]) {
+                Some(ChatArtifactEventV1::Reset)
+            } else {
+                None
+            }
+        }
+        "ui" => {
+            if !has_exact_keys(value, &["version", "operation", "visual"], &[]) {
+                return None;
+            }
+            let visual = aiden_genui_core::aiden_ui::visual::parse_chat_ui_visual_v1(obj.get("visual")?)?;
+            Some(ChatArtifactEventV1::Ui { visual })
+        }
+        "ui_draft" => {
+            if !has_exact_keys(value, &["version", "operation", "toolCallId", "visual"], &[]) {
+                return None;
+            }
+            let tool_call_id = is_tool_call_id(obj.get("toolCallId"))?;
+            let visual = aiden_genui_core::aiden_ui::visual::parse_chat_ui_visual_v1(obj.get("visual")?)?;
+            Some(ChatArtifactEventV1::UiDraft { tool_call_id, visual })
+        }
+        "draft_end" => {
+            if !has_exact_keys(value, &["version", "operation", "toolCallId"], &[]) {
+                return None;
+            }
+            let tool_call_id = is_tool_call_id(obj.get("toolCallId"))?;
+            Some(ChatArtifactEventV1::DraftEnd { tool_call_id })
+        }
+        "draft" => {
+            if !has_exact_keys(value, &["version", "operation", "toolCallId", "src"], &["title", "layout"]) {
+                return None;
+            }
+            let tool_call_id = is_tool_call_id(obj.get("toolCallId"))?;
+            let src = string_field(value, "src")?;
+            aiden_genui_core::generative_ui::generative_ui_preview_token_from_url(src)?;
+            let title = if let Some(tv) = obj.get("title") {
+                let ts = tv.as_str()?;
+                if !aiden_genui_core::generative_ui::is_html_artifact_title(ts) {
+                    return None;
+                }
+                Some(ts.to_owned())
+            } else {
+                None
+            };
+            let layout = (string_field(value, "layout") == Some("wide")).then(|| "wide".to_owned());
+            Some(ChatArtifactEventV1::Draft { tool_call_id, title, src: src.to_owned(), layout })
+        }
+        "present" => {
+            if !has_exact_keys(value, &["version", "operation", "artifact"], &["toolCallId", "src", "layout"]) {
+                return None;
+            }
+            let tool_call_id = match obj.get("toolCallId") {
+                None => None,
+                Some(v) => Some(is_tool_call_id(Some(v))?),
+            };
+            let src = match obj.get("src") {
+                None => None,
+                Some(v) => {
+                    let s = v.as_str()?;
+                    aiden_genui_core::generative_ui::generative_ui_preview_token_from_url(s)?;
+                    Some(s.to_owned())
+                }
+            };
+            let artifact = parse_chat_artifact_v1(obj.get("artifact")?)?;
+            let layout = (string_field(value, "layout") == Some("wide")).then(|| "wide".to_owned());
+            Some(ChatArtifactEventV1::Present { artifact, tool_call_id, src, layout })
+        }
+        _ => None,
+    }
+}
+
+/// `selectedHtmlArtifactMediaIds(messages, cut)` (`main/services/chat-copy-artifacts.ts`):
+/// collects the HTML artifact `mediaId`s copied by a clone or fork in one bounded pass.
+pub fn selected_html_artifact_media_ids(messages: &[Value], cut: Option<(&str, &str)>) -> Result<Vec<String>, String> {
+    let mut media_ids = Vec::new();
+    let mut found_boundary = cut.is_none();
+
+    for message in messages {
+        let msg_id = string_field(message, "id");
+        let role = string_field(message, "role");
+        if let Some((cut_id, "before")) = cut
+            && msg_id == Some(cut_id)
+            && role == Some("user")
+        {
+            found_boundary = true;
+            break;
+        }
+        if let Some(artifacts) = message.get("htmlArtifacts").and_then(Value::as_array) {
+            for artifact in artifacts {
+                if let Some(media_id) = string_field(artifact, "mediaId") {
+                    media_ids.push(media_id.to_owned());
+                }
+            }
+        }
+        if let Some((cut_id, "after")) = cut
+            && msg_id == Some(cut_id)
+            && role == Some("assistant")
+        {
+            found_boundary = true;
+            break;
+        }
+    }
+
+    if !found_boundary {
+        return Err(match cut {
+            Some((_, "before")) => "The selected message is no longer in this chat.".to_owned(),
+            _ => "The selected fork point is not a completed assistant turn.".to_owned(),
+        });
+    }
+    Ok(media_ids)
+}

@@ -27,3 +27,4 @@ pub mod tailscale;
 pub mod turn_extensions;
 pub mod turn_input;
 pub mod turn_start;
+pub mod workspace_artifacts;

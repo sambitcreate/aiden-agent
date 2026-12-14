@@ -611,6 +611,210 @@ silent change:
   inlined, written 0600). There is no guest page, Expand popover, theme bridge, guest prompts or
   snapshot until the v0.4 browser lands, so a reply with one native and one HTML visual stores one
   snapshot, not two.
+  - *Update 2026-12-12 (v0.4 review R-browser).* No browser engine can be built offline on this Mac:
+    the plan's engine is opencode-rune's `apps/browser-engine`, which depends on `cef`/`cef-dll-sys`
+    `=156.4.0`; neither crate nor the CEF binary SDK is in the offline cargo cache, and
+    `cef-dll-sys` downloads the SDK at build time. The frame therefore shows React's preview-error
+    state (`Could not load this visualization.` + the engine's reason, centered secondary text in
+    the well) instead of an endless loading well. HTML snapshots go through
+    `SidecarBrowserEngine::capture_html_snapshot` (one-shot `aiden-browser-sidecar --html-snapshot`
+    worker, offline guest document, 6 s kill); with no sidecar installed the capture fails and stores
+    nothing, as the TS queue does for a failed capture. Ledger: the last-margin snapshot case,
+    `html-artifact-frame`, and `tests/generative-ui/*` stay v0.4 pending/excluded with this blocker.
+  - *Update 2026-12-12 (v0.4, O-browser3).* The engine now exists. `apps/aiden-browser-engine`
+    (CEF 156.4.0) is a workspace member outside `default-members`; `cargo xtask build-browser-engine`
+    downloads the CEF SDK at developer build time (never at app runtime) and bundles
+    `rust/target/Aiden Browser Engine.app`. `SidecarBrowserEngine::discover` finds it beside the app
+    (`Aiden Browser Engine.app`, `../Frameworks/…`) or, in development, in an ancestor `target/`.
+    On macOS it accepts only an engine inside an app bundle, because CEF loads its framework from
+    there. The path is made absolute before spawning. The app starts the sidecar only on an explicit
+    action, with `AIDEN_BROWSER_PROFILE=<userData>/browser/engine-profile`. It speaks one protocol,
+    `aiden-ndjson-v1` over stdio, documented in `crates/aiden-browser/src/engine.rs`:
+    - Requests: `{id, method, params}`.
+    - Replies: `{id, result|error}`.
+    - Push events: `{event, params}`, with `frame`, `tab_update`, `find_result` and `download`.
+
+    The Environment BrowserPanel draws real BGRA frames on its live surface. Engine `tab_update`
+    events update the tab's title, URL, loading state and history. The app poll wakes at about
+    30 fps while the sidecar runs with a tab open. Mouse, wheel, keyboard, find, Back/Forward/Reload,
+    Stop, Appearance and Screenshot go to the engine. The e2e
+    `workspace_panel::the_real_browser_engine_*` drives the bundled engine against a loopback page.
+
+    Recording is not available: it returns the error `Browser recording isn't available in this
+    version of Aiden yet.` and writes no fake file. HTML visual snapshots are still blocked. The
+    engine's one-shot `--html-snapshot` worker produces no result: a minimal guest ran for 23 s and
+    ended with Chromium's "Teardown watchdog expired". The client kills it at 6 s, so the frame keeps
+    the preview-error state above, and the inline-visuals v0.4 exclusion and the
+    `tests/generative-ui/*` rows stay.
+
+    Browser agent tools (`browser-tools.ts`, ported 1:1 in `aiden-browser::tools`) are registered
+    in real workspace turns (`turns/tools.rs`). They apply the TS gates: workspace permission,
+    agent access, renderer owner, and a revalidation that ends the response when access changes.
+    Approval lets the discovery tool and read-only tools through. Mutating tools ask, and the
+    summary carries the tab URL. The approval-time target re-check (`assertBrowserToolApproval` at
+    dispatch) is not wired yet.
+  - *Update 2026-12-12 (v0.4, O-browser4a).* HTML snapshots, recording and the approval re-check
+    now run on the real engine.
+    - **Snapshots.** The `--html-snapshot` "hang" was a protocol mismatch, not CEF. The worker's
+      host page listened for `aiden:visual:resize` with a 160px floor. The guest bridge posts
+      `aiden:generative-ui:resize` (`GENERATIVE_UI_RESIZE_MESSAGE`), and TS's floor is 64px. The
+      host page now uses the TS message, the 64–1600px clamp and the TS host CSP. Two more TS
+      behaviours are matched. Chromium speculative preconnect and DNS prefetch are off in the
+      snapshot request context (`net.network_prediction_options = 2`,
+      `dns_prefetching.enabled = false`), so a refused guest fetch or navigation opens no
+      connection. An offline tab cancels every non-`data:`/`about:` navigation in
+      `on_before_browse` and keeps its document, like Electron's `will-frame-navigate`.
+      `turns/visual_snapshots.rs` already captured through `capture_html_snapshot`, so a reply with
+      one native and one HTML visual now stores two snapshots. The inline-visuals last-margin case
+      is ported (the e2e
+      `snapshots_run_guest_html_offline_and_keep_everything_down_to_its_last_margin`: a loopback
+      server sees no request, and the tall and library visuals keep their full height). The live
+      guest iframe in the transcript is still the preview frame above; it is not drawn yet.
+    - **Recording.** It follows `recordings.ts`. The engine opens a hidden offline recorder page
+      (canvas `captureStream` + `MediaRecorder`, mp4/avc1 when supported, otherwise webm/vp9) and
+      feeds it the tab's newest painted frame as JPEG, scaled to CSS size and capped at
+      1920×1080. It stops itself at five minutes. The NDJSON methods are `record_start
+      {tabId, fps}` and `record_stop {tabId}`, which returns `{mimeType, data, durationMs}`.
+      `BrowserService::set_recording` checks the container magic and the 128 MiB cap
+      (`RECORDING_MAX_BYTES`; the Rust constant was 100 MiB and is now fixed). It saves
+      `<userData>/browser/recordings/recording-<uuid>.<ext>` with mode 0600 in a 0700 folder.
+      The TS error strings are kept. Build the engine with `--release` for recording: a debug
+      engine at 2× scale starves its main thread encoding frames, and `record_start` times out.
+      The recording card is not drawn in the transcript yet.
+    - **Approval re-check.** Engine `tab_update` now carries `navigationSequence` and
+      `committedNavigation`. `WorkspaceBrowser` folds them into TS's `documentRevision`
+      (`"{started}:{committed}"`). Panel mouse, wheel and key input advance the tab's
+      `controlRevision`. At Ask, a browser mutation tool pins the target
+      (`BrowserService::approval_target` → `prepare_browser_tool_approval`; with no tab it is
+      refused with the TS reason). `DesktopBrowserToolPort::command` asserts the pinned target
+      before the effect. A reload between Ask and Allow returns TS's "The browser page or action
+      changed while approval was pending (page navigated)…" and runs nothing (e2e
+      `browser_approval_recheck`). The pinned approvals and the approval browser are kept per
+      app, so two apps in one process (the e2e harness) never read each other's tabs.
+    - **Discovery.** In development, `discover` searches up to seven ancestors for
+      `target/Aiden Browser Engine.app`. Cargo runs integration tests from
+      `target/debug/build/<pkg>/<hash>/out/`, which is too deep for the old four-level search.
+    - **Permissions.** The engine's prompt handler no longer has an allow switch (the old
+      `permissions_set` RPC is removed). It applies `canGrantBrowserPermission`: only
+      `clipboard-sanitized-write` is grantable, and Chromium grants that without a prompt. So
+      every CEF prompt is denied and every media request is cancelled.
+    - **Isolated worlds.** `interact evaluate` takes an optional `world`. The script then runs in a
+      named isolated world of the main frame (`Page.createIsolatedWorld`, cached per committed
+      navigation), as TS's `executeJavaScriptInIsolatedWorld` does.
+    - **Not yet in the engine path:**
+      - Background-throttling leases. The OSR engine never hides a tab, so nothing is throttled
+        for a lease to lift.
+      - `BrowserPrivateSession` for private profiles. Non-default profiles already get an
+        in-memory request context.
+      - The PiP feed.
+      - The credential mask and sign-in-origin enforcement. The policies are ported in
+        `aiden-browser` but have no engine caller.
+  - *Update 2026-12-13 (v0.4, O-browser7b).* Live HTML guests and the generative-UI containment
+    suite now run on the real engine.
+    - **Containment.** `tests/generative-ui/containment.spec.ts` is ported 1:1 in
+      `crates/aiden-browser/tests/parity/generative_ui_containment.rs` (20 cases, macOS). It drives
+      the bundled engine against loopback pages the test serves. Two engine fixes made frames
+      reachable:
+      - A sandboxed `allow-scripts` guest has an opaque origin, so Chromium runs it out of process.
+        It is missing from the parent's `Page.getFrameTree`. The engine's `frames` now grafts each
+        auto-attached iframe target under its parent frame.
+      - CEF delivers replies to session-routed CDP calls through `OnDevToolsMessage`, not
+        `OnDevToolsMethodResult`. The observer now resolves them there, so `Runtime.enable` on a
+        child session no longer times out.
+
+      The Rust guest bridge (`aiden-genui-core::html::guest_bridge_script`) was stale. It is now
+      the TS `guestBridgeScript`, 1:1: the MutationObserver height tracking, `remapSeriesColors`,
+      `applyChartDefaults`, and DOMContentLoaded start. The "theme messages recolor chart datasets"
+      case found this.
+    - **Live inline guests.** `apps/aiden-desktop/src/html_guests.rs` is the desktop half of
+      `HtmlArtifactIframe`. Each mounted HTML visual with a preview is one offline engine tab
+      (`create_offline_page`, profile `aiden-genui-guests`). The tab's `data:` host page
+      (`aiden_browser::guest_page`) holds the TS `<iframe sandbox="allow-scripts">`, accepts only
+      messages whose source is that frame, and relays them as `guest_message` push events. The
+      transcript's `HtmlFrames` receives those events, so the height, theme, prompt and Expand
+      routing are the transcript's existing TS ports. Frames draw into a Rune `NativeSurface`.
+      Pointer, wheel and key input go back to the tab. The engine's minimum page size is now
+      16×16, because a guest can be 64px tall. Deviations:
+      - React loads the host libraries through the `aiden-genui:` protocol. The offline tab cannot
+        reach a protocol handler, so the libraries are inlined, as the snapshot and export paths
+        do.
+      - The Rune app starts the browser engine while an HTML visual is on screen. React needs no
+        process for this. Reconsidered (O-browser9): the start is already lazy. A guest tab is
+        created only once its slot has been laid out (the slot's `on_layout` size), never at
+        launch or for a chat's history that was never drawn, and it closes when its visual
+        leaves the open chat. It stays open while the visual is scrolled away, because React
+        keeps each `HtmlArtifactIframe` mounted (offscreen ones only get `content-visibility`
+        containment), so the guest's own state survives scrolling. A shared tab pool would not
+        remove the cost: that is the engine process and one renderer per opaque `data:` origin,
+        and React's iframe runs in Electron's always-running renderer, which the Rune app does
+        not have. Rust-only e2e `html_guest_expand`: Expand moves the same live tab into the
+        dialog and repaints it at the dialog's size, and Close brings it back inline, with no
+        reload.
+      When the engine cannot draw guest pages (`create_offline_page` refuses), the frame shows
+      React's preview error with the engine's reason, not a loading well. The e2e
+      `inline_visuals` case 1 asserts that the guest document paints and reports its height.
+    - **Phone visual viewer.** `tests/generative-ui/visual-viewer.spec.ts` is ported in
+      `crates/aiden-browser/tests/parity/generative_ui_visual_viewer.rs` (3 cases). Two engine
+      additions make Playwright's page APIs available:
+      - `create_page` takes `routeOnly`. Only that entry URL (and `data:`/`about:`/`blob:`)
+        loads; every other request is cancelled and listed by `route_blocked`. This is
+        `page.route('**/*')`. CEF fetches the top page's favicon itself, which headless
+        Playwright never does, so that request is refused without being recorded.
+      - `create_page` `initScript` now enables the `Page` domain first. Chromium runs
+        new-document scripts only while it is enabled, so before this the script never ran.
+    - **Profiles.** `create_page` takes `partition` (`browser_partition(profile, incognito)`).
+      A `persist:` partition is an on-disk CEF profile in `<engine profile>/<name>`. CEF's
+      Chrome runtime creates profiles only directly under `root_cache_path`, and a new profile
+      initializes asynchronously, so tab creation retries for up to 2 s. Other partitions stay
+      in memory. As in Electron, a named profile keeps its cookies across an engine restart and
+      incognito does not (Rust-only `engine_partitions`). `SidecarBrowserEngine::shutdown` now
+      sends the engine's `shutdown` and waits up to 3 s, so cookie stores are flushed, before
+      it kills the process. Deviation: the `default` profile keeps the engine's global context,
+      because cookie import writes through the global cookie manager.
+    - **Guest identity.** Every page gets the TS identity explicitly. `create_page` carries
+      `guestIdentity`, which `aiden_browser::engine::guest_identity` builds with
+      `browser_guest_user_agent`, `browser_guest_brands` and the hint values of
+      `apply_browser_guest_identity_headers`, starting from the engine's reported Chromium major.
+      The engine applies it with `Emulation.setUserAgentOverride` and `userAgentMetadata` before
+      the first load, and on every auto-attached child session. Chromium then sends that UA and
+      those `sec-ch-ua*` hints itself, and `navigator.userAgentData` agrees (plan §8.6). TS gives `https://accounts.google.com` a current Firefox UA and no
+      `Sec-CH-UA*` (`applyBrowserGuestIdentityHeaders`). CEF adds the hints after
+      `OnBeforeResourceLoad`, so the engine pauses that host's requests with CDP `Fetch`
+      (pattern `https://accounts.google.com/*`) and continues them with the rewritten headers;
+      `create_page` carries the UA (`signInUserAgent`, from `browser_google_sign_in_user_agent`),
+      and such a tab starts empty so the interception is on before its first request. The
+      Rust-only `engine_google_sign_in` test runs the real engine against a loopback TLS server
+      that `--host-resolver-rules` maps both hosts onto (the engine forwards only that switch to
+      Chromium, and with it adds `--no-proxy-server` so a system proxy cannot resolve the real
+      host). The test also loads a mapped non-Google host first and stops if that request does
+      not reach the loopback server, so it never opens a Google URL unmapped. Out-of-process
+      iframes (O-browser11): a sign-in tab sets `Target.setAutoAttach` (flattened) when it is
+      created, and the DevTools observer enables the same `Fetch` pause on every attached child
+      session as it attaches (Chromium attaches the frame when its navigation starts, before
+      its document arrives) and continues paused requests on their own session, so an
+      `accounts.google.com` iframe inside another site gets the Firefox identity for its own
+      requests too (`engine_google_sign_in`, second case). `waitForDebuggerOnStart` stays off:
+      with it, CEF 156 detached the paused frame on `Runtime.runIfWaitingForDebugger`.
+    - **Frames** (O-browser11). `interact frames` lists cross-origin (out-of-process) iframes
+      with their real URLs, and `evaluate {frame}` runs in the frame's own session (Rust-only
+      `engine_frames`). The `browser-grab.spec` frames case failed because the e2e fixture
+      server answered one connection at a time: a socket Chromium opened without sending on it
+      stalled the loop, so the cross-origin frame never loaded and stayed a placeholder. The
+      loopback servers of the e2e and of the parity grab and partition tests now answer each
+      connection on its own thread, as Node's `http` server does.
+    - **DevTools.** `devtools_open`/`devtools_close`/`devtools_state` open the tab's DevTools
+      front-end windowless (no OS window). The engine's `isDevToolsOpened()` is for the grab
+      spec.
+    - **Picture in Picture** (O-browser9). "Open separate preview window" (Browser menu and
+      the floating header) opens a real always-on-top 480×320 Rune window
+      (`aiden_desktop::browser_pip`, `rune::open_window`) fed through the ported `PipFeed` and
+      `PipSchedulingLease`; see plan §8.6 for how it differs from the CDP screencast.
+    - **Recording on a debug engine** (O-browser9). The cause was not JPEG encoding (about
+      95 ms a frame) but the streamed frames: each paint's BGRA was base64- and JSON-encoded on
+      the CEF UI thread inside `on_paint`, 30 times a second, which an unoptimized build cannot
+      keep up with, so every DevTools call behind it, the recorder's included, timed out. A
+      coalescing encoder thread now writes the frames (newest per tab wins); a debug engine
+      starts a recording in about 0.5 s at 1× and 2×.
 - **HTML admission** (updated 2026-12-09, R-genui2). `aiden-genui-core::html` now ports the TS
   admission (`generative-ui-html.ts`, `generative-ui-html-scan.ts`) on a real HTML5 tokenizer
   (`html5ever` 0.40) with parse5's tree construction ported in `html_scan::tree`, so the 1:1

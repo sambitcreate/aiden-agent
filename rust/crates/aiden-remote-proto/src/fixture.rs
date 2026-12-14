@@ -12,10 +12,14 @@ use crate::agent_slider::{AgentSlider, parse_agent_slider};
 use crate::dto::{ChatProjection, parse_chat_projection_labelled};
 use crate::error::{ProtoError, fail};
 use crate::limits::{
-    AGENT_SLIDER_CONTRACT_REVISION, ATTACHMENT_NAME_HEADER, BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION,
-    BACKGROUND_JOBS_CONTRACT_REVISION, BROWSER_RECORDINGS_CONTRACT_REVISION, CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION,
-    NEW_WORKTREE_CONTRACT_REVISION, PAIRING_REQUESTS_CONTRACT_REVISION, PHONE_RUN_CONTRACT_REVISION,
-    RAW_UPLOADS_CONTRACT_REVISION, STOPPED_BY_USER_CONTRACT_REVISION, STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION,
+    AGENT_ACCEPTANCE_CONTRACT_REVISION, AGENT_BACKGROUND_CONTRACT_REVISION, AGENT_CONTROL_CONTRACT_REVISION,
+    AGENT_CUSTOM_CONTRACT_REVISION, AGENT_QUESTIONS_CONTRACT_REVISION, AGENT_SLIDER_CONTRACT_REVISION,
+    AGENT_USAGE_CONTRACT_REVISION, AGENT_WATCHDOG_CONTRACT_REVISION, AGENT_WORKFLOW_RESUME_CONTRACT_REVISION,
+    AGENT_WORKFLOWS_CONTRACT_REVISION, AGENT_WORKTREES_CONTRACT_REVISION, ATTACHMENT_NAME_HEADER,
+    BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION, BACKGROUND_JOBS_CONTRACT_REVISION,
+    BROWSER_RECORDINGS_CONTRACT_REVISION, CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION, NEW_WORKTREE_CONTRACT_REVISION,
+    PAIRING_REQUESTS_CONTRACT_REVISION, PHONE_RUN_CONTRACT_REVISION, RAW_UPLOADS_CONTRACT_REVISION,
+    STOPPED_BY_USER_CONTRACT_REVISION, STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION,
 };
 use crate::sse::{StreamEvent, assert_ordered_events, parse_stream_event, safe_integer};
 use crate::time::parse_rfc3339;
@@ -147,6 +151,30 @@ pub struct FixtureSections {
     pub pairing_requests: Option<crate::pairing_requests_fixture::PairingRequestsFixture>,
     /// `phoneRunEvents` (revision 24): a phone's projected run stream.
     pub phone_run_events: Option<Value>,
+    /// `agentRoster`.
+    pub agent_roster: Option<crate::agent_roster::ChatAgentRoster>,
+    /// `agentInterrupt`.
+    pub agent_interrupt: Option<crate::agent_roster::AgentInterruptFixture>,
+    /// `agentWorktrees` (revision 73).
+    pub agent_worktrees: Option<crate::agent_roster::AgentWorktreesFixture>,
+    /// `agentBackground` (revision 73).
+    pub agent_background: Option<crate::agent_roster::AgentBackgroundFixture>,
+    /// `agentControl` (revision 73).
+    pub agent_control: Option<crate::agent_roster::AgentControlFixture>,
+    /// `agentQuestions` (revision 73).
+    pub agent_questions: Option<crate::agent_roster::AgentQuestionsFixture>,
+    /// `agentAcceptance` (revision 73).
+    pub agent_acceptance: Option<crate::agent_roster::AgentAcceptanceFixture>,
+    /// `agentCustom` (revision 73).
+    pub agent_custom: Option<crate::agent_roster::AgentCustomFixture>,
+    /// `agentUsage` (revision 73).
+    pub agent_usage: Option<crate::agent_roster::AgentUsageFixture>,
+    /// `agentWatchdog` (revision 73).
+    pub agent_watchdog: Option<crate::agent_roster::AgentWatchdogFixture>,
+    /// `agentWorkflows` (revision 73).
+    pub agent_workflows: Option<crate::agent_roster::AgentWorkflowsFixture>,
+    /// `agentWorkflowResume` (revision 73).
+    pub agent_workflow_resume: Option<crate::agent_roster::AgentWorkflowResumeFixture>,
 }
 
 fn contract_revision(fixture: &Object) -> Result<u32, ProtoError> {
@@ -277,6 +305,97 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
             ));
         }
         sections.continue_in_new_chat = Some(crate::fork::parse_continue_in_new_chat_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentRoster") {
+        let roster = crate::agent_roster::parse_chat_agent_roster(Some(value), "Fixture chat agent roster")?;
+        if let Some(interrupt_val) = section(fixture, "agentInterrupt") {
+            let server_features: Vec<String> = fixture
+                .get("server")
+                .and_then(Value::as_object)
+                .and_then(|s| s.get("features"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            sections.agent_interrupt =
+                Some(crate::agent_roster::parse_agent_interrupt_fixture(interrupt_val, &roster, &server_features)?);
+        }
+        sections.agent_roster = Some(roster);
+    }
+    if let Some(value) = section(fixture, "agentWorktrees") {
+        if revision < AGENT_WORKTREES_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent worktrees fixtures require contract revision {AGENT_WORKTREES_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_worktrees = Some(crate::agent_roster::parse_agent_worktrees_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentBackground") {
+        if revision < AGENT_BACKGROUND_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent background fixtures require contract revision {AGENT_BACKGROUND_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_background = Some(crate::agent_roster::parse_agent_background_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentControl") {
+        if revision < AGENT_CONTROL_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent control fixtures require contract revision {AGENT_CONTROL_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_control = Some(crate::agent_roster::parse_agent_control_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentQuestions") {
+        if revision < AGENT_QUESTIONS_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent questions fixtures require contract revision {AGENT_QUESTIONS_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_questions = Some(crate::agent_roster::parse_agent_questions_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentAcceptance") {
+        if revision < AGENT_ACCEPTANCE_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent acceptance fixtures require contract revision {AGENT_ACCEPTANCE_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_acceptance = Some(crate::agent_roster::parse_agent_acceptance_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentCustom") {
+        if revision < AGENT_CUSTOM_CONTRACT_REVISION {
+            return fail(format!("Agent custom fixtures require contract revision {AGENT_CUSTOM_CONTRACT_REVISION}."));
+        }
+        sections.agent_custom = Some(crate::agent_roster::parse_agent_custom_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentUsage") {
+        if revision < AGENT_USAGE_CONTRACT_REVISION {
+            return fail(format!("Agent usage fixtures require contract revision {AGENT_USAGE_CONTRACT_REVISION}."));
+        }
+        sections.agent_usage = Some(crate::agent_roster::parse_agent_usage_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentWatchdog") {
+        if revision < AGENT_WATCHDOG_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent watchdog fixtures require contract revision {AGENT_WATCHDOG_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_watchdog = Some(crate::agent_roster::parse_agent_watchdog_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentWorkflows") {
+        if revision < AGENT_WORKFLOWS_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent workflows fixtures require contract revision {AGENT_WORKFLOWS_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_workflows = Some(crate::agent_roster::parse_agent_workflows_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentWorkflowResume") {
+        if revision < AGENT_WORKFLOW_RESUME_CONTRACT_REVISION {
+            return fail(format!(
+                "Agent workflow resume fixtures require contract revision {AGENT_WORKFLOW_RESUME_CONTRACT_REVISION}."
+            ));
+        }
+        sections.agent_workflow_resume = Some(crate::agent_roster::parse_agent_workflow_resume_fixture(value)?);
     }
     Ok(sections)
 }

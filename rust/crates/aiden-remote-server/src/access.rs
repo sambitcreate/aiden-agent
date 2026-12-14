@@ -8,7 +8,7 @@
 //! [`SystemBonjour`] and [`NoTailscale`] (the Tailscale controller is v0.3); tests use fakes.
 //! Operations are serialized like the TS `operationTail`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -570,6 +570,37 @@ struct Inner {
     accept_pairing_requests: Mutex<Option<bool>>,
     /// `tailscalePinCache`: the last probed Serve certificate pin for connection requests.
     tailscale_pin_cache: Mutex<Option<(String, String, i64)>>,
+    /// Reads the host's LAN interface addresses for `/server` peerRoutes (TS
+    /// `os.networkInterfaces()`); `None` reads the real interfaces.
+    lan_interface_addresses: Mutex<Option<LanInterfaceAddresses>>,
+    /// Counts listener pairs this manager built; each pair's router keeps its own number.
+    listener_generation: AtomicU64,
+    /// The serving listener pair's number (0 while stopped): TS `this.tlsIdentity === tlsIdentity`.
+    served_generation: AtomicU64,
+}
+
+/// Reads the host's network interfaces as `(name, entries)` (`os.networkInterfaces()`).
+pub type LanInterfaceAddresses =
+    Arc<dyn Fn() -> Vec<(String, Vec<aiden_remote_host::peer_lan_interfaces::NetworkInterfaceAddress>)> + Send + Sync>;
+
+/// `os.networkInterfaces()` over the real interfaces, in the shape `peerLanInterfaceAddresses`
+/// filters (`internal` is a loopback address, `family` is `IPv4`/`IPv6`).
+pub fn system_network_interfaces() -> Vec<(String, Vec<aiden_remote_host::peer_lan_interfaces::NetworkInterfaceAddress>)>
+{
+    let mut out: Vec<(String, Vec<aiden_remote_host::peer_lan_interfaces::NetworkInterfaceAddress>)> = Vec::new();
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        let ip = interface.ip();
+        let entry = aiden_remote_host::peer_lan_interfaces::NetworkInterfaceAddress {
+            address: ip.to_string(),
+            internal: interface.is_loopback(),
+            family: if ip.is_ipv4() { "IPv4" } else { "IPv6" }.to_owned(),
+        };
+        match out.iter_mut().find(|(name, _)| *name == interface.name) {
+            Some((_, entries)) => entries.push(entry),
+            None => out.push((interface.name.clone(), vec![entry])),
+        }
+    }
+    out
 }
 
 /// The desktop Remote Access manager.
@@ -639,6 +670,9 @@ impl RemoteAccessService {
                 pairing_requests: Mutex::new(None),
                 accept_pairing_requests: Mutex::new(None),
                 tailscale_pin_cache: Mutex::new(None),
+                lan_interface_addresses: Mutex::new(None),
+                listener_generation: AtomicU64::new(0),
+                served_generation: AtomicU64::new(0),
             }),
         }
     }
@@ -647,6 +681,11 @@ impl RemoteAccessService {
     /// listener restarted after a settings change. Empty extensions keep the v0.1 router.
     pub fn set_router_extensions(&self, extensions: RouterExtensions) {
         *lock(&self.inner.extensions) = extensions;
+    }
+
+    /// Replaces the interface read behind `/server` peerRoutes' LAN `addresses` (tests).
+    pub fn with_lan_interface_addresses(&self, read: LanInterfaceAddresses) {
+        *lock(&self.inner.lan_interface_addresses) = Some(read);
     }
 
     /// `options.pairingRequestSettings`: serve `/pairing/requests*` from this host. Turning the
@@ -702,6 +741,16 @@ impl RemoteAccessService {
     pub fn cancel_open_pairing_requests(&self) {
         if let Some(requests) = lock(&self.inner.pairing_requests).clone() {
             requests.cancel_open();
+        }
+    }
+
+    /// Synchronously update the in-memory `accept_pairing_requests` cache after the caller has
+    /// persisted the setting (desktop host `remote:setAcceptPairingRequests`), cancelling open
+    /// requests when turned off.
+    pub fn sync_accept_pairing_requests(&self, accept: bool) {
+        *lock(&self.inner.accept_pairing_requests) = Some(accept);
+        if !accept {
+            self.cancel_open_pairing_requests();
         }
     }
 
@@ -841,9 +890,142 @@ impl RemoteAccessService {
         let pairing_requests = self.build_pairing_requests(&state, &pairing, support, &api).await?;
         // One router per bound pair: stopping a rolled-back candidate cancels its shutdown token,
         // which must not reach the pair that is kept.
+        let generation = self.inner.listener_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let extensions = {
             let mut extensions = lock(&self.inner.extensions).clone();
             extensions.pairing_requests.clone_from(&pairing_requests);
+            if extensions.peer_routes.is_none() {
+                #[derive(Default)]
+                struct PeerRouteCache {
+                    route_key: Option<String>,
+                    tailnet: Option<(String, i64, Option<aiden_json::Value>)>,
+                    refreshing: bool,
+                }
+                let cache = Arc::new(Mutex::new(PeerRouteCache::default()));
+                let weak_inner = Arc::downgrade(&self.inner);
+                let served_spki = identity.server_spki_sha256.clone();
+                let served_ca = identity.ca_certificate_der_base64.clone();
+                let served_identity = identity.clone();
+                let active_ref = Arc::clone(&active);
+                let instance_id_expected = state.instance_id.clone();
+                extensions.peer_routes = Some(Arc::new(move || {
+                    let cache = Arc::clone(&cache);
+                    let weak_inner = weak_inner.clone();
+                    let served_spki = served_spki.clone();
+                    let served_ca = served_ca.clone();
+                    let served_identity = served_identity.clone();
+                    let active_ref = Arc::clone(&active_ref);
+                    let instance_id_expected = instance_id_expected.clone();
+                    Box::pin(async move {
+                        let Some(inner) = weak_inner.upgrade() else {
+                            return Ok(Vec::new());
+                        };
+                        let current = inner
+                            .options
+                            .state
+                            .snapshot()
+                            .await
+                            .map_err(|e| aiden_remote_host::error::HostError::msg(e.to_string()))?;
+                        let mut routes: Vec<aiden_json::Value> = Vec::new();
+                        if !current.enabled {
+                            return Ok(routes);
+                        }
+                        let key = aiden_json::to_string(&aiden_json::json!([
+                            current.connection_mode.as_str(),
+                            current.tailscale_ownership.as_ref().map(|o| (&o.path, &o.target)),
+                            current.tailscale_pending_outcome.is_some(),
+                            lock(&active_ref).is_some(),
+                        ]));
+                        {
+                            let mut c = lock(&cache);
+                            c.route_key = Some(key.clone());
+                        }
+                        // LAN identity is already local. Optional alternate-route discovery must
+                        // never hold up an identity read or a healthy peer's wake probe.
+                        if serves_lan(current.connection_mode) {
+                            let dns = local_dns_name(&inner.options.hostname);
+                            if dns.ends_with(".local") {
+                                let mut obj = aiden_json::Object::new();
+                                obj.insert("endpoint", format!("https://{dns}:{}{BASE_PATH}", current.lan_port).into());
+                                obj.insert("serverSpkiSha256", served_spki.clone().into());
+                                if !served_ca.is_empty() {
+                                    obj.insert("caCertificateDerBase64", served_ca.clone().into());
+                                }
+                                let read = lock(&inner.lan_interface_addresses).clone();
+                                let interfaces = read.map_or_else(system_network_interfaces, |read| read());
+                                let addresses =
+                                    aiden_remote_host::peer_lan_interfaces::peer_lan_interface_addresses(&interfaces);
+                                obj.insert(
+                                    "addresses",
+                                    aiden_json::Value::Array(addresses.into_iter().map(Into::into).collect()),
+                                );
+                                routes.push(aiden_json::Value::Object(obj));
+                            }
+                        }
+                        let now = (inner.options.now)();
+                        let should_refresh = {
+                            let mut c = lock(&cache);
+                            let cached = c.tailnet.as_ref().filter(|(k, _, _)| k == &key);
+                            if let Some((_, _, Some(route))) = cached {
+                                routes.push(route.clone());
+                            }
+                            let expired = cached.is_none_or(|(_, exp, _)| *exp <= now);
+                            if expired
+                                && !c.refreshing
+                                && current.tailscale_ownership.is_some()
+                                && current.tailscale_pending_outcome.is_none()
+                                && serves_tailscale(current.connection_mode)
+                            {
+                                c.refreshing = true;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_refresh {
+                            let svc = RemoteAccessService { inner: Arc::clone(&inner) };
+                            let cache_bg = Arc::clone(&cache);
+                            let key_bg = key.clone();
+                            let current_bg = current.clone();
+                            let id_bg = served_identity.clone();
+                            let exp_inst = instance_id_expected.clone();
+                            tokio::spawn(async move {
+                                let route = match svc
+                                    .transport_endpoint(PairingTransport::Tailscale, &current_bg, &id_bg, true)
+                                    .await
+                                {
+                                    Ok((endpoint, pin)) => {
+                                        let is_ts = endpoint
+                                            .strip_prefix("https://")
+                                            .and_then(|r| r.split(['/', ':']).next())
+                                            .is_some_and(|h| h.ends_with(".ts.net"));
+                                        if is_ts {
+                                            Some(aiden_json::json!({
+                                                "endpoint": endpoint,
+                                                "serverSpkiSha256": pin,
+                                            }))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    Err(_) => None,
+                                };
+                                let mut c = lock(&cache_bg);
+                                // TS `routeKey === key && this.tlsIdentity === tlsIdentity && activeState.instanceId === current.instanceId`.
+                                let still_valid = c.route_key.as_deref() == Some(key_bg.as_str())
+                                    && svc.inner.served_generation.load(Ordering::SeqCst) == generation
+                                    && current_bg.instance_id == exp_inst;
+                                if still_valid {
+                                    let now_done = (svc.inner.options.now)();
+                                    c.tailnet = Some((key_bg, now_done + 30_000, route));
+                                }
+                                c.refreshing = false;
+                            });
+                        }
+                        Ok(routes)
+                    })
+                }));
+            }
             extensions
         };
         *lock(&self.inner.pairing_requests) = pairing_requests;
@@ -1010,6 +1192,7 @@ impl RemoteAccessService {
             hostname: self.hostname_hint(),
         };
         *lock(&self.inner.pairing) = Some(pairing);
+        self.inner.served_generation.store(generation, Ordering::SeqCst);
         *live = Some(Live {
             lan,
             companion,
@@ -1136,6 +1319,7 @@ impl RemoteAccessService {
         *lock(&self.inner.tailscale_pin_cache) = None;
         self.inner.options.bonjour.stop();
         *lock(&self.inner.active) = None;
+        self.inner.served_generation.store(0, Ordering::SeqCst);
         if let Some(running) = live.take() {
             running.lan.stop(Duration::ZERO).await;
             running.companion.stop(Duration::ZERO).await;

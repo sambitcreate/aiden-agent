@@ -94,8 +94,8 @@ fn a_plain_folder_gets_folder_actions_but_no_git_only_ones() {
     assert!(app.role("complementary", "Environment work surface").is_none());
     assert!(!key_has_state(&app, &files_key, "checked"));
 
-    // Browser ships in v0.4 (plan §10), so it stays out of the v0.2 top bar.
-    assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Browser)).is_none());
+    // ts chat-top-bar `available`: the Browser needs only a workspace.
+    assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Browser)).is_some());
     // Pressing a different tool (Context from ⋯) while Files is showing switches the panel to it.
     app.h.click(&files_key);
     app.pump();
@@ -254,7 +254,7 @@ fn turning_workspace_access_off_hides_repository_and_folder_actions() {
     assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Review)).is_none());
     assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Files)).is_none());
     assert!(app.h.by_key(TERMINAL_TOGGLE_KEY).is_none());
-    assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Browser)).is_none());
+    assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Browser)).is_some(), "ts: Browser needs only a workspace");
     assert!(app.h.by_key(TOOLS_MENU_KEY).is_some());
     assert!(app.h.by_key(ENVIRONMENT_TOGGLE_KEY).is_some());
 
@@ -415,7 +415,7 @@ fn a_workspace_without_a_folder_keeps_only_folder_free_tools() {
     assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Review)).is_none());
     assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Files)).is_none());
     assert!(app.h.by_key(TERMINAL_TOGGLE_KEY).is_none());
-    assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Browser)).is_none());
+    assert!(app.h.by_key(&tool_button_key(TopBarToolTab::Browser)).is_some(), "ts: Browser needs only a workspace");
     assert!(app.h.by_key(TOOLS_MENU_KEY).is_some());
     assert!(app.h.by_key(ENVIRONMENT_TOGGLE_KEY).is_some());
 

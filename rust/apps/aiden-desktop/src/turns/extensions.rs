@@ -162,6 +162,20 @@ impl AdvisorResolvedRuntime for DesktopAdvisorResolved {
         options: AdvisorStreamOptions,
         signal: CancelSignal,
     ) -> Result<AssistantMessage, String> {
+        // A same-model review continuing the executor's request: its whole context (system head
+        // and tool declarations included) goes out as is, with the replayed options.
+        if let Some(continuation) = options.continuation {
+            return self
+                .runtime
+                .complete_continuation(aiden_agent_runtime::ContinuationRequest {
+                    model: self.model.clone(),
+                    messages: context.messages,
+                    options: continuation,
+                    signal,
+                })
+                .await
+                .map_err(|e| e.to_string());
+        }
         let mut system_prompt = String::new();
         let mut messages = Vec::new();
         for msg in context.messages {
@@ -187,7 +201,10 @@ impl AdvisorResolvedRuntime for DesktopAdvisorResolved {
             reasoning: options.reasoning,
             signal,
         };
-        self.runtime.complete(req).await.map_err(|e| e.to_string())
+        // `oneOffCallOptions`: a separate review never writes a cache nobody reads.
+        let retention =
+            (options.cache_retention.as_deref() == Some("none")).then_some(aiden_pi_ai::CacheRetention::None);
+        self.runtime.complete_with_identity(req, None, retention).await.map_err(|e| e.to_string())
     }
 }
 
@@ -347,6 +364,8 @@ pub struct DesktopExtensionsDeps {
     pub run_records: aiden_remote_server::run_records::RunRecorders,
     /// `chatProgressEvents`: a running turn publishes its durable todo here for progress reads.
     pub progress_events: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
+    /// Shared browser service (used on explicit use and for HTML visual snapshots).
+    pub browser: Arc<aiden_browser::engine::BrowserService>,
 }
 
 /// An image a reply presented while its turn was live, and the tool that presented it.
@@ -386,6 +405,60 @@ pub struct PendingHtmlVisual {
     pub layout: String,
 }
 
+struct ChatUiDraftState {
+    session: aiden_genui_core::ui_draft::UiDraftSession,
+    public_ids: HashMap<String, String>,
+    drafts: std::collections::BTreeMap<String, ChatUiVisualV1>,
+    next_handle: u64,
+}
+
+impl ChatUiDraftState {
+    fn new() -> Self {
+        Self {
+            session: aiden_genui_core::ui_draft::UiDraftSession::new(true),
+            public_ids: HashMap::new(),
+            drafts: std::collections::BTreeMap::new(),
+            next_handle: 1,
+        }
+    }
+}
+
+struct DesktopUiDraftHost<'a> {
+    public_ids: &'a HashMap<String, String>,
+    drafts: &'a mut std::collections::BTreeMap<String, ChatUiVisualV1>,
+    changed: &'a mut bool,
+    next_handle: &'a mut u64,
+}
+
+impl aiden_genui_core::ui_draft::UiDraftHost for DesktopUiDraftHost<'_> {
+    fn public_tool_call_id(&self, raw_tool_call_id: &str) -> Option<String> {
+        self.public_ids.get(raw_tool_call_id).cloned()
+    }
+
+    fn send(&mut self, event: aiden_genui_core::ui_draft::UiDraftEvent) {
+        use aiden_genui_core::ui_draft::UiDraftEvent;
+        match event {
+            UiDraftEvent::UiDraft { tool_call_id, visual } => {
+                self.drafts.insert(tool_call_id, *visual);
+                *self.changed = true;
+            }
+            UiDraftEvent::DraftEnd { tool_call_id } => {
+                if self.drafts.remove(&tool_call_id).is_some() {
+                    *self.changed = true;
+                }
+            }
+        }
+    }
+
+    fn schedule(&mut self, _raw_tool_call_id: String, _delay_ms: u64) -> u64 {
+        let handle = *self.next_handle;
+        *self.next_handle = self.next_handle.wrapping_add(1);
+        handle
+    }
+
+    fn cancel_scheduled(&mut self, _handle: u64) {}
+}
+
 /// Desktop per-turn extensions host (mirroring `aiden-server`'s `ServerExtensions`).
 pub struct DesktopExtensions {
     ui: UiSender,
@@ -412,6 +485,8 @@ pub struct DesktopExtensions {
     pending_images: Arc<Mutex<HashMap<String, Vec<PendingImage>>>>,
     /// `chat_id` → native (`render_ui`) visuals presented during the active turn.
     pending_ui_visuals: Arc<Mutex<HashMap<String, Vec<PendingUiVisual>>>>,
+    /// `chat_id` → live streaming `render_ui` draft sessions and current draft visuals (`UiDraftSession`).
+    ui_drafts: Arc<Mutex<HashMap<String, ChatUiDraftState>>>,
     /// `chat_id` → HTML (`render_artifact`) visuals presented during the active turn.
     pending_html_visuals: Arc<Mutex<HashMap<String, Vec<PendingHtmlVisual>>>>,
     /// The chats' journals (`rpiv-todo` replays its state from them); `None` in unit tests.
@@ -426,10 +501,15 @@ pub struct DesktopExtensions {
 
 /// Keeps the live transcript at each `advisor` call (`snapshotAdvisorRuntimeMessages(
 /// candidate.state, toolCallId)`): the loop's messages plus the assistant message that issued
-/// the call, taken just before the call runs. It declares nothing, so the prompt is unchanged.
+/// the call, taken just before the call runs. TS reads Pi's live agent state, which already
+/// holds the results of the calls that finished earlier in the same reply; the Rust loop adds a
+/// batch's results to its context only after the batch, so the observer keeps each finished
+/// call's result (`afterToolCall`) and appends the issuing reply's ones to the snapshot. It
+/// declares nothing, so the prompt is unchanged.
 #[derive(Default)]
 struct AdvisorLiveTranscript {
     calls: Arc<Mutex<HashMap<String, Vec<AgentMessage>>>>,
+    finished: Arc<Mutex<Vec<aiden_agent_core::AgentToolResultMessage>>>,
 }
 
 #[async_trait]
@@ -444,9 +524,48 @@ impl RuntimeExtension for AdvisorLiveTranscript {
     ) -> Result<Option<aiden_agent_core::BeforeToolCallResult>, aiden_agent_core::AgentError> {
         if call.tool_call.name == ADVISOR_TOOL_NAME {
             let issued = AgentMessage::Assistant(call.assistant_message.clone());
-            let snapshot = snapshot_advisor_runtime_messages(&call.context.messages, Some(&issued), &call.tool_call.id);
+            let mut snapshot =
+                snapshot_advisor_runtime_messages(&call.context.messages, Some(&issued), &call.tool_call.id);
+            let issued_ids: Vec<&str> = call
+                .assistant_message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    aiden_pi_ai::Content::ToolCall(tool_call) => Some(tool_call.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let already = |id: &str| {
+                snapshot
+                    .iter()
+                    .any(|message| matches!(message, AgentMessage::ToolResult(result) if result.tool_call_id == id))
+            };
+            let earlier: Vec<AgentMessage> = lock(&self.finished)
+                .iter()
+                .filter(|result| issued_ids.contains(&result.tool_call_id.as_str()) && !already(&result.tool_call_id))
+                .cloned()
+                .map(AgentMessage::ToolResult)
+                .collect();
+            snapshot.extend(earlier);
             lock(&self.calls).insert(call.tool_call.id.clone(), snapshot);
         }
+        Ok(None)
+    }
+
+    async fn after_tool_call(
+        &self,
+        call: aiden_agent_core::AfterToolCallContext<'_>,
+    ) -> Result<Option<aiden_agent_core::AfterToolCallResult>, aiden_agent_core::AgentError> {
+        lock(&self.finished).push(aiden_agent_core::AgentToolResultMessage {
+            tool_call_id: call.tool_call.id.clone(),
+            tool_name: call.tool_call.name.clone(),
+            content: call.result.content.clone(),
+            details: call.result.details.clone(),
+            usage: call.result.usage.clone(),
+            is_error: call.is_error,
+            duration_ms: None,
+            timestamp: 0.0,
+        });
         Ok(None)
     }
 }
@@ -538,7 +657,11 @@ impl DesktopExtensions {
             if let Err(error) = generative_ui_artifacts.initialize() {
                 eprintln!("aiden: generative UI artifact storage initialization failed: {error}");
             }
-            let visual_snapshots = crate::turns::visual_snapshots::queue(Arc::clone(&deps.chats));
+            let visual_snapshots = crate::turns::visual_snapshots::queue(
+                Arc::clone(&deps.chats),
+                Arc::clone(&generative_ui_artifacts),
+                Arc::clone(&deps.browser),
+            );
             Self {
                 ui: deps.ui,
                 stores: deps.stores,
@@ -558,6 +681,7 @@ impl DesktopExtensions {
                 progress_events: Arc::clone(&deps.progress_events),
                 pending_images: Arc::default(),
                 pending_ui_visuals: Arc::default(),
+                ui_drafts: Arc::default(),
                 pending_html_visuals: Arc::default(),
                 sessions: deps.sessions,
                 visual_snapshots,
@@ -593,6 +717,43 @@ impl DesktopExtensions {
             },
         );
         lock(&self.pending_images).remove(chat_id);
+    }
+
+    /// Returns the active generation `stream_id` for `chat_id`, if any.
+    pub fn active_stream_id(&self, chat_id: &str) -> Option<String> {
+        lock(&self.active_turns).get(chat_id).map(|meta| meta.stream_id.clone())
+    }
+
+    /// Presents an `ask_user_question` prompt directly on behalf of an ACP harness turn
+    /// (`classify_antigravity_permission` `interaction_*` requests).
+    pub async fn ask_question_direct(
+        &self,
+        chat_id: &str,
+        stream_id: &str,
+        tool_call_id: &str,
+        questions: Vec<aiden_composer_core::ask_user_question::AskUserQuestion>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> AskUserQuestionResponse {
+        lock(&self.stream_chats).insert(stream_id.to_owned(), chat_id.to_owned());
+        let timeout_ms = resolve_ask_user_question_timeout_ms(None, false, None);
+        let signal = CancelSignal::new();
+        let signal_for_cancel = signal.clone();
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            signal_for_cancel.cancel();
+        });
+        self.coordinator
+            .request(
+                QuestionRequestDescriptor {
+                    stream_id: stream_id.to_owned(),
+                    tool_call_id: tool_call_id.to_owned(),
+                    questions,
+                    timeout_ms,
+                },
+                DESKTOP_OWNER_DOCUMENT_ID.to_owned(),
+                Some(signal),
+            )
+            .await
     }
 
     /// `answerQuestionnaireAsHost`: a paired controller (`runs:control`) answers a window run's
@@ -660,12 +821,78 @@ impl DesktopExtensions {
         lock(&self.pending_html_visuals).remove(chat_id).unwrap_or_default()
     }
 
+    /// Drives the per-chat [`aiden_genui_core::ui_draft::UiDraftSession`] from streaming tool calls.
+    pub fn on_tool_call_stream(&self, chat_id: &str, event: aiden_chat_orchestration::service::ToolCallStreamEvent) {
+        use aiden_chat_orchestration::service::ToolCallStreamEvent;
+        let mut map = lock(&self.ui_drafts);
+        let state = map.entry(chat_id.to_owned()).or_insert_with(ChatUiDraftState::new);
+        let mut changed = false;
+        match event {
+            ToolCallStreamEvent::Delta { raw_tool_call_id, public_tool_call_id, tool_name, args } => {
+                if let Some(pid) = public_tool_call_id {
+                    state.public_ids.insert(raw_tool_call_id.clone(), pid);
+                }
+                let mut host = DesktopUiDraftHost {
+                    public_ids: &state.public_ids,
+                    drafts: &mut state.drafts,
+                    changed: &mut changed,
+                    next_handle: &mut state.next_handle,
+                };
+                state.session.delta(&mut host, &raw_tool_call_id, &tool_name, args);
+                state.session.flush_call(&mut host, &raw_tool_call_id);
+            }
+            ToolCallStreamEvent::End { raw_tool_call_id } => {
+                let mut host = DesktopUiDraftHost {
+                    public_ids: &state.public_ids,
+                    drafts: &mut state.drafts,
+                    changed: &mut changed,
+                    next_handle: &mut state.next_handle,
+                };
+                state.session.end(&mut host, &raw_tool_call_id);
+            }
+            ToolCallStreamEvent::Cancel { raw_tool_call_id } => {
+                let mut host = DesktopUiDraftHost {
+                    public_ids: &state.public_ids,
+                    drafts: &mut state.drafts,
+                    changed: &mut changed,
+                    next_handle: &mut state.next_handle,
+                };
+                state.session.cancel(&mut host, &raw_tool_call_id);
+            }
+            ToolCallStreamEvent::Dispose => {
+                let mut host = DesktopUiDraftHost {
+                    public_ids: &state.public_ids,
+                    drafts: &mut state.drafts,
+                    changed: &mut changed,
+                    next_handle: &mut state.next_handle,
+                };
+                state.session.dispose(&mut host);
+                map.remove(chat_id);
+            }
+        }
+        drop(map);
+        if changed {
+            self.ui.wake();
+        }
+    }
+
     /// The visuals presented so far in `chat_id`'s running turn, for the live transcript
     /// (`streamingUiVisuals`, `streamingVisuals` with their placements and wide layouts).
     pub fn live_visuals(&self, chat_id: &str) -> LiveVisuals {
         let mut live = LiveVisuals::default();
+        let mut final_tool_calls: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Some(items) = lock(&self.pending_ui_visuals).get(chat_id) {
-            live.ui = items.iter().map(|item| item.visual.clone()).collect();
+            for item in items {
+                live.ui.push(item.visual.clone());
+                final_tool_calls.insert(item.tool_call_id.clone());
+            }
+        }
+        if let Some(draft_state) = lock(&self.ui_drafts).get(chat_id) {
+            for (tool_call_id, visual) in &draft_state.drafts {
+                if !final_tool_calls.contains(tool_call_id) {
+                    live.ui.push(visual.clone());
+                }
+            }
         }
         if let Some(items) = lock(&self.pending_html_visuals).get(chat_id) {
             for item in items {
@@ -892,7 +1119,7 @@ impl DesktopExtensions {
                 on_request,
                 prefer_artifact_this_turn: !on_request,
                 remote_audience: remote.is_some(),
-                workspace_artifacts: false,
+                workspace_artifacts: folder.is_some(),
                 design_canvas: DesignCanvasState::Off,
                 images: folder.is_some(),
                 on_artifact: Arc::new(move |artifact, html, tool_call_id, layout| {
@@ -1013,13 +1240,25 @@ impl DesktopExtensions {
                     effort: Some(turn.thinking_level.to_owned()),
                 },
                 executor_tools,
+                // Read twice by a same-model review (its continuation, then the separate review
+                // it may fall back to), so the snapshot stays until the turn's extension drops.
                 get_live_messages: Arc::new(move |tool_call_id: &str| {
-                    lock(&live_calls).remove(tool_call_id).unwrap_or_default()
+                    lock(&live_calls).get(tool_call_id).cloned().unwrap_or_default()
                 }),
                 request_questionnaire,
                 // Whether this turn can show the chooser follows the device that sent it; the
                 // system prompt says so for both cases (`chooserByTurn: true`).
                 chooser_by_turn: true,
+                // `sideCallPrefix: () => chatSideCallPrefixes.latest(chatId)`.
+                side_call_prefix: Some({
+                    let chat_id = chat_id.to_owned();
+                    Arc::new(move || {
+                        let chat_id = chat_id.clone();
+                        Box::pin(async move {
+                            aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes().latest(&chat_id).await
+                        }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+                    }) as aiden_extensions::advisor::AdvisorSideCallPrefixFn
+                }),
             };
             let advisor = Arc::clone(&self.advisor);
             let ext = if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1272,6 +1511,56 @@ mod tests {
         assert_eq!(seen, &vec![history[0].clone(), AgentMessage::Assistant(issued.clone())]);
         drop(calls);
         assert!(observer.tools().is_empty() && observer.system_prompt().is_none(), "declares nothing");
+    }
+
+    /// An advisor call after a call that finished earlier in the same reply sees that call's
+    /// result, as TS's live agent state does (the Rust loop adds a batch's results after it).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn advisor_calls_see_earlier_results_from_the_same_reply() {
+        let observer = AdvisorLiveTranscript::default();
+        let history = vec![AgentMessage::user_text("Review the migration plan", 1.0)];
+        let mut issued = AssistantMessage::pending(&aiden_agent_core::unknown_model(), 2.0);
+        let read = tool_call("call-read", "read");
+        let advisor = tool_call("call-advisor", ADVISOR_TOOL_NAME);
+        issued.content = vec![Content::ToolCall(read.clone()), Content::ToolCall(advisor.clone())];
+        let context = aiden_agent_core::AgentContext { messages: history.clone(), tools: Vec::new() };
+        let args = Object::new();
+        // An unrelated earlier reply's result is not this reply's.
+        let stale = tool_call("call-other", "read");
+        let output = aiden_agent_core::AgentToolResult::text("plan.md: step 1");
+        for finished in [&stale, &read] {
+            observer
+                .after_tool_call(aiden_agent_core::AfterToolCallContext {
+                    assistant_message: &issued,
+                    tool_call: finished,
+                    args: &args,
+                    result: &output,
+                    is_error: false,
+                    context: &context,
+                })
+                .await
+                .expect("observer never fails");
+        }
+        observer
+            .before_tool_call(aiden_agent_core::BeforeToolCallContext {
+                assistant_message: &issued,
+                tool_call: &advisor,
+                args: &args,
+                context: &context,
+            })
+            .await
+            .expect("observer never fails");
+        let calls = lock(&observer.calls);
+        let seen = calls.get("call-advisor").expect("advisor call recorded");
+        assert_eq!(seen.len(), 3, "history, the issuing reply, and the read result");
+        assert_eq!(seen[1], AgentMessage::Assistant(issued.clone()));
+        match &seen[2] {
+            AgentMessage::ToolResult(result) => {
+                assert_eq!(result.tool_call_id, "call-read");
+                assert_eq!(result.content, output.content);
+            }
+            other => panic!("expected the read result, got {other:?}"),
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

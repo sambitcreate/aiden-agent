@@ -136,36 +136,6 @@
     ],
     "excludedCases": [
       {
-        "title": "HTML artifacts render a sandboxed frame chrome before preview loads",
-        "reason": "HTML artifacts land with design mode",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "the handoff window keeps exactly one live HTML artifact card",
-        "reason": "HTML artifacts land with design mode",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "HTML artifact reconciliation keeps one stable transcript key across handoff",
-        "reason": "HTML artifacts land with design mode",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "a same-title replace keeps one card and the persisted copy returns after handoff",
-        "reason": "HTML artifacts land with design mode",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "a placed HTML artifact renders between the prose around its tool call",
-        "reason": "HTML artifacts land with design mode",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "an in-flight render_artifact call stays at its tool row",
-        "reason": "HTML artifacts land with design mode",
-        "milestone": "v0.4"
-      },
-      {
         "title": "read aloud is a response footer action after copy, never a user or code-copy action",
         "milestone": "v0.5",
         "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
@@ -179,11 +149,6 @@
         "title": "paused speech keeps both Resume and Stop available",
         "milestone": "v0.5",
         "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
-      },
-      {
-        "title": "user messages render read-only grabbed element chips and filter linked grab thumbnails from MessageAttachments",
-        "milestone": "v0.4",
-        "reason": "Grabbed DOM elements arrive with the browser surface; plan §10 v0.4 peers and delegation: \"browser (CEF sidecar on explicit use)\"."
       }
     ],
     "portedAgainst": {
@@ -200,23 +165,6 @@
     "status": "ported",
     "rust": [
       "rust/features/transcript/tests/parity/message_list_settle.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "subagent chips show on live and saved replies only while subagents are enabled",
-        "milestone": "v0.4",
-        "reason": "Subagents are v0.4 per plan §10 (\"v0.4 peers and delegation: ... subagents, child chats\")."
-      },
-      {
-        "title": "keyboard focus on a subagent group's header follows the group when it moves under its tool row",
-        "milestone": "v0.4",
-        "reason": "Subagents are v0.4 per plan §10 (\"v0.4 peers and delegation: ... subagents, child chats\")."
-      },
-      {
-        "title": "the call that started subagents has no row of its own while their card stands for it",
-        "milestone": "v0.4",
-        "reason": "Subagents are v0.4 per plan §10 (\"v0.4 peers and delegation: ... subagents, child chats\")."
-      }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

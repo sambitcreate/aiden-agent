@@ -147,6 +147,10 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     if let Some(notice) = crate::workspace_folder::missing_folder_notice(s) {
         column = column.child(notice);
     }
+    // NOTE Gate-sub-f: chat-pane `chatSubagentEscalations` (helper questions above the box).
+    if let Some(cards) = crate::subagents_ui::main_chat_escalation_cards(s) {
+        column = column.child(cards);
+    }
     if let Some(goal_footer) = crate::turns::goals::goal_footer_view(s) {
         column = column.child(col().w_full().pb(8.0).child(goal_footer));
     }
@@ -163,7 +167,14 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     if let Some(status) = crate::worktree_send::first_send_status(s) {
         column = column.child(status);
     }
-    column = column.child(aiden_feature_composer::composer(s, &m, &p, &t));
+    if let Some(pill) = crate::subagents_ui::subagent_composer_pill_slot(s) {
+        column = column.child(col().w_full().pb(8.0).child(pill));
+    }
+    // `useApprovalShortcuts`: ⌘↩ allows the waiting approval once and ⌘⌫ denies it while the
+    // message box is empty (the card and the message box share this footer).
+    column = column.child(aiden_feature_approvals::approval_keys::<crate::app::App>(aiden_feature_composer::composer(
+        s, &m, &p, &t,
+    )));
     let avail_w = (pane_width - qv_inset).max(0.0);
     let mut main = col().key("chat-footer-main").min_w(0.0).items_center().child(chat_column(s, column, avail_w));
     if qv_inset > 0.0 {
@@ -182,27 +193,21 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
 /// scroll body centres the empty state (`flex min-h-full items-center justify-center`), then
 /// the composer dock on the chat column.
 fn draft_page(s: &App, cx: &Cx<App>) -> El {
-    col()
-        .key("chat-body")
-        .role("main")
+    let conv = col()
+        .key("conversation")
+        .role("region")
+        .label("Conversation")
+        .focusable(true)
+        .tab_index(-1)
         .w_full()
-        .h_full()
+        .grow(1.0)
         .min_h(0.0)
-        .child(
-            col()
-                .key("conversation")
-                .role("region")
-                .label("Conversation")
-                .focusable(true)
-                .tab_index(-1)
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .items_center()
-                .justify_center()
-                .child(draft_empty_state(s)),
-        )
-        .child(composer_dock(s, cx))
+        .items_center()
+        .justify_center()
+        .child(draft_empty_state(s));
+    // NOTE O-peers4: the machine picker lives in the composer's workspace bar (chat-pane
+    // `machinePicker`), drawn by `ComposerHost::context_bar_extra`.
+    col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(conv).child(composer_dock(s, cx))
 }
 
 /// `chat.isError` with no messages (chat-pane.tsx): "This chat couldn’t be loaded", whose
@@ -268,6 +273,9 @@ pub(crate) fn chat_empty_state(s: &App) -> Option<El> {
 /// scrollport, whose empty-state slot ([`chat_empty_state`]) centres between the top and the
 /// composer dock, and where ⌘F's bar searches it.
 fn chat_page(s: &App, cx: &Cx<App>) -> El {
+    if let Some(expanded) = crate::subagents_ui::expanded_helper_chat(s) {
+        return col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(expanded);
+    }
     let chrome = aiden_feature_transcript::TranscriptChrome { toolbar: None, footer: Some(composer_dock(s, cx)) };
     let conversation =
         conversation_region().child(aiden_feature_transcript::view_with_chrome(s, cx, chrome).grow(1.0).min_h(0.0));
@@ -406,6 +414,9 @@ fn ephemeral_attach_dialog(s: &App) -> Option<El> {
 /// Populated chat page: passes both the shell's top bar and the composer dock into
 /// `view_with_chrome` so the transcript scrollport runs under both overlays with measured room.
 fn chat_page_with_top_bar(s: &App, cx: &Cx<App>, top_bar: El) -> El {
+    if let Some(expanded) = crate::subagents_ui::expanded_helper_chat(s) {
+        return col().key("chat-body").role("main").w_full().h_full().min_h(0.0).child(top_bar).child(expanded);
+    }
     let toolbar = match ephemeral_chat_bar(s) {
         Some(bar) => col().w_full().child(top_bar).child(bar),
         None => top_bar,
@@ -423,8 +434,13 @@ fn toasts(s: &App) -> Option<El> {
     }
     let (p, t, m) = kit(s);
     let on_action: aiden_ui::components::ToastActionHandler<App> =
-        std::rc::Rc::new(|s: &mut App, id, action: &str, _: &mut rune::Tx| {
-            if !crate::dock_badge::toast_action(s, action) && !crate::hosts::models::slider_toast_action(s, action) {
+        std::rc::Rc::new(|s: &mut App, id, action: &str, tx: &mut rune::Tx| {
+            if !crate::dock_badge::toast_action(s, action)
+                && !crate::browser_screenshot::toast_action(s, action, tx)
+                && !crate::hosts::models::slider_toast_action(s, action)
+                && !aiden_feature_settings::subagents::toast_action(s, action)
+                && !crate::browser_recording_ui::toast_action(s, action)
+            {
                 crate::image_actions::toast_action(s, action);
             }
             let now = s.now() as f64;
@@ -736,6 +752,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 crate::hosts::scheduled::scheduled_view_look(s, l.p, l.t)
             }),
         ),
+        // NOTE G-peers: `/host/<hostId>/chat/<chatId>` and `/host/<hostId>/new` inside the chat shell.
+        // NOTE O-peers2: the remote pane's header replaces the local top bar (React: the host
+        // routes render `RemoteChatPane`/`RemoteNewChatView` with their own `ScrollArea` title).
+        Route::NotFound { pathname } if crate::peers::parse_peer_route(pathname).is_some() => {
+            aiden_shell::split::chat_shell_with_top_bar(s, cx, |_local_top_bar| {
+                col().child(crate::peers::route_view(s, cx, pathname).grow(1.0).min_h(0.0))
+            })
+        }
         Route::NotFound { .. } | Route::Retired | Route::Studio { .. } => not_found(s),
     };
     let cw = s.environment_container_width();
@@ -758,14 +782,18 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .fill(p.window_base)
-        .on_key(
-            |s: &mut App, ev, tx| {
-                if ev.key == rune::Key::Escape { crate::environment_ui::handle_escape(s, tx) } else { false }
-            },
-        )
+        .on_key(|s: &mut App, ev, tx| {
+            if ev.key == rune::Key::Escape {
+                return crate::environment_ui::handle_escape(s, tx);
+            }
+            // NOTE Gate-rest2: `BrowserPanel`'s window-level Shift+Cmd+G (bubble phase).
+            let repeat = tx.key_repeat();
+            crate::browser_grab::window_shortcut(s, ev, repeat, tx)
+        })
         // A background or hidden window keeps the terminal cursor steady (no blink wakeups).
         .on_window_focus(|s: &mut App, focused, _tx| {
             s.terminal.window_active = focused;
+            s.services.subagents.notifications.set_window_focused(focused);
             // `InboxView` `blur`/`focus`: an inactive window never holds the Inbox in place.
             s.shell.inbox_state.window_active = focused;
             // NOTE DS-git: `onWindowActivated` restarts the Git safety-net reads and refetches
@@ -776,6 +804,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
         })
         .child(page);
+    // NOTE O-subui7: `<SubagentLiveAnnouncer>` stays mounted outside panels that can turn inert.
+    if is_chat_route && s.subagents_enabled() {
+        root = root.child(aiden_feature_subagents::announcer::view(&s.subagents_ui.announcer));
+    }
+    // NOTE O-browser8: the browser floating over chat (z 48: under the floating Environment surfaces).
+    if let Some(frame) = crate::browser_floating::overlay(s, cx) {
+        root = root.child(frame);
+    }
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
         root = root.child(surface);
     }
@@ -861,9 +897,29 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             root = root.child(layer(d));
         }
     }
+    // NOTE R-browser: `BrowserSettings` (Radix portals it to `<body>`) while the Browser tool is up.
+    if let Some(d) = crate::browser::browser_settings_overlay(s) {
+        root = root.child(layer(d));
+    }
     // App-wide connection-request approval sheet (`PairingRequestSheet`).
     if let Some(d) = aiden_feature_settings::remote_access::pairing_request_overlay(s, &settings_look) {
         root = root.child(layer(d));
+    }
+    // NOTE G-peers: "Add project to another computer" dialog (`PeerProjectCloneDialog`).
+    if let Some(d) = crate::peers::peer_clone_overlay(s, &settings_look) {
+        root = root.child(layer(d));
+    }
+    // NOTE O-peers3: a remote chat's Chat actions / model menus and Rename / Delete dialogs.
+    // NOTE O-peers4: the new chat's "Run this chat on" / project menus.
+    if let Some(menu) = crate::peers::new_chat_menu_overlay(s) {
+        root = root.child(layer(menu));
+    }
+    // NOTE O-peers8: the new remote chat's "Choose a folder on {host}" dialog.
+    if let Some(d) = crate::peers::folder_browser_overlay(s) {
+        root = root.child(layer(d));
+    }
+    for overlay in crate::remote_chat::overlays(s) {
+        root = root.child(layer(overlay));
     }
     if let Some(t) = toasts(s) {
         root = root.child(t);

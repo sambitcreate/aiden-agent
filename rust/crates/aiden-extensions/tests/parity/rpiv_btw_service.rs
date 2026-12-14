@@ -30,6 +30,7 @@ fn test_model() -> Model {
         compat: None,
         sampling_params: None,
         sampling_params_by_thinking_level: None,
+        prompt_cache: None,
         thinking_level_map: None,
     }
 }
@@ -104,6 +105,7 @@ impl BtwServiceDependencies for TestDeps {
                     stop_reason: None,
                     hook_blocked: false,
                     created_at: 1.0,
+                    pi: None,
                 },
                 BtwChatMessage {
                     role: "assistant".into(),
@@ -111,6 +113,7 @@ impl BtwServiceDependencies for TestDeps {
                     stop_reason: Some(StopReason::Stop),
                     hook_blocked: false,
                     created_at: 2.0,
+                    pi: None,
                 },
             ],
         }))
@@ -139,6 +142,9 @@ impl BtwServiceDependencies for TestDeps {
                 });
                 rx
             }),
+            api_key: None,
+            headers: Vec::new(),
+            request_fn: None,
         })
     }
     fn is_chat_busy(&self, _chat_id: &str) -> bool {

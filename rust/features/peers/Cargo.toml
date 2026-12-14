@@ -1,0 +1,52 @@
+[package]
+name = "aiden-feature-peers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Peer host UI state, sidebar host chips/status, remote connection popover, remote chat views, and peer project clone dialog."
+
+[dependencies]
+rune.workspace = true
+rune-core.workspace = true
+aiden-ui.workspace = true
+aiden-icons.workspace = true
+aiden-theme.workspace = true
+aiden-kernel.workspace = true
+aiden-shell.workspace = true
+aiden-core.workspace = true
+aiden-shared.workspace = true
+aiden-protocol.workspace = true
+aiden-transcript-core.workspace = true
+aiden-composer-core.workspace = true
+aiden-generation-core.workspace = true
+aiden-slash.workspace = true
+aiden-approvals.workspace = true
+aiden-peer.workspace = true
+aiden-remote-proto.workspace = true
+aiden-json.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+url.workspace = true
+time.workspace = true
+base64.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+aiden-testkit.workspace = true
+aiden-remote-host.workspace = true
+aiden-remote-server.workspace = true
+aiden-remote-tls.workspace = true
+aiden-remote-crypto.workspace = true
+aiden-chats.workspace = true
+aiden-config.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

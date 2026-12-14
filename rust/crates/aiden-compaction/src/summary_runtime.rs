@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use aiden_agent_core::AgentError;
-use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort};
+use aiden_agent_runtime::{CompletionRequest, ContinuationRequest, ModelRuntimePort};
 use aiden_generation_core::prompt_cache::{PayloadHook, StableHeadRegistry, prompt_cache_payload_hook};
 use aiden_json::Value;
 use aiden_pi_ai::{AssistantMessage, Model, StopReason};
@@ -58,6 +58,13 @@ pub trait SummaryRuntimePort: Send + Sync {
         request: CompletionRequest,
         meta: SummaryRequestMeta,
     ) -> Result<AssistantMessage, AgentError>;
+
+    /// One summary sent as the continuation of the chat's recorded request
+    /// (`summaryOnCachedPrefix`). A transport that cannot send one refuses, and the caller then
+    /// sends Pi's isolated request.
+    async fn complete_continuation(&self, _request: ContinuationRequest) -> Result<AssistantMessage, AgentError> {
+        Err(AgentError::new("This summary transport cannot continue a cached prefix."))
+    }
 }
 
 /// A [`SummaryRuntimePort`] over the app's model runtime. Request metadata is advisory; a
@@ -73,6 +80,10 @@ impl SummaryRuntimePort for ModelRuntimeSummary<'_> {
         meta: SummaryRequestMeta,
     ) -> Result<AssistantMessage, AgentError> {
         self.0.complete_with_identity(request, meta.session_id, meta.cache_retention.map(CacheRetention::to_pi)).await
+    }
+
+    async fn complete_continuation(&self, request: ContinuationRequest) -> Result<AssistantMessage, AgentError> {
+        self.0.complete_continuation(request).await
     }
 }
 
@@ -116,6 +127,36 @@ impl AccountedSummaryRuntime {
         self
     }
 
+    /// Start one accounted continuation summary: the same refusal check and accounting as
+    /// [`AccountedSummaryRuntime::start_summary`].
+    pub fn start_continuation(&self, request: ContinuationRequest) -> SharedSummaryCall {
+        let inner = self.inner.clone();
+        let accounting = self.accounting.clone();
+        let before_refusal = self.before_refusal.clone();
+        let fut: BoxFuture<'static, Result<AssistantMessage, AgentError>> = Box::pin(async move {
+            if let Some(refusal) = before_refusal
+                && let Some(reason) = refusal().await
+            {
+                return Err(AgentError::new(reason));
+            }
+            let model = request.model.clone();
+            match inner.complete_continuation(request).await {
+                Ok(message) => {
+                    (accounting)(message.clone()).await;
+                    Ok(message)
+                }
+                Err(error) => {
+                    let mut failed = AssistantMessage::pending(&model, 0.0);
+                    failed.stop_reason = StopReason::Error;
+                    failed.error_message = Some(error.0.clone());
+                    (accounting)(failed).await;
+                    Err(error)
+                }
+            }
+        });
+        SharedSummaryCall { future: fut.shared() }
+    }
+
     /// Start one accounted summary request whose `.result()` can be awaited multiple times.
     pub fn start_summary(&self, request: CompletionRequest, meta: SummaryRequestMeta) -> SharedSummaryCall {
         let inner = self.inner.clone();
@@ -156,6 +197,10 @@ impl SummaryRuntimePort for AccountedSummaryRuntime {
         meta: SummaryRequestMeta,
     ) -> Result<AssistantMessage, AgentError> {
         self.start_summary(request, meta).result().await
+    }
+
+    async fn complete_continuation(&self, request: ContinuationRequest) -> Result<AssistantMessage, AgentError> {
+        self.start_continuation(request).result().await
     }
 }
 

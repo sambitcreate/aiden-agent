@@ -139,7 +139,7 @@ Every TS test file of the baseline has an entry in `parity/entries/<shard>.json`
 `parity/tests.json`, schema: `parity/tests.schema.json`).
 
 ```sh
-cargo xtask parity check [--strict] [--milestone v0.3] [--json]   # ledger vs TS tree vs Rust markers
+cargo xtask parity check [--strict] [--milestone v0.4] [--json]   # ledger vs TS tree vs Rust markers
 cargo xtask parity report [--json|--markdown]                     # counts by milestone, status, shard
 cargo xtask parity verify --junit target/nextest/ci/junit.xml     # every ported title passed
 cargo xtask parity sync                                           # add new TS files, drop deleted ones

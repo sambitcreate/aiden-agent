@@ -61,6 +61,27 @@ pub struct NoGrabbedElements;
 
 impl GrabbedElementPrompt for NoGrabbedElements {}
 
+/// Standard grabbed-element prompt formatter (`renderer/shared/browser-element-grab.ts`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StandardGrabbedElements;
+
+impl GrabbedElementPrompt for StandardGrabbedElements {
+    fn is_thumbnail_id(&self, id: &str) -> bool {
+        aiden_shared::browser_element_grab::is_grabbed_element_thumbnail_id(id)
+    }
+
+    fn format(&self, elements: &[Value], include_thumbnail_note: bool) -> String {
+        let array = Value::Array(elements.to_vec());
+        let Ok(Some(parsed)) = aiden_shared::browser_element_grab::parse_grabbed_elements(
+            Some(&array),
+            aiden_shared::browser_element_grab::GrabbedElementsParseMode::Stored,
+        ) else {
+            return String::new();
+        };
+        aiden_shared::browser_element_grab::format_grabbed_elements_for_prompt(&parsed, include_thumbnail_note)
+    }
+}
+
 /// The model fields an assistant Pi message records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiModelRef {

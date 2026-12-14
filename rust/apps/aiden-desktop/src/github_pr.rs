@@ -71,9 +71,6 @@ use crate::app::{App, AppEvent, UiEvent, UiSender};
 
 /// TS `TICK_MS` in `pull-request-follows.ts`: every follow is looked at this often.
 pub const FOLLOW_TICK_MS: u64 = 30_000;
-/// TS `MAX_WAKES_PER_CHAT_PER_HOUR` (`notice-delivery.ts`).
-pub const MAX_WAKES_PER_CHAT_PER_HOUR: usize = 6;
-const WAKE_WINDOW_MS: i64 = 60 * 60 * 1_000;
 /// How long a background delivery waits for the window to take a notice.
 const NOTICE_REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 /// TS `FOLLOW_PULL_REQUEST_TOOL_NAME`.
@@ -95,8 +92,8 @@ pub enum GitHubEvent {
     Current { chat_id: String, result: Result<ChatPullRequestCurrentResult, String> },
     /// `chats:pullRequests:refresh` answered.
     Refreshed { chat_id: String, result: Result<ChatPullRequestListResult, String> },
-    /// A running answer in `chat_id` ended: notices held for it go out now.
-    FlushHeld { chat_id: String },
+    /// NOTE Gate-rest: a step of the window's `NoticeDelivery` (`crate::notice_delivery`).
+    NoticeOp(crate::notice_delivery::NoticeOp),
 }
 
 // ── Timers ───────────────────────────────────────────────────────────────────
@@ -929,14 +926,6 @@ pub fn branch_can_open_pull_request(branch: Option<&str>, default_branch: Option
 
 // ── Window state ─────────────────────────────────────────────────────────────
 
-/// A notice held until the chat's running answer ends (TS `waitForRunToSettle`).
-#[derive(Debug, Clone)]
-struct HeldNotice {
-    notice: AgentNoticeV1,
-    text: String,
-    wake: bool,
-}
-
 /// The open chat's Pull requests chip/popover and follow-through bookkeeping.
 #[derive(Debug, Clone, Default)]
 pub struct GitHubPrUiState {
@@ -960,8 +949,6 @@ pub struct GitHubPrUiState {
     sidebar_loaded_for: Vec<String>,
     /// Chats with a live answer at the last sync (answering windows + held-notice flush).
     live_chats: HashSet<String>,
-    held: HashMap<String, Vec<HeldNotice>>,
-    wakes: HashMap<String, Vec<i64>>,
     /// Kept for Settings → Scheduled tasks' current switch value.
     pub chat_check_backs: bool,
     pub keep_awake_while_working: bool,
@@ -1065,11 +1052,6 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
             if let Some(last) = answering.get_mut(chat_id).and_then(|runs| runs.last_mut()) {
                 last.1 = Some(now);
             }
-            if app.github_pr.held.contains_key(chat_id) {
-                app.services
-                    .ui
-                    .send(UiEvent::App(AppEvent::GitHub(GitHubEvent::FlushHeld { chat_id: chat_id.clone() })));
-            }
         }
     }
     app.github_pr.live_chats = live;
@@ -1081,8 +1063,6 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
             sidebar: std::mem::take(&mut app.github_pr.sidebar),
             sidebar_loaded_for: std::mem::take(&mut app.github_pr.sidebar_loaded_for),
             live_chats: std::mem::take(&mut app.github_pr.live_chats),
-            held: std::mem::take(&mut app.github_pr.held),
-            wakes: std::mem::take(&mut app.github_pr.wakes),
             chat_check_backs: app.github_pr.chat_check_backs,
             keep_awake_while_working: app.github_pr.keep_awake_while_working,
             chat_id: open.clone(),
@@ -1108,9 +1088,20 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
 pub fn apply_event(app: &mut App, event: GitHubEvent) {
     match event {
         GitHubEvent::Notice { chat_id, notice, text, wake, reply } => {
-            let outcome = deliver_notice(app, &chat_id, HeldNotice { notice, text, wake });
-            drop(reply.send(outcome));
+            // NOTE Gate-rest: TS `noticeDelivery.post` — the real `NoticeDelivery`.
+            let notice = aiden_json::parse(&serde_json::to_string(&notice).unwrap_or_default()).unwrap_or(Value::Null);
+            let post = aiden_chat_orchestration::notice_delivery::AgentNoticePost { chat_id, notice, text, wake };
+            crate::notice_delivery::post(app, post, move |outcome| {
+                use aiden_chat_orchestration::notice_delivery::AgentNoticeOutcome as Delivered;
+                drop(reply.send(match outcome {
+                    Delivered::Woke { .. } => AgentNoticeOutcome::Delivered,
+                    Delivered::Queued { .. } => AgentNoticeOutcome::Queued,
+                    Delivered::Recorded { .. } => AgentNoticeOutcome::Recorded,
+                    Delivered::Dropped { reason, gone } => AgentNoticeOutcome::Dropped { reason, gone },
+                }));
+            });
         }
+        GitHubEvent::NoticeOp(op) => crate::notice_delivery::apply(app, op),
         GitHubEvent::Changed { chat_id } => {
             reload_sidebar_badges(app);
             if app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) {
@@ -1142,61 +1133,6 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) {
                 Err(_) => app.github_pr.refresh_failed = true,
             }
         }
-        GitHubEvent::FlushHeld { chat_id } => {
-            if app.turns.live.contains_key(&chat_id) {
-                return;
-            }
-            for held in app.github_pr.held.remove(&chat_id).unwrap_or_default() {
-                drop(deliver_notice(app, &chat_id, held));
-            }
-        }
-    }
-}
-
-/// TS `NoticeDelivery.deliver` on the desktop: a running answer holds the notice until it ends;
-/// an idle chat wakes with an unattended turn (at most six an hour) when the notice asks to;
-/// otherwise the notice is recorded in the transcript.
-fn deliver_notice(app: &mut App, chat_id: &str, held: HeldNotice) -> AgentNoticeOutcome {
-    let Ok(Some(meta)) = app.services.chats.get_meta(chat_id) else {
-        return AgentNoticeOutcome::Dropped { reason: "The chat no longer exists.".into(), gone: true };
-    };
-    if app.turns.live.contains_key(chat_id) {
-        app.github_pr.held.entry(chat_id.to_owned()).or_default().push(held);
-        return AgentNoticeOutcome::Queued;
-    }
-    let notice_value =
-        aiden_json::parse(&serde_json::to_string(&held.notice).unwrap_or_default()).unwrap_or(Value::Null);
-    let now = app.now();
-    let wakes = app.github_pr.wakes.entry(chat_id.to_owned()).or_default();
-    wakes.retain(|at| *at > now - WAKE_WINDOW_MS);
-    let can_wake = held.wake
-        && wakes.len() < MAX_WAKES_PER_CHAT_PER_HOUR
-        && meta.get("providerId").and_then(Value::as_str).is_some_and(|p| !p.is_empty())
-        && meta.get("model").and_then(Value::as_str).is_some_and(|m| !m.is_empty())
-        && meta
-            .get("workspaceId")
-            .and_then(Value::as_str)
-            .and_then(|id| app.services.stores.local.load().ok().map(|_| id.to_owned()))
-            .and_then(|id| workspace_folder(&app.services.stores, &id))
-            .is_some();
-    if can_wake && app.start_turn_with_notice(chat_id, &held.text, notice_value.clone()).is_ok() {
-        app.github_pr.wakes.entry(chat_id.to_owned()).or_default().push(now);
-        return AgentNoticeOutcome::Delivered;
-    }
-    // Record: the notice joins the transcript without a turn.
-    let mut message = aiden_json::Object::new();
-    message.insert("role", "user".into());
-    message.insert("content", held.text.as_str().into());
-    message.insert("notice", notice_value);
-    match app.services.chats.append_message(chat_id, &Value::Object(message), aiden_chats::AppendMeta::default()) {
-        Ok(_) => {
-            if app.transcript.chat_id == chat_id {
-                app.reload_transcript();
-            }
-            app.reload_chats();
-            AgentNoticeOutcome::Recorded
-        }
-        Err(error) => AgentNoticeOutcome::Dropped { reason: error.to_string(), gone: false },
     }
 }
 

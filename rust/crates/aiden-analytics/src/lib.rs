@@ -28,6 +28,7 @@ pub mod renderer_diagnostics;
 pub mod report;
 pub mod sanitize;
 pub mod service;
+pub mod subagent_diagnostics;
 pub mod time;
 pub mod transport;
 

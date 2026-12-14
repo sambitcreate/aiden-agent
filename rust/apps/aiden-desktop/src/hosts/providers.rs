@@ -67,4 +67,7 @@ impl ProvidersHost for App {
             self.settings = Some(next.settings);
         }
     }
+    fn open_external(&mut self, url: &str) -> Result<(), String> {
+        crate::links::open_external(self, url)
+    }
 }

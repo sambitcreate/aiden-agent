@@ -195,6 +195,14 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             s.toggle_environment_panel(tx);
         })
         .enabled_when(|s| !matches!(s.route(), Route::Settings { .. })),
+        CommandHandler::new(CommandId::SubagentsToggleTray, |s: &mut App, tx| {
+            s.toggle_subagents_tray(tx);
+        })
+        .enabled_when(|s| s.subagents_enabled() && !matches!(s.route(), Route::Settings { .. })),
+        CommandHandler::new(CommandId::ToolsSubagents, |s: &mut App, tx| {
+            s.open_subagents_panel(None, None, tx);
+        })
+        .enabled_when(|s| s.subagents_enabled() && !matches!(s.route(), Route::Settings { .. })),
     ];
     out.extend(jumps![
         ChatJump1 => 1, ChatJump2 => 2, ChatJump3 => 3, ChatJump4 => 4, ChatJump5 => 5,

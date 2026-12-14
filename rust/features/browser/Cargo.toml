@@ -1,0 +1,21 @@
+[package]
+name = "aiden-feature-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Rune Environment Browser panel, shared tool tab strip, address bar, recording card, and Browser/Links settings."
+
+[dependencies]
+rune.workspace = true
+aiden-browser.workspace = true
+aiden-icons.workspace = true
+aiden-theme.workspace = true
+aiden-ui.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

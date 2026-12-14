@@ -108,7 +108,51 @@ pub trait ToolCatalog: Send + Sync {
     /// the context meter. A catalog that owns MCP connections overrides this; the default wraps
     /// [`ToolCatalog::mcp_tools`] with no metadata.
     fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> crate::mcp::McpTurnTools {
-        crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), metadata: Vec::new() }
+        crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), metadata: Vec::new(), late: None }
+    }
+
+    /// `workspaceCodemodeEnabled(...)`: whether this turn runs in the workspace codemode lane (a
+    /// workspace chat with its folder and access, not a Bot, no special mode), where the turn
+    /// declares `codemode` and `tool_search` over its live callable tools and MCP servers are
+    /// deferred behind them. The default keeps today's behaviour: codemode joins a turn only when
+    /// its MCP tools were deferred.
+    fn codemode_lane(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> bool {
+        let _ = (chat_id, turn);
+        false
+    }
+
+    /// `windowOnlyToolNames`: which of `tools` (this turn's declarations) come from sources that
+    /// need the chat's own window (the browser, Aiden's settings tools, simulators, the design
+    /// canvas). A windowless turn (an unattended follow-up) declares them and refuses their calls.
+    /// The default names none.
+    fn window_only_tool_names(
+        &self,
+        chat_id: &str,
+        tools: &[Arc<dyn AgentTool>],
+    ) -> std::collections::BTreeSet<String> {
+        let _ = (chat_id, tools);
+        std::collections::BTreeSet::new()
+    }
+
+    /// `prepareContext`'s tool disclosure (`browserDiscovery.prepare(current)`): before each next
+    /// step of `chat_id`'s turn, a catalog may add tools a gateway disclosed (and their guidance
+    /// message). The default keeps the context unchanged.
+    fn prepare_turn_context(
+        &self,
+        chat_id: &str,
+        context: aiden_agent_core::AgentContext,
+    ) -> aiden_agent_core::AgentContext {
+        let _ = chat_id;
+        context
+    }
+
+    /// The turn of `chat_id` now starting carries these start options (`StartTurnParams.extra`:
+    /// `unattended`, `goalRound`, `workflowResumeGrant`, `excludeToolNames`, ...). Called once
+    /// per turn before [`ToolCatalog::tools_for_turn`], so a catalog answers "who does this turn
+    /// serve" from the turn's own options (TS `chatTurnAudience(options)`) rather than from the
+    /// chat's history. The default ignores them.
+    fn begin_turn(&self, chat_id: &str, turn: &crate::unattended_turn::UnattendedTurn) {
+        let _ = (chat_id, turn);
     }
 }
 
@@ -119,6 +163,8 @@ pub struct TurnToolContext<'a> {
     pub turn_id: Option<&'a str>,
     /// The generation's owner.
     pub owner: &'a GenerationOwner,
+    /// `runtimeSupportsImages(model)` for the turn's model (`None` when unknown).
+    pub supports_images: Option<bool>,
 }
 
 impl TurnToolContext<'_> {
@@ -137,6 +183,25 @@ pub trait PromptSource: Send + Sync {
     /// [`crate::prompt::AgentsInstructionRefresher`] / [`crate::prompt::ChatMcpServersSection`]
     /// output; never [`crate::prompt::ChatPromptAssembly::prompt_sections`]).
     fn system_sections(&self, _chat_id: &str, _model: &Model) -> Option<Object> {
+        None
+    }
+
+    /// `llm-client.ts` `workspaceRevision: subagentWorkspaceRevisionV2(workspace)`: the revision
+    /// the chat's side-call prefix ledger records with each request, which a cached "full" fork
+    /// must match. The default (no workspace record) records none, so no cached fork qualifies.
+    fn side_call_workspace_revision(&self, _chat_id: &str) -> Option<String> {
+        None
+    }
+
+    /// `llm-client.ts` `approvedChatMemoryFacts`: the memory fact lines the chat may still be told,
+    /// read when asked (`[]` while memory is off for the chat). The chat's side-call prefix ledger
+    /// hands out a request that states a fact only while the fact is still approved, and its
+    /// cached-prefix compaction confirms them too. The default (`None`) confirms nothing, so a
+    /// request that states a memory fact is never continued.
+    fn approved_memory_facts(
+        &self,
+        _chat_id: &str,
+    ) -> Option<aiden_agent_runtime::side_call_prefix::ApprovedMemoryFacts> {
         None
     }
 
@@ -204,6 +269,22 @@ pub trait PromptSource: Send + Sync {
     fn turn_tool_refusal(&self, _chat_id: &str) -> Option<TurnToolRefusalFn> {
         None
     }
+
+    /// Optional streaming tool-call observer for live `render_ui` draft previews (`aiden-ui-draft.ts`).
+    fn on_tool_call_stream(&self, _chat_id: &str, _event: ToolCallStreamEvent) {}
+}
+
+/// Streaming tool-call lifecycle event forwarded to [`PromptSource::on_tool_call_stream`].
+#[derive(Debug, Clone)]
+pub enum ToolCallStreamEvent {
+    /// Partial or updated tool arguments during streaming.
+    Delta { raw_tool_call_id: String, public_tool_call_id: Option<String>, tool_name: String, args: Value },
+    /// Tool call arguments finished streaming.
+    End { raw_tool_call_id: String },
+    /// Tool call failed or was aborted before producing a final artifact.
+    Cancel { raw_tool_call_id: String },
+    /// Turn ended or aborted; retract any remaining drafts.
+    Dispose,
 }
 
 /// What [`PromptSource::turn_extensions_for`] knows about the turn.
@@ -480,6 +561,157 @@ pub trait ApprovalPolicy: Send + Sync {
     ) -> bool {
         false
     }
+
+    /// A tool's own access gate for `tool_name` in `chat_id`, run before the person's PreToolUse
+    /// hooks and the gate above (`llm-client.ts`: `authorizeComputerUseAccess(...)` for
+    /// `computer_use`). The default is none.
+    fn tool_access_gate(&self, _chat_id: &str, _tool_name: &str) -> Option<Arc<dyn ToolAccessGate>> {
+        None
+    }
+
+    /// `startedChatRunTrust(chatLinks.get(chatId))`: whether a lead whose run held outside
+    /// content wrote in this started chat, read when its run starts and when the lead's message
+    /// arrives mid-run. Default: no started chats (untainted, judge trusted).
+    fn started_chat_run_trust(&self, _chat_id: &str) -> crate::child_chats::service::StartedChatRunTrust {
+        crate::child_chats::service::StartedChatRunTrust { tainted: false, judge_trusted: true }
+    }
+
+    /// `leadRunTaint.tainted = () => runTaint?.tainted`: the live run of `chat_id` started; its
+    /// `child_chats` starts and sends read whether it holds outside content now. Default: ignored.
+    fn register_live_run_taint(&self, _chat_id: &str, _tainted: Arc<dyn Fn() -> bool + Send + Sync>) {}
+
+    /// `childChats.interruptedStarts(chatId, starts)`: for the recovery boundary of a turn whose
+    /// `child_chats` start calls Aiden quit in the middle of, the chats they had already made.
+    /// Default: none known.
+    fn interrupted_child_chat_starts(&self, _lead_chat_id: &str, _call_keys: &[String]) -> Option<String> {
+        None
+    }
+}
+
+/// The verdict of a [`ToolAccessGate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolAccessVerdict {
+    /// Go on to the hooks and the approval gate.
+    Allowed,
+    /// Block the call; the model hears this reason.
+    Refused(String),
+}
+
+/// The stream's card port a [`ToolAccessGate`] raises its own card through
+/// (`approvals.request(...)` and `takeDecisionPayload(...)?.scope` in `llm-client.ts`).
+#[async_trait]
+pub trait ToolAccessCards: Send + Sync {
+    /// Raises `ask` for `tool_call_id` and waits for the person: the outcome and, for an allow,
+    /// the scope they picked. `notification` is what Notification hooks hear.
+    async fn request(
+        &self,
+        tool_call_id: &str,
+        tool_name: &str,
+        notification: &str,
+        ask: ApprovalAsk,
+        signal: &CancelSignal,
+    ) -> (ApprovalOutcome, Option<ToolApprovalScope>);
+
+    /// Why the stream was cancelled, once it was (`active.get(streamId)?.cancellationOrigin`).
+    fn cancellation_origin(&self) -> Option<GenerationCancellationOrigin>;
+}
+
+/// One call a [`ToolAccessGate`] decides.
+pub struct ToolAccessCall<'a> {
+    /// The chat.
+    pub chat_id: &'a str,
+    /// The generation stream.
+    pub stream_id: &'a str,
+    /// The model's tool call id.
+    pub tool_call_id: &'a str,
+    /// The tool.
+    pub tool_name: &'a str,
+    /// The stream's card port.
+    pub cards: Arc<dyn ToolAccessCards>,
+    /// The run's abort signal.
+    pub signal: &'a CancelSignal,
+}
+
+/// A tool's own once-per-chat access gate (the Computer Use access gate).
+#[async_trait]
+pub trait ToolAccessGate: Send + Sync {
+    /// Decides `call`; may raise and await its own card through `call.cards`.
+    async fn authorize(&self, call: ToolAccessCall<'_>) -> ToolAccessVerdict;
+}
+
+/// The stream's [`ToolAccessCards`] over the service's pending approvals.
+struct StreamAccessCards {
+    service: Weak<Inner>,
+    stream_id: String,
+    owner: GenerationOwner,
+    chat_hooks: Option<aiden_hooks::WorkspaceChatHooks>,
+    /// An unattended turn's stream is detached: its cards settle at once as `detached`.
+    unattended: bool,
+}
+
+#[async_trait]
+impl ToolAccessCards for StreamAccessCards {
+    async fn request(
+        &self,
+        tool_call_id: &str,
+        tool_name: &str,
+        notification: &str,
+        ask: ApprovalAsk,
+        signal: &CancelSignal,
+    ) -> (ApprovalOutcome, Option<ToolApprovalScope>) {
+        let Some(inner) = self.service.upgrade() else {
+            return (ApprovalOutcome::Unavailable, None);
+        };
+        if self.unattended {
+            return (ApprovalOutcome::Detached, None);
+        }
+        let service = GenerationService(inner);
+        if let Some(hooks) = &self.chat_hooks {
+            hooks.notify(notification, "permission_prompt");
+        }
+        let approval_id = service.0.deps.ids.uuid();
+        let (tx, rx) = oneshot::channel();
+        let offered = ask.scopes.clone().unwrap_or_else(|| vec![ToolApprovalScope::Once]);
+        lock(&service.0.approvals).insert(
+            approval_id.clone(),
+            PendingApproval { stream_id: self.stream_id.clone(), owner: self.owner.clone(), offered, reply: tx },
+        );
+        service.emit(
+            &self.owner,
+            &self.stream_id,
+            GenerationEventBody::Approval(ApprovalPrompt {
+                approval_id: approval_id.clone(),
+                tool_call_id: tool_call_id.to_owned(),
+                tool_name: tool_name.to_owned(),
+                summary: JsString::from(ask.summary.as_str()),
+                details: ask.details.clone(),
+                preview: None,
+                reading: None,
+                scopes: ask.scopes.clone(),
+                auto_would_judge: false,
+            }),
+        );
+        let decision = tokio::select! {
+            decision = rx => decision.ok(),
+            () = signal.cancelled() => None,
+        };
+        lock(&service.0.approvals).remove(&approval_id);
+        let (outcome, scope) = match decision {
+            Some(ApprovalDecision::Allow { scope }) => (ApprovalOutcome::Allowed, Some(scope)),
+            Some(ApprovalDecision::Deny) => (ApprovalOutcome::Denied, None),
+            Some(ApprovalDecision::Detached) => (ApprovalOutcome::Detached, None),
+            None => (ApprovalOutcome::Cancelled, None),
+        };
+        service.emit(&self.owner, &self.stream_id, GenerationEventBody::ApprovalWithdrawn { approval_id, outcome });
+        (outcome, scope)
+    }
+
+    fn cancellation_origin(&self) -> Option<GenerationCancellationOrigin> {
+        let inner = self.service.upgrade()?;
+        let live = lock(&inner.live);
+        let entry = live.get(&self.stream_id)?;
+        *lock(&entry.cancellation)
+    }
 }
 
 /// Everything the service runs on.
@@ -531,6 +763,10 @@ struct Live {
     chat_hooks: Option<aiden_hooks::WorkspaceChatHooks>,
     /// Mid-flight input's `UserPromptSubmit` context (`hookInputContexts`).
     input_contexts: aiden_hooks::RunInputContexts,
+    /// The run's approval state (`runTaint`, `judgeTrusted`).
+    run_approval: Arc<crate::run_approval::RunApproval>,
+    /// Reads the started chat's link when the lead's message arrives (`leadChatInput`).
+    approvals: Arc<dyn ApprovalPolicy>,
 }
 
 fn queue_blocked_from_rejection(rejection: QueueRejection) -> QueueBlocked {
@@ -615,6 +851,24 @@ impl RunInputGeneration for Live {
 
     fn attach_context(&self, timestamp: f64, text: &str, message_id: &str, context: &str) {
         self.input_contexts.attach(timestamp as i64, text, Some(message_id), context);
+    }
+
+    fn has_lead_chat_input(&self) -> bool {
+        true
+    }
+
+    /// `leadChatInput`: the lead steered or queued a message here; if its run held outside
+    /// content (`chatLinks.get(chatId)?.leadTainted`), so does this one from now on.
+    async fn lead_chat_input(&self) -> Result<(), String> {
+        if self.approvals.started_chat_run_trust(&self.chat_id).tainted {
+            self.run_approval.lead_chat_input();
+        }
+        Ok(())
+    }
+
+    /// `outsideInput: () => runTaint?.markOutside()`.
+    fn note_outside_input(&self) {
+        self.run_approval.mark_outside();
     }
 }
 
@@ -819,6 +1073,20 @@ struct PendingApproval {
 type ChatDeletingProbe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 type ReasoningVisibilityProbe = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
 
+/// Optional turn continuation & context-transform hook (used by subagent `SubagentChatBatch`
+/// so a parent turn steered while foreground helpers work resumes automatically with their report).
+#[async_trait]
+pub trait TurnContinuationHook: Send + Sync {
+    async fn finish_turn(
+        &self,
+        chat_id: &str,
+        turn: &aiden_agent_core::CompletedTurn,
+        signal: &CancelSignal,
+    ) -> Result<Option<aiden_agent_core::TurnAction>, AgentError>;
+
+    fn transform_context(&self, chat_id: &str, messages: Vec<AgentMessage>) -> Vec<AgentMessage>;
+}
+
 struct Inner {
     deps: ServiceDeps,
     usage_recorder: Mutex<Arc<dyn UsageRecorder>>,
@@ -828,9 +1096,11 @@ struct Inner {
     owed_turns: Mutex<Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>>,
     is_chat_deleting: Mutex<Option<ChatDeletingProbe>>,
     show_local_model_reasoning: Mutex<Option<ReasoningVisibilityProbe>>,
+    retry_wait_on_clock: std::sync::atomic::AtomicBool,
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     chat_hooks: Mutex<Option<ChatHooksFactory>>,
+    turn_continuation: Mutex<Option<Arc<dyn TurnContinuationHook>>>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Settled turns whose host has not yet committed or rolled back their visible-turn lease.
     pending_pi_turns: Mutex<HashMap<String, PendingPiTurn>>,
@@ -869,9 +1139,11 @@ impl GenerationService {
             owed_turns: Mutex::new(None),
             is_chat_deleting: Mutex::new(None),
             show_local_model_reasoning: Mutex::new(None),
+            retry_wait_on_clock: std::sync::atomic::AtomicBool::new(false),
             on_person_wrote: Mutex::new(None),
             admission: Mutex::new(None),
             chat_hooks: Mutex::new(None),
+            turn_continuation: Mutex::new(None),
             live: Mutex::new(HashMap::new()),
             pending_pi_turns: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
@@ -896,6 +1168,12 @@ impl GenerationService {
     /// `PostToolUse`, `Stop`, `Notification`) and may offer the agent's `hooks` tool.
     pub fn with_chat_hooks(self, factory: ChatHooksFactory) -> Self {
         *lock(&self.0.chat_hooks) = Some(factory);
+        self
+    }
+
+    /// Attaches an optional [`TurnContinuationHook`] (e.g. subagent `SubagentChatBatch`).
+    pub fn with_turn_continuation(self, hook: Arc<dyn TurnContinuationHook>) -> Self {
+        *lock(&self.0.turn_continuation) = Some(hook);
         self
     }
 
@@ -976,6 +1254,13 @@ impl GenerationService {
     /// [`ServiceDeps::show_local_model_reasoning`], as TS reads settings per turn.
     pub fn with_show_local_model_reasoning(self, probe: Arc<dyn Fn() -> Option<bool> + Send + Sync>) -> Self {
         *lock(&self.0.show_local_model_reasoning) = Some(probe);
+        self
+    }
+
+    /// Turns' retry delays wait on [`ServiceDeps::clock`], the clock their `retryAt` countdown
+    /// reads ([`HarnessExtras::retry_wait_on_clock`]).
+    pub fn with_retry_wait_on_clock(self) -> Self {
+        self.0.retry_wait_on_clock.store(true, std::sync::atomic::Ordering::SeqCst);
         self
     }
 
@@ -1152,12 +1437,72 @@ impl GenerationService {
                 ids: deps.ids.clone(),
             }),
         )));
-        let turn_tools = TurnToolContext { turn_id: params.turn_id.as_deref(), owner: &owner };
+        // btw, the advisor and compaction continue the chat's last request (TS
+        // `keepsSideCallPrefix`); agent harnesses and Bot chats keep no such request.
+        let keeps_side_call_prefix = !aiden_goals::core::is_acp_harness_provider(&params.provider_id)
+            && !params.extra.get("botId").and_then(Value::as_str).is_some_and(|id| !id.is_empty());
+        let approved_chat_memory_facts =
+            keeps_side_call_prefix.then(|| deps.prompts.approved_memory_facts(&params.chat_id)).flatten();
+        let coordinator = match &approved_chat_memory_facts {
+            Some(approved) => coordinator.with_approved_memory_facts(Arc::clone(approved)),
+            None => coordinator,
+        };
+        let coordinator = if keeps_side_call_prefix {
+            let chat_key = params.chat_id.clone();
+            coordinator.with_cached_prefix(Arc::new(move || {
+                let chat_key = chat_key.clone();
+                Box::pin(async move {
+                    aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes().latest(&chat_key).await
+                })
+            }))
+        } else {
+            coordinator
+        };
+        let turn_tools = TurnToolContext {
+            turn_id: params.turn_id.as_deref(),
+            owner: &owner,
+            supports_images: Some(model.accepts_images()),
+        };
+        // `options.unattended` / `options.allowMcpTools` (an unattended follow-up's
+        // `UNATTENDED_FOLLOW_UP_GENERATION`): see [`crate::unattended_turn`].
+        let unattended_turn = crate::unattended_turn::UnattendedTurn::of(&params.extra);
+        deps.tools.begin_turn(&params.chat_id, &unattended_turn);
         let mut tools = deps.tools.tools_for_turn(&params.chat_id, &turn_tools);
+        // `options.excludeToolNames`: every assembly step skips the excluded names.
+        tools.retain(|tool| !unattended_turn.excludes(tool.name()));
         // MCP tools join the turn after the chat's own tools: a server that fails discovery simply
         // contributes nothing, and codemode/direct exposure was decided when they were built.
-        let mcp_turn = deps.tools.mcp_turn(&params.chat_id, &turn_tools);
-        tools.extend(mcp_turn.tools.iter().cloned());
+        // `allowMcpTools: false` connects none of the chat's servers.
+        let mcp_turn = if unattended_turn.mcp_withheld {
+            crate::mcp::McpTurnTools::default()
+        } else {
+            deps.tools.mcp_turn(&params.chat_id, &turn_tools)
+        };
+        tools.extend(mcp_turn.tools.iter().filter(|tool| !unattended_turn.excludes(tool.name())).cloned());
+        let codemode_harness_slot: Arc<Mutex<Option<RuntimeHarness>>> = Arc::new(Mutex::new(None));
+        let has_deferred_mcp = mcp_turn.tools.iter().any(|tool| {
+            tool.codemode() == Some(true)
+                && !tool.always_declared()
+                && tool.discovery().is_some()
+                && aiden_agent_runtime::codemode::is_pi_codemode_callable(tool.as_ref())
+        });
+        let codemode_lane = deps.tools.codemode_lane(&params.chat_id, &turn_tools);
+        let deferred_mcp_tools = if codemode_lane || has_deferred_mcp {
+            let inventory: Vec<Arc<dyn AgentTool>> = tools.clone();
+            let cm_host = Arc::new(TurnCodemodeHost {
+                tools: inventory,
+                harness: Arc::clone(&codemode_harness_slot),
+                late: mcp_turn.late.clone(),
+            });
+            let discovery = aiden_agent_runtime::tool_discovery::create_pi_tool_discovery(cm_host.clone());
+            tools.push(discovery.tool_search());
+            tools.push(aiden_agent_runtime::codemode::create_pi_codemode_tool(cm_host));
+            let (declared, deferred) = aiden_agent_runtime::codemode::partition_pi_codemode_tools(&tools);
+            tools = declared;
+            deferred
+        } else {
+            Vec::new()
+        };
         // `runsWorkspaceChatHooks(...) ? createWorkspaceChatHooks(...)`: hook messages reach the
         // person as notices, never the model.
         let turn_chat_hooks = lock(&self.0.chat_hooks).clone().and_then(|factory| {
@@ -1206,8 +1551,9 @@ impl GenerationService {
         // with the prompt; a change since goes to the model as a `<state_update>` after the next
         // prompt (`chat-frozen-state.ts`). A turn whose journal cannot answer synchronously, or a
         // host that states no chat head, keeps the live-state prompt.
-        let head_plan = session.branch_blocking().and_then(|branch| {
-            deps.prompts.plan_chat_turn_head(&params.chat_id, &model, memory_facts.as_deref(), &branch, true)
+        let turn_branch = session.branch_blocking();
+        let head_plan = turn_branch.as_ref().and_then(|branch| {
+            deps.prompts.plan_chat_turn_head(&params.chat_id, &model, memory_facts.as_deref(), branch, true)
         });
         let (system_prompt_text, meter_sections) = match &head_plan {
             Some(plan) => (plan.system_prompt.clone(), plan.meter_sections.clone()),
@@ -1338,13 +1684,40 @@ impl GenerationService {
         // descriptions and (bounded, untrusted) server guidance, as a section patch at the head.
         // The same tools render the same bytes, so an unchanged connector set keeps the prefix;
         // a removed server drops out of (or removes) the section at the next turn.
-        if !mcp_turn.metadata.is_empty() {
-            let declared: std::collections::HashSet<String> =
-                all_turn_tools.iter().map(|tool| tool.name().to_owned()).collect();
-            let section = crate::prompt::render_mcp_servers_section(
-                &mcp_discoverable_tools(&mcp_turn.metadata),
-                &crate::prompt::McpServersSectionOptions { declared, connecting: false },
-            );
+        // `createChatMcpServersSection({ journaled, connectorsWithheld })`: the section the chat's
+        // last connected generation journaled; an unattended follow-up that connects none of the
+        // chat's servers shows that one unchanged (the cached prefix holds) and a note after its
+        // prompt says the servers cannot be reached. Every other turn journals what it rendered
+        // when that differs (`mcpServersSection.record`).
+        let journaled_mcp_section = turn_branch.as_deref().and_then(crate::prompt::journaled_mcp_servers_section);
+        let mut mcp_section_record: Option<String> = None;
+        let mut connectors_withheld_note = "";
+        if unattended_turn.connectors_withheld() {
+            if let Some(section) = journaled_mcp_section.clone().filter(|section| !section.is_empty()) {
+                connectors_withheld_note = crate::prompt::CONNECTORS_WITHHELD_TURN_NOTE;
+                let mut refresher = crate::prompt::McpServersSectionRefresher::new(
+                    Box::new(move || section.clone()),
+                    Box::new(move || now),
+                );
+                initial_messages = refresher.apply(initial_messages);
+            }
+        } else {
+            let section = if mcp_turn.metadata.is_empty() {
+                String::new()
+            } else {
+                let declared: std::collections::HashSet<String> =
+                    all_turn_tools.iter().map(|tool| tool.name().to_owned()).collect();
+                // `latePending`: servers still discovering when the turn starts are named as maybe
+                // still connecting; they join the section at the next turn, so this prefix holds.
+                let connecting = mcp_turn.late.as_ref().is_some_and(|late| late.pending() > 0);
+                crate::prompt::render_mcp_servers_section(
+                    &mcp_discoverable_tools(&mcp_turn.metadata),
+                    &crate::prompt::McpServersSectionOptions { declared, connecting },
+                )
+            };
+            if section != journaled_mcp_section.as_deref().unwrap_or("") {
+                mcp_section_record = Some(section.clone());
+            }
             if !section.is_empty() {
                 let mut refresher = crate::prompt::McpServersSectionRefresher::new(
                     Box::new(move || section.clone()),
@@ -1353,6 +1726,13 @@ impl GenerationService {
                 initial_messages = refresher.apply(initial_messages);
             }
         }
+        // The harness composes each runtime extension's prompt onto the base prompt it derives
+        // from the transcript's system messages (`current_system_message` folds every section
+        // patch into that text too). Keep the section patches (`AGENTS.md`, `mcp_servers`) out
+        // of the messages the harness is built with and append them to the transcript right after
+        // it exists; otherwise a patch is both pasted into the head's content and sent again as
+        // its own section. The wire layout stays `[head, ...journalContext, ...sectionPatches]`.
+        let section_patches: Vec<AgentMessage> = initial_messages.drain(1..).collect();
         let journal = run_session.clone();
         let hooks = Arc::new(ServiceHooks {
             service: Arc::downgrade(&self.0),
@@ -1371,11 +1751,17 @@ impl GenerationService {
                 deployment,
                 &usage_owner,
                 &usage_recorder,
-                &mcp_turn.metadata,
+                &mcp_turn,
             ),
             chat_hooks: chat_hooks.clone(),
+            unattended: unattended_turn.unattended,
+            unattended_refusal: unattended_turn
+                .refusal(deps.tools.window_only_tool_names(&params.chat_id, &all_turn_tools)),
         });
+        let live_run_approval = hooks.run_approval.clone();
         let effect_store = lock(&self.0.effect_store).clone();
+        let recovery_effects = effect_store.clone();
+        let recovery_approvals = self.0.deps.approvals.clone();
         let owed_turns = lock(&self.0.owed_turns).clone();
         let before_queued_user = lock(&self.0.chat_store).clone().map(|store| {
             Arc::new(ChatStoreQueuedUser {
@@ -1396,6 +1782,15 @@ impl GenerationService {
                 lane: PiRuntimeLane::Foreground,
                 parent_run_id: None,
             }),
+            deferred_tools: deferred_mcp_tools,
+            // Servers that finished discovery after the turn started stay behind codemode /
+            // tool_search too (`lateDeferredTools`).
+            late_deferred_tools: mcp_turn
+                .late
+                .clone()
+                .filter(|_| all_turn_tools.iter().any(|tool| tool.name() == "codemode"))
+                .map(|late| Arc::new(move || late.tools()) as aiden_agent_runtime::harness::LateDeferredToolsFn),
+            retry_wait_on_clock: self.0.retry_wait_on_clock.load(std::sync::atomic::Ordering::SeqCst),
             ..HarnessExtras::default()
         };
         let lease_hook = crate::generation::pi_turn::visible_turn_hook(journal.clone(), pi_turn.clone());
@@ -1405,7 +1800,24 @@ impl GenerationService {
                 thinking_level: thinking_level.clone(),
                 tools,
                 messages: initial_messages,
-                stream: deps.runtime.stream_fn(),
+                // The chat's requests go on the process-wide side-call prefix ledger
+                // (`withSideCallPrefixLedger(measuredStream, { ledger: chatSideCallPrefixes })`).
+                stream: if keeps_side_call_prefix {
+                    let ledgered = aiden_agent_runtime::side_call_prefix::SideCallPrefixStream::new(
+                        deps.runtime.stream_fn(),
+                        aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes().clone(),
+                        params.chat_id.clone(),
+                    )
+                    .with_workspace_revision(deps.prompts.side_call_workspace_revision(&params.chat_id));
+                    // A side call reads the store again: a request stating a memory fact the
+                    // person has since removed or turned off is not continued.
+                    Arc::new(match approved_chat_memory_facts.clone() {
+                        Some(approved) => ledgered.with_approved_memory_facts(approved),
+                        None => ledgered,
+                    })
+                } else {
+                    deps.runtime.stream_fn()
+                },
                 host: hooks,
                 extensions: turn_extensions,
                 spending_limit_reached: None,
@@ -1430,6 +1842,10 @@ impl GenerationService {
             },
             extras,
         );
+        // Also refreshes the harness's context projection so the preflight pressure check
+        // measures the prompt with the patches folded in (TS `getCurrentSystemPrompt(initialMessages)`).
+        harness.append_system_section_patches(section_patches);
+        *lock(&codemode_harness_slot) = Some(harness.clone());
         let accepts_images = model.accepts_images();
         let show_local =
             lock(&self.0.show_local_model_reasoning).clone().map_or(deps.show_local_model_reasoning, |probe| probe());
@@ -1437,12 +1853,14 @@ impl GenerationService {
         let projector = Arc::new(Projector::new(
             self.0.deps.sink.clone(),
             owner.clone(),
+            params.chat_id.clone(),
             stream_id.clone(),
             expose,
             deps.clock.clone(),
             model,
             deployment,
             usage_recorder,
+            self.0.deps.prompts.clone(),
         ));
         *lock(&compaction_projector) = Some(Arc::downgrade(&projector));
         harness.agent().subscribe(projector.clone());
@@ -1457,6 +1875,8 @@ impl GenerationService {
             model: pi_model.clone(),
             chat_hooks: chat_hooks.clone(),
             input_contexts: input_contexts.clone(),
+            run_approval: live_run_approval,
+            approvals: self.0.deps.approvals.clone(),
         });
         lock(&self.0.live).insert(stream_id.clone(), live_entry);
         if let Some(owed) = &owed_turns {
@@ -1504,20 +1924,26 @@ impl GenerationService {
         let intake_hooks = chat_hooks.clone();
         let screened_prompt = screened_prompt_of(&params.extra);
         let has_prior_messages = !prior_visible.is_empty();
-        let input = if params.attachments.is_empty() {
+        // `message.grabbedElements`: the browser elements the saved prompt carries.
+        let grabbed_elements: Vec<Value> = saved_prompt
+            .as_ref()
+            .and_then(|message| message.get("grabbedElements"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let input = if params.attachments.is_empty() && grabbed_elements.is_empty() {
             AgentMessage::user_text(String::from(params.content), now)
         } else {
             // `userMessage(...)`: image attachments ride as image parts when the model reads
-            // images; text files and unavailable images fold into the text part.
-            struct NoGrab;
-            impl aiden_generation_core::messages::GrabbedElementPrompt for NoGrab {}
+            // images; text files, unavailable images and grabbed browser elements fold into the
+            // text part.
             let message = aiden_generation_core::messages::draft_user_pi_message(
                 &params.content,
                 Some(&params.attachments),
                 accepts_images,
-                None,
+                (!grabbed_elements.is_empty()).then_some(grabbed_elements.as_slice()),
                 now,
-                &NoGrab,
+                &aiden_generation_core::messages::StandardGrabbedElements,
             );
             AgentMessage::from_json(&message)
                 .unwrap_or_else(|| AgentMessage::user_text(String::from(params.content), now))
@@ -1576,9 +2002,10 @@ impl GenerationService {
                 turn_following.push(aiden_hooks::hook_context_message(context, now));
             }
             turn_following.extend(following);
-            if let Some(note) =
-                crate::prompt::turn_note_message(&[goal_kickoff_note.as_deref().unwrap_or_default()], now)
-            {
+            if let Some(note) = crate::prompt::turn_note_message(
+                &[goal_kickoff_note.as_deref().unwrap_or_default(), connectors_withheld_note],
+                now,
+            ) {
                 turn_following.push(note);
             }
             let following = turn_following;
@@ -1604,6 +2031,46 @@ impl GenerationService {
                     .is_err(),
                     None => false,
                 };
+            // `listEffectsNeedingRecoveryByChat` + `recordPiEffectRecoveryBoundary`: visible history
+            // precedes the boundary. A `child_chats` start Aiden quit in the middle of names the
+            // chats it already made, so Resume finds them instead of starting more.
+            if !sync_failed
+                && let Some(store) = &recovery_effects
+                && let Ok(effects) = store.effects_needing_recovery(&chat_for_lease)
+                && !effects.is_empty()
+            {
+                let approvals = recovery_approvals.clone();
+                let lead = chat_for_lease.clone();
+                let describe = move |pending: &[aiden_agent_runtime::effects::Effect]| -> Option<String> {
+                    let starts: Vec<String> = pending
+                        .iter()
+                        .filter(|effect| effect.tool_name == aiden_shared::child_chats::CHILD_CHATS_TOOL_NAME)
+                        .map(|effect| effect.tool_call_id.clone())
+                        .collect();
+                    if starts.is_empty() {
+                        return None;
+                    }
+                    approvals.interrupted_child_chat_starts(&lead, &starts)
+                };
+                if aiden_agent_runtime::record_effect_recovery_boundary(
+                    journal.as_ref(),
+                    &effects,
+                    Some(&describe),
+                    now,
+                )
+                .await
+                .is_ok()
+                {
+                    for effect in &effects {
+                        drop(store.mark_recovery_recorded(&aiden_agent_runtime::effects::EffectOwner {
+                            effect_id: effect.effect_id.clone(),
+                            operation_id: effect.operation_id.clone(),
+                            run_id: effect.run_id.clone(),
+                            chat_id: effect.chat_id.clone(),
+                        }));
+                    }
+                }
+            }
             let mut framed = None;
             if !sync_failed {
                 // `llmClient.start`: `[head, ...journalContext, ...sectionPatches]`. Earlier turns
@@ -1619,6 +2086,13 @@ impl GenerationService {
             }
             if let Some(messages) = framed {
                 harness.agent().set_messages(messages);
+            }
+            // `await mcpServersSection.record(mcpSectionJournal)`: the section this turn showed is
+            // what a later unattended follow-up shows.
+            if !sync_failed && let Some(section) = mcp_section_record {
+                let mut data = Object::new();
+                data.insert("text", Value::from(section.as_str()));
+                drop(journal.append_custom_entry(crate::prompt::MCP_SERVERS_SECTION_ENTRY, Value::Object(data)).await);
             }
             // A Stop hook may keep the person's turn going, at most MAX_STOP_HOOK_CONTINUATIONS
             // times. The harness never asks after an abort, an error or the person's Stop.
@@ -1686,6 +2160,8 @@ impl GenerationService {
                     .and_then(|inner| lock(&inner.live).get(&stream_id).map(|live| live.chat_id.clone()))
             {
                 aiden_hooks::mark_workspace_chat_compacted(&chat_id);
+                // `chatPromptPrefixCompacted`: no side call continues the pre-compaction request.
+                aiden_agent_runtime::side_call_prefix::chat_prompt_prefix_compacted(&chat_id);
             }
             let Some(projector) = lock(&projector).as_ref().and_then(Weak::upgrade) else { return };
             let stopped_by_user = || {
@@ -1968,6 +2444,11 @@ struct ServiceHooks {
     run_approval: Arc<crate::run_approval::RunApproval>,
     /// The person's hooks: `PreToolUse` before each call, `Notification` when a card waits.
     chat_hooks: Option<aiden_hooks::WorkspaceChatHooks>,
+    /// `options.unattended`: nobody attends this turn, so every approval settles at once as
+    /// unavailable (`approvals.detachStream(streamId)`) and no card is shown or kept.
+    unattended: bool,
+    /// The unattended turn's refusal (`chatTurnToolRefusal` + `chatTurnArgsToolRefusal`).
+    unattended_refusal: Option<aiden_extensions::chat_turn_tool_policy::TurnToolRefusal>,
 }
 
 impl ServiceHooks {
@@ -2023,17 +2504,26 @@ impl AgentHooks for ServiceHooks {
         signal: &CancelSignal,
     ) -> Result<Option<aiden_agent_core::TurnUpdate>, AgentError> {
         let refresher = self.agents_refresher.clone();
+        let catalog = self.service.upgrade().map(|inner| Arc::clone(&inner.deps.tools));
+        let chat_id = self.chat_id.clone();
         let next = self.turn_prep.prepare(turn, Some(signal), &mut |context, _| {
-            let Some(refresher) = &refresher else {
-                return Ok(context.clone());
+            let refreshed = match &refresher {
+                None => context.clone(),
+                Some(refresher) => {
+                    let mut guard = lock(refresher);
+                    let before_len = context.messages.len();
+                    let updated = guard.apply(context.messages.clone()).map_err(AgentError::new)?;
+                    if updated.len() == before_len {
+                        context.clone()
+                    } else {
+                        aiden_agent_core::AgentContext { messages: updated, tools: context.tools.clone() }
+                    }
+                }
             };
-            let mut guard = lock(refresher);
-            let before_len = context.messages.len();
-            let updated = guard.apply(context.messages.clone()).map_err(AgentError::new)?;
-            if updated.len() == before_len {
-                return Ok(context.clone());
-            }
-            Ok(aiden_agent_core::AgentContext { messages: updated, tools: context.tools.clone() })
+            Ok(match &catalog {
+                Some(catalog) => catalog.prepare_turn_context(&chat_id, refreshed),
+                None => refreshed,
+            })
         })?;
         Ok(next.map(|context| aiden_agent_core::TurnUpdate {
             context: Some(context),
@@ -2045,13 +2535,19 @@ impl AgentHooks for ServiceHooks {
     async fn finish_turn(
         &self,
         turn: &aiden_agent_core::CompletedTurn,
-        _signal: &CancelSignal,
+        signal: &CancelSignal,
     ) -> Result<Option<aiden_agent_core::TurnAction>, AgentError> {
-        if !self.turn_prep.attended() {
-            return Ok(None);
+        if self.turn_prep.attended() {
+            let requested = Arc::clone(&self.tool_recovery_requested);
+            if let Some(action) = end_run_after_ignored_tool_recovery(move || requested.load(Ordering::SeqCst))(turn) {
+                return Ok(Some(action));
+            }
         }
-        let requested = Arc::clone(&self.tool_recovery_requested);
-        Ok(end_run_after_ignored_tool_recovery(move || requested.load(Ordering::SeqCst))(turn))
+        let hook = self.service.upgrade().and_then(|inner| lock(&inner.turn_continuation).clone());
+        if let Some(hook) = hook {
+            return hook.finish_turn(&self.chat_id, turn, signal).await;
+        }
+        Ok(None)
     }
 
     async fn transform_context(
@@ -2059,7 +2555,11 @@ impl AgentHooks for ServiceHooks {
         messages: Vec<AgentMessage>,
         _signal: &CancelSignal,
     ) -> Result<Vec<AgentMessage>, AgentError> {
-        if self.context_window > 0.0 { Ok(self.context_transform.transform(&messages)) } else { Ok(messages) }
+        let mut out = if self.context_window > 0.0 { self.context_transform.transform(&messages) } else { messages };
+        if let Some(hook) = self.service.upgrade().and_then(|inner| lock(&inner.turn_continuation).clone()) {
+            out = hook.transform_context(&self.chat_id, out);
+        }
+        Ok(out)
     }
 
     async fn before_tool_call(
@@ -2072,15 +2572,51 @@ impl AgentHooks for ServiceHooks {
         };
         let service = GenerationService(inner);
         let deps = &service.0.deps;
-        if let Some(refusal_fn) = deps.prompts.turn_tool_refusal(&self.chat_id)
-            && let Some(reason) = refusal_fn(&call.tool_call.name)
-        {
+        let unattended_reason = self
+            .unattended_refusal
+            .as_ref()
+            .and_then(|refusal| refusal(&call.tool_call.name, &Value::Object(call.args.clone())));
+        if let Some(reason) = unattended_reason.or_else(|| {
+            deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refusal_fn| refusal_fn(&call.tool_call.name))
+        }) {
             service.emit(
                 &self.owner,
                 &self.stream_id,
                 GenerationEventBody::Tool { phase: ToolPhase::Blocked, tool_name: call.tool_call.name.clone() },
             );
             return Ok(Some(BeforeToolCallResult::block(reason)));
+        }
+        // `authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode)`: Computer
+        // Use checks the chat's access (its own once-per-chat card) before the hooks run.
+        if let Some(gate) = deps.approvals.tool_access_gate(&self.chat_id, &call.tool_call.name) {
+            let cards: Arc<dyn ToolAccessCards> = Arc::new(StreamAccessCards {
+                service: self.service.clone(),
+                stream_id: self.stream_id.clone(),
+                owner: self.owner.clone(),
+                chat_hooks: self.chat_hooks.clone(),
+                unattended: self.unattended,
+            });
+            let verdict = gate
+                .authorize(ToolAccessCall {
+                    chat_id: &self.chat_id,
+                    stream_id: &self.stream_id,
+                    tool_call_id: &call.tool_call.id,
+                    tool_name: &call.tool_call.name,
+                    cards,
+                    signal,
+                })
+                .await;
+            if let ToolAccessVerdict::Refused(reason) = verdict {
+                // `blockComputerUse`: an aborted run records no blocked step.
+                if !signal.is_cancelled() {
+                    service.emit(
+                        &self.owner,
+                        &self.stream_id,
+                        GenerationEventBody::Tool { phase: ToolPhase::Blocked, tool_name: call.tool_call.name.clone() },
+                    );
+                }
+                return Ok(Some(BeforeToolCallResult::block(reason)));
+            }
         }
         // `runPreToolUseHooks()`: the person's PreToolUse hooks block, ask or allow before the
         // approval gate. Computer Use and Form Fill check the chat's access first (v0.4).
@@ -2183,6 +2719,16 @@ impl AgentHooks for ServiceHooks {
             self.run_approval.observe_running(&call.tool_call.name, call.args);
             return Ok(allowed());
         }
+        // `approvals.detachStream(streamId)` for an unattended turn: the request settles at once
+        // as `detached` with no card, so nothing waits for a person who is not there.
+        if self.unattended {
+            service.emit(
+                &self.owner,
+                &self.stream_id,
+                GenerationEventBody::Tool { phase: ToolPhase::Blocked, tool_name: call.tool_call.name.clone() },
+            );
+            return Ok(Some(BeforeToolCallResult::block(tool_approval_block_reason(GateOutcome::Detached, false))));
+        }
         // `notifyApprovalWaiting()`: Notification hooks hear that a card waits.
         if let Some(hooks) = &self.chat_hooks {
             hooks.notify(&format!("Aiden needs your permission to use {}", call.tool_call.name), "permission_prompt");
@@ -2277,6 +2823,7 @@ struct ProjectorState {
 struct Projector {
     sink: Arc<dyn GenerationSink>,
     owner: GenerationOwner,
+    chat_id: String,
     stream_id: String,
     expose_reasoning: bool,
     clock: Arc<dyn Clock>,
@@ -2290,6 +2837,8 @@ struct Projector {
     compaction_step: Mutex<Option<String>>,
     /// Tool calls already published from their streaming identity (`pendingToolCalls`).
     pending_tool_calls: Mutex<std::collections::HashSet<String>>,
+    /// Prompt source receiving streaming tool-call notifications (e.g. `UiDraftSession`).
+    prompts: Arc<dyn PromptSource>,
 }
 
 impl Projector {
@@ -2297,12 +2846,14 @@ impl Projector {
     fn new(
         sink: Arc<dyn GenerationSink>,
         owner: GenerationOwner,
+        chat_id: String,
         stream_id: String,
         expose_reasoning: bool,
         clock: Arc<dyn Clock>,
         model: Model,
         deployment: Deployment,
         usage_recorder: Arc<dyn UsageRecorder>,
+        prompts: Arc<dyn PromptSource>,
     ) -> Self {
         let now = clock.clone();
         let emit_sink = sink.clone();
@@ -2322,6 +2873,7 @@ impl Projector {
         Self {
             sink,
             owner,
+            chat_id,
             stream_id,
             expose_reasoning,
             clock,
@@ -2332,7 +2884,12 @@ impl Projector {
             timeline: Mutex::new(timeline),
             compaction_step: Mutex::new(None),
             pending_tool_calls: Mutex::default(),
+            prompts,
         }
+    }
+
+    fn chat_id(&self) -> Option<&str> {
+        (!self.chat_id.is_empty()).then_some(self.chat_id.as_str())
     }
 
     /// `onCompactionEvent`'s timeline half. The coordinator's end event carries no result
@@ -2362,6 +2919,9 @@ impl Projector {
     /// `None` when there is nothing to keep (no steps and a completed run, as `persistAssistant`
     /// skips it).
     fn finish_timeline(&self, status: &'static str, origin: Option<&str>) -> (Option<Value>, Value, usize) {
+        if let Some(chat_id) = self.chat_id() {
+            self.prompts.on_tool_call_stream(chat_id, ToolCallStreamEvent::Dispose);
+        }
         let mut timeline = lock(&self.timeline);
         let snapshot = timeline.finish(status, origin);
         let steps = timeline.step_count();
@@ -2448,12 +3008,31 @@ impl AgentListener for Projector {
                     if let Some(tc) = block
                         && !tc.id.is_empty()
                         && !tc.name.is_empty()
-                        && lock(&self.pending_tool_calls).insert(tc.id.clone())
                     {
-                        let offset = utf16_len(&lock(&self.state).accumulated.full) as f64;
-                        let mut timeline = lock(&self.timeline);
-                        timeline.set_content_offset(offset);
-                        timeline.tool_started(&tc.id, &tc.name, Some(&Value::Object(Object::new())));
+                        if lock(&self.pending_tool_calls).insert(tc.id.clone()) {
+                            let offset = utf16_len(&lock(&self.state).accumulated.full) as f64;
+                            let mut timeline = lock(&self.timeline);
+                            timeline.set_content_offset(offset);
+                            timeline.tool_started(&tc.id, &tc.name, Some(&Value::Object(Object::new())));
+                        }
+                        if let Some(chat_id) = self.chat_id() {
+                            let public_id = lock(&self.timeline).public_tool_call_id(&tc.id);
+                            self.prompts.on_tool_call_stream(
+                                chat_id,
+                                ToolCallStreamEvent::Delta {
+                                    raw_tool_call_id: tc.id.clone(),
+                                    public_tool_call_id: public_id,
+                                    tool_name: tc.name.clone(),
+                                    args: Value::Object(tc.arguments.clone()),
+                                },
+                            );
+                            if matches!(assistant_message_event, AssistantMessageEvent::ToolcallEnd { .. }) {
+                                self.prompts.on_tool_call_stream(
+                                    chat_id,
+                                    ToolCallStreamEvent::End { raw_tool_call_id: tc.id.clone() },
+                                );
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -2498,9 +3077,19 @@ impl AgentListener for Projector {
                 }
                 self.emit(GenerationEventBody::Tool { phase: ToolPhase::Call, tool_name: tool_name.clone() });
             }
-            AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, is_error, .. } => {
+            AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, is_error, result, .. } => {
+                if *is_error && let Some(chat_id) = self.chat_id() {
+                    self.prompts.on_tool_call_stream(
+                        chat_id,
+                        ToolCallStreamEvent::Cancel { raw_tool_call_id: tool_call_id.clone() },
+                    );
+                }
                 let status = if *is_error { "failed" } else { "completed" };
-                lock(&self.timeline).tool_finished(tool_call_id, status, None, false);
+                // NOTE O-browser13: TS `timeline.toolFinished(id, status, status === "completed" ?
+                // event.result?.details : ...)`: a completed step keeps its display recap (a
+                // browser recording's card, a web_fetch extraction, a questionnaire).
+                let details = if *is_error { None } else { result.details.as_ref() };
+                lock(&self.timeline).tool_finished(tool_call_id, status, details, false);
                 let phase = if *is_error { ToolPhase::Error } else { ToolPhase::Result };
                 self.emit(GenerationEventBody::Tool { phase, tool_name: tool_name.clone() });
             }
@@ -2543,6 +3132,13 @@ impl SummaryRuntimePort for RuntimeSummary {
         let retention = meta.cache_retention.map(aiden_compaction::CacheRetention::to_pi);
         self.0.complete_with_identity(request, meta.session_id, retention).await
     }
+
+    async fn complete_continuation(
+        &self,
+        request: aiden_agent_runtime::ContinuationRequest,
+    ) -> Result<AssistantMessage, AgentError> {
+        self.0.complete_continuation(request).await
+    }
 }
 
 /// The run's Auto approval state: the saved chat's request and taint, and a judge built on first
@@ -2556,24 +3152,10 @@ fn build_run_approval(
     deployment: Deployment,
     owner: &UsageOwner,
     recorder: &Arc<dyn UsageRecorder>,
-    mcp_tools: &[aiden_mcp::identity::McpAgentTool],
+    mcp_turn: &crate::mcp::McpTurnTools,
 ) -> Arc<crate::run_approval::RunApproval> {
-    let connectors = mcp_tools
-        .iter()
-        .filter_map(|tool| {
-            let identity = tool.identity.as_ref()?;
-            Some((
-                tool.name.clone(),
-                crate::run_approval::RunConnectorTool {
-                    server_id: identity.server_id.clone(),
-                    remote_name: identity.tool_name.clone(),
-                    read_only_hint: aiden_approvals::tool_classes::declared_read_only_hint(
-                        tool.descriptor.as_ref().and_then(|descriptor| descriptor.annotations.as_ref()),
-                    ),
-                },
-            ))
-        })
-        .collect();
+    let connectors = run_connector_tools(&mcp_turn.metadata);
+    let late = mcp_turn.late.clone();
     let chat_messages: Vec<Value> = lock(&inner.chat_store)
         .as_ref()
         .and_then(|store| store.get(chat_id).ok().flatten())
@@ -2605,7 +3187,41 @@ fn build_run_approval(
             handle,
         }) as Arc<dyn aiden_approvals::approval_judge::ApprovalJudgeComplete>)
     });
-    Arc::new(crate::run_approval::RunApproval::new(&chat_messages, complete).with_connectors(connectors))
+    let run = crate::run_approval::RunApproval::new(&chat_messages, complete)
+        .with_connectors(connectors)
+        .with_started_chat_trust(&chat_messages, deps.approvals.started_chat_run_trust(chat_id));
+    // `isConnectorTool`: a server admitted after the turn started is a connection tool too.
+    let run = match late {
+        Some(late) => run.with_late_connectors(Arc::new(move || run_connector_tools(&late.metadata()))),
+        None => run,
+    };
+    let run = Arc::new(run);
+    // `leadRunTaint.tainted`: this chat's `child_chats` calls read the live run while it lasts.
+    let live = Arc::downgrade(&run);
+    deps.approvals.register_live_run_taint(chat_id, Arc::new(move || live.upgrade().is_some_and(|run| run.tainted())));
+    run
+}
+
+/// The run's connection tools, by model-facing name (`mcpAgentToolIdentity` + `declaredReadOnlyHint`).
+fn run_connector_tools(
+    mcp_tools: &[aiden_mcp::identity::McpAgentTool],
+) -> HashMap<String, crate::run_approval::RunConnectorTool> {
+    mcp_tools
+        .iter()
+        .filter_map(|tool| {
+            let identity = tool.identity.as_ref()?;
+            Some((
+                tool.name.clone(),
+                crate::run_approval::RunConnectorTool {
+                    server_id: identity.server_id.clone(),
+                    remote_name: identity.tool_name.clone(),
+                    read_only_hint: aiden_approvals::tool_classes::declared_read_only_hint(
+                        tool.descriptor.as_ref().and_then(|descriptor| descriptor.annotations.as_ref()),
+                    ),
+                },
+            ))
+        })
+        .collect()
 }
 
 /// Where a summary request's usage and spend go.
@@ -2669,6 +3285,83 @@ fn mcp_discoverable_tools(metadata: &[aiden_mcp::identity::McpAgentTool]) -> Vec
         .collect()
 }
 
+struct TurnCodemodeHost {
+    tools: Vec<Arc<dyn AgentTool>>,
+    harness: Arc<Mutex<Option<RuntimeHarness>>>,
+    /// `lateMcpDiscovery`: servers still discovering when the turn started.
+    late: Option<crate::mcp::McpLateTurnTools>,
+}
+
+impl TurnCodemodeHost {
+    /// `candidate?.getCallableTools()`: once the turn's harness exists, its live callable tools
+    /// (declared, deferred, and MCP tools admitted since the turn started); before that, the
+    /// inventory the turn was built with.
+    fn live_tools(&self) -> Vec<Arc<dyn AgentTool>> {
+        match lock(&self.harness).as_ref() {
+            Some(harness) => harness.callable_tools(),
+            None => self.tools.clone(),
+        }
+    }
+}
+
+impl aiden_agent_runtime::tool_discovery::PiToolDiscoveryHost for TurnCodemodeHost {
+    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
+        self.live_tools()
+    }
+
+    fn is_callable(&self, tool: &dyn AgentTool) -> bool {
+        aiden_agent_runtime::codemode::is_pi_codemode_callable(tool)
+    }
+
+    /// `settled: (signal) => lateMcpDiscovery.settled(signal)`.
+    fn settled(
+        &self,
+        signal: aiden_agent_core::CancelSignal,
+    ) -> Option<aiden_agent_runtime::tool_discovery::DiscoverySettledFuture> {
+        self.late.as_ref().map(|late| late.settled(signal))
+    }
+}
+
+impl aiden_agent_runtime::codemode::PiCodemodeHost for TurnCodemodeHost {
+    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
+        self.live_tools()
+    }
+
+    fn execute_tool(
+        &self,
+        parent_tool_call_id: String,
+        name: String,
+        args: Value,
+        signal: aiden_agent_core::CancelSignal,
+    ) -> aiden_agent_runtime::codemode::CodemodeExecuteFuture {
+        let harness = lock(&self.harness).clone();
+        Box::pin(async move {
+            let Some(harness) = harness else {
+                return aiden_agent_runtime::codemode::CodemodeToolOutcome {
+                    result: aiden_agent_core::AgentToolResult::text("The runtime turn is no longer active."),
+                    is_error: true,
+                };
+            };
+            match harness.execute_nested_tool_call(&parent_tool_call_id, &name, args, signal).await {
+                Ok(outcome) => outcome,
+                Err(err) => aiden_agent_runtime::codemode::CodemodeToolOutcome {
+                    result: aiden_agent_core::AgentToolResult::text(err),
+                    is_error: true,
+                },
+            }
+        })
+    }
+
+    /// `settled: (signal) => lateMcpDiscovery.settled(signal)`: a script's inventory lookups wait
+    /// for servers still discovering.
+    fn settled(
+        &self,
+        signal: aiden_agent_core::CancelSignal,
+    ) -> Option<aiden_agent_runtime::tool_discovery::DiscoverySettledFuture> {
+        self.late.as_ref().map(|late| late.settled(signal))
+    }
+}
+
 /// A context-meter tool carrying its MCP discovery and identity, so connector tools and server
 /// guidance are counted as `mcp-tools` rather than built-in tools.
 fn mcp_context_tool(mut tool: ContextTool, metadata: &[aiden_mcp::identity::McpAgentTool]) -> ContextTool {
@@ -2676,6 +3369,7 @@ fn mcp_context_tool(mut tool: ContextTool, metadata: &[aiden_mcp::identity::McpA
         return tool;
     };
     tool.codemode = mcp.codemode;
+    tool.always_declared = mcp.always_declared;
     tool.discovery = mcp.discovery.as_ref().map(|discovery| crate::generation::ContextToolDiscovery {
         namespace: discovery.namespace.clone(),
         label: discovery.label.clone(),

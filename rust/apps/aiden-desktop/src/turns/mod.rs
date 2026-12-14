@@ -5,6 +5,7 @@
 //! finishing a turn read and rebuild the rest of the app (the route, the transcript, the
 //! provider selection and the services). `app::UiEvent::Turns` carries their background events.
 
+pub mod acp;
 pub mod btw;
 pub mod extensions;
 pub mod first_message;
@@ -56,9 +57,10 @@ use aiden_composer_core::queue::CompactionHoldOutcome;
 use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, PendingApproval};
 use aiden_feature_composer::WorkspaceEntry;
+pub use aiden_generation_core::contracts::RunInputMode;
 use aiden_generation_core::contracts::{
     AgentCommand, AgentCommandError, ApprovalDecision, CancelOrigin, GenerationEvent, GenerationEventBody, LimitNotice,
-    RunInputMode, StartReceipt, StartTurnParams, StatusPhase,
+    StartReceipt, StartTurnParams, StatusPhase,
 };
 use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Object, Value};
@@ -100,6 +102,10 @@ pub struct LiveTurn {
     pub displayed_images: Vec<Attachment>,
     /// When the live turn started (ms since epoch), for Inbox Working row duration.
     pub started_at: f64,
+    /// `dispatchSpendingRefusal` (llm-client.ts): the spending refusal a usage-limit retry met at
+    /// dispatch. A provider failure that follows reports this refusal instead, with no
+    /// `providerFailure` attached (`decideGenerationTerminal`).
+    pub dispatch_spending_refusal: Option<String>,
 }
 
 /// `TEXT_STREAMING_IDLE_MS` (chat-pane.tsx): prose counts as still streaming this long after its
@@ -231,6 +237,10 @@ impl OwedTurnHost<OwedTurnContext, GenerationCancellationOrigin> for DesktopOwed
 /// The live replies, queues, busy mode and turn errors of every chat.
 #[derive(Default)]
 pub struct TurnsState {
+    /// NOTE O-browser5a: grabbed browser elements (`GrabbedElementContextV1` values) the next
+    /// person turn saves on its user message (`options.grabbedElements`); taken once by
+    /// `start_turn_inner`.
+    pub next_grabbed_elements: Vec<Value>,
     /// The replies streaming now, by chat: each chat generates on its own, as in Electron.
     pub live: BTreeMap<String, LiveTurn>,
     /// Renderer-side `LiveReplyStream` folds keyed by `stream_id`.
@@ -276,6 +286,46 @@ pub struct TurnsState {
 }
 
 struct DesktopStreamParser;
+
+/// The renderer-side `LiveReplyStream` of `stream_id` (`useGenerationStream`), subscribed on its
+/// first event: it folds the generation's timeline and its helpers' live conversations
+/// (`chat:subagent-transcript` into `projection.subagentTranscripts`).
+pub(crate) fn live_reply_stream<'a>(
+    streams: &'a mut HashMap<String, LiveReplyStream>,
+    stream_id: &str,
+    chat_id: &str,
+    clock: &dyn aiden_core::Clock,
+) -> &'a mut LiveReplyStream {
+    streams.entry(stream_id.to_owned()).or_insert_with(|| {
+        let (stream, _) = LiveReplyStream::subscribe(
+            stream_id.to_owned(),
+            StreamScope { chat_id: chat_id.to_owned(), workspace_id: None },
+            StreamHandlers { subagent_transcript: true, ..StreamHandlers::default() },
+            None,
+            &[],
+            &DesktopStreamParser,
+            clock,
+        );
+        stream
+    })
+}
+
+/// `chat:subagent-transcript` into the live stream of `chat_id`'s running generation; the
+/// stream's folded helper transcripts, or `None` when the chat runs no generation now.
+pub(crate) fn fold_subagent_transcript_into_stream(
+    turns: &mut TurnsState,
+    chat_id: &str,
+    update: &aiden_transcript_core::subagent_transcript::SubagentTranscriptUpdateV1,
+    clock: &dyn aiden_core::Clock,
+) -> Option<aiden_transcript_core::subagent_transcript::LiveSubagentTranscripts> {
+    let stream_id = turns.live.values().find(|live| live.chat_id == chat_id).and_then(|live| live.stream_id.clone())?;
+    let stream = live_reply_stream(&mut turns.live_streams, &stream_id, chat_id, clock);
+    let mut payload = aiden_json::Object::new();
+    payload.insert("streamId", Value::from(stream_id.as_str()));
+    payload.insert("update", update.to_value());
+    stream.handle(StreamChannel::SubagentTranscript, &Value::Object(payload), &DesktopStreamParser, clock);
+    Some(stream.projection().subagent_transcripts.clone())
+}
 
 impl StreamPayloadParser for DesktopStreamParser {
     fn agents_instruction_notices(&self, value: Option<&Value>) -> Option<Value> {
@@ -685,6 +735,21 @@ impl App {
         self.send_message_with_skill(text, attachments, None)
     }
 
+    /// NOTE O-browser5a: [`App::send_message_with_skill`] carrying the draft's grabbed browser
+    /// elements (`onSend(text, attachments, skill, { grabbedElements })`).
+    pub fn send_message_with_grabbed(
+        &mut self,
+        text: &str,
+        attachments: Vec<Attachment>,
+        selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
+        grabbed_elements: &[aiden_shared::browser_element_grab::GrabbedElementContextV1],
+    ) -> Result<(), String> {
+        self.turns.next_grabbed_elements = grabbed_elements.iter().map(|e| e.to_aiden_value()).collect();
+        let result = self.send_message_with_skill(text, attachments, selected_skill);
+        self.turns.next_grabbed_elements.clear();
+        result
+    }
+
     /// [`App::send_message_with`] carrying an optional explicitly selected `$skill` invocation.
     pub fn send_message_with_skill(
         &mut self,
@@ -805,20 +870,35 @@ impl App {
         attachments: Vec<Attachment>,
         selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
     ) -> Result<(), String> {
-        self.start_turn_inner(chat_id, text, attachments, selected_skill, None)
+        self.start_turn_inner(chat_id, text, attachments, selected_skill, None, false)
     }
 
     /// NOTE R-github: TS `notice-delivery-main.ts` `startTurn`: a follow-up notice (check-back,
     /// followed pull request) is saved as the chat's user message with its `notice` card under a
     /// main-owned lease (the renderer append contract refuses `notice`), then the turn starts.
     pub(crate) fn start_turn_with_notice(&mut self, chat_id: &str, text: &str, notice: Value) -> Result<(), String> {
-        self.start_turn_inner(chat_id, text, Vec::new(), None, Some(notice))?;
+        self.start_turn_inner(chat_id, text, Vec::new(), None, Some(notice), false)?;
         if self.transcript.chat_id == chat_id {
             self.reload_transcript();
         }
         self.reload_chats();
         self.sync();
         Ok(())
+    }
+
+    /// Starts a turn in a started chat driven by its lead chat (`fromLeadChat: true`).
+    pub(crate) fn start_turn_from_lead_chat(&mut self, chat_id: &str, text: &str) -> Result<String, String> {
+        self.start_turn_inner(chat_id, text, Vec::new(), None, None, true)?;
+        if self.transcript.chat_id == chat_id {
+            self.reload_transcript();
+        }
+        let stream_id = self
+            .turns
+            .live
+            .get(chat_id)
+            .and_then(|live| live.stream_id.clone())
+            .ok_or_else(|| "The started chat turn did not start.".to_owned())?;
+        Ok(stream_id)
     }
 
     fn start_turn_inner(
@@ -828,7 +908,11 @@ impl App {
         attachments: Vec<Attachment>,
         selected_skill: Option<aiden_slash::core::SelectedSkillInvocation>,
         notice: Option<Value>,
+        from_lead_chat: bool,
     ) -> Result<(), String> {
+        // NOTE O-browser5a: only a person's own send carries grabbed browser elements.
+        let grabbed_elements = std::mem::take(&mut self.turns.next_grabbed_elements);
+        let grabbed_elements = if notice.is_none() && !from_lead_chat { grabbed_elements } else { Vec::new() };
         if self.services.background.is_none() {
             return Err("Aiden is still starting. Try again in a moment.".to_owned());
         }
@@ -882,9 +966,10 @@ impl App {
         // transaction under the draft's turn, never as an empty chat plus an append. A notice
         // Aiden writes itself keeps the append frame.
         let draft_send = notice.is_none()
+            && !from_lead_chat
             && workspace_id.as_deref().is_some_and(|id| !id.is_empty())
             && self.services.chats.get_meta(&chat_id).ok().flatten().is_none();
-        if !draft_send && (selected_skill.is_some() || notice.is_some()) {
+        if !draft_send && (selected_skill.is_some() || notice.is_some() || from_lead_chat) {
             let Some(begin) =
                 self.services.admission.try_begin(&chat_id, &turn_id, crate::app::DOCUMENT_ID, generation_busy)
             else {
@@ -971,6 +1056,7 @@ impl App {
                     text,
                     attachments: &attachments,
                     skill: selected_skill.as_ref(),
+                    grabbed_elements: &grabbed_elements,
                 })?;
             message_id = saved_id;
             lease = committed_lease.map(LeaseGuard::new);
@@ -986,8 +1072,15 @@ impl App {
             {
                 object.insert("attachments", saved);
             }
+            if !grabbed_elements.is_empty()
+                && let Some(object) = message.as_object_mut()
+            {
+                object.insert("grabbedElements", Value::Array(grabbed_elements.clone()));
+            }
             if let (Some(notice), Some(object)) = (notice.as_ref(), message.as_object_mut()) {
                 object.insert("notice", notice.clone());
+            } else if from_lead_chat && let Some(object) = message.as_object_mut() {
+                object.insert("fromLeadChat", Value::Bool(true));
             }
             if let Some(prepared) = prepared_skill.as_ref()
                 && let Some(object) = message.as_object_mut()
@@ -1053,6 +1146,9 @@ impl App {
             {
                 message.insert("attachments", saved);
             }
+            if !grabbed_elements.is_empty() {
+                message.insert("grabbedElements", Value::Array(grabbed_elements.clone()));
+            }
             let meta = aiden_json::json!({
                 "providerId": provider_id.clone(),
                 "model": model.clone(),
@@ -1110,6 +1206,18 @@ impl App {
             intent,
             lease: lease.and_then(|mut guard| guard.take()),
             analytics_origin,
+            extra: {
+                // `chatTurnAudience(options)`: a lead chat's send (`leadChatTurn`) and a scheduled
+                // task's run (`scheduledRun`) are turns Aiden started.
+                let mut extra = Object::new();
+                if from_lead_chat {
+                    extra.insert("leadChatTurn", Value::Bool(true));
+                }
+                if scheduled {
+                    extra.insert("scheduledRun", Value::Bool(true));
+                }
+                extra
+            },
         };
         if self.turns.test_seams.hold_after_append {
             self.turns.test_seams.hold_after_append = false;
@@ -1119,6 +1227,16 @@ impl App {
         if !self.post_append_start_is_current(&item) {
             self.abandon_post_append_start(item);
             return Ok(());
+        }
+        if !from_lead_chat
+            && notice.is_none()
+            && let Some(bg) = self.services.background.as_ref()
+        {
+            self.services.child_chats.on_person_sent(
+                item.chat_id.clone(),
+                self.now().max(0) as u64,
+                bg.runtime.handle(),
+            );
         }
         self.start_post_append(commands, item);
         Ok(())
@@ -1165,6 +1283,7 @@ impl App {
             item.history,
             item.lease,
             item.analytics_origin,
+            item.extra,
         );
     }
 
@@ -1220,6 +1339,7 @@ impl App {
         history: Vec<aiden_json::Value>,
         lease: Option<ChatTurnLease>,
         analytics_origin: Option<&'static str>,
+        extra: Object,
     ) {
         // NOTE S-final2: a `/goal` objective's goal is set now that its message is saved.
         self.set_pending_goal_before_start(&chat_id);
@@ -1240,6 +1360,7 @@ impl App {
         // `memoryStore.replaceChatMetadata(...)` before the prompt's memory block is read.
         self.index_chat_memory(&chat_id, workspace_id.as_deref());
         let stream_id = self.env.ids.uuid();
+        self.services.subagents.register_turn(&chat_id, &stream_id, &provider_id, &model);
         self.begin_host_run(&chat_id, &stream_id);
         self.turns.live.insert(
             chat_id.clone(),
@@ -1256,6 +1377,7 @@ impl App {
         // the append was admitted under (`meta.turnId`), which the generation registers under.
         let options = desktop_chat_execution_options(turn_id, Arc::new(|| {}), None);
         let effective_thinking = self.effective_thinking_level(thinking_level.as_deref());
+        self.services.subagents.model_policies.register_turn_thinking(&chat_id, effective_thinking.clone());
         let analytics_thinking = effective_thinking.clone();
         let analytics_provider = provider_id.clone();
         let analytics_model = model.clone();
@@ -1271,7 +1393,7 @@ impl App {
             // The visible user message this input was saved as: its journal marker rides the
             // input append (`appendInput`).
             visible_message_id: Some(message_id.clone()),
-            extra: Object::new(),
+            extra,
         };
         let injected_failure = self.turns.test_seams.fail_next_generation_start.take();
         let deps = DesktopGenerationStart {
@@ -1441,6 +1563,7 @@ impl App {
             lease.take(),
             // Quick Chat sends through `chat:send` too (`origin: "desktop"`).
             Some("desktop"),
+            Object::new(),
         );
         let stream_id = self.turns.live.get(chat_id).and_then(|l| l.stream_id.clone()).unwrap_or_default();
         Ok(stream_id)
@@ -1512,9 +1635,11 @@ impl App {
                 origin: aiden_generation_core::contracts::CancelOrigin::UserStop,
             });
         }
+        let rt_handle = background.runtime.handle().clone();
         live.stopping = true;
         crate::turns::queue::pause_for_stop(self, &chat_id);
         self.composer_snap.stopping = true;
+        self.services.child_chats.on_lead_stopped(chat_id, &rt_handle);
     }
 
     /// The open chat is replying.
@@ -1559,6 +1684,9 @@ impl App {
         };
         let result = background.runtime.block_on(background.service.admit_run_input(request))?;
         if result.committed {
+            if mode == RunInputMode::Steer {
+                self.services.subagents.notify_parent_steer(chat_id);
+            }
             self.reload_chats();
             if self.transcript.chat_id == chat_id {
                 self.reload_transcript();
@@ -1724,7 +1852,8 @@ impl App {
 
     /// Sends the approval card's decision to the gate (both local and paired-phone approvals).
     pub fn decide(&mut self, reply: &ApprovalReply) {
-        let Some(background) = &self.services.background else { return };
+        // A `computer-use-access` card's answer (its scope included) goes to the stream's access
+        // gate like any other card: the gate saves "chat" and "always" (`access-gate.ts`).
         let decision = match reply.decision {
             Decision::Allow => ApprovalDecision::Allow {
                 scope: reply.scope.unwrap_or(aiden_shared::tool_approval_scope::ToolApprovalScope::Once),
@@ -1733,6 +1862,12 @@ impl App {
         };
         let ui = self.services.ui.clone();
         let approval_id = reply.approval_id.clone();
+        if self.services.acp_approvals.resolve(&approval_id, decision) {
+            self.turns.approval_owners.remove(&approval_id);
+            ui.send(crate::app::UiEvent::Turns(Event::Approved { approval_id, settled: true }));
+            return;
+        }
+        let Some(background) = &self.services.background else { return };
         let target_owner = self.turns.approval_owners.remove(&approval_id).unwrap_or_else(owner);
         background.commands.send(AgentCommand::Approve {
             approval_id: reply.approval_id.clone(),
@@ -1751,6 +1886,11 @@ impl App {
         if let Some(existing) = self.turns.approval_owners.get(&pending.approval_id)
             && existing.kind == aiden_generation_core::contracts::GenerationOwnerKind::Remote
         {
+            return false;
+        }
+        // NOTE G-subui: a started chat's turn runs under its lead chat's audience (`chat:<lead>`),
+        // not the desktop renderer — leaving the child chat keeps its pending approval live.
+        if self.services.child_chats.runs.is_tracked_active_chat(chat_id) {
             return false;
         }
         // `pendingAttentionRecorder.runDetached(runId)` before the prompts settle: the Inbox keeps
@@ -1952,18 +2092,8 @@ impl App {
         if let Some(channel) = event.channel().and_then(StreamChannel::parse)
             && let Some(payload) = event.notification_payload()
         {
-            let stream = self.turns.live_streams.entry(event.stream_id.clone()).or_insert_with(|| {
-                let (stream, _) = LiveReplyStream::subscribe(
-                    event.stream_id.clone(),
-                    StreamScope { chat_id: chat_id.clone(), workspace_id: None },
-                    StreamHandlers::default(),
-                    None,
-                    &[],
-                    &DesktopStreamParser,
-                    self.env.clock.as_ref(),
-                );
-                stream
-            });
+            let stream =
+                live_reply_stream(&mut self.turns.live_streams, &event.stream_id, &chat_id, self.env.clock.as_ref());
             for stream_event in stream.handle(channel, &payload, &DesktopStreamParser, self.env.clock.as_ref()) {
                 if let StreamEvent::Timeline(tl) = stream_event {
                     live.set_live_timeline(tl);
@@ -2053,6 +2183,15 @@ impl App {
                     },
                 );
                 self.approvals_of(&chat_id).present(pending, 1);
+                self.services.child_chats.runs.set_approval(
+                    &chat_id,
+                    &event.stream_id,
+                    Some(aiden_chat_orchestration::child_chats::run_core::PendingApprovalSummary {
+                        tool_name: prompt.tool_name.clone(),
+                        summary: prompt.summary.to_string(),
+                        expires_at: String::new(),
+                    }),
+                );
             }
             GenerationEventBody::ApprovalWithdrawn { approval_id, .. } => {
                 self.turns.approval_owners.remove(&approval_id);
@@ -2063,6 +2202,7 @@ impl App {
                 approvals.withdraw(&approval_id);
                 if approvals.pending.is_none() {
                     self.turns.approval_since.remove(&chat_id);
+                    self.services.child_chats.runs.set_approval(&chat_id, &event.stream_id, None);
                 }
             }
             // NOTE R-git2: `chat:tool` results arm the trailing working-tree refresh
@@ -2080,6 +2220,12 @@ impl App {
                     end.content = Some(JsString::from(live.text.as_str()));
                 }
                 self.finish_turn(&chat_id, &end, None);
+                self.services.subagents.attach_reference_to_latest_assistant(&chat_id, &event.stream_id);
+                // TS run `finally`: `subagentRuntimeRegistry.abortGeneration(streamId)`.
+                self.services.subagents.generation_settled(&event.stream_id);
+                if self.transcript.chat_id == chat_id {
+                    self.reload_transcript();
+                }
                 // NOTE R-sched-A1: a scheduled run reads its answer here (`finishLlm`).
                 crate::schedule_runtime::turn_settled(
                     self,
@@ -2097,8 +2243,22 @@ impl App {
                 crate::turns::queue::turn_finished(self, &chat_id, false, end.cancelled);
                 // NOTE S-final2: `goalTurnHooks().runSettled(...)`: the goal looks at the chat.
                 self.goal_run_settled(&chat_id, &event.stream_id, end.cancelled, false);
+                let child_state = if end.cancelled {
+                    aiden_chat_orchestration::child_chats::run_core::StreamState::Cancelled
+                } else {
+                    aiden_chat_orchestration::child_chats::run_core::StreamState::Done
+                };
+                self.services.child_chats.runs.set_terminal(&chat_id, &event.stream_id, child_state);
             }
-            GenerationEventBody::Error { message, end } => {
+            GenerationEventBody::Error { mut message, mut end } => {
+                // `decideGenerationTerminal`: a provider failure after the dispatch spending check
+                // refused the retry reports the refusal, and no provider failure is saved.
+                if let Some(refusal) = live.dispatch_spending_refusal.clone()
+                    && end.provider_failure.is_some()
+                {
+                    message = refusal;
+                    end.provider_failure = None;
+                }
                 // NOTE R-sched-A1: a scheduled run reads its failure here (`finishLlm`).
                 crate::schedule_runtime::turn_settled(
                     self,
@@ -2111,10 +2271,22 @@ impl App {
                     },
                 );
                 self.finish_turn(&chat_id, &end, Some(message));
+                self.services.subagents.attach_reference_to_latest_assistant(&chat_id, &event.stream_id);
+                // TS run `finally`: `subagentRuntimeRegistry.abortGeneration(streamId)`.
+                self.services.subagents.generation_settled(&event.stream_id);
+                if self.transcript.chat_id == chat_id {
+                    self.reload_transcript();
+                }
                 crate::git_queries::turn_settled(self, &chat_id);
                 crate::turns::queue::turn_finished(self, &chat_id, true, end.cancelled);
                 // NOTE S-final2: a failed run settles the goal's look too (`failed`).
                 self.goal_run_settled(&chat_id, &event.stream_id, end.cancelled, !end.cancelled);
+                let child_state = if end.cancelled {
+                    aiden_chat_orchestration::child_chats::run_core::StreamState::Cancelled
+                } else {
+                    aiden_chat_orchestration::child_chats::run_core::StreamState::Error
+                };
+                self.services.child_chats.runs.set_terminal(&chat_id, &event.stream_id, child_state);
             }
             _ => {}
         }
@@ -2579,10 +2751,12 @@ pub fn apply_event(s: &mut App, event: Event) {
             }
         }
         Event::UsageLimitSpendingRefused { chat_id, spending } => {
+            let refusal = spending_refusal(&spending);
             if let Some(live) = s.turns.live.get_mut(&chat_id) {
                 live.usage_limit_wait = None;
+                live.dispatch_spending_refusal = Some(refusal.clone());
             }
-            s.turns.turn_errors.insert(chat_id, spending_refusal(&spending));
+            s.turns.turn_errors.insert(chat_id, refusal);
             s.sync();
         }
     }

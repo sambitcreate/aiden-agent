@@ -37,6 +37,88 @@ use crate::host::{
 };
 use crate::ui::TranscriptUi;
 
+/// Evaluated action from an artifact page's `run()` or `compose()` button (`AidenUiAction`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AidenUiEvaluatedAction {
+    /// `run(name, ...args)` with evaluated argument values.
+    Run { name: String, args: Vec<serde_json::Value> },
+    /// `compose(text)` with evaluated draft text.
+    Compose { text: String },
+}
+
+/// Strip Electron/IPC wrapper prefixes from a refused keep/artifact error message
+/// (`stripIpcPrefix`).
+pub fn strip_ipc_error_prefix(message: &str) -> &str {
+    let mut s = message.trim();
+    if let Some(rest) = s.strip_prefix("Error invoking remote method ")
+        && let Some((_, after)) = rest.split_once(": ")
+    {
+        s = after.trim();
+    }
+    while let Some(rest) = s.strip_prefix("Error:") {
+        s = rest.trim();
+    }
+    s
+}
+
+/// One reconciled HTML artifact entry in the transcript (`htmlArtifactTranscriptPlan`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HtmlArtifactTranscriptEntry {
+    /// Stable transcript key across live-to-persisted handoff (`"html:<media_id>"`).
+    pub key: String,
+    /// `"live"` while streaming owns the card, `"persisted"` once settled.
+    pub source: &'static str,
+    /// The active artifact metadata.
+    pub artifact: HtmlVisualItem,
+    /// `"streaming"` or `"message:<message_id>"`.
+    pub anchor: String,
+}
+
+/// `htmlArtifactTranscriptPlan(messages, liveArtifacts, liveVisible)`: keeps one stable
+/// `"html:<media_id>"` transcript key across the live-to-persisted handoff window, preferring
+/// the live card while streaming is visible.
+pub fn html_artifact_transcript_plan(
+    messages: &[ChatMessage],
+    live_artifacts: &[HtmlVisualItem],
+    live_visible: bool,
+) -> Vec<HtmlArtifactTranscriptEntry> {
+    let mut entries = Vec::new();
+    let live_ids: BTreeSet<&str> =
+        if live_visible { live_artifacts.iter().map(|a| a.media_id.as_str()).collect() } else { BTreeSet::new() };
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for msg in messages {
+        let (items, _, _) = parse_message_html_visuals(msg);
+        for artifact in items {
+            if live_ids.contains(artifact.media_id.as_str()) {
+                continue;
+            }
+            if !seen.insert(artifact.media_id.clone()) {
+                continue;
+            }
+            entries.push(HtmlArtifactTranscriptEntry {
+                key: format!("html:{}", artifact.media_id),
+                source: "persisted",
+                artifact,
+                anchor: format!("message:{}", msg.id),
+            });
+        }
+    }
+    if live_visible {
+        for artifact in live_artifacts {
+            if !seen.insert(artifact.media_id.clone()) {
+                continue;
+            }
+            entries.push(HtmlArtifactTranscriptEntry {
+                key: format!("html:{}", artifact.media_id),
+                source: "live",
+                artifact: artifact.clone(),
+                anchor: "streaming".to_owned(),
+            });
+        }
+    }
+    entries
+}
+
 /// Extract saved native (`render_ui`) visuals from a `ChatMessage`.
 ///
 /// Reads both `extra["uiVisuals"]` (local persisted native visuals) and remote
@@ -189,7 +271,7 @@ pub fn html_visual_slots(
 }
 
 /// `INITIAL_VISUAL_HEIGHT` (`html-artifact-frame.tsx`): a frame's height before its guest reports one.
-pub const INITIAL_VISUAL_HEIGHT: f32 = 160.0;
+pub const INITIAL_VISUAL_HEIGHT: f32 = crate::html_frame::INITIAL_VISUAL_HEIGHT;
 
 /// `.aiden-inline-visual-caption`: `flex items-center gap-2px min-h-28 mt-2`, quiet at rest
 /// (opacity .7) and clear while the visual is hovered or holds focus.
@@ -208,15 +290,46 @@ fn caption(key: String, title: &str, actions: Vec<El>, theme: &MarkdownTheme) ->
         .children(actions)
 }
 
-/// `.aiden-inline-visual-frame` holding nothing Aiden can draw yet: the React frame's loading
-/// look (`rounded-card bg-well`). HTML guests need the browser surface (plan section 10, v0.4).
-fn empty_frame(key: String) -> El {
-    el().key(key).w_full().h(INITIAL_VISUAL_HEIGHT).radius(RADII.card).clip_rounded(RADII.card)
+/// `.aiden-inline-visual-frame` (`rounded-card overflow-hidden`) at `height`.
+fn visual_frame(key: String, height: f32) -> El {
+    el().key(key).w_full().h(height).radius(RADII.card).clip_rounded(RADII.card)
+}
+
+/// `[data-guest-focused]`: `outline: 2px solid var(--focus-ring); outline-offset: -2px`.
+fn guest_focus_ring(frame: El, focused: bool, p: &aiden_ui::Pal) -> El {
+    if focused { frame.border(aiden_ui::focus::RING_WIDTH, p.focus_ring) } else { frame }
+}
+
+/// The guest page slot (`HtmlArtifactIframe`): the host's live sandboxed page, or — when this
+/// host cannot draw one — why not, centred in secondary small text.
+fn guest_slot<H: TranscriptHost + 'static>(
+    host: &H,
+    frame: crate::html_frame::HtmlGuestFrame,
+    theme: &MarkdownTheme,
+) -> El {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let key = format!("html-guest-{}", frame.owner);
+    match host.html_guest_surface(&frame) {
+        Some(surface) => el().key(key).role("document").label(frame.title).w_full().h_full().child(surface),
+        None => col().key(key).role("status").w_full().h_full().px(S4).items_center().justify_center().child(
+            text(host.html_visual_unavailable().unwrap_or_else(|| "Loading visualization".to_owned()))
+                .font(t.small)
+                .color(p.text2)
+                .wrap(),
+        ),
+    }
 }
 
 /// Render a streaming HTML visual draft (`HtmlArtifactDraftFrame`, `data-inline-visual-draft`):
-/// "Visualizing <title>" with the scan-grid mark above its frame.
-pub fn html_draft_view(tool_call_id: &str, draft: &HtmlVisualDraft, theme: &MarkdownTheme, now_s: f64) -> El {
+/// "Visualizing <title>" with the scan-grid mark above its draft preview.
+pub fn html_draft_view<H: TranscriptHost + 'static>(
+    host: &H,
+    tool_call_id: &str,
+    draft: &HtmlVisualDraft,
+    theme: &MarkdownTheme,
+    now_s: f64,
+) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
     let label = draft.title.as_deref().map_or_else(|| "Visualizing".to_owned(), |title| format!("Visualizing {title}"));
@@ -226,8 +339,19 @@ pub fn html_draft_view(tool_call_id: &str, draft: &HtmlVisualDraft, theme: &Mark
         theme.reduced_motion,
         now_s,
     );
+    let key = if draft.wide {
+        format!("inline-visual-draft-{tool_call_id}-wide")
+    } else {
+        format!("inline-visual-draft-{tool_call_id}")
+    };
+    let guest = crate::html_frame::HtmlGuestFrame {
+        owner: format!("draft-{tool_call_id}"),
+        src: draft.src.clone(),
+        title: label.clone(),
+        sandbox: aiden_genui_core::generative_ui::GENERATIVE_UI_IFRAME_SANDBOX,
+    };
     col()
-        .key(format!("inline-visual-draft-{tool_call_id}"))
+        .key(key.clone())
         .role("figure")
         .label(label.clone())
         .busy(true)
@@ -242,43 +366,297 @@ pub fn html_draft_view(tool_call_id: &str, draft: &HtmlVisualDraft, theme: &Mark
                 .child(mark)
                 .child(text(label).font(t.small).color(p.text2).truncate().max_w(256.0).min_w(0.0)),
         )
-        .child(empty_frame(format!("inline-visual-draft-{tool_call_id}-frame")).fill(p.well))
+        .child(visual_frame(format!("{key}-frame"), INITIAL_VISUAL_HEIGHT).child(guest_slot(host, guest, theme)))
 }
 
-/// Render a presented HTML visual (`HtmlArtifactFrame`, `data-html-artifact`): its frame, then the
-/// caption with the title and Export. v0.3 has no web view, so the frame keeps the React loading
-/// look; Export writes the standalone document (`chats:exportHtmlArtifact`) for any browser.
+fn html_frame_state<'a, H: TranscriptHost>(
+    host: &'a H,
+    media_id: &str,
+) -> Option<&'a crate::html_frame::HtmlFrameState> {
+    host.transcript_ui().html_frames.frames.get(media_id)
+}
+
+/// The frame body: `{src ? iframe : error ? <message> : loading well}`.
+fn html_frame_body<H: TranscriptHost + 'static>(host: &H, item: &HtmlVisualItem, theme: &MarkdownTheme) -> El {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let state = html_frame_state(host, &item.media_id);
+    if let Some(src) = state.and_then(|s| s.src.clone()) {
+        return guest_slot(
+            host,
+            crate::html_frame::HtmlGuestFrame {
+                owner: item.media_id.clone(),
+                src,
+                title: item.title.clone(),
+                sandbox: aiden_genui_core::generative_ui::GENERATIVE_UI_IFRAME_SANDBOX,
+            },
+            theme,
+        );
+    }
+    if let Some(error) = state.and_then(|s| s.error.as_ref()) {
+        return col()
+            .key(format!("html-artifact-{}-unavailable", item.media_id))
+            .role("status")
+            .w_full()
+            .h_full()
+            .px(S4)
+            .items_center()
+            .justify_center()
+            .child(text(error.message.clone()).font(t.small).color(p.text2).wrap());
+    }
+    col()
+        .w_full()
+        .h_full()
+        .fill(p.well)
+        .busy(true)
+        .items_center()
+        .justify_center()
+        .child(text("Loading visualization").font(t.small).color(p.text3))
+}
+
+/// `Export <title>` (`VisualCaptionActions`' primary action).
+fn export_button<H: TranscriptHost + 'static>(item: &HtmlVisualItem, key: &str, theme: &MarkdownTheme) -> El {
+    let media_id = item.media_id.clone();
+    let title = item.title.clone();
+    Button::<H>::new(key.to_owned(), format!("Export {}", item.title))
+        .icon(&lucide::DOWNLOAD)
+        .icon_only()
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .reduced(theme.reduced_motion)
+        .on_press(move |h, tx| h.export_html_visual(&media_id, &title, tx))
+        .build(&theme.pal, &theme.ty)
+}
+
+/// Render a presented HTML visual (`HtmlArtifactFrame`, `data-html-artifact`): a named figure
+/// with its frame at the guest's measured height, Aiden's follow-up confirmation and a caption
+/// below the content with Expand and Export. While expanded the same frame shows in
+/// [`html_visual_expanded_overlay`] instead.
 pub fn html_visual_view<H: TranscriptHost + 'static>(
+    host: &H,
     item: &HtmlVisualItem,
     is_wide: bool,
     theme: &MarkdownTheme,
 ) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
+    let ui = host.transcript_ui();
     let key = if is_wide {
         format!("html-artifact-{}-wide", item.media_id)
     } else {
         format!("html-artifact-{}", item.media_id)
     };
-    let media_id = item.media_id.clone();
-    let title_for_export = item.title.clone();
-    let export = Button::<H>::new(format!("html-artifact-export-{}", item.media_id), format!("Export {}", item.title))
-        .icon(&lucide::DOWNLOAD)
+    let expanded = ui.visual_expanded_html.as_ref().is_some_and(|(m, _)| m == &item.media_id);
+    if expanded {
+        // The section is in the top layer; nothing stays in the reading flow.
+        return el().key(format!("{key}-expanded-placeholder")).w_full();
+    }
+    let state = html_frame_state(host, &item.media_id);
+    let expand_btn_key = format!("html-artifact-expand-{}", item.media_id);
+    let close_btn_key = format!("html-artifact-close-{}", item.media_id);
+
+    let media_id_expand = item.media_id.clone();
+    let title_expand = item.title.clone();
+    let expand = Button::<H>::new(expand_btn_key, format!("Expand {}", item.title))
+        .icon(&lucide::MAXIMIZE_2)
         .icon_only()
         .variant(Variant::Transparent)
         .size(Size::Small)
         .reduced(theme.reduced_motion)
-        .on_press(move |h, tx| h.export_html_visual(&media_id, &title_for_export, tx))
+        .on_press(move |h, tx| {
+            h.transcript_ui_mut().visual_expanded_html = Some((media_id_expand.clone(), title_expand.clone()));
+            tx.focus(&close_btn_key, false);
+        })
         .build(p, t);
-    col()
+    let export = export_button::<H>(item, &format!("html-artifact-export-{}", item.media_id), theme);
+
+    let height = state.map_or(INITIAL_VISUAL_HEIGHT, |s| s.height);
+    let focused = state.is_some_and(|s| s.guest_focused);
+    let frame = guest_focus_ring(
+        visual_frame(format!("{key}-frame"), height).child(html_frame_body(host, item, theme)),
+        focused,
+        p,
+    );
+
+    let mut card = col()
         .key(key.clone())
         .role("figure")
         .label(item.title.clone())
+        .description(format!("data-html-artifact={}", item.media_id))
         .hover_group()
         .w_full()
-        .min_w(0.0)
-        .child(empty_frame(format!("{key}-frame")).fill(p.well))
-        .child(caption(format!("{key}-caption"), &item.title, vec![export], theme))
+        .min_w(0.0);
+
+    // `{error && src ? <Callout color="red" role="alert">}`: a refresh or export failed while the
+    // previous version still shows.
+    let error = state.and_then(|s| s.error.clone().filter(|_| s.src.is_some())).or_else(|| {
+        ui.visual_html_errors
+            .get(&item.media_id)
+            .map(|(kind, message)| crate::html_frame::FrameError { kind: kind.clone(), message: message.clone() })
+    });
+    if let Some(error) = error {
+        let red = p.status[Tone::Red as usize];
+        let message = if error.kind == "preview" {
+            format!("Could not refresh this visualization. Showing the previous version. {}", error.message)
+        } else {
+            format!("Could not export this visualization. {}", error.message)
+        };
+        card = card.child(
+            row()
+                .key(format!("{key}-error"))
+                .role("alert")
+                .description(format!("data-html-artifact-error={}", error.kind))
+                .w_full()
+                .mb(S2)
+                .px(S2)
+                .py(S1)
+                .radius(RADII.card)
+                .fill(red.surface)
+                .child(text(message).font(t.small).color(red.ink).wrap()),
+        );
+    }
+    card = card.child(frame);
+
+    // `.aiden-inline-visual-followup`: Aiden's own UI outside the guest, the only way a visual's
+    // text is sent.
+    if let Some(pending) = state.and_then(|s| s.pending_follow_up.clone()) {
+        let busy = host.transcript().visual_follow_up_busy;
+        let media_send = item.media_id.clone();
+        let media_dismiss = item.media_id.clone();
+        card = card.child(
+            row()
+                .key(format!("{key}-followup"))
+                .role("group")
+                .label(format!("Follow-up suggested by {}", item.title))
+                .w_full()
+                .items_center()
+                .gap(S2)
+                .mt(S1_5)
+                .pt(S1_5)
+                .pr(S1_5)
+                .pb(S1_5)
+                .pl(S3)
+                .radius(RADII.card)
+                .fill(p.well)
+                .child(
+                    text(format!("\u{201c}{pending}\u{201d}"))
+                        .font(t.small)
+                        .color(p.text2)
+                        .wrap()
+                        .max_lines(3)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .label(format!("Suggested follow-up: {pending}")),
+                )
+                .child(
+                    Button::<H>::new(format!("{key}-followup-send"), if busy { "Add to draft" } else { "Send" })
+                        .variant(Variant::Accent)
+                        .size(Size::Small)
+                        .reduced(theme.reduced_motion)
+                        .on_press(move |h, tx| crate::html_frame::confirm_follow_up(h, &media_send, tx))
+                        .build(p, t),
+                )
+                .child(
+                    Button::<H>::new(format!("{key}-followup-dismiss"), "Dismiss follow-up")
+                        .icon(&lucide::X)
+                        .icon_only()
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .reduced(theme.reduced_motion)
+                        .on_press(move |h, _tx| crate::html_frame::dismiss_follow_up(h, &media_dismiss))
+                        .build(p, t),
+                ),
+        );
+    }
+
+    card.child(caption(format!("{key}-caption"), &item.title, vec![expand, export], theme))
+}
+
+/// `section.showPopover()` for an expanded HTML visual: the same frame in the top layer
+/// (`.aiden-html-artifact-popover:popover-open`, inset `clamp(12px, 3vw, 40px)`, `rounded-dialog
+/// bg-popover shadow-modal`), a modal dialog titled with the visual, its header (title, Export,
+/// Close) above the frame filling the rest. Escape or Close returns to the inline figure.
+pub fn html_visual_expanded_overlay<H: TranscriptHost + 'static>(
+    host: &H,
+    theme: &MarkdownTheme,
+    viewport: (f32, f32),
+) -> Option<El> {
+    let p = &theme.pal;
+    let t = &theme.ty;
+    let (media_id, title) = host.transcript_ui().visual_expanded_html.clone()?;
+    let item = HtmlVisualItem { id: String::new(), title: title.clone(), media_id: media_id.clone(), size: 0 };
+    let expand_key = format!("html-artifact-expand-{media_id}");
+    let close = Button::<H>::new(format!("html-artifact-close-{media_id}"), format!("Close {title}"))
+        .icon(&lucide::X)
+        .icon_only()
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .reduced(theme.reduced_motion)
+        .on_press({
+            let expand_key = expand_key.clone();
+            move |h, tx| {
+                h.transcript_ui_mut().visual_expanded_html = None;
+                tx.focus(&expand_key, false);
+            }
+        })
+        .build(p, t);
+    let export = export_button::<H>(&item, &format!("html-artifact-expanded-export-{media_id}"), theme);
+    let focused = html_frame_state(host, &media_id).is_some_and(|s| s.guest_focused);
+    let inset = (viewport.0 * 0.03).clamp(12.0, 40.0);
+    let mut section = col()
+        .key(format!("html-artifact-{media_id}-dialog"))
+        .role("dialog")
+        .label(title.clone())
+        .description(format!("data-html-artifact={media_id}"))
+        .absolute(inset, inset)
+        .size((viewport.0 - 2.0 * inset).max(0.0), (viewport.1 - 2.0 * inset).max(0.0))
+        .radius(RADII.dialog)
+        .clip_rounded(RADII.dialog)
+        .fill(p.popover)
+        .modal_tx(true, move |h: &mut H, tx: &mut Tx| {
+            h.transcript_ui_mut().visual_expanded_html = None;
+            tx.focus(&expand_key, false);
+        })
+        .child(
+            row()
+                .w_full()
+                .min_h(56.0)
+                .items_center()
+                .gap(S2)
+                .px(20.0)
+                .py(S3)
+                .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
+                .child(
+                    text(title.clone())
+                        .role("heading")
+                        .level(2)
+                        .font(t.heading2)
+                        .color(p.text)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(export)
+                .child(close),
+        )
+        .child(guest_focus_ring(
+            el().key(format!("html-artifact-{media_id}-dialog-frame"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(html_frame_body(host, &item, theme)),
+            focused,
+            p,
+        ));
+    for shadow in aiden_ui::components::overlay::DialogLayer::Modal.elevation(p) {
+        section = section.box_shadow(aiden_ui::pal::to_shadow(shadow));
+    }
+    Some(
+        el().key(format!("html-artifact-{media_id}-top-layer"))
+            .absolute(0.0, 0.0)
+            .size(viewport.0, viewport.1)
+            .child(section),
+    )
 }
 
 /// Build evaluation scope for a `ChatUiVisualV1`: `{ ...data, ...state }` (`AidenUiVisualBody`).
@@ -1564,8 +1942,8 @@ impl RenderCtx<'_> {
     }
 
     /// `runAction`: `set` changes local state, `send` waits for the user's confirmation, `copy`
-    /// copies; `open` asks the host to open an https link; `compose`/`run` belong to workspace
-    /// artifacts (v0.4) and do nothing in the transcript.
+    /// copies; `open` asks the host to open an https link; `compose`/`run` hand evaluated values
+    /// directly to the host (artifact pages).
     fn action<H: TranscriptHost + 'static>(
         &self,
         action: &AidenUiActionV1,
@@ -1580,7 +1958,8 @@ impl RenderCtx<'_> {
             Send(String),
             Copy(String),
             Open(String),
-            Nothing,
+            Compose(String),
+            ArtifactAction(String, Vec<serde_json::Value>),
         }
         let run = match action {
             AidenUiActionV1::Set { key, value } => {
@@ -1589,7 +1968,11 @@ impl RenderCtx<'_> {
             AidenUiActionV1::Send { text } => Run::Send(as_string(evaluate(text, scope).as_ref()).trim().to_owned()),
             AidenUiActionV1::Copy { text } => Run::Copy(as_string(evaluate(text, scope).as_ref())),
             AidenUiActionV1::Open { url } => Run::Open(as_string(evaluate(url, scope).as_ref())),
-            AidenUiActionV1::Compose { .. } | AidenUiActionV1::Run { .. } => Run::Nothing,
+            AidenUiActionV1::Compose { text } => Run::Compose(as_string(evaluate(text, scope).as_ref())),
+            AidenUiActionV1::Run { name, a } => {
+                let eval_args = a.iter().map(|expr| evaluate(expr, scope).unwrap_or(serde_json::Value::Null)).collect();
+                Run::ArtifactAction(name.clone(), eval_args)
+            }
         };
         move |h: &mut H, tx: &mut Tx| {
             if draft {
@@ -1613,7 +1996,16 @@ impl RenderCtx<'_> {
                         crate::link_open::ask_to_open(h, url);
                     }
                 }
-                Run::Nothing => {}
+                Run::Compose(text) => {
+                    h.artifact_ui_action(&vid, AidenUiEvaluatedAction::Compose { text: text.clone() }, tx);
+                }
+                Run::ArtifactAction(name, args) => {
+                    h.artifact_ui_action(
+                        &vid,
+                        AidenUiEvaluatedAction::Run { name: name.clone(), args: args.clone() },
+                        tx,
+                    );
+                }
             }
         }
     }
@@ -1772,19 +2164,135 @@ pub fn native_visual_view<H: TranscriptHost + 'static>(
     }
 
     if !is_draft {
-        let copy_text = visual.fallback_text.clone();
-        let copy = Button::<H>::new(format!("aiden-ui-{}-copy", visual.id), format!("Copy {} as text", visual.title))
-            .icon(&lucide::COPY)
-            .icon_only()
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .reduced(theme.reduced_motion)
-            .on_press(move |h, tx| h.copy_visual_text(&copy_text, tx))
-            .build(p, t);
-        section = section.child(caption(format!("aiden-ui-{}-caption", visual.id), &visual.title, vec![copy], theme));
+        let can_keep = !is_remote_text_only && message_id.is_some() && snap.keep_visual_chat_id.is_some();
+        if can_keep {
+            let vid_toggle = visual.id.clone();
+            let menu_open = ui.visual_menu_open.as_deref() == Some(visual.id.as_str());
+            let trigger =
+                Button::<H>::new(format!("aiden-ui-{}-actions", visual.id), format!("Actions for {}", visual.title))
+                    .icon(&lucide::ELLIPSIS)
+                    .icon_only()
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .reduced(theme.reduced_motion)
+                    .on_press(move |h, _tx| {
+                        let ui = h.transcript_ui_mut();
+                        if ui.visual_menu_open.as_deref() == Some(vid_toggle.as_str()) {
+                            ui.visual_menu_open = None;
+                        } else {
+                            ui.visual_menu_open = Some(vid_toggle.clone());
+                        }
+                    })
+                    .build(p, t);
+            section =
+                section.child(caption(format!("aiden-ui-{}-caption", visual.id), &visual.title, vec![trigger], theme));
+            if menu_open {
+                let copy_text = visual.fallback_text.clone();
+                let vid_keep = visual.id.clone();
+                let chat_id = snap.keep_visual_chat_id.clone().unwrap_or_default();
+                let mid = message_id.unwrap_or_default().to_owned();
+                section = section.child(
+                    col()
+                        .key(format!("aiden-ui-{}-menu", visual.id))
+                        .role("menu")
+                        .label(format!("Actions for {}", visual.title))
+                        .padding(S1)
+                        .gap(S0_5)
+                        .radius(RADII.card)
+                        .fill(p.popover)
+                        .child(
+                            row()
+                                .key(format!("aiden-ui-{}-menu-copy", visual.id))
+                                .role("menuitem")
+                                .label("Copy as text")
+                                .focusable(true)
+                                .min_h(28.0)
+                                .items_center()
+                                .px(S2)
+                                .py(S1)
+                                .radius(RADII.control)
+                                .fill(aiden_ui::pal::CLEAR)
+                                .hover_fill(p.list_hover)
+                                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                                    h.transcript_ui_mut().visual_menu_open = None;
+                                    h.copy_visual_text(&copy_text, tx);
+                                })
+                                .child(text("Copy as text").font(t.small).color(p.text)),
+                        )
+                        .child(
+                            row()
+                                .key(format!("aiden-ui-{}-menu-keep", visual.id))
+                                .role("menuitem")
+                                .label("Keep in Artifacts")
+                                .focusable(true)
+                                .min_h(28.0)
+                                .items_center()
+                                .px(S2)
+                                .py(S1)
+                                .radius(RADII.control)
+                                .fill(aiden_ui::pal::CLEAR)
+                                .hover_fill(p.list_hover)
+                                .on_press_tx(move |h: &mut H, tx: &mut Tx| {
+                                    h.transcript_ui_mut().visual_menu_open = None;
+                                    let res = h.keep_ui_visual(&chat_id, &mid, &vid_keep, tx);
+                                    let feedback = match res {
+                                        Ok(()) => Ok("Kept in Artifacts.".to_owned()),
+                                        Err(raw) => Err(strip_ipc_error_prefix(&raw).to_owned()),
+                                    };
+                                    h.transcript_ui_mut().visual_keep_status.insert(vid_keep.clone(), feedback);
+                                })
+                                .child(text("Keep in Artifacts").font(t.small).color(p.text)),
+                        ),
+                );
+            }
+            if let Some(status) = ui.visual_keep_status.get(&visual.id) {
+                let (msg, color) = match status {
+                    Ok(m) => (m.as_str(), p.text2),
+                    Err(m) => (m.as_str(), p.status[Tone::Red as usize].ink),
+                };
+                section = section.child(
+                    text(msg.to_owned())
+                        .key(format!("aiden-ui-{}-keep-status", visual.id))
+                        .font(t.small)
+                        .color(color)
+                        .mt(S0_5),
+                );
+            }
+        } else {
+            let copy_text = visual.fallback_text.clone();
+            let copy =
+                Button::<H>::new(format!("aiden-ui-{}-copy", visual.id), format!("Copy {} as text", visual.title))
+                    .icon(&lucide::COPY)
+                    .icon_only()
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .reduced(theme.reduced_motion)
+                    .on_press(move |h, tx| h.copy_visual_text(&copy_text, tx))
+                    .build(p, t);
+            section =
+                section.child(caption(format!("aiden-ui-{}-caption", visual.id), &visual.title, vec![copy], theme));
+        }
     }
 
     section
+}
+
+/// Render an artifact page's native visual body (`AidenUiBlock` inside `ArtifactsPanel`), reusing
+/// the exact same native component renderer, expression evaluator, and `run()`/`compose()` dispatch.
+pub fn artifact_page_visual_body<H: TranscriptHost + 'static>(
+    host: &H,
+    visual: &ChatUiVisualV1,
+    theme: &MarkdownTheme,
+) -> El {
+    let images = |a: &Attachment| host.attachment_image(a);
+    native_body::<H>(
+        host.transcript_ui(),
+        None,
+        visual,
+        false,
+        theme,
+        VisualMedia { attachments: &[], images: &images, math: host.math_typesetter() },
+    )
 }
 
 /// `visual-snapshot-main.ts`: the column width a native visual snapshot draws at (wide: 1024).

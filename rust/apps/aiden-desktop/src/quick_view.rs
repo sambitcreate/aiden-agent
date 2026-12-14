@@ -323,6 +323,9 @@ pub struct QuickViewState {
     pub git_repo: bool,
     pub git_branch: Option<String>,
     pub git_has_changes: bool,
+    /// `subagentsEnabled` and `subagentRunCount` for the Subagents card.
+    pub subagents_enabled: bool,
+    pub subagent_run_count: usize,
     git_folder: Option<PathBuf>,
     last_git_poll_ms: i64,
 }
@@ -349,8 +352,7 @@ impl QuickViewState {
                 QuickViewSectionId::Environment => true,
                 QuickViewSectionId::Changes => self.git_repo && self.git_has_changes,
                 QuickViewSectionId::Context => has_context_pressure,
-                // Subagents arrive in v0.4.
-                QuickViewSectionId::Subagents => false,
+                QuickViewSectionId::Subagents => self.subagents_enabled && self.subagent_run_count > 0,
             })
             .collect()
     }
@@ -636,7 +638,11 @@ pub fn cards(s: &App, cx: &Cx<App>) -> Option<El> {
                     (Some(context_percent_label(percent, ctx.context_tokens)), Some(format!("{percent} percent used")))
                 })
                 .unwrap_or((None, None)),
-            QuickViewSectionId::Subagents => (None, None),
+            QuickViewSectionId::Subagents => {
+                let summary =
+                    aiden_transcript_core::subagent_view::subagent_overview_summary(&s.open_chat_subagent_views());
+                (Some(summary.secondary), Some(summary.aria_label))
+            }
         };
 
         let mut header_btn = row()
@@ -1116,7 +1122,19 @@ fn card_body(s: &App, id: QuickViewSectionId, ws_name: &str) -> Option<El> {
                 &t,
             )))
         }
-        QuickViewSectionId::Subagents => None,
+        // `SubagentStatusGroups`: the run list ticks elapsed time, so it only exists while open.
+        QuickViewSectionId::Subagents => {
+            let views = s.open_chat_subagent_views();
+            let theme = aiden_feature_transcript::TranscriptHost::markdown_theme(s);
+            let props = aiden_feature_transcript::subagent_status_groups::SubagentStatusGroupsProps {
+                runs: &views,
+                stop_pending_run_ids: &s.subagents_ui.stop_pending,
+                stop_errors: &s.subagents_ui.stop_errors,
+                now_ms: s.now() as f64,
+                completed_open: s.subagents_ui.status_groups_completed_open,
+            };
+            Some(body.child(aiden_feature_transcript::subagent_status_groups::view::<App>(&props, &theme)))
+        }
     }
 }
 

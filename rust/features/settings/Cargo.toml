@@ -12,6 +12,7 @@ aiden-ui.workspace = true
 aiden-icons.workspace = true
 aiden-theme.workspace = true
 aiden-kernel.workspace = true
+aiden-browser.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-keymap.workspace = true
@@ -21,10 +22,13 @@ aiden-hooks.workspace = true
 aiden-limits.workspace = true
 aiden-mcp.workspace = true
 aiden-shared.workspace = true
+aiden-subagents.workspace = true
 aiden-web.workspace = true
 aiden-analytics = { path = "../../crates/aiden-analytics" }
 aiden-updater.workspace = true
 aiden-settings-core.workspace = true
+aiden-computer-use.workspace = true
+aiden-peer.workspace = true
 qrcode.workspace = true
 
 [dev-dependencies]

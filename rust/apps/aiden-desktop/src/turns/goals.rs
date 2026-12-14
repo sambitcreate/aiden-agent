@@ -684,6 +684,8 @@ impl App {
             }
         }
         self.services.stores.remove_workspace(worktree_id).map_err(|e| e.to_string())?;
+        // `removeWorkspace`: the workspace's saved artifacts go with its record.
+        crate::artifacts_ui::remove_workspace_artifacts(&self.paths.user_data, worktree_id);
         self.reload_workspaces();
         self.sync();
         Ok(())

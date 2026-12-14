@@ -198,9 +198,11 @@ pub(crate) fn start(app: &mut App, runtime: &tokio::runtime::Runtime) {
 
 fn set_apps(page: &mut McpAppsPage, apps: Result<Vec<aiden_mcp_server::AidenMcpAppProjection>, String>) {
     match apps {
-        // `aiden-mcp:list-apps` leaves revoked apps out.
+        // `remote:mcpListApps` leaves revoked apps out and orders newest first.
         Ok(apps) => {
-            page.apps = apps.into_iter().filter(|app| app.revoked_at.is_none()).collect();
+            let mut live: Vec<_> = apps.into_iter().filter(|app| app.revoked_at.is_none()).collect();
+            live.sort_by_key(|entry| std::cmp::Reverse(entry.created_at));
+            page.apps = live;
             page.apps_error = false;
         }
         Err(_) => page.apps_error = true,
@@ -247,11 +249,20 @@ impl McpAppsPageHost for App {
     }
 
     fn mcp_apps_issue(&mut self, name: &str, access: AidenMcpAccessLevel) -> Result<IssuedAidenMcpApp, String> {
+        let access_str = match access {
+            AidenMcpAccessLevel::Read => "read",
+            AidenMcpAccessLevel::Supervised => "supervised",
+        };
+        let parsed = aiden_mcp_server::parse_aiden_mcp_app_input(&serde_json::json!({
+            "name": name,
+            "access": access_str,
+        }))?;
         let host = ensure_host(self)?;
-        block_on(self, host.issue_app(name, access))?
+        block_on(self, host.issue_app(&parsed.name, parsed.access))?
     }
 
     fn mcp_apps_revoke(&mut self, app_id: &str) -> Result<bool, String> {
+        aiden_mcp_server::validate_aiden_mcp_app_id(app_id)?;
         let host = ensure_host(self)?;
         block_on(self, host.revoke_app(app_id))?
     }

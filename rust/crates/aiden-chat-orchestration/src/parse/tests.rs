@@ -193,16 +193,17 @@ fn text_attachments_are_bounded_and_an_unknown_kind_is_refused() {
 }
 
 #[test]
-fn browser_grabbed_elements_are_empty_or_refused() {
+fn browser_grabbed_elements_are_empty_or_validated() {
     let empty =
         append(json!({ "role": "user", "content": "hi", "grabbedElements": [] }), json!({ "turnId": "turn-1" }))
             .expect("an empty default is dropped");
     assert_eq!(empty.content, "hi");
-    let populated = append(
+    assert!(empty.grabbed_elements.is_none());
+    let incomplete = append(
         json!({ "role": "user", "content": "hi", "grabbedElements": [{ "id": "grab_1" }] }),
         json!({ "turnId": "turn-1" }),
     );
-    assert_eq!(populated.expect_err("refused").message, "Grabbed elements are not available in this build.");
+    assert_eq!(incomplete.expect_err("refused").message, "Unsupported grabbed element schema version.");
     let malformed =
         append(json!({ "role": "user", "content": "hi", "grabbedElements": "nope" }), json!({ "turnId": "turn-1" }));
     assert_eq!(malformed.expect_err("refused").message, "Invalid grabbedElements.");

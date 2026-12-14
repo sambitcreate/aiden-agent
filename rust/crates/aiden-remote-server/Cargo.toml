@@ -7,10 +7,14 @@ publish.workspace = true
 description = "tokio + hyper 1 + tokio-rustls LAN listener, router, auth and revocation fence, ETag/gzip and the SSE cursor pump."
 
 [dependencies]
+# `/server` peerRoutes LAN `addresses` (TS `peerLanInterfaceAddresses(os.networkInterfaces())`).
+if-addrs.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-config.workspace = true
 aiden-approvals.workspace = true
+aiden-artifacts.workspace = true
+aiden-browser.workspace = true
 aiden-memory.workspace = true
 aiden-providers.workspace = true
 aiden-chats.workspace = true

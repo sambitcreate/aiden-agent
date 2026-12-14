@@ -109,7 +109,11 @@ fn streaming_draft_renders_in_tool_row_and_yields_to_presented_visual() {
     host.snapshot.streaming_html_placements.insert("media-live".to_owned(), "call-render".to_owned());
     host.snapshot.streaming_html_drafts.insert(
         "call-render".to_owned(),
-        HtmlVisualDraft { src: format!("aiden-genui://preview/{}", "d".repeat(64)), title: Some("Chart".to_owned()) },
+        HtmlVisualDraft {
+            src: format!("aiden-genui://preview/{}", "d".repeat(64)),
+            title: Some("Chart".to_owned()),
+            wide: false,
+        },
     );
 
     let mut h = mount(host);
@@ -345,4 +349,86 @@ fn remote_chat_draws_native_visual_as_text_with_nothing_to_press_inside() {
     assert!(h.by_key("aiden-ui-ui-remote-line-3").is_none());
     assert!(h.by_role("button", "Approve").is_none());
     assert!(h.by_role("button", "Copy Revenue as text").is_some());
+}
+
+/// ts: a native visual offers Keep in Artifacts from its caption menu only once settled in a chat that can keep it
+#[test]
+fn native_visual_offers_keep_in_artifacts_from_caption_menu_only_once_settled_in_keepable_chat() {
+    let saved_msgs = messages(json!([{
+        "id": "m-1",
+        "role": "assistant",
+        "content": "Board.",
+        "createdAt": 1,
+        "uiVisuals": [native_visual_json()]
+    }]));
+
+    // Without a workspace to keep it in (a Bot, the Assistant, a remote chat), Copy stays the only action.
+    let plain = mount(FakeHost::new("chat-plain", saved_msgs.clone()));
+    assert!(plain.by_role("button", "Copy Board as text").is_some());
+    assert!(plain.by_role("button", "Actions for Board").is_none());
+
+    // A visual still streaming has no saved reply to keep it from.
+    let mut live_host = FakeHost::new("chat-live", Vec::new());
+    live_host.snapshot.keep_visual_chat_id = Some("chat-live".to_owned());
+    live_host.snapshot.streaming_text = Some("Board.".to_owned());
+    live_host.snapshot.streaming_ui_visuals = vec![native_visual()];
+    live_host.snapshot.timeline = Some(timeline(json!({
+        "version": 3,
+        "generationId": "g",
+        "status": "running",
+        "startedAt": 1,
+        "steps": [tool_step("tool-1", "call-ui", "render_ui", 0)]
+    })));
+    let live = mount(live_host);
+    assert!(live.by_role("button", "Copy Board as text").is_some());
+    assert!(live.by_role("button", "Actions for Board").is_none());
+
+    // Once settled in a chat that can keep it, the caption menu offers Copy as text + Keep in Artifacts.
+    let mut keepable = FakeHost::new("chat-saved", saved_msgs);
+    keepable.snapshot.keep_visual_chat_id = Some("chat-saved".to_owned());
+    let mut h = mount(keepable);
+    assert!(h.by_role("button", "Actions for Board").is_some());
+    assert!(h.by_role("button", "Copy Board as text").is_none());
+    press(&mut h, "Actions for Board");
+    h.settle();
+    assert!(h.by_role("menu", "Actions for Board").is_some());
+    assert!(h.by_role("menuitem", "Copy as text").is_some(), "the visual's own action stays in the menu");
+    let keep_item = h.by_role("menuitem", "Keep in Artifacts").expect("Keep in Artifacts menuitem");
+    h.click_node(&keep_item);
+    h.settle();
+    assert!(
+        h.elements().iter().any(|e| e.text.as_deref() == Some("Kept in Artifacts.")),
+        "expected Kept in Artifacts. feedback"
+    );
+    assert_eq!(h.state().kept_visuals, vec![("chat-saved".to_owned(), "m-1".to_owned(), "ui-board".to_owned())]);
+}
+
+/// ts: a refused keep tells the person why without the IPC wrapper
+#[test]
+fn refused_keep_tells_person_why_without_ipc_wrapper() {
+    let saved_msgs = messages(json!([{
+        "id": "m-1",
+        "role": "assistant",
+        "content": "Board.",
+        "createdAt": 1,
+        "uiVisuals": [native_visual_json()]
+    }]));
+    let mut host = FakeHost::new("chat-saved", saved_msgs);
+    host.snapshot.keep_visual_chat_id = Some("chat-saved".to_owned());
+    host.keep_visual_error = Some(
+        "Error invoking remote method 'workspaces:artifacts:keepVisual': Error: This workspace already has 20 artifacts."
+            .to_owned(),
+    );
+    let mut h = mount(host);
+    press(&mut h, "Actions for Board");
+    h.settle();
+    let keep_item = h.by_role("menuitem", "Keep in Artifacts").expect("Keep in Artifacts menuitem");
+    h.click_node(&keep_item);
+    h.settle();
+    let texts: Vec<String> = h.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|t| t == "This workspace already has 20 artifacts."),
+        "expected clean refusal reason without IPC wrapper, got: {texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t.contains("Error invoking remote method")), "IPC wrapper leaked: {texts:?}");
 }

@@ -19,7 +19,36 @@ use crate::ui::{ExpandedImage, ImageContextMenu};
 /// `VISUAL_SNAPSHOT_ID_PREFIX` (`renderer/shared/visual-snapshots.ts`).
 pub const VISUAL_SNAPSHOT_ID_PREFIX: &str = "visual-snapshot_";
 /// `GRABBED_ELEMENT_THUMBNAIL_ID_PREFIX`: grab thumbnails show on their chips, not here.
-pub const GRABBED_ELEMENT_THUMBNAIL_ID_PREFIX: &str = "grabbed-element-";
+pub const GRABBED_ELEMENT_THUMBNAIL_ID_PREFIX: &str =
+    aiden_shared::browser_element_grab::GRABBED_ELEMENT_THUMBNAIL_PREFIX;
+
+/// Partitioned visible message attachments (`partitionMessageAttachments`), omitting linked
+/// `grab-thumb_*` thumbnails that belong to grabbed-element chips.
+#[derive(Debug, Clone)]
+pub struct PartitionedAttachments<'a> {
+    /// Inline image attachments.
+    pub images: Vec<&'a Attachment>,
+    /// Non-inline file attachments.
+    pub files: Vec<&'a Attachment>,
+}
+
+/// `partitionMessageAttachments`: splits attachments into inline images vs file cards while
+/// omitting grabbed-element thumbnails (`grab-thumb_*`).
+pub fn partition_message_attachments(attachments: &[Attachment]) -> PartitionedAttachments<'_> {
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+    for a in attachments {
+        if aiden_shared::browser_element_grab::is_grabbed_element_thumbnail_id(&a.id) {
+            continue;
+        }
+        if shows_inline(a) {
+            images.push(a);
+        } else {
+            files.push(a);
+        }
+    }
+    PartitionedAttachments { images, files }
+}
 
 /// `resolveAttachmentPreviewTrigger` (`renderer/components/message-attachments.tsx`):
 /// returns the original trigger key when it is still mounted, or falls back to the mounted
@@ -143,8 +172,10 @@ pub fn view<H: TranscriptHost + 'static>(
     image_chat: Option<&str>,
     theme: &MarkdownTheme,
 ) -> Option<El> {
-    let visible: Vec<&Attachment> =
-        attachments.iter().filter(|a| !a.id.starts_with(GRABBED_ELEMENT_THUMBNAIL_ID_PREFIX)).collect();
+    let visible: Vec<&Attachment> = attachments
+        .iter()
+        .filter(|a| !aiden_shared::browser_element_grab::is_grabbed_element_thumbnail_id(&a.id))
+        .collect();
     if visible.is_empty() {
         return None;
     }
@@ -206,8 +237,9 @@ pub fn view<H: TranscriptHost + 'static>(
                 {
                     trigger = trigger.child(el().key(anchor_key).absolute(ctx.x, ctx.y).size(0.0, 0.0));
                 }
-                match image_chat.filter(|_| !user) {
-                    // `AssistantImage`: the image, then a caption row with its name and actions.
+                // `AssistantImage`: the image, then a caption row with its name, Expand, and
+                // Copy and Save only for a chat this computer stores (`imageActions`).
+                match (!user).then_some(image_chat) {
                     Some(chat_id) => {
                         let t = &theme.ty;
                         let expand_view = full_view.clone();
@@ -236,30 +268,36 @@ pub fn view<H: TranscriptHost + 'static>(
                                     .grow(1.0)
                                     .min_w(0.0),
                             )
-                            .child(caption_action::<H>(
-                                format!("{item_key}-copy"),
-                                "Copy",
-                                &aiden_icons::lucide::COPY,
-                                chat_id,
-                                &a.id,
-                                ImageAction::Copy,
-                                theme,
-                            ))
-                            .child(caption_action::<H>(
-                                format!("{item_key}-save"),
-                                "Save",
-                                &aiden_icons::lucide::DOWNLOAD,
-                                chat_id,
-                                &a.id,
-                                ImageAction::SaveToDownloads,
-                                theme,
-                            ))
-                            .child(expand_btn);
+                            .child(expand_btn)
+                            .children(chat_id.map(|chat_id| {
+                                caption_action::<H>(
+                                    format!("{item_key}-copy"),
+                                    "Copy",
+                                    &aiden_icons::lucide::COPY,
+                                    chat_id,
+                                    &a.id,
+                                    ImageAction::Copy,
+                                    theme,
+                                )
+                            }))
+                            .children(chat_id.map(|chat_id| {
+                                caption_action::<H>(
+                                    format!("{item_key}-save"),
+                                    "Save",
+                                    &aiden_icons::lucide::DOWNLOAD,
+                                    chat_id,
+                                    &a.id,
+                                    ImageAction::SaveToDownloads,
+                                    theme,
+                                )
+                            }));
                         images = images.child(
+                            // `min-w-[min(100%,9rem)]`: a tiny image still gets room for its
+                            // name and actions.
                             col()
                                 .key(format!("{item_key}-figure"))
                                 .hover_group()
-                                .min_w(0.0)
+                                .min_w(144.0)
                                 .child(trigger)
                                 .child(caption),
                         );

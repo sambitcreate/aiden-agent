@@ -221,3 +221,226 @@ fn parse_params_keeps_bounded_generation_selectors_and_creates_empty_authoritati
         assert_eq!(parsed.chat_id, "c1");
     }
 }
+
+const TINY_PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+const TINY_PNG_BYTES: f64 = 70.0;
+
+fn valid_grabbed_element(id: &str, with_thumb: bool) -> aiden_shared::browser_element_grab::GrabbedElementContextV1 {
+    use aiden_shared::browser_element_grab::{
+        GRABBED_ELEMENT_SCHEMA_VERSION, GrabbedElementBoundingBox, GrabbedElementContextV1, GrabbedElementFramework,
+        grabbed_element_thumbnail_id,
+    };
+    GrabbedElementContextV1 {
+        version: GRABBED_ELEMENT_SCHEMA_VERSION,
+        id: id.to_owned(),
+        label: "<HeroBanner />".to_owned(),
+        framework: GrabbedElementFramework::React,
+        component_name: Some("HeroBanner".to_owned()),
+        component_stack: None,
+        source: None,
+        props: None,
+        tag_name: "section".to_owned(),
+        selector: "main > section.hero".to_owned(),
+        role: None,
+        accessible_name: None,
+        html_snippet: r#"<section class="hero"></section>"#.to_owned(),
+        text_preview: None,
+        attributes: None,
+        computed_styles: None,
+        bounding_box: GrabbedElementBoundingBox { x: 0.0, y: 0.0, width: 320.0, height: 120.0 },
+        page_url: "http://localhost:3000/".to_owned(),
+        page_title: None,
+        viewport: None,
+        in_iframe: None,
+        thumbnail_attachment_id: with_thumb.then(|| grabbed_element_thumbnail_id(id).unwrap()),
+        captured_at: 1_700_000_000_000.0,
+    }
+}
+
+/// ts: parseChatAppend validates grabbedElements strictly, clears dangling thumbnails, and counts retained bytes
+#[test]
+fn parse_chat_append_validates_grabbed_elements_strictly_clears_dangling_thumbnails_and_counts_retained_bytes() {
+    use aiden_chat_orchestration::parse::parse_chat_append;
+    use aiden_shared::browser_element_grab::{grabbed_element_thumbnail_id, grabbed_elements_representation_bytes};
+
+    let element = valid_grabbed_element("grab_1", true);
+    let element_val = element.to_aiden_value();
+    let thumb_attachment = json!({
+        "id": grabbed_element_thumbnail_id(&element.id).unwrap(),
+        "name": "HeroBanner.png",
+        "mimeType": "image/png",
+        "kind": "image",
+        "size": TINY_PNG_BYTES,
+        "data": TINY_PNG_BASE64,
+    });
+
+    let with_thumb = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({ "role": "user", "content": "", "attachments": [thumb_attachment.clone()], "grabbedElements": [element_val.clone()] })),
+        Some(&json!({ "turnId": "turn-1" })),
+    )
+    .unwrap();
+    assert_eq!(with_thumb.grabbed_elements, Some(vec![element.clone()]));
+
+    let without_grab = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({ "role": "user", "content": "", "attachments": [thumb_attachment] })),
+        Some(&json!({ "turnId": "turn-1" })),
+    )
+    .unwrap();
+    assert_eq!(
+        with_thumb.retained_bytes - without_grab.retained_bytes,
+        grabbed_elements_representation_bytes(std::slice::from_ref(&element)) as f64
+    );
+
+    // Dangling thumbnailAttachmentId (no matching image attachment) is cleared cleanly.
+    let dangling = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({ "role": "user", "content": "Explain this", "grabbedElements": [element_val.clone()] })),
+        Some(&json!({ "turnId": "turn-2" })),
+    )
+    .unwrap();
+    assert_eq!(dangling.grabbed_elements.as_ref().map(Vec::len), Some(1));
+    assert_eq!(dangling.grabbed_elements.as_ref().unwrap()[0].thumbnail_attachment_id, None);
+
+    // Strict append mode rejects extra keys, wrong thumbnail id, duplicates, and >10 items.
+    let mut with_extra = element_val.clone();
+    with_extra.as_object_mut().unwrap().insert("extraKey", Value::Bool(true));
+    let err = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({ "role": "user", "content": "hi", "grabbedElements": [with_extra] })),
+        Some(&json!({ "turnId": "turn-3" })),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("Invalid grabbed element field"), "{err}");
+
+    let mut wrong_thumb = element_val.clone();
+    wrong_thumb.as_object_mut().unwrap().insert("thumbnailAttachmentId", Value::from("grab-thumb_other"));
+    let err = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({ "role": "user", "content": "hi", "grabbedElements": [wrong_thumb] })),
+        Some(&json!({ "turnId": "turn-4" })),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("thumbnailAttachmentId"), "{err}");
+
+    let err = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({ "role": "user", "content": "hi", "grabbedElements": [element_val.clone(), element_val] })),
+        Some(&json!({ "turnId": "turn-5" })),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("Duplicate grabbed element id"), "{err}");
+
+    let eleven: Vec<Value> =
+        (0..11).map(|i| valid_grabbed_element(&format!("el_{i}"), false).to_aiden_value()).collect();
+    let err = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({ "role": "user", "content": "hi", "grabbedElements": eleven })),
+        Some(&json!({ "turnId": "turn-6" })),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("Too many grabbed elements"), "{err}");
+}
+
+/// ts: parseChatFirstMessage allows empty content when grabbedElements are attached
+#[test]
+fn parse_chat_first_message_allows_empty_content_when_grabbed_elements_are_attached() {
+    use aiden_chat_orchestration::parse::parse_chat_first_message;
+
+    let element = valid_grabbed_element("grab_1", false);
+    let parsed = parse_chat_first_message(Some(&json!({
+        "draftId": "11111111-1111-4111-8111-111111111111",
+        "workspaceId": "workspace-1",
+        "turnId": "turn-grab-1",
+        "message": { "role": "user", "content": "   ", "grabbedElements": [element.to_aiden_value()] },
+    })))
+    .unwrap();
+    assert_eq!(parsed.append.grabbed_elements, Some(vec![element]));
+
+    let err = parse_chat_first_message(Some(&json!({
+        "draftId": "11111111-1111-4111-8111-111111111111",
+        "workspaceId": "workspace-1",
+        "turnId": "turn-grab-2",
+        "message": { "role": "user", "content": "   ", "grabbedElements": [] },
+    })))
+    .unwrap_err();
+    assert!(err.message.contains("Add a message or attachment"), "{err}");
+}
+
+/// ts: materializeGrabbedElementDraft output passes strict parseChatAppend and parseChatFirstMessage validation
+#[test]
+fn materialize_grabbed_element_draft_output_passes_strict_parse_chat_append_and_parse_chat_first_message_validation() {
+    use aiden_chat_orchestration::parse::{parse_chat_append, parse_chat_first_message};
+    use aiden_shared::browser_element_grab::{
+        GrabbedElementCapture, GrabbedElementThumbnail, grabbed_element_thumbnail_id, materialize_grabbed_element_draft,
+    };
+
+    let element = valid_grabbed_element("el_draft_wire", false);
+    let draft = materialize_grabbed_element_draft(
+        &GrabbedElementCapture {
+            element,
+            thumbnail: Some(GrabbedElementThumbnail {
+                data: TINY_PNG_BASE64.to_owned(),
+                mime_type: "image/png".to_owned(),
+                width: 1,
+                height: 1,
+            }),
+            keep_active: None,
+        },
+        &[],
+        &[],
+    );
+    assert!(draft.accepted);
+    assert_eq!(draft.attachments.len(), 1);
+
+    let attachments_json: Vec<Value> = draft
+        .attachments
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "name": a.name.as_str(),
+                "mimeType": a.mime_type,
+                "kind": "image",
+                "size": a.size,
+                "data": a.data,
+            })
+        })
+        .collect();
+    let elements_json: Vec<Value> = draft.elements.iter().map(|e| e.to_aiden_value()).collect();
+
+    let appended = parse_chat_append(
+        Some(&json!("chat-1")),
+        Some(&json!({
+            "role": "user",
+            "content": "Tighten padding",
+            "attachments": attachments_json.clone(),
+            "grabbedElements": elements_json.clone(),
+        })),
+        Some(&json!({ "turnId": "turn-draft-wire" })),
+    )
+    .unwrap();
+    assert_eq!(appended.attachments.as_ref().map(Vec::len), Some(1));
+    assert_eq!(appended.grabbed_elements.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        appended.grabbed_elements.as_ref().unwrap()[0].thumbnail_attachment_id.as_deref(),
+        Some(grabbed_element_thumbnail_id("el_draft_wire").unwrap().as_str())
+    );
+
+    let first = parse_chat_first_message(Some(&json!({
+        "draftId": "22222222-2222-4222-8222-222222222222",
+        "workspaceId": "workspace-1",
+        "turnId": "turn-draft-first",
+        "message": {
+            "role": "user",
+            "content": "",
+            "attachments": attachments_json,
+            "grabbedElements": elements_json,
+        },
+    })))
+    .unwrap();
+    assert_eq!(first.append.attachments.as_ref().map(Vec::len), Some(1));
+    assert_eq!(first.append.grabbed_elements.as_ref().map(Vec::len), Some(1));
+}

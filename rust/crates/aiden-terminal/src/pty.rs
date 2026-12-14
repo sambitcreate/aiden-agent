@@ -69,7 +69,15 @@ struct SharedSession {
     foreground_candidate: Option<String>,
     /// The PTY's terminal device (`/dev/ttys003`, `/dev/pts/3`), once found.
     tty: Option<String>,
+    /// The last [`OUTPUT_TAIL_CHARS`] characters of decoded output, for the browser's
+    /// printed-server discovery (`observeTerminalOutput`).
+    output_tail: String,
+    /// Characters ever appended to `output_tail`.
+    output_total: u64,
 }
+
+/// How much decoded PTY output a session keeps for observers (`tail.slice(-8_192)`).
+pub const OUTPUT_TAIL_CHARS: usize = 8_192;
 
 /// One running local PTY session with its own `VtScreen`.
 pub struct LocalPty {
@@ -165,6 +173,8 @@ impl LocalPty {
             revision: initial_revision,
             foreground: None,
             foreground_candidate: None,
+            output_tail: String::new(),
+            output_total: 0,
             tty: None,
         }));
         // `script(1)` runs `/bin/sh` itself on non-macOS, so it must not pick up a user `$SHELL`
@@ -296,6 +306,19 @@ impl LocalPty {
         }
     }
 
+    /// Output decoded since `seen` (a previous call's running count), at most the kept tail, and
+    /// the new running count. `None` when nothing new arrived.
+    pub fn output_since(&self, seen: u64) -> Option<(String, u64)> {
+        let guard = lock(&self.shared);
+        if guard.output_total == seen {
+            return None;
+        }
+        let fresh = usize::try_from(guard.output_total.saturating_sub(seen)).unwrap_or(usize::MAX);
+        let kept = guard.output_tail.chars().count();
+        let text: String = guard.output_tail.chars().skip(kept.saturating_sub(fresh)).collect();
+        Some((text, guard.output_total))
+    }
+
     pub fn revision(&self) -> u64 {
         lock(&self.shared).revision
     }
@@ -381,6 +404,20 @@ impl LocalPty {
     /// [`Self::check_foreground_command_now`] under its older name.
     pub fn poll_foreground_command(&mut self) -> Option<String> {
         self.check_foreground_command_now()
+    }
+}
+
+/// Appends decoded output to the session's bounded tail.
+fn append_output_tail(session: &mut SharedSession, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    session.output_tail.push_str(text);
+    session.output_total += text.chars().count() as u64;
+    let kept = session.output_tail.chars().count();
+    if kept > OUTPUT_TAIL_CHARS {
+        let cut = session.output_tail.char_indices().nth(kept - OUTPUT_TAIL_CHARS).map_or(0, |(i, _)| i);
+        session.output_tail.drain(..cut);
     }
 }
 
@@ -523,6 +560,7 @@ impl Reader {
             let mut pending_control_seq = String::new();
             // The head of a character split across reads, decoded with the next read.
             let mut utf8_carry: Vec<u8> = Vec::new();
+            let mut output_carry: Vec<u8> = Vec::new();
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
@@ -542,8 +580,13 @@ impl Reader {
                             }
                         }
                         let now = clock.now_ms();
+                        output_carry.extend_from_slice(bytes);
+                        let whole = output_carry.len() - incomplete_utf8_tail(&output_carry);
+                        let decoded = String::from_utf8_lossy(&output_carry[..whole]).into_owned();
+                        output_carry.drain(..whole);
                         let (replies, sync_open) = {
                             let mut guard = lock(&shared);
+                            append_output_tail(&mut guard, &decoded);
                             guard.screen.write_bytes(bytes, now);
                             guard.revision += 1;
                             (guard.screen.take_responses(), guard.screen.sync_deadline_ms().is_some())

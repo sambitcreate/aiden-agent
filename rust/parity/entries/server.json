@@ -24,7 +24,8 @@
     "status": "ported",
     "reason": "Every v0.1-v0.3 case ported and green against the real router (aiden_remote_router): capabilities/features budget and negotiation, workspaces/browser, files, Git, schedules+notifications, approvals and schedule/approval cards (offered while stream approvals or host runs are wired, as TS scheduleCardsWired/approvalCardsWired), providers, host feed phone rule and post-open revocation fence (live feed answers the fence error, never a 200), phone run subset (runs:observe/runs:control advertised and negotiable where host runs are wired), /runs/* per-chat grants and automation schedule:write, chat progress/agents/controls, background jobs, new worktree, continue-in-new-chat, context pressure, triage, skills. Remaining exclusions: desktop-to-desktop host routes (v0.4 peers), revision-71 saved pages (v0.4 artifacts), Bot/simulator routes (v0.5).",
     "rust": [
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v04.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -117,16 +118,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "a desktop controller is told about, negotiates and reaches the host routes",
-        "reason": "v0.4 peers: desktop-to-desktop host routes and route trust (remote.md section 7, v0.4)",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "a desktop without the grants is refused on every host route",
-        "reason": "v0.4 peers: desktop-to-desktop host routes and route trust (remote.md section 7, v0.4)",
-        "milestone": "v0.4"
-      },
-      {
         "title": "a device opts into Bot session cards with bot:cards, and only then is served them",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
@@ -188,11 +179,6 @@
       },
       {
         "title": "access routes negotiate only when wired and require every grant plus an idempotency key",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "attachments:raw is offered with uploads, and a holder uploads a picture as raw bytes to chats and Bots",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
       },
@@ -348,11 +334,6 @@
         "milestone": "v0.5"
       },
       {
-        "title": "route trust is disclosed only after desktop authentication",
-        "reason": "v0.4 peers: desktop-to-desktop host routes and route trust (remote.md section 7, v0.4)",
-        "milestone": "v0.4"
-      },
-      {
         "title": "simulator routes require a desktop holding simulator control",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
@@ -408,9 +389,9 @@
         "reason": "Needs background-job routes (v0.3 host parity) and simulator control negotiation, which plan section 10 puts in v0.5 (\"simulators\"); neither grant is served by aiden-remote-server yet."
       },
       {
-        "title": "revision 71: a workspace's saved pages list by name and open as sandboxed snapshots, never by path",
-        "milestone": "v0.4",
-        "reason": "Saved pages are the workspace artifact store (main/services/workspace-artifacts/*, every row later/pending) behind AidenRemoteWorkspaceArtifactService; plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses.\""
+        "title": "attachments:raw is offered with uploads, and a holder uploads a picture as raw bytes to chats and Bots",
+        "milestone": "v0.5",
+        "reason": "v0.5 Bots and media over Remote: the case needs the Bot session upload route (remote.md section 7, v0.5). Its chat half is served now (attachments:raw offered while chat uploads are wired, raw bytes on POST /chats/{id}/attachments with the same 403/400/411/413/415 checks) and Rust-only tested in rust/crates/aiden-remote-server/tests/parity/raw_chat_uploads.rs (Fix-peers)."
       }
     ]
   },
@@ -425,7 +406,8 @@
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_service.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_access_service.rs",
-      "rust/apps/aiden-server/tests/server/remote_service.rs"
+      "rust/apps/aiden-server/tests/server/remote_service.rs",
+      "rust/crates/aiden-peer/tests/parity/aiden_remote_service_peer_routes.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -436,11 +418,6 @@
         "title": "Bot-only roots do not contribute to the phone-folder settings count",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
-      },
-      {
-        "title": "identity reads and healthy LAN wake do not await optional Tailscale ${stalledStage}",
-        "milestone": "v0.4",
-        "reason": "The case reads /server.peerRoutes through PeerHostRegistry/PeerHostManager and the peer transport; plan section 10 puts peers in v0.4 (\"peers, subagents, child chats, codemod, browser, artifacts, Computer Use\"), so the alternate-route cache and its wake probe land with the peer client."
       }
     ]
   }

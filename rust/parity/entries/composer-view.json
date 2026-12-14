@@ -83,24 +83,9 @@
     ],
     "excludedCases": [
       {
-        "title": "a subagent's web search reaches the owner as a plain card with its whole request",
-        "reason": "subagent and helper approvals arrive with subagents (v0.4)",
-        "milestone": "v0.4"
-      },
-      {
         "title": "a Bot's card names the Bot, keeps its own Always, and notes how often it was allowed",
         "reason": "Bot approvals arrive with Bots (v0.5)",
         "milestone": "v0.5"
-      },
-      {
-        "title": "a helper's card is named for the helper and takes focus itself, so moving to it answers nothing",
-        "reason": "subagent and helper approvals arrive with subagents (v0.4)",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "a card that may only be allowed on another device shows its request and only Deny",
-        "reason": "allowing on another device needs paired peers (v0.4)",
-        "milestone": "v0.4"
       },
       {
         "title": "while Aiden Live is on an approval, the card says whether to speak or tap",
@@ -119,7 +104,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.1",
-    "status": "ported",
+    "status": "partial",
     "rust": [
       "rust/features/composer/tests/parity/composer_attachments_mounted.rs"
     ],
@@ -208,27 +193,13 @@
         "title": "a send carries the error entry with its log lines in Design elements.txt",
         "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",
         "milestone": "v0.6"
-      },
-      {
-        "title": "mounted Composer for a remote chat offers no local attachment or workspace surface and sends plain text",
-        "milestone": "v0.4",
-        "reason": "A \"remote chat\" in this composer is a chat on another Aiden host opened through renderer/lib/hosts (HostChatAdapter over shared/peer-host and peer-operation, composerSurfacesFor(HostChatCapability)), i.e. a paired-computer peer chat, not the desktop-hosted Remote that phones drive. Plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, ...\""
-      },
-      {
-        "title": "mounted Composer reads this Mac's skills only for a local chat, and a remote chat's from its host",
-        "milestone": "v0.4",
-        "reason": "A \"remote chat\" in this composer is a chat on another Aiden host opened through renderer/lib/hosts (HostChatAdapter over shared/peer-host and peer-operation, composerSurfacesFor(HostChatCapability)), i.e. a paired-computer peer chat, not the desktop-hosted Remote that phones drive. Plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, ...\""
-      },
-      {
-        "title": "a reopened remote chat's composer gets a message back only when the host refused it",
-        "milestone": "v0.4",
-        "reason": "A \"remote chat\" in this composer is a chat on another Aiden host opened through renderer/lib/hosts (HostChatAdapter over shared/peer-host and peer-operation, composerSurfacesFor(HostChatCapability)), i.e. a paired-computer peer chat, not the desktop-hosted Remote that phones drive. Plan section 10: \"v0.4 peers and delegation | Peers (aiden-peer, Paired computers, host chips), subagents, child chats, ...\""
       }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "fae13444c40a9a3219356799838862931fce05d51ab0fa33af4530deb51d8e1d"
-    }
+    },
+    "reason": "R-peers review: v0.4 case 'a reopened remote chat's composer gets a message back only when the host refused it' decides refused-vs-accepted in the test (mark_submission/settle_submission called by hand, no production remoteComposerActions), so it proves only the test's own branch."
   },
   {
     "ts": "renderer/components/composer-edit-last.test.tsx",

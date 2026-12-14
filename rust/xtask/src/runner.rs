@@ -121,7 +121,7 @@ pub fn run(repo: &Repo, profile: &str, crates: &[String], force_fallback: bool) 
         let mut cmd = Command::new("cargo");
         cmd.current_dir(repo.rust()).args(["nextest", "run", "--locked", "--profile", profile, "--no-tests=pass"]);
         if crates.is_empty() {
-            cmd.arg("--workspace");
+            cmd.args(["--workspace", "--exclude", "aiden-browser-engine"]);
         }
         for c in crates {
             cmd.args(["-p", c]);
@@ -131,7 +131,7 @@ pub fn run(repo: &Repo, profile: &str, crates: &[String], force_fallback: bool) 
     }
     let (packages, target) = metadata(repo)?;
     let selected: Vec<&Package> = if crates.is_empty() {
-        packages.iter().collect()
+        packages.iter().filter(|p| p.name != "aiden-browser-engine").collect()
     } else {
         let mut out = Vec::new();
         for c in crates {

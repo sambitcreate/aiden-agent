@@ -1,0 +1,48 @@
+[package]
+name = "aiden-subagents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Subagent core runtime: contracts, capability profiles, authority/approvals/escalation v2, run stores (v1/v2 + migration), transcripts, event projector, nesting, model selection/verification, custom agents, forked context, child runtime, supervisor, background lifecycle/coordinator/notices, control IPC/main/v2, notifications and health metrics."
+
+[dependencies]
+aiden-agent-runtime.workspace = true
+aiden-agent-core.workspace = true
+aiden-analytics.workspace = true
+aiden-approvals.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-generation-core.workspace = true
+aiden-json.workspace = true
+aiden-pi-ai.workspace = true
+aiden-provider-prefs.workspace = true
+aiden-providers.workspace = true
+aiden-shared.workspace = true
+aiden-tools.workspace = true
+aiden-worktrees = { path = "../aiden-worktrees" }
+base64.workspace = true
+fancy-regex.workspace = true
+hmac.workspace = true
+icu_normalizer.workspace = true
+indexmap.workspace = true
+jsonschema.workspace = true
+regex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

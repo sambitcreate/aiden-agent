@@ -12,10 +12,15 @@
 #![forbid(unsafe_code)]
 
 mod card;
+pub mod computer_use_access;
 pub mod fake;
+pub mod form_fill;
 pub mod hook_proposal;
 mod reply;
 pub mod schedule;
+pub mod subagent;
+
+use std::collections::BTreeSet;
 
 use aiden_approvals::card_model::{ApprovalCardSource, CardPreview, CommandReading};
 use aiden_composer_core::keys::ShortcutTarget;
@@ -27,6 +32,15 @@ pub use aiden_approvals::card_model::ApprovalStatus;
 pub use card::{
     APPROVAL_ARRIVAL_MS, CARD_KEY, approval_keys, approval_meta, approval_status_text, remember_scope_hint, reveal,
     status_line, view, view_with,
+};
+pub use computer_use_access::{
+    COMPUTER_USE_ALWAYS_ALLOW_HINT, COMPUTER_USE_RESTART_NOTE, ComputerUseHostKind, ComputerUseReadinessState,
+    computer_use_access_card, computer_use_continue_callout, computer_use_permission_checklist,
+    is_computer_use_access_approval_details,
+};
+pub use form_fill::{
+    FormFillApprovalRow, FormFillApprovalState, FormFillBatchDetails, FormFillSkippedRow, form_fill_allow_label,
+    form_fill_approval_view, inspect_form_fill_approval,
 };
 pub use reply::{ApprovalReply, Decision, ReplyMachine, ReplyState};
 
@@ -114,6 +128,8 @@ pub struct CardUi {
     pub show_classifier_state: bool,
     /// Classifier approval: Questions disclosure expanded.
     pub show_classifier_questions: bool,
+    /// Form Fill approval: row order indices deselected by the user.
+    pub form_fill_excluded: BTreeSet<usize>,
 }
 
 /// Everything the approvals feature keeps for one chat footer.
@@ -211,6 +227,38 @@ pub trait ApprovalsHost: AppEnv + AppFeedback + AppOverlays {
     /// Sends a reply to the gate. The host answers later through [`ApprovalsState::settle`]; an
     /// "Allow in this workspace" rule is saved by the host (D22).
     fn send_decision(&mut self, reply: &ApprovalReply);
+    /// Sends a Form Fill approval reply with the user's deselected row order indices.
+    fn send_form_fill_decision(&mut self, reply: &ApprovalReply, _excluded_orders: &[usize]) {
+        self.send_decision(reply);
+    }
+    /// Whether this chat's Computer Use runs on this Mac (`Local`) or a remote host (`Remote`).
+    fn computer_use_host_kind(&self) -> ComputerUseHostKind {
+        ComputerUseHostKind::Local
+    }
+    /// Live local Computer Use readiness for the access approval card and Continue callout.
+    fn computer_use_readiness(&self) -> ComputerUseReadinessState {
+        ComputerUseReadinessState::Checking
+    }
+    /// Whether a manual readiness re-check is currently in flight.
+    fn computer_use_checking(&self) -> bool {
+        false
+    }
+    /// Re-check local Computer Use readiness ("Check again").
+    fn computer_use_check_again(&mut self) {}
+    /// Whether an "Open System Settings" permission request is in flight.
+    fn computer_use_requesting_permissions(&self) -> bool {
+        false
+    }
+    /// Last error from "Open System Settings", if any.
+    fn computer_use_permission_request_error(&self) -> Option<&str> {
+        None
+    }
+    /// Trigger macOS permission prompts / System Settings ("Open System Settings").
+    fn computer_use_request_permissions(&mut self) {}
+    /// Optional reason why the approval card cannot currently be answered.
+    fn approval_disabled_reason(&self) -> Option<&str> {
+        None
+    }
     /// Copies text to the clipboard.
     fn copy_text(&mut self, text: &str, tx: &mut rune::Tx) {
         tx.copy(text.to_owned());

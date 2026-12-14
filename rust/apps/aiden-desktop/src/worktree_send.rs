@@ -88,6 +88,8 @@ pub struct ActiveSend {
     pub attachments: Vec<aiden_protocol::chat::Attachment>,
     /// The explicitly chosen `$skill`, sent with the message.
     pub skill: Option<aiden_slash::core::SelectedSkillInvocation>,
+    /// NOTE O-browser5a: its grabbed browser elements (`grabbedElements`).
+    pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
     /// The request being made (a Use <branch> answer rewrites its settings).
     pub request: FirstMessageWorktreeRequest,
     /// What the view shows.
@@ -552,6 +554,7 @@ pub fn begin(s: &mut App, draft: &SubmittedDraft) -> Result<bool, String> {
             text: draft.text.clone(),
             attachments: draft.attachments.clone(),
             skill: draft.skill.clone(),
+            grabbed_elements: draft.grabbed_elements.clone(),
             request,
             view,
             rx: None,
@@ -701,20 +704,22 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
             s.shell.expanded.remove(&group);
         }
     }
-    let ActiveSend { text, attachments, skill, .. } = send;
+    let ActiveSend { text, attachments, skill, grabbed_elements, .. } = send;
     if let Err(error) = s.set_draft_git_mode(ChatDraftGitMode::Checkout) {
         // Still in New worktree mode, the send would start another worktree: the text returns to
         // the composer instead.
         s.composer.edit = TextEdit::new(&text);
         s.composer.attachments = attachments;
+        s.composer.grabbed_elements = grabbed_elements;
         s.toast_error_now(&error.to_string(), None);
         s.sync();
         return;
     }
-    if let Err(error) = s.send_message_with_skill(&text, attachments.clone(), skill) {
+    if let Err(error) = s.send_message_with_grabbed(&text, attachments.clone(), skill, &grabbed_elements) {
         // The send failed after the worktree was made: the text returns to the composer.
         s.composer.edit = TextEdit::new(&text);
         s.composer.attachments = attachments;
+        s.composer.grabbed_elements = grabbed_elements;
         s.toast_error_now(&error, None);
     }
     // The chat's workspace changed: its Git summary is read for the new folder.
@@ -732,6 +737,10 @@ pub fn decide(s: &mut App, decision: WorktreeSendDecision, tx: &mut Tx) {
             let Some(send) = s.worktree_sends.sends.remove(&key) else { return };
             s.composer.edit = TextEdit::new(&send.text);
             s.composer.attachments = send.attachments;
+            s.composer.grabbed_elements = aiden_feature_composer::grab::merge_failed_send_grabbed_elements(
+                &send.grabbed_elements,
+                &s.composer.grabbed_elements,
+            );
             record_cancel(s);
             s.sync();
             tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, false);
@@ -1034,7 +1043,10 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
         Ok(id)
     }
     fn remove_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.worker.stores.remove_workspace(workspace_id).map_err(|e| e.to_string())
+        self.worker.stores.remove_workspace(workspace_id).map_err(|e| e.to_string())?;
+        // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
+        crate::artifacts_ui::remove_workspace_artifacts(&self.worker.user_data, workspace_id);
+        Ok(())
     }
     fn rollback_worktree(&mut self, managed: &ManagedWorktree) -> Result<(), String> {
         aiden_worktrees::remove_worktree(

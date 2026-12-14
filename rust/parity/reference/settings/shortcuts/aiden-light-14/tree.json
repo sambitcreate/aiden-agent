@@ -115,6 +115,19 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Subagents",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Subagents",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
                       "role": "generic",
                       "name": "",
                       "states": [],
@@ -226,6 +239,19 @@
                         {
                           "role": "StaticText",
                           "name": "Scheduled tasks",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Computer Use",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Computer Use",
                           "states": [],
                           "children": []
                         }

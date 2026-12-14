@@ -427,7 +427,7 @@ jobs:
         run: rustup toolchain install
       - name: Check the parity ledger
         working-directory: rust
-        run: cargo xtask parity check --strict --milestone v0.3
+        run: cargo xtask parity check --strict --milestone v0.4
 
   rust-static:
     name: Rust static checks

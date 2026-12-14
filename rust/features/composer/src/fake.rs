@@ -45,6 +45,8 @@ pub struct FakeComposerHost {
     pub sent: Vec<(SubmittedDraft, SendMode)>,
     /// The next send fails with this reason.
     pub fail_next_send: Option<String>,
+    /// Every send the composer handed over, including ones that failed (`onSend` calls).
+    pub send_attempts: usize,
     /// When true, `send_deferred` records the draft and returns `None` until the test settles it.
     pub defer_next_send: bool,
     /// Attachments returned when `pick_files` is invoked (staged via `accept_attachments` respecting limits).
@@ -170,6 +172,12 @@ pub struct FakeComposerHost {
     pub sent_visualize: Vec<bool>,
     /// The mic (`None` hides it, like a host without voice input; the desktop always shows it).
     pub voice: Option<crate::ComposerVoiceInput>,
+    /// Optional explicit composer surfaces (`None` defaults to local surfaces honoring `slash_commands_enabled`).
+    pub surfaces: Option<crate::ComposerSurfaces>,
+    /// Optional remote host skill catalog (`hostSkills`).
+    pub host_skills: Option<crate::HostSkillCatalog>,
+    /// Scopes passed to `read_local_skills` during rendering (`__composerSkillScopes`).
+    pub local_skill_scopes: std::cell::RefCell<Vec<Option<String>>>,
 }
 
 impl std::fmt::Debug for FakeComposerHost {
@@ -192,6 +200,7 @@ impl Default for FakeComposerHost {
             reduced: false,
             sent: Vec::new(),
             fail_next_send: None,
+            send_attempts: 0,
             defer_next_send: false,
             next_picked_attachments: Vec::new(),
             pasted_images: 0,
@@ -254,6 +263,9 @@ impl Default for FakeComposerHost {
             until_goals: Vec::new(),
             sent_visualize: Vec::new(),
             voice: None,
+            surfaces: None,
+            host_skills: None,
+            local_skill_scopes: std::cell::RefCell::new(Vec::new()),
         }
     }
 }
@@ -320,6 +332,7 @@ impl ComposerHost for FakeComposerHost {
         &self.snap
     }
     fn send(&mut self, draft: SubmittedDraft, mode: SendMode) -> Result<(), String> {
+        self.send_attempts += 1;
         if let Some(reason) = self.fail_next_send.take() {
             return Err(reason);
         }
@@ -408,6 +421,20 @@ impl ComposerHost for FakeComposerHost {
     }
     fn skill_catalog(&self) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
         self.skills.clone()
+    }
+    fn surfaces(&self) -> crate::ComposerSurfaces {
+        self.surfaces.unwrap_or(crate::ComposerSurfaces {
+            attachments: true,
+            slash_commands: self.slash_commands_enabled,
+            local_context: true,
+        })
+    }
+    fn host_skills(&self) -> Option<crate::HostSkillCatalog> {
+        self.host_skills.clone()
+    }
+    fn read_local_skills(&self, workspace_id: Option<&str>) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
+        self.local_skill_scopes.borrow_mut().push(workspace_id.map(str::to_owned));
+        if workspace_id.is_some() { self.skills.clone() } else { Vec::new() }
     }
     fn cancel_compaction(&mut self) {
         self.compaction_cancels += 1;
@@ -499,8 +526,15 @@ impl ComposerHost for FakeComposerHost {
         self.queue_paused = paused;
         if !paused && !self.snap.is_generating && !self.snap.queued.is_empty() {
             let next = self.snap.queued.remove(0);
-            self.sent
-                .push((SubmittedDraft { text: next.text, attachments: next.attachments, skill: None }, SendMode::Send));
+            self.sent.push((
+                SubmittedDraft {
+                    text: next.text,
+                    attachments: next.attachments,
+                    skill: None,
+                    grabbed_elements: Vec::new(),
+                },
+                SendMode::Send,
+            ));
         }
     }
     fn begin_queued_edit(&mut self, id: &str) -> bool {
@@ -531,7 +565,12 @@ impl ComposerHost for FakeComposerHost {
         if let Some(pos) = self.snap.queued.iter().position(|m| m.id == id) {
             let item = self.snap.queued.remove(pos);
             self.sent.push((
-                SubmittedDraft { text: item.text, attachments: item.attachments, skill: None },
+                SubmittedDraft {
+                    text: item.text,
+                    attachments: item.attachments,
+                    skill: None,
+                    grabbed_elements: Vec::new(),
+                },
                 SendMode::Steer,
             ));
         }

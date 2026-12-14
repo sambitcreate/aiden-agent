@@ -180,6 +180,21 @@ pub fn check(ctx: &Context, options: &CheckOptions) -> Vec<Problem> {
         if file.port_of.is_empty() && !file.tests.is_empty() {
             problems.push(error(&file.path, "ts-title-without-port", "/// ts: titles need a //! port-of: header"));
         }
+        // One TS case per Rust test: several `/// ts:` titles stacked on one function hide
+        // condensed ports that drop most of the TS assertions.
+        let mut per_fn: HashMap<&str, usize> = HashMap::new();
+        for test in file.tests.iter().filter(|t| !t.function.is_empty()) {
+            *per_fn.entry(test.function.as_str()).or_default() += 1;
+        }
+        let mut stacked: Vec<(&str, usize)> = per_fn.into_iter().filter(|(_, n)| *n > 1).collect();
+        stacked.sort_unstable();
+        for (function, count) in stacked {
+            problems.push(error(
+                &file.path,
+                "stacked-ts-titles",
+                format!("fn {function} carries {count} `/// ts:` titles; port each TS case as its own test"),
+            ));
+        }
         for test in &file.tests {
             if !test.is_test {
                 problems.push(error(
@@ -317,7 +332,9 @@ fn check_entry(
         let mut dupes = BTreeSet::new();
         let mut once = BTreeSet::new();
         for t in &titles {
-            if t != DYNAMIC && !once.insert(t.as_str()) {
+            // A template title keeps `${...}` verbatim, so two loops that interpolate disjoint
+            // values spell the same text while their runtime titles differ.
+            if t != DYNAMIC && !t.contains("${") && !once.insert(t.as_str()) {
                 dupes.insert(t.as_str());
             }
         }

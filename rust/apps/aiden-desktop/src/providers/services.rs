@@ -50,6 +50,12 @@ use crate::app::{AppPaths, LaunchEnv, UiEvent, UiSender};
 use crate::providers::analytics::ConsentHandle;
 use crate::turns::generation::ProviderBook;
 
+/// In-flight interactive Google sign-in session for Antigravity.
+pub struct AntigravityAuthSession {
+    pub cancel: tokio_util::sync::CancellationToken,
+    pub manual_code_tx: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
+}
+
 /// The provider services one app run owns.
 #[derive(Clone)]
 pub struct ProviderServices {
@@ -80,6 +86,17 @@ pub struct ProviderServices {
     /// `saveProviderWithCredentialRotation` / `removeProviderWithCredentialCleanup`. Its listener is
     /// installed by [`crate::credential_snapshot::install`].
     pub credential_snapshot: Arc<aiden_config::credential_snapshot::PortableCredentialSnapshot>,
+    /// Managed ACP agent harness service for Google Antigravity (`main/services/acp/antigravity.ts`).
+    pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
+    /// Pi provider wrapper backed by `antigravity` (`createAcpHarnessProvider`).
+    pub antigravity_provider: Arc<aiden_acp::provider::AcpHarnessProvider>,
+    /// Google Antigravity's persisted discovered catalog (Pi `models.json` entry
+    /// `google-antigravity`, written by `refreshModels`' `publish({ persist })`).
+    pub antigravity_models: Arc<dyn aiden_providers::pi_models_store::ProviderCatalogStore>,
+    /// Active interactive Google sign-in session (cancel + manual callback fallback).
+    pub antigravity_auth: Arc<std::sync::Mutex<Option<Arc<AntigravityAuthSession>>>>,
+    /// Isolated per-chat scratch directories for folderless ACP turns (`scratch-directory.ts`).
+    pub acp_scratch: Arc<aiden_acp::scratch_directory::AcpScratchDirectories>,
 }
 
 impl std::fmt::Debug for ProviderServices {
@@ -258,7 +275,8 @@ impl ProviderServices {
             let owned = Arc::clone(&owned);
             Arc::new(move |id: &str| owned.provider_store(id))
         };
-        let listener_ui = ui;
+        let listener_ui = ui.clone();
+        let harness_ui = ui;
         let pi_models = registry.clone();
         let refresher = PiCatalogRefresher::new(PiCatalogRefresherDeps {
             models: registry,
@@ -314,6 +332,44 @@ impl ProviderServices {
                 Ok(reader_for_info.info_many(&source, ids))
             }),
         }));
+        let antigravity = Arc::new(aiden_acp::antigravity::AntigravityService::new(
+            paths.user_data.join("acp").join("antigravity"),
+            snapshot.clone(),
+            None,
+        ));
+        let antigravity_provider = antigravity.create_provider();
+        providers.attach_antigravity(Arc::clone(&antigravity_provider));
+        // `registerDesktopHarnessProviders`: the harness is a Pi provider like every built-in, so
+        // checkAuth, hydration, the post-sign-in refresh and "Update model catalogs" reach it.
+        if crate::providers::antigravity_enabled(snapshot.get("AIDEN_DISABLE_ANTIGRAVITY")) {
+            pi_models.set_provider(Arc::new(aiden_acp::provider::AcpCatalogProvider::new(Arc::clone(
+                &antigravity_provider,
+            ))));
+        }
+        // Launch refresh (`refreshModels` with `stored`, offline): restore the catalog the last
+        // discovery persisted, so a signed-in model stays selectable after a relaunch.
+        let antigravity_models = factory(aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID);
+        if let Ok(Some(stored)) = antigravity_models.read() {
+            antigravity_provider.restore_stored(&stored.models);
+        }
+        let antigravity_auth = Arc::new(std::sync::Mutex::new(None));
+        {
+            let ag_weak = Arc::downgrade(&antigravity);
+            let ui_sender = harness_ui;
+            antigravity.on_change(move || {
+                if let Some(ag) = ag_weak.upgrade() {
+                    ui_sender.send(UiEvent::Providers(crate::providers::Event::HarnessChanged(Box::new(
+                        ag.current_status(),
+                    ))));
+                }
+            });
+        }
+        let scratch_root = paths.user_data.join("acp-scratch");
+        let acp_scratch = Arc::new(aiden_acp::scratch_directory::AcpScratchDirectories::new(
+            move || scratch_root.clone(),
+            None,
+            None,
+        ));
         Self {
             key_store,
             pi_credentials,
@@ -333,6 +389,11 @@ impl ProviderServices {
                 analytics: None,
             },
             credential_snapshot: Arc::new(aiden_config::credential_snapshot::PortableCredentialSnapshot::new()),
+            antigravity,
+            antigravity_provider,
+            antigravity_models,
+            antigravity_auth,
+            acp_scratch,
         }
     }
 
@@ -345,6 +406,9 @@ impl ProviderServices {
     /// `hasKey`: a custom connection's key for its exact connection; for a built-in, Pi's
     /// `checkAuth` (a stored credential or Pi's environment API key).
     pub fn has_stored_key(&self, provider: &Provider) -> bool {
+        if provider.id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+            return self.antigravity.has_sign_in();
+        }
         if is_builtin(&provider.id) {
             return self.has_pi_credential(&provider.id) || self.env_api_key(&provider.id).is_some();
         }
@@ -354,6 +418,9 @@ impl ProviderServices {
     /// `canLogout`: Pi's store holds a credential for built-in `provider_id` (metadata only; no
     /// decryption, so listing never prompts for the Keychain).
     pub fn has_pi_credential(&self, provider_id: &str) -> bool {
+        if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
+            return self.antigravity.has_sign_in();
+        }
         self.pi_credentials
             .list(None)
             .map(|infos| infos.iter().any(|info| info.provider_id == provider_id))

@@ -722,6 +722,8 @@ mod tests {
                 skill: None,
                 question_prompts_unavailable: false,
                 inline_visuals: None,
+                lead_chat_turn: false,
+                exclude_tool_names: std::collections::BTreeSet::new(),
             })
             .await;
         assert!(matches!(result, Err(TurnRefusal::Failed(_))));

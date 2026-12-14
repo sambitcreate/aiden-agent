@@ -45,6 +45,9 @@ fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
 
+    // "Always visible" (`exposure: direct`): the workspace chat runs in the codemode lane, where an
+    // Auto server's tools are deferred behind codemode / tool_search (covered by
+    // `codemode_turn.rs`); a direct server's tool is declared to the provider at turn start.
     let server = McpServer {
         id: "mcp-fixture".to_owned(),
         name: "Fixture".to_owned(),
@@ -52,6 +55,7 @@ fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
         command: Some(bin.to_string_lossy().into_owned()),
         args: Vec::new(),
         enabled: true,
+        exposure: aiden_mcp::exposure::McpExposure::Direct,
         ..McpServer::default()
     };
 
@@ -262,7 +266,15 @@ fn mcp_turn_names_resources_and_server_guidance_follow_the_configuration() {
         .expect("turn request");
     assert!(body.contains("<mcp_servers>"), "the turn carries the mcp_servers section: {body}");
     assert!(body.contains("Echo fixture service"), "server description reaches the model");
-    assert!(body.contains("Use echo to repeat text verbatim."), "server guidance reaches the model");
+    // The workspace chat runs in the codemode lane (`renderMcpServersSection` with `codemode`
+    // declared): the section points at describeNamespace for the full guidance instead of inlining
+    // it ("Without codemode describeNamespace is unreachable, so the full guidance rides here").
+    assert!(
+        body.contains(r#"Full service guidance: describeNamespace(\"<handle>\") in codemode."#),
+        "server guidance is reachable through describeNamespace: {body}"
+    );
+    assert!(body.contains("(via codemode or tool_search)"), "an Auto server is reached via codemode: {body}");
+    assert!(!body.contains("Use echo to repeat text verbatim."), "the guidance is not inlined in a codemode turn");
 
     mcp.disconnect("mcp-primary");
 }

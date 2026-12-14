@@ -22,14 +22,11 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-approvals/tests/parity/decision_table.rs"
+      "rust/crates/aiden-approvals/tests/parity/decision_table.rs",
+      "rust/crates/aiden-computer-use/tests/parity/decision_table_cu.rs",
+      "rust/crates/aiden-acp/tests/parity/decision_table_acp.rs"
     ],
     "excludedCases": [
-      {
-        "title": "ACP harness permission requests",
-        "reason": "ACP harnesses are v0.4.",
-        "milestone": "v0.4"
-      },
       {
         "title": "Bot Computer Use call: ${actionName}",
         "reason": "Bot runtime is v0.5.",
@@ -44,16 +41,6 @@
         "title": "Bot disclosure tool (share_image)",
         "reason": "Bot runtime is v0.5.",
         "milestone": "v0.5"
-      },
-      {
-        "title": "Computer Use access in a workspace chat",
-        "reason": "Computer Use is v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "subagent implementer run grants",
-        "reason": "Subagents are v0.4.",
-        "milestone": "v0.4"
       }
     ],
     "portedAgainst": {
@@ -162,139 +149,11 @@
     ],
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-tools/tests/parity/coding_tools.rs"
+      "rust/crates/aiden-tools/tests/parity/coding_tools.rs",
+      "rust/crates/aiden-tools/tests/parity/coding_tools_subagent.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/coding_tools_codemode.rs"
     ],
     "excludedCases": [
-      {
-        "title": "a caller's canonical read fence covers direct reads, aliases and every recursive search entry",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "workspace search and read tools exclude credential paths from model-visible results",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "subagent filesystem failures never expose the canonical workspace path",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "all subagent filesystem tools preserve JavaScript-escaped source and paths",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "all subagent filesystem tools preserve named-control source and filenames",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "all subagent filesystem tools preserve irregularly wrapped reversible encodings",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "child workspace reads preserve normal semantics and deny explicit credential paths",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "child grep preserves matching lines from ordinary source and docs",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "run_command reports real exit failures through Pi and codemode without re-executing effects",
-        "reason": "Runs through the Pi tool loop and codemode; codemode is v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "every permitted subagent filesystem tool observes cancellation",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "read/search outputs have explicit collection and text bounds",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "read_file reads only its fixed prefix from a larger file",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "collection caps report truncation only when an extra result exists",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "model-supplied grep patterns use linear-time RE2",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "model-supplied glob patterns use a bounded linear-time matcher",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "read_file rejects a FIFO without waiting for a writer or hanging cancellation",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "long directory output never exceeds the advertised character cap",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "traversal caps preserve prefix matches and report incomplete empty searches",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "filesystem tools reject replacement of the authorized workspace root",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "recursive searches reject an in-flight replacement of the authorized root",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "recursive searches propagate root replacement during per-entry access",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "recursive searches reject a descendant swapped outside before it is opened",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "recursive searches preserve partial results when a descendant vanishes",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "list_dir never returns names from a descendant swapped outside the workspace",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "glob and grep disclose when ignored or linked inputs were omitted",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "grep reports protected, oversized, and total-byte incompleteness",
-        "reason": "Exercises the subagent (child) tool set, its RE2 matcher, credential classifier and root-swap observers; subagents are v0.4.",
-        "milestone": "v0.4"
-      },
       {
         "title": "foreground glob worker preserves Windows drive and UNC roots in expanded arms",
         "reason": "Runs the TS glob worker under Windows path/parser semantics (drive letters, UNC roots); the Rust port targets macOS and Linux only and Windows is out of scope until v1.0 decides it (master plan).",
@@ -413,14 +272,8 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-tools/tests/parity/web_fetch.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "scripts see the declared result type, not unknown",
-        "reason": "Asserts through codemodeResultSchema (pi-codemode schema-to-type budget), which is not ported until codemode lands in v0.4; web_fetch already declares fields/mode/text in its output schema.",
-        "milestone": "v0.4"
-      }
+      "rust/crates/aiden-tools/tests/parity/web_fetch.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/web_fetch_codemode.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

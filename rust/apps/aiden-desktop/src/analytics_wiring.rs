@@ -224,9 +224,17 @@ pub fn install_crash_capture(
     })));
 }
 
+/// Unit tests that install their own process-global analytics reporter hold this for writing; an
+/// app built by a parallel test installs its reporter under a read hold, so it cannot replace a
+/// test's capture mid-test (the e2e harness's `hold_process_seams`).
+#[cfg(test)]
+pub(crate) static TEST_REPORTER_SEAM: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// `installAnalyticsReporter` (TS `analytics-main.ts`): shared services report named registry
 /// events through `analytics_report`, and each report keeps the consent the action began under.
 pub fn install_reporter(service: &Arc<AnalyticsService>) {
+    #[cfg(test)]
+    let _seam = TEST_REPORTER_SEAM.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     let tracked = Arc::clone(service);
     let actions = Arc::clone(service);
     aiden_analytics::report::set_analytics_reporter(

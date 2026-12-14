@@ -628,3 +628,96 @@ fn native_visuals_persist_across_restart_drop_malformed_entries_and_survive_a_co
         st.copy_visible_history_with(CopyVisibleHistory { source_chat_id: &chat_id, ..Default::default() }).unwrap();
     assert_eq!(messages(&clone)[1].get("uiVisuals"), stored.get("uiVisuals"));
 }
+
+/// ts: artifact selection stops at a fork boundary in one pass
+#[test]
+fn artifact_selection_stops_at_a_fork_boundary_in_one_pass() {
+    let message_count = 20_000usize;
+    let msgs: Vec<Value> = (0..message_count)
+        .map(|index| {
+            json!({
+                "id": format!("message-{index}"),
+                "role": "assistant",
+                "content": "",
+                "createdAt": index,
+                "htmlArtifacts": [{
+                    "version": 1,
+                    "kind": "html",
+                    "id": format!("artifact-{index}"),
+                    "title": format!("Artifact {index}"),
+                    "mimeType": "text/html",
+                    "size": 1,
+                    "mediaId": format!("html_{index:043}"),
+                }],
+            })
+        })
+        .collect();
+    let boundary_id = format!("message-{}", message_count - 1);
+    let selected =
+        aiden_chats::chat_artifacts::selected_html_artifact_media_ids(&msgs, Some((&boundary_id, "after"))).unwrap();
+    assert_eq!(selected.len(), message_count);
+    assert_eq!(selected.last().map(String::as_str), Some(format!("html_{:043}", message_count - 1).as_str()));
+}
+
+/// ts: copies remap placement mediaIds together with their artifacts
+#[test]
+fn copies_remap_placement_media_ids_together_with_their_artifacts() {
+    let dir = Scratch::new("aiden-chat-placement-");
+    let st = store(dir.path());
+    let chat = st
+        .create(NewChat {
+            title: Some("Placed".into()),
+            workspace_id: Some("w".into()),
+            provider_id: Some("p".into()),
+            model: Some("m".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let chat_id = id(&chat);
+    let source_media_id = format!("html_{}", "1".repeat(43));
+    st.append_message(&chat_id, &json!({ "role": "user", "content": "Chart it" }), AppendMeta::default()).unwrap();
+    st.append_message(
+        &chat_id,
+        &json!({
+            "role": "assistant",
+            "content": "Here it is",
+            "htmlArtifacts": [{
+                "version": 1, "kind": "html", "id": "artifact-1", "title": "Chart",
+                "mimeType": "text/html", "size": 1, "mediaId": source_media_id,
+            }],
+            "htmlArtifactPlacements": [{ "mediaId": source_media_id, "toolCallId": "call_1", "layout": "wide" }],
+            "imagePlacements": [{ "attachmentId": "generated-1", "toolCallId": "call_2" }],
+        }),
+        AppendMeta::default(),
+    )
+    .unwrap();
+    let restarted = store(dir.path());
+    let source = restarted.get(&chat_id).unwrap().unwrap();
+    assert_eq!(
+        messages(&source)[1].get("htmlArtifactPlacements"),
+        Some(&json!([{ "mediaId": source_media_id, "toolCallId": "call_1", "layout": "wide" }]))
+    );
+    let clone =
+        st.copy_visible_history_with(CopyVisibleHistory { source_chat_id: &chat_id, ..Default::default() }).unwrap();
+    let copied = &messages(&clone)[1];
+    let copied_media_id = copied
+        .get("htmlArtifacts")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|a| a.get("mediaId"))
+        .and_then(Value::as_str)
+        .expect("copied mediaId");
+    assert_ne!(copied_media_id, source_media_id);
+    assert_eq!(
+        copied.get("htmlArtifactPlacements"),
+        Some(&json!([{ "mediaId": copied_media_id, "toolCallId": "call_1", "layout": "wide" }]))
+    );
+    assert_eq!(
+        messages(&source)[1].get("imagePlacements"),
+        Some(&json!([{ "attachmentId": "generated-1", "toolCallId": "call_2" }]))
+    );
+    assert_eq!(
+        copied.get("imagePlacements"),
+        Some(&json!([{ "attachmentId": "generated-1", "toolCallId": "call_2" }]))
+    );
+}

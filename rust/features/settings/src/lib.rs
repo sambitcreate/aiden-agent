@@ -16,6 +16,7 @@ pub mod app_controls;
 pub mod appearance;
 pub mod approval_rules;
 pub mod approvals;
+pub mod computer_use;
 pub mod fake;
 pub mod hooks;
 pub mod host;
@@ -28,6 +29,7 @@ pub mod remote_access;
 pub mod shell;
 pub mod shortcuts;
 pub mod skills;
+pub mod subagents;
 // NOTE(S-final3): the sidebar update banner.
 pub mod update_banner;
 pub mod web_search;

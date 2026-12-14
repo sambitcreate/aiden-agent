@@ -6,6 +6,7 @@
 )]
 
 mod aiden_ui_compile;
+mod aiden_ui_draft;
 mod aiden_ui_evaluate;
 mod aiden_ui_parse;
 mod aiden_ui_validate;

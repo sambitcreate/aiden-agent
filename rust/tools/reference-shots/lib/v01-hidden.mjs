@@ -65,16 +65,48 @@ export const V03_SETTINGS_PAGES = [
 /** Settings tabs that ship after v0.3 (plan §10: peers v0.4; Telegram, TTS, Aiden Live v0.5). */
 export const V03_LATER_SETTINGS_TABS = ["Control other devices", "Telegram", "Text to Speech", "Aiden Live"];
 
+/**
+ * Settings pages v0.4 shows (`hosts/settings.rs` `settings_capabilities_for`: v0.3 + Subagents
+ * (models, agents, watchdog), Computers & VMs (Computer Use; macOS only) and Connections' "Control
+ * other devices" tab). Bot computers is v0.5, so "Computers & VMs" keeps one tab and takes its
+ * title, "Computer Use", as `availableSettingsPages` does.
+ */
+export const V04_SETTINGS_PAGES = [
+  "Providers",
+  "Agent Slider",
+  "Context & Limits",
+  "Subagents",
+  "Skills",
+  "Connectors",
+  "Hooks",
+  "Web Search",
+  "Memory",
+  "Approvals",
+  "Scheduled tasks",
+  "Computers & VMs",
+  "Voice & Speech",
+  "Connections",
+  "Appearance",
+  "Keyboard shortcuts",
+  "Storage",
+  "About",
+];
+
+/** Settings tabs that ship after v0.4 (plan §10 v0.5: Telegram, TTS, Aiden Live, Bot computers). */
+export const V04_LATER_SETTINGS_TABS = ["Telegram", "Text to Speech", "Aiden Live", "Bot computers"];
+
 /** Slash commands v0.1/v0.2 run (`V0_1_ACTIVE_COMMANDS` in aiden-slash `catalog.rs`). */
 export const V01_SLASH_COMMANDS = ["new", "model", "settings", "hotkeys", "name", "copy", "delete", "compact"];
 export const V02_SLASH_COMMANDS = V01_SLASH_COMMANDS;
 /** v0.3 still runs the v0.1 set (`V0_1_ACTIVE_COMMANDS` is unchanged in aiden-slash `catalog.rs`). */
 export const V03_SLASH_COMMANDS = V01_SLASH_COMMANDS;
+/** v0.4 still runs the v0.1 set (`V0_1_ACTIVE_COMMANDS` is unchanged in aiden-slash `catalog.rs`). */
+export const V04_SLASH_COMMANDS = V01_SLASH_COMMANDS;
 
 /** The milestone the references are captured for when `--milestone` is not given. */
-export const DEFAULT_MILESTONE = "v0.3";
+export const DEFAULT_MILESTONE = "v0.4";
 
-/** Returns the options object passed to `installV01Hidden` for a milestone (`v0.1`, `v0.2` or `v0.3`). */
+/** Returns the options object passed to `installV01Hidden` for a milestone (`v0.1` to `v0.4`). */
 export function hiddenOptionsForMilestone(milestone = DEFAULT_MILESTONE) {
   if (milestone === "v0.1") {
     return { milestone, settingsPages: V01_SETTINGS_PAGES, slashCommands: V01_SLASH_COMMANDS };
@@ -90,7 +122,15 @@ export function hiddenOptionsForMilestone(milestone = DEFAULT_MILESTONE) {
       laterSettingsTabs: V03_LATER_SETTINGS_TABS,
     };
   }
-  throw new Error(`unknown --milestone ${JSON.stringify(milestone)} (expected "v0.1", "v0.2" or "v0.3")`);
+  if (milestone === "v0.4") {
+    return {
+      milestone,
+      settingsPages: V04_SETTINGS_PAGES,
+      slashCommands: V04_SLASH_COMMANDS,
+      laterSettingsTabs: V04_LATER_SETTINGS_TABS,
+    };
+  }
+  throw new Error(`unknown --milestone ${JSON.stringify(milestone)} (expected "v0.1", "v0.2", "v0.3" or "v0.4")`);
 }
 
 /**
@@ -102,6 +142,8 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
   const isV01 = milestone === "v0.1";
   // v0.1 and v0.2 do not ship the v0.3 surfaces (Scheduled, voice input, Inline visuals, ...).
   const beforeV03 = milestone === "v0.1" || milestone === "v0.2";
+  // v0.1-v0.3 do not ship the v0.4 surfaces (Browser, child chats, the link opener, ...).
+  const beforeV04 = beforeV03 || milestone === "v0.3";
   const allowedPages = new Set(settingsPages);
   const V01_SLASH_COMMANDS = new Set(slashCommands);
   const text = (el) => (el.textContent ?? "").replace(/\s+/gu, " ").trim();
@@ -157,8 +199,8 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
       }
       // The v0.1 chat title menu offers Rename… and Copy title only ("Duplicate chat" ships in v0.2).
       for (const item of all("[role=menuitem]")) if (text(item) === "Duplicate chat") mark(item);
-    } else {
-      // Browser is v0.4 (plan §10): remove its top-bar toggle and overflow menu row in v0.2.
+    } else if (beforeV04) {
+      // Browser is v0.4 (plan §10): remove its top-bar toggle and overflow menu row in v0.2-v0.3.
       for (const button of all("header[data-toolbar] button[aria-label$=' Browser']")) mark(button);
       for (const item of all("[role=menuitem]")) if (text(item) === "Browser") mark(item);
     }
@@ -207,7 +249,15 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
     // A merged page left with one tab takes that tab's title (`availableSettingsPages`):
     // v0.2 ships only the RemoteAccess tab of Connections (PeerHosts, OtherApps, Telegram are
     // v0.3-v0.5); v0.3 ships only the Voice tab of Voice & Speech (TTS, Aiden Live are v0.5).
-    const renames = milestone === "v0.2" ? { Connections: "Control this device" } : milestone === "v0.3" ? { "Voice & Speech": "Voice" } : {};
+    // v0.4 ships Computer Use only of Computers & VMs (Bot computers is v0.5).
+    const renames =
+      milestone === "v0.2"
+        ? { Connections: "Control this device" }
+        : milestone === "v0.3"
+          ? { "Voice & Speech": "Voice" }
+          : milestone === "v0.4"
+            ? { "Voice & Speech": "Voice", "Computers & VMs": "Computer Use" }
+            : {};
     const renamed = new Set(Object.values(renames));
     for (const nav of all("nav[aria-label='Settings']")) {
       for (const button of all("button", nav)) {
@@ -255,7 +305,8 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
         }
       }
       if (!isV01) {
-        for (const name of ["Bot messaging", "Chats can start other chats", "Routines go ahead without asking"]) {
+        const later = ["Bot messaging", "Routines go ahead without asking", ...(beforeV04 ? ["Chats can start other chats"] : [])];
+        for (const name of later) {
           for (const row of fieldLabelled(name)) mark(row);
         }
       }
@@ -291,7 +342,8 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
       }
       // Inline visuals ships in v0.3 (plan §10 "generative UI"; aiden-settings `appearance.rs`
       // `INLINE_VISUALS`); the Links group is not drawn yet.
-      for (const name of [...(beforeV03 ? ["Inline visuals"] : []), "Open chat links in"]) for (const row of fieldLabelled(name)) mark(row);
+      // "Open chat links in" (the in-app browser's link opener) ships with the browser in v0.4.
+      for (const name of [...(beforeV03 ? ["Inline visuals"] : []), ...(beforeV04 ? ["Open chat links in"] : [])]) for (const row of fieldLabelled(name)) mark(row);
       if (isV01) for (const radio of all("[role=radio][aria-label='Inbox (Beta)']")) mark(radio);
       // A group whose every row went is gone as well.
       for (const group of all("section.settings-group")) {

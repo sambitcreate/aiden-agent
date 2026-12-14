@@ -240,6 +240,9 @@ pub fn first_message_fingerprint(input: &ParsedChatFirstMessage) -> String {
     if let Some(attachments) = &append.attachments {
         record.insert("attachments", Value::Array(attachments.iter().map(attachment_value).collect()));
     }
+    if let Some(elements) = &append.grabbed_elements {
+        record.insert("grabbedElements", Value::Array(elements.iter().map(|e| e.to_aiden_value()).collect()));
+    }
     if let Some(skill) = &append.skill_reference {
         record.insert("skillReference", skill.invocation_id.as_str().into());
     }
@@ -471,6 +474,12 @@ impl<D: FirstMessageCommitDeps + 'static> FirstMessageCommitter<D> {
                 if let Some(ChatInputSource::Voice) = input.append.input_source {
                     message.insert("inputSource", "voice".into());
                 }
+                if let Some(elements) = &input.append.grabbed_elements
+                    && !elements.is_empty()
+                {
+                    message
+                        .insert("grabbedElements", Value::Array(elements.iter().map(|e| e.to_aiden_value()).collect()));
+                }
                 let fence = || -> Result<(), ChatStoreError> {
                     assert_current().map_err(|error| ChatStoreError::Refused(error.to_string()))
                 };
@@ -533,6 +542,15 @@ impl<D: FirstMessageCommitDeps + 'static> FirstMessageCommitter<D> {
                 .into(),
             );
             deps.report_analytics("chat_created", props);
+            if let Some(elements) = &input.append.grabbed_elements
+                && !elements.is_empty()
+            {
+                let mut grab_props = Object::new();
+                grab_props.insert("count_bucket", aiden_analytics::ids::count_bucket(elements.len() as f64).into());
+                grab_props
+                    .insert("with_screenshot", elements.iter().any(|e| e.thumbnail_attachment_id.is_some()).into());
+                deps.report_analytics("browser_grab_sent", grab_props);
+            }
             Ok(chat)
         })();
         let result = match result {

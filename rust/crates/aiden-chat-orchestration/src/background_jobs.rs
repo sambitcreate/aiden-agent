@@ -127,7 +127,12 @@ pub struct BackgroundJobs {
     max_log_bytes: u64,
     /// `onEnded`: a job ended on its own (or passed the output limit) with nobody waiting on it.
     on_ended: Option<OnJobEnded>,
+    /// Listeners notified when jobs start, end, or change listening ports.
+    on_change: ChangeListeners,
 }
+
+/// Listeners notified when jobs start, end, or change listening ports.
+type ChangeListeners = Arc<Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>>;
 
 /// `onEnded` with the job and its newest output.
 pub type OnJobEnded = Arc<dyn Fn(&BackgroundJobView, &str) + Send + Sync>;
@@ -151,6 +156,19 @@ impl BackgroundJobs {
             live: Arc::new(Mutex::new(Vec::new())),
             max_log_bytes: MAX_JOB_LOG_BYTES,
             on_ended: None,
+            on_change: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Registers a listener called when a background job starts, stops, or updates its listening ports.
+    pub fn on_change(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        self.on_change.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+    }
+
+    fn notify_change(&self) {
+        let listeners = self.on_change.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for listener in listeners {
+            listener();
         }
     }
 
@@ -296,6 +314,7 @@ impl BackgroundJobs {
             self.drain(output, &job.id);
         }
         self.adopted.lock().unwrap_or_else(PoisonError::into_inner).push(job.clone());
+        self.notify_change();
         Ok(Some(job))
     }
 
@@ -391,6 +410,10 @@ pub struct BackgroundJobView {
     pub stop_when_chat_settles: bool,
     /// Why it ended, when not by itself.
     pub end_reason: Option<JobEndReason>,
+    /// `"command"` for a process group adopted from `run_command`; `None` for a `background_job` tool start.
+    pub origin: Option<String>,
+    /// TCP ports the job's processes are currently listening on (lowest first).
+    pub ports: Vec<u16>,
 }
 
 impl BackgroundJobView {
@@ -557,6 +580,8 @@ impl BackgroundJobs {
             signal: None,
             stop_when_chat_settles: input.stop_when_chat_settles,
             end_reason: None,
+            origin: None,
+            ports: Vec::new(),
         };
         {
             let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -582,12 +607,14 @@ impl BackgroundJobs {
             log_path,
             max_log_bytes: self.max_log_bytes,
             on_ended: self.on_ended.clone(),
+            on_change: Arc::clone(&self.on_change),
         };
         let spawned = std::thread::Builder::new().name(format!("aiden-job-{id}")).spawn(move || watcher.run(child));
         if spawned.is_err() {
             // Without a watcher nobody would reap it: end it now rather than leave an orphan.
             terminate_group(group, true);
         }
+        self.notify_change();
         Ok(view)
     }
 
@@ -646,12 +673,60 @@ impl BackgroundJobs {
         jobs
     }
 
-    /// `listAll`: every chat's live jobs (TS `backgroundJobs.listAll()`), newest first.
+    /// `listAll`: every chat's live and adopted running jobs (TS `backgroundJobs.listAll()`), newest first.
     pub fn list_all(&self) -> Vec<BackgroundJobView> {
-        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut jobs: Vec<BackgroundJobView> = live.iter().map(|job| job.view.clone()).collect();
+        let mut jobs: Vec<BackgroundJobView> =
+            self.live.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|job| job.view.clone()).collect();
+        let adopted = self.adopted.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for job in adopted {
+            if !jobs.iter().any(|existing| existing.id == job.id) {
+                jobs.push(BackgroundJobView {
+                    id: job.id,
+                    chat_id: job.chat_id,
+                    workspace_id: job.workspace_id,
+                    state: JobState::Running,
+                    command: job.command,
+                    description: job.description,
+                    started_at: job.started_at,
+                    ended_at: None,
+                    exit_code: None,
+                    signal: None,
+                    stop_when_chat_settles: false,
+                    end_reason: None,
+                    origin: Some("command".to_owned()),
+                    ports: Vec::new(),
+                });
+            }
+        }
         jobs.sort_by_key(|job| std::cmp::Reverse(job.started_at));
         jobs
+    }
+
+    /// Refreshes the listening TCP ports of all running jobs synchronously.
+    pub fn refresh_ports(&self) {
+        let groups: Vec<(String, i32)> = self
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|job| job.view.state == JobState::Running)
+            .map(|job| (job.view.id.clone(), job.group))
+            .collect();
+        let mut changed = false;
+        for (id, group) in groups {
+            let members = process_group_members(group as u32);
+            let ports = crate::listening_ports::default_listening_ports(&members);
+            let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(job) = live.iter_mut().find(|job| job.view.id == id && job.view.state == JobState::Running)
+                && job.view.ports != ports
+            {
+                job.view.ports = ports;
+                changed = true;
+            }
+        }
+        if changed {
+            self.notify_change();
+        }
     }
 
     /// `stop`: end the job and everything it started, politely first and forced after
@@ -757,11 +832,20 @@ struct JobWatcher {
     log_path: PathBuf,
     max_log_bytes: u64,
     on_ended: Option<OnJobEnded>,
+    on_change: ChangeListeners,
 }
 
 impl JobWatcher {
+    fn notify_change(&self) {
+        let listeners = self.on_change.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for listener in listeners {
+            listener();
+        }
+    }
+
     fn run(self, mut child: std::process::Child) {
         let mut limit_ticks: Option<u128> = None;
+        let mut port_ticks: u32 = 0;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -773,6 +857,27 @@ impl JobWatcher {
                     terminate_group(self.group, true);
                     self.finish(child.wait().ok());
                     return;
+                }
+            }
+            // Refresh listening ports periodically (at ~250ms then every ~1s) so keep-awake drops dev servers.
+            port_ticks = port_ticks.wrapping_add(1);
+            if port_ticks == 5 || port_ticks.is_multiple_of(20) {
+                let members = process_group_members(self.group as u32);
+                let ports = crate::listening_ports::default_listening_ports(&members);
+                let changed = {
+                    let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(job) =
+                        live.iter_mut().find(|job| job.view.id == self.id && job.view.state == JobState::Running)
+                        && job.view.ports != ports
+                    {
+                        job.view.ports = ports;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.notify_change();
                 }
             }
             match limit_ticks.as_mut() {
@@ -848,6 +953,7 @@ impl JobWatcher {
         }
         forget_old_finished(&mut live);
         drop(live);
+        self.notify_change();
         if let (Some(view), Some(on_ended)) = (announce, &self.on_ended) {
             let (tail, _) = read_log_tail(&self.log_path, (JOB_TAIL_CHARS as u64) * 4);
             on_ended(&view, &tail);

@@ -5,8 +5,7 @@
 use std::collections::BTreeSet;
 
 use aiden_composer_core::context_pressure::{
-    ChatContextPressure, ContextPressureSource, context_pressure_percent, describe_prompt_cache_miss_source,
-    format_context_token_count,
+    ChatContextPressure, ContextPressureSource, describe_prompt_cache_miss_source, format_context_token_count,
 };
 use aiden_json::Value;
 use aiden_protocol::{ChatMessage, ChatRole};
@@ -181,66 +180,22 @@ pub fn chat_context_panel(details: Option<&ChatContextDetails>, p: &Pal, t: &Typ
         .fill(p.well)
         .child(text("Next request").font(t.small_strong).color(p.text));
     if let Some(pr) = &details.pressure {
-        let pct = context_pressure_percent(pr.percent_of_usable_input).round() as u64;
-        let free_pct = 100u64.saturating_sub(pct.min(100));
-        let tile_grid = el()
-            .key("environment-context-tile-grid")
-            .role("img")
-            .label(format!("Context usage: {pct}% used, Free space {free_pct}%"))
-            .w_full()
-            .h(48.0)
-            .radius(RADII.card)
-            .fill(p.control);
-        let category_list = col()
-            .key("environment-context-category-list")
-            .role("list")
-            .label("Context by category")
-            .w_full()
-            .gap(6.0)
-            .child(
-                row()
-                    .role("listitem")
-                    .w_full()
-                    .justify_between()
-                    .child(text("Used").font(t.small).color(p.text))
-                    .child(text(format!("{} tokens", pr.context_tokens.round() as u64)).font(t.small).color(p.text2)),
-            )
-            .child(
-                row()
-                    .role("listitem")
-                    .w_full()
-                    .justify_between()
-                    .child(text("Free space").font(t.small).color(p.text))
-                    .child(
-                        text(format!("{} tokens", (pr.context_window - pr.context_tokens).max(0.0).round() as u64))
-                            .font(t.small)
-                            .color(p.text2),
-                    ),
-            );
         let source_note = if pr.source == ContextPressureSource::ProviderAnchored {
             "Anchored to provider-reported usage; the breakdown is estimated."
         } else {
             "Estimated from the next request, including your draft."
         };
-        next_section = next_section
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(text(format!("{pct}% used")).font(t.small_strong).color(p.text))
-                    .child(
-                        text(format!(
-                            "~{} of {} usable",
-                            format_context_token_count(pr.context_tokens),
-                            format_context_token_count(pr.input_budget_tokens)
-                        ))
-                        .font(t.small)
-                        .color(p.text2),
-                    ),
-            )
-            .child(tile_grid)
-            .child(category_list)
-            .child(text(source_note).font(t.mini).color(p.text3).wrap());
+        let breakdown = super::context_breakdown::context_breakdown_view::<()>(
+            pr,
+            details.compacting,
+            super::context_breakdown::ContextBreakdownLayout::Panel,
+            None,
+            false,
+            None,
+            p,
+            t,
+        );
+        next_section = next_section.child(breakdown).child(text(source_note).font(t.mini).color(p.text3).wrap());
     } else {
         next_section = next_section.child(text("Context projection is unavailable.").font(t.small).color(p.text2));
     }

@@ -71,6 +71,15 @@ pub fn valid_raster_image(bytes: &[u8], mime_type: &str) -> bool {
     aiden_chats::chat_artifacts::validate_display_image_dimensions(bytes, mime_type, "MCP image").is_ok()
 }
 
+/// Validates a base64 image block emitted by a codemode script (`validateDisplayImageDimensions`).
+pub fn validate_codemode_image(base64_data: &str, mime_type: &str) -> bool {
+    use base64::Engine as _;
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(base64_data) else {
+        return false;
+    };
+    aiden_chats::chat_artifacts::validate_display_image_dimensions(&bytes, mime_type, "Codemode image").is_ok()
+}
+
 fn decode_canonical_image(data: &str) -> Option<Vec<u8>> {
     if data.is_empty() || !data.len().is_multiple_of(4) || data.len() > MAX_MCP_IMAGE_BYTES.div_ceil(3) * 4 {
         return None;
@@ -378,17 +387,81 @@ pub async fn execute_mcp_agent_tool_async(
     project_tool_result(call.await?, sink)
 }
 
+/// Captured script-facing MCP result alongside the exact model-facing projection it produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CapturedMcpScriptRecord {
+    pub content: Option<Vec<ToolContent>>,
+    pub structured_content: Option<Value>,
+    pub error_text: Option<String>,
+    pub result: McpScriptResult,
+}
+
+/// Shared slot populated by [`project_tool_result`] when invoked inside an active capture scope.
+pub type McpScriptCaptureSlot = std::sync::Arc<std::sync::Mutex<Option<CapturedMcpScriptRecord>>>;
+
+thread_local! {
+    static ACTIVE_SCRIPT_CAPTURE: std::cell::RefCell<Option<McpScriptCaptureSlot>> = const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard binding `slot` for the current thread's poll / synchronous execution.
+pub struct McpScriptCaptureGuard {
+    previous: Option<McpScriptCaptureSlot>,
+}
+
+impl Drop for McpScriptCaptureGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        ACTIVE_SCRIPT_CAPTURE.with(|cell| {
+            *cell.borrow_mut() = previous;
+        });
+    }
+}
+
+/// Bind `slot` as the active capture slot until the returned guard is dropped.
+pub fn enter_mcp_script_capture(slot: McpScriptCaptureSlot) -> McpScriptCaptureGuard {
+    let previous = ACTIVE_SCRIPT_CAPTURE.with(|cell| cell.borrow_mut().replace(slot));
+    McpScriptCaptureGuard { previous }
+}
+
+fn record_script_capture(record: CapturedMcpScriptRecord) {
+    ACTIVE_SCRIPT_CAPTURE.with(|cell| {
+        if let Some(slot) = cell.borrow().as_ref()
+            && let Ok(mut guard) = slot.lock()
+        {
+            *guard = Some(record);
+        }
+    });
+}
+
 fn project_tool_result(result: Value, sink: Option<&OutputSink>) -> Result<ToolOutput, ToolOutputError> {
+    let capturing = ACTIVE_SCRIPT_CAPTURE.with(|cell| cell.borrow().is_some());
+    let script = capturing.then(|| mcp_script_result(&result));
     let images = images_for(&result);
     let text = content_text(&result, MAX_STORED_TOOL_OUTPUT_CHARS, MCP_RETAINED_PARTS, &images)?;
     let text = bounded_tool_output(&text, MAX_MCP_RESULT_TEXT_CHARS, sink);
     if result.get("isError") == Some(&Value::Bool(true)) {
+        if let Some(script) = script {
+            record_script_capture(CapturedMcpScriptRecord {
+                content: None,
+                structured_content: None,
+                error_text: Some(text.clone()),
+                result: script,
+            });
+        }
         return Err(ToolOutputError::Detail(text));
     }
     let structured = structured_content(result.get("structuredContent"));
     let mut content = vec![ToolContent::Text(text)];
     for image in images.into_iter().flatten() {
         content.push(ToolContent::Image { mime_type: image.0, data: image.1 });
+    }
+    if let Some(script) = script {
+        record_script_capture(CapturedMcpScriptRecord {
+            content: Some(content.clone()),
+            structured_content: structured.clone(),
+            error_text: None,
+            result: script,
+        });
     }
     Ok(ToolOutput { content, details: None, structured_content: structured })
 }

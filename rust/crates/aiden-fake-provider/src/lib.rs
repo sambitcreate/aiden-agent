@@ -154,6 +154,9 @@ struct Inner {
     cut_offs: Vec<(String, Vec<CutOffPart>)>,
     scenarios: Vec<ScenarioSlot>,
     shutting_down: bool,
+    /// Bumped by [`FakeProvider::close_open_streams`]: a streamed reply opened before the bump
+    /// ends its response instead of waiting for its controller.
+    closed_streams: u64,
 }
 
 struct Shared {
@@ -278,6 +281,17 @@ impl FakeProvider {
     pub fn release_completions(&self) {
         let mut inner = self.shared.lock();
         inner.holding = false;
+        inner.release_generation += 1;
+        drop(inner);
+        self.shared.changed.notify_all();
+    }
+
+    /// Ends every response still open now (a streamed reply its test never finished, a held
+    /// completion), so the app that asked can quit: the connection closes, as when a real server
+    /// goes away. Replies enqueued or requested afterwards are served normally.
+    pub fn close_open_streams(&self) {
+        let mut inner = self.shared.lock();
+        inner.closed_streams += 1;
         inner.release_generation += 1;
         drop(inner);
         self.shared.changed.notify_all();
@@ -832,16 +846,21 @@ fn send_completion(
 
 /// `flushStreamedReply`, looped until the controller finishes the reply.
 fn stream_reply(shared: &Shared, stream: &mut TcpStream, index: usize) -> io::Result<()> {
+    let opened = shared.lock().closed_streams;
     loop {
         let mut inner = shared.lock();
         loop {
             let reply = &inner.streamed[index];
-            if !reply.pending.is_empty() || reply.finish_reason.is_some() || inner.shutting_down {
+            if !reply.pending.is_empty()
+                || reply.finish_reason.is_some()
+                || inner.shutting_down
+                || inner.closed_streams != opened
+            {
                 break;
             }
             inner = shared.wait(inner);
         }
-        let shutting_down = inner.shutting_down;
+        let shutting_down = inner.shutting_down || inner.closed_streams != opened;
         let reply = &mut inner.streamed[index];
         let pending = std::mem::take(&mut reply.pending);
         let finish = reply.finish_reason;

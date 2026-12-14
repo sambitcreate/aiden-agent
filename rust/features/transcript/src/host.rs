@@ -76,10 +76,12 @@ pub struct HtmlVisualItem {
 }
 
 /// A live streaming HTML visual draft (`streamingVisualDrafts`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HtmlVisualDraft {
     pub src: String,
     pub title: Option<String>,
+    /// `layout: "wide"`: the draft spans the chat pane.
+    pub wide: bool,
 }
 
 /// Everything the transcript shows, as the chat store has it.
@@ -138,6 +140,18 @@ pub struct TranscriptSnapshot {
     pub streaming_html_drafts: BTreeMap<String, HtmlVisualDraft>,
     /// True while a reply is streaming and a visual's follow-up button should offer "Add to draft".
     pub visual_follow_up_busy: bool,
+    /// Live subagent snapshots for the currently streaming generation (`liveSubagents`).
+    pub live_subagents: Vec<aiden_subagents::wire::SubagentRunSnapshot>,
+    /// Live/retained background subagent snapshots overlaid on saved messages or shown post-turn (`backgroundSubagents`).
+    pub background_subagents: Vec<aiden_subagents::wire::SubagentRunSnapshot>,
+    /// Whether the Subagents capability is enabled (`subagentsEnabled`).
+    pub subagents_enabled: bool,
+    /// When set, settled native (`render_ui`) visuals offer "Keep in Artifacts" from their
+    /// caption menu (`KeepVisualChatContext`, only for local workspace chats).
+    pub keep_visual_chat_id: Option<String>,
+    /// NOTE O-peers3: `forkBeforeFirstPrompt={false}`: the chat's first prompt offers no fork
+    /// (a remote chat whose whole history is loaded; its host refuses to fork before it).
+    pub unforkable_first_prompt: bool,
 }
 
 /// What the transcript reads.
@@ -176,6 +190,68 @@ pub trait TranscriptActions {
     }
     /// Export an HTML visual (`Export <title>`).
     fn export_html_visual(&mut self, _media_id: &str, _title: &str, _tx: &mut Tx) {}
+    /// Handle an artifact page's `run()` or `compose()` action button (`onAction`).
+    fn artifact_ui_action(&mut self, _visual_id: &str, _action: crate::visuals::AidenUiEvaluatedAction, _tx: &mut Tx) {}
+    /// Keep a settled native (`render_ui`) visual in the workspace's Artifacts panel
+    /// (`workspaces:artifacts:keepVisual`). Returns `Err(reason)` if refused.
+    fn keep_ui_visual(
+        &mut self,
+        _chat_id: &str,
+        _message_id: &str,
+        _visual_id: &str,
+        _tx: &mut Tx,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Open a subagent run in the side panel / helper chat (`onOpenSubagent`).
+    fn open_subagent(&mut self, _run_id: &str, _tx: &mut Tx) {}
+    /// `subagentsApi.get(chatId, runId)`: the saved snapshot behind a finished run's Findings,
+    /// read when the disclosure opens. `None` means it could not be loaded.
+    fn read_subagent_findings(&mut self, _run_id: &str) -> Option<aiden_subagents::wire::SubagentRunSnapshot> {
+        None
+    }
+    /// Seed the main chat composer to follow up with a finished helper.
+    fn follow_up_subagent(&mut self, _run_id: &str, _label: &str, _tx: &mut Tx) {}
+    /// Whether finished helper rows offer the inline "Follow up" button.
+    fn subagent_follow_up_enabled(&self) -> bool {
+        false
+    }
+    /// `chatsApi.htmlArtifactSrcdoc(chatId, mediaId, theme)`: ask main for the preview URL a
+    /// presented HTML visual loads. `None` means the reply comes later through
+    /// [`crate::html_frame::deliver_preview`]; `Some` is the reply now. `Ok(None)` is "no longer
+    /// available". Not asked when [`TranscriptHost::html_visual_unavailable`] already says why no
+    /// guest page can load; the default leaves the request outstanding.
+    fn html_artifact_preview(
+        &mut self,
+        _chat_id: &str,
+        _media_id: &str,
+        _theme: &serde_json::Value,
+    ) -> Option<Result<Option<String>, String>> {
+        None
+    }
+    /// `guest.postMessage(message, "*")` to the guest page of the frame showing `media_id`.
+    fn post_to_html_guest(&mut self, _media_id: &str, _message: serde_json::Value) {}
+    /// The user confirmed a visual's follow-up on Aiden's own chip (`onGuestPrompt(text, mediaId)`).
+    fn send_html_visual_prompt(&mut self, text: &str, _media_id: &str, tx: &mut Tx) {
+        self.send_visual_prompt(text, tx);
+    }
+    /// The sandboxed guest page for `frame` (`<iframe sandbox="allow-scripts" src=…>`), drawn by
+    /// the host's browser engine; `None` when this host cannot draw guest pages.
+    fn html_guest_surface(&self, _frame: &crate::html_frame::HtmlGuestFrame) -> Option<rune::El> {
+        None
+    }
+    /// Handle an effect emitted by the in-app link opener (`LinkOpenerProvider`).
+    fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
+        match effect {
+            aiden_browser::link_opener::LinkOpenerEffect::OpenExternal { url } => {
+                self.transcript_effect(TranscriptEffect::OpenLink(url), tx);
+            }
+            aiden_browser::link_opener::LinkOpenerEffect::CopyText { text, .. } => {
+                self.transcript_effect(TranscriptEffect::CopyText(text), tx);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The transcript's clock (ms); tests drive a fake one.
@@ -187,9 +263,20 @@ pub trait TranscriptClock {
 pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock {
     fn transcript_ui(&self) -> &TranscriptUi;
     fn transcript_ui_mut(&mut self) -> &mut TranscriptUi;
+    /// A subagent card (`group_key` = generation id, mounted in `slot_id`) came on screen or
+    /// left it (`observeSubagentGroup`). Hosts with a composer pill override this to re-check it.
+    fn subagent_group_visibility_changed(&mut self, group_key: &str, slot_id: &str, on: bool) {
+        self.transcript_ui_mut().set_subagent_group_on_screen(group_key, slot_id, on);
+    }
     /// Aiden's folded Reduce Motion.
     fn reduced_motion(&self) -> bool {
         false
+    }
+    /// NOTE O-peers8: `MessageImageActions`: whether settled replies' images offer Copy and Save,
+    /// which read the chat this computer stores. `false` for another computer's chat, whose
+    /// images still Expand.
+    fn image_actions_offered(&self) -> bool {
+        true
     }
     /// The approval card slot under the live reply (features/approvals).
     fn approval_slot(&self) -> Option<rune::El> {
@@ -210,6 +297,25 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// A decoded image attachment.
     fn attachment_image(&self, _attachment: &Attachment) -> AttachmentImage {
         AttachmentImage::Pending
+    }
+    /// Why guest HTML visuals cannot load in this build (`HtmlArtifactFrame`'s preview `error`),
+    /// e.g. the browser engine that draws guest pages is not installed. `None` (the default) keeps
+    /// the loading well until a preview arrives.
+    fn html_visual_unavailable(&self) -> Option<String> {
+        None
+    }
+    /// `BrowserRecordingCard` for a timeline step's `recording` recap (`BrowserRecordingRecapV1`),
+    /// keyed `key`. `None` (the default) draws nothing.
+    fn browser_recording_view(&self, _key: &str, _recording: &aiden_protocol::Value) -> Option<rune::El> {
+        None
+    }
+    /// `readGenerativeUiTheme()`: the theme guests are sent (`colorScheme` + allowlisted vars).
+    fn generative_ui_theme(&self) -> aiden_genui_core::html::GenerativeUiThemeTokens {
+        let dark = self.markdown_theme().pal.dark;
+        aiden_genui_core::html::GenerativeUiThemeTokens {
+            color_scheme: if dark { "dark" } else { "light" }.to_owned(),
+            ..aiden_genui_core::html::GenerativeUiThemeTokens::default()
+        }
     }
     /// The window is hidden or minimized: live shimmers pause.
     fn window_hidden(&self) -> bool {

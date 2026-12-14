@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aiden_agent_core::AgentMessage;
 use aiden_agent_runtime::session::{PI_TRANSACTION_MARKER, SessionError, SessionPort, append_transaction};
 use aiden_core::{IdSource, RandomIds};
-use aiden_generation_core::messages::{NoGrabbedElements, PiModelRef, chat_message_to_pi_message};
+use aiden_generation_core::messages::{PiModelRef, StandardGrabbedElements, chat_message_to_pi_message};
 use aiden_json::{JsString, Value};
 use aiden_pi_ai::Content;
 use aiden_protocol::ChatMessage;
@@ -98,8 +98,13 @@ pub async fn sync_chat_messages_to_pi_session(
         if message.hook_blocked.is_some() {
             continue;
         }
-        let desired_value =
-            chat_message_to_pi_message(message, model, true, content_overrides.get(&message.id), &NoGrabbedElements);
+        let desired_value = chat_message_to_pi_message(
+            message,
+            model,
+            true,
+            content_overrides.get(&message.id),
+            &StandardGrabbedElements,
+        );
         let desired: AgentMessage = aiden_json::from_value(desired_value)
             .map_err(|error| SessionError(format!("Invalid Pi message: {error}")))?;
         let context = session.build_context().await?;

@@ -5,6 +5,9 @@
 
 mod bounded_shell_command;
 mod coding_tools;
+mod coding_tools_subagent;
 mod side_by_side_tools;
 mod tool_output_store;
+mod web_extract;
+mod web_extract_core;
 mod web_fetch;

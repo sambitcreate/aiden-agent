@@ -64,6 +64,7 @@ fn default_input(
         }),
         request_questionnaire,
         chooser_by_turn,
+        side_call_prefix: None,
     }
 }
 
@@ -334,6 +335,7 @@ impl Fixture {
                 compat: None,
                 sampling_params: None,
                 sampling_params_by_thinking_level: None,
+                prompt_cache: None,
                 thinking_level_map: None,
             },
             api_key: Some("resolved-secret".into()),

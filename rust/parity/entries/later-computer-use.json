@@ -58,288 +58,616 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/browser_discovery.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "7a11c6c730bddcc1757440a2a7da8134fb67ec47ea24e69bad1735967c828908"
+    }
   },
   {
     "ts": "main/services/browser-tools.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "73e27b1ca8ddd7d80fa7f21e08792336b5b6449c810ae86efece4843421e1dfc"
+    },
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_tools.rs"
+    ]
   },
   {
     "ts": "main/services/browser/annotation-preview.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser5a2: rewritten 1:1 (the O-browser3 audit gap closed). The real emitted page expression runs in QuickJS against the TS InlineStyle CSSOM boundary ported line for line (same #first/#second/.many targets, computed values, CSS.supports and __aidenPlaywright shim) with the TS assertions: exact metadata, priorities, cssText round trip, shorthand restore, atomic rejections (/exactly one/, /same style target/, /no longer/, /Unsupported CSS/), builder bounds, quoted selectors; node:vm timeout -> QuickJS interrupt budget. App caller: desktop browser_annotate.rs runs the apply/reset expressions in the page isolated world (e2e browser_annotate.rs).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_annotation_preview.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "16677f7f9312af0fb8caa7ec9341a6930a7fe9e42abef91d674b823cf7033e0c"
+    }
   },
   {
     "ts": "main/services/browser/approval.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_approval.rs"
+    ],
+    "reason": "O-browser4b: 5 cases ported 1:1 (exact TS inputs; NaN controlRevision is unrepresentable in u64, safe-integer bound + UTF-16 lengths added to production). App reach: turns/tools.rs Ask branch → browser_tool_port::prepare_browser_action_approval (prepare_browser_tool_approval) and DesktopBrowserToolPort::command → check_browser_action_approval (assert_browser_tool_approval) before the effect (O-browser4a wiring).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "88c1b0dbff3c8ffc33d56c2a726275f79bf29fa71b865b7d7f9b1b76f7b82469"
+    }
   },
   {
     "ts": "main/services/browser/asset-discovery.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser4b: 4 cases 1:1 with exact TS markup/order; fixed production to TS semantics (raw-text tokenizer states for script/style like parse5, postcss walkDecls-before-walkAtRules order, unquoted url() word with escaped spaces). Reached by BrowserFileService::prepare (desktop app.rs browser_files) when a workspace HTML preview opens.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_asset_discovery.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "68ddc3a733ebfda737d79ae333ee073d24d07977959ec626a6f6671a00d7b0a2"
+    }
   },
   {
     "ts": "main/services/browser/background-throttling.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser7: 4 cases 1:1. App reach: BrowserService keeps one BrowserBackgroundThrottling per tab over the engine tab (scheduling::EngineThrottlingTarget -> engine set_scheduling -> CefBrowserHost::WasHidden); capture_screenshot, snapshot_tab, set_recording (held until stop) and DesktopBrowserToolPort queued actions acquire leases; close and renderer crash reset; tabs the panel does not show are hidden in the engine. e2e browser_throttling.rs runs it on the real engine.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_background_throttling.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "067e050117bac98492adc5aab823741eaa95683919a7649290d76b5b0a2f3133"
+    }
   },
   {
     "ts": "main/services/browser/chat-presentation.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "9219b5571d834e4f8fe3cb9205e9751e2df2f02a8cf3608ec3e83b78f4a64a21"
+    },
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_chat_presentation.rs"
+    ],
+    "reason": "All 8 cases pass. BrowserService routes find_reusable_browser_tab, plan_browser_tab_activation, can_admit_restore_selection/advance_browser_presentation_intent and prune_remembered_browser_tab; resolve_browser_show_chat_id runs on the agent show path (DesktopBrowserToolPort::emit_show -> BrowserService::take_show_events in browser_live_tick) and resolve_browser_popup_presentation on engine popups (window.open/target=_blank -> BrowserService::open_engine_popups in browser_live_tick)."
   },
   {
     "ts": "main/services/browser/core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser5b: all 33 cases ported 1:1 and pass against aiden_browser::core_helpers. App reach: BrowserService create_tab/navigate_tab and desktop open_link run browser_url; browser_local_servers/merge_browser_servers feed the panel Local servers; saved_link_opening/same_browser_page/browser_display_url/browser_measured_viewport used by preferences/engine/grab. O-browser6b: the agent tool path (desktop browser_tool_port) now serializes actions through BrowserService::action_queue (BrowserActionQueue, interrupted by human input), bounds them with browser_deadline, converts evaluate values with browser_result and redacts preview URLs with browser_redact_preview_urls (browser-agent e2e). O-browser10: browser_partition is reached (SidecarBrowserEngine::create_page sends each profile's partition); browser_google_sign_in_user_agent is reached (create_page signInUserAgent, O-browser9); browser_crop_bounds and the isolated-world fill measurement are reached (BrowserService::capture_screenshot_region, set_viewport; browser-trust e2e on the real engine). O-browser12: browser_page_capture_bounds is reached (capture_screenshot_region's page bounds; grab thumbnails), browser_capture_css_viewport is reached (desktop browser_grab -> grab_runtime::capture_presented_grab_thumbnail with the tab's presented viewport and zoom), BrowserFillMeasurements is reached (BrowserService::set_viewport takes a pass token before its engine round trips and stores the isolated-world measurement only while current; set_floating invalidates). O-browser12 (engine owner): browser_guest_user_agent, browser_guest_brands and apply_browser_guest_identity_headers are reached: SidecarBrowserEngine::create_page sends guestIdentity built by aiden_browser::engine::guest_identity (browserGuestUserAgent over the engine's Chromium user agent, browserGuestBrands, and the sec-ch-ua-platform/mobile values applyBrowserGuestIdentityHeaders yields), and the engine applies it to every guest page and attached frame with Emulation.setUserAgentOverride + userAgentMetadata, so Chromium sends that User-Agent and those low-entropy hints on every request (plan 8.6: CEF adds client hints after OnBeforeResourceLoad, so no per-request header rewrite). browser.spec guest identity e2e passes on the real engine with the override. Every helper is now reached.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "14c026673ee43bbe2917d44f6791e24dfd5a5b72e968ac28d58aff2dbf3bad43"
+    }
   },
   {
     "ts": "main/services/browser/credential-boundary.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "O-browser5b: all 12 cases ported 1:1 over the TS fake page and pass against aiden_browser::credential_boundary. The only TS consumer is BrowserService's credentialBoundary context (service.ts snapshot/act paths), which is set for a Bot's browser alone; plan section 10 puts Bots at v0.5 (V4.md: 'NOT v0.4: Bots, Bot routines, Bot computers'). Partial until the Bot browser lands.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_credential_boundary.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "3ccf5c6b899b45826fd84367935a403994161c75ba4cfdce3b9629fd9eb779a4"
+    }
   },
   {
     "ts": "main/services/browser/credential-fields.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "O-browser5b: the 4 node cases are ported 1:1 and pass against aiden_browser::credential_fields. The 8 'Chromium:' cases drive Playwright's injected runtime in an isolated CDP world of a live Chromium page (boundary locators, typing guard, snapshot scrub); the CEF engine has no CDP isolated-world bridge yet and the only consumer is the Bot browser's credentialBoundary (Bots are v0.5 in plan section 10). Partial until the Bot browser lands.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_credential_fields.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "5786ad641864e3a5f3558ad3c906f834a82ba33e5a4b6d521c7a39b7992533f0"
+    },
+    "excludedCases": [
+      {
+        "title": "Chromium: a Bot can't tell which option a page marked selected or which box it marked checked; role states still work",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Chromium: a Bot's locator can't tell what a password, card or code field holds; ordinary locators find the same element",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Chromium: a Bot's role locators leave out only names that could read a field",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Chromium: a Bot's snapshot names no element with what a field holds; names from elsewhere stay",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Chromium: a password field the page turns into plain text stays sensitive once seen, and the typing guard still refuses it",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Chromium: boxes match where fields are drawn, hidden ones are skipped, and a cross-site frame is unreadable",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Chromium: every selector that can tell a field's value or state apart is refused; ordinary locators still work",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      },
+      {
+        "title": "Chromium: the in-page typing guard follows focus through shadow roots and frames",
+        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
+        "milestone": "v0.5"
+      }
+    ]
   },
   {
     "ts": "main/services/browser/credential-mask.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_credential_mask.rs"
+    ],
+    "reason": "O-browser7b: 5 cases 1:1 pass. App reach (TS consumer grab-thumbnail.ts): the desktop element grab (apps/aiden-desktop/src/browser_grab.rs) calls aiden_browser::grab_runtime::capture_grab_thumbnail, which masks the sanitized sensitive rects through policies::css_rects_to_image_rects + paint_rects (grab_thumbnail.rs) before the thumbnail leaves the engine. The Bot credential-boundary consumer is v0.5 (plan: Bot computers ship in v0.5).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "f35c82eed003153728a23eec8bafcf7e12880e72d2711c30f4199f1bdfab7b9a"
+    }
   },
   {
     "ts": "main/services/browser/external-document.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser4b 2026-12-12: test rewritten 1:1 (exact TS fixture tree, symlink escape, folder, message fragments). App reach: hosts/transcript.rs LinkOpenerEffect::OpenFileExternal resolves the link through aiden_browser::external_document::resolve_external_workspace_document before opening; Rust-only e2e apps/aiden-desktop/tests/e2e/browser_external_document.rs drives the right-click Open in system browser path and the escape toast.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_external_document.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "c347007f809a06debd7cd61e0236499f1d99370a0e022f092692dcc6db8647c0"
+    }
   },
   {
     "ts": "main/services/browser/files-browser.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser8: the one case runs the real bundled CEF engine (SidecarBrowserEngine::with_binary) on loopback; the engine request hook projects the preview header from the grants BrowserService::sync_preview_grants pushes in the app (desktop browser.rs attach_files), so the app reaches the same path; TS outgoing log read at the listener via BrowserFileService::observe_requests.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_files_browser.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "d91237ebf19a4560ff62dbf599b90cb6bb4021339d895e1e0416d3bd489dd502"
+    }
   },
   {
     "ts": "main/services/browser/files.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser6-files: all 34 cases ported 1:1 against aiden_browser::files::BrowserFileService (per-workspace open queue, reserve-before-revalidate, drain vs revoke close, async before_read, abort reasons, URL-encoded routes, loopback port registry, bot workspace registry). App reach: the desktop builds the service (app.rs), the agent browser tool open_file (browser_tool_port.rs) and the person's file-link preview (browser.rs preview_workspace_file, from transcript link opener) both open through it; e2e browser_file_links covers the user path.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_files.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "579944d5237a8ebc37e59b4f103b666d0f32a114d95f1ed9d4d3b077bd4bfec8"
+    }
   },
   {
     "ts": "main/services/browser/grab-sanitize.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser5a/O-browser5a2: all 8 TS tests ported 1:1. The 4 sanitizeRawGrabPayload tests run in-process; the 3 inspector tests, the inspectReactElement half of the credential-field test and GrabSteppingState run the TS grab runtime bundle in the real CEF engine on a loopback page (stepping with real pointer moves, ArrowUp/ArrowDown and shift-clicks; engine key-up fix by O-browser7). 8/8 pass. App-reached: apps/aiden-desktop/src/browser_grab.rs tick -> sanitize_raw_grab_payload (e2e browser_grab).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_grab_sanitize.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "42ff5426bcfc3b504c6e51984ae90f2a79e07241e87a0e89f45ac50789405fd8"
+    }
   },
   {
     "ts": "main/services/browser/grab-source-map.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser4b 2026-12-12: test rewritten 1:1 (exact TS inputs/values, injected fetch/readFile/realpath deps incl. redirect:error option, real-fs symlink case); 8/8 pass. O-browser5a 2026-12-12: app-reached — apps/aiden-desktop/src/browser_grab.rs builds a LocalGrabSourceMapResolver per grab session and passes it to sanitize_raw_grab_payload for every pick (e2e browser_grab).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_grab_source_map.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "7274afc5801ba47978e2e4e879947d3f97f5757a9e6c1f5ceff42aef7448f25a"
+    }
   },
   {
     "ts": "main/services/browser/grab-thumbnail.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser5a2 2026-12-13: rewritten 1:1 (exact TS inputs, browserPageCaptureBounds/browserCaptureCssViewport, mock factory/resize recording, closure-driven capture sources); 7/7 pass. App-reached: apps/aiden-desktop/src/browser_grab.rs tick -> aiden_browser::grab_runtime::capture_grab_thumbnail (engine screenshot + CDP credential scan + viewport fence, fail-closed) for every grab (e2e browser_grab).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_grab_thumbnail.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "2a01f87979e8cfb2b583181b071f3320e340a3ed0c59581b13be976f9b0bcbe4"
+    }
   },
   {
     "ts": "main/services/browser/grab-world.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser5a2 2026-12-13: rewritten 1:1 — the TS scripts run around the real bundle in the bundled CEF engine on a loopback page (inspector in the page world, runtime in Grab's isolated world); the runtime's own FrameworkBridge answers are read from real shift-click grab payloads; 4/4 pass. App-reached: apps/aiden-desktop/src/browser_grab.rs start (toolbar Grab) -> aiden_browser::grab_runtime::start_grab_runtime uses browser_grab_runtime_script/inspector/start scripts and BrowserGrabBudget per session (e2e browser_grab).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_grab_world.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "68d9ef1c3a37aa98b822a12978e97918acb62fcb9c970b397dcae79c1c591736"
+    }
   },
   {
     "ts": "main/services/browser/import.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser4b: 10/10 cases 1:1. O-browser5a2: real app caller: Browser settings > Import browser cookies… (features/browser settings.rs browser_import, desktop browser_import.rs) runs browser_import_sources + import_browser_cookies (importBrowserCookies: opaque id re-resolved, running browser refused, Chromium key asked lazily via Keychain/secret-tool only when an encrypted row needs it, expired skipped) and sets cookies in the profile through BrowserEngine::import_cookies (engine cookies_set now keeps host-only scope and SameSite). e2e apps/aiden-desktop/tests/e2e/browser_import_cookies.rs (temp home, real engine; never the real Keychain).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_import.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "b0b2167658c7ec511b27a9dfc9d87034d0100e2e0f7eaefa1f0ff576e8c4de64"
+    }
   },
   {
     "ts": "main/services/browser/navigation-load.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser4b: 8 cases rewritten 1:1 (exact TS URLs/codes and exact Electron rejection strings) against BrowserLoadTracker. Gate-rest2 (verified 2026-12-14): the tracker now decides the app navigate reply as loadBrowserUrl does. The engine sends finish (on_load_end), main-frame ERR_ABORTED (-3 fail with the failed URL) and same-document start + in_page (on_address_change with no cross-document navigation pending), and fail carries the Chromium error name; BrowserService::navigate_command (readiness Load, engine events on) registers a per-tab BrowserLoadTracker (replaced_loading from the tab), sends navigate without the engine wait, feeds it from apply_navigation_event (plus Destroyed when the tab goes) and answers with its result or its load error message. e2e browser_navigation_load on the rebuilt engine: a failed load answers with ERR_CONNECTION_REFUSED (-102) loading <url>, a same-document navigation settles on its in-page event, a navigation replacing a loading page settles on its own load; browser_* e2e and the aiden-browser parity suite stay green.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_navigation_load.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e401f4d7b50ae7e978684e20dcee31408c988d21c2f71da852d27cd940f28e6a"
+    }
   },
   {
     "ts": "main/services/browser/permission-policy.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_permission_policy.rs"
+    ],
+    "reason": "O-browser4b: cases pass against can_grant_browser_permission. App reach (O-browser4a): the CEF engine TabPermissionHandler has no allow switch any more (permissions_set RPC removed) and applies this policy: the only grantable permission, clipboard-sanitized-write, is one Chromium grants without a prompt, so every CEF permission prompt is denied and every media request cancelled, as Electron's request handler refuses them in TS.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "3452d1a3e000f7edd56957c6c4a7c1679a6544fe45d83df1f908bf607960d3f8"
+    }
   },
   {
     "ts": "main/services/browser/pip-feed.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser9: all 11 cases 1:1 (O-browser4b). App consumer: aiden_desktop::browser_pip (Browser menu / floating header \"Open separate preview window\" -> rune::open_window always-on-top 480x320 preview fed by PipFeed from the tab's engine frames, PipSchedulingLease holds the tab's throttling lease while viewed); e2e browser_pip on the bundled CEF engine.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_pip_feed.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_pip.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "6f86e61de6e1e0ea3b0961bb7681f6cf1809dcae14c2597a35d45ffa82d0bd80"
+    }
   },
   {
     "ts": "main/services/browser/preferences.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "8e4bb4226562c424fc2f37c5879014904710d57e895ebc99699ccbcaa6cefad4"
+    },
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_preferences.rs"
+    ]
   },
   {
     "ts": "main/services/browser/private-session.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser7: 4 cases 1:1. App reach: BrowserService::create_tab opens incognito tabs through BrowserPrivateSession.open (waits for and is refused by a failed cleanup), close_tab of the last incognito tab runs clear(); scheduling::EnginePrivateSession clears the engine in-memory request context (private_session_clear storage/cache/auth: cookies deleted and the context retired, connections + certificate exceptions closed, HTTP auth cleared). e2e browser_private_session.rs on the real engine.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_private_session.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "8f2933679fbb0608bdd81e95db6a93dbf95cd75f0da8a0584a6c84e80ee8a210"
+    }
   },
   {
     "ts": "main/services/browser/recordings.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser4b: 2 cases 1:1 with exact TS ids/bytes pass. O-browser4a: engine recording (record_start/record_stop); BrowserService::set_recording saves through save_browser_recording, e2e browser_recording reads it back. O-browser6b/O-browser7b: find_browser_recording now has its app consumer, the transcript recording card (apps/aiden-desktop/src/browser_recording_ui.rs card_view/playback). Recording needs a release engine: measured by O-browser4a, a debug engine at 2x scale starves its CEF main thread JPEG-encoding frames for the recorder page and record_start times out (not a gate: the app ships and discovers the release bundle).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_recordings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "25869fc0bbda8c006ce8c492c72da5b47f322dd44e5006bef821396d3343d7c5"
+    }
   },
   {
     "ts": "main/services/browser/sign-in-origin.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_sign_in_origin.rs"
+    ],
+    "reason": "O-browser4b: both cases pass against aiden_browser::policies::normalize_sign_in_origin, but the only TS consumer is main/services/bot-runtime/bot-sign-in-tool.ts (Bots); plan v0.4 row note: NOT v0.4 — Bots, Bot routines, Bot computers (v0.5).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "d53a8d839a10c2a5befa94595b1f6a9e1235e341e33172a764bd335ad2c8154c"
+    }
   },
   {
     "ts": "main/services/browser/snapshot-budget.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_snapshot_budget.rs"
+    ],
+    "reason": "O-browser4b: 6 cases 1:1 (exact TS inputs incl. 1000x duplicate a11y sources, exact omittedFailures); production bound_browser_snapshot runs in the real browser_snapshot tool (aiden-browser tools.rs, registered in desktop turns/tools.rs).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "33a7995a317f273c2c9a912263ed6b9aa8f6148abe71d686fa85227a4f535440"
+    }
   },
   {
     "ts": "main/services/computer-use/access-gate.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/access_gate.rs"
+    ],
+    "reason": "All TS cases ported 1:1 and passing. Like llm-client.ts beforeToolCall, ComputerUseAccessGate::authorize runs on every computer_use call before the PreToolUse hooks: AskPolicy::tool_access_gate hands GenerationService::before_tool_call a DesktopComputerUseAccess, which activates the stream, raises the computerUseAccess card through the service (StreamAccessCards), and saves chat/always grants. Reset and turning the beta off close the generation gate and cancel activated streams with origin computer_use_disabled.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e6d7da50261e1be7cb5964ef09a3fde13e886a1d3efeed5a0ef24771899311e0"
+    }
   },
   {
     "ts": "main/services/computer-use/computer-use-foundation.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/computer_use_foundation.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "ef32920e920535a7fdc009d9a1fdaeab314274cb9019cdb50f07dd06a6f9109c"
+    }
   },
   {
     "ts": "main/services/computer-use/computer-use-tool.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "b9fbffc4bbf3cbd67a68886b1442723fbeddbea5c539015c3900574da38c6df7"
+    }
   },
   {
     "ts": "main/services/computer-use/controller-form-fill.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/controller_form_fill.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "f12808da32ff3242d548a96f09ad54e902a1c82ae0c56c7b85c8bd689176d125"
+    }
   },
   {
     "ts": "main/services/computer-use/generation-gate.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/generation_gate.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-computer-use::generation_gate; DesktopComputerUse snapshots it per turn, activates it on the first call and closes it when the beta turns off.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "89bf99685d26e04afce677c44a6a5ec2a7b1ef98c0d42f1fbbf12107740842b5"
+    }
   },
   {
     "ts": "main/services/computer-use/platform.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/platform.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-computer-use::platform and wired into aiden-desktop Settings capabilities.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "367802668ee39272d2399c6059d7d77d45a414af435fc650825c6015338ab095"
+    }
   },
   {
     "ts": "main/services/computer-use/safety.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/safety.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "bf781d46ee428da5065ae95c9e16d99ecf6e9cde4492d01afaa1c8bf06895372"
+    }
   },
   {
     "ts": "main/services/computer-use/settings-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/settings_core.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-computer-use::settings and wired into DesktopComputerUse::set_enabled & shutdown.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "46651cb59d25d7b585507e741a6d08ed7464c42382fc2e6b7e76d7ab26b1a095"
+    }
   },
   {
     "ts": "main/services/computer-use/status-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/status_core.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-computer-use::status and wired into DesktopComputerUse status & permission requests.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "4cc42127ac778def9e918e11cd152d257b6819dfe2ea33f534ef76ccc24a8e3c"
+    }
   },
   {
     "ts": "main/services/create-images/consent-core.test.ts",
@@ -636,56 +964,112 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/form_fill_artifacts.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-computer-use::form_fill::artifacts and wired into DesktopComputerUse Form Fill settings row.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "33a9c8da31bf72056565f0b99d2bd4ab46950aa833ac36be438997dbcf84fd00"
+    }
   },
   {
     "ts": "main/services/form-fill/batch-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/form_fill_batch.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; reachability matches TS exactly: TS never builds FormFillService (FORM_FILL_MUTATION_AVAILABLE=false), so neither does the Rust app",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "6b55c4a63d080ae57697a82be77e746a2456ac50f34a210bd6a0e402e28e7bf7"
+    }
   },
   {
     "ts": "main/services/form-fill/eval-fixtures.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/form_fill_eval_fixtures.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; reachability matches TS exactly: TS never builds FormFillService (FORM_FILL_MUTATION_AVAILABLE=false), so neither does the Rust app",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "533fdceb1a98b338daf19fbac06f52288c40726ec19c56c77b14920437ced3c9"
+    }
   },
   {
     "ts": "main/services/form-fill/extract-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/form_fill_extract.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; reachability matches TS exactly: TS never builds FormFillService (FORM_FILL_MUTATION_AVAILABLE=false), so neither does the Rust app",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "42834032ac151201695d7a70afe7ea066c0993fc7e80634da9793307a6ed4bad"
+    }
   },
   {
     "ts": "main/services/form-fill/helper-client.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/form_fill_helper_client.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; reachability matches TS exactly: TS never builds FormFillService (FORM_FILL_MUTATION_AVAILABLE=false), so neither does the Rust app",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "f59d1e7e71611b7af5761e11248ec2786125c2a0ab12c09b01fd1a540c72360e"
+    }
   },
   {
     "ts": "main/services/form-fill/planner-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/form_fill_planner.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; reachability matches TS exactly: TS never builds FormFillService (FORM_FILL_MUTATION_AVAILABLE=false), so neither does the Rust app",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "d03ec4ee4252cd5d4118df63459e74fe55c4188e09a2fd38bcc7fb340fea97d2"
+    }
   },
   {
     "ts": "main/services/form-fill/service.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/form_fill_service.rs"
+    ],
+    "reason": "every TS case is its own Rust test against production code; reachability matches TS exactly: TS never builds FormFillService (FORM_FILL_MUTATION_AVAILABLE=false), so neither does the Rust app",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "9eb221ba8f012f69822e646f02636dc969ace8b1b36ce1651ff01e15b9416c60"
+    }
   },
   {
     "ts": "main/services/image-generation/catalog-fetch.test.ts",
@@ -1041,16 +1425,50 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser6b: 3 of 12 ported against the real Rune BrowserPanel/BrowserSettings (device toolbar now 1:1 with React BrowserDeviceToolbar: preset select, width/height fields committed through resize_browser_viewport, aspect lock, rotate, close; settings workspace-override vs global default; Try again after a failed first read). O-browser8: + the floating preview case (aiden_feature_browser::floating: BrowserFloatingFrame region over the chat area, header move by drag and arrows, 8 resize handles with aspect lock, Return/Close/Picture in Picture, placeholder in the Environment only while the sidebar shows; desktop overlay in aiden_desktop::browser_floating, e2e browser_floating) and the responsive viewport resize handles. 4 of 12. O-browser12: + 3 more, 7 of 12. Browser as a restorable Environment destination beside Quick View (aiden_shell_core::environment_panel stored tab + surface reducer). The panel hide case runs in the app on the real engine: closing the Environment hides the page, ends the annotation picker and Element Grab (React's !surfaceActive effect, desktop browser_hide_native_pages) and closes no tab; the overlay half is browser.spec browser_menus_over_page and the guest identity half is browser_guest_identity. The Files editor's Open in Browser shows for html/htm/pdf only and opens the saved file through the browser file service (desktop environment_ui, e2e browser_files_open_in_browser). The other cases are excluded per case below (annotation and Element Grab are covered by desktop e2e; the favicon half and the native A -> B restore race remain). O-browser13: + the A -> B restore race (browser_restore_race.rs, real engine, two chats each with its own page): the desktop records BrowserPanel's monotonic presentation_intent for the chat it shows (BrowserService::record_presentation_intent) and its restore_selection carries it; after A -> B -> A, B's late restore (same previous tab, B's chat, B's older intent) is refused, so A stays active and selected and each chat keeps its remembered tab. O-browser13: + screenshot success requires a written file and favicon failures keep the globe affordance (browser_favicon.rs, real engine): the engine reports each page's favicon (windowless CEF never calls OnFaviconURLChange, so after each main-frame load it reads the icon links in an isolated world, with Chromium's /favicon.ico default) as tab.favicon; the desktop downloads it through the tab (CEF DownloadImage) and the tab row draws it at 15 px, a favicon that fails to load or decode keeps the globe, and Capture screenshot says Screenshot saved only for a written file. Gate-rest2 (verified 2026-12-14): 12 of 12 (11 ported, the source-grep case n/a). The Grab case runs in the app on the real engine (browser_panel_grab.rs): Grab element right of the address field and before Annotate, pressed state, source toolbar with a resolved accent, the Click an element to grab for chat strip, a page click delivered as a composer chip, the unavailable alert while the composer is sending, Escape on the panel cancels, and React's window-level Shift+Cmd+G (view.rs root on_key -> browser_grab::window_shortcut, source shortcut) ignores Rune's key auto-repeat (tx.key_repeat(), the event.repeat twin); the page-focused intercept skips repeats too.",
+    "rust": [
+      "rust/features/browser/tests/parity/browser_panel.rs",
+      "rust/crates/aiden-shell-core/tests/parity/browser_environment_destination.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_panel_hide.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_files_open_in_browser.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_restore_race.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_favicon.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_panel_grab.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "9c9ae62a706ad6c522a8d310ff21296614ffa7362e2f4c4176cae392e5323c27"
+    },
+    "excludedCases": [
+      {
+        "title": "annotation editor clears only after sanitized context is acknowledged by its captured composer",
+        "reason": "greps browser-panel.tsx/service.ts source for the renderer delivery handshake; the Rust behavior (the editor closes only after the composer took the context, an absent composer keeps it open with the unavailable error, cancel resets the page preview) is covered by the desktop annotate e2e",
+        "milestone": "n/a",
+        "naCategory": "electron-source-grep",
+        "coveredBy": [
+          "aiden_desktop::page_focused_cmd_period_picks_an_element_into_the_editor_and_cmd_enter_adds_it_to_the_draft",
+          "aiden_desktop::escape_closes_the_editor_and_returns_focus_to_annotate"
+        ]
+      }
+    ]
   },
   {
     "ts": "renderer/components/browser-recording-card.test.tsx",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/browser/tests/parity/browser_recording_card.rs"
+    ],
+    "reason": "All 6 cases pass against aiden_feature_browser::browser_recording_card. Reached in the app: the transcript renders it for browser tool recordings through TranscriptHost::browser_recording_view -> desktop browser_recording_ui::card_view (O-browser6), and the panel Record command saves through the engine with the Recording saved toast.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "d45e3501bb5cbe252d768270728c41e9ee4e6cbd6a993859dc771da064f6a3e6"
+    }
   },
   {
     "ts": "renderer/images/editor-core.test.ts",
@@ -1137,56 +1555,111 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser5a2: 4 cases 1:1 pass; real app caller: desktop browser_annotate::submit -> aiden_browser::annotation_raster::capture_browser_annotation (browser_annotation_crop_bounds + paint_browser_annotation ops rasterized to PNG) delivers the cropped, painted image into the composer; e2e apps/aiden-desktop/tests/e2e/browser_annotate.rs (real engine, loopback).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_annotation_capture.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "9112465e6810ba3d814adb6ca241c93781ebfc3eb24105f965aea12b479f9c93"
+    }
   },
   {
     "ts": "renderer/lib/browser-annotation-context.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "90c6d94f7bd49f45450acddddcb700f26bd62c0059a23ec2a0770d6bdcd2599f"
+    },
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_annotation_context.rs"
+    ]
   },
   {
     "ts": "renderer/lib/browser-annotation-editing.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "0da28208c3d6af11e23a9dd18b6b425edea295376cf4bd5967e106839bfe4fa2"
+    },
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_annotation_editing.rs"
+    ],
+    "reason": "O-browser5a2: all cases pass; real app caller: features/browser annotation.rs AnnotationEditor (Element/Region/Draw/Erase modes, Selected elements, Suggested style changes) calls erase_browser_annotation_at_point, browser_annotation_style_preview, browser_annotation_dimension_styles, browser_annotation_element_bounds; mounted by the desktop browser panel after the in-page picker (browser_annotate.rs); e2e browser_annotate.rs."
   },
   {
     "ts": "renderer/lib/browser-annotation-preview-queue.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "bc9dfedaecbde9b5440f295b7916be041eff2f384c8eb159ae6002360e60c0fc"
+    },
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_annotation_preview_queue.rs"
+    ],
+    "reason": "O-browser5a2: all cases pass; real app caller: desktop browser_annotate::tick schedules schedule_browser_annotation_preview (180 ms, UiPreviewTimer on the host clock) running BrowserAnnotationPreviewQueue.run with the annotation-preview apply expression in the page's aiden-browser isolated world; reset on cancel/submit; e2e browser_annotate.rs annotation_preview_applies_requested_styles_in_the_page_and_reset_restores_them."
   },
   {
     "ts": "renderer/lib/browser-floating-layout.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_floating_layout.rs"
+    ],
+    "reason": "All cases pass against aiden_browser::ui_state floating helpers. O-browser8: the app reaches them: desktop view.rs mounts crate::browser_floating::overlay (useFloatingContainerBounds from the transcript scroll/toolbar/composer/floating surfaces -> browser_floating_content_bounds) around aiden_feature_browser::floating::browser_floating_frame_view (browserFloatingFrame layout, header drag/arrow move, 8 edge handles -> resizeBrowserFloatingFrame); the Float menu item floats the tab (browser-panel parity floating case + e2e browser_floating).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e91bb731c0e7b827459dd263abf63c0e72c7026e950baffb375fe3f82eccb937"
+    }
   },
   {
     "ts": "renderer/lib/browser-link-routing.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_link_routing.rs"
+    ],
+    "reason": "G-browser: all 11 link-routing cases ported 1:1 in aiden-browser::link_routing.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e7612a1d7f00399e25d95f11ac3d8dae8610e4b99132b7852e65726845a55a31"
+    }
   },
   {
     "ts": "renderer/lib/browser-ui-state.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "553953b0f05ca29cb19fc4bb61ebfcb52514fc1433325d903fafca3001a48371"
+    },
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_ui_state.rs"
+    ],
+    "reason": "All cases pass and every helper with a Rune counterpart is reached in the app: accept_browser_state (desktop accept_browser_snapshot), browser_annotation_region/browser_element_at_point (the annotation editor's element hover and pick, features/browser annotation.rs), browser_annotation_crop_bounds, valid_browser_viewport/resize_browser_viewport (device toolbar), saved_browser_screenshot_path (desktop browser_screenshot::save), browser_bounds_from_rect (O-browser12: the panel's page slot reports its layout rect through it before resizing the engine page, as browser-panel.tsx present() does). The native-view occlusion helpers (visible occluders, obstructed, mutation/scroll filters) and the presentation queue exist in TS because an Electron WebContentsView paints above the DOM; the Rune page is a surface inside the panel tree, so menus and dialogs draw above it by construction. Their behaviour is proven in the app by browser.spec '${button} stays above the live responsive browser page' (browser_menus_over_page.rs) and BrowserService::present_tab's stale-present guard; recorded as a plan 8.6 deviation."
   },
   {
     "ts": "renderer/lib/dictation-insertion.test.ts",
@@ -1349,8 +1822,16 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_element_grab.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "f4eb8e21a702beb128561fde6fefe0ab0aba978cdb2401f9fdd6cab931de211b"
+    },
+    "reason": "Ported in aiden_shared::browser_element_grab (re-exported by aiden_browser::grab); reached by aiden_chats, aiden_chat_orchestration, aiden_generation_core, and desktop/server turns."
   },
   {
     "ts": "renderer/shared/dictation-dictionary.test.ts",
@@ -1527,64 +2008,153 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "All 4 cases ported through AppHarness on the real bundled CEF engine against loopback pages / temp files: real generations through turns/tools.rs -> DesktopBrowserToolPort -> BrowserService; approvals through review_workspace_tool_call_in_run_with_chats (browser action pinning; local documents prepared by browser_tool_port::prepare_browser_file_approval and approved on Allow, as llm-client browserFileApprovals); preview leases follow tabs (BrowserService::attach_files: reserve_url/commit_consumer/release_consumer) and preview grants reach the engine (sync_preview_grants); ⌘↩ allows once through approval_keys on the chat footer.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser_agent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "b1e046280ea57488a97df66ea50b3f2cacfd05198ab3860342eb3cb04023c2f2"
+    }
   },
   {
     "ts": "tests/e2e/browser-cancellation.spec.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser12: all 9 cases ported on the real bundled CEF engine (loopback / about:blank pages). App reach: agent browser_click/browser_press/browser_type/browser_scroll run through DesktopBrowserToolPort -> page_actions::run_page_action (TS press is a trusted keyDown/keyUp pair, the down dispatch is abortable and the up is always sent, the agent cursor [data-aiden-browser-cursor] shows during the action and is always removed, Playwright's hit-target interceptor guards the trusted press); a person's panel input (BrowserPanelCommand::Key/Mouse -> BrowserService::send_key/send_mouse) interrupts agent actions only; Browser settings workspace access / default access off (SetWorkspaceAgentAccess / SetDefaultAgentAccess -> set_agent_access / update_defaults) interrupts every action on the workspace's tabs; Picture in Picture closing during its first frame read ends the feed (browser_pip). The renderer's user-sourced browser:command page action is BrowserService::run_user_page_action, which, like React, no UI issues for click/press. Deviation (plan 8.6): Electron's debugger source marker (_modifiers & 1<<23) has no CEF counterpart; Rust tells the person's input from an action's dispatch by call path (UI-thread panel input vs the action's dispatch), which is what the matching-physical-input case asserts.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser_cancellation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "78c370244f988581dfd4eea3b0bc46162dfabaae44637760ea4871c3ff764c0f"
+    }
   },
   {
     "ts": "tests/e2e/browser-grab.spec.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser_grab_spec.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "550745cb3c09449160ae97302642ebe7e04d74031c711e73047e86d63c9595d8"
+    }
   },
   {
     "ts": "tests/e2e/browser-initial-crash.spec.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser8: AppHarness with the real bundled CEF engine on a loopback server that holds the first /first request. The engine kills the renderer before the first commit (interact kill_renderers = forcefullyCrashRenderer; native_state = isCrashed/isLoadingMainFrame/getURL); BrowserService folds the crash (crashed, loading false, Restoring it…) and the app browser tick runs aiden_browser::crash_recovery, which loads the pending URL (no committed entry to reload). Same before/requests/path assertions as TS; macOS only (bundled engine).",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser_initial_crash.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "78bad0601e1a325b7e5f6309be3afe15b4a8f0cabe70697aedc1ece243e2dc4d"
+    }
   },
   {
     "ts": "tests/e2e/browser-lifecycle.spec.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser10: 2 of 29 expanded cases ported through AppHarness and the real BrowserService (crash recovery on an injected fake clock, in-process engine reporting render-process-gone): superseded recovery cannot reload or override navigate/reload/stop/close; one current retry and the crash limit. App reach: desktop browser_live_tick -> BrowserService::run_crash_recovery; stop_tab/history_tab cancel the recovery; EnginePageUpdate.crashes counts every render-process-gone. Not ported: the native-crash timing cases (queued/current native crash x replacement/abort/stop scenarios, delayed command start, owned navigation timeout) monkeypatch guest.emit / debugger.sendCommand / loadURL inside Electron and need engine-side event hold hooks the CEF sidecar does not have; the managed-preview cases (renderer owner reload, access revocation, late file acquisition, replaced workspace directory); incognito session reuse (no engine session identity probe); physical click during a pending navigation. O-browser13: + 3 managed-preview cases, 5 of 29 (browser_managed_previews.rs, real engine): a workspace access change runs BrowserService::close_for_workspace (TS closeForWorkspace: agent file acquisitions abort, the workspace's tabs close, its preview listeners close, files untouched); agent access Off aborts the agent's open_file acquisition (agentFileAcquisitions; the preview service's acquisition seam holds it where TS patches fs.realpath) so no late tab opens and the tool result says access was revoked; a replaced workspace directory answers the old preview 403 without serving the new bytes and its listener closes. O-browser14: + the 22 remaining expanded native-crash/timing cases and the physical click, 27 of 29 (browser_navigation_commands.rs, real engine with its test-only control surface SidecarBrowserEngine::with_test_hooks, which the desktop app never starts and the engine refuses without --test-hooks): the engine now reports each tab's native navigation events (start, request/response/request error, renderer, commit, fail, stop, render-process-gone) that BrowserService::apply_navigation_events folds as TS observe() does (NavigationTracker: superseded crash, pending URL, navigationCommand ownership, preview navigation lease), and the person's and the agent's navigate run as BrowserService::navigate_command on the tab's action queue (owned timeout stops and retires its target; interrupt/abort; delayed start cannot stop a newer navigation). Engine: loadURL-like ordering (the load starts after the request handler replies), Chromium's IgnoreDuplicateNavs off as in Electron. Hooks hold/release one tab's events (render-process-gone, did-navigate), hold a load, and run one step after a named DevTools reply. Physical click: the Browser panel's live surface hands move/down/up to the app (BrowserPanelCommand::Mouse -> BrowserService::send_mouse, the human-input listener), which cancels only agent work; the person's navigation finishes (the old page takes no input or DevTools calls while Chromium holds the pending navigation, so the press is observed at the service, as TS emits before-mouse-event). Remaining 2 are excluded below for later with reasons (plan 8.6).",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser_lifecycle.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_managed_previews.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_navigation_commands.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "92c2f31cb215321fe230c7ca958a952521508647249c96aec3c0794036dcf297"
+    },
+    "excludedCases": [
+      {
+        "title": "incognito cycles reuse the native session after clearing private site data",
+        "milestone": "later",
+        "reason": "O-browser13 (CEF mapping, cannot hold as written): the case asserts the same Electron Session object across clear cycles. CEF has no API to clear an in-memory request context's DOM storage (localStorage/IndexedDB) without a live browser in it, so the engine's private_session_clear 'storage' retires the private RequestContext (the old one is dropped on the next private tab) and the next cycle starts in a fresh in-memory context. The identity assertion therefore does not hold by design; the user-visible half (each cycle starts with no cookie and no localStorage) is what the retirement guarantees."
+      },
+      {
+        "title": "renderer owner reload releases managed previews and scrubs echoed capability text",
+        "milestone": "later",
+        "reason": "O-browser13 (cannot exist outside Electron): the owner is the renderer document (webContents) that reloads under a live main process (page.reload -> closeForWebContents). The Rune app draws its UI in-process and has no renderer document that can reload while the app keeps running; owner loss is the app quitting, where BrowserService shutdown closes every tab and preview listener. The capability scrubbing half is covered by the display-URL redaction (browser_workspace_documents).",
+        "coveredBy": [
+          "aiden_desktop::workspace_documents_and_app_links_open_in_the_shared_browser"
+        ]
+      }
+    ]
   },
   {
     "ts": "tests/e2e/browser-throttling.spec.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "Gate-rest2 (2026-12-14): the one TS test (browser-throttling-native.ts) is ported on the real CEF engine through BrowserService + DesktopBrowserToolPort + the desktop Picture in Picture session: idle hidden policy, capture restores, hidden timer, failure and cancellation restore, recording owns scheduling, sibling policies, extra tabs idle; the five-minute expiry (BrowserService::recording_limit == 300 s, the limit reads an injectable clock, the poll stops a due recording, the next stop returns the saved video once, then \"not recording\"); a cancelled recorder start (set_recording_with_signal, the agent tool passes its signal) records nothing and holds nothing; Picture in Picture of a hidden tab paints 2..=8 frames in 1.5 s, holds the tab while viewed, minimized releases it and paints 0, a recording keeps the tab painting while the preview is minimized, closing releases it; a crash closes the preview and resets scheduling. Structural differences, not gaps: the engine renders offscreen, so the host BrowserWindow minimize/attachment checks (Electron compositor aggregation over the attached view) have no counterpart and a hidden tab is hidden from Chromium whatever the host window does; the preview reads the engine's painted frames and never calls capture, so the spec's captures == 1 counter has nothing to count. Headless runs open no OS window, so the test steps the preview as its window poll does.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser_throttling.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "c471d035ae3a21be7c57c74870fd193928bde6db4be87d3071faca3f65100371"
+    }
   },
   {
     "ts": "tests/e2e/browser-trust.spec.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser10: 2 of 5 cases ported on the real bundled CEF engine (loopback page): fill dimensions and region crops ignore hostile page viewport globals (the malformed CDP reading is a wrapper engine rewriting the isolated-world viewport read); zoomed fill sizes retain correct bounded crops. App reach: BrowserService::capture_screenshot_region (TS browser:command screenshot with bounds), set_viewport fill measurement in the isolated world (device toolbar and agent viewport command), engine set_page_state fill restores the slot size. Not ported: page-forged picker fields (the Rust annotate picker is a start/poll script, not the single pick() Promise the TS case hijacks); navigation during isolated setup and queued commit notification (both hold Electron debugger.sendCommand mid-call; the sidecar has no hold hook). O-browser14: all 5 ported. browser_trust_isolation.rs (real engine): page-forged picker fields — the Rust picker runs in the page's main world like TS's (new Promise parked in globalThis.__aidenPickerBox), so the page's Promise override forges the pick exactly as in TS; the app's Annotate -> poll_annotation_picker -> sanitize_picked_annotation keeps only elements and selected text, the URL is the tab's own, no comment/regions/strokes/style changes/imageBounds, the capture is the app's own (twice, the second with wrong types), and the editor still submits the person's comment, region and drawing (the panel needs an open page, so a loopback page stands in for about:blank). Navigation during isolated setup and the queued commit run on the engine's test-only control surface (test_cdp_script: one step right after Page.createIsolatedWorld / Page.getFrameTree; test_commit); the panel's fill Viewport command now rejects a measurement whose document changed (BrowserService::try_set_viewport, TS applyEmulation).",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser_trust.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_trust_isolation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "a21524459f8bf646010a9ec49e02ecc5bad84f33fe2695b998def1f3482e6860"
+    }
   },
   {
     "ts": "tests/e2e/browser.spec.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "6 of 10 cases ported through AppHarness: first link click asks/remembers/reuses (offline engine); loopback links skip the prompt (real bundled CEF on a loopback server); profile delete asks first with the failure inside Browser settings; guest identity headers (browser_guest_identity.rs); O-browser12: ${button} stays above the live responsive browser page (browser_menus_over_page.rs, real engine: an open_file page painting every frame in a responsive viewport keeps painting while each of Browser menu / Choose browser profile / Open tabs is open from ArrowDown, the menu closes back to its focused trigger with aria-expanded false, Zoom in sets 1.1, and a delayed present from the replaced tab never covers the selected page — BrowserService::present_tab now ignores a visible present for a non-active tab as TS does; the three triggers carry React BrowserMenuButton's aria-haspopup/aria-expanded/ArrowDown). O-browser12: direct user document links discover static sidecars without widening agent file grants (browser_user_documents.rs, real engine: a relative document link in a reply goes through the app's PreviewFile link handler -> preview_workspace_file -> prepare_user_preview, the user tab loads its @import/module graph and gets 403 for an undeclared sibling; the agent's browser_open of the same path gets its own origin with no sidecars). O-browser13: browser recording produces a real bounded MP4 that every client can play + an agent's browser recording shows in the chat and plays there (browser_recording_mp4.rs, real engine: the engine encodes the tab's painted frames as H.264 MP4 through AVFoundation's AVAssetWriter because CEF's MediaRecorder has no H.264; BrowserService::set_recording_with_fps saves it; AVFoundation decodes it; the agent's browser_recording_stop step carries the recap now that the chat projector keeps completed tool details, so the transcript card shows and Play loads the MP4). O-browser13: workspace documents and app links open in the shared browser (browser_workspace_documents.rs, real engine: a workspace HTML document opens with its root stylesheet and its snapshot/state never shows the __aiden_preview capability — BrowserService::get_state/snapshot now redact display URLs as service.ts browserDisplayUrl/redactBrowserData do; a reply link with link opening Browser reuses that tab; a path escaping the workspace is refused; the engine prints the page to PDF (CDP Page.printToPDF) and the PDF opens in the browser's PDF viewer; Agent access Off and closed tabs survive a relaunch). O-browser13: the guest identity also covers the page's workers (browser_guest_identity_workers.rs, real engine): every request of a dedicated worker and of a service worker gets the guest User-Agent and exactly the low-entropy sec-ch-ua hints (TS applyBrowserGuestIdentityHeaders on the whole session; the engine rewrites them in the tab's request hook and, for service-worker requests that belong to no tab, in a request-context handler), and each worker's own navigator.userAgent/userAgentData match; the one exception is the registration's main-script fetch Chromium's browser process makes itself (no CEF request hook sees it: Chromium's identical User-Agent, no hints). O-browser14: browser user and automation share a sandboxed page, annotations and isolated profiles (browser_shared_sandbox.rs, real engine, one loopback fixture): no app bridge/Node/require in the page; the person's type/click/locator clicks through run_user_page_action, a covered shadow target refused; snapshot text/elements/image/accessibility tree (the engine now returns Accessibility.getFullAXTree's first 1000 nodes as service.ts does); annotation preview/reset in the isolated world; page-focused Cmd+. picker pick into the editor with no page handler reached; the editor's Add to chat at 1280x800, 390x456, 900x600, 1600x900; Cmd+Enter into the draft; navigate/back, file:// refused; incognito without the default profile's cookie; responsive 390x844 and dark appearance as the page sees them (the engine keeps a responsive size through panel slot resizes and replies after the page painted at it, like the awaited setDeviceMetricsOverride; captures wait for a paint at the view's size); zoom 1.25 snapshot aspect; another Environment view (Files; the harness workspace has no git Changes) and back; app dark theme; floating survives closing the Environment (a floating page is no longer hidden with the Environment) and New browser tab in the floating frame opens there (create_tab runs the activation plan's floating transfer); an inactive tab's screenshot.",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/browser.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_file_links.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_guest_identity.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_menus_over_page.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_user_documents.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_recording_mp4.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_workspace_documents.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_guest_identity_workers.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_shared_sandbox.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "08981cd4040976f8db97bb250dc3348c4ff8fa737326037f10487aeefc26c804"
+    }
   },
   {
     "ts": "tests/e2e/create-images.spec.ts",
@@ -1599,7 +2169,15 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/keep_going_goals_computer_use.rs"
+    ],
+    "reason": "Ported 1:1 through aiden_e2e::AppHarness over FakeCuaDriver (never controls the real screen or TCC); plus a deny-holds-for-the-turn case.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "b5b8a9a6026a4fbe209f2e74512bfc984d9b1e5813673d64b41e31a9d9cc0037"
+    }
   }
 ]

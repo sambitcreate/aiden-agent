@@ -157,16 +157,16 @@
       "activeChatIds": []
     },
     "chats:contextPressure": {
-      "contextTokens": 260,
+      "contextTokens": 2231,
       "contextWindow": 128000,
       "inputBudgetTokens": 105216,
       "reservedTokens": 22784,
-      "percentOfWindow": 0.203125,
-      "percentOfUsableInput": 0.24711070559610707,
+      "percentOfWindow": 1.74296875,
+      "percentOfUsableInput": 2.1203999391727497,
       "shouldCompact": false,
-      "messageTokens": 46,
-      "staticTokens": 214,
-      "compressibleHistoryMessages": 0,
+      "messageTokens": 53,
+      "staticTokens": 2178,
+      "compressibleHistoryMessages": 2,
       "source": "estimated",
       "computedAt": 1767225600016,
       "breakdown": {
@@ -174,6 +174,10 @@
           {
             "id": "system-prompt",
             "tokens": 214
+          },
+          {
+            "id": "builtin-tools",
+            "tokens": 1964
           }
         ],
         "deferred": []

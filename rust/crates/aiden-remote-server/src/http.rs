@@ -228,6 +228,33 @@ pub fn write_json(negotiation: &Negotiation, status: u16, value: &Value) -> Host
     Ok(Reply { status: 200, headers, body: ReplyBody::Full(body) })
 }
 
+/// `writeVisualDocument(response, request, document)` (`main/services/aiden-remote-router.ts`).
+pub fn write_visual_document(negotiation: &Negotiation, document: &str) -> HostResult<Reply> {
+    let body = document.as_bytes().to_vec();
+    let etag = crate::workspace_artifacts::visual_viewer_document_etag(document);
+    if if_none_match_satisfied(negotiation.if_none_match.as_deref(), &etag) {
+        let mut headers: Vec<(String, String)> = response_headers("text/html; charset=utf-8")
+            .into_iter()
+            .filter(|(name, _)| name != "content-type")
+            .collect();
+        headers.push(("content-security-policy".into(), crate::workspace_artifacts::VISUAL_VIEWER_CSP.into()));
+        headers.push(("etag".into(), etag));
+        headers.push(("vary".into(), "accept-encoding".into()));
+        return Ok(Reply { status: 304, headers, body: ReplyBody::Empty });
+    }
+    let mut headers = response_headers("text/html; charset=utf-8");
+    headers.push(("content-security-policy".into(), crate::workspace_artifacts::VISUAL_VIEWER_CSP.into()));
+    headers.push(("etag".into(), etag));
+    headers.push(("vary".into(), "accept-encoding".into()));
+    if accepts_gzip(negotiation.accept_encoding.as_deref()) {
+        let compressed = gzip(&body).map_err(|_| HostError::msg("gzip failed"))?;
+        headers.push(("content-encoding".into(), "gzip".into()));
+        return Ok(Reply { status: 200, headers, body: ReplyBody::Gzip(compressed) });
+    }
+    headers.push(("content-length".into(), body.len().to_string()));
+    Ok(Reply { status: 200, headers, body: ReplyBody::Full(body) })
+}
+
 /// A bare status with the standard headers and no body (`204`).
 pub fn empty_reply(status: u16) -> Reply {
     Reply { status, headers: response_headers(JSON_CONTENT_TYPE), body: ReplyBody::Empty }

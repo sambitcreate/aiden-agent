@@ -34,6 +34,8 @@ struct Frame {
     timeline: Option<GenerationTimeline>,
     reasoning: Option<String>,
     activity: Option<AgentActivity>,
+    live_subagents: Vec<aiden_subagents::wire::SubagentRunSnapshot>,
+    subagents_enabled: bool,
 }
 
 fn apply(host: &mut FakeHost, f: Frame) {
@@ -45,6 +47,8 @@ fn apply(host: &mut FakeHost, f: Frame) {
     s.timeline = f.timeline;
     s.streaming_reasoning = f.reasoning;
     s.agent_activity = f.activity;
+    s.live_subagents = f.live_subagents;
+    s.subagents_enabled = f.subagents_enabled;
 }
 
 fn render(f: Frame, reduced: bool) -> H {
@@ -964,4 +968,174 @@ fn links_a_reparsed_reply_replaces_keep_their_previews_as_the_saved_reply_shows_
 
     rerender(&mut h, Frame { messages: json!([prompt(), saved]), ..Frame::default() });
     assert_eq!(rich_previews(&h), from_history, "the settled reply shows what history shows");
+}
+
+fn live_subagent_run(run_id: &str, generation_id: &str) -> aiden_subagents::wire::SubagentRunSnapshot {
+    serde_json::from_value(json!({
+        "version": 1,
+        "runId": run_id,
+        "groupId": "group-1",
+        "generationId": generation_id,
+        "childId": format!("child-{run_id}"),
+        "chatId": "chat-settle",
+        "workspaceId": "workspace-1",
+        "revision": 1,
+        "role": "scout",
+        "label": "Code scout",
+        "taskPreview": "Review the renderer integration",
+        "state": "running",
+        "activity": "Reading component boundaries",
+        "startedAt": 1,
+        "updatedAt": 2,
+        "modelId": "test-model",
+        "turns": 1,
+        "tools": 1,
+        "tokens": 10,
+        "warnings": [],
+    }))
+    .unwrap()
+}
+
+fn chip_run_ids(h: &H) -> Vec<String> {
+    let mut ids: Vec<String> = h
+        .elements()
+        .into_iter()
+        .filter(|e| !e.inert && !e.exiting)
+        .filter_map(|e| e.key.and_then(|k| k.strip_prefix("subagent-chip:").map(str::to_owned)))
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// ts: subagent chips show on live and saved replies only while subagents are enabled
+#[test]
+fn subagent_chips_show_on_live_and_saved_replies_only_while_subagents_are_enabled() {
+    let earlier = json!({
+        "id": "assistant-0",
+        "role": "assistant",
+        "content": "Earlier answer.",
+        "createdAt": 0,
+        "subagents": {
+            "version": 1,
+            "generationId": "generation-0",
+            "runIds": ["saved-run"],
+            "total": 1,
+            "completed": 1,
+            "failed": 0,
+            "timedOut": 0,
+            "interrupted": 0,
+        },
+    });
+    let frame = |enabled: bool| Frame {
+        messages: json!([earlier, prompt()]),
+        streaming: live("Working on it.\n\n"),
+        live_subagents: vec![live_subagent_run("live-run", "generation-1")],
+        subagents_enabled: enabled,
+        ..Frame::default()
+    };
+
+    let mut h = render(frame(true), true);
+    assert_eq!(chip_run_ids(&h), vec!["live-run".to_owned(), "saved-run".to_owned()]);
+
+    rerender(&mut h, frame(false));
+    assert!(chip_run_ids(&h).is_empty(), "a disabled capability hides every chip");
+}
+
+/// ts: keyboard focus on a subagent group's header follows the group when it moves under its tool row
+#[test]
+fn keyboard_focus_on_a_subagent_groups_header_follows_the_group_when_it_moves_under_its_tool_row() {
+    let text = "Splitting the work.\n\n";
+    let frame = |steps: Vec<Value>| Frame {
+        messages: json!([prompt()]),
+        streaming: live(text),
+        timeline: Some(timeline(json!({
+            "version": 3,
+            "generationId": "generation-focus",
+            "status": "running",
+            "startedAt": 1,
+            "steps": steps,
+        }))),
+        live_subagents: vec![live_subagent_run("focus-run", "generation-focus")],
+        subagents_enabled: true,
+        ..Frame::default()
+    };
+    let mut h = render(frame(vec![]), true);
+    let find_header = |h: &H| {
+        h.elements()
+            .into_iter()
+            .find(|e| {
+                !e.inert
+                    && !e.exiting
+                    && e.role == "button"
+                    && e.label.as_deref().is_some_and(|l| l.starts_with("Kicked off 1 scout."))
+            })
+            .expect("subagent group header")
+    };
+    let before = find_header(&h);
+    let header_key = before.key.clone().expect("header key");
+    h.update(|_, tx| tx.focus(header_key.clone(), true));
+    assert_eq!(h.focused().as_deref(), Some(header_key.as_str()), "header focused before move");
+
+    // The subagent tool call's row arrives, and the group moves beneath it.
+    let mut launch = tool_step(text.len(), "running", None);
+    launch["toolName"] = json!("subagent");
+    launch["label"] = json!("Subagent");
+    rerender(&mut h, frame(vec![launch]));
+    h.settle();
+
+    let after = find_header(&h);
+    assert_ne!(after.path, before.path, "the group remounted in its new place");
+    assert_eq!(h.focused().as_deref(), after.key.as_deref(), "focus moved with it instead of dropping to the page");
+}
+
+/// ts: the call that started subagents has no row of its own while their card stands for it
+#[test]
+fn the_call_that_started_subagents_has_no_row_of_its_own_while_their_card_stands_for_it() {
+    let text = "Splitting the work.\n\n";
+    let frame = |enabled: bool, steps: Vec<Value>| Frame {
+        messages: json!([prompt()]),
+        streaming: live(text),
+        timeline: Some(timeline(json!({
+            "version": 3,
+            "generationId": "generation-launch",
+            "status": "running",
+            "startedAt": 1,
+            "steps": steps,
+        }))),
+        live_subagents: vec![live_subagent_run("launch-run", "generation-launch")],
+        subagents_enabled: enabled,
+        ..Frame::default()
+    };
+    let mut launch = tool_step(text.len(), "running", None);
+    launch["toolName"] = json!("subagent");
+    launch["label"] = json!("Subagent");
+
+    let mut h = render(frame(true, vec![launch.clone()]), true);
+    assert!(
+        h.elements().iter().any(|e| {
+            !e.inert && e.role == "button" && e.label.as_deref().is_some_and(|l| l.starts_with("Kicked off 1 scout."))
+        }),
+        "the card shows"
+    );
+    assert!(find(&h, "Subagent").is_none(), "no bare launch row above the card");
+
+    // Other work in the same stretch keeps its activity row; only the launch call leaves it.
+    let mut read = tool_step(text.len(), "running", None);
+    read["id"] = json!("step-read");
+    read["toolName"] = json!("read_file");
+    read["label"] = json!("Read notes.md");
+    rerender(&mut h, frame(true, vec![read, launch.clone()]));
+    assert!(feed_header(&h).is_some(), "the read keeps its row");
+    assert!(find(&h, "Subagent").is_none(), "launch row stays hidden");
+
+    // With subagents off there is no card, so the call shows as an ordinary row.
+    rerender(&mut h, frame(false, vec![launch]));
+    assert!(chip_run_ids(&h).is_empty());
+    assert!(
+        h.elements()
+            .iter()
+            .any(|e| !e.inert && !e.exiting && e.text.as_deref().map(clean).as_deref() == Some("Subagent")),
+        "the launch row is back:\n{}",
+        all_text(&h)
+    );
 }

@@ -18,6 +18,7 @@ pub mod preview_store;
 pub mod script_check;
 pub mod snapshot_core;
 pub mod theme;
+pub mod ui_draft;
 pub mod vendor;
 pub mod visual_routing;
 pub mod visual_snapshots;

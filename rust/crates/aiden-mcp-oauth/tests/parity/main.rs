@@ -22,6 +22,7 @@ mod mcp_oauth_session_cache;
 mod mcp_oauth_store_core;
 mod mcp_provider_auth;
 mod mcp_provider_auth_core;
+mod mcp_remote_transport;
 mod socket_inheritance;
 
 mod support;

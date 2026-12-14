@@ -112,16 +112,6 @@
         "reason": "Bots are v0.5 (plan section 10 'Bots and Bot computers', 'Remote Bots routes'): Bot pause during admission needs the Bot pause store."
       },
       {
-        "title": "an outside MCP app's turns are never offered child_chats; a phone's are",
-        "milestone": "v0.4",
-        "reason": "Outside MCP apps are v0.3 ('Apps using Aiden') and child chats v0.4 (plan section 10 v0.4 'child chats')."
-      },
-      {
-        "title": "a lead chat's started chat records its lead, sends no usage data and can ask questions",
-        "milestone": "v0.4",
-        "reason": "Lead chats starting chats are child chats, v0.4 (plan section 10 v0.4 'subagents, child chats')."
-      },
-      {
         "title": "a chat a Bot's conversation starts records the Bot, and a lead chat's records the chat",
         "milestone": "v0.5",
         "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."

@@ -19,6 +19,21 @@ pub struct Node {
     pub info: ElementInfo,
 }
 
+/// Whether an element's accessible name reads as `name`. Rune shapes a run that must keep its own
+/// order (a hyphenated word, a path, inline code) between U+2066..U+2069 directional isolates and
+/// leaves those marks in a markdown link's name (rune-kit builds `Link::new` without a label, and
+/// `source_slice` keeps the marks). They are invisible formatting characters that assistive
+/// technology does not read, and the DOM React renders has none, so an exact name match ignores
+/// them, as Playwright's `getByRole(name)` sees "Ask-flow fixture link".
+fn spoken_is(shown: Option<&str>, name: &str) -> bool {
+    let Some(shown) = shown else { return false };
+    if shown == name {
+        return true;
+    }
+    let isolate = |c: char| ('\u{2066}'..='\u{2069}').contains(&c);
+    shown.contains(isolate) && !name.contains(isolate) && shown.chars().filter(|c| !isolate(*c)).eq(name.chars())
+}
+
 impl Node {
     /// The element's key path (scoped key when keyed, tree path otherwise).
     pub fn key(&self) -> &str {
@@ -222,6 +237,21 @@ impl<S: 'static> Harness<S> {
         self.now_ms += ms;
     }
 
+    /// Advances the fake clock by `ms` in frames of at most `step_ms` (a fast-forward). Rune's
+    /// headless frame still stops at every `poll` timer that comes due inside a step, as an idle
+    /// window wakes for them, so timers fire on time; only the frames in between, which an idle
+    /// window would not draw, are skipped. Animations running through it jump with the steps.
+    pub fn advance_in_steps(&mut self, ms: f64, step_ms: f64) {
+        let step = (step_ms / 1000.0).max(FRAME);
+        let mut left = ms / 1000.0;
+        while left > 1e-9 {
+            let dt = left.min(step);
+            self.rt.frame(dt);
+            left -= dt;
+        }
+        self.now_ms += ms;
+    }
+
     /// Settles every animation and commits.
     pub fn settle(&mut self) {
         self.rt.settle_all();
@@ -244,7 +274,7 @@ impl<S: 'static> Harness<S> {
 
     /// The first element with `role` whose accessible name is `name`.
     pub fn by_role(&self, role: &str, name: &str) -> Option<Node> {
-        self.first(|e| e.role == role && (e.label.as_deref() == Some(name) || e.text.as_deref() == Some(name)))
+        self.first(|e| e.role == role && (spoken_is(e.label.as_deref(), name) || spoken_is(e.text.as_deref(), name)))
     }
 
     /// Every element with `role`.
@@ -254,12 +284,12 @@ impl<S: 'static> Harness<S> {
 
     /// The first element whose accessible name is `name`.
     pub fn by_name(&self, name: &str) -> Option<Node> {
-        self.first(|e| e.label.as_deref() == Some(name))
+        self.first(|e| spoken_is(e.label.as_deref(), name))
     }
 
     /// The first element whose label or text is `text`.
     pub fn by_label(&self, text: &str) -> Option<Node> {
-        self.first(|e| e.label.as_deref() == Some(text) || e.text.as_deref() == Some(text))
+        self.first(|e| spoken_is(e.label.as_deref(), text) || spoken_is(e.text.as_deref(), text))
     }
 
     /// Whether a primary click at `node`'s centre lands on it (or one of its descendants) rather

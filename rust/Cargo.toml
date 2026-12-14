@@ -90,6 +90,21 @@ members = [
     # NOTE D-remote-d: keep-awake controller, inputs, status and host blocker (plan C1).
     "crates/aiden-keep-awake",
     "crates/aiden-mcp-server",
+    # v0.4-subtools
+    "crates/aiden-acp",
+    # O-subtools3: test-fixture ACP agent binary (port of fake-acp-agent.mjs), never shipped.
+    "crates/aiden-acp-fake-agent",
+    "crates/aiden-subagent-tools",
+    # v0.4-browser
+    "crates/aiden-browser",
+    # v0.4-cu
+    "crates/aiden-computer-use",
+    # v0.4-subcore
+    "crates/aiden-subagents",
+    # v0.4-peers
+    "crates/aiden-peer",
+    # v0.4-agent
+    "crates/aiden-artifacts",
     # Tier 2: Rune feature crates (no cross-feature dependencies).
     "features/transcript",
     "features/composer",
@@ -101,11 +116,110 @@ members = [
     "features/terminal",
     "features/voice",
     "features/scheduled",
+    "features/browser",
+    "features/peers",
+    "features/subagents",
     # Tier 4: apps.
     "apps/aiden-desktop",
     "apps/aiden-server",
     "apps/aiden-sink",
+    # Opt-in CEF 156.4.0 browser engine sidecar (excluded from `default-members` so ordinary
+    # `cargo check`/`cargo test` and offline CI never download the CEF binary SDK).
+    "apps/aiden-browser-engine",
     # Tooling.
+    "xtask",
+]
+default-members = [
+    "crates/aiden-core",
+    "crates/aiden-json",
+    "crates/aiden-protocol",
+    "crates/aiden-shared",
+    "crates/aiden-net-trust",
+    "crates/aiden-testkit",
+    "crates/aiden-fs",
+    "crates/aiden-profile",
+    "crates/aiden-config",
+    "crates/aiden-chats",
+    "crates/aiden-memory",
+    "crates/aiden-secrets",
+    "crates/aiden-pi-ai",
+    "crates/aiden-provider-prefs",
+    "crates/aiden-fake-provider",
+    "crates/aiden-theme",
+    "crates/aiden-icons",
+    "crates/aiden-ui",
+    "crates/aiden-rune-test",
+    "crates/aiden-keymap",
+    "crates/aiden-shell-core",
+    "crates/aiden-kernel",
+    "crates/aiden-transcript-core",
+    "crates/aiden-genui-core",
+    "crates/aiden-composer-core",
+    "crates/aiden-slash",
+    "crates/aiden-approvals",
+    "crates/aiden-tools",
+    "crates/aiden-web",
+    "crates/aiden-mcp",
+    "crates/aiden-mcp-oauth",
+    "crates/aiden-git",
+    "crates/aiden-worktrees",
+    "crates/aiden-github",
+    "crates/aiden-composio",
+    "crates/aiden-analytics",
+    "crates/aiden-updater",
+    "crates/aiden-terminal",
+    "crates/aiden-voice",
+    "crates/aiden-voice-native",
+    "crates/aiden-remote-proto",
+    "crates/aiden-remote-crypto",
+    "crates/aiden-remote-tls",
+    "crates/aiden-generation-core",
+    "crates/aiden-providers",
+    "crates/aiden-limits",
+    "crates/aiden-skills",
+    "crates/aiden-hooks",
+    "crates/aiden-goals",
+    "crates/aiden-agent-core",
+    "crates/aiden-agent-runtime",
+    "crates/aiden-extensions",
+    "crates/aiden-compaction",
+    "crates/aiden-chat-orchestration",
+    "crates/aiden-agent-testkit",
+    "crates/aiden-shell",
+    "crates/aiden-markdown",
+    "crates/aiden-remote-host",
+    "crates/aiden-remote-server",
+    "crates/aiden-settings-core",
+    "crates/aiden-settings-service",
+    "crates/aiden-e2e",
+    "crates/aiden-storage-usage",
+    "crates/aiden-schedule",
+    "crates/aiden-keep-awake",
+    "crates/aiden-mcp-server",
+    "crates/aiden-acp",
+    "crates/aiden-acp-fake-agent",
+    "crates/aiden-subagent-tools",
+    "crates/aiden-browser",
+    "crates/aiden-computer-use",
+    "crates/aiden-subagents",
+    "crates/aiden-peer",
+    "crates/aiden-artifacts",
+    "features/transcript",
+    "features/composer",
+    "features/approvals",
+    "features/settings",
+    "features/onboarding",
+    "features/models",
+    "features/providers",
+    "features/terminal",
+    "features/voice",
+    "features/scheduled",
+    "features/browser",
+    "features/peers",
+    "features/subagents",
+    "apps/aiden-desktop",
+    "apps/aiden-server",
+    "apps/aiden-sink",
     "xtask",
 ]
 
@@ -190,6 +304,13 @@ aiden-storage-usage = { path = "crates/aiden-storage-usage" }
 aiden-schedule = { path = "crates/aiden-schedule" }
 aiden-keep-awake = { path = "crates/aiden-keep-awake" }
 aiden-mcp-server = { path = "crates/aiden-mcp-server" }
+aiden-acp = { path = "crates/aiden-acp" }
+aiden-subagent-tools = { path = "crates/aiden-subagent-tools" }
+aiden-browser = { path = "crates/aiden-browser" }
+aiden-computer-use = { path = "crates/aiden-computer-use" }
+aiden-subagents = { path = "crates/aiden-subagents" }
+aiden-peer = { path = "crates/aiden-peer" }
+aiden-artifacts = { path = "crates/aiden-artifacts" }
 aiden-feature-transcript = { path = "features/transcript" }
 aiden-feature-composer = { path = "features/composer" }
 aiden-feature-approvals = { path = "features/approvals" }
@@ -200,6 +321,9 @@ aiden-feature-providers = { path = "features/providers" }
 aiden-feature-terminal = { path = "features/terminal" }
 aiden-feature-voice = { path = "features/voice" }
 aiden-feature-scheduled = { path = "features/scheduled" }
+aiden-feature-browser = { path = "features/browser" }
+aiden-feature-peers = { path = "features/peers" }
+aiden-feature-subagents = { path = "features/subagents" }
 aiden-desktop = { path = "apps/aiden-desktop" }
 
 # Serialization. serde_json keeps object keys in insertion order, as JavaScript does.
@@ -259,6 +383,8 @@ rcgen = { version = "0.14.11", default-features = false, features = ["ring", "pe
 rustls-pki-types = "1.16.0"
 # In-process mDNS (Linux; macOS uses `/usr/bin/dns-sd`). No async runtime.
 mdns-sd = { version = "0.22.1", default-features = false }
+# Host LAN interface addresses for `/server` peerRoutes (TS `os.networkInterfaces()`).
+if-addrs = "0.15.0"
 p256 = { version = "0.14.0", features = ["ecdsa", "pem", "pkcs8"] }
 x509-parser = "0.18.1"
 
@@ -274,8 +400,11 @@ fancy-regex = "0.21.0"
 html5ever = "0.40.1"
 # render_artifact's Script check (aiden-genui-core): a pure-Rust JavaScript parser, as TS compiles with node:vm.
 oxc_parser = "0.162.0"
+oxc_ast = { version = "0.162.0", features = ["serialize"] }
 oxc_allocator = "0.162.0"
 oxc_span = "0.162.0"
+# Embedded QuickJS engine for workflow script sandbox (replaces system node lookup; TS uses Electron V8).
+rquickjs = "0.15.0"
 # JavaScript identifier classes (ID_Start / ID_Continue) for the admission scan's script lexer.
 unicode-id-start = "1.5.0"
 walkdir = "2.5.1"

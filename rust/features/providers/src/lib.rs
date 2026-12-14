@@ -10,6 +10,7 @@
 
 pub mod dialogs;
 pub mod fake;
+pub mod harness_runtime;
 pub mod host;
 pub mod model_options;
 pub mod page;
@@ -18,8 +19,8 @@ use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use std::collections::BTreeMap;
 
 pub use host::{
-    CatalogStatus, CatalogUpdate, ChooserMethod, Discovery, ProvidersHost, ProvidersLoad, ProvidersReply,
-    ProvidersRequest, ProvidersUi, RequestId, Runtime,
+    BuiltinAuthUiEvent, CatalogStatus, CatalogUpdate, ChooserMethod, Discovery, ProvidersHost, ProvidersLoad,
+    ProvidersReply, ProvidersRequest, ProvidersUi, RequestId, Runtime,
 };
 pub use page::{connection_chooser, providers_overlays, providers_page};
 

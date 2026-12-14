@@ -65,20 +65,24 @@ fn shell(s: &FakeSettingsHost, cx: &mut Cx<FakeSettingsHost>) -> El {
     aiden_feature_settings::view(s, cx)
 }
 
-/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus the v0.3
+/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus the v0.4
 /// Settings sections and Mac host features of the desktop's `hosts/settings.rs`
-/// `settings_capabilities` (the references are captured with `--milestone v0.3`).
+/// `settings_capabilities_for(MacOs)` (the references are captured with `--milestone v0.4`).
 fn reference_app(host: &mut FakeSettingsHost) {
     host.capabilities = SettingsCapabilities {
         ported: SectionSet::of(&[
             SettingsSection::Providers,
             SettingsSection::AgentSlider,
+            SettingsSection::SubagentModels,
+            SettingsSection::Subagents,
+            SettingsSection::SubagentWatchdog,
             SettingsSection::Limits,
             SettingsSection::Skills,
             SettingsSection::Mcp,
             SettingsSection::Hooks,
             SettingsSection::Websearch,
             SettingsSection::RemoteAccess,
+            SettingsSection::PeerHosts,
             SettingsSection::Approvals,
             SettingsSection::AppControls,
             SettingsSection::Appearance,
@@ -87,14 +91,19 @@ fn reference_app(host: &mut FakeSettingsHost) {
             SettingsSection::Memory,
             SettingsSection::Voice,
             SettingsSection::ScheduledTasks,
+            SettingsSection::ComputerUse,
             SettingsSection::Storage,
             SettingsSection::OtherApps,
         ]),
-        // `hostPlatformCapabilities()` on a Mac: hooks and Aiden's MCP server (Apps using Aiden).
+        // `hostPlatformCapabilities()` on a Mac: hooks, Aiden's MCP server (Apps using Aiden) and
+        // Computer Use (`ipc-defaults.mjs` `computerUse: true`).
         mcp_server: true,
         hooks: true,
+        computer_use: true,
         ..SettingsCapabilities::v0_1()
     };
+    // `ipc-defaults.mjs` `browser:link-preference` (the v0.4 Appearance Links row).
+    host.browser_link_opening = Some("ask");
     host.app_icon = Some(app_icon());
     host.info = AppInfoState::Ready(AppInfo {
         name: "Aiden Agent".to_owned(),
@@ -139,6 +148,7 @@ fn appearance_page() {
         for dark in [false, true] {
             let mut host = FakeSettingsHost::new(SettingsSection::Appearance);
             host.sidebar_inbox = true;
+            host.browser_link_opening = Some("ask");
             host.dark = dark;
             host.system_dark = dark;
             host.appearance = Some(AppearanceConfig {

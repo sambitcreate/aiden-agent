@@ -168,6 +168,9 @@ fn header_right_pad<H: ShellHost>(h: &H) -> f32 {
     }
 }
 
+/// ts chat-top-bar `TOOL_BUTTON_ORDER` (Device is v0.5, plan §10).
+const TOOL_BUTTON_ORDER: [TopBarToolTab; 3] = [TopBarToolTab::Review, TopBarToolTab::Browser, TopBarToolTab::Files];
+
 fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
     if !tools.has_workspace {
         return false;
@@ -175,9 +178,10 @@ fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
     match tab {
         TopBarToolTab::Review => tools.has_folder && tools.has_folder_access && tools.is_repo,
         TopBarToolTab::Files => tools.has_folder && tools.has_folder_access,
-        // Browser ships in v0.4 (plan §10: CEF sidecar on explicit use); hidden from the v0.2 top bar.
-        TopBarToolTab::Browser => false,
+        // ts chat-top-bar `available`: the Browser needs only a workspace (v0.4, plan §10).
+        TopBarToolTab::Browser => true,
         TopBarToolTab::Context => true,
+        TopBarToolTab::Subagents => tools.subagents_enabled,
     }
 }
 
@@ -204,6 +208,7 @@ fn tool_icon(tab: TopBarToolTab) -> &'static rune::Icon {
         TopBarToolTab::Browser => &lucide::GLOBE,
         TopBarToolTab::Files => &lucide::FOLDER_OPEN,
         TopBarToolTab::Context => &lucide::LAYERS,
+        TopBarToolTab::Subagents => &lucide::WORKFLOW,
     }
 }
 
@@ -279,9 +284,9 @@ fn workspace_tool_buttons<H: ShellHost>(
             });
         strip = strip.child(presence(format!("{TERMINAL_TOGGLE_KEY}-presence"), btn));
     }
-    // 3. Individual tool buttons when not compact: Changes, Files (Browser is v0.4).
+    // 3. Individual tool buttons when not compact, in ts TOOL_BUTTON_ORDER: Changes, Browser, Files.
     if !compact {
-        for tab in [TopBarToolTab::Review, TopBarToolTab::Files] {
+        for tab in TOOL_BUTTON_ORDER {
             if !tool_available(tools, tab) {
                 continue;
             }
@@ -391,7 +396,7 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
             .gap(4.0)
             .expanded(open)
             // `<span className="min-w-0 truncate">`: the title truncates as the trigger shrinks.
-            .content(text(data.title.clone()).font(look.t.strong).color(p.text).truncate().min_w(0.0))
+            .content(text(data.title.clone()).font(look.t.button).color(p.text).truncate().min_w(0.0))
             .on_press(|s: &mut H, tx| {
                 let keyboard = tx.focus_visible();
                 open_menu(s, OpenMenu::Title, TITLE_MENU, Some("rename"), keyboard, tx);
@@ -404,37 +409,70 @@ pub fn chat_top_bar<H: ShellHost>(h: &H, inset: Option<f32>, look: &Look) -> El 
             .shrink()
             .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(p.text3).a11y_hidden())
     } else {
-        text(data.title.clone()).key(TITLE_KEY).font(look.t.strong).color(p.text).truncate().help(data.title.clone())
+        text(data.title.clone()).key(TITLE_KEY).font(look.t.button).color(p.text).truncate().help(data.title.clone())
     };
     let title_min_w = if tools.is_some() { TITLE_MIN_WIDTH_WITH_ACCESSORY } else { 0.0 };
     // A row, so the trigger inside shrinks with the heading (`h1.min-w-0 truncate`) instead of
-    // overflowing onto the chip. When the chat has fork lineage, React wraps the title trigger and
-    // `ChatLineageLine` in a vertical block under the title (`chat-pane.tsx:4477-4507`).
-    let mut heading = if let Some((source_id, source_title)) = h.forked_from() {
-        let label = aiden_transcript_core::chat_copy_view::forked_from_label(Some(&source_title));
-        let deleted = source_title.trim().is_empty();
-        let lineage_content = if deleted {
-            text(label).key("chat-fork-lineage-source").font(look.t.small).color(p.text2).truncate().min_w(0.0)
-        } else {
-            let target_id = source_id.clone();
-            rune::el()
-                .key("chat-fork-lineage-source")
-                .role("button")
-                .label(label.clone())
-                .focusable(true)
+    // overflowing onto the chip. When the chat has lineage (`startedBy` or `forkedFrom`), React
+    // wraps the title trigger and `ChatLineageLine` in a vertical block under the title (`chat-pane.tsx:4477-4507`).
+    let started_by_chat = h.started_by_chat();
+    let forked_from = h.forked_from();
+    let mut heading = if started_by_chat.is_some() || forked_from.is_some() {
+        let mut col_heading =
+            rune::col().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title);
+        if let Some((lead_id, lead_title)) = started_by_chat {
+            let label = crate::host::started_by_chat_label(&lead_title);
+            let deleted = lead_title.trim().is_empty();
+            let lineage_content = if deleted {
+                text(label).key("chat-started-by-chat-source").font(look.t.small).color(p.text2).truncate().min_w(0.0)
+            } else {
+                let target_id = lead_id.clone();
+                rune::el()
+                    .key("chat-started-by-chat-source")
+                    .role("button")
+                    .label(label.clone())
+                    .focusable(true)
+                    .min_w(0.0)
+                    .radius(RADII.control)
+                    .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_started_by_chat(s, &target_id, tx))
+                    .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0))
+            };
+            let lineage = row()
+                .key("chat-started-by-chat")
                 .min_w(0.0)
-                .radius(RADII.control)
-                .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
-                .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0))
-        };
-        let lineage = row()
-            .key("chat-fork-lineage")
-            .min_w(0.0)
-            .items_center()
-            .gap(4.0)
-            .child(icon(&lucide::GIT_FORK, 12.0).color(p.text2).a11y_hidden())
-            .child(lineage_content);
-        rune::col().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title).child(lineage)
+                .items_center()
+                .gap(4.0)
+                .child(icon(&lucide::MESSAGES_SQUARE, 12.0).color(p.text2).a11y_hidden())
+                .child(lineage_content);
+            col_heading = col_heading.child(lineage);
+        }
+        if let Some((source_id, source_title)) = forked_from {
+            let label = aiden_transcript_core::chat_copy_view::forked_from_label(Some(&source_title));
+            let deleted = source_title.trim().is_empty();
+            let lineage_content = if deleted {
+                text(label).key("chat-fork-lineage-source").font(look.t.small).color(p.text2).truncate().min_w(0.0)
+            } else {
+                let target_id = source_id.clone();
+                rune::el()
+                    .key("chat-fork-lineage-source")
+                    .role("button")
+                    .label(label.clone())
+                    .focusable(true)
+                    .min_w(0.0)
+                    .radius(RADII.control)
+                    .on_press_tx(move |s: &mut H, tx| ChatTopBarHost::open_fork_source(s, &target_id, tx))
+                    .child(text(label).font(look.t.small).color(p.text2).truncate().min_w(0.0))
+            };
+            let lineage = row()
+                .key("chat-fork-lineage")
+                .min_w(0.0)
+                .items_center()
+                .gap(4.0)
+                .child(icon(&lucide::GIT_FORK, 12.0).color(p.text2).a11y_hidden())
+                .child(lineage_content);
+            col_heading = col_heading.child(lineage);
+        }
+        col_heading
     } else {
         row().role("heading").level(1).label(data.title.clone()).min_w(title_min_w).child(title)
     };
@@ -595,7 +633,7 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
     let compact = header_content_width(h, left_pad, right_pad) < COMPACT_TOOLBAR_CONTENT_WIDTH;
     let mut entries = Vec::new();
     if compact {
-        for tab in [TopBarToolTab::Review, TopBarToolTab::Files] {
+        for tab in TOOL_BUTTON_ORDER {
             if tool_available(&tools, tab) {
                 entries.push(MenuEntry::Item(MenuItem::new(tab.id(), tab.label()).icon(tool_icon(tab))));
             }
@@ -605,12 +643,19 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
         MenuItem::new(TopBarToolTab::Context.id(), TopBarToolTab::Context.label())
             .icon(tool_icon(TopBarToolTab::Context)),
     ));
+    if tool_available(&tools, TopBarToolTab::Subagents) {
+        entries.push(MenuEntry::Item(
+            MenuItem::new(TopBarToolTab::Subagents.id(), TopBarToolTab::Subagents.label())
+                .icon(tool_icon(TopBarToolTab::Subagents)),
+        ));
+    }
     let select: MenuSelect<H> = Rc::new(|s: &mut H, id: &str, tx: &mut Tx| {
         let tab = match id {
             "review" => TopBarToolTab::Review,
             "browser" => TopBarToolTab::Browser,
             "files" => TopBarToolTab::Files,
             "context" => TopBarToolTab::Context,
+            "subagents" => TopBarToolTab::Subagents,
             _ => return,
         };
         ChatTopBarHost::open_workspace_tool_from_menu(s, tab, tx);

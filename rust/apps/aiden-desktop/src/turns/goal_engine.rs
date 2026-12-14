@@ -509,7 +509,7 @@ impl GoalReviewerDeps for ReviewDeps {
 
     /// `chat.messages.map(chatMessageToPiMessage)`.
     async fn messages(&self) -> Result<Vec<AgentMessage>, String> {
-        use aiden_generation_core::messages::{NoGrabbedElements, PiModelRef, chat_message_to_pi_message};
+        use aiden_generation_core::messages::{PiModelRef, StandardGrabbedElements, chat_message_to_pi_message};
         let model = PiModelRef {
             id: self.model.id.clone(),
             api: self.model.api.clone(),
@@ -518,7 +518,13 @@ impl GoalReviewerDeps for ReviewDeps {
         let mut out = Vec::new();
         for raw in &self.messages {
             let Ok(message) = aiden_json::from_value_ref::<aiden_protocol::ChatMessage>(raw) else { continue };
-            let pi = chat_message_to_pi_message(&message, &model, self.model.supports_images, None, &NoGrabbedElements);
+            let pi = chat_message_to_pi_message(
+                &message,
+                &model,
+                self.model.supports_images,
+                None,
+                &StandardGrabbedElements,
+            );
             if let Ok(agent) = serde_json::from_str::<AgentMessage>(&aiden_json::to_string(&pi)) {
                 out.push(agent);
             }
@@ -1196,6 +1202,24 @@ impl App {
         prompt_id: Option<&str>,
         params: &OwedTurnStartParams,
     ) -> Result<bool, String> {
+        let mut extra = Object::new();
+        // `options.goalRound`: the turn works toward the goal's objective.
+        extra.insert("goalRound", Value::Bool(true));
+        self.start_saved_prompt_turn(chat_id, stream_id, lease, prompt_id, params, extra)
+    }
+
+    /// NOTE Gate-rest2: the goal round's start, shared with a notice's follow-up turn on a saved
+    /// chat (`startTurn(chatId)` with no post): the saved prompt `prompt_id` (else the newest user
+    /// message) runs as the turn's input under `lease`, with `extra` as its generation options.
+    pub(crate) fn start_saved_prompt_turn(
+        &mut self,
+        chat_id: &str,
+        stream_id: &str,
+        lease: Option<ChatTurnLease>,
+        prompt_id: Option<&str>,
+        params: &OwedTurnStartParams,
+        extra: Object,
+    ) -> Result<bool, String> {
         use aiden_chat_orchestration::generation::start::{
             ChatGenerationStartParams, desktop_chat_execution_options, start_generation_and_maybe_title,
         };
@@ -1244,6 +1268,11 @@ impl App {
             super::lock(&self.services.chat_workspaces).remove(chat_id);
         }
         self.turns.turn_errors.remove(chat_id);
+        // NOTE Fix-sub: the turn's helpers bind to this generation (TS `subagentSupervisor` per
+        // start): a round or follow-up turn's `subagent` tool (status, or a resume turn's
+        // granted `resume_workflow`) runs under its own stream and model.
+        self.services.subagents.register_turn(chat_id, stream_id, &params.provider_id, &params.model);
+        self.services.subagents.model_policies.register_turn_thinking(chat_id, params.thinking_level.clone());
         self.begin_host_run(chat_id, stream_id);
         self.turns.live.insert(
             chat_id.to_owned(),
@@ -1257,9 +1286,6 @@ impl App {
             },
         );
         let options = desktop_chat_execution_options(lease_turn_id, Arc::new(|| {}), None);
-        let mut extra = Object::new();
-        // `options.goalRound`: the turn works toward the goal's objective.
-        extra.insert("goalRound", Value::Bool(true));
         let start = aiden_generation_core::contracts::StartTurnParams {
             chat_id: chat_id.to_owned(),
             provider_id: params.provider_id.clone(),

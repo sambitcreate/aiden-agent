@@ -204,6 +204,7 @@ impl PiRuntime {
         reasoning: Option<String>,
         session_id: Option<&str>,
         api_key: Option<String>,
+        cache_retention: Option<aiden_pi_ai::CacheRetention>,
     ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
         let deps = self.dependencies(api_key);
         let resolved = resolve_model_runtime_with(&deps, &model.provider, &model.id, None, session_id)?;
@@ -214,6 +215,9 @@ impl PiRuntime {
         let mut options = RuntimeStreamOptions { abort: Some(abort.clone()), ..RuntimeStreamOptions::default() };
         options.options.reasoning = reasoning;
         options.options.session_id = session_id.map(str::to_owned);
+        if cache_retention.is_some() {
+            options.options.cache_retention = cache_retention;
+        }
         let stream = (resolved.streams)(&resolved.model, &context, &options)?;
         Ok((stream, abort))
     }
@@ -233,6 +237,7 @@ impl StreamFn for PiRuntime {
                     request.reasoning,
                     request.session_id.as_deref(),
                     request.api_key,
+                    request.cache_retention,
                 )
                 .map_err(AgentError::new)?;
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AssistantMessageEvent>();
@@ -275,8 +280,9 @@ impl ModelRuntimePort for PiRuntime {
                 timestamp: 0.0,
             })];
             messages.extend(request.messages.clone());
-            let (stream, _abort) =
-                self.start(&request.model, messages, request.reasoning.clone(), None, None).map_err(AgentError::new)?;
+            let (stream, _abort) = self
+                .start(&request.model, messages, request.reasoning.clone(), None, None, None)
+                .map_err(AgentError::new)?;
             let result = tokio::task::spawn_blocking(move || stream.result())
                 .await
                 .map_err(|e| AgentError::new(e.to_string()))?;

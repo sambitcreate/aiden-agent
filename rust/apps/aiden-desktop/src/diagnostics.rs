@@ -247,11 +247,13 @@ impl App {
         })
     }
 
-    /// Flush the journal and the health counters (a launch that is ending).
+    /// Flush the journal, subagent runtime diagnostics, and the health counters (a launch that is ending).
     pub fn flush_diagnostics(&self) -> bool {
         let journal = self.services.diagnostics.flush(None);
+        let subagents =
+            self.services.subagents_core.runtime_diagnostics.flush(Some(std::time::Duration::from_millis(1_000)));
         let health = self.services.diagnostic_health.flush(Some(std::time::Duration::from_millis(1_000)));
-        journal && health
+        journal && subagents && health
     }
 }
 

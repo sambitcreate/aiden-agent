@@ -25,8 +25,10 @@ async-trait.workspace = true
 thiserror.workspace = true
 aiden-tools.workspace = true
 sha2.workspace = true
+rquickjs.workspace = true
 
 [dev-dependencies]
+aiden-browser.workspace = true
 aiden-agent-testkit.workspace = true
 aiden-testkit.workspace = true
 tempfile.workspace = true

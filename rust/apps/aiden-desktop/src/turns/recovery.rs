@@ -58,6 +58,11 @@ pub struct PendingCopy {
     pub source_chat_id: String,
     pub new_chat_id: String,
     pub prefill_prompt: Option<String>,
+    /// NOTE O-browser5a: Edit in fork's `prefill.attachments` (with bytes) and
+    /// `prefill.grabbedElements` for the fork's composer.
+    pub prefill_attachments: Vec<aiden_protocol::Attachment>,
+    /// The prompt's grabbed browser elements.
+    pub prefill_grabbed: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
     /// Where the person was when the copy started; a later route is newer navigation.
     pub route_at_start: Route,
 }
@@ -84,6 +89,8 @@ pub struct PendingPostAppendStart {
     /// Where the message came from for analytics (`chat_message_sent`); `None` for a notice
     /// Aiden wrote itself, which is never counted as a person's message.
     pub analytics_origin: Option<&'static str>,
+    /// The turn's start options (`StartTurnParams.extra`: `leadChatTurn`, `scheduledRun`).
+    pub extra: aiden_json::Object,
 }
 
 impl std::fmt::Debug for PendingPostAppendStart {

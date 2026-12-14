@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod activity_feed;
+pub mod artifacts_panel;
 pub mod attachments;
 pub mod bubble;
 pub mod callouts;
@@ -16,8 +17,10 @@ pub mod chat_find_bar;
 pub mod fakes;
 pub mod follow;
 pub mod fork_summary;
+pub mod grabbed_chip;
 pub mod host;
 pub mod hover_surfaces;
+pub mod html_frame;
 pub mod link_open;
 pub mod list;
 // NOTE S-final2: `AgentNoticeCard`.
@@ -29,10 +32,13 @@ pub mod rich_links;
 pub mod shimmer;
 pub mod sticky;
 pub mod strings;
+pub mod subagent_chips;
+pub mod subagent_status_groups;
 pub mod ui;
 mod visual_chart;
 mod visual_markdown;
 pub mod visuals;
+pub mod web_extract_recap;
 
 pub use host::{
     AttachmentImage, ChromeInsets, FailureActions, InterruptedReply, TranscriptActions, TranscriptClock,

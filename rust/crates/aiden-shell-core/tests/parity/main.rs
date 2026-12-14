@@ -11,6 +11,7 @@
 mod aiden_app_navigation;
 mod app_capabilities;
 mod application_lifecycle_core;
+mod browser_environment_destination;
 mod chat_draft;
 mod chat_draft_git_mode;
 mod chat_row_context;

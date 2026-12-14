@@ -30,10 +30,15 @@ use tokio::sync::watch;
 
 use aiden_agent_core::{
     AfterToolCallContext, AfterToolCallResult, Agent, AgentContext, AgentError, AgentEvent, AgentHooks, AgentListener,
-    AgentMessage, AgentOptions, AgentState, AgentTool, AssistantEventStream, BeforeToolCallContext,
-    BeforeToolCallResult, CancelSignal, CompletedTurn, QueueMode, RequestSnapshot, StreamFn, StreamRequest,
-    ToolExecution, TurnAction, TurnUpdate, convert_to_llm,
+    AgentMessage, AgentOptions, AgentState, AgentTool, AgentToolResult, AgentToolResultMessage, AssistantEventStream,
+    BeforeToolCallContext, BeforeToolCallResult, CancelSignal, CompletedTurn, QueueMode, RequestSnapshot, StreamFn,
+    StreamRequest, ToolDiscoveryMetadata, ToolExecution, ToolFailure, ToolUpdates, TurnAction, TurnUpdate,
+    convert_to_llm, validate::validate_tool_arguments,
 };
+use aiden_pi_ai::ToolCall;
+use aiden_tools::seam::ReplayPolicy;
+
+use crate::codemode::{CodemodeToolOutcome, capture_mcp_script_result};
 
 use crate::cut_off::{CutOffReason, cut_off_continuation_message, kept_cut_off_reply};
 use crate::effects::{
@@ -585,6 +590,186 @@ pub type SteeringReceiptObserver = Arc<dyn Fn(&SteeringReceiptEvent) + Send + Sy
 pub type CompactionTriggerObserver = Arc<dyn Fn(&CompactionTriggerEvent) + Send + Sync>;
 /// Listener for redacted provider failure diagnostic fields.
 pub type DiagnosticObserver = Arc<dyn Fn(&ProviderFailureDiagnosticFields) + Send + Sync>;
+/// Dynamic supplier of late-arriving deferred tools (`lateDeferredTools`).
+pub type LateDeferredToolsFn = Arc<dyn Fn() -> Vec<Arc<dyn AgentTool>> + Send + Sync>;
+
+/// Per-call UTF-8 byte budget for retaining nested tool call arguments (`MAX_NESTED_CALL_ARGS_BYTES`).
+pub const MAX_NESTED_CALL_ARGS_BYTES: usize = 8_192;
+/// Per-parent UTF-8 byte budget for retaining nested tool call arguments (`MAX_PARENT_NESTED_ARGS_BYTES`).
+pub const MAX_PARENT_NESTED_ARGS_BYTES: usize = 32_768;
+
+/// One nested tool call recorded under a parent codemode execution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NestedCallRecord {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub status: String,
+    pub arguments: Option<Value>,
+    pub arguments_bytes: Option<usize>,
+}
+
+/// Summary of all nested tool calls executed under one parent tool call (`ToolResultMessage.nestedCalls`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NestedCallsSummary {
+    pub calls: Vec<NestedCallRecord>,
+    pub complete: bool,
+}
+
+impl NestedCallsSummary {
+    pub fn to_value(&self) -> Value {
+        let calls: Vec<Value> = self
+            .calls
+            .iter()
+            .map(|c| {
+                let mut o = aiden_json::Object::new();
+                o.insert("toolCallId", Value::from(c.tool_call_id.as_str()));
+                o.insert("toolName", Value::from(c.tool_name.as_str()));
+                o.insert("status", Value::from(c.status.as_str()));
+                if let Some(args) = &c.arguments {
+                    o.insert("arguments", args.clone());
+                }
+                if let Some(bytes) = c.arguments_bytes {
+                    o.insert("argumentsBytes", Value::from(bytes as f64));
+                }
+                Value::Object(o)
+            })
+            .collect();
+        aiden_json::json!({
+            "calls": calls,
+            "complete": self.complete,
+        })
+    }
+
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let complete = obj.get("complete")?.as_bool()?;
+        let raw_calls = obj.get("calls")?.as_array()?;
+        let mut calls = Vec::with_capacity(raw_calls.len());
+        for entry in raw_calls {
+            let co = entry.as_object()?;
+            calls.push(NestedCallRecord {
+                tool_call_id: co.get("toolCallId")?.as_str()?.to_owned(),
+                tool_name: co.get("toolName")?.as_str()?.to_owned(),
+                status: co.get("status")?.as_str()?.to_owned(),
+                arguments: co.get("arguments").cloned(),
+                arguments_bytes: co.get("argumentsBytes").and_then(Value::as_f64).map(|n| n as usize),
+            });
+        }
+        Some(Self { calls, complete })
+    }
+}
+
+/// Reads the recorded [`NestedCallsSummary`] from a parent [`AgentToolResultMessage`], if present.
+pub fn nested_calls_from_result(msg: &AgentToolResultMessage) -> Option<NestedCallsSummary> {
+    msg.details
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("nestedCalls"))
+        .and_then(NestedCallsSummary::from_value)
+}
+
+/// Frozen snapshot of a deferred tool's public metadata so later mutations to the caller's tool
+/// object never leak into discovery or schema validation.
+struct FrozenDeferredTool {
+    inner: Arc<dyn AgentTool>,
+    name: String,
+    label: String,
+    description: String,
+    parameters: Value,
+    output_schema: Option<Value>,
+    codemode: Option<bool>,
+    always_declared: bool,
+    discovery: Option<ToolDiscoveryMetadata>,
+    mcp_identity: Option<(String, String)>,
+    replay: Option<ReplayPolicy>,
+}
+
+impl FrozenDeferredTool {
+    fn freeze(tool: Arc<dyn AgentTool>) -> Arc<dyn AgentTool> {
+        let name = tool.name().to_owned();
+        let label = tool.label().to_owned();
+        let description = tool.description().to_owned();
+        let parameters = tool.parameters().clone();
+        let output_schema = tool.output_schema().cloned();
+        let codemode = tool.codemode();
+        let always_declared = tool.always_declared();
+        let discovery = tool.discovery();
+        let mcp_identity = tool.mcp_identity();
+        let replay = tool.replay();
+        Arc::new(Self {
+            inner: tool,
+            name,
+            label,
+            description,
+            parameters,
+            output_schema,
+            codemode,
+            always_declared,
+            discovery,
+            mcp_identity,
+            replay,
+        })
+    }
+}
+
+#[async_trait]
+impl AgentTool for FrozenDeferredTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn label(&self) -> &str {
+        &self.label
+    }
+    fn description(&self) -> &str {
+        &self.description
+    }
+    fn parameters(&self) -> &Value {
+        &self.parameters
+    }
+    fn output_schema(&self) -> Option<&Value> {
+        self.output_schema.as_ref()
+    }
+    fn codemode(&self) -> Option<bool> {
+        self.codemode
+    }
+    fn always_declared(&self) -> bool {
+        self.always_declared
+    }
+    fn discovery(&self) -> Option<ToolDiscoveryMetadata> {
+        self.discovery.clone()
+    }
+    fn mcp_identity(&self) -> Option<(String, String)> {
+        self.mcp_identity.clone()
+    }
+    fn replay(&self) -> Option<ReplayPolicy> {
+        self.replay
+    }
+    async fn execute(
+        &self,
+        tool_call_id: &str,
+        arguments: aiden_json::Object,
+        signal: CancelSignal,
+        updates: ToolUpdates,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        self.inner.execute(tool_call_id, arguments, signal, updates).await
+    }
+}
+
+struct ParentNestedState {
+    next_seq: usize,
+    retained_bytes: usize,
+    complete: bool,
+    terminated: bool,
+    host_failed: bool,
+    calls: Vec<NestedCallRecord>,
+    assistant_message: AssistantMessage,
+    context_messages: Vec<AgentMessage>,
+}
+
+struct ActiveParent {
+    gate: tokio::sync::Mutex<()>,
+    state: Mutex<ParentNestedState>,
+}
 
 /// Optional extensions and callbacks for [`RuntimeHarness::with_extras`].
 #[derive(Clone, Default)]
@@ -631,6 +816,16 @@ pub struct HarnessExtras {
     pub on_payload: Option<ProviderPayloadCallback>,
     /// Host `onResponse` callback run before extension `afterProviderResponse` observers.
     pub on_response: Option<ProviderResponseCallback>,
+    /// Deferred tools held outside provider requests (`deferredTools`).
+    pub deferred_tools: Vec<Arc<dyn AgentTool>>,
+    /// Dynamic late-arriving deferred tools (`lateDeferredTools`).
+    pub late_deferred_tools: Option<LateDeferredToolsFn>,
+    /// Named prompt sections for static context breakdown (`contextPromptSections`).
+    pub context_prompt_sections: BTreeMap<String, String>,
+    /// The retry delay waits on the harness [`Clock`] (the clock its `retryAt` countdown reads)
+    /// instead of tokio's timer. TS waits and counts down on the same wall clock; an app with
+    /// an injected clock sets this so the try starts when its countdown reaches zero.
+    pub retry_wait_on_clock: bool,
 }
 
 /// Extra per-run options for [`RuntimeHarness::run_managed_with_extras`].
@@ -740,6 +935,9 @@ struct Inner {
     contribution_revision: u64,
     passive_observer_abort: CancelSignal,
     provider_observer_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    frozen_deferred_tools: Vec<Arc<dyn AgentTool>>,
+    active_parents: Mutex<BTreeMap<String, Arc<ActiveParent>>>,
+    subscribers: Mutex<Vec<(u64, Arc<dyn AgentListener>)>>,
 }
 
 /// Why a durable flush did not land.
@@ -873,6 +1071,20 @@ struct TokioRuntimeEventSpawner;
 impl RuntimeEventSpawn for TokioRuntimeEventSpawner {
     fn spawn(&self, task: std::pin::Pin<Box<dyn Future<Output = ()> + Send>>) {
         tokio::spawn(task);
+    }
+}
+
+/// Waits until `clock` has advanced by `delay`, polling it in short timer slices (at most 25 ms,
+/// never past the remaining delay) so an injected clock paces the wait.
+async fn sleep_on_clock(clock: &dyn Clock, delay: std::time::Duration) {
+    let deadline = clock.monotonic() + delay;
+    loop {
+        let now = clock.monotonic();
+        if now >= deadline {
+            return;
+        }
+        let slice = (deadline - now).min(std::time::Duration::from_millis(25));
+        tokio::time::sleep(slice).await;
     }
 }
 
@@ -1147,13 +1359,23 @@ impl RuntimeHarness {
                 .collect();
             current_system_message(&sys).as_ref().map(system_message_text).unwrap_or_default()
         };
-        let initial_projection_opts = extras.context_projection_options.clone().or_else(|| {
+        let frozen_deferred_tools: Vec<Arc<dyn AgentTool>> =
+            extras.deferred_tools.iter().cloned().map(FrozenDeferredTool::freeze).collect();
+        let mut initial_projection_opts = extras.context_projection_options.clone().or_else(|| {
             if options.model.context_window > 0.0 {
                 Some(GenerationContextOptions::for_model(&options.model, initial_sys_prompt, tools.clone()))
             } else {
                 None
             }
         });
+        if let Some(opts) = initial_projection_opts.as_mut() {
+            if opts.deferred_tools.is_empty() && !frozen_deferred_tools.is_empty() {
+                opts.deferred_tools = frozen_deferred_tools.clone();
+            }
+            if opts.context_prompt_sections.is_empty() && !extras.context_prompt_sections.is_empty() {
+                opts.context_prompt_sections = extras.context_prompt_sections.clone();
+            }
+        }
         let mut runtime_events =
             extras.runtime_identity.as_ref().map(|id| new_runtime_event_channel(id, &options.clock));
         let runtime_observers: Vec<Arc<dyn RuntimeExtension>> =
@@ -1282,6 +1504,9 @@ impl RuntimeHarness {
                 contribution_revision,
                 passive_observer_abort,
                 provider_observer_tasks: Mutex::new(Vec::new()),
+                frozen_deferred_tools,
+                active_parents: Mutex::new(BTreeMap::new()),
+                subscribers: Mutex::new(Vec::new()),
             }
         });
         Ok(Self(inner))
@@ -1300,12 +1525,433 @@ impl RuntimeHarness {
     /// Subscribes an external listener through the harness's critical-fault boundary.
     pub fn subscribe(&self, listener: Arc<dyn AgentListener>) -> u64 {
         let guarded = Arc::new(SubscriberGuard { harness: Arc::downgrade(&self.0), inner: listener });
-        self.0.agent.subscribe(guarded)
+        let id = self.0.agent.subscribe(guarded.clone());
+        lock(&self.0.subscribers).push((id, guarded));
+        id
     }
 
     /// Unsubscribes a listener registered via [`Self::subscribe`].
     pub fn unsubscribe(&self, id: u64) {
         self.0.agent.unsubscribe(id);
+        lock(&self.0.subscribers).retain(|(entry_id, _)| *entry_id != id);
+    }
+
+    async fn emit_to_subscribers(&self, event: &AgentEvent, signal: &CancelSignal) {
+        let listeners: Vec<Arc<dyn AgentListener>> =
+            lock(&self.0.subscribers).iter().map(|(_, l)| Arc::clone(l)).collect();
+        for listener in listeners {
+            drop(listener.on_event(event, signal).await);
+        }
+    }
+
+    /// `getCallableTools()`: active declared tools plus frozen deferred tools plus any late-arriving
+    /// deferred tools, deduplicated by tool name (first occurrence wins).
+    pub fn callable_tools(&self) -> Vec<Arc<dyn AgentTool>> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for tool in self.0.agent.state().tools {
+            if seen.insert(tool.name().to_owned()) {
+                out.push(tool);
+            }
+        }
+        for tool in &self.0.frozen_deferred_tools {
+            if seen.insert(tool.name().to_owned()) {
+                out.push(Arc::clone(tool));
+            }
+        }
+        if let Some(late_fn) = &self.0.extras.late_deferred_tools {
+            for tool in late_fn() {
+                if seen.insert(tool.name().to_owned()) {
+                    out.push(tool);
+                }
+            }
+        }
+        out
+    }
+
+    /// Snapshot of the current context projection options (including tools/system updated at turn boundaries).
+    pub fn context_projection_options(&self) -> Option<GenerationContextOptions> {
+        lock(&self.0.context_projection_options).clone()
+    }
+
+    /// Appends a turn's system section patches (`AGENTS.md`, `mcp_servers`) after the head whose
+    /// prompt the harness composed with the runtime extensions. A host keeps the patches out of
+    /// the messages it builds the harness with, so the composed head never folds them into its
+    /// own text, and appends them here.
+    ///
+    /// The context projection then measures the prompt with every patch folded in, as TS does
+    /// (`systemPrompt: getCurrentSystemPrompt(initialState.messages)`, whose messages already
+    /// carry the patches); otherwise a non-retaining model's preflight pressure check would not
+    /// count the patches until the next turn boundary.
+    pub fn append_system_section_patches(&self, patches: Vec<AgentMessage>) {
+        if patches.is_empty() {
+            return;
+        }
+        let mut messages = self.live_messages();
+        messages.extend(patches);
+        if let Some(opts) = lock(&self.0.context_projection_options).as_mut() {
+            let sys: Vec<Message> = messages
+                .iter()
+                .filter_map(|m| match m {
+                    AgentMessage::System(s) => Some(Message::System(s.clone())),
+                    _ => None,
+                })
+                .collect();
+            opts.system_prompt = current_system_message(&sys).as_ref().map(system_message_text).unwrap_or_default();
+        }
+        self.0.agent.set_messages(messages);
+    }
+
+    /// `executeNestedToolCall(parentToolCallId, name, args, signal)`: runs a tool called from a
+    /// codemode script through the same validation, approval, effect-durability, redaction, and
+    /// termination-fence pipeline as top-level tool calls, serialized per parent.
+    pub async fn execute_nested_tool_call(
+        &self,
+        parent_tool_call_id: &str,
+        name: &str,
+        args: Value,
+        signal: CancelSignal,
+    ) -> Result<CodemodeToolOutcome, String> {
+        let parent = lock(&self.0.active_parents)
+            .get(parent_tool_call_id)
+            .cloned()
+            .ok_or_else(|| format!("No active parent tool execution for {parent_tool_call_id}."))?;
+
+        let _guard = parent.gate.lock().await;
+
+        let (nested_id, assistant_message, context_messages) = {
+            let mut st = lock(&parent.state);
+            if st.terminated || st.host_failed {
+                return Err("Nested tool execution fenced after termination or host failure.".to_owned());
+            }
+            if signal.is_cancelled() || self.cancelled() {
+                return Err("The operation was aborted.".to_owned());
+            }
+            st.next_seq += 1;
+            (
+                format!("{parent_tool_call_id}/{}", st.next_seq),
+                st.assistant_message.clone(),
+                st.context_messages.clone(),
+            )
+        };
+
+        let raw_obj = args.as_object().cloned().unwrap_or_default();
+        self.emit_to_subscribers(
+            &AgentEvent::ToolExecutionStart {
+                tool_call_id: nested_id.clone(),
+                tool_name: name.to_owned(),
+                args: Value::Object(raw_obj.clone()),
+            },
+            &signal,
+        )
+        .await;
+
+        let record_nested = |result: &AgentToolResult, is_error: bool, recorded_args: Value| {
+            let bytes = aiden_json::to_string(&recorded_args).len();
+            let mut st = lock(&parent.state);
+            let (kept_args, args_bytes) =
+                if bytes <= MAX_NESTED_CALL_ARGS_BYTES && st.retained_bytes + bytes <= MAX_PARENT_NESTED_ARGS_BYTES {
+                    st.retained_bytes += bytes;
+                    (Some(recorded_args), None)
+                } else {
+                    st.complete = false;
+                    (None, Some(bytes))
+                };
+            if result.terminate == Some(true) {
+                st.terminated = true;
+            }
+            st.calls.push(NestedCallRecord {
+                tool_call_id: nested_id.clone(),
+                tool_name: name.to_owned(),
+                status: if is_error { "error".to_owned() } else { "ok".to_owned() },
+                arguments: kept_args,
+                arguments_bytes: args_bytes,
+            });
+        };
+
+        macro_rules! finish_nested {
+            ($result:expr, $is_error:expr, $recorded_args:expr) => {{
+                let res: AgentToolResult = $result;
+                let err: bool = $is_error;
+                record_nested(&res, err, $recorded_args);
+                self.emit_to_subscribers(
+                    &AgentEvent::ToolExecutionEnd {
+                        tool_call_id: nested_id.clone(),
+                        tool_name: name.to_owned(),
+                        result: res.clone(),
+                        is_error: err,
+                        duration_ms: Some(0.0),
+                    },
+                    &signal,
+                )
+                .await;
+                CodemodeToolOutcome { result: res, is_error: err }
+            }};
+        }
+
+        let callable = self.callable_tools();
+        let Some(tool) = callable.iter().find(|t| t.name() == name).cloned() else {
+            return Ok(finish_nested!(
+                AgentToolResult::text(format!("Tool \"{name}\" is not available.")),
+                true,
+                Value::Object(raw_obj)
+            ));
+        };
+
+        let validated_obj = match validate_tool_arguments(name, tool.parameters(), &raw_obj, None) {
+            Ok(obj) => obj,
+            Err(err) => {
+                return Ok(finish_nested!(AgentToolResult::text(err), true, Value::Object(raw_obj)));
+            }
+        };
+
+        let mut call_obj = validated_obj;
+        let tool_call = ToolCall {
+            id: nested_id.clone(),
+            name: name.to_owned(),
+            arguments: call_obj.clone(),
+            thought_signature: None,
+            namespace: None,
+            arguments_error: None,
+        };
+        let agent_ctx = AgentContext { messages: context_messages, tools: callable };
+
+        // 1. before_tool_call (host + extensions + prepare_effect)
+        let mut rewritten: Option<aiden_json::Object> = None;
+        {
+            let before_ctx = BeforeToolCallContext {
+                assistant_message: &assistant_message,
+                tool_call: &tool_call,
+                args: &call_obj,
+                context: &agent_ctx,
+            };
+            match self.0.host.before_tool_call(before_ctx, &signal).await {
+                Ok(Some(res)) if res.block => {
+                    let reason = res.reason.unwrap_or_else(|| "Blocked by host policy.".to_owned());
+                    let mut tr = AgentToolResult::text(reason);
+                    if res.terminate {
+                        tr.terminate = Some(true);
+                    }
+                    return Ok(finish_nested!(tr, true, Value::Object(call_obj)));
+                }
+                Ok(Some(res)) => rewritten = res.args,
+                Ok(None) => {}
+                Err(error) => {
+                    self.report_fault(HarnessFault {
+                        source: FaultSource::HostToolCall,
+                        extension_id: None,
+                        message: error.0,
+                    });
+                    lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                    lock(&self.0.scratch).policy_fault = true;
+                    lock(&parent.state).host_failed = true;
+                    self.0.agent.abort();
+                    return Ok(finish_nested!(
+                        AgentToolResult { terminate: Some(true), ..AgentToolResult::text(HOST_PREPARE_FAILED) },
+                        true,
+                        Value::Object(call_obj)
+                    ));
+                }
+            }
+        }
+        if let Some(next_args) = rewritten.take() {
+            call_obj = next_args;
+        }
+        for extension in &self.0.extensions {
+            let before_ctx = BeforeToolCallContext {
+                assistant_message: &assistant_message,
+                tool_call: &tool_call,
+                args: &call_obj,
+                context: &agent_ctx,
+            };
+            match extension.before_tool_call(before_ctx).await {
+                Ok(Some(res)) if res.block => {
+                    let reason = res.reason.unwrap_or_else(|| "Blocked by extension.".to_owned());
+                    let mut tr = AgentToolResult::text(reason);
+                    if res.terminate {
+                        tr.terminate = Some(true);
+                    }
+                    return Ok(finish_nested!(tr, true, Value::Object(call_obj)));
+                }
+                Ok(Some(res)) => {
+                    if let Some(next_args) = res.args {
+                        call_obj = next_args;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.report_fault(HarnessFault {
+                        source: FaultSource::ExtensionToolCall,
+                        extension_id: Some(extension.id().to_owned()),
+                        message: error.0,
+                    });
+                    lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                    lock(&parent.state).host_failed = true;
+                    self.0.agent.abort();
+                    return Ok(finish_nested!(
+                        AgentToolResult { terminate: Some(true), ..AgentToolResult::text(HOST_PREPARE_FAILED) },
+                        true,
+                        Value::Object(call_obj)
+                    ));
+                }
+            }
+        }
+
+        let before_ctx = BeforeToolCallContext {
+            assistant_message: &assistant_message,
+            tool_call: &tool_call,
+            args: &call_obj,
+            context: &agent_ctx,
+        };
+        if let Err(err) = self.prepare_effect(&before_ctx, &signal).await {
+            if !self.cancelled() {
+                lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+                self.report_fault(HarnessFault { source: FaultSource::Session, extension_id: None, message: err });
+            }
+            lock(&parent.state).host_failed = true;
+            self.0.agent.abort();
+            return Ok(finish_nested!(
+                AgentToolResult { terminate: Some(true), ..AgentToolResult::text(EFFECT_PREPARE_FAILED) },
+                true,
+                Value::Object(call_obj)
+            ));
+        }
+
+        // 2. Execute tool inside MCP script-result capture scope
+        let (exec_outcome, captured_script) = capture_mcp_script_result(async {
+            match tool.execute(&nested_id, call_obj.clone(), signal.clone(), ToolUpdates::new()).await {
+                Ok(res) => CodemodeToolOutcome { is_error: res.is_error == Some(true), result: res },
+                Err(ToolFailure(msg)) => CodemodeToolOutcome { result: AgentToolResult::text(msg), is_error: true },
+            }
+        })
+        .await;
+
+        let mut result = exec_outcome.result;
+        let mut is_error = exec_outcome.is_error;
+
+        // 3. finish_effect (terminal durability)
+        let after_ctx = AfterToolCallContext {
+            assistant_message: &assistant_message,
+            tool_call: &tool_call,
+            args: &call_obj,
+            result: &result,
+            is_error,
+            context: &agent_ctx,
+        };
+        if let Err(err) = self.finish_effect(&after_ctx) {
+            lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+            self.report_fault(HarnessFault { source: FaultSource::Session, extension_id: None, message: err });
+            lock(&parent.state).host_failed = true;
+            self.0.agent.abort();
+            let fail_res = AgentToolResult {
+                content: vec![Content::text(EFFECT_FINISH_FAILED)],
+                details: Some(aiden_json::json!({})),
+                structured_content: None,
+                is_error: Some(true),
+                usage: None,
+                terminate: Some(true),
+            };
+            let _ = finish_nested!(fail_res, true, Value::Object(call_obj));
+            return Err(EFFECT_FINISH_FAILED.to_owned());
+        }
+
+        // 4. after_tool_call (host + extensions): redacting content clears stale structuredContent
+        let mut hook_modified = false;
+        let mut patch = match self.0.host.after_tool_call(after_ctx, &signal).await {
+            Ok(p) => p,
+            Err(error) => {
+                lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                lock(&parent.state).host_failed = true;
+                self.0.agent.abort();
+                return Ok(finish_nested!(
+                    AgentToolResult {
+                        terminate: Some(true),
+                        ..AgentToolResult::text(format!("After-tool hook failed: {}", error.0))
+                    },
+                    true,
+                    Value::Object(call_obj)
+                ));
+            }
+        };
+        for extension in &self.0.extensions {
+            let ext_ctx = AfterToolCallContext {
+                assistant_message: &assistant_message,
+                tool_call: &tool_call,
+                args: &call_obj,
+                result: &result,
+                is_error,
+                context: &agent_ctx,
+            };
+            match extension.after_tool_call(ext_ctx).await {
+                Ok(Some(next)) => patch = Some(next),
+                Ok(None) => {}
+                Err(error) => {
+                    lock(&self.0.scratch).host_fault.get_or_insert(HostFaultKind::Policy);
+                    lock(&parent.state).host_failed = true;
+                    self.0.agent.abort();
+                    return Ok(finish_nested!(
+                        AgentToolResult { terminate: Some(true), ..AgentToolResult::text(error.0) },
+                        true,
+                        Value::Object(call_obj)
+                    ));
+                }
+            }
+        }
+        if let Some(p) = patch {
+            let replaced_content = p.content.is_some();
+            if let Some(c) = p.content {
+                result.content = c;
+                hook_modified = true;
+            }
+            if let Some(d) = p.details {
+                result.details = Some(d);
+            }
+            if let Some(sc) = p.structured_content {
+                result.structured_content = Some(sc);
+                hook_modified = true;
+            } else if replaced_content {
+                // Content was redacted/rewritten without supplying replacement structuredContent:
+                // drop stale structured data before the script receives it.
+                result.structured_content = None;
+                hook_modified = true;
+            }
+            if let Some(u) = p.usage {
+                result.usage = Some(u);
+            }
+            if let Some(t) = p.terminate {
+                result.terminate = Some(t);
+            }
+            if let Some(err) = p.is_error {
+                is_error = err;
+                result.is_error = Some(err);
+                hook_modified = true;
+            }
+        }
+
+        // If an unredacted MCP script result was captured, hand the full script result to codemode
+        // while keeping the bounded result for event/transcript observation.
+        let mut outcome = finish_nested!(result, is_error, Value::Object(call_obj));
+        if !hook_modified && let Some(script) = captured_script {
+            let content: Vec<Content> = script
+                .content
+                .into_iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    match obj.get("type").and_then(Value::as_str)? {
+                        "text" => Some(Content::text(obj.get("text").and_then(Value::as_str).unwrap_or(""))),
+                        "image" => Some(Content::Image(aiden_pi_ai::ImageContent {
+                            mime_type: obj.get("mimeType").and_then(Value::as_str).unwrap_or("").to_owned(),
+                            data: obj.get("data").and_then(Value::as_str).unwrap_or("").to_owned(),
+                        })),
+                        _ => None,
+                    }
+                })
+                .collect();
+            outcome.result.content = content;
+            outcome.result.structured_content = script.structured_content;
+            outcome.is_error = script.is_error;
+        }
+        Ok(outcome)
     }
 
     /// Observes canonical runtime events (`observeRuntime`).
@@ -1824,28 +2470,24 @@ impl RuntimeHarness {
         self.0.agent.state().messages
     }
 
-    /// Seeds the agent from a replayed context (the journal's branch, a compacted branch).
-    ///
-    /// The live context is the host's authority for the turn's head: its leading system
-    /// messages (`createInitialSystemMessage`: the prompt and tools) and the section patches it
-    /// appends after the replayed history (`AGENTS.md`, `mcp_servers`, `llmClient.start`'s
-    /// `[head, ...journalContext, ...sectionPatches]`) stay exactly where the host put them, so a
-    /// section that changed between turns only replaces the tail of the cached prefix.
+    /// `installCompactedMessages(messages)`: seeds the agent from a replayed context (the
+    /// journal's branch, a compacted branch). The live state's replayed system message
+    /// (`getCurrentSystemMessage`: the head's prompt and tools with every section patch the host
+    /// applied, `AGENTS.md` and `mcp_servers` included) leads, then the context's non-system
+    /// messages.
     fn install_messages(&self, messages: Vec<AgentMessage>) {
         let state = self.0.agent.state();
-        let mut leading: Vec<AgentMessage> = Vec::new();
-        let mut patches: Vec<AgentMessage> = Vec::new();
-        let mut past_leading = false;
-        for message in &state.messages {
-            match message {
-                AgentMessage::System(_) if !past_leading => leading.push(message.clone()),
-                AgentMessage::System(_) => patches.push(message.clone()),
-                _ => past_leading = true,
-            }
-        }
-        let mut next = leading;
-        next.extend(messages.into_iter().skip_while(|m| matches!(m, AgentMessage::System(_))));
-        next.extend(patches);
+        let systems: Vec<Message> = state
+            .messages
+            .iter()
+            .filter_map(|m| match m {
+                AgentMessage::System(s) => Some(Message::System(s.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut next: Vec<AgentMessage> =
+            current_system_message(&systems).map(AgentMessage::System).into_iter().collect();
+        next.extend(messages.into_iter().filter(|m| !matches!(m, AgentMessage::System(_))));
         self.0.agent.set_messages(next);
     }
 
@@ -2609,10 +3251,17 @@ impl RuntimeHarness {
                     return self.finish(OutcomeKind::AppCancelled, Some(assistant), abandoned, attempts).await;
                 }
                 if retry.delay_ms > 0.0 {
-                    let wait = tokio::time::sleep(std::time::Duration::from_millis(retry.delay_ms as u64));
-                    tokio::select! {
-                        () = wait => {}
-                        () = signal.cancelled() => {}
+                    let delay = std::time::Duration::from_millis(retry.delay_ms as u64);
+                    if self.0.extras.retry_wait_on_clock {
+                        tokio::select! {
+                            () = sleep_on_clock(self.0.clock.as_ref(), delay) => {}
+                            () = signal.cancelled() => {}
+                        }
+                    } else {
+                        tokio::select! {
+                            () = tokio::time::sleep(delay) => {}
+                            () = signal.cancelled() => {}
+                        }
                     }
                 }
                 if self.cancelled() {
@@ -3406,6 +4055,22 @@ impl AgentHooks for HarnessHooks {
                 args: None,
             }));
         }
+        lock(&harness.0.active_parents).insert(
+            call.tool_call.id.clone(),
+            Arc::new(ActiveParent {
+                gate: tokio::sync::Mutex::new(()),
+                state: Mutex::new(ParentNestedState {
+                    next_seq: 0,
+                    retained_bytes: 0,
+                    complete: true,
+                    terminated: false,
+                    host_failed: false,
+                    calls: Vec::new(),
+                    assistant_message: call.assistant_message.clone(),
+                    context_messages: call.context.messages.clone(),
+                }),
+            }),
+        );
         Ok(rewritten.map(BeforeToolCallResult::rewrite))
     }
 
@@ -3415,6 +4080,30 @@ impl AgentHooks for HarnessHooks {
         signal: &CancelSignal,
     ) -> Result<Option<AfterToolCallResult>, AgentError> {
         let harness = self.harness()?;
+        let parent_nested = lock(&harness.0.active_parents).remove(&call.tool_call.id);
+        let nested_summary = parent_nested.and_then(|parent| {
+            let st = lock(&parent.state);
+            if st.calls.is_empty() && !st.host_failed && !st.terminated {
+                None
+            } else {
+                Some((
+                    NestedCallsSummary { calls: st.calls.clone(), complete: st.complete },
+                    st.terminated,
+                    st.host_failed,
+                ))
+            }
+        });
+        if let Some((_, _, true)) = &nested_summary {
+            lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
+            harness.0.agent.abort();
+            return Ok(Some(AfterToolCallResult {
+                content: Some(vec![Content::text(EFFECT_FINISH_FAILED)]),
+                details: Some(aiden_json::json!({})),
+                is_error: Some(true),
+                terminate: Some(true),
+                ..AfterToolCallResult::default()
+            }));
+        }
         if let Err(err) = harness.finish_effect(&call) {
             lock(&harness.0.scratch).host_fault.get_or_insert(HostFaultKind::Session);
             harness.report_fault(HarnessFault { source: FaultSource::Session, extension_id: None, message: err });
@@ -3451,6 +4140,24 @@ impl AgentHooks for HarnessHooks {
                     }));
                 }
             }
+        }
+        if let Some((summary, terminated, _)) = nested_summary {
+            let mut next_patch = patch.unwrap_or_default();
+            let mut details_obj = next_patch
+                .details
+                .as_ref()
+                .or(call.result.details.as_ref())
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if !summary.calls.is_empty() {
+                details_obj.insert("nestedCalls", summary.to_value());
+            }
+            next_patch.details = Some(Value::Object(details_obj));
+            if terminated {
+                next_patch.terminate = Some(true);
+            }
+            patch = Some(next_patch);
         }
         Ok(patch)
     }

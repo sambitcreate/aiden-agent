@@ -155,6 +155,7 @@ impl SidebarView {
 pub enum OpenSelect {
     WorkDetails,
     CollapseTiming,
+    BrowserLinkOpening,
     BusySend,
     InlineVisuals,
     QuickChatDefaultPersistence,
@@ -281,6 +282,10 @@ pub struct SettingsUi {
     pub web_search: crate::web_search::WebSearchUi,
     /// Settings → Hooks UI state.
     pub hooks: crate::hooks::HooksSettingsUi,
+    /// Settings → Computers & VMs → Computer Use UI state.
+    pub computer_use: crate::computer_use::ComputerUseSettingsUi,
+    /// Settings → Subagents (Models & Scope, Agents, Watchdog & Verification) UI state.
+    pub subagents: crate::subagents::SubagentsSettingsUi,
     /// NOTE(S-final3): the sidebar update banner's local state (`UpdateReadyBanner`).
     pub update_banner: crate::update_banner::UpdateBannerUi,
 }
@@ -322,6 +327,8 @@ impl SettingsUi {
             mcp: crate::mcp::McpSettingsUi::default(),
             web_search: crate::web_search::WebSearchUi::default(),
             hooks: crate::hooks::HooksSettingsUi::default(),
+            computer_use: crate::computer_use::ComputerUseSettingsUi::default(),
+            subagents: crate::subagents::SubagentsSettingsUi::default(),
             update_banner: crate::update_banner::UpdateBannerUi::default(),
         }
     }
@@ -660,6 +667,98 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn remote_copy_to_clipboard(&mut self, text: &str, tx: &mut rune::Tx) -> Result<(), String> {
         let _ = (text, tx);
         Ok(())
+    }
+
+    // ---- Paired computers (Settings → Connections → Control other devices) ----
+
+    /// `remote:peersList`.
+    fn peer_hosts_list(&self) -> Result<Vec<aiden_peer::types::PeerHostView>, String> {
+        Ok(Vec::new())
+    }
+    /// Whether the paired-computers list is currently loading.
+    fn peer_hosts_loading(&self) -> bool {
+        false
+    }
+    /// `remote:peersStatuses`.
+    fn peer_hosts_statuses(&self) -> Vec<aiden_peer::types::PeerHostStatus> {
+        Vec::new()
+    }
+    /// Latest LAN/Tailscale discovery snapshot.
+    fn peer_hosts_discovery(&self) -> aiden_peer::types::PeerDiscoveryState {
+        aiden_peer::types::PeerDiscoveryState { scanning: false, devices: Vec::new(), tailscale: None }
+    }
+    /// Re-reads the paired-computers list (e.g. "Try again" after a load error).
+    fn peer_hosts_refresh(&mut self) {}
+    /// Refreshes LAN/Tailscale discovery inside the Add device sheet.
+    fn peer_hosts_refresh_discovery(&mut self) {}
+    /// Stops the scan when the Add device sheet closes (`remote:peerDiscoveryStop`).
+    fn peer_hosts_stop_discovery(&mut self) {}
+    /// `remote:peersSetEnabled`.
+    fn peer_host_set_enabled(&mut self, _host_id: &str, _enabled: bool) -> Result<(), String> {
+        Err("Paired computers are unavailable.".to_owned())
+    }
+    /// `remote:peersReconnect`.
+    fn peer_host_reconnect(&mut self, _host_id: &str) -> Result<(), String> {
+        Err("Paired computers are unavailable.".to_owned())
+    }
+    /// `remote:peersRename`.
+    fn peer_host_rename(&mut self, _host_id: &str, _name: &str) -> Result<(), String> {
+        Err("Paired computers are unavailable.".to_owned())
+    }
+    /// `remote:peersRemove`.
+    fn peer_host_remove(&mut self, _host_id: &str) -> Result<(), String> {
+        Err("Paired computers are unavailable.".to_owned())
+    }
+    /// `remote:peersRemoveRoute`.
+    fn peer_host_remove_route(&mut self, _host_id: &str, _route_id: &str) -> Result<(), String> {
+        Err("Paired computers are unavailable.".to_owned())
+    }
+    /// `remote:peersRestoreRoutes`.
+    fn peer_host_restore_routes(&mut self, _host_id: &str) -> Result<(), String> {
+        Err("Paired computers are unavailable.".to_owned())
+    }
+    /// `remote:peersPairSetupCode`.
+    fn peer_pair_setup_code(
+        &mut self,
+        _address: Option<&str>,
+        _device_id: Option<&str>,
+        _code: &str,
+        _replace_host_id: Option<&str>,
+        _attempt_id: &str,
+    ) -> aiden_peer::types::PeerPairingResult {
+        aiden_peer::types::PeerPairingResult::err(aiden_peer::types::PeerPairingFailure::Failed {
+            message: "Paired computers are unavailable.".to_owned(),
+        })
+    }
+    /// `remote:peersPairLink`.
+    fn peer_pair_link(
+        &mut self,
+        _link: &str,
+        _replace_host_id: Option<&str>,
+        _attempt_id: &str,
+    ) -> aiden_peer::types::PeerPairingResult {
+        aiden_peer::types::PeerPairingResult::err(aiden_peer::types::PeerPairingFailure::Failed {
+            message: "Paired computers are unavailable.".to_owned(),
+        })
+    }
+    /// `remote:peersPairRequest`.
+    fn peer_pair_request(
+        &mut self,
+        _device_id: &str,
+        _replace_host_id: Option<&str>,
+        _attempt_id: &str,
+    ) -> aiden_peer::types::PeerPairingResult {
+        aiden_peer::types::PeerPairingResult::err(aiden_peer::types::PeerPairingFailure::Failed {
+            message: "Paired computers are unavailable.".to_owned(),
+        })
+    }
+    /// `remote:peersCancelPairing`.
+    fn peer_pair_cancel(&mut self, _attempt_id: &str) {}
+    /// Starts a pairing in the background and returns `true`; its progress and result come back
+    /// through [`crate::remote_access::peer_hosts::apply_peer_pairing_event`]. The default
+    /// returns `false`, so the sheet settles the attempt synchronously through `peer_pair_*`.
+    fn peer_pair_begin(&mut self, _begin: crate::remote_access::peer_hosts::PeerPairBegin, _attempt_id: &str) -> bool {
+        false
     }
     /// Configured skills (`skills:list`).
     fn configured_skills(&self) -> Vec<crate::skills::ConfiguredSkillView> {
@@ -1049,6 +1148,154 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     }
     /// `hooks:delete(id)`.
     fn hooks_delete(&mut self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Computer Use (`computer-use-settings.tsx`)
+
+    /// Latest `computerUse:status` snapshot (`None` while loading).
+    fn computer_use_status(&self) -> Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>> {
+        None
+    }
+    /// `computerUse:setEnabled(enabled)`.
+    fn computer_use_set_enabled(
+        &mut self,
+        _enabled: bool,
+    ) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        Err("Computer Use is unavailable.".to_owned())
+    }
+    /// `computerUse:status(true)` (manual forced refresh).
+    fn computer_use_refresh_status(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        Err("Computer Use is unavailable.".to_owned())
+    }
+    /// `computerUse:requestPermissions()`.
+    fn computer_use_request_permissions(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        Err("Computer Use is unavailable.".to_owned())
+    }
+    /// `computerUse:resetChatGrants()` -> number of cleared chats.
+    fn computer_use_reset_chat_grants(&mut self) -> Result<usize, String> {
+        Err("Computer Use is unavailable.".to_owned())
+    }
+    /// Latest `formFill:status` state string (`"not-downloaded"`, `"ready"`, `"corrupt"`, etc.).
+    fn form_fill_model_state(&self) -> Option<String> {
+        None
+    }
+    /// `formFill:remove()`.
+    fn form_fill_remove_model(&mut self) -> Result<(), String> {
+        Err("Form fill is unavailable.".to_owned())
+    }
+
+    // -------------------------------------------------------------------------
+    // Subagents (`subagent-models-settings.tsx`, `subagent-agents-settings.tsx`,
+    // `subagent-agent-detail-sheet.tsx`, `subagent-watchdog-settings.tsx`)
+
+    /// Raw settings JSON object for reading `subagentModels` and `subagentWatchdog`.
+    fn settings_raw(&self) -> Option<Value> {
+        None
+    }
+    /// Dedicated `settings:setSubagentModels(payload)` channel.
+    fn set_subagent_models(&mut self, _payload: Option<Value>) -> Result<(), String> {
+        Ok(())
+    }
+    /// Dedicated `settings:setSubagentWatchdog(payload)` channel.
+    fn set_subagent_watchdog(&mut self, _payload: Option<Value>) -> Result<(), String> {
+        Ok(())
+    }
+    /// `toast.success(title, { action: { label: "Undo", onClick } })` on the Subagents pages: a
+    /// host that can draw toast actions gives the button
+    /// [`crate::subagents::SUBAGENT_UNDO_TOAST_ACTION`] and routes it to
+    /// [`crate::subagents::toast_action`]. The default draws the success toast alone.
+    fn subagent_undo_toast(&mut self, title: &str) {
+        self.toast_success(title, None);
+    }
+    /// `subagents:agents:list`.
+    fn subagent_agents_list(&self) -> crate::subagents::SubagentAgentsListView {
+        crate::subagents::SubagentAgentsListView::default()
+    }
+    /// `subagents:agents:approve`.
+    fn subagent_agents_approve(&mut self, _req: crate::subagents::ApproveCustomAgentRequest) -> Result<(), String> {
+        Ok(())
+    }
+    /// `subagents:agents:revoke`.
+    fn subagent_agents_revoke(&mut self, _req: crate::subagents::RevokeCustomAgentRequest) -> Result<(), String> {
+        Ok(())
+    }
+    /// `subagents:memory:get`.
+    fn subagent_memory_view(&self, agent_name: &str, scope_key: &str) -> crate::subagents::SubagentMemoryView {
+        crate::subagents::SubagentMemoryView {
+            agent_name: agent_name.to_owned(),
+            scope_key: scope_key.to_owned(),
+            ..Default::default()
+        }
+    }
+    /// `subagents:memory:edit`.
+    fn subagent_memory_edit(
+        &mut self,
+        _agent_name: &str,
+        _scope_key: &str,
+        _action: crate::subagents::SubagentMemoryEditAction,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// `subagents:refinements:get`.
+    fn subagent_refinement_view(&self, agent_name: &str, scope_key: &str) -> crate::subagents::SubagentRefinementView {
+        crate::subagents::SubagentRefinementView {
+            agent_name: agent_name.to_owned(),
+            scope_key: scope_key.to_owned(),
+            ..Default::default()
+        }
+    }
+    /// `subagents:refinements:suggest`.
+    fn subagent_refinement_suggest(
+        &mut self,
+        _agent_name: &str,
+        _scope_key: &str,
+    ) -> Result<crate::subagents::SubagentRefinementProposal, String> {
+        Err("Refinement suggestions are unavailable.".to_owned())
+    }
+    /// `subagents:refinements:apply`.
+    fn subagent_refinement_apply(
+        &mut self,
+        _agent_name: &str,
+        _scope_key: &str,
+        _text: &str,
+        _summary: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// `subagents:refinements:rollback`.
+    fn subagent_refinement_rollback(
+        &mut self,
+        _agent_name: &str,
+        _scope_key: &str,
+        _revision_id: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// `subagents:refinements:clear`.
+    fn subagent_refinement_clear(&mut self, _agent_name: &str, _scope_key: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// `subagents:watchdog:list`.
+    fn subagent_watchdog_guidance_list(&self) -> crate::subagents::WatchdogGuidanceListView {
+        crate::subagents::WatchdogGuidanceListView::default()
+    }
+    /// `subagents:watchdog:approve`.
+    fn subagent_watchdog_approve(&mut self, _req: crate::subagents::ApproveWatchdogRequest) -> Result<(), String> {
+        Ok(())
+    }
+    /// `subagents:watchdog:revoke`.
+    fn subagent_watchdog_revoke(&mut self, _req: crate::subagents::RevokeWatchdogRequest) -> Result<(), String> {
+        Ok(())
+    }
+    /// `browser:link-preference` (`"ask"` | `"browser"` | `"external"`). Returns `None` when the
+    /// embedded Links row is hidden (e.g. v0.1-v0.3 appearance golden fixtures).
+    fn browser_link_opening(&self) -> Option<&'static str> {
+        None
+    }
+    /// `browser:set-link-preference`.
+    fn set_browser_link_opening(&mut self, _value: &str) -> Result<(), String> {
         Ok(())
     }
 }

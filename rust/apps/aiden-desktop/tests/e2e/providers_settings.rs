@@ -220,12 +220,6 @@ fn agent_slider_steps_are_registered_and_the_slider_persists() {
     assert_eq!(app.state().agent_slider.as_ref().map(|s| s.home_stop_id.as_str()), Some("balanced"));
 }
 
-// ts: agent runtime focus follows its actions when install finishes or fails in the background
-//
-// Excluded: the Google Antigravity harness runtime is the agent-harness-runtime feature, outside
-// v0.1 (plan 8.2 agent runtimes / section 10); the desktop does not install or supervise Pi
-// harness agents in v0.1, so there is no runtime to focus. Milestone v0.2.
-
 /// ts: Settings connects from a key and keeps catalog updates in Advanced
 #[test]
 fn settings_connects_from_a_key_and_keeps_catalog_updates_in_advanced() {
@@ -259,4 +253,97 @@ fn settings_connects_from_a_key_and_keeps_catalog_updates_in_advanced() {
     }
     app.click_key(advanced);
     app.wait_until("the Advanced disclosure", |a| a.button("Update model catalogs").is_some());
+}
+
+/// ts: agent runtime focus follows its actions when install finishes or fails in the background
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn agent_runtime_focus_follows_its_actions_when_install_finishes_or_fails_in_the_background() {
+    use aiden_acp::shared::{AcpHarnessInstallPhase, AcpHarnessRuntimeStatus, AcpHarnessRuntimeView};
+    use aiden_desktop::providers::{push_agent_runtime, stub_agent_runtime};
+    use aiden_feature_providers::harness_runtime::{
+        HARNESS_CANCEL_KEY, HARNESS_INSTALL_KEY, HARNESS_KEEP_KEY, HARNESS_PROGRESS_KEY, HARNESS_REMOVE_KEY,
+    };
+
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default());
+    open_providers(&mut app);
+
+    let mut initial = AcpHarnessRuntimeView::with_status(AcpHarnessRuntimeStatus::NotInstalled);
+    initial.version = Some("1.3.0".to_owned());
+    initial.download_bytes = Some(111_456_962);
+    initial.required_bytes = Some(900_000_000);
+    initial.download_host = Some("dl.google.com".to_owned());
+    stub_agent_runtime(app.state(), initial);
+
+    app.click_button("Connect another AI");
+    app.click_key("chooser-advanced");
+    app.click_button("Other setup methods");
+    app.click_button("Google Antigravity");
+
+    let dialog_title = "Set up Google Antigravity";
+    app.wait_until("Set up Google Antigravity dialog", |a| a.role("dialog", dialog_title).is_some());
+    app.wait_until("install disclosure", |a| {
+        a.has_text_containing("Installing downloads 111 MB from dl.google.com and needs about 900 MB free.")
+    });
+
+    // Install from the keyboard: the button disables, then unmounts when progress arrives.
+    app.h.focus(HARNESS_INSTALL_KEY);
+    app.pump();
+    app.press("Enter");
+
+    let mut downloading = AcpHarnessRuntimeView::with_status(AcpHarnessRuntimeStatus::Installing);
+    downloading.version = Some("1.3.0".to_owned());
+    downloading.phase = Some(AcpHarnessInstallPhase::Downloading);
+    downloading.received_bytes = Some(55_000_000);
+    downloading.total_bytes = Some(110_000_000);
+    push_agent_runtime(app.state(), downloading, false);
+    app.wait_until("Cancel installation button", |a| a.button("Cancel installation").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some(HARNESS_CANCEL_KEY));
+    assert!(app.h.by_key(HARNESS_PROGRESS_KEY).is_some());
+    // `toHaveAttribute("aria-valuenow", "50")`: the progressbar's accessibility range value.
+    fn a11y_key(v: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+        if v.get("key").and_then(serde_json::Value::as_str).is_some_and(|k| k == key || k.ends_with(&format!("/{key}")))
+        {
+            return Some(v.clone());
+        }
+        v.get("children").and_then(serde_json::Value::as_array)?.iter().find_map(|c| a11y_key(c, key))
+    }
+    let bar = a11y_key(&app.h.a11y(), HARNESS_PROGRESS_KEY).expect("progressbar in the accessibility tree");
+    assert_eq!(bar.get("range").and_then(|r| r.get(0)).and_then(serde_json::Value::as_f64), Some(50.0), "{bar}");
+
+    // A failure arriving while Cancel has focus hands focus to Retry, not the dialog.
+    let mut failed = AcpHarnessRuntimeView::with_status(AcpHarnessRuntimeStatus::Failed);
+    failed.version = Some("1.3.0".to_owned());
+    failed.message = Some("The download was interrupted.".to_owned());
+    failed.download_bytes = Some(1);
+    failed.required_bytes = Some(2);
+    push_agent_runtime(app.state(), failed, true);
+    app.wait_until("Retry installation button", |a| a.button("Retry installation").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some(HARNESS_INSTALL_KEY));
+
+    // Retry, then a completion arriving while Cancel has focus hands focus to Remove runtime.
+    app.press("Enter");
+    let mut verifying = AcpHarnessRuntimeView::with_status(AcpHarnessRuntimeStatus::Installing);
+    verifying.version = Some("1.3.0".to_owned());
+    verifying.phase = Some(AcpHarnessInstallPhase::Verifying);
+    push_agent_runtime(app.state(), verifying, false);
+    app.wait_until("Cancel installation during verifying", |a| a.button("Cancel installation").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some(HARNESS_CANCEL_KEY));
+    assert!(app.h.all_by_role("progressbar").is_empty());
+
+    let mut installed = AcpHarnessRuntimeView::with_status(AcpHarnessRuntimeStatus::Installed);
+    installed.version = Some("1.3.0".to_owned());
+    push_agent_runtime(app.state(), installed, true);
+    app.wait_until("Remove runtime button", |a| a.button("Remove runtime").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some(HARNESS_REMOVE_KEY));
+
+    // Escape backs out of the inline remove confirmation and leaves the dialog open.
+    app.press("Enter");
+    app.wait_until("Keep button", |a| a.button("Keep").is_some());
+    assert_eq!(app.h.focused().as_deref(), Some(HARNESS_KEEP_KEY));
+    app.press("Escape");
+    app.wait_until("Remove runtime restored", |a| a.button("Remove runtime").is_some());
+    assert!(app.role("dialog", dialog_title).is_some(), "the dialog stays open");
+    assert_eq!(app.h.focused().as_deref(), Some(HARNESS_REMOVE_KEY));
 }

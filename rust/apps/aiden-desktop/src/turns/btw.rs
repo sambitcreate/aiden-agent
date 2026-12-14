@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_agent_core::CancelSignal;
-use aiden_agent_runtime::{CompletionRequest, ModelRuntimePort};
+use aiden_agent_runtime::{CompletionRequest, ContinuationRequest, ModelRuntimePort};
 use aiden_chat_orchestration::ModelCatalog as _;
 use aiden_chats::store::ChatStore;
 use aiden_extensions::btw_shared::{BtwEventV1, BtwStartReceiptV1};
 use aiden_extensions::rpiv_btw::{
-    BtwChatMessage, BtwChatSnapshot, BtwOperationRegistry, BtwOwner, BtwResolvedRuntime, BtwService,
-    BtwServiceDependencies, BtwStreamFn, BtwUsageRecord, InvalidationDisposer,
+    BtwChatMessage, BtwChatSnapshot, BtwOperationRegistry, BtwOwner, BtwReplyIdentity, BtwRequest, BtwRequestFn,
+    BtwResolvedRuntime, BtwService, BtwServiceDependencies, BtwStreamFn, BtwUsageRecord, InvalidationDisposer,
 };
 use aiden_feature_composer::{
     BtwCardHost, BtwCardStatus, BtwCardView, BtwLiveView, btw_slash_blocked_reason, reduce_btw_view,
@@ -96,7 +96,16 @@ impl BtwServiceDependencies for DesktopBtwDeps {
                             parse_stop_reason(m.get("pi").and_then(|pi| pi.get("stopReason")).and_then(Value::as_str));
                         let hook_blocked = m.get("hookBlocked").and_then(Value::as_bool).unwrap_or(false);
                         let created_at = m.get("createdAt").and_then(Value::as_f64).unwrap_or(0.0);
-                        Some(BtwChatMessage { role, content, stop_reason, hook_blocked, created_at })
+                        // `message.pi`'s identity: a side question continues the chat's cached
+                        // prefix only while that reply is still the chat's last message.
+                        let pi = m.get("pi").and_then(|pi| {
+                            Some(BtwReplyIdentity {
+                                timestamp: pi.get("timestamp").and_then(Value::as_f64)?,
+                                provider: pi.get("provider").and_then(Value::as_str)?.to_owned(),
+                                model: pi.get("model").and_then(Value::as_str)?.to_owned(),
+                            })
+                        });
+                        Some(BtwChatMessage { role, content, stop_reason, hook_blocked, created_at, pi })
                     })
                     .collect()
             })
@@ -194,7 +203,42 @@ impl BtwServiceDependencies for DesktopBtwDeps {
                 });
                 rx
             });
-        Ok(BtwResolvedRuntime { provider_id: provider_id.to_owned(), model, stream_fn })
+        // `runtime.streams.streamSimple(model, context, options)`: the whole request goes out as
+        // is, with its retention and output cap (a continuation of the chat's cached prefix, or
+        // the isolated one-off request).
+        let request_runtime = self
+            .pi_runtime
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| "Model runtime is not available.".to_owned())?;
+        let request_fn: BtwRequestFn = Arc::new(move |model: &Model, request: BtwRequest| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let runtime = request_runtime.clone();
+            let model = model.clone();
+            tokio::spawn(async move {
+                let reply = runtime
+                    .complete_continuation(ContinuationRequest {
+                        model,
+                        messages: request.messages,
+                        options: request.options,
+                        signal: request.signal,
+                    })
+                    .await;
+                for event in reply_events(reply) {
+                    drop(tx.send(event));
+                }
+            });
+            Ok(rx)
+        });
+        Ok(BtwResolvedRuntime {
+            provider_id: provider_id.to_owned(),
+            model,
+            stream_fn,
+            api_key: None,
+            headers: Vec::new(),
+            request_fn: Some(request_fn),
+        })
     }
 
     fn is_chat_busy(&self, _chat_id: &str) -> bool {
@@ -207,6 +251,36 @@ impl BtwServiceDependencies for DesktopBtwDeps {
 
     fn registry(&self) -> &Arc<BtwOperationRegistry> {
         &self.registry
+    }
+
+    /// `parentPrefix: (chatId) => chatSideCallPrefixes.latest(chatId)`.
+    async fn parent_prefix(&self, chat_id: &str) -> Option<aiden_agent_runtime::side_call_prefix::SideCallPrefix> {
+        aiden_agent_runtime::side_call_prefix::chat_side_call_prefixes().latest(chat_id).await
+    }
+}
+
+/// One finished request as stream events: its text, then `done`; a failed request is the
+/// provider's `error` event.
+fn reply_events(
+    reply: Result<aiden_pi_ai::AssistantMessage, aiden_agent_core::AgentError>,
+) -> Vec<AssistantMessageEvent> {
+    match reply {
+        Ok(message) if !matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) => {
+            let text = aiden_extensions::rpiv_btw::assistant_text(&message);
+            let mut events = Vec::with_capacity(2);
+            if !text.is_empty() {
+                events.push(AssistantMessageEvent::TextDelta { content_index: 0, delta: text });
+            }
+            events.push(AssistantMessageEvent::Done { reason: message.stop_reason, message });
+            events
+        }
+        Ok(message) => vec![AssistantMessageEvent::Error { reason: message.stop_reason, error: message }],
+        Err(error) => {
+            let mut message = aiden_pi_ai::AssistantMessage::pending(&Model::default(), 0.0);
+            message.stop_reason = StopReason::Error;
+            message.error_message = Some(error.to_string());
+            vec![AssistantMessageEvent::Error { reason: StopReason::Error, error: message }]
+        }
     }
 }
 

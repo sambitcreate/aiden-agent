@@ -688,6 +688,7 @@ fn normalize_model(provider_id: &str, value: &Value, policy: &CatalogPolicy) -> 
         compat: model.get("compat").and_then(Value::as_object).cloned(),
         sampling_params: None,
         sampling_params_by_thinking_level,
+        prompt_cache: None,
     })
 }
 

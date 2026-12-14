@@ -54,6 +54,11 @@ pub mod copy {
     pub const COLLAPSE_DESCRIPTION: &str = "Choose when to automatically collapse work previews. Verbose keeps them open; manual choices always take priority.";
     pub const TOOL_ACTIVITY: &str = "Show tool activity";
     pub const TOOL_ACTIVITY_DESCRIPTION: &str = "In Bot chats on this computer, show the steps a Bot takes while it works. They fold to one line when it finishes.";
+    pub const LINKS_EMBEDDED: &str = "Open chat links in";
+    pub const LINKS_DESCRIPTION_MAC: &str =
+        "Local dev servers always open in Aiden. ⌘-click a link to open it in the other browser.";
+    pub const LINKS_DESCRIPTION_OTHER: &str =
+        "Local dev servers always open in Aiden. Ctrl-click a link to open it in the other browser.";
     pub const BUSY_SEND: &str = "Send behavior while busy";
     pub const BUSY_SEND_DESCRIPTION: &str = "Enter and the Send button use this default while a response runs. Cmd/Ctrl+Enter uses the other action. Steer accepts text only.";
     pub const CONTEXT_USAGE: &str = "Show context usage in composer";
@@ -107,6 +112,7 @@ pub const WORK_DETAILS_KEY: &str = "appearance-work-details";
 pub const COLLAPSE_KEY: &str = "appearance-collapse";
 pub const BUSY_SEND_KEY: &str = "appearance-busy-send";
 pub const INLINE_VISUALS_KEY: &str = "appearance-inline-visuals";
+pub const BROWSER_LINK_OPENING_KEY: &str = "appearance-browser-link-opening";
 pub const WINDOW_GROUP_KEY: &str = "appearance-window";
 pub const SYSTEM_TITLE_BAR_KEY: &str = "appearance-system-title-bar";
 
@@ -675,74 +681,94 @@ fn chat_group<H: SettingsHost + 'static>(host: &H, config: &AppearanceConfig, lo
     let p = &look.p;
     let open = host.settings_ui().open_select;
     let tool_activity = shows_tool_activity(host, config);
-    crate::widgets::settings_group(
-        "appearance-chat",
-        copy::CHAT,
-        None,
-        vec![
-            select_field(
-                host,
-                OpenSelect::WorkDetails,
-                (WORK_DETAILS_KEY, copy::WORK_DETAILS, copy::WORK_DETAILS_DESCRIPTION),
-                config.work_details.label(),
-                open,
-                look,
-            ),
-            select_field(
-                host,
-                OpenSelect::CollapseTiming,
-                (COLLAPSE_KEY, copy::COLLAPSE, copy::COLLAPSE_DESCRIPTION),
-                config.work_details_collapse_timing.label(),
-                open,
-                look,
-            ),
-            crate::widgets::field(
-                "appearance-tool-activity-row",
+    let mut rows = vec![
+        select_field(
+            host,
+            OpenSelect::WorkDetails,
+            (WORK_DETAILS_KEY, copy::WORK_DETAILS, copy::WORK_DETAILS_DESCRIPTION),
+            config.work_details.label(),
+            open,
+            look,
+        ),
+        select_field(
+            host,
+            OpenSelect::CollapseTiming,
+            (COLLAPSE_KEY, copy::COLLAPSE, copy::COLLAPSE_DESCRIPTION),
+            config.work_details_collapse_timing.label(),
+            open,
+            look,
+        ),
+        crate::widgets::field(
+            "appearance-tool-activity-row",
+            copy::TOOL_ACTIVITY,
+            Some(copy::TOOL_ACTIVITY_DESCRIPTION),
+            controls::switch(
+                TOOL_ACTIVITY_KEY,
                 copy::TOOL_ACTIVITY,
-                Some(copy::TOOL_ACTIVITY_DESCRIPTION),
-                controls::switch(
-                    TOOL_ACTIVITY_KEY,
-                    copy::TOOL_ACTIVITY,
-                    tool_activity,
-                    move |s: &mut H| update(s, |c| c.show_tool_activity = Some(!tool_activity)),
-                    p,
-                ),
-                FieldLayout::Trailing,
-                look,
+                tool_activity,
+                move |s: &mut H| update(s, |c| c.show_tool_activity = Some(!tool_activity)),
+                p,
             ),
-            select_field(
-                host,
-                OpenSelect::BusySend,
-                (BUSY_SEND_KEY, copy::BUSY_SEND, copy::BUSY_SEND_DESCRIPTION),
-                config.busy_send_behavior.label(),
-                open,
-                look,
-            ),
-            crate::widgets::field(
-                "appearance-context-usage-row",
+            FieldLayout::Trailing,
+            look,
+        ),
+    ];
+    if let Some(link_pref) = host.browser_link_opening() {
+        let desc = if host.platform() == aiden_core::Platform::MacOs {
+            copy::LINKS_DESCRIPTION_MAC
+        } else {
+            copy::LINKS_DESCRIPTION_OTHER
+        };
+        rows.push(select_field(
+            host,
+            OpenSelect::BrowserLinkOpening,
+            (BROWSER_LINK_OPENING_KEY, copy::LINKS_EMBEDDED, desc),
+            browser_link_opening_label(link_pref),
+            open,
+            look,
+        ));
+    }
+    rows.extend([
+        select_field(
+            host,
+            OpenSelect::BusySend,
+            (BUSY_SEND_KEY, copy::BUSY_SEND, copy::BUSY_SEND_DESCRIPTION),
+            config.busy_send_behavior.label(),
+            open,
+            look,
+        ),
+        crate::widgets::field(
+            "appearance-context-usage-row",
+            copy::CONTEXT_USAGE,
+            Some(copy::CONTEXT_USAGE_DESCRIPTION),
+            controls::switch(
+                CONTEXT_USAGE_KEY,
                 copy::CONTEXT_USAGE,
-                Some(copy::CONTEXT_USAGE_DESCRIPTION),
-                controls::switch(
-                    CONTEXT_USAGE_KEY,
-                    copy::CONTEXT_USAGE,
-                    config.show_composer_context_usage,
-                    |s: &mut H| update(s, |c| c.show_composer_context_usage = !c.show_composer_context_usage),
-                    p,
-                ),
-                FieldLayout::Trailing,
-                look,
+                config.show_composer_context_usage,
+                |s: &mut H| update(s, |c| c.show_composer_context_usage = !c.show_composer_context_usage),
+                p,
             ),
-            select_field(
-                host,
-                OpenSelect::InlineVisuals,
-                (INLINE_VISUALS_KEY, copy::INLINE_VISUALS, copy::INLINE_VISUALS_DESCRIPTION),
-                inline_visuals_label(config.inline_visuals),
-                open,
-                look,
-            ),
-        ],
-        look,
-    )
+            FieldLayout::Trailing,
+            look,
+        ),
+        select_field(
+            host,
+            OpenSelect::InlineVisuals,
+            (INLINE_VISUALS_KEY, copy::INLINE_VISUALS, copy::INLINE_VISUALS_DESCRIPTION),
+            inline_visuals_label(config.inline_visuals),
+            open,
+            look,
+        ),
+    ]);
+    crate::widgets::settings_group("appearance-chat", copy::CHAT, None, rows, look)
+}
+
+fn browser_link_opening_label(value: &str) -> &'static str {
+    match value {
+        "browser" => "Aiden browser",
+        "external" => "System browser",
+        _ => "Ask each time",
+    }
 }
 
 const fn inline_visuals_label(mode: InlineVisuals) -> &'static str {
@@ -806,6 +832,9 @@ fn select_options(which: OpenSelect) -> Vec<(&'static str, &'static str)> {
     match which {
         OpenSelect::WorkDetails => WorkDetails::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
         OpenSelect::CollapseTiming => CollapseTiming::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
+        OpenSelect::BrowserLinkOpening => {
+            vec![("ask", "Ask each time"), ("browser", "Aiden browser"), ("external", "System browser")]
+        }
         OpenSelect::BusySend => BusySend::ALL.iter().map(|v| (v.as_str(), v.label())).collect(),
         OpenSelect::InlineVisuals => {
             InlineVisuals::ALL.iter().map(|v| (v.as_str(), inline_visuals_label(*v))).collect()
@@ -818,6 +847,7 @@ fn select_key(which: OpenSelect) -> &'static str {
     match which {
         OpenSelect::WorkDetails => WORK_DETAILS_KEY,
         OpenSelect::CollapseTiming => COLLAPSE_KEY,
+        OpenSelect::BrowserLinkOpening => BROWSER_LINK_OPENING_KEY,
         OpenSelect::BusySend => BUSY_SEND_KEY,
         OpenSelect::InlineVisuals => INLINE_VISUALS_KEY,
         OpenSelect::QuickChatDefaultPersistence => crate::quick_chat::MODE_KEY,
@@ -837,6 +867,12 @@ pub fn choose<H: SettingsHost>(host: &mut H, which: OpenSelect, value: &str) {
         OpenSelect::CollapseTiming => {
             if let Some(v) = CollapseTiming::parse(value) {
                 update(host, |c| c.work_details_collapse_timing = v);
+            }
+        }
+        OpenSelect::BrowserLinkOpening => {
+            if let Err(err) = host.set_browser_link_opening(value) {
+                let msg = if err.trim().is_empty() { "Couldn't save this setting.".to_owned() } else { err };
+                host.toast_error(&msg, None);
             }
         }
         OpenSelect::BusySend => {

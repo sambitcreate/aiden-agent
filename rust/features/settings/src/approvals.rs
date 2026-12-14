@@ -8,10 +8,11 @@ use aiden_approvals::approval_mode::{
     APPROVAL_MODES, ApprovalMode, MAC_GRANT_CLASSES, MacGrantClass, approval_mode_help, effective_approval_mode,
     parse_approval_model, workspace_approval_policy,
 };
+use aiden_core::Platform;
 use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::radio_dot;
+use aiden_ui::components::controls::{radio_dot, switch};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_trigger, menu};
 use aiden_ui::components::settings::{FieldLayout, FieldSetHead};
 use aiden_ui::{FocusExt, Pal};
@@ -39,6 +40,9 @@ pub mod copy {
     pub const APPROVAL_MODEL_DESCRIPTION: &str = "The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out.";
     pub const CHAT_MODEL_LABEL: &str = "The chat's model";
     pub const APPROVAL_MODEL_FAILED: &str = "Couldn't change the approval model.";
+    pub const CHILD_CHATS: &str = "Chats can start other chats";
+    pub const CHILD_CHATS_DESCRIPTION: &str = "A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you.";
+    pub const CHILD_CHATS_FAILED: &str = "Couldn't change whether chats can start other chats.";
     pub const WORKSPACE_APPROVALS: &str = "Approvals";
     pub const WORKSPACE_APPROVALS_LABEL: &str = "Approvals in this workspace";
     pub const WORKSPACE_GRANT_DESCRIPTION: &str = "Allowed in this workspace without asking.";
@@ -63,6 +67,7 @@ pub const MODE_GROUP_KEY: &str = "approval-mode";
 pub const AUTO_NOTE_KEY: &str = "approvals-auto-note";
 pub const ADVANCED_GROUP_KEY: &str = "approvals-advanced";
 pub const APPROVAL_MODEL_KEY: &str = "approvals-model";
+pub const CHILD_CHATS_KEY: &str = "approvals-child-chats";
 pub const WORKSPACE_APPROVALS_KEY: &str = "workspace-approvals-mode";
 
 /// The saved settings as the JSON the approval helpers read.
@@ -162,9 +167,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .child(advanced_group(host, look))
 }
 
-/// The `Advanced` group (`approval-mode-settings.tsx`): Approval model (Auto judge, v0.2).
-/// Bot messaging (v0.5), child chats (v0.4), and legacy Bot routines (v0.5) remain hidden until
-/// their milestones per plan §10.
+/// The `Advanced` group (`approval-mode-settings.tsx`): Approval model (Auto judge, v0.2) and
+/// Chats can start other chats (v0.4). Bot messaging and legacy Bot routines (v0.5) remain hidden
+/// until their milestone per plan §10.
 fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let usable = host.usable_model().unwrap_or(false);
@@ -258,7 +263,35 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         FieldLayout::Split,
         look,
     );
-    crate::widgets::settings_group(ADVANCED_GROUP_KEY, copy::ADVANCED, None, vec![approval_model_row], look)
+    let mut rows = vec![approval_model_row];
+    // Matches `childChats` in host-platform-capabilities: the Mac and Linux desktop.
+    if host.platform() != Platform::Other {
+        let on = child_chats_enabled(host);
+        let loading = host.app_settings().is_none();
+        let mut toggle = switch(CHILD_CHATS_KEY, copy::CHILD_CHATS, on, move |s: &mut H| set_child_chats(s, !on), p);
+        if loading {
+            toggle = toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+        }
+        rows.push(crate::widgets::field(
+            "approvals-child-chats-field",
+            copy::CHILD_CHATS,
+            Some(copy::CHILD_CHATS_DESCRIPTION),
+            toggle,
+            FieldLayout::Trailing,
+            look,
+        ));
+    }
+    crate::widgets::settings_group(ADVANCED_GROUP_KEY, copy::ADVANCED, None, rows, look)
+}
+
+/// `"Chats can start other chats"`: on unless the person turned it off (`childChatsEnabled`).
+pub fn child_chats_enabled<H: SettingsHost>(host: &H) -> bool {
+    settings_value(host).as_ref().and_then(|v| v.get("childChats")).and_then(Value::as_bool) != Some(false)
+}
+
+/// Saves `{ childChats: enabled }`.
+pub fn set_child_chats<H: SettingsHost>(host: &mut H, enabled: bool) {
+    save(host, "childChats", Value::Bool(enabled), copy::CHILD_CHATS_FAILED);
 }
 
 /// Saves `{ approvalModel: null | { providerId, model } }`.

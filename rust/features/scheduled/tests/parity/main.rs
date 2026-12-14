@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod aiden_mcp_settings;
 mod scheduled_task_connector_fields;
 mod scheduled_task_editor;
 mod scheduled_task_editor_models;

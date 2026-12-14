@@ -26,6 +26,7 @@ fn test_model() -> Model {
         compat: None,
         sampling_params: None,
         sampling_params_by_thinking_level: None,
+        prompt_cache: None,
         thinking_level_map: None,
     }
 }

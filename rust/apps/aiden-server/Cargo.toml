@@ -15,6 +15,7 @@ name = "aiden-server"
 path = "src/main.rs"
 
 [dependencies]
+aiden-browser.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-profile.workspace = true
@@ -37,6 +38,7 @@ aiden-agent-runtime.workspace = true
 aiden-extensions.workspace = true
 aiden-composer-core.workspace = true
 aiden-approvals.workspace = true
+aiden-artifacts.workspace = true
 aiden-hooks.workspace = true
 aiden-tools.workspace = true
 aiden-provider-prefs.workspace = true

@@ -25,6 +25,7 @@ fn capture_this_thread() -> Arc<std::sync::Mutex<Vec<(String, aiden_json::Object
 /// ts: adding a custom provider counts once; editing it or a failed save counts nothing
 #[test]
 fn adding_a_custom_provider_counts_once_editing_it_or_a_failed_save_counts_nothing() {
+    let _seam = crate::analytics_wiring::TEST_REPORTER_SEAM.write().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (_temp, services) = test_services();
     let sent = capture_this_thread();
     let mut office = custom_provider("custom-office", "https://llm.example.test/v1", true);

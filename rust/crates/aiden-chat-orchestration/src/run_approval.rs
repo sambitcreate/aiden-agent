@@ -11,6 +11,7 @@
 //! abort or an unsure reply all defer to the person's card (`ApprovalJudge`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use aiden_agent_core::{AgentMessage, CancelSignal};
@@ -99,7 +100,17 @@ pub struct RunApproval {
     complete: JudgeCompleteFactory,
     timeout_ms: Option<u64>,
     connectors: HashMap<String, RunConnectorTool>,
+    /// Connection tools of servers admitted after the run started (`lateMcpDiscovery.tools()`).
+    late_connectors: Option<LateConnectors>,
+    /// `leadTaintedRun`: a lead whose own run held outside content wrote in this started chat, so
+    /// this run holds outside content from its start.
+    lead_tainted_run: AtomicBool,
+    /// `!leadTaintedRequest` (`judgeTrusted()`): the Auto judge may pass a call on the request.
+    lead_request_trusted: AtomicBool,
 }
+
+/// The run's late connection tools, read on every lookup.
+pub type LateConnectors = Arc<dyn Fn() -> HashMap<String, RunConnectorTool> + Send + Sync>;
 
 /// One connection tool of the run (`mcpAgentToolIdentity` + `declaredReadOnlyHint`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,11 +124,11 @@ pub struct RunConnectorTool {
 }
 
 /// `taintCall`: the connector is the called tool's MCP server (`calledMcp.serverId`).
-fn taint_call(connectors: &HashMap<String, RunConnectorTool>, tool_name: &str, args: &Object) -> RunTaintCall {
+fn taint_call(run: &RunApproval, tool_name: &str, args: &Object) -> RunTaintCall {
     RunTaintCall {
         tool_name: tool_name.to_owned(),
         args: Some(Value::Object(args.clone())),
-        connector_id: connectors.get(tool_name).map(|tool| tool.server_id.clone()),
+        connector_id: run.connector_tool(tool_name).map(|tool| tool.server_id),
     }
 }
 
@@ -181,7 +192,68 @@ impl RunApproval {
             complete,
             timeout_ms: None,
             connectors: HashMap::new(),
+            late_connectors: None,
+            lead_tainted_run: AtomicBool::new(false),
+            lead_request_trusted: AtomicBool::new(true),
         }
+    }
+
+    /// `startedChatRunTrust(startedChatLink)` (Phase 5): a started chat whose lead's run held
+    /// outside content starts tainted, and while it still answers the lead the Auto judge can't
+    /// pass a call on the lead's word (`runJudgeAvailable({ leadRequestTrusted })`), nor do the
+    /// lead's words count as the person's (`runTaintPersonText({ leadWordsTrusted })`).
+    #[must_use]
+    pub fn with_started_chat_trust(
+        mut self,
+        chat_messages: &[Value],
+        trust: crate::child_chats::service::StartedChatRunTrust,
+    ) -> Self {
+        if !trust.judge_trusted {
+            let messages: Vec<RunTaintMessage> = chat_messages.iter().filter_map(run_taint_message_of).collect();
+            self.person_text = run_taint_person_text(&messages, false);
+            self.lead_request_trusted = AtomicBool::new(false);
+        }
+        if trust.tainted {
+            self.lead_tainted_run = AtomicBool::new(true);
+        }
+        self
+    }
+
+    /// `leadChatInput`: the lead steered or queued a message into this run while its own run held
+    /// outside content, so this one does too from now on, and the judge no longer takes its word.
+    pub fn lead_chat_input(&self) {
+        self.lead_tainted_run.store(true, Ordering::SeqCst);
+        self.lead_request_trusted.store(false, Ordering::SeqCst);
+        self.mark_outside();
+    }
+
+    /// `runJudgeAvailable({ harnessProvider, leadRequestTrusted: judgeTrusted() })`.
+    pub fn judge_available(&self) -> bool {
+        self.judge_available && self.lead_request_trusted.load(Ordering::SeqCst)
+    }
+
+    /// The run's starting taint over `history` (`if (leadTaintedRun) runTaint.markOutside()`).
+    fn start_taint(&self, history: &[RunTaintHistoryEntry]) -> RunTaint {
+        let mut taint = RunTaint::new(&self.person_text, history, None, None);
+        if self.lead_tainted_run.load(Ordering::SeqCst) {
+            taint.mark_outside();
+        }
+        taint
+    }
+
+    /// Connection tools of servers admitted after the run started, read on every lookup.
+    #[must_use]
+    pub fn with_late_connectors(mut self, late: LateConnectors) -> Self {
+        self.late_connectors = Some(late);
+        self
+    }
+
+    /// `isConnectorTool(name)`: the run's connection tool named `tool_name`, late ones included.
+    fn connector_tool(&self, tool_name: &str) -> Option<RunConnectorTool> {
+        if let Some(tool) = self.connectors.get(tool_name) {
+            return Some(tool.clone());
+        }
+        self.late_connectors.as_ref().and_then(|late| late().remove(tool_name))
     }
 
     /// The run's connection tools, by model-facing name.
@@ -220,7 +292,7 @@ impl RunApproval {
         let Some(taint) = state.taint.as_mut() else {
             let mut history = self.store_history.clone();
             history.extend(history_of_context(messages));
-            state.taint = Some(RunTaint::new(&self.person_text, &history, None, None));
+            state.taint = Some(self.start_taint(&history));
             state.seen = messages.len();
             return;
         };
@@ -248,10 +320,10 @@ impl RunApproval {
     pub fn observe_running(&self, tool_name: &str, args: &Object) {
         let mut state = lock(&self.taint);
         if state.taint.is_none() {
-            state.taint = Some(RunTaint::new(&self.person_text, &self.store_history, None, None));
+            state.taint = Some(self.start_taint(&self.store_history));
         }
         if let Some(taint) = state.taint.as_mut() {
-            taint.observe_running(&taint_call(&self.connectors, tool_name, args));
+            taint.observe_running(&taint_call(self, tool_name, args));
         }
     }
 
@@ -259,7 +331,7 @@ impl RunApproval {
     pub fn mark_outside(&self) {
         let mut state = lock(&self.taint);
         if state.taint.is_none() {
-            state.taint = Some(RunTaint::new(&self.person_text, &self.store_history, None, None));
+            state.taint = Some(self.start_taint(&self.store_history));
         }
         if let Some(taint) = state.taint.as_mut() {
             taint.mark_outside();
@@ -270,6 +342,7 @@ impl RunApproval {
     pub fn tainted(&self) -> bool {
         lock(&self.taint).taint.as_ref().is_some_and(RunTaint::tainted)
             || self.store_history.iter().any(|entry| entry.outside)
+            || self.lead_tainted_run.load(Ordering::SeqCst)
     }
 
     fn judge_instance(&self) -> Arc<ApprovalJudge> {
@@ -304,7 +377,7 @@ impl RunApprovalPort for CallRunApproval {
     }
 
     fn judge_available(&self) -> bool {
-        self.run.judge_available
+        self.run.judge_available()
     }
 
     fn is_new_destination(&self, tool_name: &str, args: &Object) -> bool {
@@ -312,10 +385,10 @@ impl RunApprovalPort for CallRunApproval {
         let Some(taint) = state.taint.as_ref() else {
             // Never observed: build the run's starting taint from the saved chat alone.
             drop(state);
-            let taint = RunTaint::new(&self.run.person_text, &self.run.store_history, None, None);
-            return taint.is_new_destination(&taint_call(&self.run.connectors, tool_name, args));
+            let taint = self.run.start_taint(&self.run.store_history);
+            return taint.is_new_destination(&taint_call(&self.run, tool_name, args));
         };
-        taint.is_new_destination(&taint_call(&self.run.connectors, tool_name, args))
+        taint.is_new_destination(&taint_call(&self.run, tool_name, args))
     }
 
     fn judge(&self, tool_name: &str, tool_call_id: &str, args: &Object, summary: &str) -> JudgeVerdict {
@@ -333,9 +406,8 @@ impl RunApprovalPort for CallRunApproval {
 
     fn connector(&self, tool_name: &str) -> Option<ConnectorFacts> {
         self.run
-            .connectors
-            .get(tool_name)
-            .map(|tool| ConnectorFacts { remote_name: tool.remote_name.clone(), read_only_hint: tool.read_only_hint })
+            .connector_tool(tool_name)
+            .map(|tool| ConnectorFacts { remote_name: tool.remote_name, read_only_hint: tool.read_only_hint })
     }
 }
 

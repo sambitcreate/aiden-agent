@@ -408,7 +408,7 @@ impl Page {
 }
 
 /// `citeLine`: a flattened window containing all of `[start, end)`, or no citation if it cannot fit.
-fn cite_line(line: &str, start: usize, end: usize) -> Option<String> {
+pub fn cite_line(line: &str, start: usize, end: usize) -> Option<String> {
     let text = flat(line);
     let characters: Vec<char> = text.chars().collect();
     if characters.len() <= WEB_EXTRACT_MAX_SOURCE_LINE_CHARS {

@@ -152,8 +152,8 @@ pub struct DesktopChatApplicationDeps {
     pub workspace_operations: Arc<WorkspaceOperationRegistry>,
     /// The staged generative-UI store (v0.3+): inspectable and empty.
     pub empty_artifacts: EmptyStagedArtifacts,
-    /// Private subagent history (v0.4): no durable tombstones yet.
-    pub no_subagent_runs: NoSubagentRuns,
+    /// Private subagent history (v0.4): durable chat-deletion roll-forward journal.
+    pub subagent_runs: crate::subagents_core::DesktopSubagentDeletionJournal,
     /// `workspaceMutationGate` (Attach is the desktop's own workspace flow).
     pub workspace_gate: DesktopWorkspaceMutationGate,
 }
@@ -202,7 +202,7 @@ impl ChatApplicationDeps for DesktopChatApplicationDeps {
     }
 
     fn subagent_runs(&self) -> &dyn ChatDeletionJournal {
-        &self.no_subagent_runs
+        &self.subagent_runs
     }
 
     fn delete_pi_runtime_effects(&self, chat_id: &str) -> AppResult<()> {

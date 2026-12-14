@@ -16,6 +16,7 @@
 
 pub mod fake;
 pub mod format;
+pub mod grab;
 mod state;
 mod views;
 
@@ -46,11 +47,24 @@ pub use views::btw_card::{
     BTW_CANCEL_KEY, BTW_CARD_KEY, BTW_CLEAR_KEY, BTW_CLOSE_KEY, BTW_INPUT_KEY, BTW_SEND_KEY, BtwCardHost,
     BtwCardStatus, BtwCardView, BtwLiveView, btw_card, btw_slash_blocked_reason, reduce_btw_view,
 };
+pub use views::context_breakdown::{
+    CONTEXT_TILE_COUNT, ContextBreakdownLayout, ContextBreakdownState, ContextSegment, ContextTile,
+    PromptCacheTimerState, compaction_note, context_approaching, context_breakdown_view, context_pips_lit,
+    context_segments, context_tiles, context_tiles_label, context_tiles_view, context_window_too_small,
+    free_context_tokens, percent_of_window_label, prompt_cache_timer_view,
+};
 pub use views::context_panel::{
     ChatContextDetails, RecordedChatUsage, chat_context_panel, format_usage_tokens, recorded_chat_usage,
     resolve_context_icon_slug,
 };
+pub use views::follow_through_chips::{
+    FOLLOW_THROUGH_CHECK_BACK_CHIP_KEY, FOLLOW_THROUGH_FOLLOW_CHIP_KEY, FOLLOW_THROUGH_JOBS_CHIP_KEY,
+    FollowThroughChipsHost, FollowThroughChipsState, FollowThroughPopover, JobOutputView, background_job_label,
+    background_job_status, check_back_chip_label, follow_through_chips, follow_through_went_online,
+    pull_request_follow_status,
+};
 pub use views::goal_bar::{goal_bar_el, goal_proposal_card_el};
+pub use views::grabbed_chips::{GRAB_POPOVER_CLOSE_DELAY_MS, GRAB_POPOVER_OPEN_DELAY_MS};
 pub use views::headline::new_chat_headline;
 pub use views::history::{
     HISTORY_KEY, HISTORY_LIST_KEY, HISTORY_REPLY_KEY, history_option_key, reply_status_label, unwind_blocked_history,
@@ -75,6 +89,14 @@ pub use views::shell::{
     COMPOSER_INPUT_KEY, COMPOSER_KEY, STAGED_TEXT_NOTICE, accept_attachments, attachment_intake_blocked, composer,
     deliver_composer_images, deliver_draft, receive_dropped_paths, request_attach, settle_send, settle_steer_outcome,
     submit, view,
+};
+pub use views::started_chats_chip::{
+    STARTED_CHATS_CHIP_KEY, STARTED_CHATS_POPOVER_KEY, StartedChatsChipHost, StartedChatsChipState, started_chats_chip,
+};
+pub use views::subagent_composer_pill::{
+    SUBAGENT_PILL_KEY, SUBAGENT_PILL_TRIGGER_KEY, SUBAGENT_TRAY_KEY, SubagentComposerPillHost, SubagentPillUiState,
+    aria_key_shortcut, pretty_accelerator, subagent_composer_pill, subagent_pill_run_button_key, subagent_pill_run_key,
+    toggle_tray_from_shortcut,
 };
 pub use views::todo::todo_panel;
 
@@ -227,6 +249,9 @@ pub struct ComposerSnapshot {
     pub send_blocked_reason: Option<String>,
     /// Transient session-command status shown above the footer (`Exporting chat…`, `Cloning chat…`, `Forking chat…`).
     pub session_command_status: Option<String>,
+    /// The chat's model reads text only (`visionSupported === false`): grabbed element chips
+    /// say "Text context only for this model".
+    pub text_only_model: bool,
 }
 
 /// The active workspace's approval fields (`ApprovalWorkspaceFields`).
@@ -256,6 +281,9 @@ pub struct SubmittedDraft {
     pub attachments: Vec<Attachment>,
     /// The explicitly selected `$skill` for this turn, if any.
     pub skill: Option<aiden_slash::core::SelectedSkillInvocation>,
+    /// Grabbed browser elements sent with this message (`options.grabbedElements`); their linked
+    /// `grab-thumb_<id>` thumbnails travel in `attachments`.
+    pub grabbed_elements: Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>,
 }
 
 /// How Send delivers.
@@ -267,6 +295,68 @@ pub enum SendMode {
     Queue,
     /// Hand the text to the running reply.
     Steer,
+}
+
+/// Composer affordances that act on this computer rather than on the chat's host (`ComposerSurfaces`).
+/// A remote chat hides them instead of quietly running them locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComposerSurfaces {
+    /// Attach button, file drop, and image paste.
+    pub attachments: bool,
+    /// The slash palette: this computer's skills, commands, `/btw`, compact, clone, fork and export.
+    pub slash_commands: bool,
+    /// Workspace, Git and pull request context bar plus the workspace access control.
+    pub local_context: bool,
+}
+
+impl Default for ComposerSurfaces {
+    fn default() -> Self {
+        LOCAL_COMPOSER_SURFACES
+    }
+}
+
+/// All local composer surfaces enabled (chats on this computer).
+pub const LOCAL_COMPOSER_SURFACES: ComposerSurfaces =
+    ComposerSurfaces { attachments: true, slash_commands: true, local_context: true };
+
+/// Remote chat without attachment upload grant.
+pub const REMOTE_COMPOSER_SURFACES: ComposerSurfaces =
+    ComposerSurfaces { attachments: false, slash_commands: false, local_context: false };
+
+/// Remote chat whose host stages uploaded attachments.
+pub const REMOTE_ATTACHING_COMPOSER_SURFACES: ComposerSurfaces =
+    ComposerSurfaces { attachments: true, slash_commands: false, local_context: false };
+
+/// `composerSurfacesFor`: only a chat whose host is this computer (`"localPanels"`) gets local
+/// surfaces; a remote chat may attach files when its host grants `"attach"`.
+pub fn composer_surfaces_for<I, S>(capabilities: I) -> ComposerSurfaces
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut local_panels = false;
+    let mut attach = false;
+    for cap in capabilities {
+        match cap.as_ref() {
+            "localPanels" => local_panels = true,
+            "attach" => attach = true,
+            _ => {}
+        }
+    }
+    if local_panels {
+        LOCAL_COMPOSER_SURFACES
+    } else if attach {
+        REMOTE_ATTACHING_COMPOSER_SURFACES
+    } else {
+        REMOTE_COMPOSER_SURFACES
+    }
+}
+
+/// Skill catalog supplied by a remote host (`hostSkills`) instead of this computer's local catalog.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HostSkillCatalog {
+    pub scope_id: String,
+    pub skills: Vec<aiden_slash::catalog::SkillCatalogEntry>,
 }
 
 /// The slots the host fills with other features' views.
@@ -438,6 +528,21 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn skill_workspace_id(&self) -> Option<String> {
         self.snapshot().active_workspace_id.clone()
     }
+    /// Composer affordances that act on this computer rather than on the chat's host (`ComposerSurfaces`).
+    /// Defaults to all local surfaces (honoring `slash_commands_enabled`).
+    fn surfaces(&self) -> ComposerSurfaces {
+        ComposerSurfaces { attachments: true, slash_commands: self.slash_commands_enabled(), local_context: true }
+    }
+    /// Optional host-supplied skill catalog for a remote chat (`hostSkills`). When `Some`,
+    /// the composer reads skills from this catalog and never queries this computer's local skills.
+    fn host_skills(&self) -> Option<HostSkillCatalog> {
+        None
+    }
+    /// Reads this computer's local discovered skills for `workspace_id` (`useDiscoveredSkills`).
+    /// Called with `None` for remote chats that supply `host_skills`.
+    fn read_local_skills(&self, workspace_id: Option<&str>) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
+        if workspace_id.is_some() { self.skill_catalog() } else { Vec::new() }
+    }
     /// Cancels the running compaction (`onCancelCompact`).
     fn cancel_compaction(&mut self) {}
     /// Removes a queued message.
@@ -464,6 +569,12 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     }
     /// The mic's press: start voice input, or stop the recording.
     fn toggle_voice_input(&mut self, _tx: &mut rune::Tx) {}
+    /// The context bar for a chat whose project lives on another Mac (`remoteContext`): shown in
+    /// place of this computer's workspace bar when `surfaces().local_context` is off. `None`
+    /// draws no bar.
+    fn remote_context(&self, _p: &Pal, _t: &Type) -> Option<El> {
+        None
+    }
     /// Optional trailing controls inside the `"Composer workspace bar"` strip (e.g. git branch / worktree picker).
     fn context_bar_extra(&self, _p: &Pal, _t: &Type) -> Option<El> {
         None

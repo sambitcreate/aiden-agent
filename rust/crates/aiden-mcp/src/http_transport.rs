@@ -1,16 +1,34 @@
-//! `main/services/mcp-remote-transport.ts`: the Streamable HTTP transport. Each JSON-RPC message
-//! is one POST through the service's fetch policy (Aiden's headers, bounds and redirect rules);
-//! a JSON or single-event SSE answer carries the reply, and a server that answers 401 raises the
-//! authorization requirement the sign-in flow handles. Server-initiated notification streams are
-//! opened by the app wiring when it subscribes (`GET`); this transport sends and answers requests.
+//! `main/services/mcp-remote-transport.ts` over `@earendil-works/pi-mcp`'s
+//! `StreamableHttpTransport`: the Streamable HTTP transport. Each JSON-RPC message is one POST
+//! through the service's fetch policy (Aiden's headers, bounds and redirect rules); a JSON or SSE
+//! answer carries the reply. A 401 (or a step-up 403) is handed to the OAuth provider once and the
+//! request is retried with whatever credentials it left behind.
+//!
+//! After `notifications/initialized` the transport keeps the optional server-to-client GET stream
+//! open, reconnecting with backoff (the server's `retry:` wins) when it drops. A server proving an
+//! established session gone (404) retires the transport: the connection cache releases it at once
+//! (`onTerminalFailure`) and it closes after the failing request settles. Closing aborts every
+//! in-flight request, the GET stream included, and never waits on the network.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use aiden_json::Value;
 
-use crate::fetch_policy::{FetchHeaders, FetchRequest, McpFetchPolicy};
-use crate::rpc::{McpError, McpFuture, Transport, TransportListener};
+use crate::fetch_policy::{FetchBody, FetchHeaders, FetchRequest, FetchResponse, McpFetchPolicy};
+use crate::rpc::{AbortSignal, McpError, McpErrorKind, McpFuture, SendOptions, Transport, TransportListener};
+
+/// Pi's `MAX_ERROR_BODY_BYTES`: the excerpt of an error body an HTTP failure keeps.
+const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
+/// Pi's `ERROR_MESSAGE_BODY_CHARS`.
+const ERROR_MESSAGE_BODY_CHARS: usize = 500;
+/// Pi's `DEFAULT_RECONNECT_INITIAL_DELAY_MS`.
+const DEFAULT_RECONNECT_INITIAL_DELAY_MS: u64 = 1_000;
+/// Pi's `DEFAULT_RECONNECT_MAX_DELAY_MS`.
+const DEFAULT_RECONNECT_MAX_DELAY_MS: u64 = 30_000;
+/// Pi's `DEFAULT_RECONNECT_MAX_RETRIES`.
+const DEFAULT_RECONNECT_MAX_RETRIES: u32 = 5;
 
 /// What a 401 (or a step-up 403) challenge carried, for the OAuth provider.
 #[derive(Debug, Clone)]
@@ -27,7 +45,8 @@ pub struct AuthChallenge {
 
 /// A remote transport's OAuth provider (pi's `AuthProvider`, `adaptOAuthProvider`): it supplies the
 /// bearer token and recovers after a challenge. It is a trait so `aiden-mcp` carries no OAuth
-/// dependency; `aiden-mcp-oauth` implements it over `McpOAuthProvider`.
+/// dependency; `aiden-mcp-oauth` implements it over `McpOAuthProvider`. Both calls may block on the
+/// network or on a shared refresh: the transport runs them off the async workers.
 pub trait HttpAuthProvider: Send + Sync {
     /// The bearer token for the next request; the provider may renew one that is about to expire.
     fn token(&self) -> Result<Option<String>, McpError>;
@@ -37,8 +56,32 @@ pub trait HttpAuthProvider: Send + Sync {
     fn on_unauthorized(&self, challenge: &AuthChallenge) -> Result<(), McpError>;
 }
 
+/// Pi's `reconnect` options for the GET stream.
+#[derive(Debug, Clone, Copy)]
+pub struct McpReconnectOptions {
+    /// First delay; doubled per attempt.
+    pub initial_delay_ms: u64,
+    /// The cap of a backoff delay (and how long a stream must stay up to count as healthy).
+    pub max_delay_ms: u64,
+    /// Reopen attempts before the stream is given up.
+    pub max_retries: u32,
+}
+
+impl Default for McpReconnectOptions {
+    fn default() -> Self {
+        Self {
+            initial_delay_ms: DEFAULT_RECONNECT_INITIAL_DELAY_MS,
+            max_delay_ms: DEFAULT_RECONNECT_MAX_DELAY_MS,
+            max_retries: DEFAULT_RECONNECT_MAX_RETRIES,
+        }
+    }
+}
+
+type TerminalFailure = Arc<dyn Fn() + Send + Sync>;
+
 /// The transport's one-per-connection state.
 pub struct McpHttpTransport {
+    me: Weak<McpHttpTransport>,
     service_url: String,
     policy: Arc<McpFetchPolicy>,
     auth: Option<Arc<dyn HttpAuthProvider>>,
@@ -48,6 +91,12 @@ pub struct McpHttpTransport {
     closed: AtomicBool,
     authorization_required: AtomicBool,
     expired: AtomicBool,
+    /// Aborted by `close`: every in-flight request, the GET stream and its reconnect waits stop.
+    lifetime: AbortSignal,
+    get_stream_started: AtomicBool,
+    reconnect: McpReconnectOptions,
+    on_terminal_failure: Mutex<Option<TerminalFailure>>,
+    retiring: AtomicBool,
 }
 
 impl std::fmt::Debug for McpHttpTransport {
@@ -56,89 +105,35 @@ impl std::fmt::Debug for McpHttpTransport {
     }
 }
 
-impl McpHttpTransport {
-    /// A transport for `service_url` over `policy`.
-    pub fn new(service_url: impl Into<String>, policy: Arc<McpFetchPolicy>) -> Arc<Self> {
-        Self::build(service_url.into(), policy, None)
-    }
-
-    /// A transport that sends `auth`'s bearer token and recovers once from a 401/step-up challenge.
-    pub fn with_auth(
-        service_url: impl Into<String>,
-        policy: Arc<McpFetchPolicy>,
-        auth: Arc<dyn HttpAuthProvider>,
-    ) -> Arc<Self> {
-        Self::build(service_url.into(), policy, Some(auth))
-    }
-
-    fn build(service_url: String, policy: Arc<McpFetchPolicy>, auth: Option<Arc<dyn HttpAuthProvider>>) -> Arc<Self> {
-        Arc::new(Self {
-            service_url,
-            policy,
-            auth,
-            listener: Mutex::new(None),
-            session_id: Mutex::new(None),
-            protocol_version: Mutex::new(None),
-            closed: AtomicBool::new(false),
-            authorization_required: AtomicBool::new(false),
-            expired: AtomicBool::new(false),
-        })
-    }
-
-    /// Whether the server answered 401: a browser sign-in is required.
-    pub fn authorization_required(&self) -> bool {
-        self.authorization_required.load(Ordering::SeqCst)
-    }
-
-    /// Whether the server proved an established session gone (404).
-    pub fn session_expired(&self) -> bool {
-        self.expired.load(Ordering::SeqCst)
-    }
-
-    fn headers(&self, token: Option<&str>) -> FetchHeaders {
-        let mut headers = FetchHeaders::new();
-        headers.set("content-type", "application/json");
-        headers.set("accept", "application/json, text/event-stream");
-        if let Some(version) = self.protocol_version.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-            headers.set("mcp-protocol-version", version);
-        }
-        if let Some(session) = self.session_id.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-            headers.set("mcp-session-id", session);
-        }
-        if let Some(token) = token {
-            headers.set("authorization", format!("Bearer {token}"));
-        }
-        headers
-    }
-
-    /// One POST through the policy.
-    async fn post(&self, message: &Value, token: Option<&str>) -> Result<crate::fetch_policy::FetchResponse, McpError> {
-        let mut request = FetchRequest::post(self.service_url.clone(), aiden_json::to_string(message).into_bytes());
-        request.headers = self.headers(token);
-        self.policy.call(request).await
-    }
-
-    fn deliver(&self, message: Value) {
-        let listener = self.listener.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        if let Some(listener) = listener {
-            listener.message(message);
-        }
-    }
+/// The resumption cursor of one SSE stream (pi's `cursor`).
+#[derive(Debug, Default)]
+struct StreamCursor {
+    last_event_id: Option<String>,
+    retry_ms: Option<u64>,
+    received: bool,
 }
 
-/// An incremental SSE reader: complete events come out as their lines arrive, so a long or
-/// endless stream never accumulates (the fetch policy already bounds each frame).
+/// One dispatched SSE event.
+#[derive(Debug, Clone, PartialEq)]
+struct SseEvent {
+    event: Option<String>,
+    data: String,
+}
+
+/// Pi's `consumeSseStream` line parser: complete events come out as their lines arrive, so a long
+/// or endless stream never accumulates (the fetch policy already bounds each frame). `id:` and
+/// `retry:` fields update the cursor.
 #[derive(Default)]
-struct SseParser {
+struct SseReader {
     line: Vec<u8>,
     data: Vec<String>,
+    event: Option<String>,
     previous_cr: bool,
 }
 
-impl SseParser {
-    /// Feed bytes; every event they complete, parsed as JSON (unparseable events are skipped).
-    fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
-        let mut messages = Vec::new();
+impl SseReader {
+    fn push(&mut self, chunk: &[u8], cursor: &mut StreamCursor) -> Vec<SseEvent> {
+        let mut events = Vec::new();
         for &byte in chunk {
             if self.previous_cr && byte == b'\n' {
                 self.previous_cr = false;
@@ -147,34 +142,87 @@ impl SseParser {
             self.previous_cr = byte == b'\r';
             if byte == b'\n' || byte == b'\r' {
                 let line = String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();
-                if let Some(message) = self.line_done(&line) {
-                    messages.push(message);
+                if let Some(event) = self.line_done(&line, cursor) {
+                    events.push(event);
                 }
             } else {
                 self.line.push(byte);
             }
         }
-        messages
+        events
+    }
+
+    /// The end of the stream processes a final unterminated line and dispatches.
+    fn finish(&mut self, cursor: &mut StreamCursor) -> Vec<SseEvent> {
+        let line = String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();
+        let mut events = Vec::new();
+        if !line.is_empty()
+            && let Some(event) = self.line_done(&line, cursor)
+        {
+            events.push(event);
+        }
+        events.extend(self.line_done("", cursor));
+        events
+    }
+
+    fn line_done(&mut self, line: &str, cursor: &mut StreamCursor) -> Option<SseEvent> {
+        if line.is_empty() {
+            let event = self.event.take();
+            if self.data.is_empty() {
+                return None;
+            }
+            let data = std::mem::take(&mut self.data).join("\n");
+            return Some(SseEvent { event, data });
+        }
+        if line.starts_with(':') {
+            return None;
+        }
+        let (field, value) = match line.find(':') {
+            Some(colon) => (&line[..colon], &line[colon + 1..]),
+            None => (line, ""),
+        };
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "data" => self.data.push(value.to_owned()),
+            "event" => self.event = Some(value.to_owned()),
+            "id" if !value.contains('\0') => cursor.last_event_id = Some(value.to_owned()),
+            "retry" if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+                cursor.retry_ms = value.parse().ok();
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The JSON-RPC message an SSE event carries: events without data prime resumption, and other
+/// event types are not JSON-RPC.
+fn event_message(event: &SseEvent) -> Option<Result<Value, McpError>> {
+    if event.data.trim().is_empty() || event.event.as_deref().is_some_and(|name| name != "message") {
+        return None;
+    }
+    Some(aiden_json::parse(&event.data).map_err(|error| McpError::io(error.to_string())))
+}
+
+/// An incremental SSE reader over `SseReader` that yields the JSON-RPC messages (unparseable
+/// events are skipped); a request's own SSE answer uses it.
+#[derive(Default)]
+struct SseParser {
+    reader: SseReader,
+    cursor: StreamCursor,
+}
+
+impl SseParser {
+    /// Feed bytes; every message they complete.
+    fn push(&mut self, chunk: &[u8]) -> Vec<Value> {
+        let events = self.reader.push(chunk, &mut self.cursor);
+        events.iter().filter_map(event_message).filter_map(Result::ok).collect()
     }
 
     /// The end of the stream dispatches a final unterminated event.
     fn finish(&mut self) -> Option<Value> {
-        let line = String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();
-        self.line_done(&line).or_else(|| self.line_done(""))
-    }
-
-    fn line_done(&mut self, line: &str) -> Option<Value> {
-        if line.is_empty() {
-            if self.data.is_empty() {
-                return None;
-            }
-            let joined = std::mem::take(&mut self.data).join("\n");
-            return aiden_json::parse(&joined).ok();
-        }
-        if let Some(payload) = line.strip_prefix("data:") {
-            self.data.push(payload.strip_prefix(' ').unwrap_or(payload).to_owned());
-        }
-        None
+        let events = self.reader.finish(&mut self.cursor);
+        events.iter().filter_map(event_message).filter_map(Result::ok).next_back()
     }
 }
 
@@ -201,129 +249,542 @@ fn is_auth_challenge(status: u16, headers: &FetchHeaders) -> bool {
     status == 401 || (status == 403 && insufficient_scope(headers.get("www-authenticate")))
 }
 
-impl Transport for McpHttpTransport {
-    fn start(&self) -> McpFuture<'_, Result<(), McpError>> {
-        Box::pin(async move { Ok(()) })
+/// Pi's `isTransientStatus`: statuses worth retrying when a stream fails to (re)open.
+fn is_transient_status(status: u16) -> bool {
+    status == 408 || status == 429 || status >= 500
+}
+
+/// Pi's `isRetryable`: network failures (`TypeError`, an errno) and transient statuses are retried;
+/// auth, session and protocol errors are not.
+fn is_retryable(error: &McpError) -> bool {
+    if *error.kind() == McpErrorKind::Http {
+        return error.status().is_some_and(is_transient_status);
+    }
+    if error.class_name() == "TypeError" {
+        return true;
+    }
+    error.code().or(error.errno()).is_some_and(|code| code.starts_with('E') || code.starts_with("UND_ERR"))
+}
+
+/// Pi's `describeHttpFailure`.
+fn describe_http_failure(status: u16, body: &str) -> String {
+    let text = body.trim();
+    let snippet = if text.chars().count() > ERROR_MESSAGE_BODY_CHARS {
+        format!("{}...", text.chars().take(ERROR_MESSAGE_BODY_CHARS - 3).collect::<String>())
+    } else {
+        text.to_owned()
+    };
+    if snippet.is_empty() {
+        format!("MCP HTTP request failed with status {status}")
+    } else {
+        format!("MCP HTTP request failed with status {status}: {snippet}")
+    }
+}
+
+/// Pi's `readBodyText` bounded to `max_bytes`; the rest is cancelled.
+async fn read_excerpt(response: &FetchResponse, max_bytes: usize) -> String {
+    let Some(body) = &response.body else { return String::new() };
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = body.next_chunk().await {
+        let room = max_bytes - bytes.len();
+        if chunk.len() > room {
+            bytes.extend_from_slice(&chunk[..room]);
+            body.cancel(McpError::io("MCP error body excerpt read."));
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Pi's `discard`.
+fn discard(response: &FetchResponse) {
+    if let Some(body) = &response.body {
+        body.cancel(McpError::io("MCP response discarded."));
+    }
+}
+
+fn media_type(response: &FetchResponse) -> String {
+    response
+        .headers
+        .get("content-type")
+        .map(|content_type| content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// A blocking provider call off the async workers (the provider may refresh over the network or
+/// wait on another connection's refresh of the same grant).
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, McpError> + Send + 'static,
+) -> Result<T, McpError> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(_) => tokio::task::spawn_blocking(work)
+            .await
+            .unwrap_or_else(|_| Err(McpError::io("The MCP authorization provider failed."))),
+        Err(_) => work(),
+    }
+}
+
+impl McpHttpTransport {
+    /// A transport for `service_url` over `policy`.
+    pub fn new(service_url: impl Into<String>, policy: Arc<McpFetchPolicy>) -> Arc<Self> {
+        Self::build(service_url.into(), policy, None, McpReconnectOptions::default())
     }
 
-    fn send(&self, message: Value) -> McpFuture<'_, Result<(), McpError>> {
-        Box::pin(async move {
-            if self.closed.load(Ordering::SeqCst) {
-                return Err(McpError::closed());
-            }
-            let notification = message.get("method").is_some() && message.get("id").is_none();
-            let method = message.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
-            if method == "initialize"
-                && let Some(params) = message.get("params")
-                && let Some(version) = params.get("protocolVersion").and_then(Value::as_str)
-            {
-                *self.protocol_version.lock().unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
-            }
-            let mut token = match &self.auth {
-                Some(auth) => auth.token()?,
-                None => None,
-            };
-            let mut response = self.post(&message, token.as_deref()).await?;
-            // A 401 (or a step-up 403) is the provider's to recover: it refreshes the grant or
-            // reports that the person must sign in. One retry, as the TS transport does.
-            if let Some(auth) = &self.auth
-                && is_auth_challenge(response.status, &response.headers)
-            {
-                let challenge = AuthChallenge {
-                    status: response.status,
-                    www_authenticate: response.headers.get("www-authenticate").map(str::to_owned),
-                    service_url: self.service_url.clone(),
-                    token: token.clone(),
-                };
-                if let Some(body) = &response.body {
-                    body.cancel(McpError::io("authorization challenge"));
-                }
-                match auth.on_unauthorized(&challenge) {
-                    Ok(()) => {
-                        token = auth.token()?;
-                        response = self.post(&message, token.as_deref()).await?;
-                    }
-                    Err(error) => {
-                        self.authorization_required.store(true, Ordering::SeqCst);
-                        return Err(error);
-                    }
-                }
-            }
-            if response.status == 401 {
-                self.authorization_required.store(true, Ordering::SeqCst);
-                return Err(McpError::auth_required(Some(401)));
-            }
-            if response.status == 403 && insufficient_scope(response.headers.get("www-authenticate")) {
-                return Err(McpError::auth_required(Some(403)));
-            }
-            if response.status == 404 && self.session_id.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
-                self.expired.store(true, Ordering::SeqCst);
-                return Err(McpError::session_expired());
-            }
-            if let Some(session) = response.headers.get("mcp-session-id") {
-                *self.session_id.lock().unwrap_or_else(PoisonError::into_inner) = Some(session.to_owned());
-            }
-            if !response.ok() {
-                return Err(McpError::http(
-                    response.status,
-                    format!("MCP HTTP request failed with status {}", response.status),
-                ));
-            }
-            if notification {
-                return Ok(());
-            }
-            let content_type = response
-                .headers
-                .get("content-type")
-                .map(|content_type| content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase())
-                .unwrap_or_default();
-            if content_type != "text/event-stream" {
-                let text = response.text().await?;
-                let messages = if text.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    aiden_json::parse(&text)
-                        .map(|value| if let Value::Array(entries) = value { entries } else { vec![value] })
-                        .unwrap_or_default()
-                };
-                for message in messages {
-                    self.deliver(message);
-                }
-                return Ok(());
-            }
-            // An SSE answer: deliver each event as it completes and stop reading once the
-            // request's own response arrived (a server may keep the stream open after it).
-            let Some(body) = response.body.clone() else { return Ok(()) };
-            let request_id = message.get("id").cloned();
-            let mut parser = SseParser::default();
-            loop {
-                let Some(chunk) = body.next_chunk().await? else {
-                    if let Some(last) = parser.finish() {
-                        self.deliver(last);
-                    }
-                    return Ok(());
-                };
-                for event in parser.push(&chunk) {
-                    let done = answers(&event, request_id.as_ref());
-                    self.deliver(event);
-                    if done {
-                        body.cancel(McpError::io("MCP response received."));
-                        return Ok(());
-                    }
-                }
-            }
+    /// A transport that sends `auth`'s bearer token and recovers once from a 401/step-up challenge.
+    pub fn with_auth(
+        service_url: impl Into<String>,
+        policy: Arc<McpFetchPolicy>,
+        auth: Arc<dyn HttpAuthProvider>,
+    ) -> Arc<Self> {
+        Self::build(service_url.into(), policy, Some(auth), McpReconnectOptions::default())
+    }
+
+    /// A transport with explicit GET-stream reconnect options (pi's `reconnect`).
+    pub fn with_options(
+        service_url: impl Into<String>,
+        policy: Arc<McpFetchPolicy>,
+        auth: Option<Arc<dyn HttpAuthProvider>>,
+        reconnect: McpReconnectOptions,
+    ) -> Arc<Self> {
+        Self::build(service_url.into(), policy, auth, reconnect)
+    }
+
+    fn build(
+        service_url: String,
+        policy: Arc<McpFetchPolicy>,
+        auth: Option<Arc<dyn HttpAuthProvider>>,
+        reconnect: McpReconnectOptions,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
+            service_url,
+            policy,
+            auth,
+            listener: Mutex::new(None),
+            session_id: Mutex::new(None),
+            protocol_version: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            authorization_required: AtomicBool::new(false),
+            expired: AtomicBool::new(false),
+            lifetime: AbortSignal::new(),
+            get_stream_started: AtomicBool::new(false),
+            reconnect,
+            on_terminal_failure: Mutex::new(None),
+            retiring: AtomicBool::new(false),
         })
     }
 
+    /// Whether the server answered 401: a browser sign-in is required.
+    pub fn authorization_required(&self) -> bool {
+        self.authorization_required.load(Ordering::SeqCst)
+    }
+
+    /// Whether the server proved an established session gone (404).
+    pub fn session_expired(&self) -> bool {
+        self.expired.load(Ordering::SeqCst)
+    }
+
+    /// The session id the server assigned, if any.
+    pub fn session_id(&self) -> Option<String> {
+        self.session_id.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether `close` ran (the transport closed itself after a session loss, or its owner did).
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    fn headers(&self, extra: &[(&str, String)], token: Option<&str>) -> FetchHeaders {
+        let mut headers = FetchHeaders::new();
+        for (name, value) in extra {
+            headers.set(*name, value.clone());
+        }
+        if let Some(session) = self.session_id() {
+            headers.set("mcp-session-id", session);
+        }
+        if let Some(version) = self.protocol_version.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            headers.set("mcp-protocol-version", version);
+        }
+        if let Some(token) = token {
+            headers.set("authorization", format!("Bearer {token}"));
+        }
+        headers
+    }
+
+    async fn token(&self) -> Result<Option<String>, McpError> {
+        let Some(auth) = self.auth.clone() else { return Ok(None) };
+        blocking(move || auth.token()).await
+    }
+
+    /// Pi's `authorizedFetch`: fetch with auth headers. A 401 (or a 403 asking for more scope) is
+    /// handed to the auth provider once, and the request is retried with whatever credentials it
+    /// left behind. `signal` (and a `tools/call`'s `guard`) only stop dispatch: getting a token or
+    /// the recovery can take a while, and a request its sender gave up on (or whose authority
+    /// changed) in the meantime must not reach the server. Neither aborts the shared recovery.
+    async fn authorized_fetch(
+        &self,
+        method: &str,
+        extra: &[(&str, String)],
+        body: Option<&[u8]>,
+        options: &SendOptions,
+    ) -> Result<FetchResponse, McpError> {
+        let mut attempt = 0;
+        loop {
+            let token = self.token().await?;
+            if let Some(signal) = &options.signal
+                && signal.is_aborted()
+            {
+                return Err(signal.reason().unwrap_or_else(|| McpError::cancelled("This operation was aborted")));
+            }
+            if let Some(guard) = &options.guard {
+                guard()?;
+            }
+            let mut request = match body {
+                Some(body) => FetchRequest::post(self.service_url.clone(), body.to_vec()),
+                None => FetchRequest::get(self.service_url.clone()),
+            };
+            request.method = method.to_owned();
+            request.headers = self.headers(extra, token.as_deref());
+            request.signal = Some(self.lifetime.clone());
+            let response = self.policy.call(request).await?;
+            let Some(auth) = self.auth.clone() else { return Ok(response) };
+            if attempt > 0 || !is_auth_challenge(response.status, &response.headers) {
+                return Ok(response);
+            }
+            let challenge = AuthChallenge {
+                status: response.status,
+                www_authenticate: response.headers.get("www-authenticate").map(str::to_owned),
+                service_url: self.service_url.clone(),
+                token,
+            };
+            let recovered = blocking(move || auth.on_unauthorized(&challenge)).await;
+            discard(&response);
+            if let Err(error) = recovered {
+                self.authorization_required.store(true, Ordering::SeqCst);
+                return Err(error);
+            }
+            attempt += 1;
+        }
+    }
+
+    /// Pi's `checkResponse`.
+    async fn check_response(&self, response: &FetchResponse) -> Result<(), McpError> {
+        if response.ok() {
+            return Ok(());
+        }
+        let body = read_excerpt(response, MAX_ERROR_BODY_BYTES).await;
+        if response.status == 401 {
+            self.authorization_required.store(true, Ordering::SeqCst);
+            return Err(McpError::auth_required(Some(401)));
+        }
+        if response.status == 403 && insufficient_scope(response.headers.get("www-authenticate")) {
+            return Err(McpError::auth_required(Some(403)));
+        }
+        if response.status == 404 && self.session_id().is_some() {
+            self.expired.store(true, Ordering::SeqCst);
+            return Err(McpError::session_expired());
+        }
+        Err(McpError::http(response.status, describe_http_failure(response.status, &body)))
+    }
+
+    fn capture_session(&self, response: &FetchResponse) {
+        if let Some(session) = response.headers.get("mcp-session-id") {
+            *self.session_id.lock().unwrap_or_else(PoisonError::into_inner) = Some(session.to_owned());
+        }
+    }
+
+    fn listener(&self) -> Option<Arc<dyn TransportListener>> {
+        self.listener.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn deliver(&self, message: Value) {
+        if let Some(listener) = self.listener() {
+            listener.message(message);
+        }
+    }
+
+    /// `emitError`, with Aiden's hook: only an established session's 404 (pi's
+    /// `McpSessionExpiredError`) proves session loss and retires the transport. Other failures,
+    /// optional GET-stream ones included, leave the client usable.
+    fn emit_error(&self, error: McpError) {
+        if *error.kind() == McpErrorKind::SessionExpired {
+            self.retire();
+        }
+        if let Some(listener) = self.listener() {
+            listener.error(error);
+        }
+    }
+
+    /// Release cache ownership now (`onTerminalFailure`); close after the failing request settles.
+    fn retire(&self) {
+        if self.lifetime.is_aborted() || self.retiring.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let terminal = self.on_terminal_failure.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(terminal) = terminal {
+            terminal();
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move {
+            // `setImmediate`: the failing request rejects to its caller first.
+            tokio::task::yield_now().await;
+            me.close().await.ok();
+        });
+    }
+
+    /// Pi's `startGetStream`: the server-to-client stream may only open once the session is
+    /// initialized.
+    fn start_get_stream(&self) {
+        if self.is_closed() || self.get_stream_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        runtime.spawn(async move { me.run_get_stream().await });
+    }
+
+    /// Pi's `runGetStream`: keep the server-to-client stream open, reconnecting with backoff when it
+    /// drops.
+    async fn run_get_stream(self: Arc<Self>) {
+        let mut cursor = StreamCursor::default();
+        let mut attempt: u32 = 0;
+        while !self.is_closed() {
+            let outcome = async {
+                let Some(body) = self.open_sse_stream(cursor.last_event_id.clone()).await? else {
+                    return Ok(false);
+                };
+                let opened = tokio::time::Instant::now();
+                self.consume_sse(body, &mut cursor).await?;
+                // A stream that stayed up for a while counts as healthy, even if it was idle.
+                if cursor.received || opened.elapsed() > Duration::from_millis(self.reconnect.max_delay_ms) {
+                    attempt = 0;
+                }
+                Ok::<bool, McpError>(true)
+            }
+            .await;
+            match outcome {
+                // The server does not offer a GET stream.
+                Ok(false) => return,
+                Ok(true) => {}
+                Err(error) => {
+                    if self.is_closed() {
+                        return;
+                    }
+                    if !is_retryable(&error) {
+                        self.emit_error(error);
+                        return;
+                    }
+                }
+            }
+            cursor.received = false;
+            if attempt >= self.reconnect.max_retries {
+                self.emit_error(McpError::io("MCP server-to-client stream dropped and could not be reopened"));
+                return;
+            }
+            let delay = self.reconnect_delay(attempt, cursor.retry_ms);
+            attempt += 1;
+            if !self.sleep(delay).await {
+                return;
+            }
+        }
+    }
+
+    /// Pi's `openSseStream`: `None` when the server answers 405 (no GET stream).
+    async fn open_sse_stream(&self, last_event_id: Option<String>) -> Result<Option<Arc<dyn FetchBody>>, McpError> {
+        let mut extra = vec![("accept", "text/event-stream".to_owned())];
+        if let Some(id) = last_event_id {
+            extra.push(("last-event-id", id));
+        }
+        let response = self.authorized_fetch("GET", &extra, None, &SendOptions::default()).await?;
+        if response.status == 405 {
+            discard(&response);
+            return Ok(None);
+        }
+        self.check_response(&response).await?;
+        self.capture_session(&response);
+        let media = media_type(&response);
+        match (&response.body, media.as_str()) {
+            (Some(body), "text/event-stream") => Ok(Some(body.clone())),
+            _ => {
+                discard(&response);
+                let shown = if media.is_empty() { "missing".to_owned() } else { media };
+                Err(McpError::http(response.status, format!("Unsupported MCP GET response content type: {shown}")))
+            }
+        }
+    }
+
+    /// Pi's `consumeSse` over the GET stream: deliver each message as it completes.
+    async fn consume_sse(&self, body: Arc<dyn FetchBody>, cursor: &mut StreamCursor) -> Result<(), McpError> {
+        let mut reader = SseReader::default();
+        loop {
+            let chunk = tokio::select! {
+                chunk = body.next_chunk() => chunk,
+                reason = self.lifetime.cancelled() => {
+                    body.cancel(reason.clone());
+                    return Err(reason);
+                }
+            };
+            let events = match chunk {
+                Ok(Some(chunk)) => reader.push(&chunk, cursor),
+                Ok(None) => {
+                    let events = reader.finish(cursor);
+                    self.dispatch_events(events, cursor);
+                    return Ok(());
+                }
+                Err(error) => {
+                    body.cancel(error.clone());
+                    return Err(error);
+                }
+            };
+            self.dispatch_events(events, cursor);
+        }
+    }
+
+    fn dispatch_events(&self, events: Vec<SseEvent>, cursor: &mut StreamCursor) {
+        for event in events {
+            cursor.received = true;
+            match event_message(&event) {
+                Some(Ok(message)) => self.deliver(message),
+                Some(Err(error)) => self.emit_error(error),
+                None => {}
+            }
+        }
+    }
+
+    fn reconnect_delay(&self, attempt: u32, server_delay_ms: Option<u64>) -> u64 {
+        if let Some(delay) = server_delay_ms {
+            return delay;
+        }
+        let factor = 2u64.saturating_pow(attempt);
+        self.reconnect.initial_delay_ms.saturating_mul(factor).min(self.reconnect.max_delay_ms)
+    }
+
+    /// Resolves false when the transport closed while waiting.
+    async fn sleep(&self, ms: u64) -> bool {
+        if self.lifetime.is_aborted() {
+            return false;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_millis(ms)) => true,
+            _ = self.lifetime.cancelled() => false,
+        }
+    }
+
+    /// One send (pi `send` + Aiden's session-loss retire).
+    async fn send_message(&self, message: Value, options: SendOptions) -> Result<(), McpError> {
+        if self.is_closed() {
+            return Err(McpError::closed());
+        }
+        let outcome = self.send_inner(message, options).await;
+        if let Err(error) = &outcome
+            && *error.kind() == McpErrorKind::SessionExpired
+        {
+            self.retire();
+        }
+        outcome
+    }
+
+    async fn send_inner(&self, message: Value, options: SendOptions) -> Result<(), McpError> {
+        let is_request = message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null());
+        let method = message.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
+        if method == "initialize"
+            && let Some(params) = message.get("params")
+            && let Some(version) = params.get("protocolVersion").and_then(Value::as_str)
+        {
+            *self.protocol_version.lock().unwrap_or_else(PoisonError::into_inner) = Some(version.to_owned());
+        }
+        // Only a `tools/call` carries tool authority; every other message ignores the guard.
+        let options = if method == "tools/call" { options } else { SendOptions { guard: None, ..options } };
+        let body = aiden_json::to_string(&message).into_bytes();
+        let extra = [
+            ("accept", "application/json, text/event-stream".to_owned()),
+            ("content-type", "application/json".to_owned()),
+        ];
+        let response = self.authorized_fetch("POST", &extra, Some(&body), &options).await?;
+        self.check_response(&response).await?;
+        self.capture_session(&response);
+        if !is_request {
+            // Notifications and responses are acknowledged with 202 and carry no reply.
+            discard(&response);
+            if method == "notifications/initialized" {
+                self.start_get_stream();
+            }
+            return Ok(());
+        }
+        let content_type = media_type(&response);
+        if content_type != "text/event-stream" {
+            let text = response.text().await?;
+            let messages = if text.trim().is_empty() {
+                Vec::new()
+            } else {
+                aiden_json::parse(&text)
+                    .map(|value| if let Value::Array(entries) = value { entries } else { vec![value] })
+                    .unwrap_or_default()
+            };
+            for message in messages {
+                self.deliver(message);
+            }
+            return Ok(());
+        }
+        // An SSE answer: deliver each event as it completes and stop reading once the request's
+        // own response arrived (a server may keep the stream open after it).
+        let Some(body) = response.body.clone() else { return Ok(()) };
+        let request_id = message.get("id").cloned();
+        let mut parser = SseParser::default();
+        loop {
+            let Some(chunk) = body.next_chunk().await? else {
+                if let Some(last) = parser.finish() {
+                    self.deliver(last);
+                }
+                return Ok(());
+            };
+            for event in parser.push(&chunk) {
+                let done = answers(&event, request_id.as_ref());
+                self.deliver(event);
+                if done {
+                    body.cancel(McpError::io("MCP response received."));
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+impl Transport for McpHttpTransport {
+    fn start(&self) -> McpFuture<'_, Result<(), McpError>> {
+        Box::pin(async move { if self.is_closed() { Err(McpError::closed()) } else { Ok(()) } })
+    }
+
+    fn send(&self, message: Value) -> McpFuture<'_, Result<(), McpError>> {
+        Box::pin(self.send_message(message, SendOptions::default()))
+    }
+
+    fn send_with(&self, message: Value, options: SendOptions) -> McpFuture<'_, Result<(), McpError>> {
+        Box::pin(self.send_message(message, options))
+    }
+
+    /// Abort first: closing never waits on the network (no session DELETE).
     fn close(&self) -> McpFuture<'_, Result<(), McpError>> {
         Box::pin(async move {
-            self.closed.store(true, Ordering::SeqCst);
+            if self.closed.swap(true, Ordering::SeqCst) {
+                return Ok(());
+            }
+            self.lifetime.abort(McpError::io("MCP connection closed."));
+            if let Some(listener) = self.listener() {
+                listener.closed();
+            }
             Ok(())
         })
     }
 
     fn set_listener(&self, listener: Arc<dyn TransportListener>) {
         *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
+    }
+
+    fn set_terminal_failure_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_terminal_failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
     }
 }
 

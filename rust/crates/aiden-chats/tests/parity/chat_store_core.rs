@@ -2468,3 +2468,194 @@ fn create_reports_a_private_reconciliation_error_when_installed_metadata_cannot_
     assert!(matches!(error, ChatStoreError::ReconciliationRequired { .. }), "{error}");
     assert!(dir.names().iter().any(|name| name.ends_with(".pending")));
 }
+
+const GRAB_TINY_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+const GRAB_TINY_PNG_BYTES: f64 = 70.0;
+
+fn sample_grabbed_element_json(id: &str, label: &str, with_thumb: bool) -> Value {
+    use aiden_shared::browser_element_grab::{
+        GRABBED_ELEMENT_SCHEMA_VERSION, GrabbedElementBoundingBox, GrabbedElementContextV1, GrabbedElementFramework,
+        grabbed_element_thumbnail_id,
+    };
+    GrabbedElementContextV1 {
+        version: GRABBED_ELEMENT_SCHEMA_VERSION,
+        id: id.to_owned(),
+        label: label.to_owned(),
+        framework: GrabbedElementFramework::React,
+        component_name: Some("PricingCard".to_owned()),
+        component_stack: None,
+        source: None,
+        props: None,
+        tag_name: "section".to_owned(),
+        selector: "main > section.pricing".to_owned(),
+        role: None,
+        accessible_name: None,
+        html_snippet: r#"<section class="pricing"></section>"#.to_owned(),
+        text_preview: None,
+        attributes: None,
+        computed_styles: None,
+        bounding_box: GrabbedElementBoundingBox { x: 0.0, y: 0.0, width: 400.0, height: 220.0 },
+        page_url: "http://localhost:3000/pricing".to_owned(),
+        page_title: None,
+        viewport: None,
+        in_iframe: None,
+        thumbnail_attachment_id: with_thumb.then(|| grabbed_element_thumbnail_id(id).unwrap()),
+        captured_at: 1_700_000_000_000.0,
+    }
+    .to_aiden_value()
+}
+
+/// ts: grabbedElements round-trip across createWithFirstMessage, append, restart, fork, export, title policy, and renderer projection
+#[test]
+fn grabbed_elements_round_trip_across_create_with_first_message_append_restart_fork_export_title_policy_and_renderer_projection()
+ {
+    use aiden_chats::contracts::derive_chat_title_seed;
+    use aiden_chats::title::{TitlePromptInput, build_chat_rename_prompt, build_chat_title_prompt};
+    use aiden_chats::{CopyVisibleHistory, FirstMessageChat, project_aiden_chat_export, project_visible_chat_message};
+    use aiden_shared::browser_element_grab::grabbed_element_thumbnail_id;
+
+    let dir = Scratch::new("aiden-chat-grab-");
+    let store = store(dir.path());
+
+    let first_element = sample_grabbed_element_json("el_first", "<PricingCard />", false);
+    let created = store
+        .create_with_first_message(FirstMessageChat {
+            id: "22222222-2222-4222-8222-222222222222".to_owned(),
+            title: None,
+            workspace_id: "workspace-1".to_owned(),
+            ephemeral: false,
+            provider_id: None,
+            model: None,
+            thinking_level: None,
+            turn_id: "turn-1".to_owned(),
+            fingerprint: "fp-1".to_owned(),
+            message: json!({
+                "id": "msg-1",
+                "content": "",
+                "grabbedElements": [first_element.clone()],
+            }),
+            assert_current: &|| Ok(()),
+        })
+        .unwrap();
+    assert_eq!(str_of(&created, "title"), Some("Element: <PricingCard />"));
+    assert_eq!(messages(&created)[0].get("grabbedElements"), Some(&json!([first_element.clone()])));
+
+    let second_element = sample_grabbed_element_json("el_second", "<HeroCta />", true);
+    let thumb_attachment = json!({
+        "id": grabbed_element_thumbnail_id("el_second").unwrap(),
+        "name": "HeroCta.png",
+        "mimeType": "image/png",
+        "kind": "image",
+        "size": GRAB_TINY_PNG_BYTES,
+        "data": GRAB_TINY_PNG,
+    });
+    let created_id = id(&created);
+    store
+        .append_message(
+            &created_id,
+            &json!({ "role": "assistant", "content": "Looks good.", "grabbedElements": [second_element.clone()] }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+    store
+        .append_message(
+            &created_id,
+            &json!({
+                "role": "user",
+                "content": "Adjust padding",
+                "attachments": [thumb_attachment.clone()],
+                "grabbedElements": [second_element.clone()],
+            }),
+            AppendMeta::default(),
+        )
+        .unwrap();
+
+    // Cold restart preserves user grabbedElements, strips assistant grabbedElements, and keeps thumbnail hashes.
+    let reopened = crate::support::store(dir.path());
+    let loaded = reopened.get(&created_id).unwrap().unwrap();
+    let loaded_msgs = messages(&loaded);
+    assert_eq!(loaded_msgs[0].get("grabbedElements"), Some(&json!([first_element.clone()])));
+    assert_eq!(loaded_msgs[1].get("grabbedElements"), None);
+    assert_eq!(loaded_msgs[2].get("grabbedElements"), Some(&json!([second_element.clone()])));
+
+    // Renderer projection preserves grabbedElements and turns stored thumbnail into aiden-attachment:// URL.
+    let with_refs = reopened.get_with_image_references(&created_id).unwrap().unwrap();
+    let for_renderer = aiden_chats::chat_for_renderer(&with_refs);
+    let renderer_msgs = messages(&for_renderer);
+    assert_eq!(renderer_msgs[2].get("grabbedElements"), Some(&json!([second_element.clone()])));
+    let thumb_url = renderer_msgs[2]
+        .get("attachments")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|a| a.get("url"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(thumb_url.starts_with("aiden-attachment://image/"), "got {thumb_url}");
+
+    // Copy/fork preserves grabbedElements on user messages.
+    let copied = reopened
+        .copy_visible_history_with(CopyVisibleHistory { source_chat_id: &created_id, ..Default::default() })
+        .unwrap();
+    let copied_msgs = messages(&copied);
+    assert_eq!(copied_msgs[0].get("grabbedElements"), Some(&json!([first_element.clone()])));
+    assert_eq!(copied_msgs[1].get("grabbedElements"), None);
+    assert_eq!(copied_msgs[2].get("grabbedElements"), Some(&json!([second_element.clone()])));
+
+    // Export preserves grabbedElements and strips thumbnailAttachmentId when image bytes are unavailable.
+    let exported = project_aiden_chat_export(&loaded).unwrap();
+    let exported_msgs = exported.get("chat").and_then(|c| c.get("messages")).and_then(Value::as_array).unwrap();
+    assert_eq!(exported_msgs[0].get("grabbedElements"), Some(&json!([first_element.clone()])));
+    assert_eq!(exported_msgs[2].get("grabbedElements"), Some(&json!([second_element.clone()])));
+
+    let mut missing_thumb_chat = loaded.clone();
+    let mut msg_no_bytes = loaded_msgs[2].clone();
+    let mut stripped_thumb = thumb_attachment.clone();
+    stripped_thumb.as_object_mut().unwrap().remove("data");
+    stripped_thumb.as_object_mut().unwrap().insert("sha256", "b".repeat(64).into());
+    msg_no_bytes.as_object_mut().unwrap().insert("attachments", json!([stripped_thumb]));
+    missing_thumb_chat.insert("messages", json!([msg_no_bytes]));
+    let exported_missing = project_aiden_chat_export(&missing_thumb_chat).unwrap();
+    let missing_el = exported_missing.get("chat").and_then(|c| c.get("messages")).and_then(Value::as_array).unwrap()[0]
+        .get("grabbedElements")
+        .and_then(Value::as_array)
+        .unwrap()[0]
+        .clone();
+    assert_eq!(missing_el.get("thumbnailAttachmentId"), None);
+
+    // Title policy seeds from grabbed element and avoids grab-thumb_* filename noise.
+    assert_eq!(
+        derive_chat_title_seed(&json!({
+            "content": "",
+            "attachments": [thumb_attachment.clone()],
+            "grabbedElements": [second_element.clone()],
+        })),
+        "Element: <HeroCta />"
+    );
+    let thumbs = vec![thumb_attachment.clone()];
+    let grabs = vec![second_element.clone()];
+    let title_prompt = build_chat_title_prompt(TitlePromptInput {
+        content: "Tighten spacing",
+        attachments: Some(&thumbs),
+        grabbed_elements: Some(&grabs),
+    });
+    assert!(title_prompt.contains("- Element: <HeroCta />"), "{title_prompt}");
+    assert!(!title_prompt.contains("HeroCta.png"), "{title_prompt}");
+    let rename_prompt = build_chat_rename_prompt(&loaded_msgs);
+    assert!(rename_prompt.contains("Element: <PricingCard />"), "{rename_prompt}");
+    assert!(rename_prompt.contains("Element: <HeroCta />"), "{rename_prompt}");
+    assert!(!rename_prompt.contains("Image: HeroCta.png"), "{rename_prompt}");
+
+    // Corrupt entry on disk is dropped leniently on readChat without losing valid siblings.
+    let file = dir.path().join(format!("{created_id}.json"));
+    let mut raw: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    raw.as_object_mut().unwrap().get_mut("messages").unwrap().as_array_mut().unwrap()[0]
+        .as_object_mut()
+        .unwrap()
+        .insert("grabbedElements", json!([{ "broken": true }, first_element.clone()]));
+    fs::write(&file, aiden_json::to_string(&raw)).unwrap();
+    let recovered = crate::support::store(dir.path()).get(&created_id).unwrap().unwrap();
+    assert_eq!(messages(&recovered)[0].get("grabbedElements"), Some(&json!([first_element.clone()])));
+    let projected = project_visible_chat_message(&raw.get("messages").and_then(Value::as_array).unwrap()[0]).unwrap();
+    assert_eq!(projected.get("grabbedElements"), Some(&json!([first_element])));
+}

@@ -464,3 +464,53 @@ fn workspace_chat_permission_access_hook_hook() {
 fn workspace_chat_remembered_approvals_and_their_limits() {
     run_remembered();
 }
+
+const EXPECTED_SUBAGENT: [(&str, &str); 6] = [
+    ("full | answer allow", "allow, then allow; cards 0"),
+    ("full | answer deny", "allow, then allow; cards 0"),
+    ("ask | answer allow", "allow, then allow; cards 1"),
+    ("ask | answer deny", "refuse, then refuse; cards 1"),
+    ("none | answer allow", "refuse, then refuse; cards 0"),
+    ("none | answer deny", "refuse, then refuse; cards 0"),
+];
+
+/// ts: subagent implementer run grants
+#[test]
+fn subagent_implementer_run_grants() {
+    use aiden_approvals::subagent_run_grant::{SubagentGrantAuthority, SubagentRunGrantV2};
+    use aiden_core::{Clock, SystemClock};
+
+    let expires_at = SystemClock::new().now_ms() + 3_600_000;
+    let authority =
+        SubagentGrantAuthority::from_json(expires_at, &format!(r#"{{"expiresAt":{expires_at},"runId":"run-1"}}"#));
+    let mut checked = BTreeSet::new();
+    for (permission, label) in [(GateAccess::Full, "full"), (GateAccess::Ask, "ask"), (GateAccess::None, "none")] {
+        for answer in [true, false] {
+            let mut cards = 0usize;
+            let grant = SubagentRunGrantV2::new(&authority, permission, None);
+            let first = grant.ensure_sync(&authority, permission, || {
+                cards += 1;
+                Ok(answer)
+            });
+            let second = grant.ensure_sync(&authority, permission, || {
+                cards += 1;
+                Ok(answer)
+            });
+            let key = format!("{label} | answer {}", if answer { "allow" } else { "deny" });
+            let actual = format!(
+                "{}, then {}; cards {cards}",
+                if first { "allow" } else { "refuse" },
+                if second { "allow" } else { "refuse" },
+            );
+            let expected = EXPECTED_SUBAGENT
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| panic!("no recorded outcome for subagent: {key}"));
+            assert_eq!(actual, expected, "subagent: {key}");
+            checked.insert(key);
+        }
+    }
+    let recorded: BTreeSet<String> = EXPECTED_SUBAGENT.iter().map(|(k, _)| (*k).to_owned()).collect();
+    assert_eq!(checked, recorded, "every subagent decision-table row must run");
+}

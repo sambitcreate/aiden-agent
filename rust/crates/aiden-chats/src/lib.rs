@@ -47,6 +47,7 @@ pub use read_markers::{
 pub use renderer::{
     AttachmentRequest, AttachmentResponse, CHAT_ATTACHMENT_SCHEME, chat_for_renderer, chat_for_renderer_with,
     chat_image_url, handle_chat_attachment_request, parse_chat_image_url, project_aiden_chat_export,
+    project_visible_chat_message,
 };
 pub use store::{
     AppendMeta, ChatStore, ChatStoreError, ChatStoreIo, ChatStoreOptions, CopyForkSummary, CopyVisibleHistory,

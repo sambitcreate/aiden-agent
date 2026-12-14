@@ -32,21 +32,6 @@
         "reason": "asserts Electron handler source text; owner-checked Stop is covered by the chat-generation-owner row",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
-      },
-      {
-        "title": "parseChatAppend validates grabbedElements strictly, clears dangling thumbnails, and counts retained bytes",
-        "reason": "browser element grabs are v0.4 (plan section 10); v0.1 accepts an empty list and refuses a populated one",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "parseChatFirstMessage allows empty content when grabbedElements are attached",
-        "reason": "browser element grabs are v0.4 (plan section 10)",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "materializeGrabbedElementDraft output passes strict parseChatAppend and parseChatFirstMessage validation",
-        "reason": "browser element grabs are v0.4 (plan section 10)",
-        "milestone": "v0.4"
       }
     ]
   },
@@ -255,7 +240,9 @@
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_effects.rs",
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_context.rs",
       "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_observers.rs",
-      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_extensions.rs"
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_extensions.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_browser.rs",
+      "rust/crates/aiden-agent-runtime/tests/parity/pi_agent_runtime_harness_codemode.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -263,79 +250,9 @@
     },
     "excludedCases": [
       {
-        "title": "codemode nested calls retain approval, schema validation, sequential execution and durable effect ownership",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "codemode cannot recover from a nested effect whose terminal persistence failed",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "nested result redaction removes stale structured data before the script receives it",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "nested MCP calls hand the script their full result while the parent transcript stays bounded",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "nested call arguments are retained within per-call and per-script budgets that reset for each parent",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "nested termination fences tool calls already queued by a script",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "canonical observers use supplied child identity without owning settlement",
-        "reason": "child runs (subagents) are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "Stop during host preparation of browser disclosure stays app cancellation without installing tools",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "disclosed browser tools remain executable and budgeted after managed provider recovery",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
         "title": "a design turn's canvas note reaches its first request and the journal, so the next turn's unchanged counts add nothing",
         "reason": "design mode is v0.6",
         "milestone": "v0.6"
-      },
-      {
-        "title": "deferred MCP schemas stay outside provider requests while discovery and approved effects remain available",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "an MCP server that finished discovery after the turn started is searchable and callable through codemode",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "a loaded held-back tool a script can call runs and the reply finishes",
-        "reason": "codemode, MCP in the loop and the browser are v0.4",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "the meter's projection breaks static context down and lists tools deferred behind tool search",
-        "milestone": "v0.4",
-        "reason": "plan section 10 v0.4: \"codemode, MCP in the loop, browser (CEF sidecar on explicit use)\"; the case drives tools deferred behind createPiCodemodeTool, like the v0.4 deferred-MCP cases"
-      },
-      {
-        "title": "managed runtime installs disclosed tools at the next turn and budgets their actual schemas",
-        "milestone": "v0.4",
-        "reason": "plan section 10 v0.4: \"codemode, MCP in the loop, browser (CEF sidecar on explicit use)\"; the disclosed tools come from createBrowserDiscovery, like the v0.4 'disclosed browser tools ... after managed provider recovery' case"
       }
     ],
     "reason": "All v0.1 cases ported and pass. v0.2: the legacy-journal thinking-level case (aiden-agent-runtime agent + journal) and the two passive-observer cases (RuntimeExtension::on_event, run from a per-extension PassiveObserver subscription in RuntimeHarness::with_extras, faults as extension_observer that never fail the turn) are ported. 15 v0.2 exclusions remain, each naming its missing feature: 13 Pi extension hosting cases, custom tool disabling (contribution snapshots), and the AGENTS case (no desktop AGENTS.md wiring). The tool-search meter and browser disclosure cases moved to v0.4 with their codemode/browser siblings."
@@ -493,11 +410,6 @@
         "reason": "plan 8.2 / section 10: Bots are v0.5"
       },
       {
-        "title": "an MCP server admitted mid-turn is callable at once and joins the section at the next turn (${label})",
-        "milestone": "v0.4",
-        "reason": "plan 8.2 / section 10: MCP client / codemode mid-turn loop is v0.4"
-      },
-      {
         "title": "a Bot chat: a routine turn, a person's turn and a Telegram turn",
         "milestone": "v0.5",
         "reason": "plan 8.2 / section 10: Bots & Telegram are v0.5"
@@ -518,19 +430,9 @@
         "reason": "plan 8.2 / section 10: Bots are v0.5"
       },
       {
-        "title": "screenshots leave earlier messages unchanged until the ninth, which cuts them to the newest three",
-        "milestone": "v0.4",
-        "reason": "plan 8.2 / section 10: browser/Computer Use screenshot tool loop is v0.4; screenshot trimming is covered in generation_context"
-      },
-      {
         "title": "${label}: two design turns whose DESIGN.md counts differ send the same system prompt and tools",
         "milestone": "v0.6",
         "reason": "plan 8.2 / section 10: Design mode is v0.6"
-      },
-      {
-        "title": "a remote-audience turn and a turn on this computer (${label})",
-        "milestone": "v0.4",
-        "reason": "The case asserts a phone turn keeps Computer Use declared and refuses computer_use and workspace_artifact (plan section 10: \"v0.4 peers and delegation | ... artifacts, Computer Use, form fill ...\"); it also builds createAidenAppTools, whose Rust port lives in the aiden-desktop binary (app_controls.rs), not a crate this test can reach. The v0.3 parts already reach production: chat_turn_tool_refusal_reason refuses hooks/computer_use/workspace_artifact for remote_audience and the generative-UI phone turn note (\"still image\") is emitted by aiden-extensions generative_ui with remote_audience; aiden-remote-server turn_extensions sets visual_audience remote."
       }
     ],
     "rust": [
@@ -540,6 +442,6 @@
       "commit": "9e47da2a0",
       "sha256": "20dc9e348b2abe43745f002189fdeb72a03d98d07a9fc7fd2208a524366b73a3"
     },
-    "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. v0.2 wave B adds on-demand tool loading, driven through aiden_chat_orchestration::prompt::on_demand (OnDemandTools::initial_tools at turn start and OnDemandTools::prepare in the harness prepareNextTurn), with head_tools, load_tools and the held-back classify tool asserted on rendered payloads. The v0.2 Google-wire case renders every request through aiden_pi_ai::api::google_generative_ai (systemInstruction + functionDeclarations inline, contents appending across a two-tool loop and into the next turn; the wire is checked byte for byte against rust/parity/fixtures/provider-protocol/google-golden.json). The MCP-removal, question-prompt and other listed cases stay excluded for the features named on each case."
+    "reason": "v0.1 cases compare real wire payloads (anthropic-messages, openai-responses) with TS-generated bytes from rust/tools/ts-fixtures/agent/orchestration-prefix.mjs. v0.2 wave B adds on-demand tool loading, driven through aiden_chat_orchestration::prompt::on_demand (OnDemandTools::initial_tools at turn start and OnDemandTools::prepare in the harness prepareNextTurn), with head_tools, load_tools and the held-back classify tool asserted on rendered payloads. The v0.2 Google-wire case renders every request through aiden_pi_ai::api::google_generative_ai, checked byte for byte against rust/parity/fixtures/provider-protocol/google-golden.json. O-agent2 (v0.4): production late MCP admission — McpManager::turn_tools_deferring (aiden-chat-orchestration/src/mcp.rs) runs admit_mcp_server_discovery with the 1500 ms window (Direct servers awaited), and the desktop codemode lane (apps/aiden-desktop/src/turns/tools.rs WorkspaceTools::mcp_turn) uses it: McpTurnTools.late feeds HarnessExtras.late_deferred_tools, the codemode/tool_search settled() hooks, the section's 'More services may still be connecting' line and RunApproval::with_late_connectors. The case 'an MCP server admitted mid-turn ...' now runs 1:1: the harness takes lateMcp {tools, pending}, renders the section through ChatMcpServersSection (inventory = runtime callable_tools, journaled section recorded), codemode goes through harness callable_tools/execute_nested_tool_call, all four wires incl. Google, and asserts transcript source 'system:mcp-servers' via a port of diffPromptPrefix/fingerprintPromptPrefix. That needed aiden-agent-runtime RuntimeHarness::install_messages made 1:1 with TS installCompactedMessages ([getCurrentSystemMessage(state), ...non-system]). 'a remote-audience turn and a turn on this computer' now uses TS chatTools (codemode, computer_use, workspace_artifact, hooks via chat_tool_offers) with TS descriptions, all four wires incl. Google, and checks the transcript comparison too; createAidenAppTools lives in aiden-desktop (app_controls.rs), which this crate cannot depend on (arch-check), so its five tools are declared with the TS names and descriptions, identical for both audiences as in TS. networkCalls == 0 is structural: the Rust harness renders payloads with build_request and has no fetch path (as in every other case in this file)."
   }
 ]

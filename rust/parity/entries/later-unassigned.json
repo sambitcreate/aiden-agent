@@ -364,19 +364,7 @@
     "portedAgainst": {
       "commit": "33efd057c",
       "sha256": "d535f11416bd8ab3ef3bb6aaef037241195fe537782eca6a5ce05db77f939655"
-    },
-    "excludedCases": [
-      {
-        "title": "artifact selection stops at a fork boundary in one pass",
-        "milestone": "v0.4",
-        "reason": "HTML artifact generation and its media store are v0.4 (plan section 10: artifacts under \"v0.4 peers and delegation\")."
-      },
-      {
-        "title": "copies remap placement mediaIds together with their artifacts",
-        "milestone": "v0.4",
-        "reason": "HTML artifact generation and its media store are v0.4 (plan section 10: artifacts under \"v0.4 peers and delegation\")."
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/chat-title-policy.test.ts",
@@ -499,28 +487,6 @@
     "milestone": "v0.2",
     "status": "ported",
     "reason": "18/18 non-excluded cases pass (incl. both profile deletion sweeps and the idle-export general/fatal retention sweep). The desktop reaches status/export/delete from Settings -> About and prunes <userData>/Crashpad at launch. 4 cases excluded to v0.4: they assert the subagent runtime journal (its projection, open-string refusal, accepted-write barrier and delete ordering); plan section 10: \"v0.4 peers and delegation | ... subagents\".",
-    "excludedCases": [
-      {
-        "title": "export is manifest-first, projects subagent identifiers, and validates its round trip",
-        "milestone": "v0.4",
-        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
-      },
-      {
-        "title": "export snapshots every subagent record accepted before its queue barrier",
-        "milestone": "v0.4",
-        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
-      },
-      {
-        "title": "subagent export rejects open-string categorical fields",
-        "milestone": "v0.4",
-        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
-      },
-      {
-        "title": "delete is ordered after already accepted subagent writes",
-        "milestone": "v0.4",
-        "reason": "Needs the subagent runtime journal and its accepted-write queue (subagents: plan section 10 \"v0.4 peers and delegation ... subagents\"). The support store, status, export, delete, handler and UI wiring are ported now."
-      }
-    ],
     "rust": [
       "rust/crates/aiden-analytics/tests/parity/diagnostic_support.rs"
     ],
@@ -1119,8 +1085,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-agent-runtime/tests/parity/side_call_prefix.rs",
+      "rust/crates/aiden-extensions/tests/parity/side_call_prefix_side_calls.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "cf2de8ddd039efd5e4d162f66d61b0d5195407188a1b2fb328e592db0acf0d2c"
+    }
   },
   {
     "ts": "main/services/skill-invocation-flow.integration.test.ts",
@@ -1226,8 +1200,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tools/tests/parity/web_extract_core.rs"
+    ],
+    "reason": "aiden_tools::web_extract (parse_web_extract_fields, extract_web_page_fields, cite_line, format_web_page_extraction) is called by web_fetch extract mode in aiden-tools/src/web.rs.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "c105a126aa7caa692ac8bb5c8b16c278a7f89bb07bc61193a2243e8758af260e"
+    }
   },
   {
     "ts": "main/shared/bounded-body.test.ts",
@@ -1386,8 +1368,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/link_open_dialog.rs"
+    ],
+    "reason": "G-browser: all 5 LinkOpenDialog cases ported 1:1 in aiden-feature-transcript::link_open.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "c86f527afcf8e77b71042bc3b78773fd702bf9f397df69899826a1a481e9a477"
+    }
   },
   {
     "ts": "renderer/components/live-guard.test.tsx",
@@ -1448,8 +1438,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/started_chats_chip.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-composer::views::started_chats_chip, wired into desktop ComposerHost.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "977d7d08465808688c07ad6094926865ea68a6f005796b89aeaec6e9130e8e1c"
+    }
   },
   {
     "ts": "renderer/components/terminal-drawer.test.tsx",
@@ -1472,16 +1470,32 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/accessibility_permission_core.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-computer-use::accessibility.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "ef85248a93ae176d6144869bfaac1b7f51452f5b48b9d4f19a34f74c752d9351"
+    }
   },
   {
     "ts": "renderer/lib/accessibility-refresh.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-computer-use/tests/parity/accessibility_refresh.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-computer-use::accessibility and used by Computer Use Settings & access approval.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "5371f9ffa5c136309aeb7820dff77bc93106208e078135e44cb587f74f5db852"
+    }
   },
   {
     "ts": "renderer/lib/chat-pull-request-chip.test.ts",
@@ -1689,79 +1703,7 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "e7c803741f863b6178a35f7b0c782b86518bdc8d39d0e4a6b0db21762c81044f"
-    },
-    "excludedCases": [
-      {
-        "title": "first click asks; remembered Aiden choice is saved and opens in the panel",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "a failed in-app open falls back to the system browser",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "loopback opens in Aiden even when the preference is external; auth links go out",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "app routes and modified clicks are left alone",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "a link-preference event updates how the next click routes, without relaunch",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "right-click offers both destinations and copy",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "a link with a registered surface still goes external with no prompt while a blocker (onboarding) is active",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "deactivating the browser surface sends later links out with no prompt",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "unmounting the only registered surface sends later links out with no prompt",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "with two registered surfaces, one unmounting leaves the panel available",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "useLinkOpener outside the provider sends http(s) and mailto out, and leaves other hrefs alone",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "right-click: the Aiden item is disabled with no surface, and absent for mailto",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "chat links to local files: HTML previews in Aiden, other files and folders open in Files",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      },
-      {
-        "title": "right-click on a chat file link offers the Aiden browser, the system browser, Files and Copy path",
-        "milestone": "v0.4",
-        "reason": "Needs the Aiden browser panel or its saved link preference; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/live-app-control.test.ts",
@@ -2270,11 +2212,6 @@
     "milestone": "v0.2",
     "status": "ported",
     "excludedCases": [
-      {
-        "title": "computer control respects platform support and explains access before enabling",
-        "milestone": "v0.4",
-        "reason": "Computer Use settings and its access review are a v0.4 capability (plan section 10)."
-      },
       {
         "title": "New bot keeps the typed name after a failed create, then creates it with Full access",
         "milestone": "v0.5",

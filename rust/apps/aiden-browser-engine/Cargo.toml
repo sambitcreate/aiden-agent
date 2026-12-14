@@ -1,0 +1,52 @@
+[package]
+name = "aiden-browser-engine"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Out-of-process CEF 156.4.0 browser engine sidecar for Aiden Agent (ported from opencode-rune, MIT)."
+
+[lib]
+name = "aiden_browser_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aiden-browser-engine"
+path = "src/main.rs"
+
+[[bin]]
+name = "aiden-browser-engine-helper"
+path = "src/bin/aiden_browser_engine_helper.rs"
+
+[dependencies]
+base64.workspace = true
+cef = { version = "=156.4.0", default-features = false, features = ["sandbox"] }
+cef-dll-sys = "=156.4.0"
+image = { workspace = true, features = ["jpeg"] }
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
+objc2-foundation = "0.3.2"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVAsset", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVVideoSettings", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFDictionary"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime", "CMSampleBuffer", "CMBase", "CMFormatDescription", "objc2-core-video"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn", "objc2"] }
+
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+let_underscore_must_use = "deny"
+undocumented_unsafe_blocks = "allow"

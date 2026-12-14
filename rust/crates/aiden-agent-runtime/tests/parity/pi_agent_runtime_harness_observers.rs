@@ -102,3 +102,76 @@ async fn passive_observers_cannot_mutate_tool_results_or_delay_pi_settlement() {
         other => panic!("expected text content, got {other:?}"),
     }
 }
+
+struct CanonicalChildObserver {
+    observed: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl RuntimeExtension for CanonicalChildObserver {
+    fn id(&self) -> &str {
+        "canonical-observer"
+    }
+    fn observes_runtime_events(&self) -> bool {
+        true
+    }
+    async fn on_runtime_event(
+        &self,
+        event: aiden_generation_core::runtime_events::PiRuntimeEventEnvelope,
+        _signal: CancelSignal,
+    ) -> Result<(), AgentError> {
+        use aiden_generation_core::runtime_events::PiRuntimeEventPayload;
+        let payload_type = match &event.payload {
+            PiRuntimeEventPayload::RunStart { .. } => "run_start",
+            PiRuntimeEventPayload::AgentEvent { .. } => "agent_event",
+            PiRuntimeEventPayload::Retry { .. } => "retry",
+            PiRuntimeEventPayload::RunEnd(_) => "run_end",
+        };
+        self.observed.lock().unwrap().push(format!("{}:{}:{payload_type}", event.identity.run_id, event.sequence));
+        if matches!(event.payload, PiRuntimeEventPayload::AgentEvent { .. }) {
+            return Err(AgentError::new("best effort"));
+        }
+        Ok(())
+    }
+}
+
+/// ts: canonical observers use supplied child identity without owning settlement
+#[tokio::test]
+async fn canonical_observers_use_supplied_child_identity_without_owning_settlement() {
+    use aiden_agent_runtime::harness::HarnessExtras;
+    use aiden_agent_runtime::{OutcomeKind, RunInput, RunOptions};
+    use aiden_agent_testkit::{FauxStep, user};
+    use aiden_generation_core::runtime_events::{PiRuntimeIdentity, PiRuntimeLane, RuntimePhase};
+
+    let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let m = crate::support::managed(
+        vec![FauxStep::Reply(text_reply("done"))],
+        crate::support::Managed {
+            extras: HarnessExtras {
+                runtime_identity: Some(PiRuntimeIdentity {
+                    run_id: "supervisor-run".to_owned(),
+                    session_id: "child-session".to_owned(),
+                    lane: PiRuntimeLane::Child,
+                    parent_run_id: Some("parent-run".to_owned()),
+                }),
+                ..HarnessExtras::default()
+            },
+            extensions: vec![Arc::new(CanonicalChildObserver { observed: observed.clone() })],
+            ..crate::support::Managed::default()
+        },
+    );
+    let outcome = m
+        .harness
+        .run_managed(RunInput::AppendAndRun { message: user("run"), following: Vec::new() }, RunOptions::default())
+        .await
+        .unwrap();
+    m.harness.settle_runtime_observers().await;
+    assert_eq!(outcome.kind, OutcomeKind::Completed);
+    let observed = observed.lock().unwrap().clone();
+    assert_eq!(observed.first().map(String::as_str), Some("supervisor-run:1:run_start"));
+    assert!(
+        observed.last().is_some_and(|entry| entry.ends_with(":run_end")),
+        "expected last observed event to end with :run_end, got {observed:?}"
+    );
+    assert_eq!(m.harness.runtime_event_state().map(|s| s.phase), Some(RuntimePhase::Settled));
+}

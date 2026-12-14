@@ -13,6 +13,7 @@
 mod aiden_remote_approval_plain_words;
 mod aiden_remote_approved_roots;
 mod aiden_remote_chat_progress;
+mod aiden_remote_chat_progress_agents;
 mod aiden_remote_chat_progress_authorize;
 mod aiden_remote_chat_summaries;
 mod aiden_remote_chats;
@@ -37,4 +38,10 @@ mod aiden_remote_streams;
 mod aiden_remote_workspace_browser;
 mod aiden_remote_workspaces;
 mod chat_application_attachments;
+mod host_run_registry;
+mod host_runs;
+mod peer_project_clone_host_limits;
 mod support;
+mod workspace_intake;
+mod workspace_intake_handlers;
+mod workspace_intake_shared;

@@ -68,6 +68,8 @@ fn fork_chat(
 
     // Edit in fork on the first prompt: prefill a fresh draft without persisting a new chat.
     let mut prefill_prompt: Option<String> = None;
+    let mut prefill_attachments = Vec::new();
+    let mut prefill_grabbed = Vec::new();
     if let Some((message_id, ForkPosition::Before)) = fork_at {
         let messages = source.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
         let pos = messages
@@ -78,6 +80,8 @@ fn fork_chat(
             return Err("That message is no longer in this chat.".to_owned());
         }
         let prompt_text = messages[pos].get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
+        // `prefill = { text, attachments: attachmentsWithBytes(...), grabbedElements }`.
+        (prefill_attachments, prefill_grabbed) = fork_prefill(source_chat_id, &messages[pos]);
         let earlier_prompt = messages[..pos].iter().any(|m| m.get("role").and_then(Value::as_str) == Some("user"));
         if !earlier_prompt && summary.is_some() {
             return Err("The first prompt has nothing before it to fork with a summary.".to_owned());
@@ -86,6 +90,9 @@ fn fork_chat(
             let draft_ws = crate::workspaces::sidebar_group_id(app, &source_workspace_id);
             app.new_chat(Some(&draft_ws));
             app.composer.edit = rune::TextEdit::new(prompt_text);
+            // `seedComposerAttachments` / `seedComposerGrabbedElements`.
+            app.composer.attachments = prefill_attachments;
+            app.composer.grabbed_elements = prefill_grabbed;
             app.sync();
             return Ok(None);
         }
@@ -124,6 +131,8 @@ fn fork_chat(
         source_chat_id: source_chat_id.to_owned(),
         new_chat_id: new_id.clone(),
         prefill_prompt,
+        prefill_attachments,
+        prefill_grabbed,
         route_at_start,
     };
     if app.turns.test_seams.hold_copy_visible_history {
@@ -259,6 +268,34 @@ pub(crate) fn finish_copy(app: &mut App, copy: crate::turns::recovery::PendingCo
     app.navigate(aiden_shell_core::route::Route::Chat { chat_id: copy.new_chat_id });
     if let Some(prompt) = copy.prefill_prompt {
         app.composer.edit = rune::TextEdit::new(prompt);
+        app.composer.attachments = copy.prefill_attachments;
+        app.composer.grabbed_elements = copy.prefill_grabbed;
     }
     app.sync();
+}
+
+/// NOTE O-browser5a: Edit in fork's prompt attachments with their bytes (`attachmentsWithBytes`;
+/// the source chat was read with its image bytes, so an image without them is left out) and its
+/// grabbed browser elements (`structuredClone(message.grabbedElements)`).
+fn fork_prefill(
+    chat_id: &str,
+    message: &Value,
+) -> (Vec<aiden_protocol::Attachment>, Vec<aiden_shared::browser_element_grab::GrabbedElementContextV1>) {
+    let attachments: Vec<aiden_protocol::Attachment> = message
+        .get("attachments")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|a| aiden_json::from_value_ref(a).ok()).collect())
+        .unwrap_or_default();
+    let attachments =
+        aiden_transcript_core::stored_attachments::attachments_with_bytes(chat_id, &attachments, |_, _| {
+            Err::<String, ()>(())
+        });
+    let grabbed = aiden_shared::browser_element_grab::parse_grabbed_elements(
+        message.get("grabbedElements"),
+        aiden_shared::browser_element_grab::GrabbedElementsParseMode::Stored,
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    (attachments, grabbed)
 }

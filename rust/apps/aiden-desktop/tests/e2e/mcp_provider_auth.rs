@@ -28,6 +28,10 @@ fn server(fake: &FakeProviderMcpServer) -> McpServer {
         url: Some(fake.https_service_url()),
         auth_provider: Some("openai".to_owned()),
         enabled: true,
+        // "Always visible": the workspace chat runs in the codemode lane (TS
+        // `workspaceCodemodeEnabled`), where an Auto server's tools stay deferred behind codemode /
+        // tool_search; a direct server's tool is declared to the provider at turn start.
+        exposure: aiden_mcp::exposure::McpExposure::Direct,
         ..McpServer::default()
     }
 }

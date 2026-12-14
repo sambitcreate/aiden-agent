@@ -233,6 +233,11 @@ impl DesktopRemoteHost {
         *self.mcp_host.lock().unwrap_or_else(PoisonError::into_inner) = Some(host);
     }
 
+    /// NOTE R-peers: loopback-only builds (tests) bind 127.0.0.1 and never browse or read Tailscale.
+    pub fn loopback_only(&self) -> bool {
+        self.config.loopback_only
+    }
+
     /// The persisted "Accept connection requests" choice (first run: off).
     pub fn accepting_pairing_requests(&self) -> bool {
         let mut cached = self.accepting_pairing_requests.lock().unwrap_or_else(PoisonError::into_inner);
@@ -244,12 +249,12 @@ impl DesktopRemoteHost {
         value
     }
 
-    /// `remote:setAcceptPairingRequests`: persist, then cancel open requests when turned off.
+    /// `remote:setAcceptPairingRequests`: persist, update the live service cache, and cancel open requests when turned off.
     pub fn set_accept_pairing_requests(&self, accept: bool) -> Result<(), String> {
         self.pairing_settings.save(accept).map_err(|error| error.to_string())?;
         *self.accepting_pairing_requests.lock().unwrap_or_else(PoisonError::into_inner) = Some(accept);
-        if !accept && let Some(init) = self.inner.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            init.service.cancel_open_pairing_requests();
+        if let Some(init) = self.inner.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            init.service.sync_accept_pairing_requests(accept);
         }
         Ok(())
     }
@@ -655,7 +660,7 @@ impl DesktopRemoteHost {
         let unix_name = RealHost.hostname();
         let names = if self.config.loopback_only {
             LanHostnames {
-                endpoint: "localhost".to_owned(),
+                endpoint: "127.0.0.1".to_owned(),
                 certificate: vec!["localhost".to_owned(), "127.0.0.1".to_owned()],
             }
         } else {
@@ -838,7 +843,19 @@ impl DesktopRemoteHost {
             // NOTE R-remote/F5: `/scheduled-tasks*` and `/server/keep-awake`.
             extensions.schedules = Some(runtime.schedules());
             extensions.providers = runtime.provider_creation();
+            // NOTE O-peers5: a desktop host serves the whole legacy vocabulary (TS pairing issues
+            // `AIDEN_REMOTE_LEGACY_CAPABILITIES`: workspace browse/manage, files, Git, schedules,
+            // all wired above), so a paired Mac may browse folders and clone projects here.
+            extensions.all_legacy_capabilities = true;
         }
+        // NOTE G-agent: `/workspaces/:id/artifacts*` saved pages (contract revision 71).
+        extensions.workspace_artifacts =
+            Some(Arc::new(aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService::from_store(
+                Arc::new(aiden_artifacts::store::WorkspaceArtifactStore::new(
+                    aiden_artifacts::store::WorkspaceArtifactStoreOptions::new(self.config.user_data.clone()),
+                )),
+                None,
+            )));
         service.set_router_extensions(extensions);
         // System notifications for connection requests: the same title/body the Electron app
         // shows, delivered through the platform backend.
@@ -940,6 +957,18 @@ impl aiden_remote_server::tailscale::TailscaleOutcomeStore for RegistryOutcomeSt
             async move { self.registry.clear_tailscale_pending_outcome().await.map_err(|error| error.to_string()) },
         )
     }
+}
+
+/// `hostName: async () => (await state.snapshot()).displayName` for callers off the remote
+/// runtime: the saved display name, or `FALLBACK_AIDEN_REMOTE_DISPLAY_NAME` when no state exists
+/// yet or the saved name is unreadable.
+pub(crate) fn persisted_display_name(user_data: &std::path::Path) -> String {
+    use aiden_remote_host::state::document::{FALLBACK_DISPLAY_NAME, normalize_display_name_value};
+    std::fs::read_to_string(user_data.join(STATE_FILE))
+        .ok()
+        .and_then(|raw| aiden_json::parse(&raw).ok())
+        .and_then(|doc| doc.get("displayName").and_then(|name| normalize_display_name_value(name).ok()))
+        .unwrap_or_else(|| FALLBACK_DISPLAY_NAME.to_owned())
 }
 
 fn persisted_enabled(user_data: &std::path::Path) -> bool {
@@ -1070,25 +1099,17 @@ fn project_snapshot(
 /// closes the QR dialog and appears in the device list.
 pub fn tick(s: &mut crate::app::App, tx: &mut rune::Tx, now: i64) -> bool {
     let mut changed = false;
-    // The app-wide connection-request sheet: stamp each shown request once and arm Allow one
-    // second later (a fresh, deliberate press), ticking the countdown while any is open.
+    // The app-wide connection-request sheet: stamp only the currently shown request once and arm
+    // Allow one second later (a fresh, deliberate press), ticking the countdown while any is open.
+    // Also reset focus back to Deny whenever a new request replaces the one on screen.
+    aiden_feature_settings::remote_access::sync_pairing_request_sheet(s, tx);
     let prompts = s.services.remote.pairing_request_prompts();
     if !prompts.is_empty() {
         let ui = &mut s.settings_ui.remote;
-        for prompt in &prompts {
-            if !ui.pairing_request_seen.iter().any(|(id, _)| id == &prompt.request_id) {
-                ui.pairing_request_seen.push((prompt.request_id.clone(), now));
-            }
-        }
         ui.pairing_request_seen.retain(|(id, _)| prompts.iter().any(|prompt| &prompt.request_id == id));
-        for (id, seen) in &ui.pairing_request_seen {
-            if now - seen >= 1_000 && !ui.pairing_request_armed.iter().any(|armed| armed == id) {
-                ui.pairing_request_armed.push(id.clone());
-            }
-        }
         ui.pairing_request_armed.retain(|id| prompts.iter().any(|prompt| &prompt.request_id == id));
         ui.pairing_request_answered.retain(|id| prompts.iter().any(|prompt| &prompt.request_id == id));
-        tx.wake_after(std::time::Duration::from_millis(500));
+        s.periodic_wakes.ask(tx, "remote-pairing-requests", std::time::Duration::from_millis(500));
         changed = true;
     } else {
         let ui = &mut s.settings_ui.remote;

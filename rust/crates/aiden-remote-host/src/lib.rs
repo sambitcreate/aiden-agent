@@ -10,6 +10,7 @@ pub mod approved_roots;
 pub mod attachments;
 pub mod browser;
 pub mod chat_progress;
+pub mod chat_progress_agents;
 pub mod chat_progress_authorize;
 pub mod chats;
 pub mod client_capabilities;
@@ -25,6 +26,7 @@ pub mod memory_settings;
 pub mod operations;
 pub mod pairing;
 pub mod pairing_requests;
+pub mod peer_lan_interfaces;
 pub mod ports;
 pub mod progress_events;
 pub mod recaps;
@@ -34,6 +36,11 @@ pub mod streams;
 pub mod util;
 pub mod workspace_application;
 pub mod workspace_files;
+pub mod workspace_intake;
 pub mod workspaces;
+
+/// The pinned-directory environment-file I/O both the host (clone writes) and the peer client
+/// (source reads) use (`main/services/peer-project-file-io.ts`).
+pub use aiden_worktrees::peer_project_file_io;
 
 pub use error::{HostError, HostResult, ServiceError};

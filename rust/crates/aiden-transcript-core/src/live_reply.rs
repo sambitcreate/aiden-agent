@@ -16,6 +16,10 @@ use aiden_protocol::GenerationTimeline;
 use aiden_shared::js::trim;
 
 use crate::model_call_retry::{ModelCallRetryView, parse_model_call_retry_view};
+use crate::subagent_transcript::{
+    LiveSubagentTranscripts, SubagentTranscriptUpdateV1, fold_live_subagent_transcript,
+    parse_subagent_transcript_notification,
+};
 
 /// At most this many hook messages per notification.
 pub const MAX_HOOK_MESSAGES: usize = 8;
@@ -167,7 +171,7 @@ pub struct StreamScope {
     pub workspace_id: Option<String>,
 }
 
-/// `GenerationStreamProjection` (v0.1 fields).
+/// `GenerationStreamProjection`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StreamProjection {
     /// Reply text so far.
@@ -178,6 +182,12 @@ pub struct StreamProjection {
     pub reasoning: String,
     /// The latest timeline.
     pub timeline: Option<GenerationTimeline>,
+    /// Subagent run snapshots folded so far for this generation.
+    pub subagents: Vec<Value>,
+    /// Live helper conversation updates folded so far, by run id.
+    pub subagent_transcripts: LiveSubagentTranscripts,
+    /// Native (`render_ui`) visuals presented so far for this generation.
+    pub ui_visuals: Vec<Value>,
 }
 
 /// Parsers for payloads whose contracts live in other crates. Each returns the normalized
@@ -260,6 +270,12 @@ pub enum StreamEvent {
     Questionnaire(Value),
     /// `onTodo`
     Todo(Value),
+    /// `onSubagents`
+    Subagents(Value),
+    /// `onSubagentTranscript`
+    SubagentTranscript(SubagentTranscriptUpdateV1),
+    /// `onArtifactEvent`
+    Artifact(Value),
 }
 
 /// Optional callbacks the view registered; a channel with no handler is ignored.
@@ -267,6 +283,12 @@ pub enum StreamEvent {
 pub struct StreamHandlers {
     /// `callbacks.onTodo` is set.
     pub todo: bool,
+    /// `callbacks.onSubagents` is set.
+    pub subagents: bool,
+    /// `callbacks.onSubagentTranscript` is set.
+    pub subagent_transcript: bool,
+    /// `callbacks.onArtifactEvent` is set.
+    pub artifact: bool,
 }
 
 /// Where the stream is in its life.
@@ -563,8 +585,82 @@ impl LiveReplyStream {
                     events.push(StreamEvent::Todo(snapshot));
                 }
             }
-            // Not part of v0.1: helpers, helper transcripts, and artifacts have no view yet.
-            StreamChannel::Artifact | StreamChannel::Subagents | StreamChannel::SubagentTranscript => {}
+            StreamChannel::Subagents => {
+                if self.handlers.subagents
+                    && self.own(payload)
+                    && let Some(snapshot) = payload.get("snapshot")
+                    && snapshot.get("generationId").and_then(Value::as_str) == Some(self.stream_id.as_str())
+                    && let Some(run_id) = snapshot.get("runId").and_then(Value::as_str)
+                    && snapshot.get("chatId").and_then(Value::as_str) == Some(self.scope.chat_id.as_str())
+                    && self
+                        .scope
+                        .workspace_id
+                        .as_deref()
+                        .is_none_or(|ws| snapshot.get("workspaceId").and_then(Value::as_str) == Some(ws))
+                {
+                    let rev = snapshot.get("revision").and_then(Value::as_f64).unwrap_or(0.0);
+                    if let Some(existing) = self
+                        .projection
+                        .subagents
+                        .iter_mut()
+                        .find(|s| s.get("runId").and_then(Value::as_str) == Some(run_id))
+                    {
+                        let cur_rev = existing.get("revision").and_then(Value::as_f64).unwrap_or(0.0);
+                        if rev > cur_rev {
+                            *existing = snapshot.clone();
+                        }
+                    } else {
+                        self.projection.subagents.push(snapshot.clone());
+                    }
+                    events.push(StreamEvent::Subagents(snapshot.clone()));
+                }
+            }
+            StreamChannel::SubagentTranscript => {
+                if (self.handlers.subagents || self.handlers.subagent_transcript)
+                    && let Some(notification) = parse_subagent_transcript_notification(payload)
+                    && notification.stream_id == self.stream_id
+                {
+                    fold_live_subagent_transcript(
+                        &mut self.projection.subagent_transcripts,
+                        notification.update.clone(),
+                    );
+                    if self.handlers.subagent_transcript {
+                        events.push(StreamEvent::SubagentTranscript(notification.update));
+                    }
+                }
+            }
+            StreamChannel::Artifact => {
+                if self.handlers.artifact
+                    && self.own(payload)
+                    && let Some(event) = payload.get("event")
+                    && let Some(op) = string_field(event, "operation")
+                {
+                    match op {
+                        "ui" => {
+                            if let Some(visual) = event.get("visual")
+                                && let Some(id) = string_field(visual, "id")
+                            {
+                                if let Some(existing) =
+                                    self.projection.ui_visuals.iter_mut().find(|v| string_field(v, "id") == Some(id))
+                                {
+                                    *existing = visual.clone();
+                                } else {
+                                    self.projection.ui_visuals.push(visual.clone());
+                                }
+                                events.push(StreamEvent::Artifact(event.clone()));
+                            }
+                        }
+                        "reset" => {
+                            self.projection.ui_visuals.clear();
+                            events.push(StreamEvent::Artifact(event.clone()));
+                        }
+                        "present" | "draft" | "draft_end" | "ui_draft" => {
+                            events.push(StreamEvent::Artifact(event.clone()));
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
         events
     }

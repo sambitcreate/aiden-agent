@@ -166,6 +166,15 @@ fn slow_command_scenario(prompt: &str, final_text: &str) -> ToolScenario {
     }
 }
 
+/// [`slow_command_scenario`] whose command runs until the test creates `release`: the row stays
+/// in Working for as long as the test needs to see it, however slow the machine.
+fn held_command_scenario(prompt: &str, final_text: &str, release: &std::path::Path) -> ToolScenario {
+    let mut scenario = slow_command_scenario(prompt, final_text);
+    let wait = format!("while [ ! -e '{}' ]; do sleep 0.05; done", release.display());
+    scenario.calls[0].arguments.insert("command", Value::from(wait));
+    scenario
+}
+
 fn open_chat_id(app: &AppHarness) -> String {
     app.state().open_chat_id().map(str::to_owned).expect("a chat is open")
 }
@@ -322,9 +331,12 @@ fn a_remote_origin_approval_opens_from_its_row_or_cmd_1_with_deny_focused_and_ap
 
     // A paired phone starts a run in this chat that parks on a tool approval.
     let remote_prompt = "Clean up the build folder";
+    // Inside the workspace folder, where the command's sandbox can see it.
+    let folder = app.state().workspaces.iter().find_map(|w| w.folder_path.clone()).expect("workspace folder");
+    let release = std::path::Path::new(&folder).join(".release-remote-run");
     let run = app
         .provider
-        .enqueue_tool_scenario(slow_command_scenario(remote_prompt, "Cleaned the build folder."))
+        .enqueue_tool_scenario(held_command_scenario(remote_prompt, "Cleaned the build folder.", &release))
         .expect("scenario");
     let (status, started) = loopback_request(
         &format!("https://127.0.0.1:{port}{API}/chats/{chat_id}/turns"),
@@ -386,6 +398,7 @@ fn a_remote_origin_approval_opens_from_its_row_or_cmd_1_with_deny_focused_and_ap
         in_section_by_id(a, "Working", &chat_id) && a.role("group", "Needs you").is_none()
     });
 
+    std::fs::write(&release, "").expect("release the remote run");
     app.wait_until("remote run finishes", |_| run.state().completed);
 }
 

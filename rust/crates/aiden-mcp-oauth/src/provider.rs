@@ -712,10 +712,38 @@ impl McpOAuthProvider {
         let observed = self.last_tokens.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let refresh = self.runtime.refresh_locks.clone();
         let server_id = self.server_id.clone();
-        refresh.with(&server_id, || self.refresh_locked(observed.as_ref()))
+        refresh.with(&server_id, || self.refresh_locked(observed.as_ref(), true))
     }
 
-    fn refresh_locked(&self, observed: Option<&ObservedTokens>) -> Result<OAuthTokens, BackgroundAuthError> {
+    /// `adaptRemoteOAuthProvider`'s `refresh(staleToken)`: replace `stale`, the access token that
+    /// expired or was rejected. Under the grant's refresh lock: when another client already saved
+    /// a different token while this one waited, that token is used and nothing is refreshed;
+    /// otherwise the refresh runs (`authorizeMcp`).
+    pub fn refresh_stale(&self, stale: Option<&str>) -> Result<(), BackgroundAuthError> {
+        let refresh = self.runtime.refresh_locks.clone();
+        let server_id = self.server_id.clone();
+        refresh.with(&server_id, || {
+            let current = self.stored_access_token()?;
+            if current.is_some() && current.as_deref() != stale {
+                return Ok(());
+            }
+            self.refresh_locked(None, true).map(|_| ())
+        })
+    }
+
+    /// Pi's `authorizeMcp` for a provider with stored tokens: refresh them, without the refresh
+    /// lock. A refresh token the authority calls `invalid_grant` invalidates only the tokens this
+    /// provider presented (another client may have rotated them meanwhile), and the flow runs once
+    /// more: with the rotated tokens when there are some, otherwise it needs a sign-in.
+    pub fn authorize_mcp(&self) -> Result<OAuthTokens, BackgroundAuthError> {
+        self.refresh_locked(None, true)
+    }
+
+    fn refresh_locked(
+        &self,
+        observed: Option<&ObservedTokens>,
+        rerun_on_invalid_grant: bool,
+    ) -> Result<OAuthTokens, BackgroundAuthError> {
         let session = self.bound_session().map_err(BackgroundAuthError::Other)?;
         let Some(stored) = session.tokens.clone() else {
             return Err(self.sign_in_required(None));
@@ -792,6 +820,10 @@ impl McpOAuthProvider {
                     .map_err(BackgroundAuthError::Other)?;
                 if outcome.is_some() {
                     self.runtime.status.auth_failure(&self.server_id, AuthFailureReason::InvalidGrant);
+                }
+                // Pi's `authorizeMcp`: after `invalid_grant` the flow runs once more (`runFlow`).
+                if rerun_on_invalid_grant && failure.code() == Some("invalid_grant") {
+                    return self.refresh_locked(None, false);
                 }
                 return Err(self.sign_in_required(None));
             }

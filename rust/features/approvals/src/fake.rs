@@ -6,7 +6,7 @@ use aiden_core::Platform;
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
 use rune::{Cx, El, TextEdit, col, text_input};
 
-use crate::{ApprovalReply, ApprovalsHost, ApprovalsState};
+use crate::{ApprovalReply, ApprovalsHost, ApprovalsState, ComputerUseHostKind, ComputerUseReadinessState};
 
 /// The message box's key in [`view`].
 pub const MESSAGE_BOX_KEY: &str = "message-box";
@@ -21,8 +21,26 @@ pub struct FakeApprovalsHost {
     pub state: ApprovalsState,
     /// Replies sent, in order.
     pub sent: Vec<ApprovalReply>,
+    /// Form Fill deselected row orders sent with each reply, when applicable.
+    pub sent_form_fill_excluded: Vec<Vec<usize>>,
     /// Texts copied.
     pub copied: Vec<String>,
+    /// Computer Use host kind (`Local` or `Remote`).
+    pub computer_use_host: ComputerUseHostKind,
+    /// Current local Computer Use readiness state.
+    pub computer_use_readiness: ComputerUseReadinessState,
+    /// Optional status returned on `computer_use_request_permissions`.
+    pub computer_use_after_request: Option<ComputerUseReadinessState>,
+    /// Optional status returned on `computer_use_check_again`.
+    pub computer_use_after_check_again: Option<ComputerUseReadinessState>,
+    /// Recorded `computerUse:status` check calls (true = force fresh probe).
+    pub computer_use_status_checks: Vec<bool>,
+    /// Count of `computerUse:requestPermissions` calls.
+    pub computer_use_permission_requests: usize,
+    /// Optional error message from permission request.
+    pub computer_use_permission_request_error: Option<String>,
+    /// Optional disabled reason on the approval card.
+    pub disabled_reason: Option<String>,
     /// The injected clock (ms).
     pub now: i64,
     /// Reduce Motion.
@@ -49,7 +67,16 @@ impl FakeApprovalsHost {
         Self {
             state,
             sent: Vec::new(),
+            sent_form_fill_excluded: Vec::new(),
             copied: Vec::new(),
+            computer_use_host: ComputerUseHostKind::Local,
+            computer_use_readiness: ComputerUseReadinessState::Checking,
+            computer_use_after_request: None,
+            computer_use_after_check_again: None,
+            computer_use_status_checks: Vec::new(),
+            computer_use_permission_requests: 0,
+            computer_use_permission_request_error: None,
+            disabled_reason: None,
             now: 1_000_000,
             reduced: false,
             draft: TextEdit::new(""),
@@ -101,6 +128,34 @@ impl ApprovalsHost for FakeApprovalsHost {
     }
     fn send_decision(&mut self, reply: &ApprovalReply) {
         self.sent.push(reply.clone());
+    }
+    fn send_form_fill_decision(&mut self, reply: &ApprovalReply, excluded_orders: &[usize]) {
+        self.sent.push(reply.clone());
+        self.sent_form_fill_excluded.push(excluded_orders.to_vec());
+    }
+    fn computer_use_host_kind(&self) -> ComputerUseHostKind {
+        self.computer_use_host
+    }
+    fn computer_use_readiness(&self) -> ComputerUseReadinessState {
+        self.computer_use_readiness.clone()
+    }
+    fn computer_use_check_again(&mut self) {
+        self.computer_use_status_checks.push(true);
+        if let Some(next) = self.computer_use_after_check_again.take() {
+            self.computer_use_readiness = next;
+        }
+    }
+    fn computer_use_request_permissions(&mut self) {
+        self.computer_use_permission_requests += 1;
+        if let Some(next) = self.computer_use_after_request.take() {
+            self.computer_use_readiness = next;
+        }
+    }
+    fn computer_use_permission_request_error(&self) -> Option<&str> {
+        self.computer_use_permission_request_error.as_deref()
+    }
+    fn approval_disabled_reason(&self) -> Option<&str> {
+        self.disabled_reason.as_deref()
     }
     fn copy_text(&mut self, text: &str, tx: &mut rune::Tx) {
         self.copied.push(text.to_owned());

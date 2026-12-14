@@ -29,4 +29,6 @@ pub use message::{
     convert_to_llm, default_convert_to_llm,
 };
 pub use signal::CancelSignal;
-pub use tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates, tool_declaration};
+pub use tool::{
+    AgentTool, AgentToolResult, SpecTool, ToolDiscoveryMetadata, ToolFailure, ToolUpdates, tool_declaration,
+};

@@ -2003,8 +2003,14 @@ impl ChatStore {
             let source = input.message.as_object().cloned().unwrap_or_default();
             let has_attachments = source.get("attachments").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
             let attachments = safe_stored_attachments(source.get("attachments"));
+            let grabbed_elements = aiden_shared::browser_element_grab::parse_grabbed_elements(
+                source.get("grabbedElements"),
+                aiden_shared::browser_element_grab::GrabbedElementsParseMode::Stored,
+            )
+            .ok()
+            .flatten();
             let content = as_str(&source, "content").unwrap_or_default().to_owned();
-            if trim(&content).is_empty() && !has_attachments {
+            if trim(&content).is_empty() && !has_attachments && grabbed_elements.is_none() {
                 return Err(ChatStoreError::refused("Add a message or attachment before sending."));
             }
             let now = self.now();
@@ -2019,6 +2025,9 @@ impl ChatStore {
             }
             if let Some(attachments) = attachments {
                 message.insert("attachments", Value::Array(attachments));
+            }
+            if let Some(elements) = grabbed_elements {
+                message.insert("grabbedElements", Value::Array(elements.iter().map(|e| e.to_aiden_value()).collect()));
             }
             if let Some(skill) = source.get("skill").and_then(parse_skill_provenance_v1) {
                 message
@@ -2817,6 +2826,28 @@ impl ChatStore {
             if !updated {
                 return Ok(false);
             }
+            self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
+            Ok(true)
+        })
+    }
+
+    /// Attaches or updates the persisted `subagents` reference on the latest assistant message.
+    pub fn attach_latest_assistant_subagents(&self, chat_id: &str, reference: &Value) -> Result<bool> {
+        self.shared(&[chat_id], true, |inner| {
+            let Some(mut chat) = self.read_chat(inner, chat_id, Policy::Owner)? else {
+                return Ok(false);
+            };
+            let Some(Value::Array(messages)) = chat.get_mut("messages") else {
+                return Ok(false);
+            };
+            let Some(msg_obj) = messages
+                .iter_mut()
+                .rev()
+                .find_map(|m| m.as_object_mut().filter(|o| o.get("role").and_then(Value::as_str) == Some("assistant")))
+            else {
+                return Ok(false);
+            };
+            msg_obj.insert("subagents", reference.clone());
             self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
             Ok(true)
         })

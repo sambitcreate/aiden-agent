@@ -19,6 +19,8 @@ fn skill_used_lines(app: &AppHarness) -> Vec<String> {
 
 #[test]
 fn a_desktop_skill_turn_reports_skill_used_with_only_its_source() {
+    // The reporter is one per process; no other harness may launch (and replace it) meanwhile.
+    let _seams = aiden_e2e::hold_process_seams();
     let options = Options::default()
         .with_env("AIDEN_ANALYTICS_DEBUG", "1")
         .with_env("AIDEN_ANALYTICS", "1")

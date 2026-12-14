@@ -77,6 +77,10 @@ pub type SummaryInstructionsHook =
 /// Optional async hook supplying memory fact lines (`- [memory:...]`).
 pub type MemoryFactsHook = Arc<dyn Fn() -> BoxFuture<'static, Result<Vec<String>, String>> + Send + Sync>;
 
+/// `cachedPrefix`: the chat's last foreground request (see side-call-prefix), when one is live.
+pub type CachedPrefixHook =
+    Arc<dyn Fn() -> BoxFuture<'static, Option<aiden_agent_runtime::side_call_prefix::SideCallPrefix>> + Send + Sync>;
+
 /// Optional hook consuming a host-level failure (`inference` | `policy`) from an isolated host.
 pub type HostFailureConsumer = Arc<dyn Fn() -> Option<HostFailure> + Send + Sync>;
 
@@ -215,6 +219,7 @@ struct CoordinatorHooks {
     approved_memory_facts: Option<MemoryFactsHook>,
     journal_memory_facts: Option<MemoryFactsHook>,
     consume_host_failure: Option<HostFailureConsumer>,
+    cached_prefix: Option<CachedPrefixHook>,
 }
 
 /// The coordinator.
@@ -321,6 +326,67 @@ impl Coordinator {
     pub fn with_host_failure_consumer(mut self, consumer: HostFailureConsumer) -> Self {
         self.hooks.consume_host_failure = Some(consumer);
         self
+    }
+
+    /// `cachedPrefix`: the chat's last foreground request. When the journal still ends at its
+    /// reply, a threshold or manual summary is sent as its continuation, so the provider reads
+    /// the prefix it already cached. Overflow never uses it.
+    pub fn with_cached_prefix(mut self, hook: CachedPrefixHook) -> Self {
+        self.hooks.cached_prefix = Some(hook);
+        self
+    }
+
+    /// `usablePrefix()`: the chat's cached prefix when a summary can continue it: the same
+    /// model, and the journal's context still ends at the prefix's reply, so the continuation
+    /// covers everything the next request would send.
+    async fn usable_prefix(&self) -> Option<aiden_agent_runtime::side_call_prefix::SideCallPrefix> {
+        let hook = self.hooks.cached_prefix.as_ref()?;
+        let prefix = hook().await?;
+        if prefix.model_key != aiden_agent_runtime::side_call_prefix::side_call_model_key(&self.options.model) {
+            return None;
+        }
+        let context = self.options.session.build_context().await.ok()?;
+        let tail = match context.messages.last() {
+            Some(AgentMessage::Assistant(tail)) => Some(tail),
+            _ => None,
+        };
+        aiden_agent_runtime::side_call_prefix::prefix_continues_context(&prefix, &self.options.model, tail)
+            .then_some(prefix)
+    }
+
+    /// `cachedSummary(prefix, preparation, signal, customInstructions)`.
+    async fn cached_summary(
+        &self,
+        prefix: &aiden_agent_runtime::side_call_prefix::SideCallPrefix,
+        preparation: &Preparation,
+        signal: &CancelSignal,
+        custom_instructions: Option<&str>,
+        runtime: &dyn SummaryRuntimePort,
+    ) -> Result<Option<crate::engine::CompactionResult>, crate::cached_prefix::CachedSummaryAborted> {
+        let approved = self.hooks.approved_memory_facts.clone().or_else(|| prefix.approved_memory_facts.clone());
+        let Some(result) =
+            crate::cached_prefix::summary_on_cached_prefix(crate::cached_prefix::CachedPrefixSummaryRequest {
+                prefix,
+                model: &self.options.model,
+                file_ops: &preparation.file_ops,
+                reserve_tokens: self.settings.reserve_tokens,
+                signal,
+                custom_instructions,
+                approved_memory_facts: approved.as_ref(),
+                now: self.options.clock.now_ms() as f64,
+                runtime,
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(crate::engine::CompactionResult {
+            summary: result.summary,
+            tokens_before: preparation.tokens_before,
+            usage: result.usage,
+            retained_tail: preparation.retained_tail.clone(),
+            details: aiden_json::json!({ "readFiles": result.read_files, "modifiedFiles": result.modified_files }),
+        }))
     }
 
     /// Cancel an in-flight compaction run (if any).
@@ -444,21 +510,56 @@ impl Coordinator {
             Some(rt) => rt.as_ref(),
             None => &fallback_runtime,
         };
-        let compact_result = compact_with_budget_recovery(
-            &summary_preparation,
-            SummaryRequestContext {
-                runtime: summary_runtime,
-                ids: self.options.ids.as_ref(),
-                retry: &self.hooks.summary_retry,
-                callbacks: &self.hooks.summary_retry_callbacks,
-                model: &self.options.model,
-                custom_instructions: resolved_instructions.as_deref(),
-                thinking_level: self.options.thinking_level.as_deref(),
-                signal: &signal,
-                now,
-            },
-        )
-        .await;
+        // Overflow recovery keeps Pi's isolated request: the prefix it would continue is the one
+        // that no longer fits.
+        let prefix = if reason == CompactionReason::Overflow { None } else { self.usable_prefix().await };
+        let cached = match &prefix {
+            Some(prefix) => {
+                match self
+                    .cached_summary(
+                        prefix,
+                        &summary_preparation,
+                        &signal,
+                        resolved_instructions.as_deref(),
+                        summary_runtime,
+                    )
+                    .await
+                {
+                    Ok(cached) => cached,
+                    Err(crate::cached_prefix::CachedSummaryAborted) => {
+                        self.emit(&CompactionEvent::End {
+                            reason,
+                            usage: None,
+                            compacted: false,
+                            aborted: true,
+                            will_retry: false,
+                            error_message: None,
+                        });
+                        return Ok(CompactionCheck::default());
+                    }
+                }
+            }
+            None => None,
+        };
+        let compact_result = if let Some(cached) = cached {
+            Ok((cached, None))
+        } else {
+            compact_with_budget_recovery(
+                &summary_preparation,
+                SummaryRequestContext {
+                    runtime: summary_runtime,
+                    ids: self.options.ids.as_ref(),
+                    retry: &self.hooks.summary_retry,
+                    callbacks: &self.hooks.summary_retry_callbacks,
+                    model: &self.options.model,
+                    custom_instructions: resolved_instructions.as_deref(),
+                    thinking_level: self.options.thinking_level.as_deref(),
+                    signal: &signal,
+                    now,
+                },
+            )
+            .await
+        };
 
         let mut result = match compact_result {
             Ok((res, _budget_recovered)) => res,

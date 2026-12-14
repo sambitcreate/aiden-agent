@@ -28,6 +28,10 @@ use crate::theme::MarkdownTheme;
 pub enum MarkdownEvent {
     /// A link was activated (the host opens it through its router).
     OpenLink(String),
+    /// A link was right-clicked (or control-clicked): the host shows its link menu
+    /// (`LinkOpenerProvider`'s `onContextMenu`) at `at`, the pointer in window points rounded
+    /// to whole points (`event.clientX`/`clientY`).
+    LinkContextMenu { url: String, at: (i32, i32) },
     /// A code block's Copy (block index counted over the whole document).
     Copy { block: usize, text: String },
     /// A code block's Preview toggle.
@@ -213,6 +217,7 @@ impl<S: 'static> ChatMarkdown<S> {
             style = style.paragraph_margin(0.0, 0.0);
         }
         let on_link = self.on_event.clone();
+        let on_link_menu = self.on_event.clone();
         let mut md = Markdown::new(src)
             .style(style.clone())
             .streaming(self.streaming)
@@ -220,6 +225,10 @@ impl<S: 'static> ChatMarkdown<S> {
             .selectable(true)
             .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| {
                 on_link(s, MarkdownEvent::OpenLink(url.to_owned()), tx)
+            })
+            .on_link_secondary(move |s: &mut S, url: &str, at: rune::PointerPress, tx: &mut Tx| {
+                let at = (at.x.round() as i32, at.y.round() as i32);
+                on_link_menu(s, MarkdownEvent::LinkContextMenu { url: url.to_owned(), at }, tx)
             });
         if self.streaming && !theme.reduced_motion {
             md = md.reveal(REVEAL_WORD_FADE);

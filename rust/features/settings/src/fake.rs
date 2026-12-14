@@ -78,6 +78,8 @@ pub struct FakeSettingsHost {
     pub navigations: Vec<SettingsLocation>,
     pub left: usize,
     pub sidebar_persists: Vec<(String, String)>,
+    /// `browser:link-preference`; `None` hides the v0.4 "Open chat links in" row (v0.1-v0.3 fixtures).
+    pub browser_link_opening: Option<&'static str>,
     /// What `app_icon` answers.
     pub app_icon: Option<rune::Pixels>,
     /// Configured skills (`skills:list`), updated by `save_skill`/`remove_skill`.
@@ -138,6 +140,46 @@ pub struct FakeSettingsHost {
     pub hooks_calls: Vec<String>,
     /// Recorded `SaveHookInput` payloads.
     pub hooks_saved: Vec<crate::hooks::SaveHookInput>,
+    /// Latest Computer Use status (`None` while loading).
+    pub computer_use_status: Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>>,
+    /// Recorded Computer Use calls (`"setEnabled true"`, `"refresh"`, `"requestPermissions"`, `"resetChatGrants"`, `"formFillRemove"`).
+    pub computer_use_calls: Vec<String>,
+    /// Number of chats reported cleared by `computer_use_reset_chat_grants`.
+    pub computer_use_reset_cleared: usize,
+    /// Optional Form Fill model state string (`"not-downloaded"`, `"ready"`, etc.).
+    pub form_fill_model_state: Option<String>,
+    /// Dedicated `settings:setSubagentModels` payloads.
+    pub subagent_models_saves: Vec<Option<Value>>,
+    /// Dedicated `settings:setSubagentWatchdog` payloads.
+    pub subagent_watchdog_saves: Vec<Option<Value>>,
+    /// Titles of Subagents success toasts that offered Undo (`subagent_undo_toast`).
+    pub subagent_undo_toasts: Vec<String>,
+    /// `subagents:agents:list` response.
+    pub subagent_agents: crate::subagents::SubagentAgentsListView,
+    /// Recorded `subagents:agents:approve` requests.
+    pub subagent_agents_approvals: Vec<crate::subagents::ApproveCustomAgentRequest>,
+    /// Recorded `subagents:agents:revoke` requests.
+    pub subagent_agents_revocations: Vec<crate::subagents::RevokeCustomAgentRequest>,
+    /// `subagents:memory:get` view.
+    pub subagent_memory: crate::subagents::SubagentMemoryView,
+    /// Recorded `subagents:memory:edit` calls `(agent_name, scope_key, action)`.
+    pub subagent_memory_edits: Vec<(String, String, crate::subagents::SubagentMemoryEditAction)>,
+    /// `subagents:refinements:get` view.
+    pub subagent_refinement: crate::subagents::SubagentRefinementView,
+    /// `subagents:refinements:suggest` result.
+    pub subagent_refinement_proposal: Option<crate::subagents::SubagentRefinementProposal>,
+    /// Recorded `subagents:refinements:apply` calls `(agent_name, scope_key, text, summary)`.
+    pub subagent_refinement_applies: Vec<(String, String, String, String)>,
+    /// Recorded `subagents:refinements:rollback` calls `(agent_name, scope_key, revision_id)`.
+    pub subagent_refinement_rollbacks: Vec<(String, String, String)>,
+    /// Recorded `subagents:refinements:clear` calls `(agent_name, scope_key)`.
+    pub subagent_refinement_clears: Vec<(String, String)>,
+    /// `subagents:watchdog:list` response.
+    pub subagent_watchdog_guidance: crate::subagents::WatchdogGuidanceListView,
+    /// Recorded `subagents:watchdog:approve` requests.
+    pub subagent_watchdog_approvals: Vec<crate::subagents::ApproveWatchdogRequest>,
+    /// Recorded `subagents:watchdog:revoke` requests.
+    pub subagent_watchdog_revocations: Vec<crate::subagents::RevokeWatchdogRequest>,
 }
 
 impl FakeSettingsHost {
@@ -190,6 +232,7 @@ impl FakeSettingsHost {
             navigations: Vec::new(),
             left: 0,
             sidebar_persists: Vec::new(),
+            browser_link_opening: None,
             app_icon: None,
             skills: Vec::new(),
             discovered: Vec::new(),
@@ -220,6 +263,26 @@ impl FakeSettingsHost {
             hooks_test_result: None,
             hooks_calls: Vec::new(),
             hooks_saved: Vec::new(),
+            computer_use_status: None,
+            computer_use_calls: Vec::new(),
+            computer_use_reset_cleared: 2,
+            form_fill_model_state: None,
+            subagent_models_saves: Vec::new(),
+            subagent_watchdog_saves: Vec::new(),
+            subagent_undo_toasts: Vec::new(),
+            subagent_agents: crate::subagents::SubagentAgentsListView::default(),
+            subagent_agents_approvals: Vec::new(),
+            subagent_agents_revocations: Vec::new(),
+            subagent_memory: crate::subagents::SubagentMemoryView::default(),
+            subagent_memory_edits: Vec::new(),
+            subagent_refinement: crate::subagents::SubagentRefinementView::default(),
+            subagent_refinement_proposal: None,
+            subagent_refinement_applies: Vec::new(),
+            subagent_refinement_rollbacks: Vec::new(),
+            subagent_refinement_clears: Vec::new(),
+            subagent_watchdog_guidance: crate::subagents::WatchdogGuidanceListView::default(),
+            subagent_watchdog_approvals: Vec::new(),
+            subagent_watchdog_revocations: Vec::new(),
         };
         host.set_stored(Object::new());
         host
@@ -767,6 +830,276 @@ impl SettingsHost for FakeSettingsHost {
         if let Some(ov) = &mut self.hooks_overview {
             ov.hooks.retain(|h| h.id != id);
         }
+        Ok(())
+    }
+
+    fn computer_use_status(&self) -> Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>> {
+        self.computer_use_status.clone()
+    }
+
+    fn computer_use_set_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        self.computer_use_calls.push(format!("setEnabled {enabled}"));
+        let patch = aiden_json::json!({ "computerUseEnabled": enabled });
+        self.save_settings(&patch)?;
+        let next = aiden_computer_use::platform::ComputerUseStatus {
+            enabled,
+            beta: true,
+            state: if enabled {
+                aiden_computer_use::platform::ComputerUseState::Ready
+            } else {
+                aiden_computer_use::platform::ComputerUseState::Disabled
+            },
+            detail: if enabled { "Computer Use is ready.".to_owned() } else { "Computer Use is off.".to_owned() },
+            ready: enabled,
+            available: true,
+            retryable: false,
+            can_request_permissions: false,
+            driver_version: None,
+            permissions: aiden_computer_use::platform::ComputerUsePermissions {
+                accessibility: Some(enabled),
+                screen_recording: Some(enabled),
+            },
+        };
+        self.computer_use_status = Some(Ok(next.clone()));
+        Ok(next)
+    }
+
+    fn computer_use_refresh_status(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        self.computer_use_calls.push("refresh".to_owned());
+        self.computer_use_status.clone().unwrap_or_else(|| Err("Computer Use is unavailable.".to_owned()))
+    }
+
+    fn computer_use_request_permissions(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        self.computer_use_calls.push("requestPermissions".to_owned());
+        self.computer_use_status.clone().unwrap_or_else(|| Err("Computer Use is unavailable.".to_owned()))
+    }
+
+    fn computer_use_reset_chat_grants(&mut self) -> Result<usize, String> {
+        self.computer_use_calls.push("resetChatGrants".to_owned());
+        let patch = aiden_json::json!({ "computerUseAlwaysAllow": false });
+        self.save_settings(&patch)?;
+        Ok(self.computer_use_reset_cleared)
+    }
+
+    fn form_fill_model_state(&self) -> Option<String> {
+        self.form_fill_model_state.clone()
+    }
+
+    fn form_fill_remove_model(&mut self) -> Result<(), String> {
+        self.computer_use_calls.push("formFillRemove".to_owned());
+        self.form_fill_model_state = Some("not-downloaded".to_owned());
+        Ok(())
+    }
+
+    fn settings_raw(&self) -> Option<Value> {
+        self.stored.clone().map(Value::Object)
+    }
+
+    fn subagent_undo_toast(&mut self, title: &str) {
+        self.toasts.push(FakeToast::Success(title.to_owned()));
+        self.subagent_undo_toasts.push(title.to_owned());
+    }
+
+    fn set_subagent_models(&mut self, payload: Option<Value>) -> Result<(), String> {
+        self.subagent_models_saves.push(payload.clone());
+        let mut stored = self.stored.clone().unwrap_or_default();
+        match payload {
+            Some(v) => {
+                stored.insert("subagentModels".to_owned(), v);
+            }
+            None => {
+                stored.remove("subagentModels");
+            }
+        }
+        self.set_stored(stored);
+        Ok(())
+    }
+
+    fn set_subagent_watchdog(&mut self, payload: Option<Value>) -> Result<(), String> {
+        self.subagent_watchdog_saves.push(payload.clone());
+        let mut stored = self.stored.clone().unwrap_or_default();
+        match payload {
+            Some(v) => {
+                stored.insert("subagentWatchdog".to_owned(), v);
+            }
+            None => {
+                stored.remove("subagentWatchdog");
+            }
+        }
+        self.set_stored(stored);
+        Ok(())
+    }
+
+    fn subagent_agents_list(&self) -> crate::subagents::SubagentAgentsListView {
+        self.subagent_agents.clone()
+    }
+
+    fn subagent_agents_approve(&mut self, req: crate::subagents::ApproveCustomAgentRequest) -> Result<(), String> {
+        for item in &mut self.subagent_agents.agents {
+            if item.relative_path.as_deref() == Some(req.relative_path.as_str())
+                && item.workspace_id == req.workspace_id
+            {
+                item.status = crate::subagents::AgentApprovalStatus::Approved;
+            }
+        }
+        self.subagent_agents_approvals.push(req);
+        Ok(())
+    }
+
+    fn subagent_agents_revoke(&mut self, req: crate::subagents::RevokeCustomAgentRequest) -> Result<(), String> {
+        for item in &mut self.subagent_agents.agents {
+            if item.relative_path.as_deref() == Some(req.relative_path.as_str())
+                && item.workspace_id == req.workspace_id
+            {
+                item.status = crate::subagents::AgentApprovalStatus::WaitingForApproval;
+            }
+        }
+        self.subagent_agents_revocations.push(req);
+        Ok(())
+    }
+
+    fn subagent_memory_view(&self, _agent_name: &str, _scope_key: &str) -> crate::subagents::SubagentMemoryView {
+        self.subagent_memory.clone()
+    }
+
+    fn subagent_memory_edit(
+        &mut self,
+        agent_name: &str,
+        scope_key: &str,
+        action: crate::subagents::SubagentMemoryEditAction,
+    ) -> Result<(), String> {
+        match &action {
+            crate::subagents::SubagentMemoryEditAction::Add { content } => {
+                let next_id = format!("{:016x}", self.subagent_memory.entries.len() + 2);
+                self.subagent_memory
+                    .entries
+                    .push(crate::subagents::SubagentMemoryEntry { id: next_id, text: content.clone() });
+            }
+            crate::subagents::SubagentMemoryEditAction::Update { id, content } => {
+                for entry in &mut self.subagent_memory.entries {
+                    if &entry.id == id {
+                        entry.text = content.clone();
+                    }
+                }
+            }
+            crate::subagents::SubagentMemoryEditAction::Delete { id } => {
+                self.subagent_memory.entries.retain(|e| &e.id != id);
+            }
+            crate::subagents::SubagentMemoryEditAction::Clear => {
+                self.subagent_memory.entries.clear();
+            }
+            crate::subagents::SubagentMemoryEditAction::Restore { texts } => {
+                self.subagent_memory.entries = texts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, text)| crate::subagents::SubagentMemoryEntry {
+                        id: format!("{:016x}", i + 1),
+                        text: text.clone(),
+                    })
+                    .collect();
+            }
+        }
+        let joined = self.subagent_memory.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>().join("\n§\n");
+        self.subagent_memory.used_bytes = joined.len();
+        self.subagent_memory.used_lines = if joined.is_empty() { 0 } else { joined.lines().count() };
+        self.subagent_memory_edits.push((agent_name.to_owned(), scope_key.to_owned(), action));
+        Ok(())
+    }
+
+    fn subagent_refinement_view(
+        &self,
+        _agent_name: &str,
+        _scope_key: &str,
+    ) -> crate::subagents::SubagentRefinementView {
+        self.subagent_refinement.clone()
+    }
+
+    fn subagent_refinement_suggest(
+        &mut self,
+        _agent_name: &str,
+        _scope_key: &str,
+    ) -> Result<crate::subagents::SubagentRefinementProposal, String> {
+        self.subagent_refinement_proposal.clone().ok_or_else(|| "No proposal available.".to_owned())
+    }
+
+    fn subagent_refinement_apply(
+        &mut self,
+        agent_name: &str,
+        scope_key: &str,
+        text: &str,
+        summary: &str,
+    ) -> Result<(), String> {
+        let rev_id = format!("rev-{:04}", self.subagent_refinement.revisions.len() + 1);
+        self.subagent_refinement.active_text = Some(text.to_owned());
+        self.subagent_refinement.active_revision_id = Some(rev_id.clone());
+        self.subagent_refinement.revisions.insert(
+            0,
+            crate::subagents::SubagentRefinementRevision {
+                revision_id: rev_id,
+                created_at: 1_700_000_005_000,
+                summary: summary.to_owned(),
+                char_count: text.len(),
+            },
+        );
+        self.subagent_refinement_applies.push((
+            agent_name.to_owned(),
+            scope_key.to_owned(),
+            text.to_owned(),
+            summary.to_owned(),
+        ));
+        Ok(())
+    }
+
+    fn subagent_refinement_rollback(
+        &mut self,
+        agent_name: &str,
+        scope_key: &str,
+        revision_id: &str,
+    ) -> Result<(), String> {
+        self.subagent_refinement.active_revision_id = Some(revision_id.to_owned());
+        self.subagent_refinement_rollbacks.push((agent_name.to_owned(), scope_key.to_owned(), revision_id.to_owned()));
+        Ok(())
+    }
+
+    fn subagent_refinement_clear(&mut self, agent_name: &str, scope_key: &str) -> Result<(), String> {
+        self.subagent_refinement.readable = true;
+        self.subagent_refinement.unreadable_reason = None;
+        self.subagent_refinement.active_text = None;
+        self.subagent_refinement.active_revision_id = None;
+        self.subagent_refinement_clears.push((agent_name.to_owned(), scope_key.to_owned()));
+        Ok(())
+    }
+
+    fn subagent_watchdog_guidance_list(&self) -> crate::subagents::WatchdogGuidanceListView {
+        self.subagent_watchdog_guidance.clone()
+    }
+
+    fn subagent_watchdog_approve(&mut self, req: crate::subagents::ApproveWatchdogRequest) -> Result<(), String> {
+        for item in &mut self.subagent_watchdog_guidance.items {
+            if item.workspace_id == req.workspace_id
+                && item.relative_path == req.relative_path
+                && item.digest.as_deref() == Some(req.expected_digest.as_str())
+            {
+                item.status = crate::subagents::AgentApprovalStatus::Approved;
+            }
+        }
+        self.subagent_watchdog_approvals.push(req);
+        Ok(())
+    }
+
+    fn browser_link_opening(&self) -> Option<&'static str> {
+        self.browser_link_opening
+    }
+    fn subagent_watchdog_revoke(&mut self, req: crate::subagents::RevokeWatchdogRequest) -> Result<(), String> {
+        for item in &mut self.subagent_watchdog_guidance.items {
+            if item.workspace_id == req.workspace_id && item.relative_path == req.relative_path {
+                item.status = crate::subagents::AgentApprovalStatus::WaitingForApproval;
+            }
+        }
+        self.subagent_watchdog_revocations.push(req);
         Ok(())
     }
 }

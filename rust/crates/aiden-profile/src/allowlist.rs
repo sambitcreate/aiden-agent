@@ -158,6 +158,18 @@ pub enum ProfileFile {
     /// `generative-ui-artifacts.json` (staged inline-visual artifacts;
     /// `main/services/generative-ui-artifact-store.ts`, v0.3). Desktop only.
     GenerativeUiArtifacts,
+    /// `paired-hosts.json` (paired-computer registry, encrypted; `peer-host-service-main.ts`; v0.4),
+    /// and the plaintext `peer-hosts.json` an earlier Rust build wrote, which is imported and deleted.
+    /// Desktop only.
+    PeerHosts,
+    /// `peer-pending-requests.json` (durable remote-chat mutation intents, encrypted;
+    /// `peer-intent-store-main.ts`; v0.4), and the plaintext `peer-intents.json` an earlier Rust
+    /// build wrote, which is imported and deleted. Desktop only.
+    PeerIntents,
+    /// `aiden-remote-pairing-requests-v1.json` ("Accept connection requests" toggle; v0.4). Desktop only.
+    RemotePairingRequestSettings,
+    /// `subagent-runs-v2/**` (v0.4 subagent V2 run store). Desktop only.
+    SubagentRunsV2,
     /// A workspace file changed by an approved tool call.
     WorkspaceFile,
 }
@@ -292,7 +304,13 @@ impl WriteAllowlist {
             | F::DictationCaptures
             | F::VoiceModels
             | F::ManagedWorktrees
-            | F::GenerativeUiArtifacts => {
+            | F::GenerativeUiArtifacts
+            // v0.4 desktop-only stores (plan 4.7): paired computers, durable peer intents,
+            // pairing-request acceptance toggle, and subagent V2 runs.
+            | F::PeerHosts
+            | F::PeerIntents
+            | F::RemotePairingRequestSettings
+            | F::SubagentRunsV2 => {
                 if desktop {
                     Allowed
                 } else {
@@ -429,6 +447,10 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["voice-models", _, ..] => F::VoiceModels,
         ["worktrees" | "worktree-snapshots", _, ..] | ["first-message-worktrees.json"] => F::ManagedWorktrees,
         ["generative-ui-artifacts.json"] => F::GenerativeUiArtifacts,
+        ["paired-hosts.json" | "peer-hosts.json"] => F::PeerHosts,
+        ["peer-pending-requests.json" | "peer-intents.json"] => F::PeerIntents,
+        ["aiden-remote-pairing-requests-v1.json"] => F::RemotePairingRequestSettings,
+        ["subagent-runs-v2", _, ..] => F::SubagentRunsV2,
         [name] if is_prompt_section_key_name(name) => F::PromptSectionKey,
         _ => return Classified::UnknownProfileFile,
     };

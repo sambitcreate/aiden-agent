@@ -1,0 +1,133 @@
+//! port-of: renderer/components/settings/subagent-watchdog-settings.test.tsx
+
+use aiden_feature_settings::SettingsHost;
+use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_feature_settings::subagents::{
+    AgentApprovalStatus, ApproveWatchdogRequest, RevokeWatchdogRequest, WatchdogGuidanceItem, WatchdogGuidanceListView,
+    watchdog_page,
+};
+use aiden_json::json;
+use aiden_rune_test::Harness;
+use aiden_settings_core::SettingsSection;
+use rune::{Cx, El, col};
+
+use crate::{has_text, states};
+
+fn digest_a() -> String {
+    std::iter::repeat_n('a', 64).collect()
+}
+
+fn initial_guidance() -> WatchdogGuidanceListView {
+    WatchdogGuidanceListView {
+        enabled: true,
+        trust_store_error: None,
+        items: vec![WatchdogGuidanceItem {
+            id: "ws-1:.aiden/WATCHDOG.md".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            workspace_name: "Core".to_owned(),
+            workspace_root: "/tmp/ws-core".to_owned(),
+            relative_path: ".aiden/WATCHDOG.md".to_owned(),
+            status: AgentApprovalStatus::WaitingForApproval,
+            digest: Some(digest_a()),
+            preview: Some("# Rules\n- Verify auth guards.".to_owned()),
+            error: None,
+        }],
+    }
+}
+
+fn mount_watchdog() -> Harness<FakeSettingsHost> {
+    let mut host = FakeSettingsHost::new(SettingsSection::SubagentWatchdog);
+    host.subagent_watchdog_guidance = initial_guidance();
+    fn view(s: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
+        let look = s.settings_look();
+        col().w_full().fill(look.p.window_base).padding(24.0).child(watchdog_page(s, &look))
+    }
+    Harness::mount(host, view, (960.0, 2400.0), false)
+}
+
+/// ts: renders LSP pre-pass on and watchdog off by default, toggles settings via settings:setSubagentWatchdog, and switches to mid_run cadence
+#[test]
+fn renders_lsp_prepass_on_and_watchdog_off_by_default_toggles_and_switches_to_mid_run_cadence() {
+    let mut h = mount_watchdog();
+    if let Some(dir) = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]).get("AIDEN_SNAP_DIR") {
+        std::fs::create_dir_all(dir).expect("AIDEN_SNAP_DIR is creatable");
+        let _ = h.snap_to(std::path::Path::new(dir).join("settings-subagent-watchdog-light.png"));
+    }
+
+    let lsp_switch = h.by_role("switch", "Workspace LSP pre-pass").expect("LSP pre-pass switch");
+    let watchdog_switch =
+        h.by_role("switch", "Enable second-model watchdog").expect("Enable second-model watchdog switch");
+    let fail_closed_switch = h.by_role("switch", "Fail closed if watchdog is unavailable").expect("Fail closed switch");
+
+    assert!(states(&h, lsp_switch.key()).iter().any(|s| s == "checked"));
+    assert!(!states(&h, watchdog_switch.key()).iter().any(|s| s == "checked"));
+    assert!(!states(&h, fail_closed_switch.key()).iter().any(|s| s == "checked"));
+
+    // Enable watchdog -> dedicated settings:setSubagentWatchdog channel.
+    h.click_node(&watchdog_switch);
+    assert_eq!(h.state().subagent_watchdog_saves.len(), 1);
+    assert_eq!(h.state().subagent_watchdog_saves[0], Some(json!({ "enabled": true })));
+    assert!(h.state().settings_saves.is_empty());
+
+    // Switch cadence to mid_run -> reveals numeric interval input and persists cadence.
+    let mid_run_radio = h.by_role("radio", "Mid-run and completion").expect("Mid-run radio");
+    h.click_node(&mid_run_radio);
+    assert_eq!(h.state().subagent_watchdog_saves.len(), 2);
+    assert_eq!(h.state().subagent_watchdog_saves[1], Some(json!({ "enabled": true, "cadence": "mid_run" })));
+
+    // `fireEvent.change(findByLabelText("Mid-run interval"), "5")` then `fireEvent.blur`.
+    let interval_input = h.by_name("Mid-run interval").expect("Mid-run interval input");
+    h.click_node(&interval_input);
+    h.press("cmd+a");
+    h.type_text("5");
+    assert_eq!(h.state().subagent_watchdog_saves.len(), 2);
+    let lsp_key = h.by_role("switch", "Workspace LSP pre-pass").expect("LSP switch").key().to_owned();
+    h.focus(&lsp_key);
+    assert_eq!(h.state().subagent_watchdog_saves.len(), 3);
+    assert_eq!(
+        h.state().subagent_watchdog_saves[2],
+        Some(json!({ "enabled": true, "cadence": "mid_run", "midRunEveryToolCalls": 5 }))
+    );
+}
+
+/// ts: inspects WATCHDOG.md SHA-256 digest in ApprovalCodeWell dialog, submits exact digest to approve, and revokes
+#[test]
+fn inspects_watchdog_md_sha256_digest_in_dialog_submits_exact_digest_to_approve_and_revokes() {
+    let mut h = mount_watchdog();
+    if let Some(dir) = aiden_core::EnvSnapshot::capture(["AIDEN_SNAP_DIR"]).get("AIDEN_SNAP_DIR") {
+        std::fs::create_dir_all(dir).expect("AIDEN_SNAP_DIR is creatable");
+        let _ = h.snap_to(std::path::Path::new(dir).join("settings-subagent-watchdog-light.png"));
+    }
+    let digest = digest_a();
+
+    let inspect_btn = h.by_role("button", "Inspect & approve").expect("Inspect & approve button");
+    h.click_node(&inspect_btn);
+
+    assert!(has_text(&h, &digest));
+    assert!(has_text(&h, "Verify auth guards"));
+
+    let confirm_btn = h.by_role("button", "Approve digest").expect("Approve digest button");
+    h.click_node(&confirm_btn);
+
+    assert_eq!(h.state().subagent_watchdog_approvals.len(), 1);
+    assert_eq!(
+        h.state().subagent_watchdog_approvals[0],
+        ApproveWatchdogRequest {
+            workspace_id: "ws-1".to_owned(),
+            relative_path: ".aiden/WATCHDOG.md".to_owned(),
+            expected_digest: digest.clone(),
+        }
+    );
+
+    let revoke_btn = h.by_role("button", "Revoke").expect("Revoke button");
+    h.click_node(&revoke_btn);
+    assert_eq!(h.state().subagent_watchdog_revocations.len(), 1);
+    assert_eq!(
+        h.state().subagent_watchdog_revocations[0],
+        RevokeWatchdogRequest {
+            workspace_id: "ws-1".to_owned(),
+            relative_path: ".aiden/WATCHDOG.md".to_owned(),
+            digest: Some(digest),
+        }
+    );
+}

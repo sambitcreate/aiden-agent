@@ -483,6 +483,9 @@ pub struct WorkspaceObserver {
 }
 
 /// The workspace folder the tools are confined to.
+/// Caller-supplied canonical read fence (`CodingToolOptions.assertReadPath`).
+pub type AssertReadPath = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Workspace {
     lexical: PathBuf,
@@ -491,6 +494,7 @@ pub struct Workspace {
     pinned: Option<PinnedRoot>,
     /// The search matcher capacity this tool set shares (`activeMatchers`).
     search_slots: Arc<SearchSlots>,
+    assert_read_path: Option<AssertReadPath>,
 }
 
 impl Workspace {
@@ -502,7 +506,15 @@ impl Workspace {
             observer: WorkspaceObserver::default(),
             pinned: None,
             search_slots: Arc::new(crate::foreground::search_slots().clone()),
+            assert_read_path: None,
         }
+    }
+
+    fn check_read_path(&self, canonical: &Path) -> Result<(), ToolError> {
+        if let Some(fence) = &self.assert_read_path {
+            fence(canonical).map_err(err)?;
+        }
+        Ok(())
     }
 
     fn before_commit(&self, signal: Option<&AbortSignal>, message: &str) -> Result<(), ToolError> {
@@ -637,6 +649,7 @@ fn read_parent_file(
         return Err(err(format!("Path \"{}\" resolves outside the workspace folder.", full.display())));
     }
     run.check("File read cancelled.")?;
+    ws.check_read_path(full)?;
     reject_environment_secret(root, full)?;
     let file = OpenOptions::new()
         .read(true)
@@ -654,6 +667,7 @@ fn read_parent_file(
         return Err(err(format!("Path \"{}\" resolves outside the workspace folder.", full.display())));
     }
     run.check("File read cancelled.")?;
+    ws.check_read_path(&verified)?;
     reject_environment_secret(root, &verified)?;
     let named = fs::metadata(&verified).map_err(|e| io_err(&e))?;
     if named.dev() != meta.dev() || named.ino() != meta.ino() {
@@ -1195,6 +1209,7 @@ fn parent_directory_entries(
         return Err(err(format!("Path \"{}\" resolves outside the workspace folder.", full.display())));
     }
     run.check("Directory traversal cancelled.")?;
+    ws.check_read_path(&before_real)?;
     let before = fs::metadata(&before_real).map_err(|e| io_err(&e))?;
     if !before.is_dir() {
         return Err(err("The requested path is not a directory."));
@@ -1210,6 +1225,7 @@ fn parent_directory_entries(
         return Err(err(format!("Path \"{}\" resolves outside the workspace folder.", full.display())));
     }
     run.check("Directory traversal cancelled.")?;
+    ws.check_read_path(&after_real)?;
     let after = fs::metadata(&after_real).map_err(|e| io_err(&e))?;
     if before_real != after_real || !after.is_dir() || before.dev() != after.dev() || before.ino() != after.ino() {
         return Err(err("Directory changed while opening."));
@@ -1231,6 +1247,16 @@ fn parent_directory_entries(
             hook(&full.join(&name));
         }
         run.check("Directory traversal cancelled.")?;
+        if ws.assert_read_path.is_some() {
+            let entry_ok = fs::canonicalize(full.join(&name))
+                .ok()
+                .filter(|canonical| inside_root(&root, canonical))
+                .is_some_and(|canonical| ws.check_read_path(&canonical).is_ok());
+            if !entry_ok {
+                run.check("Directory traversal cancelled.")?;
+                continue;
+            }
+        }
         let kind = entry.file_type().map_err(|e| io_err(&e))?;
         entries.push(DirectoryEntry { name, directory: kind.is_dir(), file: kind.is_file(), link: kind.is_symlink() });
     }
@@ -1485,6 +1511,9 @@ impl GlobWalk<'_> {
             return;
         }
         let Ok((_, canonical)) = self.ws.resolve_existing(supplied) else { return };
+        if self.ws.check_read_path(&canonical).is_err() {
+            return;
+        }
         if is_environment_secret_path(&relative(&self.root, &canonical)) || is_environment_secret_path(supplied) {
             return;
         }
@@ -1926,6 +1955,8 @@ pub struct CodingToolsOptions {
     pub foreground_reads: Option<Arc<ForegroundReadOperations>>,
     /// Test seam: the search matcher capacity (defaults to the process-wide one).
     pub search_slots: Option<Arc<SearchSlots>>,
+    /// Caller's canonical read fence (`CodingToolOptions.assertReadPath`).
+    pub assert_read_path: Option<AssertReadPath>,
 }
 
 /// What a leftover handoff answered: a line for the tool result and whether a job now owns them.
@@ -1987,6 +2018,7 @@ impl CodingToolsOptions {
             leftovers: None,
             foreground_reads: None,
             search_slots: None,
+            assert_read_path: None,
         }
     }
 }
@@ -2158,6 +2190,7 @@ fn build_tools_at(workspace: Workspace, options: CodingToolsOptions) -> Vec<Tool
     workspace.observer = options.observer.clone();
     workspace.search_slots =
         options.search_slots.clone().unwrap_or_else(|| Arc::new(crate::foreground::search_slots().clone()));
+    workspace.assert_read_path = options.assert_read_path.clone();
     let pool = options.foreground_reads.clone().unwrap_or_else(|| Arc::new(foreground_reads().clone()));
     let ws = Arc::new(workspace);
     let bind =

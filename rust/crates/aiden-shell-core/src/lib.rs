@@ -17,6 +17,7 @@ pub mod command_palette_results;
 pub mod dock_badge;
 pub mod dock_icon;
 pub mod drafts;
+pub mod environment_panel;
 pub mod focus;
 pub mod history;
 pub mod inbox;

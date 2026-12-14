@@ -2208,7 +2208,7 @@ test("Rust workspace CI keeps every blocking gate on Linux and macOS", async () 
   }
 
   const parity = commands(jobs["rust-parity"]).join("\n");
-  assert.match(parity, /cargo xtask parity check --strict --milestone v0\.3/u);
+  assert.match(parity, /cargo xtask parity check --strict --milestone v0\.4/u);
   const staticChecks = commands(jobs["rust-static"]).join("\n");
   for (const command of [
     "cargo fmt --all --check",

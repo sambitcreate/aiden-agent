@@ -1,0 +1,232 @@
+//! CEF 156.4.0 runtime initialization with background-network/telemetry lockdown
+//! (ported from opencode-rune, MIT).
+
+use std::sync::mpsc::Sender;
+
+use cef::rc::Rc as _;
+use cef::{
+    App, BrowserProcessHandler, CefString, CommandLine, ImplApp, ImplBrowserProcessHandler, ImplCommandLine, Settings,
+    WrapApp, WrapBrowserProcessHandler, sys, wrap_app, wrap_browser_process_handler,
+};
+
+use crate::profile::Profile;
+
+pub struct CefRuntime {
+    pub profile: Profile,
+    #[cfg(target_os = "macos")]
+    _loader: cef::library_loader::LibraryLoader,
+}
+
+impl CefRuntime {
+    pub fn initialize(profile: Profile, pump: Sender<i64>) -> Self {
+        #[cfg(target_os = "macos")]
+        crate::mac_app::ensure_ns_application();
+
+        #[cfg(target_os = "macos")]
+        let loader = {
+            let exe = std::env::current_exe().expect("current_exe");
+            let loader = cef::library_loader::LibraryLoader::new(&exe, false);
+            assert!(loader.load(), "failed to load Chromium Embedded Framework");
+            loader
+        };
+
+        let _ = cef::api_hash(sys::CEF_API_VERSION_LAST, 0);
+
+        #[cfg(unix)]
+        let exe_str = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .unwrap_or_else(|| "aiden-browser-engine".into());
+        #[cfg(unix)]
+        let c_exe = std::ffi::CString::new(exe_str).expect("exe cstring");
+        #[cfg(unix)]
+        let argv = [c_exe.as_ptr()];
+        #[cfg(unix)]
+        let main_args = cef::MainArgs { argc: 1, argv: argv.as_ptr() as *mut *mut _ };
+        #[cfg(not(unix))]
+        let main_args = cef::args::Args::new().as_main_args().clone();
+
+        #[cfg(target_os = "linux")]
+        let browser_subprocess_path = std::env::current_exe()
+            .ok()
+            .map(|exe| exe.with_file_name(format!("aiden-browser-engine-helper{}", std::env::consts::EXE_SUFFIX)))
+            .map(|helper| CefString::from(helper.to_string_lossy().as_ref()))
+            .unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        let browser_subprocess_path = CefString::default();
+
+        let mut app = AidenCefApp::new(pump, host_resolver_rules());
+        let settings = Settings {
+            browser_subprocess_path,
+            windowless_rendering_enabled: 1,
+            external_message_pump: 1,
+            no_sandbox: if cfg!(target_os = "linux") { 1 } else { 0 },
+            root_cache_path: CefString::from(profile.root.to_string_lossy().as_ref()),
+            cache_path: CefString::from(profile.cache.to_string_lossy().as_ref()),
+            persist_session_cookies: i32::from(!profile.temporary),
+            log_severity: sys::cef_log_severity_t::LOGSEVERITY_ERROR.into(),
+            log_file: CefString::from(profile.root.join("debug.log").to_string_lossy().as_ref()),
+            #[cfg(target_os = "macos")]
+            keychain_service_name: CefString::from("Aiden Browser Safe Storage"),
+            #[cfg(target_os = "macos")]
+            keychain_account_name: CefString::from("Aiden Browser"),
+            ..Default::default()
+        };
+
+        let ok = cef::initialize(Some(&main_args), Some(&settings), Some(&mut app), std::ptr::null_mut());
+        assert_eq!(ok, 1, "cef::initialize failed");
+
+        Self {
+            profile,
+            #[cfg(target_os = "macos")]
+            _loader: loader,
+        }
+    }
+}
+
+impl Drop for CefRuntime {
+    fn drop(&mut self) {
+        cef::shutdown();
+        if self.profile.temporary {
+            std::fs::remove_dir_all(&self.profile.root).ok();
+        }
+    }
+}
+
+/// NOTE O-browser9: the one Chromium switch the engine forwards from its own command line, a
+/// test's loopback `--host-resolver-rules=…` map (CEF gets only argv[0] on Unix).
+fn host_resolver_rules() -> Option<String> {
+    std::env::args().find_map(|a| a.strip_prefix("--host-resolver-rules=").map(str::to_owned)).filter(|r| !r.is_empty())
+}
+
+wrap_app! {
+    struct AidenCefApp {
+        pump: Sender<i64>,
+        host_rules: Option<String>,
+    }
+
+    impl App {
+        fn on_before_command_line_processing(
+            &self,
+            process_type: Option<&cef::CefStringUtf16>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let Some(cmd) = command_line else { return };
+            let is_browser = process_type.is_none_or(|p| p.to_string().is_empty());
+            if is_browser {
+                for sw in [
+                    "remote-debugging-port",
+                    "disable-web-security",
+                    "allow-file-access-from-files",
+                    "ignore-certificate-errors",
+                    "component-updater",
+                    "enable-features",
+                    "variations-server-url",
+                ] {
+                    cmd.remove_switch(Some(&sw.into()));
+                }
+            }
+            if is_browser && let Some(rules) = &self.host_rules {
+                cmd.append_switch_with_value(Some(&"host-resolver-rules".into()), Some(&rules.as_str().into()));
+                // The map only governs hosts Chromium resolves itself: a system proxy (or PAC)
+                // would resolve the real host on its side, so a mapped engine never uses one.
+                cmd.append_switch(Some(&"no-proxy-server".into()));
+            }
+            cmd.append_switch(Some(&"disable-extensions".into()));
+            cmd.append_switch(Some(&"disable-component-extensions-with-background-pages".into()));
+            cmd.append_switch(Some(&"disable-chrome-login-prompt".into()));
+            cmd.append_switch(Some(&"disable-popup-blocking".into()));
+            // NOTE O-browser14: a navigation to the URL a pending navigation is already loading
+            // starts it again (Electron's `loadURL`, which TS's same-URL replacement relies on);
+            // CEF 156 otherwise drops such a browser-initiated duplicate (`IgnoreDuplicateNavs`).
+            if is_browser {
+                cmd.append_switch_with_value(Some(&"disable-features".into()), Some(&"IgnoreDuplicateNavs".into()));
+            }
+            #[cfg(target_os = "macos")]
+            if crate::mac_app::cookie_key() == crate::mac_app::CookieKey::Mock {
+                cmd.append_switch(Some(&"use-mock-keychain".into()));
+            }
+            #[cfg(target_os = "linux")]
+            cmd.append_switch_with_value(Some(&"password-store".into()), Some(&"basic".into()));
+            cmd.append_switch(Some(&"no-startup-window".into()));
+            cmd.append_switch(Some(&"noerrdialogs".into()));
+            cmd.append_switch(Some(&"hide-crash-restore-bubble".into()));
+            cmd.append_switch(Some(&"disable-component-update".into()));
+            cmd.append_switch(Some(&"disable-background-networking".into()));
+            cmd.append_switch_with_value(
+                Some(&"component-updater".into()),
+                Some(&"url-source=http://127.0.0.1:9/".into()),
+            );
+            for sw in [
+                "disable-client-side-phishing-detection",
+                "safebrowsing-disable-auto-update",
+                "safebrowsing-disable-download-protection",
+                "disable-sync",
+                "disable-field-trial-config",
+                "disable-variations-seed-fetch",
+            ] {
+                cmd.append_switch(Some(&sw.into()));
+            }
+            cmd.append_switch_with_value(
+                Some(&"autoplay-policy".into()),
+                Some(&"no-user-gesture-required".into()),
+            );
+            cmd.append_switch_with_value(
+                Some(&"disable-blink-features".into()),
+                Some(&"BackgroundFetch,PeriodicBackgroundSync,WebShare".into()),
+            );
+            const DISABLED_NET_FEATURES: [&str; 20] = [
+                "MediaRouter",
+                "DialMediaRouteProvider",
+                "CastMediaRouteProvider",
+                "WebRtcHideLocalIpsWithMdns",
+                "ConnectionAllowlists",
+                "AutofillServerCommunication",
+                "NetworkTimeServiceQuerying",
+                "AimEnabled",
+                "SafeBrowsingHashPrefixRealTimeLookups",
+                "ExtensionTelemetry",
+                "PasswordLeakDetection",
+                "AutofillEnableAccountWalletStorage",
+                "BrowsingTopics",
+                "Fledge",
+                "AdInterestGroupAPI",
+                "ConversionMeasurement",
+                "SharedStorageAPI",
+                "PrivateStateTokens",
+                "OptimizationHints",
+                "OptimizationHintsFetching",
+            ];
+            let existing = CefString::from(&cmd.switch_value(Some(&"disable-features".into()))).to_string();
+            cmd.remove_switch(Some(&"disable-features".into()));
+            let mut features: Vec<&str> = existing.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            for feat in DISABLED_NET_FEATURES {
+                if !features.contains(&feat) {
+                    features.push(feat);
+                }
+            }
+            let merged = features.join(",");
+            cmd.append_switch_with_value(Some(&"disable-features".into()), Some(&merged.as_str().into()));
+            cmd.append_switch_with_value(
+                Some(&"force-webrtc-ip-handling-policy".into()),
+                Some(&"disable_non_proxied_udp".into()),
+            );
+        }
+
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(AidenBrowserProcessHandler::new(self.pump.clone()))
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct AidenBrowserProcessHandler {
+        pump: Sender<i64>,
+    }
+
+    impl BrowserProcessHandler {
+        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            self.pump.send(delay_ms).ok();
+        }
+    }
+}

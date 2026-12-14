@@ -22,6 +22,8 @@ fn terminal_opened_lines(app: &AppHarness) -> usize {
 /// ts: the desktop binding connects shared services to the analytics service
 #[test]
 fn the_desktop_binding_connects_shared_services_to_the_analytics_service() {
+    // The reporter is one per process; no other harness may launch (and replace it) meanwhile.
+    let _seams = aiden_e2e::hold_process_seams();
     // Nothing is connected until the service exists: a report before launch goes nowhere.
     aiden_analytics::report::set_analytics_reporter(None, None);
     aiden_analytics::report::report_analytics_event("terminal_opened", None);

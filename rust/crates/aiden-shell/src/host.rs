@@ -2,7 +2,7 @@
 //! [`ChatTopBarHost`] (the open chat's header), plus the shell's own UI state ([`ShellUi`]),
 //! which the app keeps and hands back through [`ShellUiAccess`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use aiden_shared::chat_row_state::ChatRowState;
@@ -60,6 +60,51 @@ pub struct SidebarChat {
     pub run_started_at: Option<f64>,
     /// Pin / Done / Snooze triage entry for this chat.
     pub triage: Option<aiden_shell_core::inbox::ChatTriageEntry>,
+    /// A paired computer's chat (TS `RemoteSidebarChat`): its `id` is the host-qualified key.
+    pub remote: Option<SidebarRemoteChatRef>,
+}
+
+/// Where a paired computer's sidebar chat lives (TS `RemoteSidebarChat`'s host parts).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SidebarRemoteChatRef {
+    pub host_id: String,
+    pub host_label: String,
+    pub chat_id: String,
+    /// The host is not connected: the row is last-known (TS `stale`).
+    pub stale: bool,
+}
+
+/// A workspace that lives on a paired computer (TS `RemoteSidebarProject`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SidebarRemoteProject {
+    /// Host-qualified project key.
+    pub key: String,
+    pub name: String,
+    pub search_text: Option<String>,
+    pub created_at: Option<f64>,
+    pub last_activity_at: Option<f64>,
+    pub host_id: String,
+    pub host_label: String,
+    pub workspace_id: String,
+    pub branch_name: Option<String>,
+    pub stale: bool,
+}
+
+/// Paired computers' rows, combined with this computer's under the machine filter and the
+/// cross-machine grouping (TS `combineSidebarRows`): the outline organizes them with the local
+/// rows through the same `organizeSidebar`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SidebarRemoteRows {
+    /// Whether this computer's projects and chats show under the machine filter.
+    pub show_local: bool,
+    /// Groups whose primary is a paired computer's project, in combine order.
+    pub projects: Vec<SidebarRemoteProject>,
+    /// Paired computers' chats (`remote` set), with merged groups' project keys applied.
+    pub chats: Vec<SidebarChat>,
+    /// The machines a merged group spans, by project key (TS `projectEntryMachineLabels`).
+    pub machine_labels: BTreeMap<String, Vec<String>>,
+    /// The open remote chat's host-qualified key.
+    pub open_key: Option<String>,
 }
 
 impl SidebarChat {
@@ -86,6 +131,7 @@ impl SidebarChat {
             attention_summary: None,
             run_started_at: None,
             triage: None,
+            remote: None,
         }
     }
 }
@@ -252,6 +298,7 @@ pub enum TopBarToolTab {
     Browser,
     Files,
     Context,
+    Subagents,
 }
 
 impl TopBarToolTab {
@@ -261,6 +308,7 @@ impl TopBarToolTab {
             Self::Browser => "browser",
             Self::Files => "files",
             Self::Context => "context",
+            Self::Subagents => "subagents",
         }
     }
 
@@ -270,6 +318,7 @@ impl TopBarToolTab {
             Self::Browser => "Browser",
             Self::Files => "Files",
             Self::Context => "Context",
+            Self::Subagents => "Subagents",
         }
     }
 }
@@ -292,6 +341,9 @@ pub struct TopBarTools {
     /// While `git_busy` is true and `git_dimmed` is false, workspace tool clicks are refused
     /// immediately without visually dimming the buttons.
     pub git_dimmed: bool,
+    /// True when the Subagents capability is on (`AIDEN_SUBAGENTS_ENABLED != "0"`).
+    /// Offers the "Subagents" item inside "More workspace tools" without adding any running count to the toolbar.
+    pub subagents_enabled: bool,
 }
 
 /// Which menu is open (one at a time, as Radix's modal menus behave).
@@ -355,6 +407,11 @@ pub struct ShellUi {
     pub expanded: BTreeSet<String>,
     /// Workspace ids whose Show n more was pressed.
     pub revealed: BTreeSet<String>,
+    /// Paired computers' project keys the person expanded; kept in memory only
+    /// (TS `expandedRemoteKeys`).
+    pub expanded_remote: BTreeSet<String>,
+    /// Paired computers' project keys whose Show n more was pressed (TS `revealedRemoteKeys`).
+    pub revealed_remote: BTreeSet<String>,
     pub selection: RangeSelection,
     pub roving: RovingState,
     pub recovery: FocusRecovery,
@@ -437,6 +494,8 @@ impl ShellUi {
             project_order: Vec::new(),
             expanded: BTreeSet::new(),
             revealed: BTreeSet::new(),
+            expanded_remote: BTreeSet::new(),
+            revealed_remote: BTreeSet::new(),
             selection: RangeSelection::new(),
             roving: RovingState::new(),
             recovery: FocusRecovery::new(),
@@ -606,6 +665,23 @@ pub trait SidebarHost: ShellUiAccess {
     }
     /// "Delete worktree…" chosen in a managed worktree's ••• menu (opens the confirmation).
     fn delete_worktree_requested(&mut self, _workspace_id: &str, _tx: &mut Tx) {}
+    /// NOTE(G-peers): paired-computer host status / groups section shown below PrimaryNav.
+    fn peer_hosts_section(&self) -> Option<rune::El> {
+        None
+    }
+    /// NOTE(G-peers): `RemoteConnectionPopover` rendered beside the footer Settings row.
+    fn remote_connection_accessory(&self) -> Option<rune::El> {
+        None
+    }
+    /// NOTE(O-peers7): paired computers' rows for the outline (TS `usePeerHostSidebar` +
+    /// `remoteSidebarRows` + `combineSidebarRows`). `None` when no computer is paired.
+    fn remote_sidebar(&self) -> Option<&SidebarRemoteRows> {
+        None
+    }
+    /// Opens a paired computer's chat (`/host/$hostId/chat/$chatId`).
+    fn open_remote_chat(&mut self, _host_id: &str, _chat_id: &str, _tx: &mut Tx) {}
+    /// New chat on a paired computer, in one of its workspaces (`/host/$hostId/new`).
+    fn new_remote_chat(&mut self, _host_id: &str, _workspace_id: Option<&str>, _tx: &mut Tx) {}
 }
 
 /// The open chat's header data and actions.
@@ -652,6 +728,12 @@ pub trait ChatTopBarHost: ShellUiAccess {
     }
     /// Navigates back to the fork's source chat.
     fn open_fork_source(&mut self, _source_chat_id: &str, _tx: &mut Tx) {}
+    /// Started-by-chat lineage of the open chat: `(lead_chat_id, lead_title)`.
+    fn started_by_chat(&self) -> Option<(String, String)> {
+        None
+    }
+    /// Navigates back to the lead chat that started this one.
+    fn open_started_by_chat(&mut self, _lead_chat_id: &str, _tx: &mut Tx) {}
     /// When `Some`, the workspace chip with a folder becomes an interactive menu button.
     fn workspace_chip_menu_info(&self) -> Option<WorkspaceChipMenuInfo> {
         None

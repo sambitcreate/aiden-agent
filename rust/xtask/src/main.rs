@@ -17,7 +17,7 @@ use aiden_xtask::update_model_capabilities::{
 use aiden_xtask::{aiden_rules, arch, ledger, runner, seed};
 
 /// The milestone `ci` gates on (master plan 8.1).
-const GATE_MILESTONE: &str = "v0.3";
+const GATE_MILESTONE: &str = "v0.4";
 
 /// Gate errors `ci` prints before pointing at `parity check --milestone`.
 const GATE_SUMMARY_LINES: usize = 50;
@@ -40,6 +40,7 @@ const USAGE: &str = "usage: cargo xtask <command>
   model-catalog-check --live <path> --bundled <path> --pi <version>
                                         compare the pinned Pi catalog's model ids with a saved
                                         live list (offline; never fetches)
+  build-browser-engine [--release]      build and bundle the CEF 156.4.0 Aiden Browser Engine sidecar
   ci                                    fmt, clippy, arch-check, aiden-rules, catalog check, parity
                                         check, tests, then the v0.1 milestone gate (fails until met)
 
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
         Some("aiden-rules") => aiden_rules_cmd(&repo, &args[1..]),
         Some("catalog") => catalog_cmd(&repo, &args[1..]),
         Some("model-catalog-check") => model_catalog_check_cmd(&args[1..]),
+        Some("build-browser-engine") => build_browser_engine_cmd(&repo, &args[1..]),
         Some("ci") => ci(&repo),
         _ => {
             eprintln!("{USAGE}");
@@ -366,9 +368,33 @@ fn cargo(repo: &Repo, args: &[&str]) -> Result<(), u8> {
     if status.success() { Ok(()) } else { Err(1) }
 }
 
+fn build_browser_engine_cmd(repo: &Repo, args: &[String]) -> Result<(), u8> {
+    let script = repo.rust().join("apps/aiden-browser-engine/scripts/bundle-macos.sh");
+    let mut cmd = Command::new("bash");
+    cmd.current_dir(repo.rust()).arg(&script);
+    if flag(args, "--release") {
+        cmd.env("AIDEN_BROWSER_ENGINE_PROFILE", "release");
+    }
+    let status = cmd.status().map_err(|e| fail(format!("build-browser-engine: {e}")))?;
+    if status.success() { Ok(()) } else { Err(1) }
+}
+
 fn ci(repo: &Repo) -> Result<(), u8> {
     cargo(repo, &["fmt", "--all", "--check"])?;
-    cargo(repo, &["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])?;
+    cargo(
+        repo,
+        &[
+            "clippy",
+            "--workspace",
+            "--exclude",
+            "aiden-browser-engine",
+            "--all-targets",
+            "--locked",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
     arch_check(repo)?;
     // The TS-tree source rules and the packaged models.dev snapshot (read from disk; no network).
     println!("+ xtask aiden-rules");

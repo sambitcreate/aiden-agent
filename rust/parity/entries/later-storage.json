@@ -504,7 +504,14 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
     "milestone": "v0.4",
-    "status": "pending",
-    "reason": "child_chats tool and started-chats UI; plan §10 v0.4 peers and delegation: \"subagents, child chats\"."
+    "status": "ported",
+    "reason": "child_chats tool and started-chats UI; plan §10 v0.4 peers and delegation: \"subagents, child chats\".",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/chats_that_run_chats.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
+      "sha256": "198d7245855b3f2cab1615380bed98a46dc95fef5460f4ef8a07e992e2c1257d"
+    }
   }
 ]

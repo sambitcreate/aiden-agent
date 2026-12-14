@@ -131,6 +131,19 @@
                               ]
                             },
                             {
+                              "role": "button",
+                              "name": "Subagents",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Subagents",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
                               "role": "generic",
                               "name": "",
                               "states": [],
@@ -242,6 +255,19 @@
                                 {
                                   "role": "StaticText",
                                   "name": "Scheduled tasks",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "button",
+                              "name": "Computer Use",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Computer Use",
                                   "states": [],
                                   "children": []
                                 }
@@ -831,6 +857,59 @@
                                       "name": "Show tool activity",
                                       "states": [],
                                       "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "role": "group",
+                                  "name": "Open chat links in",
+                                  "states": [],
+                                  "children": [
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Open chat links in",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "generic",
+                                      "name": "",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "StaticText",
+                                          "name": "Local dev servers always open in Aiden. ⌘-click a link to open it in the other browser.",
+                                          "states": [],
+                                          "children": []
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "role": "combobox",
+                                      "name": "Open chat links in",
+                                      "states": [],
+                                      "children": [
+                                        {
+                                          "role": "generic",
+                                          "name": "",
+                                          "states": [],
+                                          "children": [
+                                            {
+                                              "role": "StaticText",
+                                              "name": "Ask each time",
+                                              "states": [],
+                                              "children": []
+                                            }
+                                          ]
+                                        }
+                                      ]
                                     }
                                   ]
                                 },

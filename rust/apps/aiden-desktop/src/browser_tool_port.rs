@@ -1,0 +1,678 @@
+//! The desktop `BrowserToolPort` (`llm-client.ts` `port: { getState, command }`): the agent's
+//! browser tools reach the Environment browser through [`BrowserService`], bound to one workspace
+//! and chat. The CEF sidecar starts only when a command needs a page (an explicit tool call).
+
+use std::sync::Arc;
+
+use aiden_browser::chat_presentation::resolve_browser_show_chat_id;
+use aiden_browser::core_helpers::{
+    BROWSER_ACTION_INTERRUPTED, BrowserActionCheck, BrowserActionSource, browser_abort, browser_deadline,
+    browser_redact_preview_urls, browser_result, browser_url, redact_browser_data,
+};
+use aiden_browser::engine::{BrowserService, UserAction};
+use aiden_browser::files::BrowserFileService;
+use aiden_browser::page_actions;
+use aiden_browser::tools::{BrowserAbortSignal, BrowserToolCommandResult, BrowserToolPort};
+use aiden_browser::types::BrowserCommandResult;
+use aiden_browser::types::{BrowserAppearance, BrowserState, BrowserViewport, chat_browser_state};
+use async_trait::async_trait;
+use serde_json::Value;
+
+/// [`BrowserToolPort`] over the app's [`BrowserService`].
+pub struct DesktopBrowserToolPort {
+    service: Arc<BrowserService>,
+    files: Option<Arc<BrowserFileService>>,
+    workspace_id: String,
+    chat_id: String,
+}
+
+impl DesktopBrowserToolPort {
+    /// A port bound to `workspace_id` and `chat_id`.
+    pub fn new(
+        service: Arc<BrowserService>,
+        files: Option<Arc<BrowserFileService>>,
+        workspace_id: String,
+        chat_id: String,
+    ) -> Self {
+        Self { service, files, workspace_id, chat_id }
+    }
+
+    /// `browserService.getState(workspace.id, params.chatId)`: only this chat's own tabs and the
+    /// workspace's unowned ones, with the active tab re-picked from them (`chatBrowserState`), so
+    /// another chat's tab can't be listed, defaulted to or read.
+    fn state(&self) -> BrowserState {
+        chat_browser_state(&self.service.get_state(&self.workspace_id), Some(&self.chat_id))
+    }
+
+    fn result(&self, state: BrowserState, tab_id: Option<String>) -> BrowserToolCommandResult {
+        BrowserToolCommandResult { tab_id, ..BrowserToolCommandResult::state(state) }
+    }
+}
+
+fn str_of<'a>(command: &'a Value, key: &str) -> Option<&'a str> {
+    command.get(key).and_then(Value::as_str)
+}
+
+/// Agent commands (`ACTIONS_AGENT`); anything else is the person's only.
+const ACTIONS_AGENT: [&str; 15] = [
+    "create",
+    "open_file",
+    "select",
+    "navigate",
+    "viewport",
+    "appearance",
+    "snapshot",
+    "click",
+    "type",
+    "press",
+    "scroll",
+    "evaluate",
+    "wait",
+    "record_start",
+    "record_stop",
+];
+
+/// The default `timeoutMs` a navigation or a file preview's first load waits for.
+const BROWSER_LOAD_TIMEOUT_MS: u64 = 15_000;
+
+impl DesktopBrowserToolPort {
+    /// `{ type: "show", presentationChatId: resolveBrowserShowChatId(chat, tab owner) }`.
+    fn emit_show(&self, tab_id: &str) {
+        let owner = self.state().tabs.into_iter().find(|t| t.id == tab_id).and_then(|t| t.presentation_chat_id);
+        let show_chat = resolve_browser_show_chat_id(Some(self.chat_id.as_str()), owner.as_deref()).map(str::to_owned);
+        self.service.emit_show(&self.workspace_id, tab_id, show_chat);
+    }
+
+    fn redact(&self, text: &str) -> String {
+        self.files.as_ref().map_or_else(|| text.to_owned(), |files| files.redact_text(text))
+    }
+
+    /// `redactBrowserData(result)`: no preview capability token leaves the service in a result.
+    fn redact_result(&self, result: BrowserToolCommandResult) -> Result<BrowserToolCommandResult, String> {
+        let Some(files) = &self.files else { return Ok(result) };
+        let redact = |text: &str| files.redact_text(text);
+        let json = |value: Value| redact_browser_data(&value, &redact);
+        let to = |e: serde_json::Error| e.to_string();
+        let state = serde_json::from_value(json(serde_json::to_value(&result.state).map_err(to)?)).map_err(to)?;
+        let snapshot = match result.snapshot {
+            Some(snapshot) => {
+                // Paths are relative to the result object: `snapshot.image.data` stays as is.
+                let wrapped = json(serde_json::json!({ "snapshot": snapshot }));
+                Some(serde_json::from_value(wrapped["snapshot"].clone()).map_err(to)?)
+            }
+            None => None,
+        };
+        let recording = match result.recording {
+            Some(recording) => {
+                Some(serde_json::from_value(json(serde_json::to_value(recording).map_err(to)?)).map_err(to)?)
+            }
+            None => None,
+        };
+        Ok(BrowserToolCommandResult {
+            state,
+            tab_id: result.tab_id.map(|id| files.redact_text(&id)),
+            value: result.value.map(json),
+            snapshot,
+            recording,
+        })
+    }
+
+    /// `tab.queue.run(...)` for an agent page action: waits its turn behind earlier actions on the
+    /// tab, then runs `op` (a blocking engine call) off the async thread. A person's input, a
+    /// closed tab or the call's abort settles the action at once with the TS error.
+    async fn queued<T: Send + 'static>(
+        &self,
+        tab_id: &str,
+        signal: &BrowserAbortSignal,
+        deadline_ms: Option<u64>,
+        op: impl FnOnce(BrowserActionCheck) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let queue = self.service.action_queue(tab_id);
+        let (service, lease_tab) = (Arc::clone(&self.service), tab_id.to_owned());
+        queue
+            .run(BrowserActionSource::Agent, Some(signal.clone()), |check, interrupted| async move {
+                check()?;
+                // "Playwright actionability waits use animation frames, including user initiated
+                // automation. Acquire only after the action leaves the queue."
+                let _lease = service.acquire_background_lease(&lease_tab, Some(signal));
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let op_check = Arc::clone(&check);
+                std::thread::spawn(move || drop(tx.send(op(op_check))));
+                let mut rx = rx;
+                let work = async { (&mut rx).await.map_err(|_| "Browser action failed.".to_owned())? };
+                let work = async {
+                    match deadline_ms {
+                        Some(ms) => browser_deadline(work, ms, Some(signal)).await,
+                        None => {
+                            tokio::select! {
+                                res = work => res,
+                                () = signal.aborted() => Err(browser_abort(Some(signal)).err().unwrap_or_else(|| "Browser action cancelled.".to_owned())),
+                            }
+                        }
+                    }
+                };
+                let (outcome, settled) = tokio::select! {
+                    res = work => (res, true),
+                    () = interrupted.cancelled() => (Err(BROWSER_ACTION_INTERRUPTED.to_owned()), false),
+                };
+                // NOTE O-browser12: TS awaits the operation itself, whose interrupted dispatch
+                // still runs its `finally` cleanup (the up event, the agent cursor) before the
+                // command rejects. Give an interrupted action a moment to settle the same way.
+                if !settled {
+                    drop(tokio::time::timeout(std::time::Duration::from_millis(1_000), &mut rx).await);
+                }
+                outcome
+            })
+            .await
+    }
+
+    /// The agent's `open_file` once admitted (TS `case "open_file"` with `context.source ===
+    /// "agent"`): acquire the preview's lease, open or navigate the tab, and hand the lease to the
+    /// tab. `signal` is the call's signal joined with the workspace's acquisition controller, so
+    /// revoked agent access or a closed workspace stops it at every step, and a tab it already
+    /// created closes again (`catch { if (created) this.close(created) }`).
+    #[allow(clippy::too_many_arguments)]
+    async fn open_agent_file(
+        &self,
+        files: &Arc<BrowserFileService>,
+        ws: &str,
+        chat: &str,
+        path: &str,
+        prepared: Option<&aiden_browser::files::PreparedBrowserFile>,
+        assets: Option<&[String]>,
+        command: &Value,
+        existing: Option<String>,
+        timeout_ms: Option<u64>,
+        readiness_none: bool,
+        signal: &BrowserAbortSignal,
+    ) -> Result<BrowserCommandResult, String> {
+        let err = |e: aiden_browser::engine::BrowserEngineError| e.to_string();
+        let reservation = files.open(ws, path, prepared, assets, Some(signal)).await?;
+        if let Err(error) = browser_abort(Some(signal)) {
+            reservation.release();
+            return Err(error);
+        }
+        let url = reservation.url.clone();
+        let show = command.get("show").and_then(Value::as_bool).unwrap_or(true);
+        let deadline = timeout_ms.unwrap_or(BROWSER_LOAD_TIMEOUT_MS);
+        let service = Arc::clone(&self.service);
+        let creating = existing.is_none();
+        let (ws2, chat2, url2) = (ws.to_owned(), chat.to_owned(), url.clone());
+        let load = async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                drop(
+                    tx.send(match &existing {
+                        Some(id) => service.navigate_tab(&ws2, id, &url2).map_err(err),
+                        None => service
+                            .create_tab(UserAction::explicit(), &ws2, Some(&url2), None, Some(&chat2), show)
+                            .map_err(err),
+                    }),
+                );
+            });
+            rx.await.map_err(|_| "Browser action failed.".to_owned())?
+        };
+        let res = if readiness_none { load.await } else { browser_deadline(load, deadline, Some(signal)).await };
+        let res = res.and_then(|res| match browser_abort(Some(signal)) {
+            Ok(()) => Ok(res),
+            Err(error) => {
+                if creating && let Some(id) = &res.tab_id {
+                    drop(self.service.close_tab(ws, id));
+                }
+                Err(error)
+            }
+        });
+        if let Ok(BrowserCommandResult { tab_id: Some(id), .. }) = &res {
+            // The preview's lease follows the tab until it navigates away or closes.
+            files.commit_consumer(ws, id, &url);
+        }
+        // `finally { reservation?.release() }`: the tab's lease now keeps the origin.
+        reservation.release();
+        res
+    }
+
+    async fn run_command(
+        &self,
+        command: Value,
+        signal: &BrowserAbortSignal,
+        call_id: &str,
+    ) -> Result<BrowserToolCommandResult, String> {
+        browser_abort(Some(signal))?;
+        let action = str_of(&command, "action").ok_or("Invalid browser command.")?.to_owned();
+        if !self.state().agent_access_allowed {
+            return Err("Agent browser access is disabled in Browser settings.".to_owned());
+        }
+        if !ACTIONS_AGENT.contains(&action.as_str()) {
+            return Err("This browser command is available only to the user.".to_owned());
+        }
+        // `beforeEffect`: an approved page action runs only on the page the person approved.
+        check_browser_action_approval(&self.service, &self.chat_id, call_id, str_of(&command, "tabId"))?;
+        let ws = self.workspace_id.clone();
+        let chat = self.chat_id.clone();
+        let tab_id = str_of(&command, "tabId").map(str::to_owned);
+        let tab = || tab_id.clone().ok_or_else(|| "A browser tab is required.".to_owned());
+        let err = |e: aiden_browser::engine::BrowserEngineError| e.to_string();
+        let timeout_ms = command.get("timeoutMs").and_then(Value::as_u64);
+        let readiness_none = str_of(&command, "readiness") == Some("none");
+        match action.as_str() {
+            "create" => {
+                let show = command.get("show").and_then(Value::as_bool).unwrap_or(true);
+                let res = self
+                    .service
+                    .create_tab(UserAction::explicit(), &ws, str_of(&command, "url"), None, Some(&chat), show)
+                    .map_err(err)?;
+                if show && let Some(id) = &res.tab_id {
+                    self.emit_show(id);
+                }
+                Ok(self.result(res.state, res.tab_id))
+            }
+            "select" => {
+                let id = tab()?;
+                let res = self.service.select_tab(&ws, &id, Some(&chat)).map_err(err)?;
+                // `select` emits `show` for agents (never for a floating page).
+                self.emit_show(&id);
+                Ok(self.result(res.state, res.tab_id))
+            }
+            "navigate" => {
+                let id = tab()?;
+                let url = browser_url(str_of(&command, "url").ok_or("A browser URL is required.")?)?;
+                // NOTE O-browser14: the service's queued `navigate` command, which stops its own
+                // timed-out load and leaves a newer navigation alone.
+                let readiness = if readiness_none {
+                    aiden_browser::engine::NavigateReadiness::None
+                } else {
+                    aiden_browser::engine::NavigateReadiness::Load
+                };
+                let res = self
+                    .service
+                    .navigate_command(
+                        &ws,
+                        &id,
+                        &url,
+                        aiden_browser::engine::NavigateOptions {
+                            source: BrowserActionSource::Agent,
+                            readiness,
+                            timeout_ms: Some(timeout_ms.unwrap_or(BROWSER_LOAD_TIMEOUT_MS)),
+                            signal: Some(signal.clone()),
+                        },
+                    )
+                    .await?;
+                Ok(self.result(res.state, res.tab_id))
+            }
+            "open_file" => {
+                let files = self.files.as_ref().ok_or("Local previews are unavailable.")?;
+                let path = str_of(&command, "path").ok_or("A local document path is required.")?;
+                let assets: Option<Vec<String>> = command
+                    .get("assetPaths")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+                // `preparedFile` (llm-client.ts `browserFileApprovals`): the exact grant prepared
+                // when the call was reviewed, approved now if the person had to allow it.
+                let prepared = take_browser_file_approval(files, call_id);
+                if let Some(prepared) = prepared.as_ref().filter(|p| p.requires_approval) {
+                    files.approve(prepared)?;
+                }
+                // NOTE O-browser13: `agentFileAcquisitions`: turning agent access off or closing the
+                // workspace aborts this acquisition (`AbortSignal.any([controller.signal, signal])`).
+                let (acquisition_id, revoked) = self.service.begin_agent_file_acquisition(&ws);
+                let acquisition = revoked.any(signal);
+                let opened = self
+                    .open_agent_file(
+                        files,
+                        &ws,
+                        &chat,
+                        path,
+                        prepared.as_ref(),
+                        assets.as_deref(),
+                        &command,
+                        tab_id.clone(),
+                        timeout_ms,
+                        readiness_none,
+                        &acquisition,
+                    )
+                    .await;
+                self.service.end_agent_file_acquisition(&ws, acquisition_id);
+                let res = opened?;
+                Ok(self.result(res.state, res.tab_id))
+            }
+            "viewport" => {
+                let id = tab()?;
+                let viewport: BrowserViewport =
+                    serde_json::from_value(command.get("viewport").cloned().unwrap_or_default())
+                        .map_err(|e| e.to_string())?;
+                let service = Arc::clone(&self.service);
+                let (ws2, id2) = (ws.clone(), id.clone());
+                let state =
+                    self.queued(&id, signal, None, move |_| service.try_set_viewport(&ws2, &id2, viewport)).await?;
+                Ok(self.result(state, Some(id)))
+            }
+            "appearance" => {
+                let id = tab()?;
+                let appearance: BrowserAppearance =
+                    serde_json::from_value(command.get("appearance").cloned().unwrap_or_default())
+                        .map_err(|_| "Invalid browser appearance.".to_owned())?;
+                let service = Arc::clone(&self.service);
+                let (ws2, id2) = (ws.clone(), id.clone());
+                let res = self
+                    .queued(&id, signal, None, move |_| service.set_appearance(&ws2, &id2, appearance).map_err(err))
+                    .await?;
+                Ok(self.result(res.state, res.tab_id))
+            }
+            "snapshot" => {
+                let id = tab()?;
+                let include_image = command.get("includeImage").and_then(Value::as_bool).unwrap_or(false);
+                let service = Arc::clone(&self.service);
+                let (ws2, id2) = (ws.clone(), id.clone());
+                let snapshot = self
+                    .queued(&id, signal, None, move |_| service.snapshot_tab(&ws2, &id2, include_image).map_err(err))
+                    .await?;
+                // `browserRedactPreviewUrls(snapshot)`: nested accessibility and diagnostic URLs
+                // never carry a preview capability.
+                let snapshot = serde_json::from_value(browser_redact_preview_urls(
+                    &serde_json::to_value(&snapshot).map_err(|e| e.to_string())?,
+                ))
+                .map_err(|e: serde_json::Error| e.to_string())?;
+                Ok(BrowserToolCommandResult { snapshot: Some(snapshot), ..self.result(self.state(), Some(id)) })
+            }
+            "click" | "type" | "press" | "scroll" | "evaluate" | "wait" => {
+                let id = tab()?;
+                let mut params = command.clone();
+                if let Some(obj) = params.as_object_mut() {
+                    obj.remove("action");
+                    obj.remove("tabId");
+                }
+                let engine = self.service.engine();
+                let (id2, action2) = (id.clone(), action.clone());
+                // NOTE O-browser12: `press` is a trusted keyDown/keyUp pair like TS `press`, and an
+                // agent action shows (and always removes) the agent cursor.
+                let value = self
+                    .queued(&id, signal, None, move |check| {
+                        page_actions::run_page_action(&engine, &id2, &action2, params, &check, true)
+                    })
+                    .await?;
+                // `result.value = browserResult(...)`: an evaluate result over 256 KB fails the call.
+                let value =
+                    if action == "evaluate" { Some(browser_result(value.get("value").cloned())?) } else { None };
+                Ok(BrowserToolCommandResult { value, ..self.result(self.state(), Some(id)) })
+            }
+            "record_start" | "record_stop" => {
+                let id = tab()?;
+                let start = action == "record_start";
+                let service = Arc::clone(&self.service);
+                let (ws2, id2) = (ws.clone(), id.clone());
+                // NOTE O-browser13: `startRecording(tab, input.fps ?? defaults.recordingFps)`.
+                let fps = command.get("fps").and_then(Value::as_f64).map(|fps| fps.round().clamp(1.0, 60.0) as u32);
+                // NOTE Gate-rest2: `startRecording(tab, fps, signal)`: a cancelled start rejects.
+                let start_signal = signal.clone();
+                let (res, recording) = self
+                    .queued(&id, signal, None, move |_| {
+                        service.set_recording_with_signal(&ws2, &id2, start, fps, Some(&start_signal)).map_err(err)
+                    })
+                    .await?;
+                Ok(BrowserToolCommandResult { recording, ..self.result(res.state, res.tab_id) })
+            }
+            _ => Err("This browser command is available only to the user.".to_owned()),
+        }
+    }
+}
+
+#[async_trait]
+impl BrowserToolPort for DesktopBrowserToolPort {
+    async fn get_state(&self) -> Result<BrowserState, String> {
+        Ok(self.state())
+    }
+
+    /// `command()`: `runCommand`, with every error message and the result redacted of preview
+    /// capability tokens (`browserFileService.redactText`, `redactBrowserData`).
+    async fn command(
+        &self,
+        command: Value,
+        signal: &BrowserAbortSignal,
+        call_id: &str,
+    ) -> Result<BrowserToolCommandResult, String> {
+        match self.run_command(command, signal, call_id).await {
+            Ok(result) => self.redact_result(result),
+            Err(message) => Err(self.redact(&message)),
+        }
+    }
+}
+
+/// Registered browser services by chat-workspace map address.
+type ApprovalBrowsers = Vec<(usize, std::sync::Weak<BrowserService>)>;
+
+type ChatWorkspaces = std::sync::Mutex<std::collections::HashMap<String, (String, std::path::PathBuf)>>;
+
+/// Each app's browser service by its chat-workspace map, for approval admission (which sees only
+/// the config stores and that map). Keyed per app so several apps in one process (the e2e
+/// harness) never read each other's tabs.
+static APPROVAL_BROWSERS: std::sync::LazyLock<std::sync::Mutex<ApprovalBrowsers>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn workspaces_key(workspaces: &ChatWorkspaces) -> usize {
+    std::ptr::from_ref(workspaces) as usize
+}
+
+/// Register the app's browser service for its chat-workspace map ([`approval_target_url`],
+/// [`prepare_browser_action_approval`]).
+pub fn register_approval_browser(workspaces: &Arc<ChatWorkspaces>, service: &Arc<BrowserService>) {
+    let key = workspaces_key(workspaces);
+    let mut browsers = APPROVAL_BROWSERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    browsers.retain(|(other, weak)| *other != key && weak.strong_count() > 0);
+    browsers.push((key, Arc::downgrade(service)));
+}
+
+fn approval_browser(workspaces: &ChatWorkspaces) -> Option<Arc<BrowserService>> {
+    let key = workspaces_key(workspaces);
+    APPROVAL_BROWSERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(other, _)| *other == key)
+        .and_then(|(_, weak)| weak.upgrade())
+}
+
+fn service_key(service: &BrowserService) -> usize {
+    std::ptr::from_ref(service) as usize
+}
+
+/// Approved browser page actions by tool call id (`browserActionApprovals` in llm-client.ts): the
+/// pinned page identity and the arguments the person saw, per browser service.
+#[allow(clippy::type_complexity)]
+static ACTION_APPROVALS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<(usize, String, aiden_browser::policies::BrowserToolApproval, Value)>>,
+> = std::sync::LazyLock::new(Default::default);
+/// Bound on remembered approvals (a turn's calls finish long before this many more are asked).
+const MAX_ACTION_APPROVALS: usize = 256;
+
+/// `prepareBrowserToolApproval` at Ask time: pins the action's page (the explicit tab, else the
+/// chat workspace's active tab) so a reload, navigation or a person's input before Allow refuses
+/// it. Returns the card summary (the action + the page URL), or the reason to block the call.
+pub fn prepare_browser_action_approval(
+    workspaces: &ChatWorkspaces,
+    chat_id: &str,
+    tool_call_id: &str,
+    tool_name: &str,
+    args: &aiden_json::Object,
+) -> Result<String, String> {
+    let service = approval_browser(workspaces).ok_or("Browser approval target is unavailable.")?;
+    let workspace_id = workspaces
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(chat_id)
+        .map(|(id, _)| id.clone())
+        .ok_or("Browser approval target is unavailable.")?;
+    let args: Value = serde_json::from_str(&aiden_json::to_string(&aiden_json::Value::Object(args.clone())))
+        .map_err(|e| e.to_string())?;
+    let tab_id = args
+        .get("tabId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| chat_browser_state(&service.get_state(&workspace_id), Some(chat_id)).active_tab_id);
+    let Some(tab_id) = tab_id else {
+        return Err("No current browser tab is available. Call browser_open first.".to_owned());
+    };
+    let target = service.approval_target(&workspace_id, Some(&tab_id), Some(chat_id))?;
+    let approval =
+        aiden_browser::policies::prepare_browser_tool_approval(tool_name, &args, target).map_err(|e| e.to_string())?;
+    let summary = approval.summary.clone();
+    let mut pinned = args;
+    if let Some(obj) = pinned.as_object_mut() {
+        obj.insert("tabId".to_owned(), Value::String(approval.target.tab_id.clone()));
+    }
+    let mut pending = ACTION_APPROVALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = service_key(&service);
+    pending.retain(|(owner, id, _, _)| *owner != key || id != tool_call_id);
+    pending.push_back((key, tool_call_id.to_owned(), approval, pinned));
+    while pending.len() > MAX_ACTION_APPROVALS {
+        pending.pop_front();
+    }
+    Ok(summary)
+}
+
+/// Registered browser file services by chat-workspace map address (as [`APPROVAL_BROWSERS`]).
+static APPROVAL_FILES: std::sync::LazyLock<std::sync::Mutex<Vec<RegisteredFiles>>> =
+    std::sync::LazyLock::new(Default::default);
+/// A chat-workspace map address and its browser file service.
+type RegisteredFiles = (usize, std::sync::Weak<BrowserFileService>);
+
+/// Register the app's browser file service for its chat-workspace map
+/// ([`prepare_browser_file_approval`]).
+pub fn register_approval_files(workspaces: &Arc<ChatWorkspaces>, files: &Arc<BrowserFileService>) {
+    let key = workspaces_key(workspaces);
+    let mut all = APPROVAL_FILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(other, weak)| *other != key && weak.strong_count() > 0);
+    all.push((key, Arc::downgrade(files)));
+}
+
+/// Prepared local-file grants by tool call id (`browserFileApprovals` in llm-client.ts), per file
+/// service. Each is taken once, by the call it was prepared for.
+#[allow(clippy::type_complexity)]
+static FILE_APPROVALS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<(usize, String, aiden_browser::files::PreparedBrowserFile)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn take_browser_file_approval(
+    files: &BrowserFileService,
+    call_id: &str,
+) -> Option<aiden_browser::files::PreparedBrowserFile> {
+    let key = std::ptr::from_ref(files) as usize;
+    let mut pending = FILE_APPROVALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = pending.iter().position(|(owner, id, _)| *owner == key && id == call_id)?;
+    pending.remove(at).map(|(_, _, prepared)| prepared)
+}
+
+/// `browserFileService.prepare` when a `browser_open` / `browser_navigate` call names a local
+/// document: the exact document + asset grant is prepared and kept for that call. Returns the
+/// approval card summary when the document or an asset lies outside the workspace
+/// (`requiresApproval`), `None` when the call may run without asking, or the reason to block it
+/// ("Local preview access failed.").
+pub fn prepare_browser_file_approval(
+    workspaces: &ChatWorkspaces,
+    chat_id: &str,
+    tool_call_id: &str,
+    tool_name: &str,
+    args: &aiden_json::Object,
+) -> Result<Option<String>, String> {
+    let Some(file) = aiden_browser::tools::browser_local_file_request(tool_name, args)? else { return Ok(None) };
+    let Some(workspace_id) =
+        workspaces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat_id).map(|(id, _)| id.clone())
+    else {
+        return Ok(None);
+    };
+    let key = workspaces_key(workspaces);
+    let files = APPROVAL_FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(other, _)| *other == key)
+        .and_then(|(_, weak)| weak.upgrade());
+    let Some(files) = files else { return Ok(None) };
+    let prepared = files.prepare(&workspace_id, &file.path, file.asset_paths.as_deref(), None)?;
+    let summary = prepared.requires_approval.then(|| {
+        format!(
+            "Open this exact local document and its listed assets in Aiden's browser:\n{}",
+            prepared.display_paths.join("\n")
+        )
+    });
+    let owner = std::ptr::from_ref(files.as_ref()) as usize;
+    let mut pending = FILE_APPROVALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    pending.retain(|(o, id, _)| *o != owner || id != tool_call_id);
+    pending.push_back((owner, tool_call_id.to_owned(), prepared));
+    while pending.len() > MAX_ACTION_APPROVALS {
+        pending.pop_front();
+    }
+    Ok(summary)
+}
+
+/// `assertBrowserToolApproval` right before an approved call's effect: the page must still be the
+/// one approved (same tab, URL, document revision, no person took control) and the call must act
+/// on the approved tab. Calls that were never asked about pass.
+fn check_browser_action_approval(
+    service: &BrowserService,
+    chat_id: &str,
+    call_id: &str,
+    command_tab: Option<&str>,
+) -> Result<(), String> {
+    let approved = ACTION_APPROVALS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(owner, id, _, _)| *owner == service_key(service) && id == call_id)
+        .map(|(_, _, approval, args)| (approval.clone(), args.clone()));
+    let Some((approval, args)) = approved else { return Ok(()) };
+    let expired =
+        |reason: &str| aiden_browser::policies::BrowserApprovalExpiredError { reason: reason.to_owned() }.to_string();
+    if command_tab.is_some_and(|tab| tab != approval.target.tab_id) {
+        return Err(expired("tab changed"));
+    }
+    let current = service
+        .approval_target(&approval.target.workspace_id, Some(&approval.target.tab_id), Some(chat_id))
+        .map_err(|_| expired("invalid target"))?;
+    aiden_browser::policies::assert_browser_tool_approval(&approval, &approval.tool_name, &args, &current)
+        .map_err(|e| e.to_string())
+}
+
+/// The URL a browser approval card names: the explicit tab, else the chat workspace's active tab
+/// (`browserService.getApprovalTarget(workspaceId, tabId).url`).
+pub fn approval_target_url(workspaces: &ChatWorkspaces, chat_id: &str, tab_id: Option<&str>) -> Option<String> {
+    let service = approval_browser(workspaces)?;
+    let workspace_id =
+        workspaces.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat_id).map(|(id, _)| id.clone())?;
+    let state = chat_browser_state(&service.get_state(&workspace_id), Some(chat_id));
+    let tab_id = tab_id.map(str::to_owned).or(state.active_tab_id.clone())?;
+    state.tabs.into_iter().find(|t| t.id == tab_id).map(|t| t.url)
+}
+
+/// Each turn's browser discovery gateway by browser service and chat (`browserDiscovery`).
+#[allow(clippy::type_complexity)]
+static BROWSER_DISCOVERIES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(usize, String), Arc<aiden_browser::discovery::BrowserDiscovery>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Remember `chat_id`'s current turn's browser gateway (a newer turn replaces it).
+pub fn register_browser_discovery(
+    service: &Arc<BrowserService>,
+    chat_id: &str,
+    discovery: aiden_browser::discovery::BrowserDiscovery,
+) {
+    let mut map = BROWSER_DISCOVERIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    map.insert((service_key(service), chat_id.to_owned()), Arc::new(discovery));
+}
+
+/// `browserDiscovery.prepare(context)` for `chat_id`'s turn: discloses the browser tools (and
+/// their untrusted-page guidance) once its `browser` gateway succeeded or the journal holds it.
+pub fn prepare_browser_discovery(
+    service: &Arc<BrowserService>,
+    chat_id: &str,
+    context: aiden_agent_core::AgentContext,
+) -> aiden_agent_core::AgentContext {
+    let discovery = BROWSER_DISCOVERIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&(service_key(service), chat_id.to_owned()))
+        .cloned();
+    match discovery {
+        Some(discovery) => discovery.prepare(context),
+        None => context,
+    }
+}

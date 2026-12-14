@@ -330,6 +330,8 @@ async fn hostile_text_remains_quoted_aggregate_bytes_remain_bounded_and_capacity
         provider_id: None,
         model_id: None,
         retains_system_updates: false,
+        context_prompt_sections: Default::default(),
+        deferred_tools: Vec::new(),
     };
     let err = assert_generation_context_capacity(&cap_opts).unwrap_err();
     assert!(err.contains("too small"), "{err}");
@@ -401,6 +403,8 @@ async fn context_meter_estimate_prices_the_same_agents_md_block_the_runtime_appe
             provider_id: None,
             model_id: None,
             retains_system_updates: false,
+            context_prompt_sections: Default::default(),
+            deferred_tools: Vec::new(),
         },
     );
     let with_instr = project_next_context_usage(
@@ -414,6 +418,8 @@ async fn context_meter_estimate_prices_the_same_agents_md_block_the_runtime_appe
             provider_id: None,
             model_id: None,
             retains_system_updates: false,
+            context_prompt_sections: Default::default(),
+            deferred_tools: Vec::new(),
         },
     );
     assert!(with_instr.static_tokens > host_only.static_tokens + 1_000.0);
@@ -591,6 +597,8 @@ async fn remembered_profiles_never_re_read_a_workspace_whose_path_or_permission_
         provider_id: None,
         model_id: None,
         retains_system_updates: false,
+        context_prompt_sections: Default::default(),
+        deferred_tools: Vec::new(),
     };
     let reads: Arc<Mutex<Vec<String>>> = Arc::default();
     let r_cb = reads.clone();
@@ -680,6 +688,8 @@ fn next_request_options_apply_the_selected_models_tool_policy_to_a_tool_bearing_
         provider_id: None,
         model_id: None,
         retains_system_updates: false,
+        context_prompt_sections: Default::default(),
+        deferred_tools: Vec::new(),
     };
     let sel = ContextProfileRequest {
         provider_id: "custom".to_owned(),
@@ -731,6 +741,8 @@ async fn a_profile_captured_under_one_tool_policy_is_not_reused_after_the_policy
         provider_id: None,
         model_id: None,
         retains_system_updates: false,
+        context_prompt_sections: Default::default(),
+        deferred_tools: Vec::new(),
     };
     let disabled = create_generation_context_profile(
         GenerationContextOptions { tools: Vec::new(), ..ambient.clone() },
@@ -775,6 +787,8 @@ async fn initial_and_refreshed_agents_instructions_retain_a_captured_large_compa
         provider_id: None,
         model_id: None,
         retains_system_updates: false,
+        context_prompt_sections: Default::default(),
+        deferred_tools: Vec::new(),
     };
     update_generation_context_options(&mut captured, &host_context("HOST")).unwrap();
     assert_eq!(captured.system_prompt, "HOST");
@@ -790,6 +804,8 @@ async fn initial_and_refreshed_agents_instructions_retain_a_captured_large_compa
         provider_id: None,
         model_id: None,
         retains_system_updates: false,
+        context_prompt_sections: Default::default(),
+        deferred_tools: Vec::new(),
     };
     update_generation_context_options(&mut defaults, &prepared).unwrap();
     assert!(defaults.system_prompt.contains("guidance"));

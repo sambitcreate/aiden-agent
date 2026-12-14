@@ -28,6 +28,8 @@ aiden-composer-core.workspace = true
 aiden-composio.workspace = true
 aiden-goals.workspace = true
 aiden-hooks.workspace = true
+# NOTE Gate-misc: `chatTurnToolRefusal` / `chatTurnArgsToolRefusal` for unattended turns.
+aiden-extensions.workspace = true
 # NOTE S-final3: `connector_added` from the save service (`mcp-server-save.ts` reportConnectorAdded).
 aiden-analytics.workspace = true
 serde.workspace = true
@@ -40,6 +42,9 @@ async-trait.workspace = true
 thiserror.workspace = true
 # The title request's first image (chat-title-request.ts).
 base64.workspace = true
+# Child chats: call digest + completion request ids, and result_schema validation.
+sha2.workspace = true
+jsonschema.workspace = true
 
 [dev-dependencies]
 aiden-agent-testkit.workspace = true

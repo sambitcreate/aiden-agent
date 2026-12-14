@@ -209,28 +209,6 @@
       "commit": "bdb4b26c6",
       "sha256": "3c256c97a2322556d9630e6923696f327d89ad89cc8d8adf26bb7157702c4cf0"
     },
-    "excludedCases": [
-      {
-        "title": "a subagent snapshot reaches the projection only for its own generation",
-        "reason": "helper runs (chat:subagents) are not in v0.1",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "a helper's live conversation reaches only its own stream and folds into the projection",
-        "reason": "helper transcripts (chat:subagent-transcript) are not in v0.1",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "a handed-over helper conversation resumes from its seed and catches up on updates sent during the handoff",
-        "reason": "helper transcripts (chat:subagent-transcript) are not in v0.1",
-        "milestone": "v0.4"
-      },
-      {
-        "title": "native visuals ride the stream projection so a detached view keeps them",
-        "reason": "artifact and render_ui visuals (chat:artifact) are not in v0.1",
-        "milestone": "v0.4"
-      }
-    ],
     "reason": "all 7 v0.1 cases are ported and pass against aiden_transcript_core::live_reply::LiveReplyStream, now wired in aiden-desktop (turns/mod.rs + hosts/transcript.rs::live_timeline) consuming live GenerationEventBody::Timeline events from GenerationTimelineProjector. Helper runs, helper transcripts and artifact/native-visual channels stay v0.4."
   },
   {

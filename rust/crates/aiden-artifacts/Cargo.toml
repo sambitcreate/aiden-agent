@@ -1,0 +1,36 @@
+[package]
+name = "aiden-artifacts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Workspace artifacts: command template grammar, slot policy, data-shape/page-check, confined file reader, argv runner, store, runner, transfer, IPC handlers, view helpers, and workspace_artifact tool."
+
+[dependencies]
+aiden-agent-core.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-genui-core.workspace = true
+aiden-json.workspace = true
+aiden-shared.workspace = true
+aiden-tools.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+fancy-regex.workspace = true
+getrandom.workspace = true
+indexmap.workspace = true
+regex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

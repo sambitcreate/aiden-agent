@@ -23,6 +23,7 @@ pub mod hash;
 pub mod json_parse;
 pub mod models;
 pub mod options;
+pub mod prompt_cache_lifetimes;
 pub mod sse;
 pub mod streaming_json;
 pub mod transcript;

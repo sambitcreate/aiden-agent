@@ -5,6 +5,7 @@
 
 mod chat_append_commit;
 mod chat_application_service;
+mod chat_artifacts;
 mod chat_copy_contract;
 mod chat_deletion_cache;
 mod chat_deletion_gate;
@@ -29,6 +30,7 @@ mod image_placements;
 mod recent_chat_cache;
 mod staged_artifact_startup_recovery;
 mod startup_chat_reconciliation;
+mod subagent_phase3_contract;
 mod support;
 mod use_mark_chat_read;
 mod visual_snapshot_store;

@@ -40,6 +40,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod codemode;
+mod codemode_vm;
 pub mod cut_off;
 pub mod effects;
 pub mod harness;
@@ -51,6 +53,8 @@ pub mod ports;
 pub mod retry;
 pub mod session;
 pub mod side_by_side;
+pub mod side_call_prefix;
+pub mod tool_discovery;
 pub mod tool_loop_guard;
 pub mod verification;
 
@@ -70,10 +74,10 @@ pub use harness_contributions::{
     resolve_runtime_contribution_snapshot, snapshot_extension, snapshot_tool,
 };
 pub use ports::{
-    CompactionCheck, CompactionFailure, CompactionPort, CompletionRequest, ModelRuntimePort, ProviderHookStream,
-    ProviderPayloadCallback, ProviderPayloadContext, ProviderRequestContext, ProviderRequestOptions,
-    ProviderRequestPatch, ProviderResponseCallback, ProviderResponseContext, ProviderResponseSnapshot,
-    RuntimeExtension,
+    CompactionCheck, CompactionFailure, CompactionPort, CompletionRequest, ContinuationRequest, ModelRuntimePort,
+    ProviderHookStream, ProviderPayloadCallback, ProviderPayloadContext, ProviderRequestContext,
+    ProviderRequestOptions, ProviderRequestPatch, ProviderResponseCallback, ProviderResponseContext,
+    ProviderResponseSnapshot, RuntimeExtension,
 };
 pub use session::{
     CompactionAppend, ContextEntryProjector, ContextEntryProjectors, EFFECT_RECOVERY_MARKER, EffectRecoveryDescriber,

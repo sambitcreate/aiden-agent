@@ -175,3 +175,210 @@ fn hook_messages_reach_their_own_stream_as_text_never_as_a_status_and_junk_entri
     assert_eq!(messages.len(), 2);
     assert!(messages[1].encode_utf16().count() <= 500);
 }
+
+fn subagent_snapshot(generation_id: &str) -> Value {
+    json!({
+        "version": 1,
+        "runId": "run-1",
+        "groupId": "group-1",
+        "generationId": generation_id,
+        "childId": "child-1",
+        "chatId": "chat-1",
+        "workspaceId": "workspace-1",
+        "revision": 1,
+        "role": "scout",
+        "label": "Scout",
+        "taskPreview": "Look around.",
+        "state": "running",
+        "startedAt": 1_000,
+        "updatedAt": 1_100,
+        "modelId": "test-model",
+        "turns": 1,
+        "tools": 0,
+        "tokens": 100,
+        "warnings": [],
+    })
+}
+
+/// ts: a subagent snapshot reaches the projection only for its own generation
+#[test]
+fn a_subagent_snapshot_reaches_the_projection_only_for_its_own_generation() {
+    let clock = FakeClock::new(0);
+    let scope = StreamScope { chat_id: "chat-1".to_owned(), workspace_id: Some("workspace-1".to_owned()) };
+    let handlers = StreamHandlers { subagents: true, ..StreamHandlers::default() };
+    let (mut stream, _) = LiveReplyStream::subscribe("generation-1", scope, handlers, None, &[], &Parsers, &clock);
+    let own = subagent_snapshot("generation-1");
+    let mut received = Vec::new();
+    for ev in
+        emit(&mut stream, StreamChannel::Subagents, json!({ "streamId": "generation-1", "snapshot": own.clone() }))
+            .into_iter()
+            .chain(emit(
+                &mut stream,
+                StreamChannel::Subagents,
+                json!({ "streamId": "generation-1", "snapshot": subagent_snapshot("generation-2") }),
+            ))
+            .chain(emit(
+                &mut stream,
+                StreamChannel::Subagents,
+                json!({ "streamId": "generation-2", "snapshot": own.clone() }),
+            ))
+    {
+        if let StreamEvent::Subagents(snap) = ev {
+            received.push(snap);
+        }
+    }
+    assert_eq!(received, vec![own]);
+    let run_ids: Vec<&str> =
+        stream.projection().subagents.iter().filter_map(|s| s.get("runId").and_then(Value::as_str)).collect();
+    assert_eq!(run_ids, vec!["run-1"]);
+    stream.dispose();
+}
+
+/// ts: a helper's live conversation reaches only its own stream and folds into the projection
+#[test]
+fn a_helpers_live_conversation_reaches_only_its_own_stream_and_folds_into_the_projection() {
+    let clock = FakeClock::new(0);
+    let scope = StreamScope { chat_id: "chat-1".to_owned(), workspace_id: Some("workspace-1".to_owned()) };
+    let handlers = StreamHandlers { subagent_transcript: true, ..StreamHandlers::default() };
+    let (mut stream, _) = LiveReplyStream::subscribe("generation-1", scope, handlers, None, &[], &Parsers, &clock);
+    let first = json!({
+        "version": 1,
+        "runId": "run-1",
+        "baseRevision": 0,
+        "revision": 1,
+        "trimmed": false,
+        "entryCount": 1,
+        "changes": [{ "index": 0, "entry": { "kind": "task", "text": "Look." } }],
+    });
+    let second = json!({
+        "version": 1,
+        "runId": "run-1",
+        "baseRevision": 1,
+        "revision": 2,
+        "trimmed": false,
+        "entryCount": 2,
+        "changes": [{ "index": 1, "entry": { "kind": "message", "text": "Found it.", "steps": [], "startedAt": 1_000 } }],
+    });
+    let junk = json!({
+        "version": 1,
+        "runId": "run-1",
+        "baseRevision": 1,
+        "revision": 2,
+        "trimmed": false,
+        "entryCount": 2,
+        "changes": "junk",
+    });
+    let mut received = Vec::new();
+    for ev in emit(
+        &mut stream,
+        StreamChannel::SubagentTranscript,
+        json!({ "streamId": "generation-2", "update": first.clone() }),
+    )
+    .into_iter()
+    .chain(emit(&mut stream, StreamChannel::SubagentTranscript, json!({ "streamId": "generation-1", "update": first })))
+    .chain(emit(&mut stream, StreamChannel::SubagentTranscript, json!({ "streamId": "generation-1", "update": junk })))
+    .chain(emit(
+        &mut stream,
+        StreamChannel::SubagentTranscript,
+        json!({ "streamId": "generation-1", "update": second }),
+    )) {
+        if let StreamEvent::SubagentTranscript(update) = ev {
+            received.push(update.revision);
+        }
+    }
+    assert_eq!(received, vec![1, 2]);
+    let live = stream.projection().subagent_transcripts.get("run-1").expect("folded helper transcript");
+    assert_eq!(live.revision, 2);
+    let texts: Vec<&str> = live.changes.iter().map(|c| c.entry.text()).collect();
+    assert_eq!(texts, vec!["Look.", "Found it."]);
+    stream.dispose();
+}
+
+/// ts: a handed-over helper conversation resumes from its seed and catches up on updates sent during the handoff
+#[test]
+fn a_handed_over_helper_conversation_resumes_from_its_seed_and_catches_up_on_updates_sent_during_the_handoff() {
+    use aiden_transcript_core::live_reply::GenerationStreamBuffer;
+    let clock = FakeClock::new(0);
+    let first = json!({
+        "version": 1,
+        "runId": "run-1",
+        "baseRevision": 0,
+        "revision": 1,
+        "trimmed": false,
+        "entryCount": 1,
+        "changes": [{ "index": 0, "entry": { "kind": "task", "text": "Look." } }],
+    });
+    let second = json!({
+        "version": 1,
+        "runId": "run-1",
+        "baseRevision": 1,
+        "revision": 2,
+        "trimmed": false,
+        "entryCount": 2,
+        "changes": [{ "index": 1, "entry": { "kind": "message", "text": "Found it.", "steps": [], "startedAt": 1_000 } }],
+    });
+    let scope = StreamScope { chat_id: "chat-1".to_owned(), workspace_id: Some("workspace-1".to_owned()) };
+    let handlers = StreamHandlers { subagent_transcript: true, ..StreamHandlers::default() };
+    let (mut previous, _) =
+        LiveReplyStream::subscribe("generation-1", scope.clone(), handlers, None, &[], &Parsers, &clock);
+    emit(&mut previous, StreamChannel::SubagentTranscript, json!({ "streamId": "generation-1", "update": first }));
+    let seed = previous.projection().clone();
+    previous.dispose();
+
+    let mut buffer = GenerationStreamBuffer::new();
+    buffer.capture(StreamChannel::SubagentTranscript, json!({ "streamId": "generation-1", "update": second }));
+    let drained = buffer.drain();
+    let (mut stream, replayed) =
+        LiveReplyStream::subscribe("generation-1", scope, handlers, Some(seed), &drained, &Parsers, &clock);
+    let received: Vec<u64> = replayed
+        .into_iter()
+        .filter_map(|e| if let StreamEvent::SubagentTranscript(u) = e { Some(u.revision) } else { None })
+        .collect();
+    assert_eq!(received, vec![2]);
+    let live = stream.projection().subagent_transcripts.get("run-1").expect("resumed helper transcript");
+    assert_eq!(live.revision, 2);
+    let texts: Vec<&str> = live.changes.iter().map(|c| c.entry.text()).collect();
+    assert_eq!(texts, vec!["Look.", "Found it."]);
+    stream.dispose();
+}
+
+/// ts: native visuals ride the stream projection so a detached view keeps them
+#[test]
+fn native_visuals_ride_the_stream_projection_so_a_detached_view_keeps_them() {
+    let clock = FakeClock::new(0);
+    let scope = StreamScope { chat_id: "chat-1".to_owned(), workspace_id: None };
+    let handlers = StreamHandlers { artifact: true, ..StreamHandlers::default() };
+    let (mut stream, _) = LiveReplyStream::subscribe("generation-ui", scope, handlers, None, &[], &Parsers, &clock);
+    let visual = json!({
+        "version": 1,
+        "kind": "ui",
+        "id": "ui-1",
+        "toolCallId": "call-1",
+        "title": "Board",
+        "catalogVersion": 1,
+        "tree": { "t": "Visual", "k": "0" },
+        "fallbackText": "Board",
+    });
+    let mut revised = visual.clone();
+    revised.as_object_mut().unwrap().insert("fallbackText", json!("Revised"));
+    emit(
+        &mut stream,
+        StreamChannel::Artifact,
+        json!({ "streamId": "generation-ui", "event": { "version": 1, "operation": "ui", "visual": visual } }),
+    );
+    emit(
+        &mut stream,
+        StreamChannel::Artifact,
+        json!({ "streamId": "generation-ui", "event": { "version": 1, "operation": "ui", "visual": revised } }),
+    );
+    let fallbacks: Vec<&str> =
+        stream.projection().ui_visuals.iter().filter_map(|v| v.get("fallbackText").and_then(Value::as_str)).collect();
+    assert_eq!(fallbacks, vec!["Revised"]);
+    emit(
+        &mut stream,
+        StreamChannel::Artifact,
+        json!({ "streamId": "generation-ui", "event": { "version": 1, "operation": "reset" } }),
+    );
+    assert!(stream.projection().ui_visuals.is_empty());
+    stream.dispose();
+}

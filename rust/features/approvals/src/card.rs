@@ -87,11 +87,25 @@ pub fn approval_status_text(pending: &PendingApproval, pending_count: usize, req
 }
 
 fn decide<H: ApprovalsHost>(h: &mut H, decision: Decision, scope: Option<ToolApprovalScope>) {
-    let Some(id) = h.approvals().pending.as_ref().map(|p| p.approval_id.clone()) else { return };
+    let Some(pending) = h.approvals().pending.as_ref() else { return };
+    let id = pending.approval_id.clone();
+    let is_form_fill = matches!(
+        crate::form_fill::inspect_form_fill_approval(pending),
+        crate::form_fill::FormFillApprovalState::Valid(_)
+    );
+    let excluded: Vec<usize> = if is_form_fill && decision == Decision::Allow {
+        h.approvals().ui.form_fill_excluded.iter().copied().collect()
+    } else {
+        Vec::new()
+    };
     let reply = h.approvals_mut().reply.decide(&id, decision, scope);
     h.approvals_mut().ui.menu_open = false;
     if let Some(reply) = reply {
-        h.send_decision(&reply);
+        if is_form_fill && decision == Decision::Allow {
+            h.send_form_fill_decision(&reply, &excluded);
+        } else {
+            h.send_decision(&reply);
+        }
     }
 }
 
@@ -122,7 +136,7 @@ fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let state = h.approvals();
     let Some(pending) = &state.pending else { return false };
-    if !state.keyboard_shortcuts || state.reply.is_deciding() {
+    if !state.keyboard_shortcuts || state.reply.is_deciding() || host_blocks_shortcuts(h, pending) {
         return false;
     }
     let can_allow = pending.can_allow;
@@ -141,6 +155,11 @@ fn handle_key<H: ApprovalsHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ApprovalShortcut::Deny => decide(h, Decision::Deny, None),
     }
     true
+}
+
+fn host_blocks_shortcuts<H: ApprovalsHost>(h: &H, pending: &PendingApproval) -> bool {
+    crate::computer_use_access::is_computer_use_access_approval_details(pending.details.as_ref())
+        || h.approval_disabled_reason().is_some()
 }
 
 /// `ApprovalStatusLine`: an answered card, collapsed to one quiet line.
@@ -361,24 +380,41 @@ fn sr_only(e: El) -> El {
 }
 
 fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal, t: &Type) -> El {
+    if crate::computer_use_access::is_computer_use_access_approval_details(pending.details.as_ref()) {
+        return crate::computer_use_access::computer_use_access_card(host, pending, p, t);
+    }
     let state = host.approvals();
     let m = Motion::new(host.reduced_motion());
     let deciding = state.reply.is_deciding();
     let source = pending.source();
     let classifier = inspect_classifier(pending);
     let hook_proposal = crate::hook_proposal::inspect_hook_proposal(pending);
+    let form_fill = crate::form_fill::inspect_form_fill_approval(pending);
     let schedule = crate::schedule::parse_schedule_approval(pending);
+    let subagent = crate::subagent::inspect_subagent_approval(pending.details.as_ref());
     // NOTE R-sched-A2: a schedule approval that fails its boundary is blocked too.
     let malformed_privileged = matches!(classifier, ClassifierApproval::Malformed)
         || crate::schedule::schedule_approval_malformed(pending)
-        || matches!(hook_proposal, crate::hook_proposal::HookProposalApproval::Malformed);
+        || matches!(hook_proposal, crate::hook_proposal::HookProposalApproval::Malformed)
+        || matches!(form_fill, crate::form_fill::FormFillApprovalState::Malformed)
+        || matches!(subagent, crate::subagent::SubagentApprovalDetails::Malformed);
     let is_hook_proposal = matches!(hook_proposal, crate::hook_proposal::HookProposalApproval::Valid(_));
-    let can_allow = pending.can_allow && !malformed_privileged;
+    let is_form_fill = matches!(form_fill, crate::form_fill::FormFillApprovalState::Valid(_));
+    let can_allow = pending.can_allow && !malformed_privileged && pending.allow_elsewhere.is_none();
     let reviewable = can_allow || pending.allow_elsewhere.is_some();
-    let preview = if reviewable { pending.preview.as_ref() } else { None };
-    let command = if reviewable { approval_command(&source) } else { None };
+    let plain_approval = !malformed_privileged
+        && reviewable
+        && schedule.is_none()
+        && !matches!(classifier, ClassifierApproval::Valid(_))
+        && !subagent.is_specialized()
+        && !is_hook_proposal
+        && !is_form_fill;
+    let preview = if plain_approval { pending.preview.as_ref() } else { None };
+    let command = if plain_approval { approval_command(&source) } else { None };
     let headline = if malformed_privileged {
         "Invalid privileged approval blocked".to_owned()
+    } else if let Some(h) = subagent.headline() {
+        h
     } else if let crate::hook_proposal::HookProposalApproval::Valid(hp) = &hook_proposal {
         crate::hook_proposal::hook_proposal_headline(hp).to_owned()
     } else if let Some(s) = &schedule {
@@ -386,7 +422,18 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     } else {
         approval_headline(&source)
     };
-    let scopes = if can_allow && !is_hook_proposal { pending.remember_scopes() } else { Vec::new() };
+    let requested_by: Option<&str> =
+        subagent.child_label().or_else(|| (state.requester != "Aiden").then_some(state.requester.as_str()));
+    let card_label = match requested_by {
+        Some(who) => format!("Request from {who}: {headline}"),
+        None => headline.clone(),
+    };
+    // Specialized cards (hook proposals, form fill, subagent grants/shell/writes/mcp) are never remembered.
+    let scopes = if can_allow && !is_hook_proposal && !is_form_fill && !subagent.is_specialized() {
+        pending.remember_scopes()
+    } else {
+        Vec::new()
+    };
     let workspace_note = scopes.contains(&ToolApprovalScope::Workspace);
     let tinted = state.ui.arrival_until_ms.is_some_and(|until| until > host.now_ms());
     let fill = if tinted { p.popover.mix(p.status(Tone::Accent).ink, 0.12) } else { p.popover };
@@ -452,8 +499,18 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .fill(p.well)
     } else if let ClassifierApproval::Valid(payload) = &classifier {
         classifier_well::<H>(payload, state.ui.show_classifier_state, state.ui.show_classifier_questions, p, t)
+    } else if let crate::subagent::SubagentApprovalDetails::WorkspaceWrite(d) = &subagent {
+        crate::subagent::subagent_workspace_write_approval_view(d, p, t)
+    } else if let crate::subagent::SubagentApprovalDetails::McpMutation(d) = &subagent {
+        crate::subagent::subagent_mcp_mutation_approval_view(d, p, t)
+    } else if let crate::subagent::SubagentApprovalDetails::Shell(d) = &subagent {
+        crate::subagent::subagent_shell_approval_view(d, p, t)
+    } else if let crate::subagent::SubagentApprovalDetails::RunGrant(d) = &subagent {
+        crate::subagent::subagent_run_grant_approval_view(d, p, t)
     } else if let crate::hook_proposal::HookProposalApproval::Valid(hp) = &hook_proposal {
         crate::hook_proposal::hook_proposal_view(hp, p, t)
+    } else if let crate::form_fill::FormFillApprovalState::Valid(ff) = &form_fill {
+        crate::form_fill::form_fill_approval_view::<H>(ff, &state.ui.form_fill_excluded, p, t)
     } else if let Some(sched) = &schedule {
         crate::schedule::schedule_approval_view(sched, host.platform(), host.now_ms(), p, t)
     } else if let Some(ToolApprovalPreview::File { operation, path, lines, omitted_lines, .. }) = preview {
@@ -480,7 +537,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     let mut card = col()
         .key(CARD_KEY)
         .role("region")
-        .label(headline)
+        .label(card_label)
         .description(described_by(pending, preview, command.as_deref(), reviewable, workspace_note))
         .focusable(true)
         .focus_default(p)
@@ -503,9 +560,14 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         .child(head)
         .child(body)
         .child(
-            text(match &schedule {
-                Some(_) if !malformed_privileged => crate::schedule::schedule_approval_footer(host.platform()),
-                _ => approval_meta(preview, &state.requester),
+            text(if malformed_privileged {
+                MALFORMED_PRIVILEGED.to_owned()
+            } else if let Some(footer) = subagent.footer() {
+                footer.to_owned()
+            } else if schedule.is_some() {
+                crate::schedule::schedule_approval_footer(host.platform())
+            } else {
+                approval_meta(preview, &state.requester)
             })
             .key("approval-meta")
             .font(t.small)
@@ -548,7 +610,24 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
                 .mt(6.0),
         );
     }
-    card = card.child(actions(host, can_allow, &scopes, deciding, is_hook_proposal, p, t));
+    let custom_allow_label: Option<String> = match &form_fill {
+        crate::form_fill::FormFillApprovalState::Valid(ff) => {
+            Some(crate::form_fill::form_fill_allow_label(ff, &state.ui.form_fill_excluded))
+        }
+        _ => subagent.allow_label().map(str::to_owned),
+    };
+    let custom_deny_label = if is_form_fill { Some("Cancel") } else { None };
+    card = card.child(actions(
+        host,
+        can_allow,
+        &scopes,
+        deciding,
+        is_hook_proposal,
+        custom_deny_label,
+        custom_allow_label.as_deref(),
+        p,
+        t,
+    ));
     for s in p.elevation.composer {
         card = card.box_shadow(to_shadow(s));
     }
@@ -728,12 +807,15 @@ fn shortcut_hint(shortcut: ApprovalShortcut, platform: aiden_core::Platform, ink
         .a11y_hidden()
 }
 
+#[allow(clippy::too_many_arguments, reason = "card action bar inputs")]
 fn actions<H: ApprovalsHost + 'static>(
     host: &H,
     can_allow: bool,
     scopes: &[ToolApprovalScope],
     deciding: bool,
     held_change: bool,
+    custom_deny_label: Option<&'static str>,
+    custom_allow_label: Option<&str>,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -741,7 +823,7 @@ fn actions<H: ApprovalsHost + 'static>(
     let platform = host.platform();
     let keys = state.keyboard_shortcuts;
     let hints = keys && !deciding && state.ui.actions_wide;
-    let deny_label = if held_change { "Dismiss" } else { "Deny" };
+    let deny_label = custom_deny_label.unwrap_or(if held_change { "Dismiss" } else { "Deny" });
     let mut deny = Button::<H>::new("approval-deny", deny_label)
         .variant(Variant::Filled)
         .size(Size::Large)
@@ -771,6 +853,8 @@ fn actions<H: ApprovalsHost + 'static>(
     if can_allow {
         let allow_label = if deciding {
             "Sending…"
+        } else if let Some(label) = custom_allow_label {
+            label
         } else if held_change {
             "Apply"
         } else {

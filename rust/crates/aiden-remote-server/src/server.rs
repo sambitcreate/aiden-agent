@@ -271,6 +271,7 @@ fn convert_request(request: hyper::Request<Incoming>, peer: SocketAddr, timeout:
         peer: Some(peer.ip()),
         tailscale: false,
         aborted: None,
+        abort: None,
     }
 }
 
@@ -305,13 +306,18 @@ pub fn into_response(reply: Reply) -> hyper::Response<ResponseBody> {
 
 /// Raises its flag when dropped before [`SocketClosed::disarm`]: the request's connection went
 /// away (or the listener stopped) while its handler was still running.
-#[derive(Default)]
 struct SocketClosed {
     flag: Arc<AtomicBool>,
+    tx: tokio::sync::watch::Sender<bool>,
     finished: bool,
 }
 
 impl SocketClosed {
+    fn new() -> (Self, tokio::sync::watch::Receiver<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        (Self { flag: Arc::new(AtomicBool::new(false)), tx, finished: false }, rx)
+    }
+
     fn flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.flag)
     }
@@ -325,6 +331,7 @@ impl Drop for SocketClosed {
     fn drop(&mut self) {
         if !self.finished {
             self.flag.store(true, Ordering::SeqCst);
+            let _ignored = self.tx.send(true);
         }
     }
 }
@@ -362,9 +369,9 @@ async fn serve_connection<I>(
             // `close` event instead; hyper drops this future when the socket closes. The handler
             // therefore runs on its own task and the drop of this future is the close signal
             // (`Request.aborted`), so a clone in flight kills its `git` child and cleans up.
-            let closed = SocketClosed::default();
+            let (closed, abort_rx) = SocketClosed::new();
             let flag = closed.flag();
-            let request = request.with_aborted(Arc::new(move || flag.load(Ordering::SeqCst)));
+            let request = request.with_aborted(Arc::new(move || flag.load(Ordering::SeqCst))).with_abort(abort_rx);
             let reply = tokio::spawn(async move { router.handle(request).await }).await;
             closed.disarm();
             let reply = reply.unwrap_or(Reply { status: 500, headers: Vec::new(), body: ReplyBody::Empty });

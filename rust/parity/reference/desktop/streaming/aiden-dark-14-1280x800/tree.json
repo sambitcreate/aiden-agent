@@ -334,6 +334,12 @@
                                     },
                                     {
                                       "role": "button",
+                                      "name": "Show Browser",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
                                       "name": "Show Files",
                                       "states": [],
                                       "children": []
@@ -686,12 +692,12 @@
                                         },
                                         {
                                           "role": "button",
-                                          "name": "Context usage, 0 percent",
+                                          "name": "Context usage, 2 percent",
                                           "states": [],
                                           "children": [
                                             {
                                               "role": "StaticText",
-                                              "name": "<1%",
+                                              "name": "2%",
                                               "states": [],
                                               "children": []
                                             }

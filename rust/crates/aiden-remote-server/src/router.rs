@@ -70,6 +70,8 @@ pub struct Request {
     /// Whether the requesting connection is gone (a socket close aborts a project clone);
     /// `None` when the caller cannot observe it.
     pub aborted: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Async disconnect signal for long-lived handlers (pairing-request long-poll).
+    pub abort: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl Request {
@@ -83,6 +85,7 @@ impl Request {
             peer: None,
             tailscale: false,
             aborted: None,
+            abort: None,
         }
     }
 
@@ -90,6 +93,13 @@ impl Request {
     #[must_use]
     pub fn with_aborted(mut self, aborted: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
         self.aborted = Some(aborted);
+        self
+    }
+
+    /// Reports the requesting connection's closure asynchronously (long-poll abort).
+    #[must_use]
+    pub fn with_abort(mut self, abort: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.abort = Some(abort);
         self
     }
 
@@ -187,6 +197,9 @@ pub struct RouterDeps {
     pub shutdown: CancellationToken,
 }
 
+/// `dependencies.peerRoutes()`: route trust hints disclosed only to authenticated desktops on `/server`.
+pub type PeerRoutesFn = Arc<dyn Fn() -> BoxFut<'static, HostResult<Vec<Value>>> + Send + Sync>;
+
 /// The v0.3 surfaces a desktop host wires in addition to the core router ports. Kept apart from
 /// [`RouterDeps`] so the core (and `aiden serve`) construct unchanged; a host that wires these
 /// gets the matching `/server` features, capability vocabulary and routes.
@@ -235,7 +248,17 @@ pub struct RouterExtensions {
     pub pairing_requests: Option<Arc<aiden_remote_host::pairing_requests::PairingRequestService>>,
     /// The global Memory switch (`GET`/`PATCH /memory/settings`).
     pub memory_settings: Option<Arc<dyn aiden_remote_host::memory_settings::MemorySettingsPort>>,
+    /// Authenticated desktop peer route hints (`GET /server` `peerRoutes`, `peer-routes-v1`).
+    pub peer_routes: Option<PeerRoutesFn>,
+    /// Contract revision 71: a workspace's saved pages (`GET /workspaces/{id}/artifacts` and
+    /// `GET /workspaces/{id}/artifacts/{artifactId}/document`).
+    pub workspace_artifacts: Option<Arc<crate::workspace_artifacts::AidenRemoteWorkspaceArtifactService>>,
+    /// Optional observer invoked for every incoming request (test telemetry).
+    pub on_request: Option<OnRequestFn>,
 }
+
+/// Optional request observer hook (`RouterExtensions::on_request`).
+pub type OnRequestFn = Arc<dyn Fn(&Request) + Send + Sync>;
 
 impl RouterExtensions {
     /// A full desktop host: every feature advertised, every legacy grant served, and the
@@ -391,6 +414,72 @@ pub async fn read_json_body(request: &mut Request, maximum: usize) -> HostResult
     let text = String::from_utf8(bytes).map_err(|_| invalid("The request body must be valid UTF-8 JSON."))?;
     aiden_remote_proto::strict_json::parse_remote_json(&text, "request JSON data")
         .map_err(|_| invalid("The request body must be valid JSON with unique safe fields."))
+}
+
+/// `decodeURIComponent`: `%XX` escapes decoded as UTF-8; a malformed escape or invalid UTF-8 fails.
+fn decode_uri_component(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = value.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok().filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit()))?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `readAttachmentUploadBody` (revision 50): the JSON envelope, or one picture's raw bytes with
+/// its name in `Aiden-Attachment-Name`, turned into the same envelope so the upload service
+/// validates both alike. Returns `(body, raw)`; a raw upload needs `attachments:raw`, which the
+/// caller checks once the device is known.
+async fn read_attachment_upload_body(request: &mut Request) -> HostResult<(Value, bool)> {
+    const MAX_IMAGE_BYTES: usize = aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES as usize;
+    const MAX_ENCODED_ATTACHMENT_NAME: usize = 2_048;
+    let content_type = header_value(request, "content-type").unwrap_or_default().to_ascii_lowercase();
+    let mime = content_type.split(';').next().unwrap_or_default().trim().to_owned();
+    if !aiden_remote_proto::fixture::RAW_UPLOAD_MIME_TYPES.contains(&mime.as_str()) {
+        let body = read_json_body(request, aiden_remote_host::attachments::MAX_ATTACHMENT_REQUEST_BYTES).await?;
+        return Ok((body, false));
+    }
+    let picture_too_large = || HostError::service(ErrorCode::PayloadTooLarge, "The picture is too large.", 413);
+    let declared = header_value(request, "content-length").unwrap_or_default().to_owned();
+    if declared.is_empty() || declared.len() > 10 || !declared.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(HostError::service(
+            ErrorCode::InvalidRequest,
+            "A picture upload needs its exact Content-Length.",
+            411,
+        ));
+    }
+    let declared_bytes: u64 = declared.parse().unwrap_or(u64::MAX);
+    if declared_bytes > MAX_IMAGE_BYTES as u64 {
+        return Err(picture_too_large());
+    }
+    if declared_bytes == 0 {
+        return Err(invalid("The request body is required."));
+    }
+    let name = header_value(request, "aiden-attachment-name")
+        .filter(|encoded| !encoded.is_empty() && encoded.chars().count() <= MAX_ENCODED_ATTACHMENT_NAME)
+        .and_then(decode_uri_component)
+        .ok_or_else(|| invalid("Aiden-Attachment-Name is required and must be the percent-encoded UTF-8 file name."))?;
+    let bytes = request.body.read(MAX_IMAGE_BYTES).await.map_err(|error| match error.code() {
+        Some(ErrorCode::PayloadTooLarge) => picture_too_large(),
+        _ => error,
+    })?;
+    if bytes.len() as u64 != declared_bytes {
+        return Err(invalid("The picture upload ended early."));
+    }
+    let mut body = Object::new();
+    body.insert("name", name.into());
+    body.insert("mimeType", mime.into());
+    body.insert("kind", "image".into());
+    body.insert("data", base64::engine::general_purpose::STANDARD.encode(bytes).into());
+    Ok((Value::Object(body), true))
 }
 
 fn require_empty_object(value: &Value) -> HostResult<()> {
@@ -923,9 +1012,16 @@ fn parse_capability_update(value: &Value) -> HostResult<Vec<Capability>> {
     Ok(out)
 }
 
-fn label_param_ok(label: RouteLabel, value: &str) -> bool {
+fn label_param_ok(label: RouteLabel, name: &str, value: &str) -> bool {
     match label {
-        RouteLabel::Workspace => is_workspace_id(value),
+        RouteLabel::Workspace | RouteLabel::WorkspaceArtifacts => is_workspace_id(value),
+        RouteLabel::WorkspaceArtifactDocument => {
+            if name == "artifactId" {
+                crate::workspace_artifacts::is_aiden_remote_workspace_artifact_id(value)
+            } else {
+                is_workspace_id(value)
+            }
+        }
         _ => is_safe_id(value),
     }
 }
@@ -1219,6 +1315,7 @@ impl Router {
         support.host_events |= self.extensions.host_feed.is_some() || self.extensions.host_feed_live.is_some();
         // TS `workspaceClone: dependencies.workspaces?.supportsClone === true`.
         support.workspace_clone |= self.extensions.workspaces.as_ref().is_some_and(|port| port.supports_clone());
+        support.peer_routes |= self.extensions.peer_routes.is_some();
         support.app_controls_enabled |= self.extensions.app_controls.is_some() && self.extensions.app_controls_enabled;
         support
     }
@@ -1250,6 +1347,8 @@ impl Router {
             if self.extensions.background_jobs.is_some() {
                 out.push(Capability::ChatJobs);
             }
+            // Revision 50: raw picture uploads, while chat uploads are served (`rawUploadsWired`).
+            out.push(Capability::AttachmentsRaw);
         }
         if device.accepts_progress {
             out.extend(support.progress());
@@ -1351,6 +1450,8 @@ impl Router {
             || (capability == Capability::ChatNewWorktree
                 && self.deps.chats.as_ref().is_some_and(|chats| chats.supports_new_worktrees()))
             || (capability == Capability::ChatJobs && self.extensions.background_jobs.is_some())
+            // TS `rawUploadsWired`: raw picture uploads ride the chat upload route.
+            || (capability == Capability::AttachmentsRaw && self.deps.chats.is_some())
             || (matches!(capability, Capability::AppControlsRead | Capability::AppControlsRespond)
                 && self.extensions.app_controls.is_some()
                 && self.extensions.app_controls_enabled)
@@ -1363,6 +1464,9 @@ impl Router {
 
     /// Handles one request: never fails; errors become envelopes.
     pub async fn handle(&self, mut request: Request) -> Reply {
+        if let Some(observer) = &self.extensions.on_request {
+            observer(&request);
+        }
         let started = (self.deps.now)();
         let mut ctx =
             Ctx { request_id: self.request_id(), route: RouteLabel::Unknown, device_suffix: None, authorization: None };
@@ -1443,7 +1547,7 @@ impl Router {
         let method = Method::parse(&request.method);
         let matched = method
             .and_then(|m| match_route(m, &path))
-            .filter(|found| found.params.iter().all(|(_, value)| label_param_ok(found.spec.label, value)));
+            .filter(|found| found.params.iter().all(|(name, value)| label_param_ok(found.spec.label, name, value)));
         let Some(found) = matched else {
             // A router template with no OpenAPI operation (the signed webhook links and the
             // simulator action family) keeps its label in the log; v0.1 serves none of them.
@@ -1536,7 +1640,12 @@ impl Router {
                         self.json(request, 200, &aiden_json::json!({ "hostNonce": host_nonce.as_str() }))
                     }
                     (RouteLabel::PairingRequest, "GET") => {
-                        let status = service.poll(request_id.unwrap_or_default(), secret.as_deref(), None).await?;
+                        let status = service
+                            .poll(request_id.unwrap_or_default(), secret.as_deref(), request.abort.clone())
+                            .await?;
+                        if request.abort.as_ref().is_some_and(|rx| *rx.borrow()) {
+                            return Ok(http::empty_reply(204));
+                        }
                         self.json(request, 200, &pairing_request_status(&status))
                     }
                     (RouteLabel::PairingRequest, "DELETE") => {
@@ -1558,7 +1667,15 @@ impl Router {
                 require_no_query(&query)?;
                 ctx.route = label;
                 let device = self.authenticate(request, ctx, &[Capability::ServerRead], &path).await?;
-                let projection = self.server_projection(&device);
+                let mut projection = self.server_projection(&device);
+                if device.is_desktop()
+                    && let Some(peer_routes) = self.extensions.peer_routes.as_ref()
+                {
+                    let routes = peer_routes().await?;
+                    if let Some(body) = projection.as_object_mut() {
+                        body.insert("peerRoutes", Value::Array(routes));
+                    }
+                }
                 self.json(request, 200, &projection)
             }
             RouteLabel::DeviceIdentity => {
@@ -1638,6 +1755,47 @@ impl Router {
                     HostError::service(ErrorCode::NotFound, "This Aiden workspace no longer exists.", 404)
                 })?;
                 self.json(request, 200, &workspace)
+            }
+            RouteLabel::WorkspaceArtifacts if request.method == "GET" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::WorkspaceRead], &path).await?;
+                let workspaces = self
+                    .extensions
+                    .workspace_read
+                    .as_ref()
+                    .or(self.deps.workspaces.as_ref())
+                    .ok_or_else(endpoint_unavailable)?;
+                let artifacts = self.extensions.workspace_artifacts.as_ref().ok_or_else(endpoint_unavailable)?;
+                let _ = workspaces.get(&first_param)?.ok_or_else(|| {
+                    HostError::service(ErrorCode::NotFound, "This Aiden workspace no longer exists.", 404)
+                })?;
+                let list = artifacts.list(&first_param).await?;
+                self.json(request, 200, &list)
+            }
+            RouteLabel::WorkspaceArtifactDocument if request.method == "GET" => {
+                ctx.route = label;
+                self.authenticate(request, ctx, &[Capability::WorkspaceRead], &path).await?;
+                let workspaces = self
+                    .extensions
+                    .workspace_read
+                    .as_ref()
+                    .or(self.deps.workspaces.as_ref())
+                    .ok_or_else(endpoint_unavailable)?;
+                let artifacts = self
+                    .extensions
+                    .workspace_artifacts
+                    .as_ref()
+                    .filter(|svc| svc.supports_documents())
+                    .ok_or_else(endpoint_unavailable)?;
+                let appearance = crate::workspace_artifacts::parse_visual_viewer_query(&query)
+                    .map_err(|msg| HostError::service(ErrorCode::InvalidRequest, msg, 400))?;
+                let _ = workspaces.get(&first_param)?.ok_or_else(|| {
+                    HostError::service(ErrorCode::NotFound, "This Aiden workspace no longer exists.", 404)
+                })?;
+                let artifact_id = found.param("artifactId").unwrap_or_default();
+                let document = artifacts.document(&first_param, artifact_id, appearance).await?;
+                http::write_visual_document(&negotiation(request), &document)
             }
             RouteLabel::Workspaces if request.method == "POST" => {
                 require_no_query(&query)?;
@@ -2405,16 +2563,12 @@ impl Router {
             RouteLabel::ChatAttachment if request.method == "POST" => {
                 require_no_query(&query)?;
                 ctx.route = label;
-                // Raw picture bodies need `attachments:raw` (v0.5), which this host never grants.
-                let content_type = header_value(request, "content-type").unwrap_or_default().to_ascii_lowercase();
-                let mime = content_type.split(';').next().unwrap_or_default().trim().to_owned();
-                if matches!(mime.as_str(), "image/png" | "image/jpeg") {
-                    self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                // Revision 50: a raw picture body needs `attachments:raw` once the device is known.
+                let (body, raw) = read_attachment_upload_body(request).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                if raw && !device.has(Capability::AttachmentsRaw) {
                     return Err(crate::devices::capability_denied());
                 }
-                let body =
-                    read_json_body(request, aiden_remote_host::attachments::MAX_ATTACHMENT_REQUEST_BYTES).await?;
-                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
                 let chats = self.chats()?;
                 require_chat_access(chats, &first_param, "chat")?;
                 let uploaded = chats.upload_attachment(&device.id, &first_param, &body)?;

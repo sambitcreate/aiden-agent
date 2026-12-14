@@ -33,6 +33,10 @@ pub const MIN_PANEL_WIDTH: f32 = 480.0;
 pub const MAX_PANEL_WIDTH: f32 = 720.0;
 /// Minimum conversation column kept beside an inline panel (`MIN_CONVERSATION_WIDTH`).
 pub const MIN_CONVERSATION_WIDTH: f32 = 560.0;
+/// The floating panel's top edge, below the top bar (`top-14`).
+pub const FLOATING_PANEL_TOP: f32 = 56.0;
+/// The floating panel's right and bottom inset (`right-3 bottom-3`).
+pub const FLOATING_PANEL_EDGE: f32 = 12.0;
 /// Edge gutter when floating (`PANEL_EDGE_GUTTER`).
 pub const PANEL_EDGE_GUTTER: f32 = 44.0;
 /// Keyboard resize step (`ArrowLeft` / `ArrowRight`).
@@ -61,6 +65,8 @@ pub const TAB_REVIEW_KEY: &str = "environment-tab-review";
 pub const TAB_BROWSER_KEY: &str = "environment-tab-browser";
 pub const TAB_CONTEXT_KEY: &str = "environment-tab-context";
 pub const TAB_TERMINAL_KEY: &str = "environment-tab-terminal";
+pub const TAB_SUBAGENTS_KEY: &str = "environment-tab-subagents";
+pub const TAB_ARTIFACTS_KEY: &str = "environment-tab-artifacts";
 pub const CLOSE_ENV_KEY: &str = "environment-close-btn";
 pub const QV_CARD_ENV_KEY: &str = "qv-card-environment";
 pub const QV_CARD_CHANGES_KEY: &str = "qv-card-changes";
@@ -79,6 +85,8 @@ pub const WORKTREE_CANCEL_KEY: &str = "branch-create-cancel";
 pub const WORKTREE_CREATE_KEY: &str = "branch-create-submit";
 pub const FILE_EDITOR_KEY: &str = "file-editor-input";
 pub const FILE_SAVE_KEY: &str = "file-save-btn";
+/// NOTE O-browser12: the Files editor's "Open in Browser" (HTML and PDF files).
+pub const FILE_OPEN_IN_BROWSER_KEY: &str = "file-open-in-browser-btn";
 pub const FILE_REFRESH_KEY: &str = "files-refresh-btn";
 pub const WS_SETTINGS_DIALOG_KEY: &str = "workspace-settings-dialog";
 pub const WS_SETTINGS_ACCESS_KEY: &str = "workspace-settings-access";
@@ -94,6 +102,8 @@ pub enum EnvironmentTab {
     Browser,
     Context,
     Terminal,
+    Subagents,
+    Artifacts,
 }
 
 impl EnvironmentTab {
@@ -105,6 +115,8 @@ impl EnvironmentTab {
             Self::Browser => "browser",
             Self::Context => "context",
             Self::Terminal => "terminal",
+            Self::Subagents => "subagents",
+            Self::Artifacts => "artifacts",
         }
     }
 
@@ -116,6 +128,8 @@ impl EnvironmentTab {
             Self::Browser => "Browser",
             Self::Context => "Context",
             Self::Terminal => "Terminal",
+            Self::Subagents => "Subagents",
+            Self::Artifacts => "Artifacts",
         }
     }
 
@@ -127,6 +141,8 @@ impl EnvironmentTab {
             Self::Browser => TAB_BROWSER_KEY,
             Self::Context => TAB_CONTEXT_KEY,
             Self::Terminal => TAB_TERMINAL_KEY,
+            Self::Subagents => TAB_SUBAGENTS_KEY,
+            Self::Artifacts => TAB_ARTIFACTS_KEY,
         }
     }
 
@@ -138,6 +154,8 @@ impl EnvironmentTab {
             "browser" => Some(Self::Browser),
             "context" => Some(Self::Context),
             "terminal" => Some(Self::Terminal),
+            "subagents" => Some(Self::Subagents),
+            "artifacts" => Some(Self::Artifacts),
             _ => None,
         }
     }
@@ -148,16 +166,18 @@ impl EnvironmentTab {
             TopBarToolTab::Review => Self::Review,
             TopBarToolTab::Browser => Self::Browser,
             TopBarToolTab::Context => Self::Context,
+            TopBarToolTab::Subagents => Self::Subagents,
         }
     }
 
     pub const fn to_top_bar(self) -> Option<TopBarToolTab> {
         match self {
-            Self::NewTab | Self::Terminal => None,
+            Self::NewTab | Self::Terminal | Self::Artifacts => None,
             Self::Files => Some(TopBarToolTab::Files),
             Self::Review => Some(TopBarToolTab::Review),
             Self::Browser => Some(TopBarToolTab::Browser),
             Self::Context => Some(TopBarToolTab::Context),
+            Self::Subagents => Some(TopBarToolTab::Subagents),
         }
     }
 }
@@ -348,6 +368,10 @@ pub struct EnvironmentUi {
     /// Files tab state.
     pub files_workspace_folder: Option<PathBuf>,
     pub files_list: Vec<String>,
+    /// The workspace file index the Files tree shows (`useFileIndex`), sorted like the panel.
+    pub files_index: Vec<aiden_remote_host::workspace_files::WorkspaceFileEntry>,
+    /// Expanded directory paths of the Files tree (`expanded`).
+    pub files_expanded: BTreeSet<String>,
     pub open_file: Option<String>,
     pub file_editor: TextEdit,
     pub file_saved_content: String,
@@ -400,6 +424,8 @@ impl Default for EnvironmentUi {
             new_branch_name: TextEdit::default(),
             files_workspace_folder: None,
             files_list: Vec::new(),
+            files_index: Vec::new(),
+            files_expanded: BTreeSet::new(),
             open_file: None,
             file_editor: TextEdit::default(),
             file_saved_content: String::new(),
@@ -627,6 +653,41 @@ pub fn workspace_line_counts(folder: &Path) -> (usize, usize) {
     (additions, deletions)
 }
 
+/// `expandAncestors(path, expanded)`.
+fn expand_file_ancestors(path: &str, expanded: &mut BTreeSet<String>) {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    parts.pop();
+    let mut parent = String::new();
+    for part in parts {
+        if !parent.is_empty() {
+            parent.push('/');
+        }
+        parent.push_str(part);
+        expanded.insert(parent.clone());
+    }
+}
+
+/// The tree rows `visibleEntries` shows: an entry whose every ancestor is expanded.
+fn visible_file_entries<'a>(
+    entries: &'a [aiden_remote_host::workspace_files::WorkspaceFileEntry],
+    expanded: &BTreeSet<String>,
+) -> Vec<&'a aiden_remote_host::workspace_files::WorkspaceFileEntry> {
+    entries
+        .iter()
+        .filter(|entry| {
+            let mut current = String::new();
+            entry.parent_path.is_empty()
+                || entry.parent_path.split('/').all(|ancestor| {
+                    if !current.is_empty() {
+                        current.push('/');
+                    }
+                    current.push_str(ancestor);
+                    expanded.contains(&current)
+                })
+        })
+        .collect()
+}
+
 fn list_workspace_files(folder: &Path) -> Vec<String> {
     let Ok(read_dir) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -681,7 +742,7 @@ impl App {
         ui_state::persist(self, ENVIRONMENT_TAB_STORAGE_KEY, &active);
     }
 
-    fn active_environment_folder(&self) -> Option<PathBuf> {
+    pub(crate) fn active_environment_folder(&self) -> Option<PathBuf> {
         let ws = self.top_bar_workspace_entry().or_else(|| {
             crate::workspaces::effective_composer_workspace_id(self)
                 .and_then(|id| self.workspaces.iter().find(|w| w.id == id))
@@ -723,6 +784,15 @@ impl App {
         if !authority_changed {
             self.save_workspace_permission(workspace_id, permission);
             return;
+        }
+        // NOTE O-browser13: `deps.browserService?.closeForWorkspace(existing.id)`: a changed authority
+        // closes the workspace's browser tabs, agent file acquisitions and preview listeners before
+        // the save; the workspace's files stay as they are.
+        self.services.browser.close_for_workspace(workspace_id);
+        if self.active_browser_workspace_id() == workspace_id {
+            let state = self.services.browser.get_state(workspace_id);
+            self.browser_hide_native_pages();
+            self.accept_browser_snapshot(state);
         }
         let scheduler = self.scheduled.runtime.scheduler.clone();
         let Some(scheduler) = scheduler else {
@@ -977,6 +1047,7 @@ impl App {
             terminal_open: self.terminal.is_open(),
             git_busy: self.environment_ui.git_busy,
             git_dimmed: self.environment_ui.git_busy,
+            subagents_enabled: self.subagents_enabled(),
         })
     }
 
@@ -1095,9 +1166,13 @@ impl App {
         }
         self.refresh_workspace_git_probe();
         let env_tab = EnvironmentTab::from_top_bar(tab);
+        self.bump_browser_nav_intent();
+        if env_tab != EnvironmentTab::Browser {
+            self.browser_hide_native_pages();
+        }
         self.environment_ui.tools_open = true;
         self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-        if !self.environment_ui.open_tabs.contains(&env_tab) {
+        if env_tab != EnvironmentTab::Browser && !self.environment_ui.open_tabs.contains(&env_tab) {
             self.environment_ui.open_tabs.push(env_tab);
         }
         self.environment_ui.active_tab = env_tab;
@@ -1111,12 +1186,23 @@ impl App {
         if env_tab == EnvironmentTab::Files {
             self.refresh_workspace_files();
         }
+        if env_tab == EnvironmentTab::Browser {
+            let ws = self.active_browser_workspace_id();
+            let state = self.services.browser.get_state(&ws);
+            self.accept_browser_snapshot(state);
+            if let Some(active) = self.visible_browser_active_tab() {
+                let res = self.services.browser.present_tab(&ws, &active.id, true, None, None);
+                self.accept_browser_snapshot(res.state);
+            }
+        }
         self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
         self.persist_environment_state();
-        tx.focus(env_tab.tab_key(), true);
+        if env_tab != EnvironmentTab::Browser {
+            tx.focus(env_tab.tab_key(), true);
+        }
     }
 
-    /// Opens or focuses an Environment tab (including `NewTab` and `Terminal`).
+    /// Opens or focuses an Environment tab (including `NewTab`, `Terminal`, and `Artifacts`).
     pub fn open_environment_tab(&mut self, tab: EnvironmentTab, tx: &mut Tx) {
         if self.environment_ui.git_busy {
             return;
@@ -1126,12 +1212,31 @@ impl App {
             crate::terminal::reveal_in_side_panel(self, tx);
             return;
         }
+        if tab == EnvironmentTab::Artifacts {
+            self.bump_browser_nav_intent();
+            self.browser_hide_native_pages();
+            self.environment_ui.tools_open = true;
+            self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
+            if !self.environment_ui.open_tabs.contains(&EnvironmentTab::Artifacts) {
+                self.environment_ui.open_tabs.push(EnvironmentTab::Artifacts);
+            }
+            self.environment_ui.active_tab = EnvironmentTab::Artifacts;
+            self.environment_ui.front_surface = FrontSurface::Tools;
+            self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
+            self.persist_environment_state();
+            tx.focus(EnvironmentTab::Artifacts.tab_key(), true);
+            return;
+        }
         match tab.to_top_bar() {
             Some(top_bar_tab) => self.show_environment_tools(top_bar_tab, None, None, tx),
             None => {
+                self.bump_browser_nav_intent();
+                self.browser_hide_native_pages();
+                self.browser.launcher_url = TextEdit::new("");
+                self.browser.launcher_error = None;
                 self.environment_ui.tools_open = true;
                 self.environment_ui.active_tab = EnvironmentTab::NewTab;
-                if self.environment_ui.open_tabs.is_empty() {
+                if self.environment_ui.open_tabs.is_empty() && self.visible_browser_state().tabs.is_empty() {
                     self.environment_ui.open_tabs.push(EnvironmentTab::NewTab);
                 }
                 self.environment_ui.front_surface = FrontSurface::Tools;
@@ -1194,6 +1299,7 @@ impl App {
             return;
         }
         self.environment_ui.tools_open = false;
+        self.browser_hide_native_pages();
         self.shell.docked_right_panel = false;
         if self.environment_ui.quick_view_open {
             self.environment_ui.front_surface = FrontSurface::QuickView;
@@ -1213,12 +1319,18 @@ impl App {
     pub fn refresh_workspace_files(&mut self) {
         let Some(folder) = self.active_environment_folder() else {
             self.environment_ui.files_list.clear();
+            self.environment_ui.files_index.clear();
             return;
         };
         let folder_changed = self.environment_ui.files_workspace_folder.as_deref() != Some(folder.as_path());
         self.environment_ui.files_workspace_folder = Some(folder.clone());
         self.environment_ui.files_list = list_workspace_files(&folder);
+        // A failed scan keeps the last index, as the panel keeps `index.data` on a refresh error.
+        if let Ok(index) = aiden_remote_host::workspace_files::list_workspace_files(&folder) {
+            self.environment_ui.files_index = index.entries;
+        }
         if folder_changed {
+            self.environment_ui.files_expanded.clear();
             self.environment_ui.open_file = None;
             self.environment_ui.file_load_error = None;
             self.environment_ui.file_dirty = false;
@@ -1238,6 +1350,33 @@ impl App {
                 self.environment_ui.file_editor = TextEdit::new(&content);
                 self.environment_ui.file_load_error = None;
             }
+        }
+    }
+
+    /// `FilesPanel` `requestedPath`: a folder is revealed (ancestors and itself expanded, its row
+    /// focused); anything else opens in the editor with its ancestors expanded (`chooseFile`).
+    /// A path the index doesn't list may be newer than the index: refresh once first.
+    pub fn reveal_workspace_path(&mut self, path: &str, tx: &mut Tx) {
+        let path = path.trim_end_matches('/');
+        if path.is_empty() {
+            return;
+        }
+        let find = |s: &Self| {
+            s.environment_ui
+                .files_index
+                .iter()
+                .find(|e| e.path == path)
+                .map(|e| e.kind == aiden_remote_host::workspace_files::WorkspaceFileKind::Directory)
+        };
+        if find(self).is_none() {
+            self.refresh_workspace_files();
+        }
+        expand_file_ancestors(path, &mut self.environment_ui.files_expanded);
+        if find(self) == Some(true) {
+            self.environment_ui.files_expanded.insert(path.to_owned());
+            tx.focus(format!("file-row-{path}"), true);
+        } else {
+            self.open_workspace_file(path, tx);
         }
     }
 
@@ -1548,7 +1687,7 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     out
 }
 
-fn launcher_view(p: &Pal, t: &Type, reduced: bool) -> El {
+fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
     let tool_btn = |key: &'static str, name: &'static str, glyph: &'static rune::Icon, tab: EnvironmentTab| {
         Button::new(key, name)
             .variant(Variant::Transparent)
@@ -1558,7 +1697,24 @@ fn launcher_view(p: &Pal, t: &Type, reduced: bool) -> El {
             .on_press(move |s: &mut App, tx| s.open_environment_tab(tab, tx))
             .build(p, t)
     };
-    col()
+    let url_input = text_input(&s.browser.launcher_url, t.small)
+        .key(crate::browser::LAUNCHER_URL_KEY)
+        .role("textbox")
+        .label("Open a URL")
+        .single_line()
+        .placeholder("Open a URL", p.text3)
+        .caret(p.text, p.list_selection)
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .py(7.0)
+        .radius(RADII.control)
+        .fill(p.input)
+        .border(1.0, p.border_field)
+        .color(p.text)
+        .on_edit(|s: &mut App| &mut s.browser.launcher_url)
+        .on_submit(|s: &mut App, tx| s.browser_open_from_launcher(tx));
+    let mut panel = col()
         .key("environment-new-tab-panel")
         .role("tabpanel")
         .label("New tab")
@@ -1567,22 +1723,52 @@ fn launcher_view(p: &Pal, t: &Type, reduced: bool) -> El {
         .min_h(0.0)
         .padding(16.0)
         .gap(12.0)
-        .child(text("Open a tool").font(t.small_strong).color(p.text2))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(tool_btn("env-launch-files", "Files", &lucide::FOLDER, EnvironmentTab::Files))
-                .child(tool_btn("env-launch-context", "Context", &lucide::APP_WINDOW, EnvironmentTab::Context))
-                .child(tool_btn("env-launch-terminal", "Terminal", &lucide::TERMINAL, EnvironmentTab::Terminal)),
-        )
+        .child(url_input);
+    if let Some(err) = &s.browser.launcher_error {
+        panel = panel.child(
+            text(err.clone()).key("environment-launcher-alert").role("alert").font(t.small).color(p.status[1].ink),
+        );
+    }
+    let mut tool_row = row()
+        .w_full()
+        .gap(8.0)
+        .child(tool_btn("env-launch-files", "Files", &lucide::FOLDER, EnvironmentTab::Files))
+        .child(tool_btn("env-launch-browser", "Browser", &lucide::GLOBE, EnvironmentTab::Browser))
+        .child(tool_btn("env-launch-context", "Context", &lucide::APP_WINDOW, EnvironmentTab::Context))
+        .child(tool_btn("env-launch-terminal", "Terminal", &lucide::TERMINAL, EnvironmentTab::Terminal));
+    if s.artifacts_tab.launcher_offers_artifacts() {
+        tool_row =
+            tool_row.child(tool_btn("env-launch-artifacts", "Artifacts", &lucide::LAYERS, EnvironmentTab::Artifacts));
+    }
+    panel.child(text("Open a tool").font(t.small_strong).color(p.text2)).child(tool_row)
+}
+
+/// `normalizeEnvironmentPanelTab(panel.tab, subagentsEnabled)`: a stored destination whose
+/// capability is off is presented as Changes (Review) without erasing it.
+pub fn presented_environment_tab(s: &App) -> EnvironmentTab {
+    if environment_tab_available(s, s.environment_ui.active_tab) {
+        s.environment_ui.active_tab
+    } else {
+        EnvironmentTab::Review
+    }
+}
+
+/// `availableEnvironmentPanelTabs(subagentsEnabled)` membership.
+fn environment_tab_available(s: &App, tab: EnvironmentTab) -> bool {
+    use aiden_shell_core::environment_panel::{
+        EnvironmentPanelTab, normalize_environment_panel_tab, parse_environment_panel_tab,
+    };
+    parse_environment_panel_tab(Some(tab.id())).is_none_or(|panel_tab| {
+        normalize_environment_panel_tab(panel_tab, s.subagents_enabled(), false, EnvironmentPanelTab::Review)
+            == panel_tab
+    })
 }
 
 fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
     let (p, t, m) = kit(s);
     let layout = resolve_panel_layout(s.environment_ui.width, vw);
     let inert = s.environment_ui.tools_inert(vw);
-    let active = s.environment_ui.active_tab;
+    let active = presented_environment_tab(s);
     let right_pad = if docked {
         12.0 + aiden_shell::look::window_controls_inset(s.window_chrome, s.shell_cores.window.full_screen)
     } else {
@@ -1620,7 +1806,86 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         .grow(1.0)
         .min_w(0.0);
 
+    let visible_browser = s.visible_browser_state();
+    let mut strip_keys: Vec<(String, Option<String>, Option<EnvironmentTab>)> = Vec::new();
+    for btab in &visible_browser.tabs {
+        strip_keys.push((crate::browser::strip_browser_tab_key(&btab.id), Some(btab.id.clone()), None));
+    }
     for &tab in &s.environment_ui.open_tabs {
+        if tab == EnvironmentTab::Browser || !environment_tab_available(s, tab) {
+            continue;
+        }
+        if tab == EnvironmentTab::NewTab && !visible_browser.tabs.is_empty() {
+            continue;
+        }
+        strip_keys.push((tab.tab_key().to_owned(), None, Some(tab)));
+    }
+
+    for (strip_idx, btab) in visible_browser.tabs.iter().enumerate() {
+        let selected =
+            active == EnvironmentTab::Browser && visible_browser.active_tab_id.as_deref() == Some(btab.id.as_str());
+        let title = if btab.title.is_empty() { "New tab" } else { btab.title.as_str() };
+        let tab_key = crate::browser::strip_browser_tab_key(&btab.id);
+        let id_select = btab.id.clone();
+        let id_close = btab.id.clone();
+        let nav_keys = strip_keys.clone();
+        let tab_item = row()
+            .key(format!("env-browser-wrap-{}", btab.id))
+            .items_center()
+            .gap(2.0)
+            .radius(RADII.control)
+            .fill(if selected { p.list_hover } else { rune::Color::TRANSPARENT })
+            .px(6.0)
+            .h(26.0)
+            .child(
+                el().key(tab_key)
+                    .role("tab")
+                    .label(title.to_owned())
+                    .focus_selected(selected)
+                    .focusable(true)
+                    .on_press_tx(move |s: &mut App, tx| s.browser_select_strip_tab(&id_select, true, tx))
+                    .on_key(move |s: &mut App, ev, tx| {
+                        let target_idx = match ev.key {
+                            Key::Right => Some((strip_idx + 1) % nav_keys.len()),
+                            Key::Left => Some((strip_idx + nav_keys.len() - 1) % nav_keys.len()),
+                            Key::Home => Some(0),
+                            Key::End => Some(nav_keys.len() - 1),
+                            _ => None,
+                        };
+                        let Some(next_i) = target_idx else { return false };
+                        if let Some((key, bid, etab)) = nav_keys.get(next_i) {
+                            if let Some(btid) = bid {
+                                s.browser_select_strip_tab(btid, true, tx);
+                            } else if let Some(et) = etab {
+                                s.open_environment_tab(*et, tx);
+                                tx.focus(key, false);
+                            }
+                            return true;
+                        }
+                        false
+                    })
+                    .child(text(title.to_owned()).font(t.small).color(p.text).truncate()),
+            )
+            .child(
+                Button::new(format!("env-browser-close-{}", btab.id), format!("Close {title} tab"))
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .icon(&lucide::X)
+                    .icon_only()
+                    .reduced(m.reduced)
+                    .on_press(move |s: &mut App, _| s.browser_close_strip_tab(&id_close))
+                    .build(&p, &t),
+            );
+        tablist = tablist.child(tab_item);
+    }
+
+    for &tab in &s.environment_ui.open_tabs {
+        if tab == EnvironmentTab::Browser || !environment_tab_available(s, tab) {
+            continue;
+        }
+        if tab == EnvironmentTab::NewTab && !visible_browser.tabs.is_empty() {
+            continue;
+        }
         let selected = active == tab;
         let mut tab_item = row()
             .key(format!("env-tab-wrap-{}", tab.id()))
@@ -1654,6 +1919,29 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         tablist = tablist.child(tab_item);
     }
 
+    let open_tabs_btn = (!visible_browser.tabs.is_empty()).then(|| {
+        Button::<App>::new(crate::browser::OPEN_TABS_BTN_KEY, "Open tabs")
+            .variant(Variant::Bar)
+            .size(Size::Small)
+            .icon(&lucide::CHEVRON_DOWN)
+            .icon_only()
+            .reduced(m.reduced)
+            .on_press(|s: &mut App, _| {
+                s.browser.open_tabs_menu_open = !s.browser.open_tabs_menu_open;
+            })
+            .build(&p, &t)
+            // NOTE O-browser12: `BrowserMenuButton` (aria-haspopup, aria-expanded, ArrowDown opens).
+            .has_popup(rune::HasPopup::Menu)
+            .expanded(s.browser.open_tabs_menu_open)
+            .on_key(|s: &mut App, ev: &rune::KeyEvent, _| {
+                if ev.key != rune::Key::Down {
+                    return false;
+                }
+                s.browser.open_tabs_menu_open = true;
+                true
+            })
+    });
+
     let new_tab_btn = Button::<App>::new("env-new-tab-btn", "New workspace tab")
         .variant(Variant::Bar)
         .size(Size::Small)
@@ -1672,7 +1960,7 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         .on_press(|s: &mut App, tx| s.close_environment_panel(tx))
         .build(&p, &t);
 
-    let header = row()
+    let mut header = row()
         .key(TOOLS_HEADER_KEY)
         .w_full()
         .h(HEADER_BAND)
@@ -1681,12 +1969,14 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         .gap(4.0)
         .pl(12.0)
         .pr(right_pad)
-        .child(tablist)
-        .child(new_tab_btn)
-        .child(close_btn);
+        .child(tablist);
+    if let Some(btn) = open_tabs_btn {
+        header = header.child(btn);
+    }
+    header = header.child(new_tab_btn).child(close_btn);
 
     let body = match active {
-        EnvironmentTab::NewTab => launcher_view(&p, &t, m.reduced),
+        EnvironmentTab::NewTab => launcher_view(s, &p, &t, m.reduced),
         EnvironmentTab::Files => files_tab_body(s),
         EnvironmentTab::Review => review_tab_body(s),
         EnvironmentTab::Browser => col()
@@ -1696,8 +1986,7 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .padding(12.0)
-            .child(text("Browser").font(t.small).color(p.text2)),
+            .child(aiden_feature_browser::browser_panel(s)),
         EnvironmentTab::Context => context_tab_body(s, &p, &t),
         EnvironmentTab::Terminal => col()
             .key("environment-terminal-panel")
@@ -1707,9 +1996,11 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
             .grow(1.0)
             .min_h(0.0)
             .children(crate::terminal::side_drawer(s).into_iter().collect::<Vec<_>>()),
+        EnvironmentTab::Subagents => crate::subagents_ui::subagents_panel(s),
+        EnvironmentTab::Artifacts => crate::artifacts_ui::artifacts_panel(s),
     };
 
-    let content = col()
+    let mut content = col()
         .key("environment-panel-content")
         .grow(1.0)
         .min_w(0.0)
@@ -1718,6 +2009,43 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         .child(header)
         .child(el().h(1.0).w_full().fill(p.separator))
         .child(body.grow(1.0).min_h(0.0));
+    if s.subagents_enabled() && active != EnvironmentTab::Subagents {
+        content = content.child(crate::subagents_ui::subagents_panel_standby());
+    }
+
+    if s.browser.open_tabs_menu_open && !visible_browser.tabs.is_empty() {
+        let entries: Vec<aiden_ui::components::overlay::MenuEntry> = visible_browser
+            .tabs
+            .iter()
+            .map(|bt| {
+                let lbl = if bt.title.is_empty() { "New tab" } else { bt.title.as_str() };
+                aiden_ui::components::overlay::MenuEntry::Item(aiden_ui::components::overlay::MenuItem::new(
+                    &bt.id, lbl,
+                ))
+            })
+            .collect();
+        content = content.child(aiden_ui::components::overlay::menu::<App>(
+            crate::browser::OPEN_TABS_MENU_KEY,
+            crate::browser::OPEN_TABS_BTN_KEY,
+            &entries,
+            s.browser.open_tabs_menu_highlighted,
+            aiden_ui::components::overlay::MenuHandlers {
+                select: std::rc::Rc::new(|s: &mut App, id: &str, tx: &mut Tx| {
+                    s.browser.open_tabs_menu_open = false;
+                    s.browser_select_strip_tab(id, true, tx);
+                }),
+                highlight: std::rc::Rc::new(|s: &mut App, idx| {
+                    s.browser.open_tabs_menu_highlighted = idx;
+                }),
+                dismiss: Box::new(|s: &mut App, _| {
+                    s.browser.open_tabs_menu_open = false;
+                }),
+            },
+            &m,
+            &p,
+            &t,
+        ));
+    }
 
     let mut panel = row()
         .key(TOOLS_SURFACE_KEY)
@@ -1738,7 +2066,16 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
     if docked {
         panel = panel.h_full();
     } else {
-        panel = panel.pin(None, Some(HEADER_BAND), Some(0.0), Some(0.0)).paint_order(55);
+        // `tools-floating` (workbench-panel.tsx): a card floating over the chat below the top bar
+        // so its tool buttons stay reachable, `top-14 right-3 bottom-3 rounded-sheet shadow-dialog`.
+        panel = panel
+            .pin(None, Some(FLOATING_PANEL_TOP), Some(FLOATING_PANEL_EDGE), Some(FLOATING_PANEL_EDGE))
+            .radius(RADII.sheet)
+            .clip_rounded(RADII.sheet)
+            .paint_order(55);
+        for shadow in aiden_ui::Pal::shadows(p.elevation.dialog) {
+            panel = panel.box_shadow(shadow);
+        }
     }
     if inert {
         panel = panel.inert();
@@ -1766,27 +2103,86 @@ fn files_tab_body(s: &App) -> El {
         .gap(4.0)
         .child(refresh);
 
-    for name in &s.environment_ui.files_list {
-        let fname = name.clone();
-        let active = s.environment_ui.open_file.as_deref() == Some(name.as_str());
-        tree = tree.child(
-            el().key(format!("file-row-{name}"))
-                .role("button")
-                .label(name.clone())
-                .focusable(true)
-                .w_full()
-                .px(8.0)
-                .py(4.0)
-                .radius(RADII.control)
-                .fill(if active { p.list_hover } else { rune::Color::TRANSPARENT })
-                .on_press_tx(move |s: &mut App, tx| s.open_workspace_file(&fname, tx))
-                .child(text(name.clone()).font(t.small).color(p.text).truncate()),
-        );
+    for entry in visible_file_entries(&s.environment_ui.files_index, &s.environment_ui.files_expanded) {
+        use aiden_remote_host::workspace_files::WorkspaceFileKind;
+        let path = entry.path.clone();
+        let directory = entry.kind == WorkspaceFileKind::Directory;
+        let expanded = directory && s.environment_ui.files_expanded.contains(&entry.path);
+        let selected = s.environment_ui.open_file.as_deref() == Some(entry.path.as_str());
+        let icon = if directory {
+            if expanded { &lucide::FOLDER_OPEN } else { &lucide::FOLDER }
+        } else if entry.symbolic {
+            &lucide::LINK_2
+        } else {
+            &lucide::FILE
+        };
+        let chevron =
+            el().w(16.0).h(16.0).items_center().justify_center().a11y_hidden().children(directory.then(|| {
+                rune::icon(if expanded { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT }, 12.0).color(p.text3)
+            }));
+        let mut row_el = row()
+            .key(format!("file-row-{}", entry.path))
+            .role("button")
+            .label(entry.name.clone())
+            .focusable(true)
+            .w_full()
+            .h(28.0)
+            .items_center()
+            .gap(4.0)
+            .pr(6.0)
+            .pl(4.0 + entry.depth as f32 * 12.0)
+            .radius(RADII.control)
+            .fill(if selected { p.list_selection } else { rune::Color::TRANSPARENT })
+            .child(chevron)
+            .child(rune::icon(icon, 14.0).color(p.text3).a11y_hidden())
+            .child(text(entry.name.clone()).font(t.small).color(if selected { p.text } else { p.text2 }).truncate());
+        if directory {
+            row_el = row_el.expanded(expanded).on_press(move |s: &mut App| {
+                if !s.environment_ui.files_expanded.remove(&path) {
+                    s.environment_ui.files_expanded.insert(path.clone());
+                }
+            });
+        } else if entry.kind == WorkspaceFileKind::Symlink {
+            row_el = row_el.disabled(true).opacity(0.45);
+        } else {
+            row_el = row_el.on_press_tx(move |s: &mut App, tx| {
+                expand_file_ancestors(&path, &mut s.environment_ui.files_expanded);
+                s.open_workspace_file(&path, tx);
+            });
+        }
+        tree = tree.child(row_el);
     }
 
     let mut editor_pane =
         col().key("environment-files-editor-pane").grow(1.0).min_w(0.0).h_full().padding(12.0).gap(8.0);
     if let Some(open_name) = &s.environment_ui.open_file {
+        // NOTE O-browser12: files-panel.tsx "Open in Browser" (HTML and PDF): the person's
+        // `open_file` of the saved file through the browser file service.
+        let lower = open_name.to_ascii_lowercase();
+        let open_in_browser = [".htm", ".html", ".pdf"].iter().any(|ext| lower.ends_with(ext)).then(|| {
+            let path = open_name.clone();
+            Button::<App>::new(FILE_OPEN_IN_BROWSER_KEY, "Open in Browser")
+                .variant(Variant::Bar)
+                .size(Size::Small)
+                .icon(&lucide::GLOBE)
+                .icon_only()
+                .reduced(m.reduced)
+                .on_press(move |s: &mut App, tx| {
+                    let ws = s.active_browser_workspace_id();
+                    let chat = s.active_browser_chat_id();
+                    if let Err(err) = s.preview_workspace_file(&ws, &path, chat.as_deref(), tx) {
+                        let message =
+                            if err.is_empty() { "Could not open this file in Browser.".to_owned() } else { err };
+                        s.toast_error_now(&message, None);
+                    }
+                })
+                .build(&p, &t)
+                .description(if s.environment_ui.file_dirty {
+                    "Open the saved file in Browser"
+                } else {
+                    "Open in Browser"
+                })
+        });
         if s.environment_ui.file_load_error.is_some() {
             let retry_name = open_name.clone();
             editor_pane =
@@ -1797,6 +2193,7 @@ fn files_tab_body(s: &App) -> El {
                         .on_press(move |s: &mut App, tx| s.open_workspace_file(&retry_name, tx))
                         .build(&p, &t),
                 );
+            editor_pane = editor_pane.children(open_in_browser);
         } else {
             let editor = text_input(&s.environment_ui.file_editor, t.code)
                 .key(FILE_EDITOR_KEY)
@@ -1815,7 +2212,8 @@ fn files_tab_body(s: &App) -> El {
                 .reduced(m.reduced)
                 .on_press(|s: &mut App, _| s.save_open_workspace_file())
                 .build(&p, &t);
-            editor_pane = editor_pane.child(editor).child(row().items_center().gap(8.0).child(save));
+            editor_pane =
+                editor_pane.child(editor).child(row().items_center().gap(8.0).child(save).children(open_in_browser));
             if s.environment_ui.file_saved_notice {
                 editor_pane = editor_pane.child(text("Saved").font(t.small).color(p.text2));
             }

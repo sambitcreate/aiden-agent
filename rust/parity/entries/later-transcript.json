@@ -142,7 +142,8 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-genui-core/tests/parity/generative_ui_html.rs"
+      "rust/crates/aiden-genui-core/tests/parity/generative_ui_html.rs",
+      "rust/features/transcript/tests/parity/generative_ui_html_chrome.rs"
     ],
     "portedAgainst": {
       "commit": "c72afd766",
@@ -160,11 +161,6 @@
         "milestone": "n/a",
         "naCategory": "electron-source-grep",
         "reason": "Reads html-artifact-frame.tsx and main-window.html source."
-      },
-      {
-        "title": "artifact chrome promotes one interactive iframe into the modal top layer",
-        "milestone": "v0.4",
-        "reason": "The iframe frame and its modal top layer need the browser; plan §10 v0.4: \"browser (CEF sidecar on explicit use)\"."
       },
       {
         "title": "per-artifact HTML export is gated on unresolved GUI recovery",
@@ -275,8 +271,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/visual_viewer_document.rs"
+    ],
+    "reason": "O-browser6-guest: all 7 cases pass against aiden_browser::ui_state::build_visual_viewer_document. The app reaches it through AidenRemoteWorkspaceArtifactService::from_store (desktop remote_access.rs, aiden-server remote_extensions.rs): GET /workspaces/:id/artifacts/:artifactId/document inlines the real built viewer page (build/renderer/visual-viewer/viewer.{js,css}, read once via load_visual_viewer_bundle_in) and the vendored host libraries (load_visual_viewer_libraries), and is offered only when the viewer is installed (TS visualViewerInstalled()); before this it served an empty-bundle page. Deviation: the Rust build ships the TS-built viewer bundle (npm run build:visual-viewer); the chat-visual document route (chat-visual-viewer-v1) is not ported in aiden-remote-server yet (peers area).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "48027b58ee34196bbd30e32b51ed293ea41d3046c269dc49cb2ac9e6ce37f099"
+    }
   },
   {
     "ts": "renderer/components/aiden-ui/aiden-ui-block.test.tsx",
@@ -299,11 +303,6 @@
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
         "reason": "Observes a render throwing into a React error boundary. The Rune renderer is total over a parsed tree, and a stored tree with a null child is refused at parse time (isTree / parse_chat_ui_visual_v1), as the TS message list also does."
-      },
-      {
-        "title": "an artifact page's run() and compose() buttons hand the host the evaluated values",
-        "milestone": "v0.4",
-        "reason": "run()/compose() exist only on workspace artifact pages (artifactActions); plan §10 v0.4: \"artifacts\"."
       }
     ]
   },
@@ -312,8 +311,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/artifacts_panel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
+      "sha256": "61f62150183d4807b473ac2956037f958be1c27e26e46e279fe5e57be9e426ce"
+    },
+    "reason": "R-agent (v0.4): every case is ported against the panel host, and the desktop reaches the panel (Environment panel > Artifacts) with list/select/refresh/approve/rename/delete/history/restore/run/save-state/keep wired to aiden-artifacts. O-agent2 (v0.4): Import page and Export page now work in the app through Rune's native file dialogs, as in TS. ArtifactsPanelHost gained Tx-carrying defaulted hooks artifacts_export_page / artifacts_start_import (features/transcript/src/artifacts_panel.rs; show_import_preview opens the preview), and the desktop (apps/aiden-desktop/src/artifacts_ui.rs) preflights through WorkspaceArtifactHandlers::export_page_target / import_preflight, then shows tx.save_file('Export page', default '<title>.aiden-page.json', filter 'Aiden page' json) / tx.open_file('Import page', json), writes the page file atomically with mode 0600, previews the chosen file, imports with a unique title unapproved, and toasts Exported/Imported “<title>”. e2e apps/aiden-desktop/tests/e2e/workspace_artifacts_e2e.rs export_page_and_import_page_go_through_the_native_file_dialogs drives both dialogs through the harness's fake dialog port (answer_file_dialog), including the cancelled open dialog. Deviations: Rune's FileDialogOptions has no createDirectory/showOverwriteConfirmation (macOS save panels confirm overwrite natively); a preflight/preview error shows in the panel notice as before rather than a toast."
   },
   {
     "ts": "renderer/components/assistant-image-actions.test.tsx",
@@ -336,8 +343,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/composer_browser_grab.rs",
+      "rust/apps/aiden-desktop/tests/e2e/browser_grab.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "42ce836329565718c3b7c94782d8a7b69a56020f3c0ea25f0bb7cabea27796c1"
+    }
   },
   {
     "ts": "renderer/components/composer-context-bar.test.tsx",
@@ -421,16 +436,31 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/approvals/tests/parity/computer_use_access_approval.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-approvals::computer_use_access and mounted in aiden-desktop chat approval dock & Continue callout.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "b15b69023fdc1b9b70b9066ad4b023df85de6ea9f5703e9fee611e1e815ffd36"
+    }
   },
   {
     "ts": "renderer/components/context-breakdown.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/context_breakdown.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
+      "sha256": "e78d0fa816456e9e335c1559e7b13e57b0bd66bbc8a1956cd415f59117e3bca0"
+    }
   },
   {
     "ts": "renderer/components/follow-through-chips.test.tsx",
@@ -438,31 +468,64 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "later",
-    "status": "pending"
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/follow_through_chips.rs",
+      "rust/features/transcript/tests/parity/follow_through_chips.rs"
+    ],
+    "reason": "Gate-rest2 (verified 2026-12-14): 12 of 12 ported 1:1. The 9 chip cases run against the Rune FollowThroughChipList (aiden_feature_composer::follow_through_chips) over a fake host recording each chats:followThrough* call; the 3 AgentNoticeCard cases run on the real transcript row (aiden_feature_transcript notice_card). The time phrase comes from the host (desktop: botWakeUpWhen via aiden_github wake_up_time; the fake answers a fixed clock reading matched by the TS regex). The window online listener is follow_through_went_online (nudge every follow, ambient); the desktop has no OS connectivity signal to call it yet, and PR follows keep their own polling meanwhile. In the app: desktop follow_through_chips.rs + e2e follow_through_chips (real background job and check-back, Stop and Cancel; light/dark shots in .orch/reports/Gate-rest2-shots).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "ad8fada361eea79b6c074b0f7d4ab52758e6d88af685e318f41928ab0b0d8d32"
+    }
   },
   {
     "ts": "renderer/components/form-fill-approval.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/approvals/tests/parity/form_fill_approval.rs"
+    ],
+    "reason": "Ported 1:1 in aiden-feature-approvals::form_fill and rendered by the desktop approval dock for form-fill-batch approvals; like TS, nothing raises one while fill_form stays gated off.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "e8735a5af68e7b770ff9f35be122545321c6cf399c5c17eac4dc45176776d609"
+    }
   },
   {
     "ts": "renderer/components/grabbed-element-chip.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser5a2: all 7 cases 1:1. Composer mode against the real composer chip list (hover timers on the host clock, pin, details auto-pin, copy, Escape focus return, text-only note, format helpers); the transcript half of case 5 (read-only chips, no text-only hint, Included with message popover) against aiden_feature_transcript::grabbed_chip in the transcript parity crate. App callers: composer chips fed by the real grab (e2e browser_grab_spec.rs), transcript chips above sent user messages (bubble.rs).",
+    "rust": [
+      "rust/features/composer/tests/parity/grabbed_element_chip.rs",
+      "rust/features/transcript/tests/parity/grabbed_element_chip.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "991882723acd323466efb14062d04544a99f2ca5d1e3a6ce4f788ea2127531ea"
+    }
   },
   {
     "ts": "renderer/components/html-artifact-frame.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/html_artifact_frame.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "c431c9eb92716c8594474f37f7da36c6aae6d37a7b9f59eb8325ed67324147d4"
+    }
   },
   {
     "ts": "renderer/components/image-generation-placeholder.test.tsx",
@@ -488,16 +551,6 @@
       "sha256": "a426e71df13b906e54121a114f24306a351718879a8c1849ecfe75166658dec8"
     },
     "excludedCases": [
-      {
-        "title": "a native visual offers Keep in Artifacts from its caption menu only once settled in a chat that can keep it",
-        "milestone": "v0.4",
-        "reason": "Workspace artifacts Keep flow is v0.4 (plan section 10: artifacts under v0.4)."
-      },
-      {
-        "title": "a refused keep tells the person why without the IPC wrapper",
-        "milestone": "v0.4",
-        "reason": "Workspace artifacts Keep flow is v0.4 (plan section 10: artifacts under v0.4)."
-      },
       {
         "title": "an HTML visual offers Send to canvas only where design mode is available, and sending turns design mode on",
         "milestone": "v0.6",
@@ -531,24 +584,47 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/composer/tests/parity/subagent_composer_pill.rs"
+    ],
+    "portedAgainst": {
+      "commit": "4dcfa54ad",
+      "sha256": "2263c72b3a31daaaa6f7692c5d3c9491371ec403f53d10cf0c6676a87a0332a0"
+    },
+    "reason": "Ported SubagentComposerPill + tray + SubagentPillController (20/20 parity cases passing) and wired into desktop App via SubagentComposerPillHost."
   },
   {
     "ts": "renderer/components/subagent-shell-approval.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/approvals/tests/parity/subagent_shell_approval.rs"
+    ],
+    "reason": "Subagent shell, run-grant, workspace-write, and MCP-mutation approval cards wired in features/approvals/src/card.rs and rendered in aiden-desktop",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "14a251317a48a389ddcf1143d8e248ff5bec7a8aa30a71b64f6ebfa91c8bf966"
+    }
   },
   {
     "ts": "renderer/components/web-extract-recap.test.tsx",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/features/transcript/tests/parity/web_extract_recap.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
+      "sha256": "f13dbb798cb6f3b80ae9b6fd565bc15fae11d5b70a243a44e363fb1f469d2225"
+    }
   },
   {
     "ts": "renderer/lib/agent-slider-editor.test.ts",
@@ -675,8 +751,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-markdown/tests/parity/svg_fence_preview.rs"
+    ],
+    "reason": "R-browser: all 8 cases run against the fence preview the chat draws (aiden_markdown::code_block::svg_preview_source; Rune rasterizes the source, so the TS data-URL decode is the identity). The G-browser duplicate in aiden-browser::ui_state was dead code and is removed; porting found and fixed a real bug (DOCTYPE internal subset with a quoted ] or >).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "cd6b3e64ed96182a23a110976ea213ec722c31f75e496810ce947c6aaa6f32fa"
+    }
   },
   {
     "ts": "renderer/lib/ui-visual-transcript.test.ts",
@@ -787,8 +871,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-chats/tests/parity/chat_artifacts.rs"
+    ],
+    "reason": "aiden_chats::chat_artifacts (parse_chat_artifact_v1, parse_chat_artifact_event_v1) and aiden_genui_core::placements::parse_html_artifact_placements are used by chat storage (aiden-chats/src/message_fields.rs, store.rs) and desktop/server chat artifact handling.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "27745ca3db16b26fc8798b3aade0b262c7737c46b1d3e05c980fa62732a2ec74"
+    }
   },
   {
     "ts": "renderer/shared/chat-copy-contract.test.ts",
@@ -811,8 +903,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-shared/tests/parity/follow_through.rs"
+    ],
+    "reason": "Gate-rest: all 10 cases ported 1:1 in aiden-shared (follow_through.rs). Gate-rest2 (verified 2026-12-14): the desktop uses these functions, not copies: aiden_chats::message_fields::parse_agent_notice_v1 and aiden_github::follow_through (notice_line, fence_as_data, tail_text, agent_notice) delegate to aiden_shared::follow_through (notice_line now strips \\p{Cc}/\\p{Cf} and collapses JS whitespace on UTF-16 lengths as TS; BackgroundJobSummaryView reads signal and endReason, not a stopReason key). hasActiveFollowThrough / parseChatFollowThrough feed the Rune FollowThroughChipList above the composer (aiden_feature_composer::follow_through_chips; desktop follow_through_chips.rs reads chats:followThrough from the live background jobs, PR follows and check-backs), in the full bar and the started-chat summary bar; e2e follow_through_chips (a real sleep job and a check-back) and the chips view port (follow-through-chips.test.tsx) pass.",
+    "portedAgainst": {
+      "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
+      "sha256": "9573c89d4bcb5d1315e2eb617eb5f20d395ce5eb1d7b74bea0a08ffbe67d57ee"
+    }
   },
   {
     "ts": "renderer/shared/generative-ui-bridge.test.ts",
@@ -867,8 +967,16 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tools/tests/parity/web_extract.rs"
+    ],
+    "reason": "aiden_tools::web_extract (build_web_extract_recap, parse_web_extract_recap, display_web_extract_value) is called by web_fetch extract mode in aiden-tools and transcript recap display.",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "ffa3cf1a8e72695a938f7ece5bc1a7495950fc23eaf6f29ad457b0d564453d6f"
+    }
   },
   {
     "ts": "scripts/ios-live-activity-process-proof.test.mjs",
@@ -905,27 +1013,17 @@
     "status": "ported",
     "excludedCases": [
       {
-        "title": "snapshots run guest HTML offline and keep everything down to its last margin",
-        "milestone": "v0.4",
-        "reason": "Requires render_artifact sandboxed HTML iframe, bundled Chart.js library injection, and offscreen Chromium PNG snapshot capture (CEF browser sidecar, plan §10 v0.4)."
-      },
-      {
-        "title": "a runaway visual is abandoned at the snapshot timeout and the next visual still gets its snapshot",
-        "milestone": "v0.4",
-        "reason": "Requires render_artifact guest JS execution and hidden BrowserWindow/CEF snapshot capture timeout queue (plan §10 v0.4)."
-      },
-      {
         "title": "a visual's Actions menu keeps a native visual in Artifacts and sends an HTML visual to the canvas",
         "milestone": "v0.6",
         "reason": "Requires render_ui native visuals (v0.3), Artifacts tab / workspace-artifacts persistence (v0.4), and Design mode canvas (v0.6)."
       }
     ],
-    "reason": "G-misc3: case 1 runs end to end and passes against AppHarness + Pi runtime (native visual $60/$12 Tabs, follow-up confirmation, HTML visual loading frame + Export, offscreen PNG snapshot of native visual, relaunch restore with 64 later messages). Cases 2-4 stay excluded to v0.4 (CEF browser sidecar guest HTML) and v0.6 (Artifacts + Design mode); guest HTML live iframe/snapshot and wide breakout/design-mode tail of case 1 are documented v0.4/v0.6 deviations in transcript.md.",
+    "reason": "O-browser4a + O-browser7b: all 3 v0.4 cases run in the real app on the real bundled CEF engine. Case 1 draws the HTML visual as a live guest page (offline engine tab, document named for the title, painted frames, bridge-reported height) and stores both snapshots (native via Rune, HTML via the engine). The last-margin case: offline loopback hits == [], the Chart probe grows, the bottom margin is kept. The runaway case uses a stub worker so it can prove each pid dies. The Actions-menu case is v0.6 (excluded).",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/inline_visuals.rs"
     ],
     "portedAgainst": {
-      "commit": "c72afd766",
+      "commit": "bc5766395",
       "sha256": "54e9c405778297e0491b402fcf0e6db1b0e27b2a7e4e82e9affa5e70a515c8b0"
     }
   },
@@ -942,15 +1040,31 @@
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser7b: all 20 cases (3 parameterized expansions) ported 1:1 and pass on the real bundled CEF engine against loopback pages (engine frames list includes out-of-process sandboxed guests; flattened-session CDP replies; the Rust guest bridge 1:1 with TS guestBridgeScript). App reach: the desktop draws live inline guest pages (apps/aiden-desktop/src/html_guests.rs: offline engine tabs hosting wrap_generative_ui_html in the same <iframe sandbox=allow-scripts>, bridge relayed to the transcript HtmlFrames), e2e inline_visuals case 1 asserts the guest paints and reports its height.",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/generative_ui_containment.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "c8457826261941d568a53a65bf1ca41c812f5742b4b036af1d0e37f25cb4d815"
+    }
   },
   {
     "ts": "tests/generative-ui/visual-viewer.spec.ts",
     "area": "transcript",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "reason": "O-browser7b: all 3 cases 1:1 pass on the real bundled CEF engine. page.route('**/*') is the engine's create_page routeOnly (only the loopback entry loads; every other request is aborted and recorded, read back as loaded.requests; CEF's own favicon fetch, which headless Playwright never makes, is refused without being recorded) and page.addInitScript is create_page initScript (Page.enable + addScriptToEvaluateOnNewDocument). The document is aiden_browser::ui_state::build_visual_viewer_document over the built viewer bundle (build/renderer/visual-viewer), with compile_aum + parse_chat_ui_visual_v1 fixtures. App reach: the Remote API serves this document to phones (aiden-remote-server workspace_artifacts::build_default_visual_viewer_document via the visual viewer route).",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/generative_ui_visual_viewer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "6cc2cdac841b0b59fb66272d5f05f21b9384354ed32be7da26aee288f80f6a46"
+    }
   }
 ]

@@ -71,6 +71,35 @@ pub struct FakeHost {
     pub saved_visual_states: Vec<(String, String, BTreeMap<String, serde_json::Value>)>,
     /// Exported HTML visuals `(media_id, title)`.
     pub exported_html_visuals: Vec<(String, String)>,
+    /// Evaluated `run()`/`compose()` actions emitted by artifact page buttons (`onAction`).
+    pub artifact_ui_actions: Vec<crate::visuals::AidenUiEvaluatedAction>,
+    /// Kept native visuals `(chat_id, message_id, visual_id)`.
+    pub kept_visuals: Vec<(String, String, String)>,
+    /// Optional refusal error returned by `keep_ui_visual`.
+    pub keep_visual_error: Option<String>,
+    /// Link opener effects recorded by `TranscriptActions::link_opener_effect`.
+    pub link_effects: Vec<aiden_browser::link_opener::LinkOpenerEffect>,
+    /// When set, `OpenInBrowser` fails with this reason and falls back to the system browser.
+    pub fail_browser_open: Option<String>,
+    /// Subagent run IDs opened via `TranscriptActions::open_subagent`.
+    pub opened_subagents: Vec<String>,
+    /// Subagent follow-ups requested via `(run_id, label)`.
+    pub follow_up_subagents: Vec<(String, String)>,
+    /// Whether finished helper rows offer Follow up.
+    pub subagent_follow_up: bool,
+    /// `chats:htmlArtifactSrcdoc` calls `(chat_id, media_id, theme)`.
+    pub html_preview_requests: Vec<(String, String, serde_json::Value)>,
+    /// The reply to each preview request (`None`: it stays outstanding).
+    pub html_preview_reply: Option<Result<Option<String>, String>>,
+    /// Messages posted to guest pages `(media_id, message)`.
+    pub guest_messages: Vec<(String, serde_json::Value)>,
+    /// The fake draws guest pages (a stand-in surface per frame), as a host with a browser
+    /// engine would.
+    pub draws_guest_pages: bool,
+    /// The guest frames the view asked to draw, every render.
+    pub guest_frames: std::cell::RefCell<Vec<crate::html_frame::HtmlGuestFrame>>,
+    /// Follow-ups confirmed on HTML visuals `(text, media_id)` (`onGuestPrompt`).
+    pub html_visual_prompts: Vec<(String, String)>,
 }
 
 impl FakeHost {
@@ -141,6 +170,69 @@ impl TranscriptActions for FakeHost {
     }
     fn export_html_visual(&mut self, media_id: &str, title: &str, _tx: &mut Tx) {
         self.exported_html_visuals.push((media_id.to_owned(), title.to_owned()));
+    }
+    fn html_artifact_preview(
+        &mut self,
+        chat_id: &str,
+        media_id: &str,
+        theme: &serde_json::Value,
+    ) -> Option<Result<Option<String>, String>> {
+        self.html_preview_requests.push((chat_id.to_owned(), media_id.to_owned(), theme.clone()));
+        self.html_preview_reply.clone()
+    }
+    fn post_to_html_guest(&mut self, media_id: &str, message: serde_json::Value) {
+        self.guest_messages.push((media_id.to_owned(), message));
+    }
+    fn send_html_visual_prompt(&mut self, text: &str, media_id: &str, _tx: &mut Tx) {
+        self.html_visual_prompts.push((text.to_owned(), media_id.to_owned()));
+    }
+    fn html_guest_surface(&self, frame: &crate::html_frame::HtmlGuestFrame) -> Option<rune::El> {
+        self.guest_frames.borrow_mut().push(frame.clone());
+        self.draws_guest_pages.then(|| rune::el().w_full().h_full())
+    }
+    fn artifact_ui_action(&mut self, _visual_id: &str, action: crate::visuals::AidenUiEvaluatedAction, _tx: &mut Tx) {
+        self.artifact_ui_actions.push(action);
+    }
+    fn keep_ui_visual(&mut self, chat_id: &str, message_id: &str, visual_id: &str, _tx: &mut Tx) -> Result<(), String> {
+        self.kept_visuals.push((chat_id.to_owned(), message_id.to_owned(), visual_id.to_owned()));
+        if let Some(err) = self.keep_visual_error.clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+    fn open_subagent(&mut self, run_id: &str, _tx: &mut Tx) {
+        self.opened_subagents.push(run_id.to_owned());
+    }
+    fn follow_up_subagent(&mut self, run_id: &str, label: &str, _tx: &mut Tx) {
+        self.follow_up_subagents.push((run_id.to_owned(), label.to_owned()));
+    }
+    fn subagent_follow_up_enabled(&self) -> bool {
+        self.subagent_follow_up
+    }
+    #[expect(clippy::only_used_in_recursion, reason = "the fake replays fallback effects through itself like the app")]
+    fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
+        match &effect {
+            aiden_browser::link_opener::LinkOpenerEffect::OpenExternal { url } => {
+                self.effects.push(TranscriptEffect::OpenLink(url.clone()));
+            }
+            aiden_browser::link_opener::LinkOpenerEffect::CopyText { text, .. } => {
+                self.effects.push(TranscriptEffect::CopyText(text.clone()));
+            }
+            aiden_browser::link_opener::LinkOpenerEffect::OpenInBrowser { url, .. } => {
+                if let Some(reason) = self.fail_browser_open.clone() {
+                    let url = url.clone();
+                    self.link_effects.push(effect);
+                    for fb in
+                        aiden_browser::link_opener::LinkOpenerState::on_open_in_browser_failed(&url, Some(&reason))
+                    {
+                        self.link_opener_effect(fb, tx);
+                    }
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.link_effects.push(effect);
     }
 }
 
@@ -252,6 +344,9 @@ macro_rules! delegate_transcript_host {
             }
             fn retry_usage_limit(&mut self, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::retry_usage_limit(&mut self.$field, tx)
+            }
+            fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut rune::Tx) {
+                $crate::host::TranscriptActions::link_opener_effect(&mut self.$field, effect, tx)
             }
         }
         impl $crate::host::TranscriptClock for $ty {

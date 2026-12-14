@@ -14,21 +14,26 @@ fn open_chat_search(chats: Vec<(&str, &str, f64)>) -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Project"));
     app.finish_lm_studio_onboarding();
     let ws_id = app.state().workspaces.first().map(|w| w.id.clone()).unwrap_or_else(|| "ws-1".to_owned());
-    let chats_dir = app.paths().user_data.join("chats");
-    std::fs::create_dir_all(&chats_dir).unwrap();
-    for (id, title, ts) in chats {
-        let chat = json!({
-            "id": id,
-            "workspaceId": ws_id,
-            "title": title,
-            "createdAt": ts,
-            "updatedAt": ts,
-            "messages": [
-                { "id": format!("{id}-m1"), "role": "user", "content": title, "createdAt": ts }
-            ]
-        });
-        std::fs::write(chats_dir.join(format!("{id}.json")), chat.to_string()).unwrap();
-    }
+    // The chat store keeps its index in memory once anything has read it (TS `enterShared` only
+    // re-reads when index.json's stamp changes), so chats written straight to disk while the app runs
+    // stay unseen. Seed them on disk between launches, as a profile that already has them.
+    let mut app = app.relaunch_with(|profile| {
+        let chats_dir = profile.paths.user_data.join("chats");
+        std::fs::create_dir_all(&chats_dir).unwrap();
+        for (id, title, ts) in chats {
+            let chat = json!({
+                "id": id,
+                "workspaceId": ws_id,
+                "title": title,
+                "createdAt": ts,
+                "updatedAt": ts,
+                "messages": [
+                    { "id": format!("{id}-m1"), "role": "user", "content": title, "createdAt": ts }
+                ]
+            });
+            std::fs::write(chats_dir.join(format!("{id}.json")), chat.to_string()).unwrap();
+        }
+    });
     app.h.update(|s, _| {
         s.reload_chats();
         s.sync();

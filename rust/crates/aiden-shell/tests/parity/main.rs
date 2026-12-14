@@ -12,6 +12,7 @@ mod chat_row_status;
 mod chat_shell_interactions;
 mod chat_sidebar;
 mod chat_top_bar_presence;
+mod chat_top_bar_subagents;
 mod command_system;
 mod focus_recovery;
 mod focus_regions;

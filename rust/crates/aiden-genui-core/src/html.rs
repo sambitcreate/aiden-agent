@@ -530,6 +530,7 @@ fn guest_bridge_script(nonce: Option<&str>) -> Result<String, String> {
     }
     let attr = nonce.map_or_else(String::new, |n| format!(r#" nonce="{n}""#));
     let names_json = serde_json::to_string(&GENERATIVE_UI_THEME_VARIABLES[..]).unwrap_or_else(|_| "[]".to_owned());
+    let max_prompt = MAX_GUEST_PROMPT_CHARS + 1;
     Ok(format!(
         r#"<script{attr}>
 (() => {{
@@ -542,8 +543,14 @@ fn guest_bridge_script(nonce: Option<&str>) -> Result<String, String> {
   let frame = 0;
   const report = () => {{
     frame = 0;
+    // The inline body is a positioned flow root without min-height, so its
+    // scrollHeight is the content (absolute and overflowing children
+    // included) and shrinks with it; the root's scrollHeight never drops
+    // below the frame's viewport.
     const body = document.body;
-    const height = Math.ceil(body ? body.scrollHeight : document.documentElement.getBoundingClientRect().height);
+    const height = Math.ceil(
+      body ? body.scrollHeight : document.documentElement.getBoundingClientRect().height,
+    );
     if (Math.abs(height - lastHeight) < 2) return;
     lastHeight = height;
     post({{ type: "{GENERATIVE_UI_RESIZE_MESSAGE}", height }});
@@ -551,15 +558,64 @@ fn guest_bridge_script(nonce: Option<&str>) -> Result<String, String> {
   const schedule = () => {{ if (!frame) frame = requestAnimationFrame(report); }};
   const sizes = new ResizeObserver(schedule);
   sizes.observe(document.documentElement);
+  // Absolute children change scrollHeight without resizing any observed box.
+  // The callback must never mutate the DOM itself, or it would re-trigger.
+  let observedBody = null;
+  new MutationObserver(() => {{
+    if (document.body && document.body !== observedBody) {{
+      observedBody = document.body;
+      sizes.observe(observedBody);
+    }}
+    schedule();
+  }}).observe(document.documentElement, {{ subtree: true, childList: true, attributes: true, characterData: true }});
   window.addEventListener("load", schedule);
   const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const names = {names_json};
+  const seriesSlots = () => [1, 2, 3, 4, 5, 6, 7, 8].map((i) => cssVar("--chart-" + i));
+  const chartColorKeys = [
+    "backgroundColor", "borderColor", "pointBackgroundColor", "pointBorderColor",
+    "hoverBackgroundColor", "hoverBorderColor",
+  ];
+  // Datasets colored straight from aiden.series() hold copied strings, so a
+  // theme change would leave them on the old palette. Swap only those values.
+  const remapSeriesColors = (before, after) => {{
+    const Chart = window.Chart;
+    if (!Chart || !Chart.instances) return;
+    const key = (value) => String(value).trim().toLowerCase();
+    const swaps = new Map();
+    before.forEach((previous, index) => {{
+      const next = after[index];
+      if (previous && next && key(previous) !== key(next)) swaps.set(key(previous), next);
+    }});
+    if (swaps.size === 0) return;
+    const swap = (value) => (typeof value === "string" && swaps.has(key(value)) ? swaps.get(key(value)) : value);
+    for (const chart of Object.values(Chart.instances)) {{
+      const datasets = chart && chart.data && Array.isArray(chart.data.datasets) ? chart.data.datasets : [];
+      for (const dataset of datasets) {{
+        if (!dataset || typeof dataset !== "object") continue;
+        for (const name of chartColorKeys) {{
+          const value = dataset[name];
+          if (Array.isArray(value)) dataset[name] = value.map(swap);
+          else if (typeof value === "string") dataset[name] = swap(value);
+        }}
+      }}
+    }}
+  }};
+  const applyChartDefaults = () => {{
+    const Chart = window.Chart;
+    if (!Chart || !Chart.defaults) return;
+    Chart.defaults.color = cssVar("--text-secondary") || Chart.defaults.color;
+    Chart.defaults.borderColor = cssVar("--border-separator") || Chart.defaults.borderColor;
+    const family = cssVar("--font-ui-family");
+    if (family && Chart.defaults.font) Chart.defaults.font.family = family;
+    for (const chart of Object.values(Chart.instances || {{}})) chart.update("none");
+  }};
   window.addEventListener("message", (event) => {{
     if (event.source !== parentWindow) return;
     const data = event.data;
     if (!data || data.type !== "{GENERATIVE_UI_THEME_MESSAGE}" || !data.vars || typeof data.vars !== "object") return;
     const root = document.documentElement;
     const scheme = data.colorScheme === "dark" ? "dark" : "light";
+    const seriesBefore = seriesSlots();
     root.dataset.colorScheme = scheme;
     root.style.colorScheme = scheme;
     for (const [name, value] of Object.entries(data.vars)) {{
@@ -567,21 +623,31 @@ fn guest_bridge_script(nonce: Option<&str>) -> Result<String, String> {
         root.style.setProperty(name, value);
       }}
     }}
+    remapSeriesColors(seriesBefore, seriesSlots());
+    applyChartDefaults();
     window.dispatchEvent(new CustomEvent("aiden:themechange"));
   }});
+  const names = {names_json};
   const api = Object.freeze({{
     sendPrompt(text) {{
       if (typeof text !== "string") return;
-      post({{ type: "{GENERATIVE_UI_PROMPT_MESSAGE}", text: text.slice(0, {}) }});
+      post({{ type: "{GENERATIVE_UI_PROMPT_MESSAGE}", text: text.slice(0, {max_prompt}) }});
     }},
-    theme() {{ return Object.fromEntries(names.map((name) => [name, cssVar(name)])); }},
-    series() {{ return [1, 2, 3, 4, 5, 6, 7, 8].map((i) => cssVar("--chart-" + i)).filter(Boolean); }},
+    theme() {{
+      return Object.fromEntries(names.map((name) => [name, cssVar(name)]));
+    }},
+    series() {{
+      return [1, 2, 3, 4, 5, 6, 7, 8].map((i) => cssVar("--chart-" + i)).filter(Boolean);
+    }},
   }});
+  // Configurable so a guest's own top-level aiden (standalone pages, older
+  // artifacts) shadows it instead of failing the whole script. Locking it adds
+  // no security: a guest can always post to the parent directly.
   Object.defineProperty(window, "aiden", {{ value: api, writable: false, configurable: true, enumerable: true }});
+  document.addEventListener("DOMContentLoaded", applyChartDefaults);
   post({{ type: "{GENERATIVE_UI_READY_MESSAGE}" }});
 }})();
-</script>"#,
-        MAX_GUEST_PROMPT_CHARS + 1
+</script>"#
     ))
 }
 

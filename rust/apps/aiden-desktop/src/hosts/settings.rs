@@ -43,7 +43,7 @@ impl SettingsHost for App {
         aiden_feature_settings::Look::applied(&self.applied, self.applied.reduce_motion)
     }
     fn settings_capabilities(&self) -> SettingsCapabilities {
-        settings_capabilities()
+        settings_capabilities_for(self.env.platform)
     }
     fn effective_binding(&self, id: aiden_keymap::CommandId) -> Option<String> {
         self.bindings().get(id).map(str::to_owned)
@@ -244,9 +244,10 @@ impl SettingsHost for App {
         let crash_dumps = self.paths.user_data.join("Crashpad");
         let roots =
             aiden_analytics::diagnostic_support::SupportRoots { logs_path: &logs, crash_dumps_path: &crash_dumps };
-        match aiden_analytics::diagnostic_support::diagnostic_support_status(
+        match aiden_analytics::diagnostic_support::diagnostic_support_status_with_subagents(
             &self.services.diagnostics,
             &self.services.diagnostic_health,
+            Some(&self.services.subagents_core.runtime_diagnostics),
             &roots,
         ) {
             Ok(status) => {
@@ -275,10 +276,12 @@ impl SettingsHost for App {
         let crash_dumps = self.paths.user_data.join("Crashpad");
         let roots =
             aiden_analytics::diagnostic_support::SupportRoots { logs_path: &logs, crash_dumps_path: &crash_dumps };
-        aiden_analytics::diagnostic_support::delete_all_diagnostic_data(
+        aiden_analytics::diagnostic_support::delete_all_diagnostic_data_with_subagents(
             &self.services.diagnostics,
             &self.services.diagnostic_health,
+            Some(&self.services.subagents_core.runtime_diagnostics),
             &roots,
+            &aiden_analytics::diagnostic_support::NoSupportFaults,
         )
         .map_err(|_| "Aiden could not delete all local diagnostic data.".to_owned())?;
         self.refresh_diagnostics();
@@ -1121,6 +1124,268 @@ impl SettingsHost for App {
         let value = run_hooks_async(handlers.handle("hooks:delete", &[serde_json::json!(id)]))?;
         hook_handler_ok(&value)
     }
+
+    fn computer_use_status(&self) -> Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>> {
+        self.services.computer_use.status_snapshot()
+    }
+
+    fn computer_use_set_enabled(
+        &mut self,
+        enabled: bool,
+    ) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        let status = self.services.computer_use.set_enabled(enabled)?;
+        self.reload_settings();
+        Ok(status)
+    }
+
+    fn computer_use_refresh_status(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        self.services.computer_use.refresh_status()
+    }
+
+    fn computer_use_request_permissions(&mut self) -> Result<aiden_computer_use::platform::ComputerUseStatus, String> {
+        self.services.computer_use.request_permissions()
+    }
+
+    fn computer_use_reset_chat_grants(&mut self) -> Result<usize, String> {
+        // `configStore.setSettings({ computerUseAlwaysAllow: false })` goes through the settings
+        // service (its effects revoke live grants), so the reset's own clear has nothing left to do.
+        self.services
+            .settings
+            .set(&aiden_json::json!({ "computerUseAlwaysAllow": false }))
+            .map_err(|e| e.to_string())?;
+        let cleared = self.services.computer_use.reset_chat_grants(&|| Ok(()))?;
+        self.reload_settings();
+        self.reload_chats();
+        Ok(cleared)
+    }
+
+    fn form_fill_model_state(&self) -> Option<String> {
+        Some(self.services.computer_use.form_fill_model_state())
+    }
+
+    fn form_fill_remove_model(&mut self) -> Result<(), String> {
+        self.services.computer_use.form_fill_remove_model()
+    }
+
+    fn browser_link_opening(&self) -> Option<&'static str> {
+        Some(self.services.browser.defaults().link_opening.as_str())
+    }
+
+    fn set_browser_link_opening(&mut self, value: &str) -> Result<(), String> {
+        let pref = aiden_browser::link_routing::BrowserLinkOpening::parse(value)
+            .ok_or_else(|| "Couldn't save this setting.".to_owned())?;
+        self.set_link_opening_preference(pref);
+        Ok(())
+    }
+
+    fn settings_raw(&self) -> Option<Value> {
+        self.services.stores.settings.load().ok().and_then(|doc| doc.get("settings").cloned())
+    }
+
+    fn set_subagent_models(&mut self, payload: Option<Value>) -> Result<(), String> {
+        let patch = aiden_json::json!({ "subagentModels": payload.unwrap_or(Value::Null) });
+        self.services.settings.set(&patch).map_err(|e| e.to_string())?;
+        self.reload_settings();
+        self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, &patch);
+        self.sync();
+        Ok(())
+    }
+
+    fn set_subagent_watchdog(&mut self, payload: Option<Value>) -> Result<(), String> {
+        let patch = aiden_json::json!({ "subagentWatchdog": payload.unwrap_or(Value::Null) });
+        self.services.settings.set(&patch).map_err(|e| e.to_string())?;
+        self.reload_settings();
+        self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, &patch);
+        self.sync();
+        Ok(())
+    }
+
+    fn subagent_watchdog_guidance_list(&self) -> aiden_feature_settings::subagents::WatchdogGuidanceListView {
+        self.services.subagent_tools.watchdog_guidance_view()
+    }
+
+    fn subagent_watchdog_approve(
+        &mut self,
+        req: aiden_feature_settings::subagents::ApproveWatchdogRequest,
+    ) -> Result<(), String> {
+        self.services.subagent_tools.approve_watchdog_guidance(&req)
+    }
+
+    fn subagent_watchdog_revoke(
+        &mut self,
+        req: aiden_feature_settings::subagents::RevokeWatchdogRequest,
+    ) -> Result<(), String> {
+        self.services.subagent_tools.revoke_watchdog_guidance(&req)
+    }
+
+    // NOTE R-subui: Settings → Subagents backends (see `subagent_settings` below).
+    fn subagent_undo_toast(&mut self, title: &str) {
+        subagent_settings::undo_toast(self, title);
+    }
+
+    fn subagent_agents_list(&self) -> aiden_feature_settings::subagents::SubagentAgentsListView {
+        subagent_settings::agents_list(self)
+    }
+
+    fn subagent_agents_approve(
+        &mut self,
+        req: aiden_feature_settings::subagents::ApproveCustomAgentRequest,
+    ) -> Result<(), String> {
+        subagent_settings::agents_approve(self, &req)
+    }
+
+    fn subagent_agents_revoke(
+        &mut self,
+        req: aiden_feature_settings::subagents::RevokeCustomAgentRequest,
+    ) -> Result<(), String> {
+        subagent_settings::agents_revoke(self, &req)
+    }
+
+    fn subagent_memory_view(
+        &self,
+        agent_name: &str,
+        scope_key: &str,
+    ) -> aiden_feature_settings::subagents::SubagentMemoryView {
+        subagent_settings::memory_view(self, agent_name, scope_key)
+    }
+
+    fn subagent_memory_edit(
+        &mut self,
+        agent_name: &str,
+        scope_key: &str,
+        action: aiden_feature_settings::subagents::SubagentMemoryEditAction,
+    ) -> Result<(), String> {
+        subagent_settings::memory_edit(self, agent_name, scope_key, action)
+    }
+
+    fn subagent_refinement_view(
+        &self,
+        agent_name: &str,
+        scope_key: &str,
+    ) -> aiden_feature_settings::subagents::SubagentRefinementView {
+        crate::subagent_refinements::view(self, agent_name, scope_key)
+    }
+
+    fn subagent_refinement_suggest(
+        &mut self,
+        agent_name: &str,
+        scope_key: &str,
+    ) -> Result<aiden_feature_settings::subagents::SubagentRefinementProposal, String> {
+        crate::subagent_refinements::suggest(self, agent_name, scope_key)
+    }
+
+    fn subagent_refinement_apply(
+        &mut self,
+        agent_name: &str,
+        scope_key: &str,
+        text: &str,
+        summary: &str,
+    ) -> Result<(), String> {
+        crate::subagent_refinements::apply(self, agent_name, scope_key, text, summary)
+    }
+
+    fn subagent_refinement_rollback(
+        &mut self,
+        agent_name: &str,
+        scope_key: &str,
+        revision_id: &str,
+    ) -> Result<(), String> {
+        crate::subagent_refinements::rollback(self, agent_name, scope_key, revision_id)
+    }
+
+    fn subagent_refinement_clear(&mut self, agent_name: &str, scope_key: &str) -> Result<(), String> {
+        crate::subagent_refinements::clear(self, agent_name, scope_key)
+    }
+
+    fn peer_hosts_list(&self) -> Result<Vec<aiden_peer::types::PeerHostView>, String> {
+        self.peers.list_result()
+    }
+
+    fn peer_hosts_statuses(&self) -> Vec<aiden_peer::types::PeerHostStatus> {
+        self.peers.statuses()
+    }
+
+    fn peer_hosts_discovery(&self) -> aiden_peer::types::PeerDiscoveryState {
+        self.peers.discovery_state()
+    }
+
+    fn peer_hosts_refresh(&mut self) {
+        self.peers.refresh_sync();
+    }
+
+    fn peer_hosts_refresh_discovery(&mut self) {
+        self.peers.refresh_discovery();
+    }
+
+    fn peer_hosts_stop_discovery(&mut self) {
+        self.peers.stop_discovery();
+    }
+
+    fn peer_host_set_enabled(&mut self, host_id: &str, enabled: bool) -> Result<(), String> {
+        self.peers.set_enabled(host_id, enabled)
+    }
+
+    fn peer_host_reconnect(&mut self, host_id: &str) -> Result<(), String> {
+        self.peers.reconnect(host_id)
+    }
+
+    fn peer_host_rename(&mut self, host_id: &str, name: &str) -> Result<(), String> {
+        self.peers.rename(host_id, name)
+    }
+
+    fn peer_host_remove(&mut self, host_id: &str) -> Result<(), String> {
+        self.peers.remove(host_id)
+    }
+
+    fn peer_host_remove_route(&mut self, host_id: &str, route_id: &str) -> Result<(), String> {
+        self.peers.remove_route(host_id, route_id)
+    }
+
+    fn peer_host_restore_routes(&mut self, host_id: &str) -> Result<(), String> {
+        self.peers.restore_routes(host_id)
+    }
+
+    fn peer_pair_setup_code(
+        &mut self,
+        address: Option<&str>,
+        discovered_id: Option<&str>,
+        code: &str,
+        replace_host_id: Option<&str>,
+        attempt_id: &str,
+    ) -> aiden_peer::types::PeerPairingResult {
+        self.peers.pair_setup_code(address, discovered_id, code, replace_host_id, attempt_id)
+    }
+
+    fn peer_pair_link(
+        &mut self,
+        link: &str,
+        replace_host_id: Option<&str>,
+        attempt_id: &str,
+    ) -> aiden_peer::types::PeerPairingResult {
+        self.peers.pair_link(link, replace_host_id, attempt_id)
+    }
+
+    fn peer_pair_request(
+        &mut self,
+        device_id: &str,
+        replace_host_id: Option<&str>,
+        attempt_id: &str,
+    ) -> aiden_peer::types::PeerPairingResult {
+        self.peers.pair_request(device_id, replace_host_id, attempt_id)
+    }
+
+    fn peer_pair_cancel(&mut self, attempt_id: &str) {
+        self.peers.cancel_pairing(attempt_id);
+    }
+
+    // NOTE O-peers2: pairing runs off the UI thread through `PeerPairingHandlers`.
+    fn peer_pair_begin(
+        &mut self,
+        begin: aiden_feature_settings::remote_access::peer_hosts::PeerPairBegin,
+        attempt_id: &str,
+    ) -> bool {
+        self.peers.pair_begin(begin, attempt_id)
+    }
 }
 
 impl App {
@@ -1231,9 +1496,10 @@ impl App {
             .diagnostics
             .profile()
             .unwrap_or(aiden_analytics::diagnostic_journal::JournalProfile::Production);
-        aiden_analytics::diagnostic_support::create_diagnostic_export(
+        aiden_analytics::diagnostic_support::create_diagnostic_export_with_subagents(
             &self.services.diagnostics,
             &self.services.diagnostic_health,
+            Some(&self.services.subagents_core.runtime_diagnostics),
             &logs,
             &aiden_analytics::diagnostic_support::ExportOptions {
                 destination,
@@ -1290,18 +1556,22 @@ fn hooks_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
 }
 
-/// The v0.1 sections plus Agent Slider, Context & Limits, Skills, Connectors, Web Search, Memory, and Remote Access (v0.2), still hiding unported pages (D10).
-pub fn settings_capabilities() -> SettingsCapabilities {
+/// The v0.1..v0.4 ported Settings sections for `platform`, hiding unported pages (D10).
+pub fn settings_capabilities_for(platform: aiden_core::Platform) -> SettingsCapabilities {
     SettingsCapabilities {
         ported: aiden_settings_core::SectionSet::of(&[
             aiden_settings_core::SettingsSection::Providers,
             aiden_settings_core::SettingsSection::AgentSlider,
+            aiden_settings_core::SettingsSection::SubagentModels,
+            aiden_settings_core::SettingsSection::Subagents,
+            aiden_settings_core::SettingsSection::SubagentWatchdog,
             aiden_settings_core::SettingsSection::Limits,
             aiden_settings_core::SettingsSection::Skills,
             aiden_settings_core::SettingsSection::Mcp,
             aiden_settings_core::SettingsSection::Hooks,
             aiden_settings_core::SettingsSection::Websearch,
             aiden_settings_core::SettingsSection::RemoteAccess,
+            aiden_settings_core::SettingsSection::PeerHosts,
             aiden_settings_core::SettingsSection::Approvals,
             aiden_settings_core::SettingsSection::AppControls,
             aiden_settings_core::SettingsSection::Appearance,
@@ -1310,6 +1580,7 @@ pub fn settings_capabilities() -> SettingsCapabilities {
             aiden_settings_core::SettingsSection::Memory,
             aiden_settings_core::SettingsSection::Voice,
             aiden_settings_core::SettingsSection::ScheduledTasks,
+            aiden_settings_core::SettingsSection::ComputerUse,
             aiden_settings_core::SettingsSection::Storage,
             aiden_settings_core::SettingsSection::OtherApps,
         ]),
@@ -1318,8 +1589,14 @@ pub fn settings_capabilities() -> SettingsCapabilities {
         // NOTE R-hooksgoals: `hostPlatformCapabilities().hooks` (macOS and Linux); the page was
         // ported but its nav stayed hidden.
         hooks: hooks_supported(),
+        computer_use: platform == aiden_core::Platform::MacOs,
         ..SettingsCapabilities::v0_1()
     }
+}
+
+/// The v0.1..v0.4 ported Settings sections for the current OS.
+pub fn settings_capabilities() -> SettingsCapabilities {
+    settings_capabilities_for(aiden_core::Platform::current())
 }
 
 fn workspace_memory_facts(app: &App) -> aiden_memory::WorkspaceMemoryFacts {
@@ -1400,4 +1677,478 @@ fn memory_facts(app: &App, workspace_id: &str) -> Result<Vec<MemoryFactView>, St
             })
             .collect()
     })
+}
+
+/// Settings → Subagents backends on the desktop (NOTE R-subui).
+///
+/// - Agent memory is the real profile-side bounded `MEMORY.md` store
+///   (`aiden_subagents::custom_agents::SubagentMemoryStore` under `<userData>/subagent-memory`),
+///   scoped `"user"` or by the workspace's canonical main-repo SHA-256 (`resolveScopeKey`).
+/// - Custom agents (`subagent-agents-service.ts`) are real: discovery of `~/.aiden/agents` and
+///   each configured workspace's agents folder, the profile's digest trust store
+///   (`<userData>/subagent-agents-trust.json`), and approve/revoke with the on-disk digest checks.
+/// - Refinement overlay storage (`agent-refinement-store.ts`, `agent-refinement-service.ts`) has
+///   no Rust port yet, so refinement writes fail with an explicit error instead of reporting
+///   success.
+pub(crate) mod subagent_settings {
+    use std::collections::HashMap;
+
+    use std::path::PathBuf;
+
+    use aiden_feature_settings::subagents::{
+        AgentApprovalStatus, AgentSource, ApproveCustomAgentRequest, RevokeCustomAgentRequest,
+        SUBAGENT_UNDO_TOAST_ACTION, SubagentAgentItem, SubagentAgentsListView, SubagentMemoryEditAction,
+        SubagentMemoryEntry, SubagentMemoryView, default_builtin_agents,
+    };
+    use aiden_subagents::agent_discovery::{
+        CustomSubagentEntry, DiscoverWorkspace, DiscoveredSubagentStatus, SubagentAgentsService,
+        approve_custom_subagent_on_disk, discover_subagent_agents, normalize_relative_agent_path,
+    };
+    use aiden_subagents::agent_trust_store::CustomAgentSource;
+    use aiden_subagents::custom_agents::{
+        SUBAGENT_MEMORY_MAX_BYTES, SUBAGENT_MEMORY_MAX_ENTRIES, SUBAGENT_MEMORY_MAX_LINES, SubagentMemoryStore,
+        subagent_scope_key_for_workspace,
+    };
+    use aiden_subagents::feature_flag::{subagent_agent_memory_enabled, subagent_custom_agents_enabled};
+
+    use crate::app::App;
+
+    pub fn env_map(app: &App) -> HashMap<String, String> {
+        app.env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
+    }
+
+    /// `toast.success(title, { action: { label: "Undo", ... } })`.
+    pub fn undo_toast(app: &mut App, title: &str) {
+        let now = app.now() as f64;
+        let spec = aiden_ui::toast::ToastSpec {
+            kind: aiden_ui::toast::ToastKind::Success,
+            title: title.to_owned(),
+            action: Some(aiden_ui::toast::ToastAction {
+                label: "Undo".to_owned(),
+                id: SUBAGENT_UNDO_TOAST_ACTION.to_owned(),
+            }),
+            ..aiden_ui::toast::ToastSpec::default()
+        };
+        app.toasts.push(spec, crate::app::toast_height(false), now);
+    }
+
+    /// `createSubagentAgentsService` over this profile and home folder. The trust store is read
+    /// from disk on every call (`ensureLoaded`), so a change made elsewhere is never missed.
+    fn agents_service(app: &App) -> SubagentAgentsService {
+        let profile = app.paths.user_data.clone();
+        let home = app.paths.home.clone();
+        let service = SubagentAgentsService::new(move || profile.clone(), move || home.clone());
+        service.load();
+        service
+    }
+
+    fn workspace_root_of(app: &App, workspace_id: Option<&str>) -> Option<PathBuf> {
+        let id = workspace_id?;
+        app.workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .and_then(|w| w.folder_path.clone())
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from)
+    }
+
+    fn settings_source(source: CustomAgentSource) -> AgentSource {
+        match source {
+            CustomAgentSource::Builtin => AgentSource::Builtin,
+            CustomAgentSource::User => AgentSource::User,
+            CustomAgentSource::Project => AgentSource::Project,
+        }
+    }
+
+    fn discovery_source(source: AgentSource) -> Result<CustomAgentSource, String> {
+        match source {
+            AgentSource::User => Ok(CustomAgentSource::User),
+            AgentSource::Project => Ok(CustomAgentSource::Project),
+            AgentSource::Builtin => Err("Built-in agents are always approved.".to_owned()),
+        }
+    }
+
+    /// `projectCustomEntry`.
+    fn custom_item(entry: CustomSubagentEntry) -> SubagentAgentItem {
+        let def = entry.definition;
+        let scope_tag = match entry.source {
+            CustomAgentSource::Project => entry.workspace_id.clone().unwrap_or_else(|| entry.canonical_root.clone()),
+            CustomAgentSource::User | CustomAgentSource::Builtin => "user".to_owned(),
+        };
+        let stem = std::path::Path::new(&entry.relative_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| entry.relative_path.clone());
+        SubagentAgentItem {
+            id: format!("{}:{scope_tag}:{}", entry.source.as_str(), entry.relative_path),
+            source: settings_source(entry.source),
+            name: def.as_ref().map_or(stem, |d| d.name.clone()),
+            base_role: def.as_ref().map_or_else(|| "scout".to_owned(), |d| d.base_role.as_str().to_owned()),
+            description: def.as_ref().map(|d| d.description.clone()).unwrap_or_default(),
+            status: match entry.status {
+                DiscoveredSubagentStatus::Approved => AgentApprovalStatus::Approved,
+                DiscoveredSubagentStatus::WaitingForApproval => AgentApprovalStatus::WaitingForApproval,
+                DiscoveredSubagentStatus::Changed => AgentApprovalStatus::Changed,
+                DiscoveredSubagentStatus::Invalid => AgentApprovalStatus::Invalid,
+            },
+            shadows_builtin: entry.shadows_builtin,
+            relative_path: Some(entry.relative_path.clone()),
+            workspace_id: entry.workspace_id.clone(),
+            workspace_name: entry.workspace_name.clone(),
+            workspace_root: (entry.source == CustomAgentSource::Project).then(|| entry.canonical_root.clone()),
+            digest: def.as_ref().map(|d| d.digest.clone()),
+            max_turns: def.as_ref().and_then(|d| d.max_turns),
+            default_context: def.as_ref().and_then(|d| d.default_context).map(|c| {
+                match c {
+                    aiden_subagents::wire::SubagentContextModeV2::Fresh => "fresh",
+                    aiden_subagents::wire::SubagentContextModeV2::Fork => "fork",
+                }
+                .to_owned()
+            }),
+            model: def.as_ref().and_then(|d| d.model.clone()),
+            effort: def.as_ref().and_then(|d| d.effort.clone()),
+            tools: def.as_ref().and_then(|d| d.tools.clone()).unwrap_or_default(),
+            memory_enabled: def.as_ref().and_then(|d| d.memory_enabled).unwrap_or(false),
+            prompt_body: def.as_ref().map(|d| d.prompt_body.clone()),
+            error: entry.error,
+        }
+    }
+
+    /// `main/handlers/subagent-agents.ts` `invalidRequest`.
+    const INVALID_REQUEST: &str = "Invalid custom subagent settings request.";
+
+    fn has_control_char(value: &str) -> bool {
+        value.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
+    }
+
+    /// `parseRelativePath`: 1..=512 chars, no control characters, ends in `.md`.
+    fn valid_relative_path(value: &str) -> bool {
+        !value.is_empty()
+            && value.encode_utf16().count() <= 512
+            && !has_control_char(value)
+            && value.to_lowercase().ends_with(".md")
+    }
+
+    /// `parseDigest`: 64 lowercase hex characters.
+    fn valid_digest(value: &str) -> bool {
+        value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    /// `parseSource` + `parseOptionalWorkspaceId` + the source/workspace pairing rule.
+    fn validate_scope(source: AgentSource, workspace_id: Option<&str>) -> Result<(), String> {
+        if source == AgentSource::Builtin {
+            return Err(INVALID_REQUEST.to_owned());
+        }
+        if let Some(id) = workspace_id
+            && (id.is_empty() || id.encode_utf16().count() > 128 || has_control_char(id))
+        {
+            return Err(INVALID_REQUEST.to_owned());
+        }
+        match (source, workspace_id) {
+            (AgentSource::Project, None) | (AgentSource::User, Some(_)) => Err(INVALID_REQUEST.to_owned()),
+            _ => Ok(()),
+        }
+    }
+
+    /// `subagents:agents:list`: built-in roles, then user and project custom agents with their
+    /// trust verdicts.
+    pub fn agents_list(app: &App) -> SubagentAgentsListView {
+        let service = agents_service(app);
+        let workspaces: Vec<DiscoverWorkspace> = app
+            .workspaces
+            .iter()
+            .filter_map(|w| {
+                let root = w.folder_path.as_deref().filter(|f| !f.is_empty())?;
+                Some(DiscoverWorkspace {
+                    workspace_id: Some(w.id.clone()),
+                    workspace_name: Some(w.name.clone()),
+                    workspace_root: PathBuf::from(root),
+                })
+            })
+            .collect();
+        let inventory = discover_subagent_agents(&app.paths.home, &workspaces, &service.trust_store);
+        let mut agents = default_builtin_agents();
+        agents.extend(inventory.user.into_iter().map(custom_item));
+        agents.extend(inventory.project.into_iter().map(custom_item));
+        SubagentAgentsListView {
+            enabled: subagent_custom_agents_enabled(&env_map(app)),
+            trust_store_error: service.last_load_error(),
+            agents,
+        }
+    }
+
+    /// `approve`: re-reads the definition, checks it still has `expected_digest`, and records it.
+    pub fn agents_approve(app: &App, req: &ApproveCustomAgentRequest) -> Result<(), String> {
+        validate_scope(req.source, req.workspace_id.as_deref())?;
+        if !valid_relative_path(&req.relative_path) || !valid_digest(&req.expected_digest) {
+            return Err(INVALID_REQUEST.to_owned());
+        }
+        let service = agents_service(app);
+        if service.trust_store.has_read_error() {
+            return Err(service.last_load_error().unwrap_or_else(|| {
+                "Custom agent trust store could not be loaded; repair it before approving.".to_owned()
+            }));
+        }
+        let source = discovery_source(req.source)?;
+        let workspace_root = if source == CustomAgentSource::Project {
+            Some(
+                workspace_root_of(app, req.workspace_id.as_deref())
+                    .ok_or_else(|| "Project custom agent approval requires a valid configured workspace.".to_owned())?,
+            )
+        } else {
+            None
+        };
+        approve_custom_subagent_on_disk(
+            source,
+            &app.paths.home,
+            workspace_root.as_deref(),
+            &req.relative_path,
+            &req.expected_digest,
+            &service.trust_store,
+        )
+        .map(|_| ())
+    }
+
+    /// `revoke`: forgets the approval of one definition (one digest, or every digest).
+    pub fn agents_revoke(app: &App, req: &RevokeCustomAgentRequest) -> Result<(), String> {
+        validate_scope(req.source, req.workspace_id.as_deref())?;
+        if !valid_relative_path(&req.relative_path) || req.digest.as_deref().is_some_and(|d| !valid_digest(d)) {
+            return Err(INVALID_REQUEST.to_owned());
+        }
+        let service = agents_service(app);
+        if service.trust_store.has_read_error() {
+            return Err(service.last_load_error().unwrap_or_else(|| {
+                "Custom agent trust store could not be loaded; repair it before revoking.".to_owned()
+            }));
+        }
+        let source = discovery_source(req.source)?;
+        let canonical_root = if source == CustomAgentSource::Project {
+            let root = workspace_root_of(app, req.workspace_id.as_deref())
+                .ok_or_else(|| "Project custom agent revocation requires a valid configured workspace.".to_owned())?;
+            std::fs::canonicalize(&root).map_err(|e| e.to_string())?
+        } else {
+            let user_dir = app.paths.home.join(".aiden").join("agents");
+            std::fs::canonicalize(&user_dir).unwrap_or(user_dir)
+        };
+        let normalized = normalize_relative_agent_path(&req.relative_path)
+            .ok_or_else(|| "Invalid custom agent relative path.".to_owned())?;
+        service.trust_store.revoke(source, &canonical_root.to_string_lossy(), &normalized, req.digest.as_deref())
+    }
+
+    /// `resolveScopeKey(scope)`: `"user"`, or `workspace:<id>` resolved to the canonical repo hash.
+    fn resolve_scope_key(app: &App, scope: &str) -> Result<String, String> {
+        let Some(workspace_id) = scope.strip_prefix("workspace:") else {
+            return Ok("user".to_owned());
+        };
+        let folder = app
+            .workspaces
+            .iter()
+            .find(|w| w.id == workspace_id)
+            .and_then(|w| w.folder_path.clone())
+            .ok_or_else(|| "Workspace could not be resolved for subagent profile storage.".to_owned())?;
+        subagent_scope_key_for_workspace(Some(std::path::Path::new(&folder)))
+    }
+
+    /// A content-addressed entry id (stable for one text within one file).
+    fn entry_id(index: usize, text: &str) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in format!("memory\0{index}\0{text}").bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
+
+    fn store(app: &App) -> SubagentMemoryStore {
+        SubagentMemoryStore::new(app.paths.user_data.clone())
+    }
+
+    /// `subagents:memory:get`.
+    pub fn memory_view(app: &App, agent_name: &str, scope: &str) -> SubagentMemoryView {
+        let enabled = subagent_agent_memory_enabled(&env_map(app));
+        let mut view = SubagentMemoryView {
+            enabled,
+            agent_name: agent_name.to_owned(),
+            scope_key: scope.to_owned(),
+            max_bytes: SUBAGENT_MEMORY_MAX_BYTES,
+            max_lines: SUBAGENT_MEMORY_MAX_LINES,
+            max_entries: SUBAGENT_MEMORY_MAX_ENTRIES,
+            ..SubagentMemoryView::default()
+        };
+        let loaded = resolve_scope_key(app, scope).and_then(|key| {
+            view.scope_key.clone_from(&key);
+            store(app).load(&key, agent_name)
+        });
+        match loaded {
+            Ok(texts) => {
+                let serialized = texts.join("\n§\n");
+                view.used_bytes = serialized.len();
+                view.used_lines = if serialized.is_empty() { 0 } else { serialized.split('\n').count() };
+                view.entries = texts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, text)| SubagentMemoryEntry { id: entry_id(i, &text), text })
+                    .collect();
+            }
+            Err(err) => {
+                view.readable = false;
+                view.unreadable_reason = Some(err);
+            }
+        }
+        view
+    }
+
+    /// `subagents:memory:edit`.
+    pub fn memory_edit(
+        app: &mut App,
+        agent_name: &str,
+        scope: &str,
+        action: SubagentMemoryEditAction,
+    ) -> Result<(), String> {
+        if !subagent_agent_memory_enabled(&env_map(app)) {
+            return Err("Per-agent memory is disabled.".to_owned());
+        }
+        let key = resolve_scope_key(app, scope)?;
+        let store = store(app);
+        let loaded = store.load(&key, agent_name);
+        let readable = loaded.is_ok();
+        if !readable && !matches!(action, SubagentMemoryEditAction::Clear | SubagentMemoryEditAction::Restore { .. }) {
+            return Err("MEMORY.md is unreadable. Clear memory first before saving new entries.".to_owned());
+        }
+        let mut texts = loaded.unwrap_or_default();
+        let index_of = |texts: &[String], id: &str| {
+            texts.iter().enumerate().position(|(i, t)| entry_id(i, t) == id).ok_or("Memory entry was not found.")
+        };
+        match action {
+            SubagentMemoryEditAction::Add { content } => {
+                store.add(&key, agent_name, &content)?;
+                return Ok(());
+            }
+            SubagentMemoryEditAction::Update { id, content } => {
+                let i = index_of(&texts, &id)?;
+                texts[i] = content.replace("\r\n", "\n").trim().to_owned();
+            }
+            SubagentMemoryEditAction::Delete { id } => {
+                let i = index_of(&texts, &id)?;
+                texts.remove(i);
+            }
+            SubagentMemoryEditAction::Clear => texts.clear(),
+            SubagentMemoryEditAction::Restore { texts: restored } => texts = restored,
+        }
+        store.save(&key, agent_name, &texts)
+    }
+}
+
+#[cfg(test)]
+mod custom_agent_tests {
+    //! port-of: main/services/subagents/subagent-custom-agents.test.ts
+    use super::subagent_settings::{agents_approve, agents_list, agents_revoke};
+    use crate::app::App;
+    use crate::launch::{bootstrap, launch_env, test_profile};
+    use aiden_core::{EnvSnapshot, Platform};
+    use aiden_feature_settings::subagents::{
+        AgentApprovalStatus, AgentSource, ApproveCustomAgentRequest, RevokeCustomAgentRequest,
+    };
+
+    const AGENT_MD: &str = "---\nname: security-reviewer\ndescription: Audits authentication and trust boundaries.\nbaseRole: reviewer\n---\n\nFocus strictly on authorization checks, input validation, and TOCTOU races.\n";
+
+    fn test_app(root: &std::path::Path) -> App {
+        let paths = test_profile(root);
+        bootstrap(&paths).expect("bootstrap profile");
+        App::new(paths, launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0)))
+    }
+
+    /// ts: validates IPC arguments strictly and enforces requireSender on subagents:agents:* channels
+    ///
+    /// The Rune settings host calls `agents_list` / `agents_approve` / `agents_revoke` in-process
+    /// with typed requests: there is no IPC sender to authorize and no JSON object that could
+    /// carry an unknown key, so those two TS rejections have no Rust input to exercise.
+    #[test]
+    fn validates_ipc_arguments_strictly_and_enforces_require_sender_on_subagents_agents_channels() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = test_app(dir.path());
+
+        let listed = agents_list(&app);
+        assert_eq!(listed.agents.len(), 4);
+
+        // Reject invalid digest, user+workspaceId mismatch, and project missing workspaceId.
+        let approve = |source, workspace_id: Option<&str>, expected_digest: &str| ApproveCustomAgentRequest {
+            source,
+            relative_path: "a.md".to_owned(),
+            expected_digest: expected_digest.to_owned(),
+            workspace_id: workspace_id.map(str::to_owned),
+        };
+        assert!(agents_approve(&app, &approve(AgentSource::Project, None, &"a".repeat(64))).is_err());
+        assert!(agents_approve(&app, &approve(AgentSource::User, Some("ws-1"), &"a".repeat(64))).is_err());
+        assert!(agents_approve(&app, &approve(AgentSource::User, None, "not-a-sha256")).is_err());
+    }
+
+    #[test]
+    fn a_project_custom_agent_waits_for_digest_approval_reads_changed_after_an_edit_and_can_be_revoked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = test_app(dir.path());
+        let workspace = app.workspaces.iter().find(|w| w.folder_path.is_some()).expect("a workspace with a folder");
+        let workspace_id = workspace.id.clone();
+        let agents_dir =
+            std::path::PathBuf::from(workspace.folder_path.clone().expect("folder")).join(".aiden").join("agents");
+        std::fs::create_dir_all(&agents_dir).expect("agents dir");
+        let agent_file = agents_dir.join("security-reviewer.md");
+        std::fs::write(&agent_file, AGENT_MD).expect("agent file");
+
+        let custom = |app: &App| {
+            let view = agents_list(app);
+            assert_eq!(view.agents.iter().filter(|a| a.source == AgentSource::Builtin).count(), 4);
+            view.agents.into_iter().find(|a| a.source == AgentSource::Project).expect("project agent listed")
+        };
+        let listed = custom(&app);
+        assert_eq!(listed.name, "security-reviewer");
+        assert_eq!(listed.base_role, "reviewer");
+        assert_eq!(listed.id, format!("project:{workspace_id}:security-reviewer.md"));
+        assert_eq!(listed.workspace_id.as_deref(), Some(workspace_id.as_str()));
+        assert_eq!(listed.status, AgentApprovalStatus::WaitingForApproval);
+        let digest = listed.digest.clone().expect("digest");
+
+        let approve = |source, workspace_id: Option<&str>, expected_digest: &str| ApproveCustomAgentRequest {
+            source,
+            relative_path: "security-reviewer.md".to_owned(),
+            expected_digest: expected_digest.to_owned(),
+            workspace_id: workspace_id.map(str::to_owned),
+        };
+        // The handler's strict argument checks reject before any disk work.
+        for req in [
+            approve(AgentSource::Project, None, &digest),
+            approve(AgentSource::User, Some(&workspace_id), &digest),
+            approve(AgentSource::Project, Some(&workspace_id), "not-a-sha256"),
+        ] {
+            assert_eq!(agents_approve(&app, &req), Err("Invalid custom subagent settings request.".to_owned()));
+        }
+        assert_eq!(
+            agents_approve(&app, &approve(AgentSource::Project, Some("no-such-workspace"), &digest)),
+            Err("Project custom agent approval requires a valid configured workspace.".to_owned())
+        );
+        // A stale digest is refused and leaves the agent waiting.
+        assert!(agents_approve(&app, &approve(AgentSource::Project, Some(&workspace_id), &"a".repeat(64))).is_err());
+        assert_eq!(custom(&app).status, AgentApprovalStatus::WaitingForApproval);
+
+        agents_approve(&app, &approve(AgentSource::Project, Some(&workspace_id), &digest)).expect("approve");
+        assert_eq!(custom(&app).status, AgentApprovalStatus::Approved);
+
+        // Editing the file after approval reads as changed, not approved.
+        std::fs::write(&agent_file, AGENT_MD.replace("TOCTOU races", "races")).expect("edit agent");
+        assert_eq!(custom(&app).status, AgentApprovalStatus::Changed);
+        std::fs::write(&agent_file, AGENT_MD).expect("restore agent");
+        assert_eq!(custom(&app).status, AgentApprovalStatus::Approved);
+
+        agents_revoke(
+            &app,
+            &RevokeCustomAgentRequest {
+                source: AgentSource::Project,
+                relative_path: "security-reviewer.md".to_owned(),
+                digest: Some(digest),
+                workspace_id: Some(workspace_id.clone()),
+            },
+        )
+        .expect("revoke");
+        assert_eq!(custom(&app).status, AgentApprovalStatus::WaitingForApproval);
+    }
 }

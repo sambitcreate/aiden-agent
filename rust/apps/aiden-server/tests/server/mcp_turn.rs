@@ -93,6 +93,9 @@ async fn mcp_stdio_fixture_tool_reaches_server_turn_lazily() {
     let provider = aiden_fake_provider::FakeProvider::start().unwrap();
     let profile = Profile::new(&provider.base_url());
 
+    // "Always visible" (`exposure: direct`), as in the desktop's `mcp_turn`: a workspace chat runs
+    // in the codemode lane, where an Auto server's tools are deferred behind codemode /
+    // tool_search; a direct server's tool is declared to the provider at turn start.
     let server = McpServer {
         id: "mcp-fixture".to_owned(),
         name: "Fixture".to_owned(),
@@ -100,6 +103,7 @@ async fn mcp_stdio_fixture_tool_reaches_server_turn_lazily() {
         command: Some(bin.to_string_lossy().into_owned()),
         args: Vec::new(),
         enabled: true,
+        exposure: aiden_mcp::exposure::McpExposure::Direct,
         ..McpServer::default()
     };
 
@@ -178,6 +182,28 @@ async fn mcp_stdio_fixture_tool_reaches_server_turn_lazily() {
         first_tools.iter().any(|name| name == "fixture__echo"),
         "expected fixture__echo in declared tools, got {first_tools:?}"
     );
+    // The system prompt carries the connected server's section once: the head composed with the
+    // remote turn's runtime extensions must not also fold the section patch into its own text.
+    let system_text: String = requests[0]
+        .body
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|message| matches!(message.get("role").and_then(Value::as_str), Some("system" | "developer")))
+        .filter_map(|message| message.get("content").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        system_text.matches("<mcp_servers>").count(),
+        1,
+        "expected the mcp_servers section exactly once in the system prompt, got: {system_text}"
+    );
+    assert!(
+        system_text.contains("- fixture: Fixture ("),
+        "expected the connected fixture server in the mcp_servers section, got: {system_text}"
+    );
+
     let second_body = aiden_json::to_string(&requests[1].body);
     assert!(
         second_body.contains("hello from server turn"),

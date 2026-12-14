@@ -269,6 +269,10 @@ pub fn terminal_drawer<H: TerminalHost>(props: TerminalDrawerProps<'_>, p: &Pal,
                     .truncate(),
             );
 
+        // NOTE O-subui7: `aria-current={selected ? "page" : undefined}` (terminal-drawer.tsx).
+        if selected {
+            tab_btn = tab_btn.current(rune::Current::Page);
+        }
         if let Some(cmd) = fg_cmd {
             tab_btn = tab_btn.child(
                 row()

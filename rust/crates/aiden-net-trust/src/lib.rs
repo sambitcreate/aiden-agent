@@ -148,6 +148,21 @@ fn roots() -> Arc<Vec<ureq::tls::Certificate<'static>>> {
         .clone()
 }
 
+/// Compiled-in and operating-system root certificates for rustls verifiers.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn root_cert_store() -> Arc<rustls::RootCertStore> {
+    static STORE: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            let mut store = rustls::RootCertStore::empty();
+            store.add_parsable_certificates(
+                roots().iter().map(|c| rustls::pki_types::CertificateDer::from(c.der()).into_owned()),
+            );
+            Arc::new(store)
+        })
+        .clone()
+}
+
 /// Aiden adaptation: the one rustls crypto provider of the workspace (master plan 2.3). rustls
 /// 0.23.48 deprecated the ring constructor (no post-quantum key exchange); ring stays the choice
 /// until the workspace may link aws-lc-rs, so the deprecation is accepted here only.

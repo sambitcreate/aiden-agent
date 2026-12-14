@@ -88,6 +88,7 @@ async fn foreground_generation_adds_advisor_per_run_before_freezing_runtime_cont
             get_live_messages: Arc::new(|_| vec![]),
             request_questionnaire: None,
             chooser_by_turn: false,
+            side_call_prefix: None,
         })
         .await
         .expect("advisor extension admitted");
@@ -113,6 +114,7 @@ async fn foreground_generation_adds_advisor_per_run_before_freezing_runtime_cont
         compat: None,
         sampling_params: None,
         sampling_params_by_thinking_level: None,
+        prompt_cache: None,
         thinking_level_map: None,
     };
     let mut streaming = AssistantMessage::pending(&model, 2.0);

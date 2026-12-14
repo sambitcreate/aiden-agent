@@ -158,6 +158,15 @@ pub async fn start_remote_turn(
             if let Some(mode) = &start.inline_visuals {
                 extra.insert("inlineVisuals", mode.as_str().into());
             }
+            if start.lead_chat_turn {
+                extra.insert("leadChatTurn", Value::Bool(true));
+            }
+            if !start.exclude_tool_names.is_empty() {
+                extra.insert(
+                    "excludeToolNames",
+                    Value::Array(start.exclude_tool_names.iter().map(|name| Value::from(name.as_str())).collect()),
+                );
+            }
             extra
         },
     };

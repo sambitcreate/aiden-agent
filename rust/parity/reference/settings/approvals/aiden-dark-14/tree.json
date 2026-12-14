@@ -115,6 +115,19 @@
                       ]
                     },
                     {
+                      "role": "button",
+                      "name": "Subagents",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Subagents",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
                       "role": "generic",
                       "name": "",
                       "states": [],
@@ -226,6 +239,19 @@
                         {
                           "role": "StaticText",
                           "name": "Scheduled tasks",
+                          "states": [],
+                          "children": []
+                        }
+                      ]
+                    },
+                    {
+                      "role": "button",
+                      "name": "Computer Use",
+                      "states": [],
+                      "children": [
+                        {
+                          "role": "StaticText",
+                          "name": "Computer Use",
                           "states": [],
                           "children": []
                         }
@@ -990,6 +1016,47 @@
                                   ]
                                 }
                               ]
+                            }
+                          ]
+                        },
+                        {
+                          "role": "group",
+                          "name": "Chats can start other chats",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "Chats can start other chats",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "generic",
+                              "name": "",
+                              "states": [],
+                              "children": [
+                                {
+                                  "role": "StaticText",
+                                  "name": "A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you.",
+                                  "states": [],
+                                  "children": []
+                                }
+                              ]
+                            },
+                            {
+                              "role": "switch",
+                              "name": "Chats can start other chats",
+                              "states": [
+                                "checked"
+                              ],
+                              "children": []
                             }
                           ]
                         }

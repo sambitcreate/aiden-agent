@@ -327,9 +327,18 @@ impl GenerationSink for CoalescingSink {
 
 /// The configured providers, shared with the service threads.
 #[derive(Clone, Default)]
-pub struct ProviderBook(Arc<Mutex<Vec<Provider>>>);
+pub struct ProviderBook(
+    Arc<Mutex<Vec<Provider>>>,
+    Arc<std::sync::OnceLock<Arc<aiden_acp::provider::AcpHarnessProvider>>>,
+);
 
 impl ProviderBook {
+    /// Registers Google Antigravity's harness provider, whose live catalog (restored or
+    /// discovered, with each model's `thinkingLevelMap`) the registry resolves models from.
+    pub fn attach_antigravity(&self, provider: Arc<aiden_acp::provider::AcpHarnessProvider>) {
+        drop(self.1.set(provider));
+    }
+
     /// Replaces the list.
     pub fn set(&self, providers: Vec<Provider>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = providers;
@@ -349,6 +358,33 @@ impl ProviderBook {
 /// `buildModel(provider, modelId, CONSERVATIVE_RUNTIME_LIMITS)` via
 /// [`aiden_providers::generation_runtime::build_model`].
 pub fn build_model(provider: &Provider, model_id: &str) -> Model {
+    if provider.id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
+        || aiden_acp::shared::is_acp_harness_api(&provider.kind)
+    {
+        if let Some(found) =
+            aiden_acp::antigravity::fallback_antigravity_models().into_iter().find(|m| m.id == model_id)
+        {
+            return found;
+        }
+        return Model {
+            id: model_id.to_owned(),
+            name: model_id.to_owned(),
+            api: aiden_acp::antigravity::ANTIGRAVITY_API.to_owned(),
+            provider: provider.id.clone(),
+            base_url: String::new(),
+            reasoning: true,
+            input: vec!["text".to_owned(), "image".to_owned()],
+            cost: aiden_pi_ai::ModelCost::default(),
+            context_window: 1_000_000.0,
+            max_tokens: 65_536.0,
+            headers: None,
+            compat: None,
+            thinking_level_map: None,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            prompt_cache: None,
+        };
+    }
     if provider.is_builtin == Some(true)
         && let Some(model) = aiden_pi_ai::catalog::builtin_model(&provider.id, model_id)
     {
@@ -370,6 +406,13 @@ impl ModelCatalog for ProviderBook {
         let provider = self.get(provider_id)?;
         let deployment =
             if provider.deployment.as_deref() == Some("local") { Deployment::Local } else { Deployment::Hosted };
+        // `models.find(provider, id)`: a harness model comes from `provider.getModels()`, so the
+        // agent's native id per reasoning level (`thinkingLevelMap`) survives into the turn.
+        if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
+            && let Some(live) = self.1.get().and_then(|p| p.get_models().into_iter().find(|m| m.id == model))
+        {
+            return Some((live, deployment));
+        }
         Some((build_model(&provider, model), deployment))
     }
 }
@@ -396,6 +439,7 @@ pub struct PiRuntime {
     redirect: Option<OriginRedirect>,
     stable_heads: Arc<Mutex<StableHeadRegistry>>,
     usage_limits: Option<Arc<UsageLimitWaitBridge>>,
+    acp: Option<Arc<crate::turns::acp::DesktopAcpBridge>>,
 }
 
 impl PiRuntime {
@@ -406,7 +450,22 @@ impl PiRuntime {
         keys: KeySource,
         redirect: Option<OriginRedirect>,
     ) -> Self {
-        Self { client: Client::new(clock), providers, keys, redirect, stable_heads: Arc::default(), usage_limits: None }
+        Self {
+            client: Client::new(clock),
+            providers,
+            keys,
+            redirect,
+            stable_heads: Arc::default(),
+            usage_limits: None,
+            acp: None,
+        }
+    }
+
+    /// Attaches the desktop ACP harness bridge so models using `antigravity-acp` route through
+    /// `aiden-acp` (`AcpHarnessProvider` / `AcpHarnessRuntime` / `AcpGenerationHost`).
+    pub fn with_acp(mut self, acp: crate::turns::acp::DesktopAcpBridge) -> Self {
+        self.acp = Some(Arc::new(acp));
+        self
     }
 
     /// Shares the caller's [`StableHeadRegistry`] so Anthropic/Bedrock prompt-cache breakpoints
@@ -436,6 +495,17 @@ impl PiRuntime {
             }
         }
         Ok(out)
+    }
+
+    /// `resolveModelRuntime(providerId, modelId)` identity (the provider record and request model,
+    /// without the stream): subagent background launches, retries and detaches carry it.
+    pub fn model_runtime_identity(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<(aiden_provider_prefs::types::Provider, aiden_pi_ai::Model), String> {
+        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        Ok((resolved.provider, resolved.model))
     }
 
     /// `resolveModelRuntime(providerId, model)` for a generated chat title
@@ -639,6 +709,192 @@ impl PiRuntime {
             .ok_or_else(|| "Model runtime did not invoke stream_simple.".to_owned())??;
         Ok((stream, abort))
     }
+
+    /// Every configured provider (`listConfiguredProviders`), for subagent model discovery.
+    pub fn providers(&self) -> Vec<Provider> {
+        self.providers.all()
+    }
+
+    /// Starts a child subagent model stream with explicit system prompt, messages, and tools.
+    pub fn stream_child(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        system_prompt: String,
+        messages: Vec<Message>,
+        tools: Vec<aiden_pi_ai::Tool>,
+    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
+        self.stream_child_with_thinking(provider_id, model_id, None, system_prompt, messages, tools)
+    }
+
+    /// The chat's usage-limit and spending bridge, when the app attached one: a helper's
+    /// compaction summaries are counted to and refused by its chat's cap through it (TS
+    /// `createPiCompactionModels(childRuntime, recordUsage, beforeSendRefusal)`).
+    pub fn usage_limit_bridge(&self) -> Option<Arc<UsageLimitWaitBridge>> {
+        self.usage_limits.clone()
+    }
+
+    /// The configured providers this runtime resolves models from.
+    pub fn provider_book(&self) -> ProviderBook {
+        self.providers.clone()
+    }
+
+    /// The resolved pi `Model` of a helper call as JSON (the inference start frame's `model`).
+    pub fn child_model_value(&self, provider_id: &str, model_id: &str) -> Result<serde_json::Value, String> {
+        let deps = self.dependencies(None);
+        let resolved = resolve_model_runtime_with(&deps, provider_id, model_id, None, None)?;
+        serde_json::to_value(&resolved.model).map_err(|err| err.to_string())
+    }
+
+    /// [`Self::stream_child`] at the child's thinking level (pi `Agent`: `reasoning` is the level
+    /// unless it is `off`).
+    pub fn stream_child_with_thinking(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        thinking_level: Option<&str>,
+        system_prompt: String,
+        messages: Vec<Message>,
+        tools: Vec<aiden_pi_ai::Tool>,
+    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
+        let deps = self.dependencies(None);
+        let resolved = resolve_model_runtime_with(&deps, provider_id, model_id, None, None)?;
+        let context =
+            Context { system_prompt: Some(system_prompt), messages, tools: (!tools.is_empty()).then_some(tools) };
+        let abort = AbortHandle::new();
+        let mut base_options = RuntimeStreamOptions { abort: Some(abort.clone()), ..RuntimeStreamOptions::default() };
+        base_options.options.reasoning = thinking_level.filter(|level| *level != "off").map(str::to_owned);
+        let stream_result: Mutex<Option<Result<aiden_pi_ai::EventStream, String>>> = Mutex::new(None);
+        let resolved_streams = Arc::clone(&resolved.streams);
+        let runtime_options = build_agent_runtime_options(
+            "",
+            AgentRuntimeTransport {
+                api_key: resolved.api_key.clone(),
+                headers: resolved.headers.clone(),
+                stream_simple: Box::new(|req_model, _ctx, merged| {
+                    let mut opts = base_options.clone();
+                    if let Some(key) = merged.get("apiKey").and_then(Value::as_str) {
+                        opts.options.api_key = Some(key.to_owned());
+                    }
+                    if let Some(headers) = merged.get("headers").and_then(Value::as_object) {
+                        for (name, val) in headers {
+                            opts.options.headers.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+                            opts.options.headers.push((name.clone(), val.as_str().map(str::to_owned)));
+                        }
+                    }
+                    let result = (resolved_streams)(req_model, &context, &opts);
+                    *stream_result.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+                }),
+            },
+        );
+        let call_opts = Object::new();
+        (runtime_options.stream_fn)(&resolved.model, &Value::Null, Some(&call_opts));
+        drop(runtime_options);
+        let stream = stream_result
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ok_or_else(|| "Model runtime did not invoke stream_simple.".to_owned())??;
+        Ok((stream, abort))
+    }
+}
+
+impl PiRuntime {
+    /// TS `SubagentRuntimeRegistry.childStreamOptions` for a chat's helper: its requests wait out
+    /// provider usage limits as the parent chat's would (the wait is the chat's), the chat's
+    /// spending limit is checked again before every send (also after Retry now), and each
+    /// response's cost counts toward the chat (`createSpendingMeter({ owner: chat })`).
+    #[allow(clippy::too_many_arguments, reason = "mirrors stream_child_with_thinking plus the owning chat")]
+    pub fn stream_child_for_chat(
+        &self,
+        chat_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        thinking_level: Option<&str>,
+        system_prompt: String,
+        messages: Vec<Message>,
+        tools: Vec<aiden_pi_ai::Tool>,
+    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
+        let Some(bridge) = self.usage_limits.clone().filter(|_| !chat_id.is_empty()) else {
+            return self.stream_child_with_thinking(
+                provider_id,
+                model_id,
+                thinking_level,
+                system_prompt,
+                messages,
+                tools,
+            );
+        };
+        let resolved = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?;
+        let model = resolved.model.clone();
+        let local = aiden_provider_prefs::helpers::is_local_provider_deployment(
+            resolved.provider.deployment.as_deref(),
+            Some(resolved.provider.base_url.as_str()),
+        );
+        let meter = aiden_limits::meter::SpendingMeter::new(aiden_limits::meter::SpendingMeterOptions {
+            spending: bridge.limits.spending.clone(),
+            owner: aiden_limits::spending_core::SpendingOwner::chat(chat_id),
+            counts: Box::new(move || Ok(!local)),
+            refuse: false,
+        });
+        let (tx, rx) = std::sync::mpsc::channel::<AssistantMessageEvent>();
+        let abort = AbortHandle::new();
+        let gate_abort = aiden_limits::usage_limit_gate::AbortSignal::new();
+        let active_abort: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            // pi's `AbortSignal` is a flag: watch it while the request (or its wait) is open.
+            let abort = abort.clone();
+            let gate_abort = gate_abort.clone();
+            let active_abort = Arc::clone(&active_abort);
+            let finished = Arc::clone(&finished);
+            tokio::spawn(async move {
+                while !abort.is_aborted() && !finished.load(std::sync::atomic::Ordering::Acquire) {
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                if abort.is_aborted() {
+                    gate_abort.abort();
+                    if let Some(handle) = active_abort.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                        handle.abort();
+                    }
+                }
+            });
+        }
+        let runtime = self.clone();
+        let chat_id = chat_id.to_owned();
+        let provider_id = provider_id.to_owned();
+        let model_id = model_id.to_owned();
+        let thinking_level = thinking_level.map(str::to_owned);
+        std::thread::spawn(move || {
+            run_usage_limited_attempts(
+                runtime,
+                bridge,
+                model,
+                chat_id,
+                gate_abort,
+                active_abort,
+                |event| {
+                    if let AssistantMessageEvent::Done { message, .. }
+                    | AssistantMessageEvent::Error { error: message, .. } = &event
+                    {
+                        meter.count(Some(message.usage.cost.total));
+                    }
+                    tx.send(event).is_ok()
+                },
+                |attempt_runtime| {
+                    attempt_runtime.stream_child_with_thinking(
+                        &provider_id,
+                        &model_id,
+                        thinking_level.as_deref(),
+                        system_prompt.clone(),
+                        messages.clone(),
+                        tools.clone(),
+                    )
+                },
+            );
+            finished.store(true, std::sync::atomic::Ordering::Release);
+        });
+        Ok((aiden_pi_ai::EventStream::new(rx, abort.clone()), abort))
+    }
 }
 
 /// A standalone completion's own stream options (`completeSimple`'s `cacheRetention`, `maxTokens`).
@@ -659,14 +915,25 @@ impl StreamFn for PiRuntime {
         Self: 'b,
     {
         Box::pin(async move {
+            if aiden_acp::shared::is_acp_harness_api(&request.model.api) {
+                let Some(acp) = &self.acp else {
+                    return Err(AgentError::new("Google Antigravity runtime is not configured."));
+                };
+                return acp.stream(request);
+            }
             let Some(bridge) = self.usage_limits.clone() else {
+                // The request's `cacheRetention` (a side call's "short", a one-off's "none")
+                // reaches pi-ai's options; `None` keeps the provider default.
+                let retention =
+                    CompleteOptions { cache_retention: request.cache_retention, ..CompleteOptions::default() };
                 let (mut events, abort) = self
-                    .start(
+                    .start_with_options(
                         &request.model,
                         request.messages,
                         request.reasoning,
                         request.session_id.as_deref(),
                         request.api_key,
+                        retention,
                     )
                     .map_err(AgentError::new)?;
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<AssistantMessageEvent>();
@@ -704,248 +971,258 @@ impl StreamFn for PiRuntime {
             });
 
             std::thread::spawn(move || {
-                use aiden_generation_core::contracts::{UsageLimitWaitView, UsageOwner};
-                use aiden_limits::usage_limit_core::{
-                    DecideInput, ProviderResponseObservation, UsageLimitDecision, UsageLimitVerdict,
-                    classify_usage_limit, decide_usage_limit_wait, usage_limit_keys,
-                };
-                use aiden_limits::usage_limit_gate::{UsageLimitAcquireOptions, UsageLimitTicket};
-
                 let chat_id = request.session_id.clone().unwrap_or_default();
-                let owner = UsageOwner::Chat(chat_id.clone());
-                let provider_label = bridge.limits.provider_label_for(&request.model.provider);
-                let (account_key, model_key) = usage_limit_keys(&request.model.provider, &request.model.id);
-                let order = vec![account_key.clone(), model_key.clone()];
-                let max_wait_ms = bridge.limits.max_wait_ms();
-                let mut previous: Option<UsageLimitTicket> = None;
-
-                loop {
-                    let handle = bridge.limits.gate.acquire(
-                        &order,
-                        UsageLimitAcquireOptions {
-                            owner: owner.clone(),
-                            provider_label: provider_label.clone(),
-                            model_id: request.model.id.clone(),
-                            signal: Some(gate_abort.clone()),
-                            max_wait_ms: Some(max_wait_ms),
-                            previous: previous.clone(),
-                        },
-                    );
-                    // A request held by a limit another request (or an earlier launch) hit waits
-                    // in view too (`usage-limits:changed` -> the live row's "Waiting for …").
-                    if handle.ticket().is_none()
-                        && !chat_id.is_empty()
-                        && let Some(wait) = bridge.limits.gate.waits().into_iter().find(|w| w.owner == owner)
-                    {
-                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitWaiting {
-                            chat_id: chat_id.clone(),
-                            wait: UsageLimitWaitView {
-                                owner: wait.owner,
-                                provider_label: wait.provider_label,
-                                model_id: wait.model_id,
-                                next_try_at: wait.next_try_at,
-                                reset_at: wait.reset_at,
-                                trying: wait.trying,
-                            },
-                        }));
-                    }
-                    let ticket = handle.wait();
-
-                    match &ticket {
-                        UsageLimitTicket::Aborted => {
-                            if !chat_id.is_empty() {
-                                bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
-                            }
-                            let msg = terminal_usage_limit_error(
-                                &request.model,
-                                true,
-                                "Request was aborted",
-                                bridge.clock.now_ms() as f64,
-                            );
-                            drop(tx.send(AssistantMessageEvent::Error {
-                                reason: aiden_pi_ai::StopReason::Aborted,
-                                error: msg,
-                            }));
-                            return;
-                        }
-                        UsageLimitTicket::TooLong { .. } | UsageLimitTicket::Refused { .. } => {
-                            if !chat_id.is_empty() {
-                                bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
-                            }
-                            let msg = terminal_usage_limit_error(
-                                &request.model,
-                                false,
-                                &format!("{provider_label} is at its usage limit."),
-                                bridge.clock.now_ms() as f64,
-                            );
-                            drop(tx.send(AssistantMessageEvent::Error {
-                                reason: aiden_pi_ai::StopReason::Error,
-                                error: msg,
-                            }));
-                            return;
-                        }
-                        UsageLimitTicket::Send { .. } => {}
-                    }
-
-                    // Re-check local spending limit before every provider I/O (including after Retry now).
-                    if !chat_id.is_empty()
-                        && let Some(spending) = bridge.limits.check_spending_refusal(&owner)
-                    {
-                        bridge.limits.gate.release(&ticket);
-                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
-                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitSpendingRefused {
-                            chat_id: chat_id.clone(),
-                            spending: spending.clone(),
-                        }));
-                        let msg = terminal_usage_limit_error(
+                let model = request.model.clone();
+                run_usage_limited_attempts(
+                    runtime,
+                    bridge,
+                    model,
+                    chat_id,
+                    gate_abort,
+                    active_abort,
+                    |event| tx.send(event).is_ok(),
+                    |attempt_runtime| {
+                        attempt_runtime.start_with_options(
                             &request.model,
-                            false,
-                            &crate::turns::spending_refusal(&spending),
-                            bridge.clock.now_ms() as f64,
-                        );
-                        drop(
-                            tx.send(AssistantMessageEvent::Error {
-                                reason: aiden_pi_ai::StopReason::Error,
-                                error: msg,
-                            }),
-                        );
-                        return;
-                    }
-
-                    // Observe HTTP status and headers for this attempt.
-                    let observed: Arc<Mutex<Option<ProviderResponseObservation>>> = Arc::new(Mutex::new(None));
-                    let obs_slot = Arc::clone(&observed);
-                    let mut attempt_runtime = runtime.clone();
-                    attempt_runtime.client =
-                        attempt_runtime.client.with_response_observer(Arc::new(move |status, headers| {
-                            *obs_slot.lock().unwrap_or_else(PoisonError::into_inner) =
-                                Some(ProviderResponseObservation { status: Some(status), headers });
-                        }));
-
-                    let started = attempt_runtime.start(
-                        &request.model,
-                        request.messages.clone(),
-                        request.reasoning.clone(),
-                        request.session_id.as_deref(),
-                        request.api_key.clone(),
-                    );
-                    let (mut events, abort) = match started {
-                        Ok(pair) => pair,
-                        Err(err) => {
-                            bridge.limits.gate.release(&ticket);
-                            let msg =
-                                terminal_usage_limit_error(&request.model, false, &err, bridge.clock.now_ms() as f64);
-                            drop(tx.send(AssistantMessageEvent::Error {
-                                reason: aiden_pi_ai::StopReason::Error,
-                                error: msg,
-                            }));
-                            return;
-                        }
-                    };
-                    *active_abort.lock().unwrap_or_else(PoisonError::into_inner) = Some(abort.clone());
-                    if gate_abort.aborted() {
-                        abort.abort();
-                    }
-
-                    // Peek until content, done, or error (holding back opening `Start` events).
-                    let mut buffered: Vec<AssistantMessageEvent> = Vec::new();
-                    let mut pre_content_error: Option<AssistantMessage> = None;
-                    while let Some(ev) = events.next_event() {
-                        match &ev {
-                            AssistantMessageEvent::Start => {
-                                buffered.push(ev);
-                            }
-                            AssistantMessageEvent::Error { error, .. } => {
-                                pre_content_error = Some(error.clone());
-                                buffered.push(ev);
-                                break;
-                            }
-                            _ => {
-                                buffered.push(ev);
-                                break;
-                            }
-                        }
-                    }
-
-                    if let Some(error_msg) = pre_content_error {
-                        let now = bridge.clock.now_ms() as f64;
-                        let obs = observed.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                        let verdict = classify_usage_limit(error_msg.error_message.as_deref(), obs.as_ref(), now);
-                        if !gate_abort.aborted()
-                            && let UsageLimitVerdict::Wait { scope, reset_at, plan } = verdict
-                        {
-                            let key = match scope {
-                                aiden_limits::usage_limit_core::UsageLimitScope::Account => account_key.clone(),
-                                aiden_limits::usage_limit_core::UsageLimitScope::Model => model_key.clone(),
-                            };
-                            let existing = bridge.limits.gate.snapshot().into_iter().find(|e| e.key == key);
-                            let decision = decide_usage_limit_wait(&DecideInput {
-                                verdict: UsageLimitVerdict::Wait { scope, reset_at, plan },
-                                existing: existing.as_ref(),
-                                key: &key,
-                                provider_id: &request.model.provider,
-                                model_id: if key == model_key { Some(&request.model.id) } else { None },
-                                max_wait_ms,
-                                now,
-                                random: 0.0,
-                            });
-                            if let UsageLimitDecision::Wait(entry) = decision {
-                                let wait_view = UsageLimitWaitView {
-                                    owner: owner.clone(),
-                                    provider_label: provider_label.clone(),
-                                    model_id: request.model.id.clone(),
-                                    next_try_at: entry.next_try_at,
-                                    reset_at: entry.reset_at,
-                                    trying: false,
-                                };
-                                bridge.limits.gate.hold(entry);
-                                if !chat_id.is_empty() {
-                                    bridge.ui.send(UiEvent::Turns(Event::UsageLimitWaiting {
-                                        chat_id: chat_id.clone(),
-                                        wait: wait_view,
-                                    }));
-                                }
-                                previous = Some(ticket);
-                                continue;
-                            }
-                        }
-                        // Not a waitable usage limit: release ticket and forward the error as-is.
-                        bridge.limits.gate.release(&ticket);
-                        if !chat_id.is_empty() {
-                            bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
-                        }
-                        for ev in buffered {
-                            if tx.send(ev).is_err() {
-                                break;
-                            }
-                        }
-                        return;
-                    }
-
-                    // Content or Done arrived: clear any held limit and stream the rest!
-                    bridge.limits.gate.answered(&ticket);
-                    if !chat_id.is_empty() {
-                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
-                    }
-                    for ev in buffered {
-                        if tx.send(ev).is_err() {
-                            abort.abort();
-                            return;
-                        }
-                    }
-                    while let Some(ev) = events.next_event() {
-                        if tx.send(ev).is_err() {
-                            abort.abort();
-                            break;
-                        }
-                    }
-                    return;
-                }
+                            request.messages.clone(),
+                            request.reasoning.clone(),
+                            request.session_id.as_deref(),
+                            request.api_key.clone(),
+                            CompleteOptions { cache_retention: request.cache_retention, ..CompleteOptions::default() },
+                        )
+                    },
+                );
             });
 
             let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|e| (e, rx)) });
             Ok(stream.boxed())
         })
+    }
+}
+
+/// TS `withUsageLimitWait(streamFn, limits)` with the chat's `beforeSendRefusal`: one request
+/// that waits out a provider usage limit on the shared gate (owner = the chat), rechecks the
+/// chat's spending limit before every send (including after Retry now), and forwards the
+/// answer's events through `send` (false once the reader is gone). `attempt` sends one request.
+#[allow(clippy::too_many_arguments, reason = "the TS closure's captured state, passed whole")]
+fn run_usage_limited_attempts(
+    runtime: PiRuntime,
+    bridge: Arc<UsageLimitWaitBridge>,
+    model: Model,
+    chat_id: String,
+    gate_abort: aiden_limits::usage_limit_gate::AbortSignal,
+    active_abort: Arc<Mutex<Option<aiden_pi_ai::AbortHandle>>>,
+    send: impl Fn(AssistantMessageEvent) -> bool,
+    attempt: impl Fn(&PiRuntime) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String>,
+) {
+    use aiden_generation_core::contracts::{UsageLimitWaitView, UsageOwner};
+    use aiden_limits::usage_limit_core::{
+        DecideInput, ProviderResponseObservation, UsageLimitDecision, UsageLimitVerdict, classify_usage_limit,
+        decide_usage_limit_wait, usage_limit_keys,
+    };
+    use aiden_limits::usage_limit_gate::{UsageLimitAcquireOptions, UsageLimitTicket};
+
+    let owner = UsageOwner::Chat(chat_id.clone());
+    let provider_label = bridge.limits.provider_label_for(&model.provider);
+    let (account_key, model_key) = usage_limit_keys(&model.provider, &model.id);
+    let order = vec![account_key.clone(), model_key.clone()];
+    let max_wait_ms = bridge.limits.max_wait_ms();
+    let mut previous: Option<UsageLimitTicket> = None;
+
+    loop {
+        let handle = bridge.limits.gate.acquire(
+            &order,
+            UsageLimitAcquireOptions {
+                owner: owner.clone(),
+                provider_label: provider_label.clone(),
+                model_id: model.id.clone(),
+                signal: Some(gate_abort.clone()),
+                max_wait_ms: Some(max_wait_ms),
+                previous: previous.clone(),
+            },
+        );
+        // A request held by a limit another request (or an earlier launch) hit waits
+        // in view too (`usage-limits:changed` -> the live row's "Waiting for …").
+        if handle.ticket().is_none()
+            && !chat_id.is_empty()
+            && let Some(wait) = bridge.limits.gate.waits().into_iter().find(|w| w.owner == owner)
+        {
+            bridge.ui.send(UiEvent::Turns(Event::UsageLimitWaiting {
+                chat_id: chat_id.clone(),
+                wait: UsageLimitWaitView {
+                    owner: wait.owner,
+                    provider_label: wait.provider_label,
+                    model_id: wait.model_id,
+                    next_try_at: wait.next_try_at,
+                    reset_at: wait.reset_at,
+                    trying: wait.trying,
+                },
+            }));
+        }
+        let ticket = handle.wait();
+
+        match &ticket {
+            UsageLimitTicket::Aborted => {
+                if !chat_id.is_empty() {
+                    bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+                }
+                let msg = terminal_usage_limit_error(&model, true, "Request was aborted", bridge.clock.now_ms() as f64);
+                send(AssistantMessageEvent::Error { reason: aiden_pi_ai::StopReason::Aborted, error: msg });
+                return;
+            }
+            UsageLimitTicket::TooLong { .. } | UsageLimitTicket::Refused { .. } => {
+                if !chat_id.is_empty() {
+                    bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+                }
+                let msg = terminal_usage_limit_error(
+                    &model,
+                    false,
+                    &format!("{provider_label} is at its usage limit."),
+                    bridge.clock.now_ms() as f64,
+                );
+                send(AssistantMessageEvent::Error { reason: aiden_pi_ai::StopReason::Error, error: msg });
+                return;
+            }
+            UsageLimitTicket::Send { .. } => {}
+        }
+
+        // Re-check local spending limit before every provider I/O (including after Retry now).
+        if !chat_id.is_empty()
+            && let Some(spending) = bridge.limits.check_spending_refusal(&owner)
+        {
+            bridge.limits.gate.release(&ticket);
+            bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+            bridge.ui.send(UiEvent::Turns(Event::UsageLimitSpendingRefused {
+                chat_id: chat_id.clone(),
+                spending: spending.clone(),
+            }));
+            let msg = terminal_usage_limit_error(
+                &model,
+                false,
+                &crate::turns::spending_refusal(&spending),
+                bridge.clock.now_ms() as f64,
+            );
+            send(AssistantMessageEvent::Error { reason: aiden_pi_ai::StopReason::Error, error: msg });
+            return;
+        }
+
+        // Observe HTTP status and headers for this attempt.
+        let observed: Arc<Mutex<Option<ProviderResponseObservation>>> = Arc::new(Mutex::new(None));
+        let obs_slot = Arc::clone(&observed);
+        let mut attempt_runtime = runtime.clone();
+        attempt_runtime.client = attempt_runtime.client.with_response_observer(Arc::new(move |status, headers| {
+            *obs_slot.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(ProviderResponseObservation { status: Some(status), headers });
+        }));
+
+        let started = attempt(&attempt_runtime);
+        let (mut events, abort) = match started {
+            Ok(pair) => pair,
+            Err(err) => {
+                bridge.limits.gate.release(&ticket);
+                let msg = terminal_usage_limit_error(&model, false, &err, bridge.clock.now_ms() as f64);
+                send(AssistantMessageEvent::Error { reason: aiden_pi_ai::StopReason::Error, error: msg });
+                return;
+            }
+        };
+        *active_abort.lock().unwrap_or_else(PoisonError::into_inner) = Some(abort.clone());
+        if gate_abort.aborted() {
+            abort.abort();
+        }
+
+        // Peek until content, done, or error (holding back opening `Start` events).
+        let mut buffered: Vec<AssistantMessageEvent> = Vec::new();
+        let mut pre_content_error: Option<AssistantMessage> = None;
+        while let Some(ev) = events.next_event() {
+            match &ev {
+                AssistantMessageEvent::Start => {
+                    buffered.push(ev);
+                }
+                AssistantMessageEvent::Error { error, .. } => {
+                    pre_content_error = Some(error.clone());
+                    buffered.push(ev);
+                    break;
+                }
+                _ => {
+                    buffered.push(ev);
+                    break;
+                }
+            }
+        }
+
+        if let Some(error_msg) = pre_content_error {
+            let now = bridge.clock.now_ms() as f64;
+            let obs = observed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let verdict = classify_usage_limit(error_msg.error_message.as_deref(), obs.as_ref(), now);
+            if !gate_abort.aborted()
+                && let UsageLimitVerdict::Wait { scope, reset_at, plan } = verdict
+            {
+                let key = match scope {
+                    aiden_limits::usage_limit_core::UsageLimitScope::Account => account_key.clone(),
+                    aiden_limits::usage_limit_core::UsageLimitScope::Model => model_key.clone(),
+                };
+                let existing = bridge.limits.gate.snapshot().into_iter().find(|e| e.key == key);
+                let decision = decide_usage_limit_wait(&DecideInput {
+                    verdict: UsageLimitVerdict::Wait { scope, reset_at, plan },
+                    existing: existing.as_ref(),
+                    key: &key,
+                    provider_id: &model.provider,
+                    model_id: if key == model_key { Some(&model.id) } else { None },
+                    max_wait_ms,
+                    now,
+                    random: 0.0,
+                });
+                if let UsageLimitDecision::Wait(entry) = decision {
+                    let wait_view = UsageLimitWaitView {
+                        owner: owner.clone(),
+                        provider_label: provider_label.clone(),
+                        model_id: model.id.clone(),
+                        next_try_at: entry.next_try_at,
+                        reset_at: entry.reset_at,
+                        trying: false,
+                    };
+                    bridge.limits.gate.hold(entry);
+                    if !chat_id.is_empty() {
+                        bridge.ui.send(UiEvent::Turns(Event::UsageLimitWaiting {
+                            chat_id: chat_id.clone(),
+                            wait: wait_view,
+                        }));
+                    }
+                    previous = Some(ticket);
+                    continue;
+                }
+            }
+            // Not a waitable usage limit: release ticket and forward the error as-is.
+            bridge.limits.gate.release(&ticket);
+            if !chat_id.is_empty() {
+                bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+            }
+            for ev in buffered {
+                if !send(ev) {
+                    break;
+                }
+            }
+            return;
+        }
+
+        // Content or Done arrived: clear any held limit and stream the rest!
+        bridge.limits.gate.answered(&ticket);
+        if !chat_id.is_empty() {
+            bridge.ui.send(UiEvent::Turns(Event::UsageLimitCleared { chat_id: chat_id.clone() }));
+        }
+        for ev in buffered {
+            if !send(ev) {
+                abort.abort();
+                return;
+            }
+        }
+        while let Some(ev) = events.next_event() {
+            if !send(ev) {
+                abort.abort();
+                break;
+            }
+        }
+        return;
     }
 }
 
@@ -1028,6 +1305,45 @@ impl ModelRuntimePort for PiRuntime {
             result.ok_or_else(|| AgentError::new("The model returned no response."))
         })
     }
+
+    /// A side call sent as the continuation of a recorded request: its whole message list
+    /// (the parent's system head and tool declarations included) goes out as is, at the
+    /// continuation's retention and output cap.
+    fn complete_continuation<'a, 'b>(
+        &'a self,
+        request: aiden_agent_runtime::ContinuationRequest,
+    ) -> BoxFuture<'b, Result<AssistantMessage, AgentError>>
+    where
+        'a: 'b,
+        Self: 'b,
+    {
+        Box::pin(async move {
+            let options = request.options.stream;
+            let (stream, abort) = self
+                .start_with_options(
+                    &request.model,
+                    request.messages,
+                    options.reasoning,
+                    options.session_id.as_deref(),
+                    options.api_key,
+                    CompleteOptions {
+                        cache_retention: options.cache_retention,
+                        max_tokens: options.max_tokens,
+                        temperature: options.temperature,
+                    },
+                )
+                .map_err(AgentError::new)?;
+            let signal = request.signal.clone();
+            tokio::spawn(async move {
+                signal.cancelled().await;
+                abort.abort();
+            });
+            let result = tokio::task::spawn_blocking(move || stream.result())
+                .await
+                .map_err(|e| AgentError::new(e.to_string()))?;
+            result.ok_or_else(|| AgentError::new("The model returned no response."))
+        })
+    }
 }
 
 const DEFAULT_CHAT_WORKSPACE_ID: &str = "default";
@@ -1084,6 +1400,7 @@ fn workspace_record<'a>(local_doc: Option<&'a Value>, workspace_id: &str) -> Opt
 }
 
 /// Workspace- and memory-aware desktop [`PromptSource`] (`assembleWorkspacePromptWithMemory`).
+#[derive(Clone)]
 pub struct Prompt {
     pub stores: Arc<PortableConfigStores>,
     pub chats: Arc<ChatStore>,
@@ -1098,6 +1415,9 @@ pub struct Prompt {
     /// `generationGitContext(folderPath).branch`: the branch the workspace prompt states (and the
     /// chat head freezes). `None` states no branch.
     pub git_branch: Option<aiden_chat_orchestration::prompt::GitBranchLookup>,
+    /// Started-chat links (`startedChatApprovalCeiling`): the prompt states the access the chat's
+    /// ceiling leaves it (a chat-only ceiling is No Access).
+    pub child_links: Option<Arc<aiden_chat_orchestration::child_chats::links::ChatLinkStore>>,
 }
 
 /// The prompt's git branch lookup over `git` (`generationGitContext`): any Git failure states
@@ -1119,6 +1439,35 @@ pub fn git_branch_lookup(
 }
 
 impl Prompt {
+    /// `memoryEnabledForChat(configStore, chat)` and the chat's memory scope, read now: the store
+    /// and scope the chat's always-on memory block reads, or `None` while memory is off for it.
+    fn memory_for_chat(&self, chat_id: &str) -> Option<(Arc<dyn MemoryFactsPort>, MemoryScope)> {
+        let meta = self.chats.get_meta(chat_id).ok().flatten();
+        let meta_ws_id = meta.as_ref().and_then(|m| m.get("workspaceId")).and_then(Value::as_str).map(str::to_owned);
+        let bot_id = meta.as_ref().and_then(|m| m.get("botId")).and_then(Value::as_str).map(str::to_owned);
+        let bound_ws = self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
+        let workspace_id = bound_ws
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .or(meta_ws_id)
+            .unwrap_or_else(|| DEFAULT_CHAT_WORKSPACE_ID.to_owned());
+        let settings_doc = self.stores.settings.load().ok();
+        let local_doc = self.stores.local.load().ok();
+        let ws = workspace_record(local_doc.as_ref(), &workspace_id);
+        let no_workspace = ws.and_then(|w| w.get("noWorkspace").and_then(Value::as_bool)).unwrap_or(false);
+        let folder = bound_ws.map(|(_, folder)| folder).or_else(|| {
+            ws.and_then(|w| w.get("folderPath").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(PathBuf::from)
+        });
+        let policy_reader = ConfigMemoryPolicy { settings_doc: settings_doc.as_ref(), local_doc: local_doc.as_ref() };
+        if !memory_enabled_for_chat(&policy_reader, bot_id.as_deref(), Some(&workspace_id)) || bot_id.is_some() {
+            return None;
+        }
+        let scope = aiden_memory::memory_scope_for_chat(Some(&workspace_id), None, folder.as_deref(), no_workspace)
+            .ok()
+            .map(|scope| MemoryScope::Workspace(scope.id))?;
+        Some((Arc::clone(&self.memory), scope))
+    }
+
     /// The chat's workspace folder, approval mode, Agent Skills snapshot, tools and memory scope,
     /// as one turn states them (`llm-client.ts` `currentChatState` inputs).
     fn turn_inputs(&self, chat_id: &str, memory_override: Option<&dyn MemoryFactsPort>) -> PromptTurnInputs {
@@ -1141,7 +1490,14 @@ impl Prompt {
 
         let settings_inner = settings_doc.as_ref().and_then(|d| d.get("settings"));
         let global_mode = effective_approval_mode(settings_inner, true);
-        let policy = workspace_approval_policy(ws, global_mode);
+        // `generationApprovalPolicy({ ceiling })`: a started chat never gets more than its lead allowed.
+        let ceiling = self.child_links.as_deref().and_then(|links| {
+            crate::child_chats::started_chat_approval_ceiling(links, &self.chats, &self.stores, chat_id)
+        });
+        let policy = aiden_approvals::run_approval::with_approval_ceiling(
+            workspace_approval_policy(ws, global_mode),
+            ceiling.as_ref(),
+        );
         // `legacyAccessOf(generationApprovalPolicy(...))` (llm-client.ts): Never ask with both
         // Mac grants is full access, whether the policy came from `approvalMode` or a legacy
         // `permission: "full"` workspace.
@@ -1234,6 +1590,14 @@ impl Prompt {
             tool_names: Vec::new(),
             no_workspace: inputs.no_workspace,
         };
+        let has_computer_use = tool_names.iter().any(|n| n == aiden_computer_use::contract::COMPUTER_USE_TOOL_NAME);
+        let append_cu_guidance = |mut prompt: String| {
+            if has_computer_use && !prompt.contains(aiden_computer_use::contract::COMPUTER_USE_AGENT_GUIDANCE) {
+                prompt.push_str("\n\n");
+                prompt.push_str(aiden_computer_use::contract::COMPUTER_USE_AGENT_GUIDANCE);
+            }
+            prompt
+        };
         // `allowOnDemandTools: !preparedBotContext` (no Bot turn runs here); the controller only
         // engages once `codemode` is declared, as in `chat-prompt-assembly.ts`.
         match assemble_workspace_prompt_with_memory(
@@ -1253,12 +1617,12 @@ impl Prompt {
                 meter.insert("skills", assembly.prompt_sections.skills.into());
                 meter.insert("memory", assembly.prompt_sections.memory.into());
                 meter.insert("bot-instructions", assembly.prompt_sections.bot_instructions.into());
-                (assembly.system_prompt, Some(meter))
+                (append_cu_guidance(assembly.system_prompt), Some(meter))
             }
             Err(_) => {
                 let base = build_workspace_chat_base_prompt(&WorkspaceChatBasePromptInput { tool_names, ..base_input });
                 self.stable_heads.lock().unwrap_or_else(PoisonError::into_inner).remember(chat_id, None);
-                (base.system_prompt, None)
+                (append_cu_guidance(base.system_prompt), None)
             }
         }
     }
@@ -1280,6 +1644,47 @@ struct PromptTurnInputs {
 impl PromptSource for Prompt {
     fn system_prompt(&self, chat_id: &str, _model: &Model) -> String {
         self.assemble_with_optional_memory(chat_id, None).0
+    }
+
+    /// `subagentWorkspaceRevisionV2(workspace)` for the chat's bound workspace (the same record
+    /// the subagent supervisor states as `workspaceRevision`).
+    fn side_call_workspace_revision(&self, chat_id: &str) -> Option<String> {
+        let bound = self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
+        let workspace_id = bound.as_ref().map(|(id, _)| id.clone()).or_else(|| {
+            let meta = self.chats.get_meta(chat_id).ok().flatten();
+            meta.as_ref().and_then(|m| m.get("workspaceId")).and_then(Value::as_str).map(str::to_owned)
+        })?;
+        let record = crate::subagent_tools::resolve_workspace_record_in(
+            &self.stores,
+            &workspace_id,
+            bound.as_ref().map(|(_, root)| root.as_path()),
+        )?;
+        Some(aiden_subagent_tools::file_mutation::workspace_write::subagent_workspace_revision_v2(&record))
+    }
+
+    /// `approvedChatMemoryFacts`: `memoryEnabledForChat(...) ? approvedMemoryFactLines([memory]) :
+    /// []`, both read at each call, so a fact the person removed or a memory switch turned off is
+    /// seen by the next side call.
+    fn approved_memory_facts(
+        &self,
+        chat_id: &str,
+    ) -> Option<aiden_agent_runtime::side_call_prefix::ApprovedMemoryFacts> {
+        let prompt = self.clone();
+        let chat_id = chat_id.to_owned();
+        Some(Arc::new(move || {
+            let prompt = prompt.clone();
+            let chat_id = chat_id.clone();
+            Box::pin(async move {
+                let Some((store, scope)) = prompt.memory_for_chat(&chat_id) else {
+                    return Ok(Vec::new());
+                };
+                let facts = store.facts(&scope).map_err(|error| error.to_string())?;
+                Ok(facts
+                    .iter()
+                    .map(|fact| aiden_chat_orchestration::prompt::format_memory_fact_line(&fact.id, fact.text.as_str()))
+                    .collect())
+            })
+        }))
     }
 
     fn context_prompt_sections(&self, chat_id: &str, _model: &Model) -> Option<Object> {
@@ -1347,6 +1752,12 @@ impl PromptSource for Prompt {
     fn turn_tool_refusal(&self, chat_id: &str) -> Option<aiden_chat_orchestration::service::TurnToolRefusalFn> {
         self.extensions.as_ref().and_then(|ext| ext.turn_tool_refusal(chat_id))
     }
+
+    fn on_tool_call_stream(&self, chat_id: &str, event: aiden_chat_orchestration::service::ToolCallStreamEvent) {
+        if let Some(ext) = self.extensions.as_ref() {
+            ext.on_tool_call_stream(chat_id, event);
+        }
+    }
 }
 
 /// `WorkspaceApprovalIdentity` of a folder: its resolved and real paths, device, inode and
@@ -1367,10 +1778,39 @@ pub fn workspace_identity(folder: &std::path::Path) -> Option<WorkspaceApprovalI
     .validated()
 }
 
+impl AskPolicy {
+    /// `startedChatApprovalCeiling(chatId, startedBy)`, read on every reviewed call.
+    fn started_chat_ceiling(&self, chat_id: &str) -> Option<aiden_approvals::run_approval::ApprovalCeiling> {
+        crate::child_chats::started_chat_approval_ceiling(
+            self.child_links.as_deref()?,
+            self.chats.as_deref()?,
+            &self.stores,
+            chat_id,
+        )
+    }
+
+    /// A `computer_use` call after its access gate ([`ApprovalPolicy::tool_access_gate`]) let it
+    /// through: `workspaceToolApproval` has nothing more to ask (a hook's ask still adds its own
+    /// card in the service).
+    fn computer_use_access(&self, _chat_id: &str, tool_name: &str) -> Option<ApprovalNeed> {
+        self.computer_use.as_ref()?;
+        (tool_name == aiden_computer_use::contract::COMPUTER_USE_TOOL_NAME).then_some(ApprovalNeed::Allow)
+    }
+}
+
 /// Evaluates every workspace and web tool call through the 9-step `workspace_tool_approval` gate.
 pub struct AskPolicy {
     /// Persistent settings and workspace policies.
     pub stores: Arc<PortableConfigStores>,
+    /// Chat store (for persisted per-chat Computer Use grants).
+    pub chats: Option<Arc<ChatStore>>,
+    /// Started-chat links (`startedChatApprovalCeiling`): a chat another chat started runs
+    /// under its stored ceiling narrowed by its lead's policy now.
+    pub child_links: Option<Arc<aiden_chat_orchestration::child_chats::links::ChatLinkStore>>,
+    /// Live run taints (`leadRunTaint`): each chat's run registers here as it starts.
+    pub run_taints: Option<Arc<crate::child_chats::LiveRunTaints>>,
+    /// Computer Use readiness and per-stream access state (`access-gate.ts`).
+    pub computer_use: Option<Arc<crate::computer_use::DesktopComputerUse>>,
     /// Chat id → (workspace id, folder).
     pub workspaces: Arc<Mutex<HashMap<String, (String, std::path::PathBuf)>>>,
     /// The home folder (`homedir()` in `commandReadingForCall`), read once at launch.
@@ -1378,8 +1818,49 @@ pub struct AskPolicy {
 }
 
 impl ApprovalPolicy for AskPolicy {
+    fn started_chat_run_trust(
+        &self,
+        chat_id: &str,
+    ) -> aiden_chat_orchestration::child_chats::service::StartedChatRunTrust {
+        match self.child_links.as_deref() {
+            Some(links) => crate::child_chats::started_chat_run_trust(links, chat_id),
+            None => aiden_chat_orchestration::child_chats::service::StartedChatRunTrust {
+                tainted: false,
+                judge_trusted: true,
+            },
+        }
+    }
+
+    fn register_live_run_taint(&self, chat_id: &str, tainted: Arc<dyn Fn() -> bool + Send + Sync>) {
+        if let Some(taints) = &self.run_taints {
+            taints.register(chat_id, tainted);
+        }
+    }
+
+    fn interrupted_child_chat_starts(&self, lead_chat_id: &str, call_keys: &[String]) -> Option<String> {
+        aiden_chat_orchestration::child_chats::service::interrupted_starts_note(
+            self.child_links.as_deref()?,
+            lead_chat_id,
+            call_keys,
+        )
+    }
+
     fn review(&self, chat_id: &str, tool_name: &str, args: &Object) -> ApprovalNeed {
-        crate::turns::tools::review_workspace_tool_call(&self.stores, &self.workspaces, chat_id, tool_name, args)
+        if let Some(need) = self.computer_use_access(chat_id, tool_name) {
+            return need;
+        }
+        let ceiling = self.started_chat_ceiling(chat_id);
+        crate::turns::tools::review_workspace_tool_call_in_run_with_ceiling(
+            &self.stores,
+            self.chats.as_deref(),
+            &self.workspaces,
+            chat_id,
+            tool_name,
+            "",
+            args,
+            &aiden_chat_orchestration::run_approval::NoRunApproval,
+            ceiling.as_ref(),
+        )
     }
 
     fn review_in_run(
@@ -1390,14 +1871,20 @@ impl ApprovalPolicy for AskPolicy {
         args: &Object,
         run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
     ) -> ApprovalNeed {
-        crate::turns::tools::review_workspace_tool_call_in_run(
+        if let Some(need) = self.computer_use_access(chat_id, tool_name) {
+            return need;
+        }
+        let ceiling = self.started_chat_ceiling(chat_id);
+        crate::turns::tools::review_workspace_tool_call_in_run_with_ceiling(
             &self.stores,
+            self.chats.as_deref(),
             &self.workspaces,
             chat_id,
             tool_name,
             tool_call_id,
             args,
             run,
+            ceiling.as_ref(),
         )
     }
 
@@ -1425,7 +1912,33 @@ impl ApprovalPolicy for AskPolicy {
         args: &Object,
         run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
     ) -> bool {
-        crate::turns::tools::auto_would_judge_in_run(&self.stores, &self.workspaces, chat_id, tool_name, args, run)
+        let ceiling = self.started_chat_ceiling(chat_id);
+        crate::turns::tools::auto_would_judge_in_run_with_ceiling(
+            &self.stores,
+            &self.workspaces,
+            chat_id,
+            tool_name,
+            args,
+            run,
+            ceiling.as_ref(),
+        )
+    }
+
+    /// `authorizeComputerUseAccess(context.toolCall.id, signal, runApproval?.mode)`: the stream's
+    /// once-per-chat Computer Use access gate, with the run's approval mode read now.
+    fn tool_access_gate(
+        &self,
+        chat_id: &str,
+        tool_name: &str,
+    ) -> Option<Arc<dyn aiden_chat_orchestration::service::ToolAccessGate>> {
+        let computer_use = self.computer_use.as_ref()?;
+        (tool_name == aiden_computer_use::contract::COMPUTER_USE_TOOL_NAME).then(|| {
+            computer_use.access_gate(Some(crate::turns::tools::computer_use_run_mode(
+                &self.stores,
+                &self.workspaces,
+                chat_id,
+            )))
+        })
     }
 }
 
@@ -1808,6 +2321,7 @@ mod tests {
             skills: None,
             extensions: None,
             git_branch: None,
+            child_links: None,
         };
         (prompt, stable_heads, temp)
     }
@@ -2226,6 +2740,7 @@ mod tests {
             skills: None,
             extensions: None,
             git_branch: None,
+            child_links: None,
         };
         let model = Model::default();
 

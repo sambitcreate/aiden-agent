@@ -157,11 +157,6 @@
         "reason": "React query-cache, remount and effect-ordering internals; the Rune app keeps chat state in one owned model with no client cache, so the case has no Rune equivalent until the shell-view port revisits it."
       },
       {
-        "title": "leaving a chat releases its Environment subagent owner before paint",
-        "milestone": "v0.4",
-        "reason": "Subagents are v0.4 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.4 peers and delegation ... subagents, child chats\")."
-      },
-      {
         "title": "a pre-append assistant read cannot hide controls for the newer user turn",
         "milestone": "later",
         "reason": "Rune has no await between these steps: send (folder check, append, generation start), chat copy and transcript reads run synchronously on the UI thread, so no navigation or newer append can interleave and the TS guard has no Rune equivalent; revisit if any of them becomes asynchronous."
@@ -364,14 +359,7 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/providers_settings.rs"
     ],
-    "reason": "Ports all five TS cases on AppHarness (4 ported; the Antigravity install-focus case is excluded because agent harness runtimes are v0.2, plan 8.2/section 10). The Advanced step wheels the Settings content to bring the disclosure into view, as Playwright scrolls before clicking; the assertions are the TS ones. Plus three rust-only behaviours: a custom connection key is stored encrypted in provider-keys.json and removed with its provider; a built-in key is Pi credential in pi-provider-credentials.json driving hasKey/canLogout and the turn key; the Agent Slider steps are registered and agentSlider persists.",
-    "excludedCases": [
-      {
-        "title": "agent runtime focus follows its actions when install finishes or fails in the background",
-        "milestone": "v0.4",
-        "reason": "Agent harness runtimes (Google Antigravity / ACP harnesses) are v0.4 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.4 peers and delegation ... ACP harnesses\")."
-      }
-    ],
+    "reason": "Ports all five TS cases on AppHarness, including Antigravity agent runtime install/failure background focus (HarnessRuntimeSection wired to real AcpHarnessRegistry/AcpRuntimeManager in aiden-desktop). Plus three rust-only behaviours: custom connection key storage, built-in Pi credentials, and Agent Slider persistence.",
     "portedAgainst": {
       "commit": "9e47da2a0",
       "sha256": "ecc21778e0737182cc9508414ed2aa53b10feae4e975571a6ad6484965248f61"

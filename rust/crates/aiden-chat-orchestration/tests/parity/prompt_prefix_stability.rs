@@ -10,20 +10,20 @@ use aiden_agent_core::{
     CompletedTurn, StreamFn, StreamRequest, ToolExecution, ToolFailure, ToolUpdates, TurnUpdate, tool_declaration,
 };
 use aiden_agent_runtime::{
-    AppendMessages, CompactionPort, Durability, HarnessOptions, NoCallbacks, OutcomeKind, RunInput, RunOptions,
-    RuntimeHarness, SessionPort,
+    AppendMessages, CompactionPort, Durability, HarnessExtras, HarnessOptions, NoCallbacks, OutcomeKind, RunInput,
+    RunOptions, RuntimeHarness, SessionPort,
 };
 use aiden_agent_testkit::{FauxModel, FauxStep, clock, ids, memory_session, text_reply, tool_reply};
 use aiden_approvals::approval_mode::{ApprovalMode, MacGrantClass};
 use aiden_approvals::gate::{GateAccess, GateAction, GateContext, GateDecision, GateSurface, decide};
 use aiden_chat_orchestration::prompt::{
-    AdmittedTool, AgentsInstructionRefresher, ChatPromptAssembly, ChatPromptAssemblyInput, ChatSystemPromptPermission,
-    ChatTurnState, DiscoverableTool, McpServersSectionOptions, McpServersSectionRefresher, PROMPT_SECTION_KEY_FILE,
-    PromptExtension, WithoutForgottenFactsSession, WorkspaceChatBasePromptInput, agents_instruction_nonce,
-    assemble_chat_prompt, build_workspace_chat_base_prompt, chat_head_journaling, chat_prompt_secret,
-    chat_state_request_messages, create_memory_extension_with, extension_chat_state, forget_prompt_section_device_keys,
-    journaled_chat_state, plan_chat_turn_state, prompt_section_device_key, render_mcp_servers_section,
-    with_approved_memory_facts, with_head_chat_state,
+    AdmittedTool, AgentsInstructionRefresher, ChatMcpServersSection, ChatPromptAssembly, ChatPromptAssemblyInput,
+    ChatSystemPromptPermission, ChatTurnState, DiscoverableTool, McpServersSectionOptions, McpServersSectionRefresher,
+    PROMPT_SECTION_KEY_FILE, PromptExtension, WithoutForgottenFactsSession, WorkspaceChatBasePromptInput,
+    agents_instruction_nonce, assemble_chat_prompt, build_workspace_chat_base_prompt, chat_head_journaling,
+    chat_prompt_secret, chat_state_request_messages, create_memory_extension_with, extension_chat_state,
+    forget_prompt_section_device_keys, journaled_chat_state, journaled_mcp_servers_section, plan_chat_turn_state,
+    prompt_section_device_key, render_mcp_servers_section, with_approved_memory_facts, with_head_chat_state,
 };
 use aiden_compaction::{Coordinator, CoordinatorOptions, DEFAULT_COMPACTION_SETTINGS, ProviderRetry};
 use aiden_core::Clock;
@@ -445,6 +445,35 @@ struct PromptPrefixHarness {
     agents_roots: Option<(PathBuf, PathBuf, PathBuf)>,
     mcp_section: Option<Box<dyn Fn() -> String + Send>>,
     heads: StableHeadRegistry,
+    /// llm-client's late MCP discovery (`lateMcp`): tools admitted after the turn started, read on
+    /// every inventory lookup, and how many servers are still connecting. When set, the
+    /// `mcp_servers` section is built from the turn's tools and the runtime's callable inventory
+    /// through `ChatMcpServersSection`, and codemode turns can call the late tools.
+    late_mcp: Option<LateMcp>,
+    /// The turn's runtime once it exists (`runtime`), for `callable_tools` / nested calls.
+    runtime: Arc<Mutex<Option<RuntimeHarness>>>,
+}
+
+/// `lateMcp: { tools(), pending() }`.
+#[derive(Clone)]
+struct LateMcp {
+    tools: Arc<dyn Fn() -> Vec<Arc<dyn AgentTool>> + Send + Sync>,
+    pending: Arc<dyn Fn() -> usize + Send + Sync>,
+}
+
+/// A tool as the `mcp_servers` section reads it (`PiDiscoverableTool`).
+fn discoverable(tool: &dyn AgentTool) -> DiscoverableTool {
+    DiscoverableTool {
+        name: tool.name().to_owned(),
+        discovery: tool.discovery().map(|discovery| aiden_chat_orchestration::prompt::ToolDiscoveryMetadata {
+            namespace: discovery.namespace,
+            label: discovery.label,
+            alias: discovery.alias,
+            description: discovery.description,
+            instructions: discovery.instructions,
+        }),
+        is_mcp: tool.mcp_identity().is_some(),
+    }
 }
 
 impl PromptPrefixHarness {
@@ -459,6 +488,8 @@ impl PromptPrefixHarness {
             agents_roots: None,
             mcp_section: None,
             heads: StableHeadRegistry::new(),
+            late_mcp: None,
+            runtime: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -543,9 +574,14 @@ impl PromptPrefixHarness {
         let mut preceding_entries = Vec::new();
         let mut following_messages = extra_following.unwrap_or_default();
         let mut session_port: Arc<dyn SessionPort> = self.session.clone();
-        let mut transform_fn: Box<dyn FnMut(Vec<AgentMessage>) -> Vec<AgentMessage> + Send> = Box::new(|m| m);
+        let mut transform_fn: Box<dyn FnMut(Vec<AgentMessage>) -> Vec<AgentMessage> + Send> =
+            Box::new(|m| aiden_chat_orchestration::generation::trim_request_screenshots(&m));
 
         let computed_assembly: Option<ChatPromptAssembly>;
+        // `assembly.deferredTools` and `assembly.contributions.tools` (the inventory the section
+        // reads until the runtime exists).
+        let mut deferred_tools: Vec<AdmittedTool> = Vec::new();
+        let mut contribution_tools: Option<Vec<Arc<dyn AgentTool>>> = None;
         let (system_prompt, tools, head_tools, stable_head, on_demand) = if let Some((b, perm, exts)) = chat_state {
             let branch_entries = self.session.branch().await.unwrap();
             let (mem, canvas) = extension_chat_state(&exts);
@@ -581,6 +617,8 @@ impl PromptPrefixHarness {
             )
         } else if let Some(asm) = explicit_assembly {
             let history = session_port.build_context().await.unwrap().messages;
+            deferred_tools = asm.deferred_tools.clone();
+            contribution_tools = Some(asm.contributions.tools.iter().map(|tool| Arc::clone(&tool.tool)).collect());
             (
                 asm.system_prompt.clone(),
                 asm.tools_for(&history, &[], &[]),
@@ -643,12 +681,43 @@ impl PromptPrefixHarness {
             let text = render();
             McpServersSectionRefresher::new(Box::new(move || text.clone()), Box::new(|| 0.0))
         });
+        // The turn's runtime does not exist yet (`runtime = undefined`).
+        *self.runtime.lock().unwrap() = None;
+        let journaled_section = match self.late_mcp {
+            Some(_) => journaled_mcp_servers_section(&self.session.branch().await.unwrap()),
+            None => None,
+        };
+        let codemode = tools.iter().any(|tool| tool.name() == "codemode");
+        // llm-client: the turn's admitted tools until the runtime exists, then its callable inventory.
+        let chat_mcp_section = self.late_mcp.as_ref().map(|late| {
+            let runtime = Arc::clone(&self.runtime);
+            let fallback: Vec<Arc<dyn AgentTool>> =
+                contribution_tools.clone().unwrap_or_else(|| tools.iter().map(|tool| Arc::clone(&tool.tool)).collect());
+            let pending = Arc::clone(&late.pending);
+            Arc::new(tokio::sync::Mutex::new(ChatMcpServersSection::new(
+                Box::new(move || {
+                    let inventory = match runtime.lock().unwrap().as_ref() {
+                        Some(runtime) => runtime.callable_tools(),
+                        None => fallback.clone(),
+                    };
+                    inventory.iter().map(|tool| discoverable(tool.as_ref())).collect()
+                }),
+                tools.iter().map(|tool| tool.name().to_owned()).collect(),
+                Some(Box::new(move || pending())),
+                journaled_section.clone(),
+                false,
+                None,
+            )))
+        });
+        let section_for_prepare = chat_mcp_section.clone();
 
         let apply_sections = move |mut msgs: Vec<AgentMessage>| -> Vec<AgentMessage> {
             if let Some(ref mut ar) = agents_refresher {
                 msgs = ar.apply(msgs).unwrap();
             }
-            if let Some(ref mut mr) = mcp_refresher {
+            if let Some(section) = &section_for_prepare {
+                msgs = section.try_lock().expect("the section is never held across a step").apply(msgs);
+            } else if let Some(ref mut mr) = mcp_refresher {
                 msgs = mr.apply(msgs);
             }
             msgs
@@ -658,6 +727,9 @@ impl PromptPrefixHarness {
         // Section patches sit at the prompt head right after head_sys, before persisted turn history.
         initial_messages = (prepare_box.lock().unwrap())(initial_messages);
         initial_messages.extend(history);
+        if let Some(section) = &chat_mcp_section {
+            section.lock().await.record(self.session.as_ref()).await.unwrap();
+        }
 
         let faux = Arc::new(FauxModel::new(responses));
         let recorded_this_turn = Arc::new(Mutex::new(Vec::new()));
@@ -687,35 +759,51 @@ impl PromptPrefixHarness {
 
         let faults: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let faults_sink = faults.clone();
-        let harness = RuntimeHarness::new(HarnessOptions {
-            model,
-            thinking_level: "off".to_owned(),
-            tools: tool_arcs,
-            messages: initial_messages,
-            stream,
-            host: hooks,
-            extensions: Vec::new(),
-            spending_limit_reached: None,
-            on_fault: Some(Arc::new(move |f| {
-                faults_sink.lock().unwrap().push(format!("{:?}: {}", f.source, f.message));
-            })),
-            durability: Some(Durability {
-                session: session_port,
-                compaction: Arc::new(coordinator) as Arc<dyn CompactionPort>,
-                append_messages: Arc::new(SyncUserAndState {
-                    prompt_id,
-                    prompt_content: prompt_content.clone(),
-                    prompt_ts,
-                    preceding_entries,
-                    following_messages,
+        let late_extras = self.late_mcp.clone();
+        let extras = HarnessExtras {
+            deferred_tools: if late_extras.is_some() {
+                deferred_tools.iter().map(|tool| Arc::clone(&tool.tool)).collect()
+            } else {
+                Vec::new()
+            },
+            late_deferred_tools: late_extras
+                .filter(|_| codemode)
+                .map(|late| Arc::new(move || (late.tools)()) as aiden_agent_runtime::harness::LateDeferredToolsFn),
+            ..HarnessExtras::default()
+        };
+        let harness = RuntimeHarness::with_extras(
+            HarnessOptions {
+                model,
+                thinking_level: "off".to_owned(),
+                tools: tool_arcs,
+                messages: initial_messages,
+                stream,
+                host: hooks,
+                extensions: Vec::new(),
+                spending_limit_reached: None,
+                on_fault: Some(Arc::new(move |f| {
+                    faults_sink.lock().unwrap().push(format!("{:?}: {}", f.source, f.message));
+                })),
+                durability: Some(Durability {
+                    session: session_port,
+                    compaction: Arc::new(coordinator) as Arc<dyn CompactionPort>,
+                    append_messages: Arc::new(SyncUserAndState {
+                        prompt_id,
+                        prompt_content: prompt_content.clone(),
+                        prompt_ts,
+                        preceding_entries,
+                        following_messages,
+                    }),
+                    effects: None,
                 }),
-                effects: None,
-            }),
-            accounting: None,
-            tool_execution: ToolExecution::Sequential,
-            clock: ts_clock,
-            ids: ids(),
-        });
+                accounting: None,
+                tool_execution: ToolExecution::Sequential,
+                clock: ts_clock,
+                ids: ids(),
+            },
+            extras,
+        );
+        *self.runtime.lock().unwrap() = Some(harness.clone());
         let run_input = if retry {
             RunInput::ContinueDurableTail
         } else {
@@ -1706,6 +1794,168 @@ fn a_composed_workspace_turn_sends_its_stable_head_as_the_fourth_anthropic_break
     assert_eq!(jget(&rewritten, &["system"]), jget(&fixture, &["assembledWithMemory", "anthropicSystemBlocks"]));
 }
 
+/// ts: a remote-audience turn and a turn on this computer (${label})
+#[tokio::test]
+async fn a_remote_audience_turn_and_a_turn_on_this_computer() {
+    use aiden_extensions::chat_turn_tool_policy::{
+        COMPUTER_USE_TOOL_NAME, ChatToolSurface, ChatTurnAudience, ChatTurnAudienceOptions, ChatTurnAudienceParams,
+        HOOKS_TOOL_NAME, WORKSPACE_ARTIFACT_TOOL_NAME, chat_tool_offers, chat_turn_audience_for,
+        chat_turn_tool_refusal,
+    };
+    use aiden_extensions::generative_ui::{GenerativeUiExtensionOptions, create_generative_ui_extension_runtime};
+    use aiden_genui_core::visual_routing::DesignCanvasState;
+
+    let build_visuals = |from_phone: bool| {
+        create_generative_ui_extension_runtime(GenerativeUiExtensionOptions {
+            workspace_root: None,
+            artifact_namespace: "ns".to_owned(),
+            existing_chat_html_bytes: 0,
+            existing_chat_html_count: 0,
+            existing_chat_ui_count: 0,
+            prefer_artifact_this_turn: false,
+            on_request: false,
+            remote_audience: from_phone,
+            design_canvas: DesignCanvasState::Off,
+            workspace_artifacts: false,
+            images: false,
+            on_artifact: Arc::new(|_, _, _, _| Ok(true)),
+            on_ui_visual: Some(Arc::new(|_, _| Ok(true))),
+        })
+    };
+
+    let workspace_surface = ChatToolSurface {
+        usage_source: Some("chat".into()),
+        bot: false,
+        assistant: false,
+        harness_provider: false,
+        ..Default::default()
+    };
+    // `chatTools(workspaceSurface)`: the chat's own tools that only an attended turn on this
+    // computer may run.
+    let chat_tools = |surface: &ChatToolSurface| {
+        let mut tools = workspace_tools();
+        tools.push(codemode_tool());
+        tools.push(TestTool::admitted(COMPUTER_USE_TOOL_NAME, "Operate the computer and return a screenshot.", "ok"));
+        tools.push(TestTool::admitted(
+            WORKSPACE_ARTIFACT_TOOL_NAME,
+            "Create, refresh or run a workspace artifact.",
+            "ok",
+        ));
+        if chat_tool_offers(surface).hooks {
+            tools.push(TestTool::admitted(HOOKS_TOOL_NAME, "List, propose and test this chat's hooks.", "ok"));
+        }
+        tools
+    };
+    // `createAidenAppTools({ liveState, open? })` declares the same five tools from either audience
+    // ("Declaring the tools reads neither; only a call does"). The desktop builds them
+    // (`aiden_desktop::app_controls`), which this crate cannot depend on, so they are declared here
+    // with the TS names and descriptions.
+    let app_tools = |_from_phone: bool| {
+        [
+            (
+                "aiden_help",
+                "Read bounded offline installed product documentation. Use for questions about Aiden, its agent, features, privacy or settings.",
+            ),
+            (
+                "aiden_get_state",
+                "Read real current preferences and their exact target/scope, availability and app control policy.",
+            ),
+            (
+                "aiden_show_controls",
+                "Show real interactive settings in chat. Use when users ask to see settings or how to configure a feature. Displaying a panel changes nothing.",
+            ),
+            (
+                "aiden_open",
+                "Open a supported Settings section in the Aiden Agent window that asked. Report opened only after the renderer confirms navigation. This grants no feature or OS permission.",
+            ),
+            (
+                "aiden_set_preference",
+                "Set one exact preference after an explicit user request and a fresh aiden_get_state read. Workspace Memory, enablement or Ask policy needs a foreground control click. Do not toggle by guessing or widen workspace/host scope.",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, description)| TestTool::admitted(name, description, "ok"))
+        .collect::<Vec<_>>()
+    };
+
+    let head = |from_phone: bool| {
+        let rt = build_visuals(from_phone);
+        let mut tools = chat_tools(&workspace_surface);
+        tools.extend(app_tools(from_phone));
+        tools.extend(rt.extension.tools().into_iter().map(AdmittedTool::new));
+        let ext = PromptExtension {
+            id: rt.extension.id().to_owned(),
+            system_prompt: rt.extension.system_prompt(),
+            volatile_system_prompt: None,
+            tools: Vec::new(),
+            skills: Vec::new(),
+            approved_facts_reader: None,
+        };
+        let assembly = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, tools, vec![ext]);
+        (assembly, rt.turn_note)
+    };
+
+    let (desktop_asm, desktop_note) = head(false);
+    let (phone_asm, phone_note) = head(true);
+    assert!(desktop_note.is_none());
+    let phone_note_text = phone_note.expect("remote audience produces a turn note");
+
+    let wires = WIRES.iter().copied().chain([(API_GOOGLE_GENERATIVE_AI, false, "Google Generative AI")]);
+    for (wire, mid_system, label) in wires {
+        let mut h = PromptPrefixHarness::new(wire, mid_system);
+        let one = h.turn_with_assembly("Check the repo.", &desktop_asm, vec![text_reply("Checked.").into()]).await;
+        let note_msg = aiden_chat_orchestration::prompt::turn_note_message(&[phone_note_text.as_str()], 2000.0)
+            .expect("remote turn note message");
+        let two = h
+            .turn_inner(
+                "Check from phone.",
+                false,
+                Some(&phone_asm),
+                None,
+                None,
+                Some(vec![note_msg]),
+                vec![text_reply("Checked from phone.").into()],
+            )
+            .await;
+        let prev = one.last().unwrap();
+        let curr = &two[0];
+        assert_eq!(
+            first_wire_mismatch(prev, curr),
+            None,
+            "{label}: the phone audience rides after the prompt, not in system"
+        );
+        assert_eq!(
+            transcript_difference_source(prev, curr),
+            None,
+            "{label}: the phone audience rides after the prompt, not in system"
+        );
+        let texts = curr.user_texts();
+        let last_user = texts.last().map(String::as_str).unwrap_or("");
+        assert!(
+            last_user.contains("<turn_note>")
+                && last_user.contains("still image")
+                && last_user.contains("</turn_note>"),
+            "{label}: unexpected turn note: {last_user}"
+        );
+        assert!(curr.carries(COMPUTER_USE_TOOL_NAME), "{label}: Computer Use stays declared");
+    }
+
+    let phone_audience = chat_turn_audience_for(
+        &ChatTurnAudienceOptions { visual_audience: Some("remote".to_owned()), ..Default::default() },
+        &ChatTurnAudienceParams::default(),
+    );
+    let from_phone = chat_turn_tool_refusal(workspace_surface.clone(), phone_audience);
+    let ws_refusal = from_phone(WORKSPACE_ARTIFACT_TOOL_NAME, &Value::Null).unwrap();
+    assert!(ws_refusal.contains("not available in this turn") && ws_refusal.contains("paired device"));
+    let hooks_refusal = from_phone(HOOKS_TOOL_NAME, &Value::Null).unwrap();
+    assert!(hooks_refusal.contains("paired device"));
+    let cu_refusal = from_phone(COMPUTER_USE_TOOL_NAME, &Value::Null).unwrap();
+    assert!(cu_refusal.contains("not available in this turn") && cu_refusal.contains("paired device"));
+
+    let attended = ChatTurnAudience::default();
+    assert_eq!(chat_turn_tool_refusal(workspace_surface, attended)(WORKSPACE_ARTIFACT_TOOL_NAME, &Value::Null), None);
+}
+
 /// ts: a paired device without question prompts and a turn on this computer
 #[tokio::test]
 async fn a_paired_device_without_question_prompts_and_a_turn_on_this_computer() {
@@ -2457,4 +2707,370 @@ async fn a_scheduled_run_in_a_chat_then_a_turn_on_this_computer_the_desktop_turn
     assert!(!run[0].carries("List, propose and test this chat's hooks."), "the scheduled run withholds hooks");
     // The desktop turn after it reads the cache the chat's earlier desktop turn wrote.
     assert_eq!(first_wire_mismatch(first.last().unwrap(), &desktop[0]), None);
+}
+
+/// `promptSectionLabel`: a section name without its per-generation nonce.
+fn prompt_section_label(name: &str) -> String {
+    let is_uuid = |tail: &str| {
+        tail.len() == 36
+            && tail.char_indices().all(|(index, ch)| match index {
+                8 | 13 | 18 | 23 => ch == '-',
+                _ => ch.is_ascii_hexdigit(),
+            })
+    };
+    let stem = if name.len() >= 36 && is_uuid(&name[name.len() - 36..]) {
+        name[..name.len() - 36].trim_end_matches('-')
+    } else {
+        name
+    };
+    if stem.is_empty() { "section".to_owned() } else { stem.to_owned() }
+}
+
+/// `messageWireShape`: the fields of a message a provider serializes (no usage or timestamps).
+fn message_wire_shape(message: &Message) -> String {
+    match message {
+        Message::System(system) => {
+            format!("system{:?}{:?}{:?}{:?}", system.content, system.sections, system.tools_added, system.tools_removed)
+        }
+        Message::User(user) => format!("user{:?}", user.content),
+        Message::Assistant(assistant) => format!("assistant{:?}", assistant.content),
+        Message::ToolResult(result) => format!(
+            "toolResult{:?}{:?}{:?}{:?}",
+            result.tool_call_id, result.tool_name, result.is_error, result.content
+        ),
+    }
+}
+
+/// `comparePromptRequests(previous, current).transcript?.source` (`diffPromptPrefix` over the
+/// request transcripts' fingerprints; the harness keeps one model and retention).
+fn transcript_difference_source(previous: &RecordedRequest, current: &RecordedRequest) -> Option<String> {
+    type Fingerprint = (String, Vec<(String, String)>, Vec<String>);
+    let fingerprint = |messages: &[Message]| -> Fingerprint {
+        let (leading, history) = match messages.split_first() {
+            Some((Message::System(system), rest)) => (Some(system), rest),
+            _ => (None, messages),
+        };
+        let tools = format!("{:?}", leading.and_then(|system| system.tools_added.clone()).unwrap_or_default());
+        let system = leading
+            .map(|system| {
+                let mut out = vec![("base".to_owned(), format!("{:?}", system.content))];
+                if let Some(sections) = &system.sections {
+                    for (name, value) in sections.iter() {
+                        out.push((prompt_section_label(name), aiden_json::to_string(value)));
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+        (tools, system, history.iter().map(message_wire_shape).collect())
+    };
+    let (before_tools, before_system, before_messages) = fingerprint(&previous.messages);
+    let (after_tools, after_system, after_messages) = fingerprint(&current.messages);
+    if before_tools != after_tools {
+        return Some("tools".to_owned());
+    }
+    for index in 0..before_system.len().max(after_system.len()) {
+        let (before, after) = (before_system.get(index), after_system.get(index));
+        if before == after {
+            continue;
+        }
+        let name = after.or(before).map(|(name, _)| name.clone()).unwrap_or_default();
+        return Some(format!("system:{name}"));
+    }
+    for (index, before) in before_messages.iter().enumerate() {
+        let Some(after) = after_messages.get(index) else { break };
+        if before != after {
+            return Some("messages".to_owned());
+        }
+    }
+    None
+}
+
+/// `mcpServerTool(serverId, label, description, output)`: a codemode-callable MCP search tool
+/// carrying its server's discovery record and `markMcpAgentTool` identity.
+fn mcp_server_tool(server_id: &str, label: &str, description: &str, output: &str) -> Arc<dyn AgentTool> {
+    Arc::new(CallbackTool {
+        name: format!("{server_id}_search"),
+        description: format!("Search {label}."),
+        reply: output.to_owned(),
+        codemode: Some(true),
+        discovery: Some(aiden_agent_core::ToolDiscoveryMetadata {
+            namespace: format!("mcp:{server_id:0<24}"),
+            label: label.to_owned(),
+            alias: Some(server_id.to_owned()),
+            description: Some(description.to_owned()),
+            instructions: None,
+        }),
+        identity: Some((server_id.to_owned(), "search".to_owned())),
+        on_call: None,
+    })
+}
+
+/// A text tool with optional codemode/discovery/identity facts and a hook run on each call.
+struct CallbackTool {
+    name: String,
+    description: String,
+    reply: String,
+    codemode: Option<bool>,
+    discovery: Option<aiden_agent_core::ToolDiscoveryMetadata>,
+    identity: Option<(String, String)>,
+    on_call: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+#[async_trait]
+impl AgentTool for CallbackTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn label(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        &self.description
+    }
+    fn parameters(&self) -> &Value {
+        static SCHEMA: std::sync::LazyLock<Value> =
+            std::sync::LazyLock::new(|| json!({ "type": "object", "properties": {} }));
+        &SCHEMA
+    }
+    fn codemode(&self) -> Option<bool> {
+        self.codemode
+    }
+    fn discovery(&self) -> Option<aiden_agent_core::ToolDiscoveryMetadata> {
+        self.discovery.clone()
+    }
+    fn mcp_identity(&self) -> Option<(String, String)> {
+        self.identity.clone()
+    }
+    async fn execute(
+        &self,
+        _tool_call_id: &str,
+        _arguments: Object,
+        _signal: CancelSignal,
+        _updates: ToolUpdates,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        if let Some(on_call) = &self.on_call {
+            on_call();
+        }
+        Ok(AgentToolResult::text(self.reply.clone()))
+    }
+}
+
+/// `createPiCodemodeTool({ tools: () => harness.callableTools(), executeTool: (...args) =>
+/// harness.executeNestedToolCall(...args), settled: async () => {} })`.
+struct HarnessCodemodeHost {
+    runtime: Arc<Mutex<Option<RuntimeHarness>>>,
+}
+
+impl aiden_agent_runtime::codemode::PiCodemodeHost for HarnessCodemodeHost {
+    fn tools(&self) -> Vec<Arc<dyn AgentTool>> {
+        self.runtime.lock().unwrap().as_ref().map(RuntimeHarness::callable_tools).unwrap_or_default()
+    }
+
+    fn execute_tool(
+        &self,
+        parent_tool_call_id: String,
+        name: String,
+        args: Value,
+        signal: CancelSignal,
+    ) -> aiden_agent_runtime::codemode::CodemodeExecuteFuture {
+        let runtime = self.runtime.lock().unwrap().clone();
+        Box::pin(async move {
+            let runtime = runtime.expect("the turn's runtime exists while codemode runs");
+            match runtime.execute_nested_tool_call(&parent_tool_call_id, &name, args, signal).await {
+                Ok(outcome) => outcome,
+                Err(error) => aiden_agent_runtime::codemode::CodemodeToolOutcome {
+                    result: AgentToolResult::text(error),
+                    is_error: true,
+                },
+            }
+        })
+    }
+
+    fn settled(&self, _signal: CancelSignal) -> Option<aiden_agent_runtime::tool_discovery::DiscoverySettledFuture> {
+        Some(Box::pin(async { Ok(()) }))
+    }
+}
+
+/// ts: an MCP server admitted mid-turn is callable at once and joins the section at the next turn (${label})
+#[tokio::test]
+async fn an_mcp_server_admitted_mid_turn_is_callable_at_once_and_joins_the_section_at_the_next_turn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let connecting_note = "More services may still be connecting";
+    // `wires`, Gemini included: it folds every system message into `systemInstruction`.
+    let wires = WIRES.iter().copied().chain([(API_GOOGLE_GENERATIVE_AI, false, "Google Generative AI")]);
+    for (wire, mid, label) in wires {
+        // Discovery that finishes past the admission window lands between two steps of a turn.
+        // The server is callable at once through codemode; the section keeps the turn-start render
+        // (with its note that more services may connect) until the next user turn.
+        let linear = mcp_server_tool("linear", "Linear", "Issue tracker tools.", "ok");
+        let notion = mcp_server_tool("notion", "Notion", "Workspace notes and pages.", "Found the release page.");
+        let admitted = Arc::new(AtomicBool::new(false));
+        let admitted_by_wait = Arc::clone(&admitted);
+        let wait_for_build: Arc<dyn AgentTool> = Arc::new(CallbackTool {
+            name: "wait_for_build".to_owned(),
+            description: "Wait for the build to finish.".to_owned(),
+            reply: "ok".to_owned(),
+            codemode: None,
+            discovery: None,
+            identity: None,
+            on_call: Some(Arc::new(move || admitted_by_wait.store(true, Ordering::SeqCst))),
+        });
+        let mut harness = PromptPrefixHarness::new(wire, mid);
+        let (late_admitted, pending_admitted, late_notion) =
+            (Arc::clone(&admitted), Arc::clone(&admitted), Arc::clone(&notion));
+        harness.late_mcp = Some(LateMcp {
+            tools: Arc::new(move || {
+                if late_admitted.load(Ordering::SeqCst) { vec![Arc::clone(&late_notion)] } else { Vec::new() }
+            }),
+            pending: Arc::new(move || usize::from(!pending_admitted.load(Ordering::SeqCst))),
+        });
+        let codemode = aiden_agent_runtime::codemode::create_pi_codemode_tool(Arc::new(HarnessCodemodeHost {
+            runtime: Arc::clone(&harness.runtime),
+        }));
+        let admitted_tools = |tools: Vec<Arc<dyn AgentTool>>| -> Vec<AdmittedTool> {
+            let mut out = workspace_tools();
+            // As the MCP manager admits a server tool for codemode (`markMcpAgentTool`, `codemode: true`).
+            out.extend(tools.into_iter().map(|tool| match discoverable(&*tool).discovery {
+                Some(discovery) => AdmittedTool::new(tool).with_codemode(true).with_mcp_discovery(discovery),
+                None => AdmittedTool::new(tool),
+            }));
+            out
+        };
+        let one = harness
+            .turn_with_assembly(
+                "Wait for the build, then find the release page.",
+                &workspace_chat(
+                    Some("main"),
+                    ChatSystemPromptPermission::Ask,
+                    admitted_tools(vec![Arc::clone(&codemode), Arc::clone(&wait_for_build), Arc::clone(&linear)]),
+                    Vec::new(),
+                ),
+                vec![
+                    tool_reply(&[("c1", "wait_for_build", json!({}))]).into(),
+                    tool_reply(&[("c2", "codemode", json!({ "code": "text(await tools.notion_search({}));" }))]).into(),
+                    text_reply("Found it.").into(),
+                ],
+            )
+            .await;
+        assert_eq!(one.len(), 3, "{label}");
+        assert!(one[0].carries("Issue tracker tools."), "{label}: the admitted server is in the section");
+        assert!(one[0].carries(connecting_note), "{label}: the section says more services may still connect");
+        assert!(
+            one[2].carries("Found the release page."),
+            "{label}: the late server answered a codemode call mid-turn"
+        );
+        assert!(
+            !one[2].carries("Workspace notes and pages."),
+            "{label}: the late server waits for the next turn's section"
+        );
+        assert_eq!(first_wire_mismatch(&one[0], &one[1]), None, "{label}");
+        assert_eq!(transcript_difference_source(&one[0], &one[1]), None, "{label}");
+        assert_eq!(first_wire_mismatch(&one[1], &one[2]), None, "{label}");
+        assert_eq!(transcript_difference_source(&one[1], &one[2]), None, "{label}");
+        let two = harness
+            .turn_with_assembly(
+                "Now add a page about it.",
+                &workspace_chat(
+                    Some("main"),
+                    ChatSystemPromptPermission::Ask,
+                    admitted_tools(vec![codemode, wait_for_build, linear, notion]),
+                    Vec::new(),
+                ),
+                vec![text_reply("Added.").into()],
+            )
+            .await;
+        assert!(two[0].carries("Workspace notes and pages."), "{label}: the next turn's section lists the late server");
+        assert!(!two[0].carries(connecting_note), "{label}: nothing is still connecting");
+        assert_eq!(
+            transcript_difference_source(one.last().unwrap(), &two[0]).as_deref(),
+            Some("system:mcp-servers"),
+            "{label}"
+        );
+    }
+}
+
+/// ts: screenshots leave earlier messages unchanged until the ninth, which cuts them to the newest three
+#[tokio::test]
+async fn screenshots_leave_earlier_messages_unchanged_until_the_ninth_which_cuts_them_to_the_newest_three() {
+    use aiden_agent_core::{AgentToolResult, CancelSignal, ToolFailure, ToolUpdates};
+    use aiden_chat_orchestration::generation::OLDER_COMPUTER_SCREENSHOT_NOTE;
+    use aiden_pi_ai::{Content, ImageContent};
+    use base64::Engine as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScreenshotTool {
+        count: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentTool for ScreenshotTool {
+        fn name(&self) -> &str {
+            "computer_use"
+        }
+        fn label(&self) -> &str {
+            "computer_use"
+        }
+        fn description(&self) -> &str {
+            "Look at the screen."
+        }
+        fn parameters(&self) -> &Value {
+            static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(
+                || json!({ "type": "object", "properties": { "action": { "type": "string" } } }),
+            );
+            &SCHEMA
+        }
+        async fn execute(
+            &self,
+            _tool_call_id: &str,
+            _arguments: aiden_json::Object,
+            _signal: CancelSignal,
+            _updates: ToolUpdates,
+        ) -> Result<AgentToolResult, ToolFailure> {
+            let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+            let data = base64::engine::general_purpose::STANDARD.encode(format!("png-{n}"));
+            Ok(AgentToolResult {
+                content: vec![Content::Image(ImageContent { data, mime_type: "image/png".to_owned() })],
+                details: None,
+                structured_content: None,
+                is_error: Some(false),
+                usage: None,
+                terminate: None,
+            })
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let tool = AdmittedTool::new(Arc::new(ScreenshotTool { count: Arc::clone(&count) }));
+    let asm = workspace_chat(Some("main"), ChatSystemPromptPermission::Ask, vec![tool], Vec::new());
+
+    let mut h = PromptPrefixHarness::new(API_ANTHROPIC_MESSAGES, false);
+    let mut responses: Vec<FauxStep> = (0..10)
+        .map(|i| {
+            let id = format!("cu-{i}");
+            tool_reply(&[(id.as_str(), "computer_use", json!({ "action": format!("look-{i}") }))]).into()
+        })
+        .collect();
+    responses.push(text_reply("Done.").into());
+
+    let requests = h.turn_with_assembly("Check the screen ten times.", &asm, responses).await;
+    assert_eq!(requests.len(), 11);
+    assert_eq!(count.load(Ordering::SeqCst), 10);
+
+    let png = |n: usize| base64::engine::general_purpose::STANDARD.encode(format!("png-{n}"));
+    let carried = |req: &RecordedRequest| -> Vec<usize> { (1..=10).filter(|&n| req.carries(&png(n))).collect() };
+
+    for index in 1..requests.len() {
+        let mismatch = first_wire_mismatch(&requests[index - 1], &requests[index]);
+        if index == 9 {
+            assert_eq!(mismatch.map(|(_, k)| k), Some("messages"), "the cut edits an earlier message");
+        } else {
+            assert_eq!(mismatch, None, "request {}", index + 1);
+        }
+    }
+    assert_eq!(carried(&requests[8]), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(carried(&requests[9]), vec![7, 8, 9], "the cut keeps the newest three");
+    assert_eq!(carried(&requests[10]), vec![7, 8, 9, 10]);
+    assert!(requests[10].carries(OLDER_COMPUTER_SCREENSHOT_NOTE), "a cut screenshot leaves its note");
 }

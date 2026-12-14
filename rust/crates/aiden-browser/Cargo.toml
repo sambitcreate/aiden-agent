@@ -1,0 +1,62 @@
+[package]
+name = "aiden-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless in-app browser engine protocol (CEF sidecar on explicit use), service state, policies, element grab, annotations, link routing, visual viewer document, and agent browser tools."
+
+[dependencies]
+aes.workspace = true
+aiden-agent-core.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-genui-core.workspace = true
+aiden-json.workspace = true
+aiden-mcp-oauth.workspace = true
+aiden-net-trust.workspace = true
+aiden-pi-ai.workspace = true
+aiden-protocol.workspace = true
+aiden-shared.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+cbc.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+html5ever.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+image.workspace = true
+indexmap.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+pbkdf2.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-testkit.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+pretty_assertions.workspace = true
+rquickjs.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

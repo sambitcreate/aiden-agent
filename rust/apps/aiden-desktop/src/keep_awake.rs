@@ -3,10 +3,9 @@
 //!
 //! One [`aiden_keep_awake::KeepAwakeController`] drives the window's Settings row, the Remote
 //! `/server/keep-awake` switch and the real power-save blocker. Its inputs are the same services
-//! TS reads: the host-run registry, usage-limit waits, the goal loop's between-round checks, the
-//! running `/until` checks, and check-backs due within the hour (on AC power). A background
-//! job input is not wired: the Rust job record has no `origin`/`ports` seam yet, and holding for a
-//! dev server would be worse than not holding for a build.
+//! TS reads: the host-run registry, usage-limit waits, background jobs (excluding adopted commands
+//! and listening dev servers), the goal loop's between-round checks, the running `/until` checks,
+//! and check-backs due within the hour (on AC power).
 //!
 //! `AIDEN_E2E_KEEP_AWAKE_LOG` (log holds to `<userData>/keep-awake.log` or the named file),
 //! `AIDEN_E2E_KEEP_AWAKE_IDLE_SECONDS` and `AIDEN_E2E_KEEP_AWAKE_ON_BATTERY` are the e2e seams so a
@@ -19,8 +18,8 @@ use aiden_core::Clock as _;
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_keep_awake::{
     FileBlocker, KeepAwakeBlocker, KeepAwakeController, KeepAwakeOptions, KeepAwakeStatus, PowerBlocker, TimerClock,
-    done_when_keep_awake_input, due_soon_keep_awake_input, goal_look_keep_awake_input, host_run_keep_awake_input,
-    system_idle_seconds, system_on_battery, usage_limit_keep_awake_input,
+    background_job_keep_awake_input, done_when_keep_awake_input, due_soon_keep_awake_input, goal_look_keep_awake_input,
+    host_run_keep_awake_input, system_idle_seconds, system_on_battery, usage_limit_keep_awake_input,
 };
 use aiden_limits::usage_limit_gate::UsageLimitWait;
 
@@ -166,6 +165,27 @@ pub fn start(app: &App) -> DesktopKeepAwake {
     };
     drop(controller.add_input(Arc::new(host_run_keep_awake_input(Arc::clone(&runs), Arc::clone(&waits)))));
     drop(controller.add_input(Arc::new(usage_limit_keep_awake_input(Arc::clone(&waits)))));
+
+    // Background jobs: builds/tests hold awake; adopted `run_command` leftovers and listening dev servers do not.
+    let background_jobs = Arc::clone(&app.services.background_jobs);
+    let jobs_source = {
+        let background_jobs = Arc::clone(&background_jobs);
+        Arc::new(move || {
+            background_jobs
+                .list_all()
+                .into_iter()
+                .map(|job| aiden_keep_awake::KeepAwakeJob {
+                    id: job.id,
+                    state: job.state.as_str().to_owned(),
+                    ports: job.ports.into_iter().map(u32::from).collect(),
+                    origin: job.origin,
+                })
+                .collect()
+        })
+    };
+    drop(controller.add_input(Arc::new(background_job_keep_awake_input(jobs_source))));
+    let jobs_update = controller.clone();
+    background_jobs.on_change(Arc::new(move || jobs_update.update()));
 
     // The `/until` checks the window is running now (TS `goalChecks.list()`).
     let running_checks: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));

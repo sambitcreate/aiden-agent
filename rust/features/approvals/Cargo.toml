@@ -19,8 +19,10 @@ aiden-shared.workspace = true
 aiden-composer-core.workspace = true
 aiden-json.workspace = true
 aiden-schedule.workspace = true
+aiden-computer-use.workspace = true
 
 [dev-dependencies]
+aiden-subagents.workspace = true
 aiden-rune-test.workspace = true
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true

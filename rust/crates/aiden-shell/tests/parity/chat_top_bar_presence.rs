@@ -300,8 +300,8 @@ fn with_workspace_access_off_terminal_and_files_are_left_out_of_header_and_menu(
     h.settle();
     assert!(h.by_role("button", "Show terminal").is_none());
     assert!(h.by_role("button", "Show Files").is_none());
-    // Browser is v0.4 and Device (simulators) v0.5 (plan §10); tools that still work in v0.2 stay.
-    assert!(h.by_role("button", "Show Browser").is_none());
+    // ts: "tools that still work stay" — the Browser among them; Device (simulators) is v0.5 (plan §10).
+    assert!(h.by_role("button", "Show Browser").is_some());
     assert!(h.by_role("button", "Show Device").is_none());
     assert!(h.by_role("button", "Show Quick View").is_some());
     assert!(h.by_role("button", "Show Environment").is_some());
@@ -315,7 +315,7 @@ fn with_workspace_access_off_terminal_and_files_are_left_out_of_header_and_menu(
         narrow.all_by_role("menuitem").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
     assert!(items.iter().any(|i| i == "Context"), "tools that still work stay in ⋯ menu: {items:?}");
     assert!(!items.iter().any(|i| i == "Files"), "no greyed Files row either: {items:?}");
-    assert!(!items.iter().any(|i| i == "Browser"), "Browser is v0.4: {items:?}");
+    assert!(items.iter().any(|i| i == "Browser"), "ts: the ⋯ menu offers Browser: {items:?}");
     assert!(!items.iter().any(|i| i == "Device"), "Device is v0.5: {items:?}");
 }
 

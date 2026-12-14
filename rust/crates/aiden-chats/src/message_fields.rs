@@ -10,8 +10,6 @@
 //! parsed with a stricter stand-in for TS's identifier privacy check (see
 //! [`parse_subagent_message_reference_v1`]). Both choices drop more than TS, never less.
 
-use std::sync::LazyLock;
-
 use aiden_generation_core::recaps::NoRecaps;
 use aiden_generation_core::timeline::parse_generation_timeline_value;
 use aiden_json::{JsString, Object, Value};
@@ -20,7 +18,6 @@ use aiden_shared::attachment_contract::{MAX_ATTACHMENTS_PER_MESSAGE, MAX_INLINE_
 use aiden_shared::js::{is_safe_integer, slice_to, trim};
 use aiden_shared::provider_failure::parse_provider_failure_v1;
 use aiden_shared::skill_provenance::parse_skill_provenance_v1;
-use regex::Regex;
 
 use crate::images::is_image_sha256;
 
@@ -305,73 +302,10 @@ pub fn parse_stored_pi_assistant_message(value: Option<&Value>) -> Option<Value>
     Some(Value::Object(stored))
 }
 
-/// `AGENT_NOTICE_SOURCES`.
-const AGENT_NOTICE_SOURCES: [&str; 8] =
-    ["background_job", "pull_request", "check", "check_back", "schedule", "goal", "chat", "subagent"];
-const MAX_AGENT_NOTICE_TITLE_CHARS: usize = 80;
-const MAX_AGENT_NOTICE_SUMMARY_CHARS: usize = 240;
-
-static CONTROL_OR_FORMAT: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Cf}]+").ok());
-
-/// `noticeLine(value, maxChars)`.
-fn notice_line(value: &str, max_chars: usize) -> String {
-    let spaced = match CONTROL_OR_FORMAT.as_ref() {
-        Some(re) => re.replace_all(value, " ").into_owned(),
-        None => value.to_owned(),
-    };
-    let mut collapsed = String::with_capacity(spaced.len());
-    let mut in_space = false;
-    for c in spaced.chars() {
-        if aiden_shared::js::is_js_whitespace(c) {
-            if !in_space {
-                collapsed.push(' ');
-            }
-            in_space = true;
-        } else {
-            collapsed.push(c);
-            in_space = false;
-        }
-    }
-    let line = trim(&collapsed);
-    if js_len(line) <= max_chars {
-        return line.to_owned();
-    }
-    let cut = slice_to(&JsString::from(line), max_chars.saturating_sub(1)).into_string();
-    format!("{}…", cut.trim_end_matches(aiden_shared::js::is_js_whitespace))
-}
-
-/// `parseAgentNoticeV1`.
+/// `parseAgentNoticeV1`: the shared port (`aiden_shared::follow_through::parse_agent_notice_v1`),
+/// answered as the stored JSON shape.
 pub fn parse_agent_notice_v1(value: Option<&Value>) -> Option<Value> {
-    let record = value?.as_object()?;
-    if record.get("version").and_then(Value::as_f64) != Some(1.0) {
-        return None;
-    }
-    const KEYS: [&str; 6] = ["version", "source", "tone", "title", "summary", "outside"];
-    if record.keys().any(|key| !KEYS.contains(&key.as_str())) {
-        return None;
-    }
-    let outside = match record.get("outside") {
-        None => false,
-        Some(Value::Bool(true)) => true,
-        Some(_) => return None,
-    };
-    let source = record.get("source").and_then(Value::as_str).filter(|s| AGENT_NOTICE_SOURCES.contains(s))?;
-    let tone = record.get("tone").and_then(Value::as_str).filter(|t| matches!(*t, "success" | "failure" | "info"))?;
-    let title = notice_line(record.get("title")?.as_str()?, MAX_AGENT_NOTICE_TITLE_CHARS);
-    let summary = notice_line(record.get("summary")?.as_str()?, MAX_AGENT_NOTICE_SUMMARY_CHARS);
-    if title.is_empty() {
-        return None;
-    }
-    let mut out = Object::new();
-    out.insert("version", 1.0.into());
-    out.insert("source", source.into());
-    out.insert("tone", tone.into());
-    out.insert("title", title.into());
-    out.insert("summary", summary.into());
-    if outside {
-        out.insert("outside", true.into());
-    }
-    Some(Value::Object(out))
+    aiden_shared::follow_through::parse_agent_notice_v1(value?).map(|notice| notice.to_value())
 }
 
 /// `MAX_SUBAGENT_RUNS_PER_GENERATION`.
@@ -529,6 +463,12 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
         if source.get("fromLeadChat") == Some(&Value::Bool(true)) && !raw_notice {
             full.insert("fromLeadChat", true.into());
         }
+        if let Ok(Some(elements)) = aiden_shared::browser_element_grab::parse_grabbed_elements(
+            source.get("grabbedElements"),
+            aiden_shared::browser_element_grab::GrabbedElementsParseMode::Stored,
+        ) {
+            full.insert("grabbedElements", Value::Array(elements.iter().map(|e| e.to_aiden_value()).collect()));
+        }
     }
 }
 
@@ -560,7 +500,6 @@ pub fn parse_hook_blocked_prompt(value: Option<&Value>) -> Option<Value> {
 /// TS gates them, but unparsed: dropping them would destroy what the Electron app wrote into a
 /// shared profile. `subagents` stays raw too, because its port is stricter than TS.
 /// `imagePlacements` is parsed (`parseChatImagePlacements`), not passed through.
-const USER_PASSTHROUGH: [&str; 1] = ["grabbedElements"];
 const ASSISTANT_PASSTHROUGH: [&str; 6] =
     ["appPanels", "htmlArtifacts", "htmlArtifactPlacements", "visualSnapshots", "imagePlacements", "uiVisuals"];
 
@@ -582,12 +521,13 @@ pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) 
     if let Some(attachments) = safe_stored_attachments(source.get("attachments")) {
         out.insert("attachments", Value::Array(attachments));
     }
-    if user {
-        for key in USER_PASSTHROUGH {
-            if let Some(value) = source.get(key).filter(|v| v.as_array().is_some()) {
-                out.insert(key, value.clone());
-            }
-        }
+    if user
+        && let Ok(Some(elements)) = aiden_shared::browser_element_grab::parse_grabbed_elements(
+            source.get("grabbedElements"),
+            aiden_shared::browser_element_grab::GrabbedElementsParseMode::Stored,
+        )
+    {
+        out.insert("grabbedElements", Value::Array(elements.iter().map(|e| e.to_aiden_value()).collect()));
     }
     if assistant {
         for key in ASSISTANT_PASSTHROUGH {
@@ -712,7 +652,7 @@ mod tests {
 
     #[test]
     fn notice_lines_collapse_and_cut() {
-        assert_eq!(notice_line("  a\u{0007}b \n c\u{200b}d ", 80), "a b c d");
-        assert_eq!(notice_line(&"x".repeat(90), 80), format!("{}…", "x".repeat(79)));
+        assert_eq!(aiden_shared::follow_through::notice_line("  a\u{0007}b \n c\u{200b}d ", 80), "a b c d");
+        assert_eq!(aiden_shared::follow_through::notice_line(&"x".repeat(90), 80), format!("{}…", "x".repeat(79)));
     }
 }

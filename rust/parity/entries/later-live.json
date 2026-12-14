@@ -156,8 +156,23 @@
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.4",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-browser/tests/parity/browser_element_grab_delivery.rs"
+    ],
+    "reason": "O-browser5a/5a2: materializeGrabbedElementDraft + grabbedElementThumbnailAttachments cases 1:1; real caller features/composer grab.rs receive_grabbed_element (the desktop grab session delivers into it; e2e browser_grab_spec.rs).",
+    "portedAgainst": {
+      "commit": "bc5766395",
+      "sha256": "d0019cac687b904caf448d7c472e22d8774f06a675f6fc7559f9f6ad6a8c38b6"
+    },
+    "excludedCases": [
+      {
+        "title": "BrowserElementGrabDeliveryRegistry delivers once to the single available workspace composer",
+        "reason": "React-only registry choosing among mounted composers across windows; the Rust app has one composer per window and the grab session delivers to it directly. Needed only if several composers can compete for a grab",
+        "milestone": "later"
+      }
+    ]
   },
   {
     "ts": "renderer/lib/gemini-live-media-core.test.ts",

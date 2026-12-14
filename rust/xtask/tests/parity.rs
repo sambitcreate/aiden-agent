@@ -247,6 +247,15 @@ fn duplicate_ts_titles_fail_for_ported_files() {
 }
 
 #[test]
+fn template_titles_in_separate_loops_are_not_duplicates() {
+    let fixture = Fixture::new("ledger");
+    let loops = "for (const code of [\"a\"]) {\n  test(`${code} retries`, async () => {});\n}\n\
+                 for (const code of [\"b\"]) {\n  test(`${code} retries`, async () => {});\n}\n});";
+    fixture.edit("renderer/view.test.tsx", "});\n});", &format!("}});\n{loops}"));
+    assert!(!has(&check(&fixture, &CheckOptions::default()), "renderer/view.test.tsx", "duplicate-ts-title"));
+}
+
+#[test]
 fn strict_mode_reports_ports_whose_ts_file_changed() {
     let fixture = Fixture::new("ledger");
     fixture.edit("main/math.test.ts", "assert.equal(1 + 1, 2);", "assert.equal(2 + 2, 4);");

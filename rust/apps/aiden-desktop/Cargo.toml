@@ -27,6 +27,7 @@ aiden-json.workspace = true
 aiden-keep-awake.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
+aiden-subagents.workspace = true
 aiden-fs.workspace = true
 aiden-git = { path = "../../crates/aiden-git" }
 aiden-github.workspace = true
@@ -52,6 +53,7 @@ aiden-transcript-core.workspace = true
 aiden-composer-core.workspace = true
 aiden-slash.workspace = true
 aiden-approvals.workspace = true
+aiden-artifacts.workspace = true
 aiden-goals.workspace = true
 aiden-hooks.workspace = true
 aiden-tools.workspace = true
@@ -75,6 +77,7 @@ aiden-remote-crypto.workspace = true
 aiden-remote-tls.workspace = true
 aiden-remote-host.workspace = true
 aiden-remote-server.workspace = true
+aiden-peer.workspace = true
 aiden-secrets = { path = "../../crates/aiden-secrets" }
 aiden-analytics = { path = "../../crates/aiden-analytics" }
 aiden-feature-transcript.workspace = true
@@ -86,13 +89,20 @@ aiden-feature-models.workspace = true
 aiden-feature-providers.workspace = true
 aiden-terminal.workspace = true
 aiden-feature-terminal.workspace = true
+aiden-browser.workspace = true
+aiden-feature-browser.workspace = true
 aiden-voice.workspace = true
 aiden-voice-native.workspace = true
 aiden-feature-voice.workspace = true
 aiden-storage-usage.workspace = true
 aiden-schedule.workspace = true
 aiden-mcp-server.workspace = true
+aiden-acp.workspace = true
+aiden-subagent-tools.workspace = true
 aiden-feature-scheduled.workspace = true
+aiden-feature-peers.workspace = true
+aiden-feature-subagents.workspace = true
+aiden-computer-use.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -103,6 +113,8 @@ tokio-util.workspace = true
 futures-util.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
+# The Computer Use bridge spawner places its caller channel and readiness pipe at fd 3 and 4.
+rustix.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true
@@ -112,6 +124,8 @@ aiden-fake-provider.workspace = true
 aiden-agent-testkit.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
+# A loopback-only `_aiden-agent._tcp` responder for the LAN discovery e2e (never the real LAN).
+mdns-sd.workspace = true
 
 [lints]
 workspace = true

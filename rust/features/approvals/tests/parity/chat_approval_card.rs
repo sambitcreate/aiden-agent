@@ -355,6 +355,19 @@ fn an_approval_that_cannot_be_allowed_here_offers_only_deny() {
     );
 }
 
+/// ts: a card that may only be allowed on another device shows its request and only Deny
+#[test]
+fn a_card_that_may_only_be_allowed_on_another_device_shows_its_request_and_only_deny() {
+    let mut p = pending("send_email", "Send the update to the team.");
+    p.approval_id = "wait-2".to_owned();
+    p.allow_elsewhere = Some("Studio Mac".to_owned());
+    let h = mount(p);
+    let texts = subtree_texts(&h, CARD_KEY);
+    assert!(texts.iter().any(|t| t == "Send the update to the team."), "texts={texts:?}");
+    assert!(texts.iter().any(|t| t == "Allow it on Studio Mac."), "texts={texts:?}");
+    assert_eq!(button_names(&h, CARD_KEY), ["Deny"]);
+}
+
 fn keyed(tool: &str) -> Harness<FakeApprovalsHost> {
     let mut h = mount_with(pending(tool, "npm test"), 1, true);
     h.focus(MESSAGE_BOX_KEY);
@@ -1072,4 +1085,56 @@ fn a_tall_schedule_review_scrolls_as_one_labelled_region_with_the_notes_outside_
     assert!(in_review(instructions_at));
     assert!(!(0..all.len()).any(|i| all[i].role == "note" && !all[i].inert && in_review(i)));
     assert_eq!(h.all_by_role("note").len(), 1, "the scheduling-off note stays in view");
+}
+
+/// ts: a subagent's web search reaches the owner as a plain card with its whole request
+#[test]
+fn a_subagents_web_search_reaches_the_owner_as_a_plain_card_with_its_whole_request() {
+    let summary = aiden_subagents::outbound_approval_v2::subagent_outbound_approval_summary_v2(
+        &aiden_subagents::outbound_approval_v2::SubagentOutboundToolBindingV2 {
+            tool_name: "web_search".to_owned(),
+            kind: aiden_subagents::outbound_approval_v2::SubagentOutboundToolKindV2::Web,
+            mcp: None,
+        },
+        &serde_json::json!({ "query": "best hikes near Boulder" }),
+    )
+    .expect("web summary");
+    let mut h = mount(pending("web_search", &summary));
+    assert!(card_named(&h, "Review before Web search"));
+    let shown = subtree_texts(&h, CARD_KEY)
+        .into_iter()
+        .find(|t| t.starts_with("Search the public web"))
+        .expect("whole request summary shown");
+    assert_eq!(shown, summary, "every line of the request is shown");
+    h.click("approval-allow");
+    assert_eq!(h.state().decisions(), [("allow", None)]);
+}
+
+/// ts: a helper's card is named for the helper and takes focus itself, so moving to it answers nothing
+#[test]
+fn a_helpers_card_is_named_for_the_helper_and_takes_focus_itself_so_moving_to_it_answers_nothing() {
+    let mut p = PendingApproval::new("grant-1", "subagent", "Allow writes for Code scout");
+    p.can_allow = true;
+    p.details = Some(aiden_json::json!({
+        "kind": "subagent-run-grant",
+        "lane": "write",
+        "runId": "run-1",
+        "childLabel": "Code scout",
+        "workspaceLabel": "Docs",
+        "worktreeLabel": null,
+        "isManagedWorktree": false,
+        "workspaceRevisionPrefix": "0123456789ab",
+        "fullHostAccess": false,
+        "noRollback": false,
+    }));
+    let mut h = mount(p);
+    let card = h.by_key(CARD_KEY).expect("card");
+    assert_eq!(card.info.role, "region");
+    assert!(card.name().is_some_and(|n| n.starts_with("Request from Code scout: ")), "got {:?}", card.name());
+    h.focus(CARD_KEY);
+    assert_eq!(h.focused_node().map(|n| n.key().to_owned()), Some(CARD_KEY.to_owned()));
+    // Enter or Space on the focused card is not a decision.
+    h.press("Enter");
+    h.press(" ");
+    assert!(h.state().decisions().is_empty());
 }

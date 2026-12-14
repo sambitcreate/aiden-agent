@@ -28,6 +28,7 @@ use crate::diagnostic_contract::{
 use crate::diagnostic_health::DiagnosticHealth;
 use crate::diagnostic_journal::{Journal, JournalError, JournalProfile, MAX_DIAGNOSTIC_LOG_FILES};
 use crate::diagnostic_ref_salt::{DIAGNOSTIC_REF_SALT_FILE, forget_diagnostic_ref_salt};
+use crate::subagent_diagnostics::{SubagentRuntimeJournal, project_subagent_record};
 
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 const EXPORT_VERSION: i64 = 1;
@@ -304,6 +305,16 @@ pub fn diagnostic_support_status(
     health: &DiagnosticHealth,
     roots: &SupportRoots<'_>,
 ) -> Result<SupportStatus, JournalError> {
+    diagnostic_support_status_with_subagents(journal, health, None, roots)
+}
+
+/// [`diagnostic_support_status`] including an active [`SubagentRuntimeJournal`].
+pub fn diagnostic_support_status_with_subagents(
+    journal: &Journal,
+    health: &DiagnosticHealth,
+    subagents: Option<&SubagentRuntimeJournal>,
+    roots: &SupportRoots<'_>,
+) -> Result<SupportStatus, JournalError> {
     create_private_directory(roots.logs_path)?;
     let journal_status = journal.status();
     let mut files = Vec::new();
@@ -353,7 +364,10 @@ pub fn diagnostic_support_status(
         file_count: files.len() + dumps.len(),
         oldest_at: times.first().cloned(),
         newest_at: times.last().cloned(),
-        sink_failed: journal_status.write_failed || corrupt || health.persistence_failed(),
+        sink_failed: journal_status.write_failed
+            || corrupt
+            || health.persistence_failed()
+            || subagents.is_some_and(SubagentRuntimeJournal::sink_failed),
         dropped_writes: journal_status.dropped_writes,
         diagnostic_mode: mode,
     })
@@ -533,6 +547,7 @@ fn arch_name() -> &'static str {
 fn manifest(
     options: &ExportOptions<'_>,
     general_records: usize,
+    subagent_records: usize,
     health_days: usize,
     crash_dumps: usize,
     oldest_at: Option<&str>,
@@ -552,7 +567,7 @@ fn manifest(
     time_range.insert("newestAt", newest_at.map_or(Value::Null, Value::from));
     let mut included = Object::new();
     included.insert("generalRecords", Value::from(general_records));
-    included.insert("subagentRecords", Value::from(0));
+    included.insert("subagentRecords", Value::from(subagent_records));
     included.insert("healthDays", Value::from(health_days));
     included.insert("crashDumps", Value::from(crash_dumps));
     let omitted = Value::Array(
@@ -639,6 +654,17 @@ pub fn create_diagnostic_export(
     logs_path: &Path,
     options: &ExportOptions<'_>,
 ) -> Result<Value, JournalError> {
+    create_diagnostic_export_with_subagents(journal, health, None, logs_path, options)
+}
+
+/// [`create_diagnostic_export`] including an active [`SubagentRuntimeJournal`].
+pub fn create_diagnostic_export_with_subagents(
+    journal: &Journal,
+    health: &DiagnosticHealth,
+    subagent_journal: Option<&SubagentRuntimeJournal>,
+    logs_path: &Path,
+    options: &ExportOptions<'_>,
+) -> Result<Value, JournalError> {
     create_private_directory(logs_path)?;
     let staging = std::env::temp_dir().join(format!("aiden-diagnostics-{}-{}", std::process::id(), RandomIds.uuid()));
     let mut builder = std::fs::DirBuilder::new();
@@ -653,7 +679,12 @@ pub fn create_diagnostic_export(
         // `flushDiagnosticHealth()` rides with the snapshot: an exported count is a published one.
         health.flush(None);
         let snapshot = journal.snapshot_files(&staging.join("general"), options.now_ms).wait()?;
+        let subagent_snapshot = match subagent_journal {
+            Some(sj) => sj.snapshot_files(&staging.join("subagents"), options.now_ms)?,
+            None => Vec::new(),
+        };
         let mut general = Vec::new();
+        let mut subagents = Vec::new();
         let mut times = Vec::new();
         for candidate in snapshot {
             let text = std::fs::read_to_string(&candidate)?;
@@ -665,6 +696,18 @@ pub fn create_diagnostic_export(
                     times.push(at.to_owned());
                 }
                 general.push(projected);
+            }
+        }
+        for candidate in subagent_snapshot {
+            let text = std::fs::read_to_string(&candidate)?;
+            for record in records_from(&text)? {
+                let projected = project_subagent_record(&record).ok_or_else(|| {
+                    JournalError::UnusablePath("The subagent diagnostic journal contains an unknown record.".to_owned())
+                })?;
+                if let Some(at) = projected.get("at").and_then(Value::as_str) {
+                    times.push(at.to_owned());
+                }
+                subagents.push(projected);
             }
         }
         let health_value = health.snapshot();
@@ -689,6 +732,7 @@ pub fn create_diagnostic_export(
         let manifest = manifest(
             options,
             general.len(),
+            subagents.len(),
             health_days,
             crash_dumps.len(),
             times.first().map(String::as_str),
@@ -697,7 +741,7 @@ pub fn create_diagnostic_export(
         let mut bundle = Object::new();
         bundle.insert("manifest", manifest.clone());
         bundle.insert("general", Value::Array(general));
-        bundle.insert("subagents", Value::Array(Vec::new()));
+        bundle.insert("subagents", Value::Array(subagents));
         bundle.insert("health", health_value);
         // `JSON.stringify({ manifest, general, subagents, health })`: the scan covers every
         // projected record but never the opaque crash-dump bytes the person chose to include.
@@ -770,15 +814,40 @@ pub fn delete_all_diagnostic_data_with_faults(
     roots: &SupportRoots<'_>,
     faults: &dyn SupportFaults,
 ) -> Result<(), JournalError> {
+    delete_all_diagnostic_data_with_subagents(journal, health, None, roots, faults)
+}
+
+/// [`delete_all_diagnostic_data`] including an active [`SubagentRuntimeJournal`] ordered through
+/// its queue barrier before the fallback allowlist sweep.
+pub fn delete_all_diagnostic_data_with_subagents(
+    journal: &Journal,
+    health: &DiagnosticHealth,
+    subagent_journal: Option<&SubagentRuntimeJournal>,
+    roots: &SupportRoots<'_>,
+    faults: &dyn SupportFaults,
+) -> Result<(), JournalError> {
     create_private_directory(roots.logs_path)?;
     // The live journal owns deletion ordering: its files may already hold records admitted after
     // the request (including rotations), so the fallback sweep leaves them alone.
-    let owned: Vec<PathBuf> = journal.status().path.map_or_else(Vec::new, |target| {
+    let mut owned: Vec<PathBuf> = journal.status().path.map_or_else(Vec::new, |target| {
         let mut owned = vec![target.clone(), target.with_file_name("aiden-fatal.log")];
         owned.extend((1..MAX_DIAGNOSTIC_LOG_FILES).map(|index| PathBuf::from(format!("{}.{index}", target.display()))));
         owned
     });
+    if let Some(target) = subagent_journal.and_then(SubagentRuntimeJournal::target_path) {
+        owned.push(target.to_path_buf());
+        let s = target.to_string_lossy();
+        let prev = if let Some(stem) = s.strip_suffix(".log") {
+            PathBuf::from(format!("{stem}.prev.log"))
+        } else {
+            PathBuf::from(format!("{s}.prev"))
+        };
+        owned.push(prev);
+    }
     journal.delete_files().wait()?;
+    if let Some(sj) = subagent_journal {
+        sj.delete_files()?;
+    }
     health.delete().map_err(|error| JournalError::Io(error.0))?;
     for name in journal_candidates().into_iter().chain(DELETE_NAMES.iter().map(|name| (*name).to_owned())) {
         let candidate = roots.logs_path.join(name);

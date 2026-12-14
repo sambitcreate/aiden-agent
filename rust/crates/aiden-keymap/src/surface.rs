@@ -40,7 +40,7 @@ pub const V0_1_COMMANDS: [CommandId; 29] = [
 ];
 
 /// The commands that have a surface in v0.2 (v0.1 plus Environment, Quick View, Terminal, Command Palette, Workspace settings, Quick Chat, Find in chat, and chat fork/copy/export).
-pub const V0_2_COMMANDS: [CommandId; 44] = [
+pub const V0_2_COMMANDS: [CommandId; 46] = [
     CommandId::ChatNew,
     CommandId::ChatPrevious,
     CommandId::ChatNext,
@@ -86,6 +86,8 @@ pub const V0_2_COMMANDS: [CommandId; 44] = [
     CommandId::QuickChatToggle,
     // NOTE R-sched-A2: Go → Scheduled opens the Scheduled tasks view.
     CommandId::ScheduledOpen,
+    CommandId::SubagentsToggleTray,
+    CommandId::ToolsSubagents,
 ];
 
 /// Which commands have a surface in this build.

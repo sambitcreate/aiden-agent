@@ -17,7 +17,7 @@ use std::sync::Arc;
 use aiden_agent_runtime::session::{
     EntryKind, ProjectedSession, SessionContext, SessionEntry, SessionError, SessionPort, build_context_entries,
 };
-use aiden_generation_core::messages::{NoGrabbedElements, PiModelRef, chat_message_to_pi_message};
+use aiden_generation_core::messages::{PiModelRef, StandardGrabbedElements, chat_message_to_pi_message};
 use aiden_json::Value;
 use aiden_protocol::ChatMessage;
 use async_trait::async_trait;
@@ -153,7 +153,7 @@ pub async fn project_visible_history_without_skills_with_fork_summary(
                 data: aiden_json::json!({ "chatMessageId": message.id }),
             },
         };
-        let desired = chat_message_to_pi_message(message, model, true, None, &NoGrabbedElements);
+        let desired = chat_message_to_pi_message(message, model, true, None, &StandardGrabbedElements);
         let desired: aiden_agent_core::AgentMessage =
             aiden_json::from_value(desired).map_err(|error| SessionError(format!("Invalid Pi message: {error}")))?;
         visible.push(SessionEntry {

@@ -201,6 +201,42 @@ impl McpOAuthServices {
         Ok(McpHttpTransport::with_auth(url, policy, auth))
     }
 
+    /// A child agent's OAuth transport (`makeTransport(server, isCurrent, { forceNoRedirect,
+    /// registerCredentialRedactor })` in `mcp.ts`): the same stored-token background provider as
+    /// [`Self::remote_transport`], with every token it sees handed to `observe_tokens` (the
+    /// child's redactor) and its MCP requests sent through `wrap_fetch` (the bounded child fetch)
+    /// under a `maximum_bytes` response cap.
+    pub fn child_remote_transport(
+        &self,
+        server: &McpServer,
+        is_current: Arc<dyn Fn() -> bool + Send + Sync>,
+        wrap_fetch: &dyn Fn(Arc<dyn McpFetch>) -> Arc<dyn McpFetch>,
+        maximum_bytes: usize,
+        observe_tokens: Option<crate::provider::TokenObserver>,
+    ) -> Result<Arc<McpHttpTransport>, McpError> {
+        let Some(url) = server.url.clone() else { return Err(McpError::io("This MCP server needs a URL.")) };
+        let runtime = self.runtime_for(server).map_err(McpError::io)?;
+        let provider = crate::provider::background_provider_with_observer(
+            runtime,
+            server,
+            Some(Arc::clone(&is_current)),
+            observe_tokens,
+        )
+        .map_err(McpError::io)?;
+        let auth: Arc<dyn HttpAuthProvider> = Arc::new(McpOAuthAuthProvider::new(Arc::new(provider)));
+        let mut options = mcp_oauth_fetch_policy_options(server, &url, wrap_fetch((self.fetch_for)()));
+        options.is_current = Some(is_current);
+        options.maximum_bytes = Some(maximum_bytes);
+        let policy = McpFetchPolicy::new(options)?;
+        Ok(McpHttpTransport::with_auth(url, policy, auth))
+    }
+
+    /// `mcpOAuthCredentialGeneration(serverId)`: bumped by every sign-in, sign-out and cleanup, so
+    /// a child's credential revision changes when the server is reconnected or revoked.
+    pub fn credential_generation(&self, server_id: &str) -> i64 {
+        self.gate.snapshot(server_id).generation
+    }
+
     /// `authorizeMcpServer`: Settings → Authorize. Opens the browser once, captures the code on
     /// the loopback, exchanges it, verifies the connection and stores the tokens.
     pub fn authorize(

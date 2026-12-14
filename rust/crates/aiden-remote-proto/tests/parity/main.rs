@@ -6,3 +6,4 @@
 mod aiden_remote_operation_contract;
 mod aiden_remote_protocol;
 mod aiden_remote_protocol_v03;
+mod aiden_remote_protocol_v04;

@@ -31,3 +31,4 @@ mod diagnostic_support;
 mod diagnostics_contract;
 mod renderer_diagnostic_rate;
 mod renderer_diagnostic_report;
+mod subagent_runtime_diagnostics;

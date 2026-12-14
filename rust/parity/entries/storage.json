@@ -93,25 +93,14 @@
     "milestone": "v0.1",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-chats/tests/parity/chat_store_core.rs"
+      "rust/crates/aiden-chats/tests/parity/chat_store_core.rs",
+      "rust/crates/aiden-chat-orchestration/tests/parity/chat_store_first_grab.rs"
     ],
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "9a3cc6eeb3fbb5a4f7400e409dfc8a25b875e03a78b3dcb7fe9bd9b9367dc382"
     },
-    "reason": "Create, append, rename, title, model, transaction recovery, remove, move-to-workspace, Computer Use access, design mode, Bot model authority, provider migration/custom aliases, feature-owned listing and append rules, stored message fields, summary observers, per-chat FIFO write lanes (the store lock is released around payload writes) and readChat's known-field message rebuild are ported and reached by the desktop app (app.rs Services.chats) and aiden-server (host.rs). grabbedElements cases are v0.4 (in-app browser).",
-    "excludedCases": [
-      {
-        "title": "first-message committer reports browser_grab_sent once on commit and not on replay",
-        "milestone": "v0.4",
-        "reason": "Grabbed elements come only from the in-app browser's element grab (renderer/shared/browser-element-grab.ts); plan §10 puts it in v0.4: \"v0.4 peers and delegation | … browser (CEF sidecar on explicit use)\". Until then stored grabbedElements on user messages are kept unparsed on read."
-      },
-      {
-        "title": "grabbedElements round-trip across createWithFirstMessage, append, restart, fork, export, title policy, and renderer projection",
-        "milestone": "v0.4",
-        "reason": "Grabbed elements come only from the in-app browser's element grab (renderer/shared/browser-element-grab.ts); plan §10 puts it in v0.4: \"v0.4 peers and delegation | … browser (CEF sidecar on explicit use)\". Until then stored grabbedElements on user messages are kept unparsed on read."
-      }
-    ]
+    "reason": "Create, append, rename, title, model, transaction recovery, remove, move-to-workspace, Computer Use access, design mode, Bot model authority, provider migration/custom aliases, feature-owned listing and append rules, stored message fields, summary observers, per-chat FIFO write lanes (the store lock is released around payload writes) and readChat's known-field message rebuild are ported and reached by the desktop app (app.rs Services.chats) and aiden-server (host.rs). grabbedElements cases are v0.4 (in-app browser)."
   },
   {
     "ts": "main/services/chat-triage.test.ts",

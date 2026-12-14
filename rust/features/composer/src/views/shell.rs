@@ -63,7 +63,7 @@ const SLASH_KEY: &str = "slash-palette";
 /// desktop host runs (`visualize`, `btw`, `clone`, `copy`, `export`, `fork`, `worktree`, `goal`,
 /// `until`, `follow`).
 fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
-    if !h.slash_commands_enabled() {
+    if !h.surfaces().slash_commands {
         return Vec::new();
     }
     let arg_cmds = h.supports_argument_slash_commands();
@@ -90,6 +90,17 @@ fn active_commands_for<H: ComposerHost>(h: &H) -> Vec<SlashCommandDefinition> {
         .collect()
 }
 
+fn active_skill_catalog<H: ComposerHost>(h: &H) -> (Option<String>, Vec<SkillCatalogEntry>) {
+    if let Some(host_skills) = h.host_skills() {
+        let _ = h.read_local_skills(None);
+        (Some(host_skills.scope_id), host_skills.skills)
+    } else {
+        let scope = h.skill_workspace_id();
+        let skills = h.read_local_skills(scope.as_deref());
+        (scope, skills)
+    }
+}
+
 /// The palette's session for the current draft, unless Esc dismissed its token or prompt history
 /// suppressed palettes.
 pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
@@ -109,6 +120,12 @@ pub(crate) fn slash_session<H: ComposerHost>(h: &H) -> Option<SlashSession> {
         composing: edit.is_composing() && edit.text.is_empty(),
         tracker: None,
     })?;
+    if !h.surfaces().slash_commands && session.kind != SlashSessionKind::Skill {
+        return None;
+    }
+    if session.kind == SlashSessionKind::Skill && !h.surfaces().slash_commands && h.host_skills().is_none() {
+        return None;
+    }
     if h.composer().slash.dismissed.as_deref() == Some(session.token.as_str()) {
         return None;
     }
@@ -161,7 +178,7 @@ fn pick_skill<H: ComposerHost>(h: &mut H, session: &SlashSession, skill: &SkillC
     }
     let draft = h.composer().edit.text.clone();
     let rest = consume_slash_token(&draft, session);
-    let workspace_id = h.skill_workspace_id().unwrap_or_default();
+    let workspace_id = h.host_skills().map(|hs| hs.scope_id).or_else(|| h.skill_workspace_id()).unwrap_or_default();
     let selected = SelectedSkillInvocation {
         workspace_id,
         invocation: SkillInvocationV1 {
@@ -187,6 +204,18 @@ fn pick_command<H: ComposerHost>(h: &mut H, session: &SlashSession, command: &Sl
         return;
     }
     let draft = h.composer().edit.text.clone();
+    // `submitComposerInstruction("btw")`: a side question carries no attachments, grabbed
+    // elements or skill.
+    if command.name == "btw" && !session.argument.trim().is_empty() {
+        let st = h.composer();
+        if !st.attachments.is_empty() || !st.grabbed_elements.is_empty() || st.skill_selection.selected.is_some() {
+            h.toast(
+                "Remove attachments, browser elements, and the selected skill before asking a side question.",
+                None,
+            );
+            return;
+        }
+    }
     if slash_command_waits_for_argument(command) && session.argument.trim().is_empty() {
         let (completed, caret) = complete_slash_command_token(&draft, session.token_start, command);
         let state = h.composer_mut();
@@ -238,8 +267,22 @@ pub fn deliver_draft<H: ComposerHost>(h: &mut H, delivery: DraftDelivery) {
                 Some(notice) => notice,
             },
         ),
-        DraftDelivery::Restored { text, attachments, .. } => {
+        DraftDelivery::Restored { text, attachments, grabbed_elements } => {
             let _ = accept_attachments(h, &attachments, true);
+            // `restoreUnsentMessage`: its grabbed elements come back as chips, merged with any
+            // grabbed since (`mergeFailedSendGrabbedElements`).
+            if let Some(values) = grabbed_elements {
+                let restored = aiden_shared::browser_element_grab::parse_grabbed_elements(
+                    Some(&aiden_json::Value::Array(values)),
+                    aiden_shared::browser_element_grab::GrabbedElementsParseMode::Stored,
+                )
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+                let state = h.composer_mut();
+                state.grabbed_elements =
+                    crate::grab::merge_failed_send_grabbed_elements(&restored, &state.grabbed_elements);
+            }
             (merge_restored_guidance(&current, &[text]), None)
         }
     };
@@ -283,6 +326,9 @@ pub fn attachment_intake_blocked<H: ComposerHost>(h: &H) -> bool {
 
 /// Begins attachment picking if the composer is not blocked by an in-flight send or full budget.
 pub fn request_attach<H: ComposerHost>(h: &mut H, tx: &mut Tx) {
+    if !h.surfaces().attachments {
+        return;
+    }
     let state = h.composer();
     if state.sending {
         h.toast("Wait for the current message to finish sending before attaching files.", None);
@@ -328,7 +374,11 @@ pub fn accept_attachments<H: ComposerHost>(
 
 /// Receives dropped paths when attachment intake is open.
 pub fn receive_dropped_paths<H: ComposerHost>(h: &mut H, paths: &[std::path::PathBuf]) {
-    if h.composer().sending || h.composer().attach_op.is_busy() || attachment_intake_blocked(h) {
+    if !h.surfaces().attachments
+        || h.composer().sending
+        || h.composer().attach_op.is_busy()
+        || attachment_intake_blocked(h)
+    {
         return;
     }
     h.attach_paths(paths);
@@ -388,6 +438,10 @@ pub fn settle_send<H: ComposerHost>(h: &mut H, result: Result<(), String>, tx: &
                         a.id.as_str()
                     });
                 state.attachments = aiden_composer_core::attach::accept_composer_attachments(&[], &combined, true);
+                state.grabbed_elements = crate::grab::merge_failed_send_grabbed_elements(
+                    &pending.draft.grabbed_elements,
+                    &state.grabbed_elements,
+                );
                 state.skill_selection = selected_skill_composer_reducer(
                     &state.skill_selection,
                     SelectedSkillComposerAction::SendFailed {
@@ -449,14 +503,16 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
     let text = state.edit.text.clone();
     let attachments = state.attachments.clone();
     let mentions = state.mentions.clone();
+    let grabbed_elements = state.grabbed_elements.clone();
     let selected_skill = state.skill_selection.selected.clone();
     let submitted_skill_revision = state.skill_selection.revision;
-    if state.sending || (text.trim().is_empty() && attachments.is_empty() && mentions.is_empty()) {
+    if state.sending
+        || (text.trim().is_empty() && attachments.is_empty() && mentions.is_empty() && grabbed_elements.is_empty())
+    {
         return;
     }
     if let Some(selected) = &selected_skill {
-        let catalog = h.skill_catalog();
-        let active_ws = h.skill_workspace_id();
+        let (active_ws, catalog) = active_skill_catalog(h);
         match selected_skill_status(selected, active_ws.as_deref(), Some(&catalog), SkillCatalogState::Ready) {
             SelectedSkillStatus::Valid(_) => {}
             SelectedSkillStatus::Checking(reason) | SelectedSkillStatus::Invalid(reason) => {
@@ -469,7 +525,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
     // Argument slash commands (`/visualize <prompt>`) run on Send when enabled.
     let mut visualize = false;
     let mut final_text = if mentions.is_empty() { text.clone() } else { message_with_mentions(text.trim(), &mentions) };
-    if h.slash_commands_enabled() && h.supports_argument_slash_commands() {
+    if h.surfaces().slash_commands && h.supports_argument_slash_commands() {
         let trimmed = final_text.trim();
         if let Some(raw_arg) =
             trimmed.strip_prefix("/until").filter(|r| r.is_empty() || r.starts_with(char::is_whitespace)).or_else(
@@ -604,6 +660,20 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
             h.run_slash_command("worktree", &arg);
             tx.blur();
             return;
+        } else if let Some((command, session)) =
+            aiden_slash::core::parse_submitted_slash_command(&text, &SLASH_COMMANDS)
+                .filter(|(command, _)| command.name == "btw")
+        {
+            // `parseSubmittedSlashCommand` → `selectSlashResult`: a typed `/btw <question>` runs
+            // the side question (`submitComposerInstruction("btw")`) instead of sending as text.
+            let avail = h.slash_command_availability(command);
+            if !avail.available {
+                let reason = avail.reason.unwrap_or_else(|| "That command is unavailable right now.".to_owned());
+                h.composer_mut().client_send_blocked_reason = Some(reason);
+                return;
+            }
+            pick_command(h, &session, command, tx);
+            return;
         } else if trimmed == "/visualize" {
             h.toast("Add what to visualize after /visualize, then send.", None);
             return;
@@ -625,7 +695,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
         if snap.stopping {
             return;
         }
-        let text_only = attachments.is_empty() && selected_skill.is_none();
+        let text_only = attachments.is_empty() && grabbed_elements.is_empty() && selected_skill.is_none();
         // `effectiveBusySendMode(busyChoice ?? busyDefault, steerEligible)`.
         let effective = if snap.busy_mode == BusySendMode::Steer && snap.steer_available && text_only {
             BusySendMode::Steer
@@ -656,7 +726,7 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
     } else {
         return;
     };
-    let submitted = SubmittedDraft { text: final_text, attachments, skill: selected_skill };
+    let submitted = SubmittedDraft { text: final_text, attachments, skill: selected_skill, grabbed_elements };
     {
         let state = h.composer_mut();
         state.skill_selection = selected_skill_composer_reducer(
@@ -674,6 +744,9 @@ fn submit_with_alternate<H: ComposerHost>(h: &mut H, tx: &mut Tx, alternate_busy
         state.edit = rune::TextEdit::new("");
         state.attachments.clear();
         state.mentions.clear();
+        state.grabbed_elements.clear();
+        state.grabbed_chip_open = None;
+        state.grabbed_chip_pinned = false;
         state.history_palette_suppress = None;
         state.client_send_blocked_reason = None;
         state.send_error = None;
@@ -829,7 +902,7 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
             }
             SlashSessionKind::Skill => {
-                let skills = h.skill_catalog();
+                let (_, skills) = active_skill_catalog(h);
                 let rows = skill_rows(&session, &skills);
                 let selectable: Vec<usize> =
                     rows.iter().enumerate().filter(|(_, (_, skill))| skill.available).map(|(i, _)| i).collect();
@@ -909,8 +982,15 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
     if ev.key == Key::Backspace && plain && !composing {
         let st = h.composer();
+        // Backspace at the very start takes the last chip, whole (mentions first, then grabbed elements).
         if st.edit.focus == 0 && st.edit.anchor == 0 && !st.mentions.is_empty() {
             h.composer_mut().mentions.pop();
+            return true;
+        }
+        if st.edit.focus == 0 && st.edit.anchor == 0 && !st.grabbed_elements.is_empty() && !st.sending {
+            if let Some(last) = st.grabbed_elements.last().map(|e| e.id.clone()) {
+                crate::grab::remove_grabbed_element(h.composer_mut(), &last);
+            }
             return true;
         }
     }
@@ -934,7 +1014,10 @@ fn shell_keys<H: ComposerHost>(h: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         let snap = h.snapshot();
         let st = h.composer();
-        let draft_empty = st.edit.text.is_empty() && st.attachments.is_empty() && st.mentions.is_empty();
+        let draft_empty = st.edit.text.is_empty()
+            && st.attachments.is_empty()
+            && st.mentions.is_empty()
+            && st.grabbed_elements.is_empty();
         if snap.is_generating && !snap.stopping && draft_empty {
             h.stop();
             return true;
@@ -1138,7 +1221,7 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
             ("Slash commands", truncated, list)
         }
         SlashSessionKind::Skill => {
-            let skills = host.skill_catalog();
+            let (_, skills) = active_skill_catalog(host);
             let (rows, truncated) = match rank_slash_results(&session.query, &skills, SlashSessionKind::Skill, &[]) {
                 Ok(ranked) => (
                     ranked
@@ -1298,10 +1381,13 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
     // rows (plan 8.2) but the reference counts them.
     // `$` mode announces its own matches (`No matching skills.` / `N skills.`).
     let announcement = match session.kind {
-        SlashSessionKind::Skill => match skill_rows(&session, &host.skill_catalog()).len() {
-            0 => "No matching skills.".to_owned(),
-            n => format!("{n} skill{}.", if n == 1 { "" } else { "s" }),
-        },
+        SlashSessionKind::Skill => {
+            let (_, skills) = active_skill_catalog(host);
+            match skill_rows(&session, &skills).len() {
+                0 => "No matching skills.".to_owned(),
+                n => format!("{n} skill{}.", if n == 1 { "" } else { "s" }),
+            }
+        }
         _ => {
             let command_count = SLASH_COMMANDS.iter().filter(|c| c.name != "design").count();
             format!("{command_count} command{}.", if command_count == 1 { "" } else { "s" })
@@ -1633,8 +1719,7 @@ fn selected_skill_chip<H: ComposerHost + 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let catalog = host.skill_catalog();
-    let active_ws = host.skill_workspace_id();
+    let (active_ws, catalog) = active_skill_catalog(host);
     let status = selected_skill_status(selected, active_ws.as_deref(), Some(&catalog), SkillCatalogState::Ready);
     let is_valid = matches!(status, SelectedSkillStatus::Valid(_));
     let badge_label = match &status {
@@ -1712,7 +1797,9 @@ fn selected_skill_chip<H: ComposerHost + 'static>(
 /// at most 10 rem, and a 40 pt tertiary remove button.
 fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
     let attachments = &host.composer().attachments;
-    if attachments.is_empty() {
+    // `withoutGrabbedElementThumbnails`: a grabbed element's thumbnail shows in its chip only.
+    let visible = crate::grab::visible_attachment_indices(host.composer());
+    if visible.is_empty() {
         return el();
     }
     let radius = aiden_theme::generated::RADII.control;
@@ -1725,7 +1812,8 @@ fn attachment_chips<H: ComposerHost + 'static>(host: &H, p: &Pal, t: &Type) -> E
         .mb(6.0)
         .max_h(96.0)
         .scroll(rune::ScrollSpec::default());
-    for (index, a) in attachments.iter().enumerate() {
+    for index in visible {
+        let a = &attachments[index];
         let name = a.name.as_str().to_owned();
         let leading = if a.kind == aiden_protocol::AttachmentKind::Image && a.data.is_some() {
             let thumb =
@@ -1801,14 +1889,17 @@ fn busy_menu_row_key(mode: BusySendMode) -> String {
 
 /// Whether Steer can be chosen (`steerEligible`: the host steers and nothing is attached).
 fn steer_eligible<H: ComposerHost>(h: &H) -> bool {
-    h.snapshot().steer_available && h.composer().attachments.is_empty()
+    h.snapshot().steer_available && h.composer().attachments.is_empty() && h.composer().grabbed_elements.is_empty()
 }
 
 /// Whether the label sends (`canSend` and not settling a Stop).
 fn busy_can_submit<H: ComposerHost>(h: &H) -> bool {
     let snap = h.snapshot();
     let state = h.composer();
-    let has_draft = !state.edit.text.trim().is_empty() || !state.attachments.is_empty() || !state.mentions.is_empty();
+    let has_draft = !state.edit.text.trim().is_empty()
+        || !state.attachments.is_empty()
+        || !state.mentions.is_empty()
+        || !state.grabbed_elements.is_empty();
     has_draft && !snap.stopping && !state.sending
 }
 
@@ -2091,7 +2182,10 @@ fn voice_button<H: ComposerHost + 'static>(voice: crate::ComposerVoiceInput, sen
 fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let snap = host.snapshot();
     let state = host.composer();
-    let has_draft = !state.edit.text.trim().is_empty() || !state.attachments.is_empty() || !state.mentions.is_empty();
+    let has_draft = !state.edit.text.trim().is_empty()
+        || !state.attachments.is_empty()
+        || !state.mentions.is_empty()
+        || !state.grabbed_elements.is_empty();
     let mut out = row().items_center().gap(6.0);
     if snap.is_generating {
         let ink = aiden_ui::components::button::look(p, Variant::Filled, false).ink;
@@ -2220,6 +2314,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
             }
         })
         .on_input_paste(|h: &mut H, clip, _tx| {
+            if !h.surfaces().attachments {
+                return false;
+            }
             if clip.image().is_some() || !clip.files().is_empty() {
                 if h.composer().sending || h.composer().attach_op.is_busy() || attachment_intake_blocked(h) {
                     return true;
@@ -2338,10 +2435,12 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         );
     }
 
-    let leading = row()
-        .items_center()
-        .gap(4.0)
-        .child(
+    let surfaces = host.surfaces();
+    // Read local skills only for local chats (remote chats with `host_skills` pass `None`).
+    let _ = active_skill_catalog(host);
+    let mut leading = row().items_center().gap(4.0);
+    if surfaces.attachments {
+        leading = leading.child(
             Button::<H>::new("composer-attach", "Attach files or images")
                 .variant(Variant::Transparent)
                 .size(Size::Small)
@@ -2350,8 +2449,19 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
                 .disabled(state.sending || state.attach_op.is_busy())
                 .on_press(|h: &mut H, tx| request_attach(h, tx))
                 .build(p, t),
-        )
-        .child(approvals_chip(host, m, p, t));
+        );
+        // `<span className="sr-only" role="status" aria-live="polite">{attachmentStatus}</span>`:
+        // what a browser element grab added, updated or removed.
+        leading = leading.child(sr_only(
+            text(state.grabbed_status.clone().unwrap_or_default())
+                .key("composer-attachment-status")
+                .role("status")
+                .live_region(LiveRegion::Polite),
+        ));
+    }
+    if surfaces.local_context {
+        leading = leading.child(approvals_chip(host, m, p, t));
+    }
     let meter_compact = state.shell_width > 0.0 && state.shell_width <= 460.0;
     let footer_wrap = state.shell_width > 0.0 && state.shell_width <= 420.0;
     let mut trailing = row().items_center().gap(6.0);
@@ -2392,7 +2502,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         .on_layout(|h: &mut H, rect: [f32; 4]| h.composer_mut().shell_width = rect[2])
         .on_focus_within_change(|h: &mut H, inside: bool, _tx: &mut Tx| h.composer_mut().focused = inside)
         .on_key_preview(shell_keys::<H>)
-        .on_drop_hover(|h: &mut H, over: bool, _tx: &mut Tx| h.composer_mut().drop_hover = over)
+        .on_drop_hover(|h: &mut H, over: bool, _tx: &mut Tx| {
+            h.composer_mut().drop_hover = over && h.surfaces().attachments;
+        })
         .on_drop_files(|h: &mut H, paths: &[std::path::PathBuf], _tx: &mut Tx| {
             h.composer_mut().drop_hover = false;
             receive_dropped_paths(h, paths);
@@ -2403,7 +2515,10 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     if !state.mentions.is_empty() {
         shell = shell.child(mention_chips(host, p, t));
     }
-    if !state.attachments.is_empty() {
+    if let Some(chips) = super::grabbed_chips::grabbed_chips(host, p, t) {
+        shell = shell.child(chips);
+    }
+    if !crate::grab::visible_attachment_indices(state).is_empty() {
         shell = shell.child(attachment_chips(host, p, t));
     }
     // The out-of-flow overlays come before the editor in DOM order (React renders the palette,
@@ -2418,7 +2533,7 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     if state.queued_editing_id.is_some() {
         out = out.child(queued_edit_dialog(host, m, p, t));
     }
-    if state.drop_hover {
+    if state.drop_hover && surfaces.attachments {
         shell = shell.child(
             row()
                 .key("composer-drop-overlay")
@@ -2484,7 +2599,16 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
     let snap = host.snapshot();
     let auto_hide = host.appearance().is_none_or(|a| a.config.auto_hide_composer_context);
     let full = context_bar_visible(snap.has_messages, auto_hide);
-    let summary = if full { None } else { host.context_bar_summary(p, t) };
+    // NOTE O-peers8: `remoteContext` (`composer.tsx`): a chat whose project lives on another Mac
+    // shows the host's context in the same bar (`hidden` once a started chat auto-hides).
+    let remote = if host.surfaces().local_context {
+        None
+    } else if full {
+        Some(host.remote_context(p, t)?)
+    } else {
+        return None;
+    };
+    let summary = if full || remote.is_some() { None } else { host.context_bar_summary(p, t) };
     if !full && summary.is_none() {
         return None;
     }
@@ -2511,7 +2635,9 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
                     .min_h(32.0)
                     .pt(4.0)
                     .pb(8.0);
-                if full {
+                if let Some(remote) = remote {
+                    content = content.child(remote);
+                } else if full {
                     content = content.child(workspace_picker(host, m, p, t));
                     if let Some(extra) = host.context_bar_extra(p, t) {
                         content = content.child(extra);

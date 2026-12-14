@@ -1165,3 +1165,115 @@ async fn aidens_requests_to_openrouter_carry_no_pi_attribution_headers() {
         assert_eq!(requests[0].header(name), None, "{name}");
     }
 }
+
+/// rust-only: section patches appended after the extension prompt is composed count once in the preflight context projection
+#[tokio::test]
+async fn section_patches_appended_after_prompt_composition_count_once_in_the_preflight_context_projection() {
+    struct PromptExtension;
+    impl aiden_agent_runtime::RuntimeExtension for PromptExtension {
+        fn id(&self) -> &str {
+            "prompt-extension"
+        }
+        fn system_prompt(&self) -> Option<String> {
+            Some("Extension guidance.".to_owned())
+        }
+    }
+    let model = model_with_window(8_192.0);
+    let session = memory_session("section-patches");
+    let faux = FauxModel::with_model(model.clone(), vec![FauxStep::Reply(text_reply("done"))]);
+    let coordinator = Arc::new(
+        Coordinator::new(CoordinatorOptions {
+            session: session.clone(),
+            runtime: Arc::new(faux.clone()),
+            model: model.clone(),
+            thinking_level: Some("off".to_owned()),
+            settings: DEFAULT_COMPACTION_SETTINGS,
+            provider_retry: ProviderRetry::default(),
+            clock: clock(),
+            ids: ids(),
+            on_event: None,
+        })
+        .unwrap(),
+    );
+    let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let head = AgentMessage::System(SystemMessage {
+        content: MessageContent::Text("Base prompt.".to_owned()),
+        sections: None,
+        tools_added: None,
+        tools_removed: None,
+        timestamp: 1.0,
+    });
+    let mut sections = aiden_json::Object::new();
+    sections.insert("mcp-servers", Value::from("<mcp_servers>\n- fixture: Fixture\n</mcp_servers>"));
+    let patch = AgentMessage::System(SystemMessage {
+        content: MessageContent::Text(String::new()),
+        sections: Some(sections),
+        tools_added: None,
+        tools_removed: None,
+        timestamp: 1.0,
+    });
+    let harness = RuntimeHarness::with_extras(
+        aiden_agent_runtime::HarnessOptions {
+            model: model.clone(),
+            thinking_level: "off".to_owned(),
+            tools: Vec::new(),
+            messages: vec![head],
+            stream: Arc::new(faux.clone()),
+            host: Arc::new(aiden_agent_core::NoHooks),
+            extensions: vec![Arc::new(PromptExtension)],
+            spending_limit_reached: None,
+            on_fault: None,
+            durability: Some(Durability {
+                session,
+                compaction: coordinator,
+                append_messages: Arc::new(aiden_agent_runtime::AppendEach),
+                effects: None,
+            }),
+            accounting: None,
+            tool_execution: aiden_agent_core::ToolExecution::Parallel,
+            clock: clock(),
+            ids: ids(),
+        },
+        HarnessExtras {
+            on_context_projection: Some(Arc::new({
+                let observed = observed.clone();
+                move |_projection: &NextContextUsageProjection, opts: &GenerationContextOptions| {
+                    observed.lock().unwrap().push(opts.system_prompt.clone());
+                }
+            })),
+            ..HarnessExtras::default()
+        },
+    );
+    // Before the patches: the composed head alone.
+    let composed = harness.context_projection_options().unwrap().system_prompt;
+    assert!(composed.contains("Extension guidance.") && !composed.contains("<mcp_servers>"), "{composed}");
+
+    harness.append_system_section_patches(vec![patch]);
+
+    // The transcript keeps the composed head and the patch as its own section message.
+    let messages = harness.agent().state().messages;
+    assert_eq!(messages.len(), 2);
+    match &messages[0] {
+        AgentMessage::System(sys) => {
+            let text = aiden_pi_ai::transcript::system_message_text(sys);
+            assert!(text.contains("Extension guidance.") && !text.contains("<mcp_servers>"), "{text}");
+            assert!(sys.sections.is_none());
+        }
+        other => panic!("expected the head system message, got {other:?}"),
+    }
+    assert!(matches!(&messages[1], AgentMessage::System(sys) if sys.sections.is_some()));
+
+    let outcome = harness.run_managed(append("measure the next request"), RunOptions::default()).await.unwrap();
+    assert_eq!(outcome.kind, OutcomeKind::Completed);
+    let observed = observed.lock().unwrap();
+    let first = observed.first().expect("a preflight context projection");
+    assert_eq!(first.matches("<mcp_servers>").count(), 1, "{first}");
+    assert_eq!(first.matches("Extension guidance.").count(), 1, "{first}");
+    assert!(first.starts_with("Base prompt."), "{first}");
+    // The request itself carries the section once.
+    let request = &faux.requests()[0];
+    let collapsed = aiden_pi_ai::transcript::collapse_system_messages(request);
+    let Message::System(sys) = &collapsed[0] else { panic!("expected a leading system message") };
+    let wire = aiden_pi_ai::transcript::system_message_text(sys);
+    assert_eq!(wire.matches("<mcp_servers>").count(), 1, "{wire}");
+}

@@ -283,7 +283,9 @@ fn user_text<H: TranscriptHost + 'static>(key: &str, content: &str, theme: &Mark
         body = body.link(link);
     }
     body.on_link(|h: &mut H, href: &str, tx: &mut rune::Tx| {
-        h.transcript_effect(TranscriptEffect::OpenLink(href.to_owned()), tx)
+        if !crate::link_open::open_link(h, href, aiden_browser::link_opener::OpenLinkOptions::default(), tx) {
+            h.transcript_effect(TranscriptEffect::OpenLink(href.to_owned()), tx);
+        }
     })
 }
 
@@ -347,6 +349,9 @@ pub fn user_message_with_find<H: TranscriptHost + 'static>(
                 )
                 .child(text(capitalize(skill.source)).font(t.mini).color(p.text3).a11y_hidden()),
         ));
+    }
+    if let Some(chips) = crate::grabbed_chip::user_chips(host, key, message, theme) {
+        stack = stack.child(painted(chips));
     }
     if let Some(attachments) = &message.attachments
         && let Some(view) = crate::attachments::view(host, key, attachments, true, None, theme)
@@ -490,7 +495,14 @@ pub fn assistant_text<H: TranscriptHost + 'static>(
     }
     let md = md
         .on_event(move |h: &mut H, event, tx| match event {
-            MarkdownEvent::OpenLink(url) => h.transcript_effect(TranscriptEffect::OpenLink(url), tx),
+            MarkdownEvent::OpenLink(url) => {
+                if !crate::link_open::open_link(h, &url, aiden_browser::link_opener::OpenLinkOptions::default(), tx) {
+                    h.transcript_effect(TranscriptEffect::OpenLink(url), tx);
+                }
+            }
+            MarkdownEvent::LinkContextMenu { url, at } => {
+                crate::link_open::open_context_menu_at(h, &url, false, Some(at), tx);
+            }
             MarkdownEvent::Copy { block, text } => {
                 h.transcript_effect(TranscriptEffect::CopyText(text), tx);
                 let now = h.now_ms();

@@ -109,6 +109,8 @@ pub struct DraftFirstSend<'a> {
     pub text: &'a str,
     pub attachments: &'a [aiden_protocol::Attachment],
     pub skill: Option<&'a aiden_slash::core::SelectedSkillInvocation>,
+    /// NOTE O-browser5a: the draft's grabbed browser elements (`grabbedElements`).
+    pub grabbed_elements: &'a [Value],
 }
 
 /// The `chats:createWithFirstMessage` envelope the composer sends (`chat-pane.tsx`
@@ -121,6 +123,9 @@ pub fn first_message_envelope(send: &DraftFirstSend<'_>) -> Value {
         && let Ok(saved) = aiden_json::to_value(&send.attachments)
     {
         message.insert("attachments", saved);
+    }
+    if !send.grabbed_elements.is_empty() {
+        message.insert("grabbedElements", Value::Array(send.grabbed_elements.to_vec()));
     }
     let mut envelope = Object::new();
     envelope.insert("draftId", send.chat_id.into());

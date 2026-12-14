@@ -1,7 +1,7 @@
 //! port-of: renderer/components/settings/approval-mode-settings.test.tsx
 
 use aiden_core::Platform;
-use aiden_feature_settings::approvals::{GOT_IT_KEY, MODE_GROUP_KEY, NOTE_KEY};
+use aiden_feature_settings::approvals::{CHILD_CHATS_KEY, GOT_IT_KEY, MODE_GROUP_KEY, NOTE_KEY};
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_rune_test::Harness;
 use aiden_settings_core::SettingsSection;
@@ -117,4 +117,30 @@ fn the_approval_model_setting_says_the_actions_it_reviews_are_sent_to_that_model
         )),
         "Approval model description must disclose what is sent"
     );
+}
+
+/// ts: Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it
+#[test]
+fn chats_can_start_other_chats_is_on_by_default_under_advanced_saves_child_chats_and_is_absent_where_the_desktop_cant_run_it()
+ {
+    let mut h = mount_approvals(host(json!({ "approvalMode": "ask" })));
+    assert!(h.by_role("switch", "Chats can start other chats").is_some(), "switch present on macOS");
+    let before = crate::states(&h, CHILD_CHATS_KEY);
+    assert!(!before.iter().any(|s| s == "disabled"));
+    assert!(before.iter().any(|s| s == "checked"));
+    assert!(h.click(CHILD_CHATS_KEY));
+    h.settle();
+    assert_eq!(saves(&h), [json!({ "childChats": false })]);
+    assert!(!crate::states(&h, CHILD_CHATS_KEY).iter().any(|s| s == "checked"));
+
+    let mut linux_host = host(json!({ "approvalMode": "ask", "childChats": false }));
+    linux_host.platform = Platform::Linux;
+    let h_linux = mount_approvals(linux_host);
+    assert!(h_linux.by_role("switch", "Chats can start other chats").is_some());
+    assert!(!crate::states(&h_linux, CHILD_CHATS_KEY).iter().any(|s| s == "checked"));
+
+    let mut other_host = host(json!({ "approvalMode": "ask" }));
+    other_host.platform = Platform::Other;
+    let h_other = mount_approvals(other_host);
+    assert!(h_other.by_role("switch", "Chats can start other chats").is_none());
 }

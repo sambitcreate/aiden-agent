@@ -313,6 +313,11 @@ impl PullRequestFollows {
         self.nudge_where(|_| true, kind)
     }
 
+    /// How many follows have a nudge waiting (a look sooner than their regular poll).
+    pub fn pending_nudges(&self) -> usize {
+        lock_state(&self.state).nudges.len()
+    }
+
     fn nudge_where<F>(&self, matcher: F, kind: FollowNudgeKind) -> usize
     where
         F: Fn(&PullRequestFollowRecord) -> bool,

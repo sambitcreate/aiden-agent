@@ -128,11 +128,6 @@
     },
     "excludedCases": [
       {
-        "title": "Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it",
-        "milestone": "v0.4",
-        "reason": "Plan §10: v0.4 peers and delegation ships child chats"
-      },
-      {
         "title": "Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging",
         "milestone": "v0.5",
         "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"

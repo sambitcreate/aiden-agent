@@ -59,6 +59,59 @@ pub trait ModelRuntimePort: Send + Sync {
     ) -> Result<AssistantMessage, AgentError> {
         self.complete(request).await
     }
+
+    /// `completeSimple(model, continuation.context, continuation.options)` for a side call sent
+    /// as the continuation of a recorded request ([`crate::side_call_prefix`]): `messages` is the
+    /// whole normalized request (system head and tool declarations included), sent as is. The
+    /// default streams it through [`ModelRuntimePort::stream_fn`] and returns the final reply (a
+    /// provider error is the error reply, as `completeSimple` resolves it); a runtime that honours
+    /// the options' cache retention and output cap overrides it.
+    async fn complete_continuation(&self, request: ContinuationRequest) -> Result<AssistantMessage, AgentError> {
+        complete_continuation_via_stream(self.stream_fn().as_ref(), request).await
+    }
+}
+
+/// One continuation request ([`ModelRuntimePort::complete_continuation`]).
+#[derive(Debug, Clone)]
+pub struct ContinuationRequest {
+    /// Model.
+    pub model: Model,
+    /// The whole request: the recorded prefix, its reply and the appended messages.
+    pub messages: Vec<Message>,
+    /// The replayed options (`cacheRetention: "short"`, `disableContinuation: true`).
+    pub options: crate::side_call_prefix::SideCallContinuationRequestOptions,
+    /// Cancellation.
+    pub signal: CancelSignal,
+}
+
+/// The default [`ModelRuntimePort::complete_continuation`]: one streamed request, folded to its
+/// final reply.
+pub async fn complete_continuation_via_stream(
+    stream: &dyn StreamFn,
+    request: ContinuationRequest,
+) -> Result<AssistantMessage, AgentError> {
+    use futures_util::StreamExt as _;
+    let mut events = stream
+        .stream(StreamRequest {
+            model: request.model,
+            messages: request.messages,
+            reasoning: request.options.stream.reasoning,
+            api_key: request.options.stream.api_key,
+            session_id: request.options.stream.session_id,
+            cache_retention: request.options.stream.cache_retention,
+            disable_continuation: request.options.disable_continuation,
+            tool_choice: request.options.stream.tool_choice,
+            signal: request.signal,
+        })
+        .await?;
+    while let Some(event) = events.next().await {
+        match event {
+            aiden_pi_ai::AssistantMessageEvent::Done { message, .. } => return Ok(message),
+            aiden_pi_ai::AssistantMessageEvent::Error { error, .. } => return Ok(error),
+            _ => {}
+        }
+    }
+    Err(AgentError::new("The model returned no response."))
 }
 
 /// `PiCompactionCheckResult.failureCode`.

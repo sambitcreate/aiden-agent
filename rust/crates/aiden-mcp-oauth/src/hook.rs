@@ -44,6 +44,32 @@ pub struct McpOAuthAuthProvider {
     provider: Arc<McpOAuthProvider>,
     /// The token an early refresh failed for transiently; it is sent until a 401 decides.
     early_refresh_failed_for: std::sync::Mutex<Option<String>>,
+    /// The refresh this transport's requests share (`refreshing`).
+    refreshing: std::sync::Mutex<Option<Arc<InFlightRefresh>>>,
+}
+
+/// One shared refresh: every request on the transport that needs it waits for its outcome.
+#[derive(Default)]
+struct InFlightRefresh {
+    outcome: std::sync::Mutex<Option<Result<(), McpError>>>,
+    settled: std::sync::Condvar,
+}
+
+impl InFlightRefresh {
+    fn wait(&self) -> Result<(), McpError> {
+        let mut outcome = self.outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            if let Some(outcome) = outcome.as_ref() {
+                return outcome.clone();
+            }
+            outcome = self.settled.wait(outcome).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn settle(&self, result: Result<(), McpError>) {
+        *self.outcome.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+        self.settled.notify_all();
+    }
 }
 
 impl std::fmt::Debug for McpOAuthAuthProvider {
@@ -55,12 +81,49 @@ impl std::fmt::Debug for McpOAuthAuthProvider {
 impl McpOAuthAuthProvider {
     /// The auth provider for `provider`.
     pub fn new(provider: Arc<McpOAuthProvider>) -> Self {
-        Self { provider, early_refresh_failed_for: std::sync::Mutex::new(None) }
+        Self {
+            provider,
+            early_refresh_failed_for: std::sync::Mutex::new(None),
+            refreshing: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// `refresh(staleToken)`: requests on this transport share one refresh; other clients of the
+    /// same grant wait on its refresh lock, then find the tokens its holder saved and use them.
+    fn refresh(&self, stale: Option<&str>, status: u16) -> Result<(), McpError> {
+        let (flight, owner) = {
+            let mut slot = self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match slot.as_ref() {
+                Some(flight) => (Arc::clone(flight), false),
+                None => {
+                    let flight = Arc::new(InFlightRefresh::default());
+                    *slot = Some(Arc::clone(&flight));
+                    (flight, true)
+                }
+            }
+        };
+        if !owner {
+            return flight.wait();
+        }
+        let result = self.provider.refresh_stale(stale).map_err(|error| background_failure(error, Some(status)));
+        *self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        flight.settle(result.clone());
+        result
+    }
+
+    /// `await refreshing?.catch(() => undefined)`: a request waits for the transport's pending
+    /// refresh, so it is sent once, with the refreshed token.
+    fn wait_for_refresh(&self) {
+        let flight = self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(flight) = flight {
+            drop(flight.wait());
+        }
     }
 }
 
 impl HttpAuthProvider for McpOAuthAuthProvider {
     fn token(&self) -> Result<Option<String>, McpError> {
+        self.wait_for_refresh();
         let failed = self.early_refresh_failed_for.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if let Some(failed) = failed {
             // One attempt for the connection, not one per request: send this token until a 401.
@@ -98,10 +161,7 @@ impl HttpAuthProvider for McpOAuthAuthProvider {
             return Err(sign_in_required(Some(403)));
         }
         *self.early_refresh_failed_for.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        match self.provider.refresh() {
-            Ok(_) => Ok(()),
-            Err(error) => Err(background_failure(error, Some(challenge.status))),
-        }
+        self.refresh(challenge.token.as_deref(), challenge.status)
     }
 }
 

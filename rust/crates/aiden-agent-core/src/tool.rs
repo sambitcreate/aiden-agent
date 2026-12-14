@@ -11,6 +11,16 @@ use async_trait::async_trait;
 
 use crate::signal::CancelSignal;
 
+/// Host-owned namespace discovery metadata (`PiToolDiscoveryMetadata`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ToolDiscoveryMetadata {
+    pub namespace: String,
+    pub label: String,
+    pub alias: Option<String>,
+    pub description: Option<String>,
+    pub instructions: Option<String>,
+}
+
 /// `AgentToolResult`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AgentToolResult {
@@ -99,8 +109,33 @@ pub trait AgentTool: Send + Sync {
     fn replay(&self) -> Option<ReplayPolicy> {
         None
     }
+    /// Optional structured-content JSON Schema (`outputSchema`).
+    fn output_schema(&self) -> Option<&Value> {
+        None
+    }
+    /// Explicit host admission for programmatic codemode calls (`codemode?: boolean`).
+    fn codemode(&self) -> Option<bool> {
+        None
+    }
+    /// Whether this tool stays directly declared even when codemode would defer it (`alwaysDeclared`).
+    fn always_declared(&self) -> bool {
+        false
+    }
+    /// Optional discovery metadata for deferred/MCP tools.
+    fn discovery(&self) -> Option<ToolDiscoveryMetadata> {
+        None
+    }
+    /// Optional `(server_id, tool_name)` MCP identity.
+    fn mcp_identity(&self) -> Option<(String, String)> {
+        None
+    }
     /// `prepareArguments`: rewrite raw arguments before validation. `None` keeps them.
     fn prepare_arguments(&self, _arguments: &Object) -> Option<Object> {
+        None
+    }
+    /// `constrainedSampling`: the provider's constrained-decoding config the declaration carries
+    /// (`toToolDeclaration` copies it). `None` declares none.
+    fn constrained_sampling(&self) -> Option<Value> {
         None
     }
     /// Runs the call.
@@ -119,7 +154,7 @@ pub fn tool_declaration(tool: &dyn AgentTool) -> Tool {
         name: tool.name().to_owned(),
         description: tool.description().to_owned(),
         parameters: tool.parameters().clone(),
-        constrained_sampling: None,
+        constrained_sampling: tool.constrained_sampling(),
     }
 }
 
@@ -146,6 +181,15 @@ impl AgentTool for SpecTool {
     }
     fn replay(&self) -> Option<ReplayPolicy> {
         self.0.replay
+    }
+    fn output_schema(&self) -> Option<&Value> {
+        self.0.output_schema.as_ref()
+    }
+    fn codemode(&self) -> Option<bool> {
+        if self.0.codemode { Some(true) } else { None }
+    }
+    fn mcp_identity(&self) -> Option<(String, String)> {
+        self.0.mcp.as_ref().map(|m| (m.server_id.clone(), m.tool_name.clone()))
     }
 
     async fn execute(

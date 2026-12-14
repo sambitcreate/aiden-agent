@@ -1169,3 +1169,38 @@ fn a_late_refusal_from_the_previous_chat_cannot_restore_its_side_question_into_t
         "Chat B's pending side question must stay in Starting state"
     );
 }
+
+/// ts: leaving a chat releases its Environment subagent owner before paint
+#[test]
+fn leaving_a_chat_releases_its_environment_subagent_owner_before_paint() {
+    let mut app = launched();
+    app.send("Chat A with subagents");
+    app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
+    let chat_a = app.state().open_chat_id().expect("chat A").to_owned();
+
+    // Open chat A owns the Environment subagent panel and has an expanded helper & open tray.
+    assert_eq!(app.state().subagents_ui.owner.as_ref().map(|(c, _)| c.as_str()), Some(chat_a.as_str()));
+    app.h.update(|s, _| {
+        s.subagents_ui.selected_run_id = Some("run-a".to_owned());
+        s.subagents_ui.pill_ui.open = true;
+        s.subagents_ui.helper_store.expand("run-a", None);
+    });
+
+    // Leaving chat A (navigating to Home) releases the subagent owner synchronously inside
+    // navigation BEFORE any subsequent paint/pump frame.
+    let owner_before_paint = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let expanded_before_paint = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let pill_before_paint = std::sync::Arc::new(std::sync::Mutex::new(true));
+    let owner_c = owner_before_paint.clone();
+    let expanded_c = expanded_before_paint.clone();
+    let pill_c = pill_before_paint.clone();
+    app.h.update(move |s, _| {
+        s.navigate(aiden_shell_core::route::Route::Home);
+        *owner_c.lock().unwrap() = s.subagents_ui.owner.clone();
+        *expanded_c.lock().unwrap() = s.subagents_ui.helper_store.expanded_run_id().map(str::to_owned);
+        *pill_c.lock().unwrap() = s.subagents_ui.pill_ui.open;
+    });
+    assert!(owner_before_paint.lock().unwrap().is_none(), "subagent owner must be released synchronously before paint");
+    assert!(expanded_before_paint.lock().unwrap().is_none(), "expanded helper must collapse before paint");
+    assert!(!*pill_before_paint.lock().unwrap(), "pill tray must close before paint");
+}

@@ -3,10 +3,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
+mod acp_generation_host_feed;
 mod chat_first_message_commit;
 mod chat_preferences;
 mod chat_transition;
 mod desktop_cli_core;
+mod environment_subagents_contract;
 mod floating_chat_app;
 mod git_branch_picker_draft;
 mod main_window_options;

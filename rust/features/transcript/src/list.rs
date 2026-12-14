@@ -149,6 +149,7 @@ pub fn live_visible_with_timeline(snap: &TranscriptSnapshot, timeline: Option<&G
         || !snap.streaming_artifacts.is_empty()
         || snap.streaming_reasoning.as_deref().is_some_and(|r| !r.is_empty())
         || snap.streaming_text.as_deref().is_some_and(|t| !t.is_empty())
+        || (snap.subagents_enabled && !snap.live_subagents.is_empty())
 }
 
 /// Whether a reply streams (`streamingRowVisible`).
@@ -263,12 +264,26 @@ struct Reply<'a> {
     html_placements: &'a BTreeMap<String, String>,
     html_wide: &'a BTreeSet<String>,
     html_drafts: &'a BTreeMap<String, crate::host::HtmlVisualDraft>,
+    /// NOTE O-peers8: `imagePlacements`: image attachment id → the call that produced it.
+    image_placements: BTreeMap<String, String>,
     /// The settled message whose `TurnFooter` follows the actions, built after they are painted.
     footer: Option<&'a ChatMessage>,
     fork: Option<ForkOffer>,
     retain: bool,
     /// `Some` while it streams.
     live: Option<Live<'a>>,
+    /// Subagent chips for this reply (reference + live/background snapshots), when enabled.
+    subagents: Option<ReplySubagents<'a>>,
+}
+
+struct ReplySubagents<'a> {
+    reference: Option<aiden_subagents::wire::SubagentMessageReferenceV1>,
+    runs: &'a [aiden_subagents::wire::SubagentRunSnapshot],
+}
+
+/// The `subagent` tool call that started a reply's subagents; their card stands for it.
+fn is_subagent_launch_step(step: &AgentStep) -> bool {
+    matches!(step, AgentStep::Tool(tool) if tool.tool_name == "subagent")
 }
 
 fn reasoning_key(row_key: &str, part: &str) -> String {
@@ -277,6 +292,49 @@ fn reasoning_key(row_key: &str, part: &str) -> String {
 
 fn text_doc_key(row_key: &str, part: &str) -> String {
     format!("{row_key}-{part}")
+}
+
+/// `imagePlacements` on a saved reply (`parseChatImagePlacements`, as the mapper and store write
+/// it): the first call per attachment.
+fn image_placements(message: &ChatMessage) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for entry in message.extra.get("imagePlacements").and_then(|v| v.as_array()).into_iter().flatten() {
+        if let (Some(attachment), Some(call)) =
+            (entry.get("attachmentId").and_then(|v| v.as_str()), entry.get("toolCallId").and_then(|v| v.as_str()))
+        {
+            out.entry(attachment.to_owned()).or_insert_with(|| call.to_owned());
+        }
+    }
+    out
+}
+
+/// `imageGenerationRowSlots` for saved images: each image placed at the activity row holding
+/// the call that produced it, the rest trailing the reply. (The generate_image placeholders are
+/// the image-generation-placeholder row.)
+fn image_row_slots(
+    rows: Option<&[PresentationRow]>,
+    attachments: &[Attachment],
+    placements: &BTreeMap<String, String>,
+) -> (BTreeMap<String, Vec<Attachment>>, Vec<Attachment>) {
+    let mut row_key_by_call: BTreeMap<&str, &str> = BTreeMap::new();
+    for row in rows.unwrap_or_default() {
+        if let PresentationRow::Activity { key, steps, .. } = row {
+            for step in steps {
+                if let AgentStep::Tool(tool) = step {
+                    row_key_by_call.insert(tool.tool_call_id.as_str(), key.as_str());
+                }
+            }
+        }
+    }
+    let mut by_row_key: BTreeMap<String, Vec<Attachment>> = BTreeMap::new();
+    let mut trailing = Vec::new();
+    for attachment in attachments {
+        match placements.get(&attachment.id).and_then(|call| row_key_by_call.get(call.as_str())) {
+            Some(row_key) => by_row_key.entry((*row_key).to_owned()).or_default().push(attachment.clone()),
+            None => trailing.push(attachment.clone()),
+        }
+    }
+    (by_row_key, trailing)
 }
 
 /// `AssistantResponse`: chronological rows when the timeline places them, else the
@@ -349,9 +407,40 @@ fn reply_view<H: TranscriptHost + 'static>(
         reply.html_placements,
         reply.html_drafts,
     );
+    // Settled replies' stored images get Copy and Save (`MessageImageActions`).
+    let image_chat = (!streaming && host.image_actions_offered())
+        .then(|| host.transcript().chat_id.as_str())
+        .filter(|id| !id.is_empty());
+    let (row_images, trailing_images) = match (rows.as_deref(), reply.timeline) {
+        (Some(rows), Some(_)) => image_row_slots(Some(rows), reply.attachments, &reply.image_placements),
+        _ => (BTreeMap::new(), reply.attachments.to_vec()),
+    };
+    let render_subagents = |slot_id: &str| -> Option<El> {
+        let sub = reply.subagents.as_ref()?;
+        crate::subagent_chips::view::<H>(
+            host,
+            crate::subagent_chips::SubagentChipsProps {
+                reference: sub.reference.as_ref(),
+                runs: sub.runs,
+                post_turn: false,
+                slot_id,
+            },
+            theme,
+        )
+    };
+    let has_subagent_card = reply.subagents.is_some();
     match (rows, reply.timeline) {
         (Some(rows), Some(timeline)) => {
             let count = rows.len();
+            let subagent_activity_key = rows.iter().find_map(|r| match r {
+                PresentationRow::Activity { key, steps, .. } if steps.iter().any(is_subagent_launch_step) => {
+                    Some(key.as_str())
+                }
+                _ => None,
+            });
+            if has_subagent_card && subagent_activity_key.is_none() {
+                out.extend(render_subagents("lead"));
+            }
             for (i, presentation) in rows.iter().enumerate() {
                 match presentation {
                     PresentationRow::Reasoning { key, content, step } => {
@@ -371,11 +460,19 @@ fn reply_view<H: TranscriptHost + 'static>(
                         }
                     }
                     PresentationRow::Activity { key, steps, .. } => {
-                        let fragment = activity_timeline_fragment(timeline, steps);
-                        out.extend(feed(format!("{row_key}-{key}"), Some(&fragment)));
+                        let visible_steps: Vec<AgentStep> = if has_subagent_card {
+                            steps.iter().filter(|s| !is_subagent_launch_step(s)).cloned().collect()
+                        } else {
+                            steps.clone()
+                        };
+                        if !visible_steps.is_empty() {
+                            let fragment = activity_timeline_fragment(timeline, &visible_steps);
+                            out.extend(feed(format!("{row_key}-{key}"), Some(&fragment)));
+                        }
                         if let Some(drafts) = html_slots.drafts_by_row_key.get(key) {
                             for (call_id, draft) in drafts {
-                                out.push(crate::visuals::html_draft_view(
+                                out.push(crate::visuals::html_draft_view::<H>(
+                                    host,
                                     call_id,
                                     draft,
                                     theme,
@@ -386,8 +483,21 @@ fn reply_view<H: TranscriptHost + 'static>(
                         if let Some(items) = html_slots.by_row_key.get(key) {
                             for item in items {
                                 let is_wide = reply.html_wide.contains(&item.media_id);
-                                out.push(crate::visuals::html_visual_view::<H>(item, is_wide, theme));
+                                out.push(crate::visuals::html_visual_view::<H>(host, item, is_wide, theme));
                             }
+                        }
+                        // Images sit at their producing call's row (`imageGenerationRowSlots`).
+                        if let Some(images) = row_images.get(key)
+                            && let Some(media) = crate::attachments::view(
+                                host,
+                                &format!("{row_key}-{key}"),
+                                images,
+                                false,
+                                image_chat,
+                                theme,
+                            )
+                        {
+                            out.push(crate::chat_find_bar::painted(find, media));
                         }
                         if let Some(visuals) = ui_slots.by_row_key.get(key) {
                             for visual in visuals {
@@ -413,21 +523,57 @@ fn reply_view<H: TranscriptHost + 'static>(
                                 ));
                             }
                         }
+                        if has_subagent_card && subagent_activity_key == Some(key.as_str()) {
+                            out.extend(render_subagents(key));
+                        }
                     }
                     PresentationRow::Text { key, content, .. } => out.push(text_row(key, content, i + 1 < count)),
-                    // Web extraction recaps and browser recordings arrive in v0.2.
-                    PresentationRow::Extraction { .. } | PresentationRow::Recording { .. } => {}
+                    PresentationRow::Extraction { key, step } => {
+                        if let Some(recap) = aiden_transcript_core::timeline::extraction(step)
+                            .and_then(crate::web_extract_recap::parse_recap_value)
+                        {
+                            out.push(crate::chat_find_bar::painted(
+                                find,
+                                crate::web_extract_recap::view(&format!("{row_key}-{key}"), &recap, theme),
+                            ));
+                        }
+                    }
+                    PresentationRow::Recording { key, step } => {
+                        if let Some(recording) = aiden_transcript_core::timeline::recording(step)
+                            && let Some(card) = host.browser_recording_view(&format!("{row_key}-{key}"), recording)
+                        {
+                            out.push(crate::chat_find_bar::painted(find, card));
+                        }
+                    }
                 }
             }
         }
         _ => {
-            let activity = reply.timeline.map(|t| {
-                let steps: Vec<AgentStep> =
-                    t.steps.iter().filter(|s| is_tool_step(s) && !is_questionnaire_step(s)).cloned().collect();
-                activity_timeline_fragment(t, &steps)
+            let activity = reply.timeline.and_then(|t| {
+                let steps: Vec<AgentStep> = t
+                    .steps
+                    .iter()
+                    .filter(|s| {
+                        is_tool_step(s)
+                            && !is_questionnaire_step(s)
+                            && !(has_subagent_card && is_subagent_launch_step(s))
+                    })
+                    .cloned()
+                    .collect();
+                (!steps.is_empty()).then(|| activity_timeline_fragment(t, &steps))
             });
             out.extend(feed(format!("{row_key}-activity"), activity.as_ref()));
             if let Some(t) = reply.timeline {
+                // `timeline.steps.filter(isRecordingStep)`: each recording's card under the feed.
+                for step in &t.steps {
+                    if let AgentStep::Tool(tool) = step
+                        && let Some(recording) = aiden_transcript_core::timeline::recording(tool)
+                        && let Some(card) =
+                            host.browser_recording_view(&format!("{row_key}-recording-{}", tool.id), recording)
+                    {
+                        out.push(crate::chat_find_bar::painted(find, card));
+                    }
+                }
                 for step in t.steps.iter().filter(|s| is_questionnaire_step(s)) {
                     if let AgentStep::Tool(tool) = step
                         && let Some(r) = questionnaire(tool)
@@ -439,6 +585,9 @@ fn reply_view<H: TranscriptHost + 'static>(
                         ));
                     }
                 }
+            }
+            if has_subagent_card {
+                out.extend(render_subagents("fallback"));
             }
             if !reply.reasoning.is_empty() {
                 let active = running
@@ -454,7 +603,7 @@ fn reply_view<H: TranscriptHost + 'static>(
     }
     for item in &html_slots.trailing {
         let is_wide = reply.html_wide.contains(&item.media_id);
-        out.push(crate::visuals::html_visual_view::<H>(item, is_wide, theme));
+        out.push(crate::visuals::html_visual_view::<H>(host, item, is_wide, theme));
     }
     for visual in &ui_slots.trailing {
         out.push(crate::visuals::native_visual_view::<H>(
@@ -466,9 +615,7 @@ fn reply_view<H: TranscriptHost + 'static>(
             theme,
         ));
     }
-    // Settled replies' stored images get Copy and Save (`MessageImageActions`).
-    let image_chat = (!streaming).then(|| host.transcript().chat_id.as_str()).filter(|id| !id.is_empty());
-    if let Some(media) = crate::attachments::view(host, row_key, reply.attachments, false, image_chat, theme) {
+    if let Some(media) = crate::attachments::view(host, row_key, &trailing_images, false, image_chat, theme) {
         out.push(crate::chat_find_bar::painted(find, media));
     }
     let actions_key = format!("{row_key}-actions");
@@ -502,6 +649,11 @@ fn fork_offer(
     summary_rows: Option<&std::collections::HashSet<String>>,
 ) -> Option<ForkOffer> {
     if !snap.can_fork || message.role == ChatRole::System || message.extra.contains_key("notice") {
+        return None;
+    }
+    if snap.unforkable_first_prompt
+        && snap.messages.iter().find(|m| m.role == ChatRole::User).is_some_and(|first| first.id == message.id)
+    {
         return None;
     }
     let position = if message.role == ChatRole::User { ForkPosition::Before } else { ForkPosition::At };
@@ -544,10 +696,21 @@ fn settled_row<H: TranscriptHost + 'static>(
                 .into_iter()
                 .filter(|v| !streaming_visible || !live_ui_ids.contains(v.id.as_str()))
                 .collect();
-            let (html_visuals, html_placements, html_wide) = crate::visuals::parse_message_html_visuals(message);
+            let live_html_media_ids: BTreeSet<&str> =
+                snap.streaming_html_artifacts.iter().map(|a| a.media_id.as_str()).collect();
+            let (raw_html_visuals, html_placements, html_wide) = crate::visuals::parse_message_html_visuals(message);
+            let html_visuals: Vec<_> = raw_html_visuals
+                .into_iter()
+                .filter(|a| !streaming_visible || !live_html_media_ids.contains(a.media_id.as_str()))
+                .collect();
             let empty_ui_drafts = BTreeMap::new();
             let empty_html_drafts = BTreeMap::new();
             let footer = Some(message);
+            let subagents = snap
+                .subagents_enabled
+                .then(|| aiden_transcript_core::subagent_view::parse_message_subagent_reference(message))
+                .flatten()
+                .map(|reference| ReplySubagents { reference: Some(reference), runs: &snap.background_subagents });
             let reply = Reply {
                 row_key: key,
                 message_id: Some(message.id.as_str()),
@@ -563,10 +726,12 @@ fn settled_row<H: TranscriptHost + 'static>(
                 html_placements: &html_placements,
                 html_wide: &html_wide,
                 html_drafts: &empty_html_drafts,
+                image_placements: image_placements(message),
                 footer,
                 fork: offer.clone(),
                 retain: snap.retain_latest_work_details && index >= plan.latest_exchange_start,
                 live: None,
+                subagents,
             };
             row_el = row_el.hover_group().children(reply_view(host, reply, theme, find));
             if let Some(failure) = parse_provider_failure_v1(message.provider_failure.as_ref()) {
@@ -657,10 +822,13 @@ fn live_row<H: TranscriptHost + 'static>(
         html_placements: &snap.streaming_html_placements,
         html_wide: &snap.streaming_wide_visuals,
         html_drafts: &snap.streaming_html_drafts,
+        image_placements: BTreeMap::new(),
         footer: None,
         fork: None,
         retain: snap.retain_latest_work_details && settling_index.is_none_or(|i| i >= plan.latest_exchange_start),
         live: Some(Live { complete: snap.stream_complete, reduced: host.reduced_motion(), ui: host.transcript_ui() }),
+        subagents: (snap.subagents_enabled && !snap.live_subagents.is_empty())
+            .then_some(ReplySubagents { reference: None, runs: &snap.live_subagents }),
     };
     col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0).hover_group().children(reply_view(host, reply, theme, find))
 }
@@ -1041,6 +1209,8 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>) -> El {
 pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrome: TranscriptChrome) -> El {
     let snap = host.transcript();
     let ui = host.transcript_ui();
+    // This pass's subagent cards register themselves as they draw (see `sync_with_tx`).
+    ui.drawn_subagent_cards.borrow_mut().clear();
     let theme = host.markdown_theme();
     let insets = host.chrome_insets();
     let live_tl = resolved_live_timeline(host);
@@ -1107,6 +1277,43 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     } else {
         stack = stack.child(rows);
     }
+    if snap.subagents_enabled && !snap.background_subagents.is_empty() {
+        let mut referenced = BTreeSet::new();
+        for message in &snap.messages {
+            if let Some(reference) = aiden_transcript_core::subagent_view::parse_message_subagent_reference(message) {
+                for run_id in reference.run_ids {
+                    referenced.insert(run_id);
+                }
+            }
+        }
+        if plan.live_visible {
+            for run in &snap.live_subagents {
+                referenced.insert(aiden_transcript_core::subagent_view::snapshot_fields(run).run_id.to_owned());
+            }
+        }
+        let mut by_gen: BTreeMap<String, Vec<aiden_subagents::wire::SubagentRunSnapshot>> = BTreeMap::new();
+        for run in &snap.background_subagents {
+            let f = aiden_transcript_core::subagent_view::snapshot_fields(run);
+            if referenced.contains(f.run_id) {
+                continue;
+            }
+            by_gen.entry(f.generation_id.to_owned()).or_default().push(run.clone());
+        }
+        for (gen_id, runs) in by_gen {
+            if let Some(card) = crate::subagent_chips::view::<H>(
+                host,
+                crate::subagent_chips::SubagentChipsProps {
+                    reference: None,
+                    runs: &runs,
+                    post_turn: !plan.live_visible,
+                    slot_id: &format!("bg-{gen_id}"),
+                },
+                &theme,
+            ) {
+                stack = stack.child(card);
+            }
+        }
+    }
     for slot in TailSlot::ALL {
         let find = row_painter(host, slot.key(), &theme.pal);
         if let Some(el) = tail_slot(host, &plan, live_tl, &theme, slot, find.as_ref()) {
@@ -1160,13 +1367,30 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     // comes first in tree (accessibility and Tab) order and paints over the scrollport by
     // `paint_order`, as its `z-index` does; the overlays below paint over it in turn.
     if let Some(toolbar) = chrome.toolbar {
+        // `.scroll-area-header`: `background: var(--surface-background)` with
+        // `backdrop-filter: blur(12px)`, so the conversation never reads through the title, and
+        // its `::after` 16 px fade from the surface to transparent just below the header.
         root = root.child(
             col()
                 .key(TOOLBAR_KEY)
                 .pin(Some(0.0), Some(0.0), Some(0.0), None)
                 .paint_order(TOOLBAR_PAINT_ORDER)
+                .fill(theme.pal.background)
+                .backdrop_blur(12.0)
                 .child(toolbar),
         );
+        if toolbar_h > 0.0 {
+            root = root.child(
+                rune::el()
+                    .key(format!("{TOOLBAR_KEY}-fade"))
+                    .pin(Some(0.0), Some(toolbar_h), Some(0.0), None)
+                    .h(16.0)
+                    .gradient(theme.pal.background, theme.pal.background.alpha(0.0))
+                    .paint_order(TOOLBAR_PAINT_ORDER)
+                    .inert()
+                    .a11y_hidden(),
+            );
+        }
     }
     root = root.child(scroll);
     if !covered && let Some(footer) = chrome.footer {
@@ -1217,10 +1441,42 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     {
         root = root.child(lightbox.paint_order(OVERLAY_PAINT_ORDER));
     }
+    if let Some(expanded) =
+        crate::visuals::html_visual_expanded_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
+    {
+        root = root.child(expanded.paint_order(OVERLAY_PAINT_ORDER));
+    }
     if let Some(prompt) =
         crate::link_open::link_open_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
     {
         root = root.child(prompt.paint_order(OVERLAY_PAINT_ORDER));
+    }
+    // The menu opens where the link was right-clicked (`clientX`/`clientY`), mapped from window
+    // points into this root; a menu opened without a pointer keeps the top-left inset. The anchor
+    // mounts with the menu so it appears in place rather than sliding from an old spot.
+    if host.transcript_ui().link_opener.menu.is_some() {
+        let (x, y) = match host.transcript_ui().link_menu_at {
+            Some((x, y)) => {
+                let origin = cx.window_layout_with(TRANSCRIPT_KEY, |r| (r[0].round() as i32, r[1].round() as i32));
+                let (ox, oy) = origin.unwrap_or((0, 0));
+                ((x - ox).max(0) as f32, (y - oy).max(0) as f32)
+            }
+            None => (24.0, 24.0),
+        };
+        root = root.child(
+            rune::el()
+                .key(crate::link_open::LINK_CONTEXT_MENU_ANCHOR_KEY)
+                .absolute(x, y)
+                .size(0.0, 0.0)
+                // A menu reopened while the last one still fades out lands at the new press
+                // instead of sliding over from the old one.
+                .instant_changes(),
+        );
+    }
+    if let Some(ctx_menu) =
+        crate::link_open::link_context_menu_overlay(host, &theme, size.map_or((width, 800.0), |s| (s[0], s[1])))
+    {
+        root = root.child(ctx_menu.paint_order(OVERLAY_PAINT_ORDER));
     }
     root
 }
@@ -1420,7 +1676,7 @@ pub fn sync<H: TranscriptHost + 'static>(host: &mut H) -> Option<f64> {
 
 /// [`sync`] with a live [`rune::Tx`] so automatic sticky-section collapses restore scroll position
 /// (`useStickySectionCollapse` / `DisclosureCollapseBoundary`).
-pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, tx: Option<&mut rune::Tx>) -> Option<f64> {
+pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&mut rune::Tx>) -> Option<f64> {
     let now = host.now_ms();
     let reduced = host.reduced_motion();
     let floating = host.floating_panel_open();
@@ -1428,6 +1684,12 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, tx: Option<&mut r
     let snap = host.transcript().clone();
     let live_tl = resolved_live_timeline(host).cloned();
     host.transcript_ui_mut().open_chat(&snap.chat_id);
+    // `useObserveSubagentGroup` cleanup: a card the last view stopped drawing left the tree
+    // without an `on_visible(false)`, so it is off screen and no longer observed.
+    for (group_key, slot_id) in host.transcript_ui().undrawn_subagent_cards() {
+        host.subagent_group_visibility_changed(&group_key, &slot_id, false);
+        host.transcript_ui_mut().forget_subagent_group_card(&group_key, &slot_id);
+    }
     let plan = plan_rows_with_timeline(&snap, live_tl.as_ref(), host.transcript_ui());
     let live_key = plan.live_key.as_ref().map(|(_, k)| k.clone());
     let reasoning_live = live_key.as_ref().map(|key| {
@@ -1436,6 +1698,23 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, tx: Option<&mut r
     });
     let texts = if plan.live_visible { live_text_rows(&snap, live_tl.as_ref()) } else { Vec::new() };
     let ui = host.transcript_ui_mut();
+    let has_subagent_step = live_tl.as_ref().is_some_and(|tl| {
+        tl.steps.iter().any(|step| matches!(step, aiden_protocol::AgentStep::Tool(t) if t.tool_name == "subagent"))
+    });
+    let next_subagent_slot = if snap.subagents_enabled && !snap.live_subagents.is_empty() {
+        Some(if has_subagent_step { "step" } else { "standalone" })
+    } else {
+        None
+    };
+    let subagent_slot_moved =
+        ui.live_subagent_slot.is_some() && next_subagent_slot.is_some() && ui.live_subagent_slot != next_subagent_slot;
+    ui.live_subagent_slot = next_subagent_slot;
+    if subagent_slot_moved && let Some(key) = ui.focused_subagent_key.clone() {
+        ui.pending_subagent_focus = Some(key.clone());
+        if let Some(tx) = tx.as_deref_mut() {
+            tx.focus(key, true);
+        }
+    }
     let mut advanced = BTreeSet::new();
     if let Some(key) = &live_key {
         for (part, content, closed) in texts {
@@ -1518,6 +1797,10 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, tx: Option<&mut r
                 }
             }
         }
+    }
+    // `HtmlArtifactFrame` mounts, preview fetches, settle timers and theme pushes.
+    if let Some(due) = crate::html_frame::sync(host) {
+        next = Some(next.map_or(due, |n| n.min(due)));
     }
     next
 }
