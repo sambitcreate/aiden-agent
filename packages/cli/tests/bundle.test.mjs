@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { accessSync, constants, existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -104,6 +104,81 @@ test("the bundle ships no part of Pi's interactive, print or RPC CLI", () => {
   // Nor Pi's terminal themes or HTML export templates.
   assert.equal(existsSync(join(appDir, "src")), false);
   assert.equal(existsSync(join(appDir, "themes")), false);
+});
+
+test("cli-runtime, daemon-control, and commands closures exclude SDK, HTTP client, schema, TUI, and scheduler bundles", () => {
+  const chunksDir = join(appDir, "chunks");
+  const chunkFiles = readdirSync(chunksDir);
+  const findChunk = (prefix) => {
+    const matches = chunkFiles.filter((name) => name.startsWith(prefix) && name.endsWith(".js"));
+    assert.equal(
+      matches.length,
+      1,
+      `expected one ${prefix}*.js in dist/app/chunks, found ${matches.join(", ") || "none"}`,
+    );
+    return join(chunksDir, matches[0]);
+  };
+  const collectStaticClosure = (entryFile) => {
+    const visited = new Set();
+    const stack = [entryFile];
+    while (stack.length > 0) {
+      const file = stack.pop();
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const source = readFileSync(file, "utf-8");
+      for (const match of source.matchAll(
+        /(?:import|export)\s*(?:[^"'`]*?\s+from\s*)?["'](\.[^"']+)["']/g,
+      )) {
+        const target = resolve(dirname(file), match[1]);
+        if (target.endsWith(".js")) stack.push(target);
+      }
+    }
+    return [...visited];
+  };
+
+  const schedulesChunk = findChunk("schedules-");
+  const forbiddenMarkers = [
+    ["pi-ai", /@earendil-works\/pi-ai|pi-ai\/dist/u],
+    ["undici", /undici/u],
+    ["typebox", /@sinclair\/typebox|Kind\s*=\s*Symbol\.for\(["']TypeBox/u],
+    ["pi-tui", /@earendil-works\/pi-tui|pi-tui/u],
+    ["schedules.ts", /function\s+scheduleCommand\b|scheduled-codemode/u],
+  ];
+  // Positive control: every forbidden marker must match something in the
+  // shipped bundle, so a renamed/erased marker cannot make the exclusion checks
+  // pass vacuously.
+  const appSources = readdirSync(appDir, { recursive: true })
+    .filter((name) => name.endsWith(".js"))
+    .map((name) => readFileSync(join(appDir, name), "utf-8"));
+  for (const [label, pattern] of forbiddenMarkers) {
+    assert.ok(
+      appSources.some((source) => pattern.test(source)),
+      `forbidden marker ${label} matches no file in dist/app`,
+    );
+  }
+
+  // The markers and scheduler-chunk identity are the contract. These closures
+  // are small today (well under 100 KiB), but no byte ceiling is asserted
+  // because shared sources such as private-storage.ts grow independently.
+  for (const prefix of ["cli-runtime-", "daemon-control-", "commands-"]) {
+    const entry = findChunk(prefix);
+    const closure = collectStaticClosure(entry);
+    assert.equal(
+      closure.includes(schedulesChunk),
+      false,
+      `${prefix} static closure must not include schedules chunk`,
+    );
+    for (const file of closure) {
+      const source = readFileSync(file, "utf-8");
+      for (const [label, pattern] of forbiddenMarkers) {
+        assert.doesNotMatch(
+          source,
+          pattern,
+          `${prefix} closure file ${file} must not include ${label}`,
+        );
+      }
+    }
+  }
 });
 
 test("the speech worker ships beside the Silero VAD model it trims silence with", () => {
