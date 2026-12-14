@@ -375,8 +375,11 @@ test("migrates legacy provider errors to closed metadata and scrubs the chat pay
   const privateCanary = "PRIVATE_LEGACY_PROVIDER_ERROR_a41d";
   const payloadPath = path.join(directory, `${chat.id}.json`);
   const legacy = JSON.parse(await fs.readFile(payloadPath, "utf8")) as {
+    summaryRevision?: string;
     messages: Array<Record<string, unknown>>;
   };
+  const beforeMigrationRevision = legacy.summaryRevision;
+  assert.match(beforeMigrationRevision ?? "", /^rev_[A-Za-z0-9_-]{43}$/u);
   const legacyPi = legacy.messages[0]?.pi as Record<string, unknown>;
   legacyPi.errorMessage = `socket connection was closed ${privateCanary}`;
   legacyPi.diagnostics = { privateCanary };
@@ -392,12 +395,20 @@ test("migrates legacy provider errors to closed metadata and scrubs the chat pay
     retryExhausted: false,
   });
   assert.doesNotMatch(JSON.stringify(restored), new RegExp(privateCanary, "u"));
+  // The read-time projected-field migration rotates the revision like any write.
+  assert.notEqual(restored?.summaryRevision, beforeMigrationRevision);
+  assert.equal(
+    (await restarted.listSummaryMetadata()).find((meta) => meta.id === chat.id)?.summaryRevision,
+    restored?.summaryRevision,
+  );
 
   const migratedBytes = await fs.readFile(payloadPath, "utf8");
   assert.doesNotMatch(migratedBytes, new RegExp(privateCanary, "u"));
   const migrated = JSON.parse(migratedBytes) as {
+    summaryRevision?: string;
     messages: Array<Record<string, unknown>>;
   };
+  assert.equal(migrated.summaryRevision, restored?.summaryRevision);
   assert.deepEqual(migrated.messages[0]?.providerFailure, {
     version: 1,
     category: "network",
@@ -2024,6 +2035,62 @@ test("design mode persists per chat across a restart without reordering it", asy
   const again = createChatStore(async () => directory);
   assert.equal("designMode" in (await again.get(chat.id))!, false);
   assert.equal("designMode" in (await again.list()).find((meta) => meta.id === chat.id)!, false);
+});
+
+test("every committed chat write rotates summaryRevision and keeps the index token in sync", async (t) => {
+  const store = await testStore(t);
+  const chat = await store.create({ id: "rotation-store", title: "Rotation" });
+  const payloadToken = async () => (await store.get(chat.id))?.summaryRevision;
+  const indexToken = async () =>
+    (await store.listSummaryMetadata()).find((meta) => meta.id === chat.id)?.summaryRevision;
+  const assertRotated = async (before: string | undefined) => {
+    const after = await payloadToken();
+    assert.match(after ?? "", /^rev_[A-Za-z0-9_-]{43}$/u);
+    assert.notEqual(after, before);
+    assert.equal(await indexToken(), after);
+    return after;
+  };
+
+  let current = chat.summaryRevision;
+  const appended = await store.appendMessage(chat.id, { role: "user", content: "Hello" });
+  current = await assertRotated(current);
+  assert.equal(appended.summaryRevision, current);
+
+  const renamed = await store.rename(chat.id, "Renamed");
+  current = await assertRotated(current);
+  assert.equal(renamed.summaryRevision, current);
+
+  const allowed = await store.setComputerUseAllowed(chat.id, true);
+  current = await assertRotated(current);
+  assert.equal(allowed.summaryRevision, current);
+  const allowedAgain = await store.setComputerUseAllowed(chat.id, true);
+  assert.equal(allowedAgain.summaryRevision, current);
+
+  const designOn = await store.setDesignMode(chat.id, true);
+  current = await assertRotated(current);
+  assert.equal(designOn.summaryRevision, current);
+  const designAgain = await store.setDesignMode(chat.id, true);
+  assert.equal(designAgain.summaryRevision, current);
+  assert.equal(await indexToken(), current);
+
+  assert.equal(await store.clearMessages(chat.id), true);
+  current = await assertRotated(current);
+  assert.equal(await store.clearMessages(chat.id), false);
+  assert.equal(await payloadToken(), current);
+  assert.equal(await indexToken(), current);
+});
+
+test("chat removal observers fire for deletes and stop after unsubscribing", async (t) => {
+  const store = await testStore(t);
+  const removed: string[] = [];
+  const unsubscribe = store.onChatRemoved((chatId) => removed.push(chatId));
+  const first = await store.create({ title: "First" });
+  const second = await store.create({ title: "Second" });
+  await store.remove(first.id);
+  assert.deepEqual(removed, [first.id]);
+  unsubscribe();
+  await store.remove(second.id);
+  assert.deepEqual(removed, [first.id]);
 });
 
 test("repeating a design mode change leaves the chat untouched", async (t) => {
