@@ -273,6 +273,7 @@ export function createChatStore(
 ) {
   const indexListeners = new Set<() => void>();
   const titleListeners = new Set<(chatId: string) => void>();
+  const chatRemovedListeners = new Set<(chatId: string) => void>();
   const syncDirectory = durability.syncDirectory ?? syncPath;
   const syncFile = durability.syncFile ?? syncPath;
   const readFile = durability.readFile ?? ((target: string) => fs.readFile(target, "utf-8"));
@@ -676,6 +677,17 @@ export function createChatStore(
     }
   }
 
+  /** Best-effort signal that a chat was removed from the store and index. */
+  function notifyChatRemoved(chatId: string): void {
+    for (const listener of [...chatRemovedListeners]) {
+      try {
+        listener(chatId);
+      } catch {
+        // Observers are best-effort signals; the durable delete already succeeded.
+      }
+    }
+  }
+
   /** Called after a title write resolved, outside the chat lock. */
   function notifyTitleChanged(chatId: string): void {
     for (const listener of [...titleListeners]) {
@@ -979,7 +991,10 @@ export function createChatStore(
       await withIndexLock(async () => {
         const index = await loadIndex();
         const next = index.filter((entry) => entry.id !== id);
-        if (next.length !== index.length) await writeIndex(next);
+        if (next.length !== index.length) {
+          await writeIndex(next);
+          notifyChatRemoved(id);
+        }
       });
     }
   }
@@ -1275,10 +1290,10 @@ export function createChatStore(
     let migratedPersisted = false;
     if (policy !== "pure") {
       if (privacyMigrationRequired) {
-        await writeChat(chat);
+        await writeChatAndMeta(chat);
         migratedPersisted = true;
       } else if (migratedProvider) {
-        migratedPersisted = await writeChat(chat).then(
+        migratedPersisted = await writeChatAndMeta(chat).then(
           () => true,
           () => false,
         );
@@ -1294,19 +1309,23 @@ export function createChatStore(
 
   /** Read-modify-write one chat's Computer Use access fields under its lock. */
   async function updateComputerUseAccess(id: string, mutate: (chat: Chat) => void): Promise<Chat> {
-    return shared([id], false, async () => {
+    return shared([id], true, async () => {
       const chat = await readChat(id, "owner");
       if (!chat) throw new Error(`Chat ${id} not found`);
       const before = [chat.computerUseAllowed, chat.computerUsePendingContinue];
       mutate(chat);
       if (before[0] !== chat.computerUseAllowed || before[1] !== chat.computerUsePendingContinue) {
-        await writeChat(chat);
+        await writeChatAndMeta(chat);
       }
       return chat;
     });
   }
 
-  async function writeChat(chat: Chat, beforeRename: () => void = () => undefined): Promise<void> {
+  /** Low-level payload writer. Only `writeChatAndMeta` may call it. */
+  async function writeChatPayload(
+    chat: Chat,
+    beforeRename: () => void = () => undefined,
+  ): Promise<void> {
     const target = await chatPath(chat.id);
     const directory = path.dirname(target);
     const staged = path.join(directory, `.${path.basename(target)}.${randomUUID()}.chat-write.tmp`);
@@ -1668,6 +1687,13 @@ export function createChatStore(
     });
   }
 
+  /**
+   * The only committed chat payload write path. It rotates `summaryRevision`
+   * before serializing so every persisted change to a projected field changes
+   * the Remote projection cache key (`chatCacheKey` in aiden-remote-chats.ts),
+   * and updates the summary index so payload and metadata carry the same token.
+   * Do not add a payload writer that skips either step.
+   */
   async function writeChatAndMeta(
     chat: Chat,
     beforeRename: () => void = () => undefined,
@@ -1675,7 +1701,7 @@ export function createChatStore(
     chat.summaryRevision = newChatSummaryRevision();
     try {
       await beginChatTransaction(chat.id);
-      await writeChat(chat, beforeRename);
+      await writeChatPayload(chat, beforeRename);
       await updateMeta(chat);
       await clearChatTransaction(chat.id);
     } catch (error) {
@@ -1805,6 +1831,15 @@ export function createChatStore(
     onTitleChanged(listener: (chatId: string) => void): () => void {
       titleListeners.add(listener);
       return () => titleListeners.delete(listener);
+    },
+
+    /**
+     * Observe chat deletions, including desktop, Bot and sweep deletes that
+     * never pass through the Remote routes. A listener that throws is ignored.
+     */
+    onChatRemoved(listener: (chatId: string) => void): () => void {
+      chatRemovedListeners.add(listener);
+      return () => chatRemovedListeners.delete(listener);
     },
 
     /** List chats, newest first. Legacy chats without a workspace fall under the default one. */
@@ -2728,7 +2763,7 @@ export function createChatStore(
       visualId: string,
       state: Record<string, unknown>,
     ): Promise<boolean> {
-      return shared([chatId], false, async () => {
+      return shared([chatId], true, async () => {
         const chat = await readChat(chatId, "owner");
         const message = chat?.messages.find(
           (candidate) => candidate.id === messageId && candidate.role === "assistant",
@@ -2740,7 +2775,7 @@ export function createChatStore(
         message.uiVisuals = message.uiVisuals!.map((visual) =>
           visual.id === visualId ? next : visual,
         );
-        await writeChat(chat);
+        await writeChatAndMeta(chat);
         return true;
       });
     },
@@ -2799,6 +2834,7 @@ export function createChatStore(
           await refreshKnownChatsDirStamp(directory);
         }
         await removeFromIndexDurably(id);
+        notifyChatRemoved(id);
         await afterChatImagesDropped();
       });
     },
