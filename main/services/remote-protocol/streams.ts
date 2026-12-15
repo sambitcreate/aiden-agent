@@ -22,7 +22,7 @@ import {
   parseHostEnvelope,
   AIDEN_REMOTE_MAX_IDENTIFIER_LENGTH,
 } from "./core.js";
-import type { AidenRemoteEventType, AidenRemoteRunInputMode, AidenSseFrame } from "./core.js";
+import type { AidenRemoteEventType, AidenRemoteRunInputMode } from "./core.js";
 import { parsePhoneApprovalCommon, parseAidenRemotePhoneRunApproval } from "./approvals.js";
 import {
   parseAidenRemoteChatTaskProgress,
@@ -413,38 +413,4 @@ export function parseRunEventSequence(
     }
   });
   if (!runEnded) throw new Error("A run stream fixture ends with run.ended.");
-}
-
-export function reconcileAidenSseFrames(
-  frames: readonly AidenSseFrame[],
-  lastEventId: number,
-  expectedStreamId: string,
-): { events: AidenRemoteStreamEvent[]; reconcileRequired: boolean } {
-  if (expectedStreamId.length === 0 || expectedStreamId.length > 128) {
-    throw new Error("Aiden SSE expected streamId must be a bounded non-empty string.");
-  }
-  const events: AidenRemoteStreamEvent[] = [];
-  let expected = lastEventId + 1;
-  let terminalSeen = false;
-  for (const frame of frames) {
-    const event = parseAidenRemoteStreamEvent(frame.data);
-    const streamId =
-      event?.streamId ??
-      (isRecord(frame.data) && typeof frame.data.streamId === "string"
-        ? frame.data.streamId
-        : undefined);
-    if (streamId !== expectedStreamId) return { events, reconcileRequired: true };
-    const sequence = event?.sequence ?? (isRecord(frame.data) ? frame.data.sequence : undefined);
-    if (!Number.isSafeInteger(sequence) || frame.id !== String(sequence))
-      return { events, reconcileRequired: true };
-    if ((sequence as number) <= lastEventId) continue;
-    if (sequence !== expected) return { events, reconcileRequired: true };
-    if (terminalSeen) return { events, reconcileRequired: true };
-    if (event) {
-      events.push(event);
-      terminalSeen = event.terminal;
-    }
-    expected += 1;
-  }
-  return { events, reconcileRequired: false };
 }

@@ -67,8 +67,6 @@ export const AIDEN_REMOTE_PROTOCOL_VERSION = 1 as const;
  */
 export const AIDEN_REMOTE_BOT_HANDOFFS_CONTRACT_REVISION = 37 as const;
 
-export const AIDEN_REMOTE_WEB_EXTRACT_CONTRACT_REVISION = 38 as const;
-
 /**
  * Contract revision 39: rich scheduled-task approval cards (`schedule:cards`).
  * A device holding `schedule:cards` and `schedule:read` receives an optional,
@@ -79,26 +77,18 @@ export const AIDEN_REMOTE_WEB_EXTRACT_CONTRACT_REVISION = 38 as const;
  */
 export const AIDEN_REMOTE_SCHEDULE_CARDS_CONTRACT_REVISION = 39 as const;
 
-/**
- * Contract revision 40 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_BOT_HANDOFF_NOTE_CONTRACT_REVISION`):
- * a device that also negotiates `bot:handoff-notes` is told when a hand-off
- * card takes no note (one a password-or-code rule opened): the card carries
- * `takesNote: false`, so the device hides its note box instead of learning
- * from a `400` that the note was refused. Revision 37 shipped in v0.61.0,
- * whose closed hand-off decoder rejects the key, so only holders get it.
- */
-export const AIDEN_REMOTE_BOT_HANDOFF_NOTE_CONTRACT_REVISION = 40 as const;
-
-/**
- * Contract revision 41 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_CONTRACT_REVISION`):
- * `GET /chats/{chatId}/context` (`chat-context-pressure-v1`, announced to
- * paired desktops only) returns the next-request context projection the
- * host's own composer meter shows, reduced to an allowlist of counts. It
+/*
+ * Contract revision 40: a device that also negotiates `bot:handoff-notes` is
+ * told when a hand-off card takes no note (one a password-or-code rule opened):
+ * the card carries `takesNote: false`, so the device hides its note box instead
+ * of learning from a `400` that the note was refused. Revision 37 shipped in
+ * v0.61.0, whose closed hand-off decoder rejects the key, so only holders get it.
+ *
+ * Contract revision 41: `GET /chats/{chatId}/context` (`chat-context-pressure-v1`,
+ * announced to paired desktops only) returns the next-request context projection
+ * the host's own composer meter shows, reduced to an allowlist of counts. It
  * carries no breakdown, prompt cache, tool or server names, paths or text.
  */
-export const AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_CONTRACT_REVISION = 41 as const;
 
 /**
  * Contract revision 42 (provisional; re-claim the next revision after `main`'s
@@ -112,28 +102,19 @@ export const AIDEN_REMOTE_CHAT_CONTEXT_PRESSURE_CONTRACT_REVISION = 41 as const;
  */
 export const AIDEN_REMOTE_BOT_ISSUES_CONTRACT_REVISION = 42 as const;
 
-/**
- * Contract revision 43 (provisional; re-claim the next revision after
- * `main`'s at merge by changing only
- * `AIDEN_REMOTE_BOT_HANDOFF_ON_MAC_CONTRACT_REVISION`): a step a Bot hands
- * back that is on its own browser or computer never carries `open` for any
- * device (the page is the Bot's, not the person's), and a device that also
- * negotiates `bot:handoff-on-mac` is told so with `onMac: true`, so it offers
- * "Finish on your Mac" (the open-on-Mac route) instead. Earlier hand-off
- * decoders are closed, so only holders get the key.
+/*
+ * Contract revision 43: a step a Bot hands back that is on its own browser or
+ * computer never carries `open` for any device (the page is the Bot's, not the
+ * person's), and a device that also negotiates `bot:handoff-on-mac` is told so
+ * with `onMac: true`, so it offers "Finish on your Mac" (the open-on-Mac route)
+ * instead. Earlier hand-off decoders are closed, so only holders get the key.
+ *
+ * Contract revision 44: an assistant message's image attachment may carry
+ * `toolCallId`, the timeline tool step that produced it (`display_image`,
+ * `share_image` or `generate_image`), so a phone draws the image at that step
+ * as the desktop does instead of after the reply. Older clients ignore the key;
+ * an image without it trails the reply.
  */
-export const AIDEN_REMOTE_BOT_HANDOFF_ON_MAC_CONTRACT_REVISION = 43 as const;
-
-/**
- * Contract revision 44 (provisional; re-claim the next revision after
- * `main`'s at merge by changing only
- * `AIDEN_REMOTE_IMAGE_PLACEMENT_CONTRACT_REVISION`): an assistant message's
- * image attachment may carry `toolCallId`, the timeline tool step that
- * produced it (`display_image`, `share_image` or `generate_image`), so a phone
- * draws the image at that step as the desktop does instead of after the
- * reply. Older clients ignore the key; an image without it trails the reply.
- */
-export const AIDEN_REMOTE_IMAGE_PLACEMENT_CONTRACT_REVISION = 44 as const;
 
 /**
  * Contract revision 45 (provisional; re-claim the next revision after `main`'s
@@ -168,14 +149,11 @@ export const AIDEN_REMOTE_BROWSER_RECORDINGS_CONTRACT_REVISION = 46 as const;
  */
 export const AIDEN_REMOTE_SPENDING_LIMITS_CONTRACT_REVISION = 47 as const;
 
-/**
- * Contract revision 48 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_WORKSPACE_CLONE_CONTRACT_REVISION`):
- * paired desktops can clone a repository into a selected approved folder with
- * optional bounded environment files. `workspace-clone-v1` is never
- * advertised to phones.
+/*
+ * Contract revision 48: paired desktops can clone a repository into a selected
+ * approved folder with optional bounded environment files. `workspace-clone-v1`
+ * is never advertised to phones.
  */
-export const AIDEN_REMOTE_WORKSPACE_CLONE_CONTRACT_REVISION = 48 as const;
 
 /**
  * Contract revision 49 (provisional; re-claim the next revision after `main`'s
@@ -204,32 +182,25 @@ export const AIDEN_REMOTE_BACKGROUND_JOBS_CONTRACT_REVISION = 49 as const;
  */
 export const AIDEN_REMOTE_RAW_UPLOADS_CONTRACT_REVISION = 50 as const;
 
-/**
- * Contract revision 51 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_NO_WORKSPACE_CONTRACT_REVISION`):
- * chats without a workspace on phones. A workspace may carry `noWorkspace:
- * true`: a hidden folder Aiden made for one such chat. Phones list those chats
- * under one Chats group and start new ones in its home (the `default` record,
- * else the oldest). `POST /chats` with `noWorkspace: true` aimed at a hidden
- * workspace that already holds another chat saves the chat in a fresh one;
- * without the flag, and for moves, the named workspace is kept. Older phones
- * see each hidden workspace as a workspace named "No workspace", as before.
- */
-export const AIDEN_REMOTE_NO_WORKSPACE_CONTRACT_REVISION = 51 as const;
-
-/**
- * Contract revision 53 (provisional; re-claim the next revision after `main`'s
- * at merge by changing only `AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION`):
- * Inbox signals (`inbox-signals-v1`). Chat Summary rows may carry
- * `attentionSince` and `runStartedAt` (a live run's prompt and start times),
- * `lastAssistantAt`, and the chat's triage (`triageRevision`, `pinnedAt`,
+/*
+ * Contract revision 51: chats without a workspace on phones. A workspace may
+ * carry `noWorkspace: true`: a hidden folder Aiden made for one such chat.
+ * Phones list those chats under one Chats group and start new ones in its home
+ * (the `default` record, else the oldest). `POST /chats` with `noWorkspace: true`
+ * aimed at a hidden workspace that already holds another chat saves the chat in
+ * a fresh one; without the flag, and for moves, the named workspace is kept.
+ * Older phones see each hidden workspace as a workspace named "No workspace", as
+ * before.
+ *
+ * Contract revision 52: Inbox signals (`inbox-signals-v1`). Chat Summary rows
+ * may carry `attentionSince` and `runStartedAt` (a live run's prompt and start
+ * times), `lastAssistantAt`, and the chat's triage (`triageRevision`, `pinnedAt`,
  * `doneAt`, `snoozedUntil`), all RFC 3339 and present only when known. A host
  * feed `run.state` may carry `attentionSummary` (at most 200 characters) for
  * devices holding `runs:observe` while the run waits, and host feed Bot rows
  * may carry `needsYou: true`, `failed: true` and `lastReplyAt`. Every field is
  * optional; older clients ignore them.
  */
-export const AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION = 52 as const;
 
 /**
  * Contract revision 53 (provisional; re-claim the next revision after `main`'s
@@ -362,7 +333,7 @@ export const AIDEN_REMOTE_BOT_SESSION_PAGES_CONTRACT_REVISION = 67 as const;
  */
 export const AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION = 68 as const;
 
-/**
+/*
  * Contract revision 69 (claimed at merge on 2026-11-25, after `bot:needs-you`
  * took 68):
  * plain-words command approvals (`approval:plain-words`, an opt-in that
@@ -374,7 +345,6 @@ export const AIDEN_REMOTE_BOT_NEEDS_YOU_CONTRACT_REVISION = 68 as const;
  * buttons and `canAllow` are unchanged, and closed revision-69 decoders never
  * see the two keys.
  */
-export const AIDEN_REMOTE_APPROVAL_PLAIN_WORDS_CONTRACT_REVISION = 69 as const;
 
 /**
  * Contract revision 70 (claimed when written as 66, then 68 and 69; re-claimed
@@ -549,6 +519,16 @@ export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 73 as const;
  */
 export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
 
+/**
+ * The current wire contract revision and single source of truth for this
+ * build. Per-revision constants are exported only while production code,
+ * fixtures, or clients read them; revisions whose named constants were removed
+ * as unread remain final wire revisions documented in the comment blocks above
+ * and in `docs/aiden-remote-api-v1.md`: 38 (web page extract recap), 40
+ * (hand-off notes), 41 (composer context pressure), 43 (hand-off on Mac), 44
+ * (image placement), 48 (workspace clone), 51 (no-workspace chats), 52 (inbox
+ * signals), and 69 (plain-words command approvals).
+ */
 export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION;
 
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
@@ -2527,11 +2507,6 @@ export function parseHostEnvelope(
   return { streamId, sequence, type, terminal: value.terminal, payload: value.payload };
 }
 
-export interface AidenSseFrame {
-  id: string;
-  data: unknown;
-}
-
 /**
  * JSON.parse keeps only the last occurrence of a duplicate object key. Scan
  * the raw JSON first so that no duplicate can hide an SSE envelope field.
@@ -2556,25 +2531,6 @@ export function parseAidenRemoteJson(serialized: string, label = "JSON data"): u
   }
   assertNoForbiddenWireKeys(parsed, label);
   return parsed;
-}
-
-export function parseAidenSseFrames(input: string): AidenSseFrame[] {
-  return input
-    .split(/\r?\n\r?\n/)
-    .filter(Boolean)
-    .map((frame) => {
-      if (Buffer.byteLength(frame, "utf8") > AIDEN_REMOTE_MAX_SSE_FRAME_BYTES) {
-        throw new Error("Aiden SSE frame exceeds the byte limit.");
-      }
-      let id: string | undefined;
-      const data: string[] = [];
-      for (const line of frame.split(/\r?\n/)) {
-        if (line.startsWith("id:")) id = line.slice(3).trim();
-        if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-      }
-      if (!id || data.length === 0) throw new Error("Malformed Aiden SSE frame.");
-      return { id, data: parseAidenRemoteJson(data.join("\n"), "SSE JSON data") };
-    });
 }
 
 // ---------------------------------------------------------------------------

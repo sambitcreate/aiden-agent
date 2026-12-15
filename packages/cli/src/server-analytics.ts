@@ -8,8 +8,10 @@
 
 import { randomUUID as nodeRandomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { release } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   ANALYTICS_BUILD_CONFIG,
   type AnalyticsBuildConfig,
@@ -42,8 +44,17 @@ import type {
   isSystemErrorCode,
   sanitizeException,
 } from "../../../main/services/analytics/analytics-sanitize.js";
-import { tryAcquireProcessLifetimeLock } from "../../../main/services/process-lifetime-lock.ts";
-import { atomicJson, cliLeaseHelperPath, leaseGuardPath } from "./state.ts";
+import {
+  tryAcquireProcessLifetimeLock,
+  tryAcquireProcessLifetimeLockAsync,
+} from "../../../main/services/process-lifetime-lock.ts";
+import {
+  atomicJson,
+  atomicJsonAsync,
+  cliLeaseHelperPath,
+  cliLeaseHelperPathAsync,
+  leaseGuardPath,
+} from "./state.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type ServerLaunch = AnalyticsEventProps<"server_started">["launch"];
@@ -132,6 +143,23 @@ export function readServerAnalyticsState(agentDir: string): AnalyticsState {
   }
 }
 
+export async function readServerAnalyticsStateAsync(agentDir: string): Promise<AnalyticsState> {
+  let text: string;
+  try {
+    text = await readFile(serverAnalyticsFile(agentDir), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? DEFAULT_ANALYTICS_STATE
+      : UNREADABLE_STATE;
+  }
+  try {
+    const raw = JSON.parse(text) as { enabled?: unknown } | null;
+    return typeof raw?.enabled === "boolean" ? parseAnalyticsState(raw) : UNREADABLE_STATE;
+  } catch {
+    return UNREADABLE_STATE;
+  }
+}
+
 const lockRetryClock = new Int32Array(new SharedArrayBuffer(4));
 
 /**
@@ -159,6 +187,30 @@ function withConsentLock<T>(agentDir: string, waitMs: number, work: () => T): T 
   }
 }
 
+/** Non-blocking consent lock for active server paths; retries with timer backoff. */
+async function withConsentLockAsync<T>(
+  agentDir: string,
+  waitMs: number,
+  work: () => T | Promise<T>,
+): Promise<T> {
+  const file = serverAnalyticsFile(agentDir);
+  const helper = await cliLeaseHelperPathAsync();
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const unlock = await tryAcquireProcessLifetimeLockAsync(leaseGuardPath(file), helper);
+    if (unlock) {
+      try {
+        return await work();
+      } finally {
+        await unlock();
+      }
+    }
+    if (Date.now() >= deadline)
+      throw new Error(`Another Aiden process is changing ${file}. Try again.`);
+    await delay(LOCK_RETRY_MS);
+  }
+}
+
 export function updateServerAnalyticsState(
   agentDir: string,
   mutate: (state: AnalyticsState) => AnalyticsState,
@@ -172,13 +224,44 @@ export function updateServerAnalyticsState(
   });
 }
 
-/** Runs `send` if consent holds. A lock that can't be had sends nothing. */
-function admitted<T>(agentDir: string, allowSend: SendGate, send: () => T): T | undefined {
+export async function updateServerAnalyticsStateAsync(
+  agentDir: string,
+  mutate: (state: AnalyticsState) => AnalyticsState,
+  waitMs = SERVER_LOCK_WAIT_MS,
+): Promise<AnalyticsState> {
+  return withConsentLockAsync(agentDir, waitMs, async () => {
+    const current = await readServerAnalyticsStateAsync(agentDir);
+    const next = mutate(current);
+    if (next !== current) await atomicJsonAsync(serverAnalyticsFile(agentDir), next);
+    return next;
+  });
+}
+
+/**
+ * Runs `send` if consent holds. Releases the lock before awaiting any returned
+ * promise, and never turns a failed request into a delivered one: only a lock
+ * that could not be had sends nothing, while the request's own rejection
+ * reaches the transport so the SDK keeps the batch for a retry.
+ */
+async function admittedAsync<T>(
+  agentDir: string,
+  allowSend: SendGate,
+  send: () => T,
+): Promise<Awaited<T> | undefined> {
+  let started: { value: T } | undefined;
   try {
-    return withConsentLock(agentDir, SERVER_LOCK_WAIT_MS, () => (allowSend() ? send() : undefined));
+    started = await withConsentLockAsync(agentDir, SERVER_LOCK_WAIT_MS, () => {
+      if (!allowSend()) return undefined;
+      const value = send();
+      // Releasing the lock awaits a close, so mark an immediately rejecting
+      // request as handled here; its rejection still reaches the transport.
+      void Promise.resolve(value).catch(() => undefined);
+      return { value };
+    });
   } catch {
     return undefined;
   }
+  return started ? await started.value : undefined;
 }
 
 export type ServerBlockReason = AnalyticsBlockReason | "ci";
@@ -216,7 +299,7 @@ export function serverTransportFactory(
               fetch: async (url, options) => {
                 // Answered here because the SDK prints a stack trace for a failed flush.
                 return (
-                  admitted(context.agentDir, allowSend, () => fetch(url, options)) ??
+                  (await admittedAsync(context.agentDir, allowSend, () => fetch(url, options))) ??
                   new Response("{}", { status: 200 })
                 );
               },
@@ -437,7 +520,7 @@ function createRun(
 
   async function activate(): Promise<void> {
     if (stopped) return;
-    const state = updateServerAnalyticsState(context.agentDir, (current) =>
+    const state = await updateServerAnalyticsStateAsync(context.agentDir, (current) =>
       ensureInstallId(current, context.randomUUID ?? nodeRandomUUID),
     );
     if (!state.enabled || !state.installId) {
