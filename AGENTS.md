@@ -26,11 +26,11 @@ Never wait on CI or comments inside your turn; push, enable auto-merge if asked,
 
 ## Tests
 
-Test behavior, not implementation: no tautologies, change detectors, or regression tests without a real behavioral gap. Prefer calling the real function, rendering, Playwright, and register-and-invoke over grepping production source. Add coverage for changed behavior and run the narrow suite first. Register new test files per the repo policy (`npm run test:ci-policy` checks it). Mobile contract changes are checked against both iOS and Android consumers. On a Mac, run window-opening tests in a Cua Space with `npm run test:e2e:space`, not on the host.
+Test behavior, not implementation: no tautologies, change detectors, or regression tests without a real behavioral gap. Prefer calling the real function, rendering, Playwright, and register-and-invoke over grepping production source. Add coverage for changed behavior and run the narrow suite first. Register new test files and standalone `*-smoke.*` scripts per the repo policy (`npm run test:ci-policy` checks registry lanes, `workflowScripts` `platforms`/`areas` scopes, and `macos`-lane placement for Darwin-divergent unit tests; run `npm run test:workflow-script-worker-smoke` after workflow sandbox changes). Mobile contract changes are checked against both iOS and Android consumers. On a Mac, run window-opening tests in a Cua Space with `npm run test:e2e:space`, not on the host.
 
 ## Checks
 
-Run `npm run verify:static` (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`; `npm run format` writes oxfmt fixes), plus the narrow `test:*` suite for the code you touched; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically.
+Run `npm run verify:static` (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`; `npm run format` writes oxfmt fixes), plus the narrow `test:*` suite for the code you touched; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically. For Android changes, `cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease :app:compileDebugAndroidTestKotlin` enforces zero Kotlin compiler warnings (`aidenAllWarningsAsErrors` defaults to `true`; bypass only temporarily with `-PaidenAllWarningsAsErrors=false`) and zero deterministic Android Lint warnings; `npm run test:ci-policy` pins the informational lint set and rejects baselines, `disable`, and `lintConfig`.
 
 ## Onboarding
 
