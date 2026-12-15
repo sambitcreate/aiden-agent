@@ -807,25 +807,20 @@ test("terminal chat snapshots reach cache before visual stream handoff awaits", 
     "const handleSend = React.useCallback(",
   );
   const done = between(generation, "onDone: async", "onError:");
-  assert.ok(
-    done.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      done.indexOf("await waitForStreamHandoff"),
-  );
+  const doneCacheIndex = done.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  assert.ok(doneCacheIndex >= 0 && doneCacheIndex < done.indexOf("await waitForStreamHandoff"));
   const error = generation.slice(generation.indexOf("onError:"));
-  assert.ok(
-    error.indexOf("qc.setQueryData(queryKeys.chat(chatId), updatedChat)") <
-      error.indexOf("await waitForStreamHandoff"),
-  );
+  const errorCacheIndex = error.indexOf("qc.setQueryData(queryKeys.chat(chatId), settledChat)");
+  assert.ok(errorCacheIndex >= 0 && errorCacheIndex < error.indexOf("await waitForStreamHandoff"));
 });
 
 test("a persisted provider failure replaces the transient stream error", () => {
   const pane = source("./chat-pane.tsx");
-  const terminal = between(
-    pane,
-    "onError: (message, partialContent, finalTimeline, updatedChat, finalReasoning) => {",
-    "messageTurnId,",
+  const terminal = between(pane, "onError: (", "messageTurnId,");
+  assert.match(
+    terminal,
+    /settlement\?\.message \?\? settledChat\?\.messages\[settledChat\.messages\.length - 1\]/u,
   );
-  assert.match(terminal, /updatedChat\?\.messages\[updatedChat\.messages\.length - 1\]/u);
   assert.match(terminal, /\.providerFailure/u);
   assert.match(terminal, /persistedFailure\s*\? null/u);
 });

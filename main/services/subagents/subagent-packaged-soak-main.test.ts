@@ -131,5 +131,5 @@ test("parent shutdown gives a child cleanup drain time to report before its oute
   );
   assert.match(llmClient, /async shutdown\(\): Promise<boolean>/u);
   assert.match(llmClient, /const activeSettled = await settleGenerationCleanup\(/u);
-  assert.match(llmClient, /return activeSettled && parentStateCleared;/u);
+  assert.match(llmClient, /return activeSettled && parentStateCleared && postTurnDrained;/u);
 });
