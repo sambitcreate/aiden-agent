@@ -61,6 +61,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Contract revision 64 (`chat:continue-in-new-chat`), read from the fixture every client shares. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AidenContinueInNewChatTest {
     private val fixture: JsonObject by lazy {
         val text = requireNotNull(javaClass.classLoader?.getResourceAsStream("contract.json")) { "contract.json" }

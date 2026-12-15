@@ -285,6 +285,24 @@ test("generation provenance requires an attended durable turn and names the mode
   });
   assert.equal(memoryProvenanceForGeneration(sourceChat, undefined, true), undefined);
   assert.equal(memoryProvenanceForGeneration(sourceChat, "turn-a", false), undefined);
+
+  const laterTurn = chat({
+    messages: [
+      { id: "message-old", role: "user", content: "Earlier turn", createdAt: 1 },
+      { id: "message-old-reply", role: "assistant", content: "Noted", createdAt: 2 },
+      { id: "message-current", role: "user", content: "Remember this one", createdAt: 3 },
+    ],
+  });
+  assert.deepEqual(memoryProvenanceForGeneration(laterTurn, "turn-b", true, "message-current"), {
+    kind: "model_proposal",
+    chatId: "chat-a",
+    turnId: "turn-b",
+    anchorMessageId: "message-current",
+  });
+  assert.equal(
+    memoryProvenanceForGeneration(laterTurn, "turn-b", true, "message-missing"),
+    undefined,
+  );
 });
 
 test("chat metadata projection includes visible transcript and artifact labels, never attachment bytes", () => {
