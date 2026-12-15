@@ -556,7 +556,10 @@
         "main/services/design-canvas/components/tsconfig-paths-core.test.ts",
         "main/services/design-canvas/components/component-snapshot-queue.test.ts",
         "main/services/models-dev-cache-core.test.ts",
-        "scripts/model-catalog-check-core.test.ts"
+        "scripts/model-catalog-check-core.test.ts",
+        "main/services/design-canvas/design-md/watcher.test.ts",
+        "main/services/design-canvas/app-server/app-page-files.test.ts",
+        "scripts/e2e-shutdown-diagnostics.test.mjs"
       ],
       "preserved": ["browser"]
     },
@@ -1091,7 +1094,9 @@
         "main/windows/bot-bubbles-window-core.test.ts",
         "main/windows/bot-bubbles-window-security.test.ts",
         "main/windows/bot-bubbles-overlay-access.test.ts",
-        "renderer/bot-bubbles-preload-channels.test.ts"
+        "renderer/bot-bubbles-preload-channels.test.ts",
+        "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
+        "main/services/subagents/subagent-worktree-include-linux.test.ts"
       ],
       "preserved": []
     },
@@ -1806,12 +1811,12 @@
         "scripts/worktree-file-io.test.mjs",
         "main/services/design-canvas/app-server/app-server-process.test.ts",
         "main/services/design-canvas/app-server/app-attach-process.test.ts",
-        "main/services/design-canvas/design-md/watcher.test.ts",
-        "main/services/design-canvas/app-server/app-page-files.test.ts",
-        "main/services/subagents/subagent-worktree-and-hybrid-approvals.test.ts",
-        "scripts/e2e-shutdown-diagnostics.test.mjs",
         "main/services/download-quarantine.test.ts",
-        "main/services/subagents/subagent-run-store-io.test.ts"
+        "main/services/subagents/subagent-run-store-io.test.ts",
+        "main/services/design-canvas/design-md/watcher-darwin.test.ts",
+        "main/services/design-canvas/app-server/app-page-files-darwin.test.ts",
+        "main/services/subagents/subagent-worktree-include-darwin.test.ts",
+        "scripts/e2e-shutdown-diagnostics-darwin.test.mjs"
       ],
       "preserved": [
         "terminal-coverage",
@@ -2129,6 +2134,10 @@
       "reason": "Linux secure-storage backend selection contract verified by test:linux-contracts."
     },
     {
+      "file": "main/services/workspace-files-recovery-linux.test.ts",
+      "reason": "Linux recovery descriptor inspection contract verified by test:linux-contracts."
+    },
+    {
       "file": "main/windows/main-window-options.test.ts",
       "reason": "Linux main window options contract verified by test:linux-contracts."
     },
@@ -2193,6 +2202,7 @@
       "reason": "Linux package verification contract verified by test:linux-contracts."
     }
   ],
+  "darwinDivergentUnitAllowlist": [],
   "manual": [
     {
       "file": "main/services/create-images/run-ledger.perf.test.ts",

@@ -1,19 +1,24 @@
-/* global URL */
-
 import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { isDarwinDivergentUnitTest, unitTestHasDarwinPlatformBranch } from "./ci-related-tests.mjs";
+import { AREA_NAMES } from "./ci-changes.mjs";
+import { PROJECT_ROOT } from "./ci-project-root.mjs";
+import {
+  isDarwinDivergentUnitTest,
+  unitTestHasDarwinPlatformBranch,
+  unitTestHasLinuxPlatformBranch,
+} from "./ci-related-tests.mjs";
 
-export const PROJECT_ROOT = fileURLToPath(new URL("../", import.meta.url));
+export { PROJECT_ROOT };
 const PACKAGE_JSON_PATH = path.join(PROJECT_ROOT, "package.json");
 const REGISTRY_JSON_PATH = path.join(PROJECT_ROOT, "scripts/ci-test-registry.json");
 const WORKFLOWS_PATH = path.join(PROJECT_ROOT, ".github/workflows");
 const TEST_FILE_PATTERN = /\.test\.(?:cjs|mjs|js|ts|tsx)$/u;
 const SMOKE_SCRIPT_PATTERN = /-smoke\.(?:cjs|mjs|js|ts|tsx)$/u;
 const VALID_WORKFLOW_PLATFORMS = new Set(["darwin", "linux"]);
+// `mac-e2e` is a ci.yml change output; `release` is the release workflow gate.
+const VALID_WORKFLOW_AREAS = new Set([...AREA_NAMES, "mac-e2e", "release"]);
 // Every test file under these roots must run in CI or be allowlisted as manual.
 // packages/cli/tests, native/*/Package.swift, and ios/AidenOnTheGoUITests are
 // audited by their dedicated manifest parsers below; tests/ holds Playwright specs.
@@ -1800,10 +1805,10 @@ function extractNpmRunScriptName(tokens) {
   return scriptName;
 }
 
-function runnerLabelToPlatform(runner) {
+export function runnerLabelToPlatform(runner) {
   if (typeof runner !== "string") return null;
   const trimmed = runner.trim().toLowerCase();
-  if (trimmed.startsWith("macos-")) return "darwin";
+  if (trimmed.startsWith("macos-") || trimmed.startsWith("xcode-")) return "darwin";
   if (trimmed.startsWith("ubuntu-") || trimmed.startsWith("linux")) return "linux";
   return null;
 }
@@ -1852,9 +1857,9 @@ function extractInvocationAreas(parsedDoc, job, step) {
   }
   if (areas.size === 0) {
     const workflowName = String(parsedDoc?.name ?? "").trim();
-    if (/\bRELEASES_ENABLED\b/u.test(combinedIf) || workflowName === "Release") {
+    if (/\bRELEASES_ENABLED\b/u.test(combinedIf) || workflowName === "Release desktop") {
       areas.add("release");
-    } else if (workflowName === "Linux installers") {
+    } else if (workflowName === "Build Linux installers") {
       areas.add("linux");
     } else if (workflowName === "Build keyed server bundle") {
       areas.add("cli");
@@ -1870,6 +1875,9 @@ function collectInvokedWorkflowNpmScripts(workflowDocs) {
   for (const parsed of workflowDocs) {
     for (const job of Object.values(parsed?.jobs ?? {})) {
       if (isSkippedWorkflowCondition(job?.if) || isContinueOnErrorEnabled(job)) continue;
+      // Platform inference is job-wide: a step gated on runner.os still inherits
+      // every platform from its job. No workflowScript runs from such a step;
+      // narrow per step if one is added.
       const jobPlatforms = extractJobPlatforms(job);
       for (const step of job?.steps ?? []) {
         if (isSkippedWorkflowCondition(step?.if) || isContinueOnErrorEnabled(step)) continue;
@@ -1990,7 +1998,7 @@ function collectWorkflowScriptCoverage(
     }
     const declaredAreas = new Set();
     for (const area of entry.areas) {
-      if (typeof area !== "string" || area.trim().length === 0) {
+      if (typeof area !== "string" || !VALID_WORKFLOW_AREAS.has(area)) {
         throw new Error(
           `Workflow script ${entry.script} declares invalid area: ${JSON.stringify(area)}`,
         );
@@ -2107,6 +2115,7 @@ function collectWorkflowScriptCoverage(
     entriesByScript,
     visitedScripts: visited,
     files,
+    filesByScript,
     scriptsByFile,
     segmentsByScript,
   };
@@ -2993,7 +3002,7 @@ function validateRootManifestScripts({
   };
 }
 
-function manualTestFiles(registry, root = PROJECT_ROOT) {
+export function manualTestFiles(registry, root = PROJECT_ROOT) {
   const files = new Set();
   for (const entry of registry.manual ?? []) {
     if (!entry || typeof entry.file !== "string" || typeof entry.reason !== "string") {
@@ -3075,6 +3084,49 @@ function validateLinuxOnlyTestFiles({ registry, sourceFiles, workflowCoverage, r
   }
 
   return [...declared].sort();
+}
+
+function validateDarwinDivergentUnitAllowlist({ registry, root, readFile }) {
+  const entries = registry.darwinDivergentUnitAllowlist ?? [];
+  if (!Array.isArray(entries)) {
+    throw new Error("darwinDivergentUnitAllowlist must be an array");
+  }
+  const nonMacLaneFiles = new Set(
+    (registry.lanes ?? [])
+      .filter((lane) => lane.name !== "macos")
+      .flatMap((lane) => lane.files ?? []),
+  );
+  const allowed = new Set();
+  for (const entry of entries) {
+    if (
+      !entry ||
+      typeof entry.file !== "string" ||
+      typeof entry.reason !== "string" ||
+      entry.reason.trim().length === 0
+    ) {
+      throw new Error("Every darwinDivergentUnitAllowlist entry needs a file and reason");
+    }
+    if (allowed.has(entry.file)) {
+      throw new Error(`Duplicate darwinDivergentUnitAllowlist entry: ${entry.file}`);
+    }
+    if (!TEST_FILE_PATTERN.test(entry.file) || !existsSync(path.join(root, entry.file))) {
+      throw new Error(
+        `darwinDivergentUnitAllowlist references a missing or unsupported test file: ${entry.file}`,
+      );
+    }
+    if (!nonMacLaneFiles.has(entry.file)) {
+      throw new Error(
+        `darwinDivergentUnitAllowlist references a file not assigned to a non-macos unit lane: ${entry.file}`,
+      );
+    }
+    if (!isDarwinDivergentUnitTest(entry.file, { readFile })) {
+      throw new Error(
+        `darwinDivergentUnitAllowlist names a file that is not Darwin-divergent: ${entry.file}`,
+      );
+    }
+    allowed.add(entry.file);
+  }
+  return allowed;
 }
 
 export function validateRegistry({
@@ -3228,11 +3280,11 @@ export function validateRegistry({
       ? undefined
       : (relativePath) => readFileSync(path.join(root, relativePath), "utf8"));
 
-  const darwinDivergentAllowlist = new Set(
-    (registry.darwinDivergentUnitAllowlist ?? []).map((entry) =>
-      typeof entry === "string" ? entry : entry.file,
-    ),
-  );
+  const darwinDivergentAllowlist = validateDarwinDivergentUnitAllowlist({
+    registry,
+    root,
+    readFile: rootReadFile,
+  });
   const misplacedDarwinUnitFiles = [];
   for (const lane of registry.lanes ?? []) {
     if (lane.name === "macos") continue;
@@ -3246,6 +3298,29 @@ export function validateRegistry({
   if (misplacedDarwinUnitFiles.length > 0) {
     throw new Error(
       `Darwin-divergent unit test files must belong to the "macos" lane: ${JSON.stringify(misplacedDarwinUnitFiles.sort())}`,
+    );
+  }
+
+  // A macos-lane file may still assert linux behavior; keep those assertions
+  // running on Linux through a linux-platform workflowScript.
+  const linuxWorkflowFiles = new Set();
+  for (const entry of workflowCoverage.entriesByScript.values()) {
+    if (!entry.platforms.includes("linux")) continue;
+    for (const file of workflowCoverage.filesByScript.get(entry.script) ?? []) {
+      linuxWorkflowFiles.add(file);
+    }
+  }
+  const macosLane = (registry.lanes ?? []).find((lane) => lane.name === "macos");
+  const droppedLinuxBranchFiles = [];
+  for (const file of macosLane?.files ?? []) {
+    if (!TEST_FILE_PATTERN.test(file) || linuxWorkflowFiles.has(file)) continue;
+    if (unitTestHasLinuxPlatformBranch(file, { readFile: rootReadFile })) {
+      droppedLinuxBranchFiles.push(file);
+    }
+  }
+  if (droppedLinuxBranchFiles.length > 0) {
+    throw new Error(
+      `macos-lane test files with Linux-only branches must also run on Linux via a linux-platform workflowScript or split the platform cases: ${JSON.stringify(droppedLinuxBranchFiles.sort())}`,
     );
   }
 
@@ -3298,6 +3373,7 @@ export function validateRegistry({
     sourceFiles: [...sourceFiles].sort(),
     workflowFiles: [...workflowFiles].sort(),
     smokeScripts: [...discoveredSmokeScripts].sort(),
+    darwinDivergentUnitAllowlist: [...darwinDivergentAllowlist].sort(),
     linuxOnlyTestFiles,
     manualFiles: [...manualFiles].sort(),
     manualScripts: rootScripts.manualScripts,

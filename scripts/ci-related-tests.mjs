@@ -3,7 +3,7 @@ import path from "node:path";
 import { E2E_SHARD_COUNT, FILE_SECONDS } from "./ci-e2e-shards.mjs";
 import { DEFAULT_SPEC_SECONDS, specWeight } from "./ci-e2e-timings.mjs";
 import { isSafeDocumentationPath } from "./ci-changes.mjs";
-import { PROJECT_ROOT } from "./ci-test-registry.mjs";
+import { PROJECT_ROOT } from "./ci-project-root.mjs";
 
 export const MACOS_E2E_SHARD_BUDGET_SECONDS = 900;
 const E2E_WIRING_HUBS = new Set(["main/handlers/index.ts", "renderer/lib/ipc.ts"]);
@@ -1254,6 +1254,105 @@ export function unitTestHasDarwinPlatformBranch(testFile, { readFile } = {}) {
   if (unitSourceHasDarwinDivergence(source)) return true;
   const text = stripComments(source);
   return /\bprocess\.platform\s*(?:===|!==|==|!=)\s*["'`]darwin["'`]|["'`]darwin["'`]\s*(?:===|!==|==|!=)\s*process\.platform\b/u.test(
+    text,
+  );
+}
+
+function unitSourceHasLinuxPlatformBranch(source) {
+  const text = stripComments(String(source ?? ""));
+  const stringRanges = collectStringRanges(text);
+  const linuxEnv = { platform: "linux", hostEnv: {} };
+  linuxEnv.bindings = collectPlatformBindings(text, linuxEnv);
+  const darwinEnv = { platform: "darwin", hostEnv: {} };
+  darwinEnv.bindings = collectPlatformBindings(text, darwinEnv);
+
+  // 1. Node test options `{ skip: <expr> }` that skip on darwin while running on linux.
+  for (const match of text.matchAll(/\bskip\s*:/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    let cursor = skipSpace(text, match.index + match[0].length);
+    const start = cursor;
+    let depth = 0;
+    while (cursor < text.length) {
+      const ch = text[cursor];
+      if (ch === '"' || ch === "'" || ch === "`") {
+        cursor = skipStringLiteral(text, cursor);
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") {
+        depth += 1;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (ch === "," && depth === 0) {
+        break;
+      }
+      cursor += 1;
+    }
+    const skipExpr = text.slice(start, cursor).trim();
+    if (!skipExpr) continue;
+    const onLinux = asTruthiness(evaluatePlatformExpr(skipExpr, linuxEnv));
+    const onDarwin = asTruthiness(evaluatePlatformExpr(skipExpr, darwinEnv));
+    if (onDarwin === true && onLinux !== true) return true;
+  }
+
+  // 2. `if (...)` branches that assert on linux or in the non-darwin else branch.
+  for (const match of text.matchAll(/\bif\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const before = text[match.index - 1] ?? "";
+    if (/[\w$.]/u.test(before)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const condExpr = text.slice(openParen + 1, closeParen);
+    const { bodyText, hasElse, elseBodyText } = extractIfBranch(text, closeParen);
+    const onLinux = evaluatePlatformExpr(condExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(condExpr, darwinEnv);
+    if (typeof onLinux !== "boolean" || typeof onDarwin !== "boolean" || onLinux === onDarwin) {
+      continue;
+    }
+    if (onLinux === true && onDarwin === false) {
+      if (branchHasTestEffect(bodyText)) {
+        return true;
+      }
+      continue;
+    }
+    if (onLinux === false && onDarwin === true) {
+      if (hasElse && branchHasTestEffect(elseBodyText)) {
+        return true;
+      }
+    }
+  }
+
+  // 3. Spreads that omit items on darwin while keeping them on linux.
+  for (const match of text.matchAll(/\.\.\.\s*\(/gu)) {
+    if (isInsideRanges(match.index, stringRanges)) continue;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatchingDelimiter(text, openParen);
+    if (closeParen === -1) continue;
+    const spreadExpr = text.slice(openParen + 1, closeParen);
+    const onLinux = evaluatePlatformExpr(spreadExpr, linuxEnv);
+    const onDarwin = evaluatePlatformExpr(spreadExpr, darwinEnv);
+    if (
+      onDarwin?.emptyCollection === true &&
+      onLinux !== UNKNOWN &&
+      onLinux?.emptyCollection !== true
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function unitTestHasLinuxPlatformBranch(testFile, { readFile } = {}) {
+  const normalized = posix(testFile);
+  const source = readSpecText(normalized, readFile);
+  if (source === null) return false;
+  if (unitSourceHasLinuxPlatformBranch(source)) return true;
+  const text = stripComments(source);
+  return /\bprocess\.platform\s*(?:===|!==|==|!=)\s*["'`]linux["'`]|["'`]linux["'`]\s*(?:===|!==|==|!=)\s*process\.platform\b/u.test(
     text,
   );
 }

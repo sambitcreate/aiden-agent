@@ -16,6 +16,8 @@ import {
   isDarwinDivergentE2ESpec,
   isDarwinDivergentUnitTest,
   readE2ESpecMap,
+  unitTestHasDarwinPlatformBranch,
+  unitTestHasLinuxPlatformBranch,
 } from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import {
@@ -1283,10 +1285,16 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
 
 test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Darwin-divergent unit tests", () => {
   const registry = readRegistry();
+  const allowlist = new Set(
+    (registry.darwinDivergentUnitAllowlist ?? []).map((entry) => entry.file),
+  );
+  const validation = validateRegistry();
+  assert.deepEqual(validation.darwinDivergentUnitAllowlist, [...allowlist].sort());
   const nonMacLanes = registry.lanes.filter((lane) => lane.name !== "macos");
   const misplaced = [];
   for (const lane of nonMacLanes) {
     for (const file of lane.files) {
+      if (allowlist.has(file)) continue;
       if (isDarwinDivergentUnitTest(file)) {
         misplaced.push(`${lane.name}:${file}`);
       }
@@ -1311,6 +1319,12 @@ test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Da
       'import test from "node:test";\ntest("x", { skip: process.platform !== "linux" }, () => {});\n',
     "main/services/env-cleanup.test.ts":
       'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") delete env.__CF_USER_TEXT_ENCODING; });\n',
+    "main/services/darwin-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const noun = process.platform === "darwin" ? "Mac" : "computer"; assert.ok(noun); });\n',
+    "main/services/darwin-else.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } else { throw new Error("linux"); } });\n',
+    "main/services/linux-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const kind = process.platform === "linux" ? "a" : "b"; assert.ok(kind); });\n',
   };
   const readSyntheticUnit = (file) => {
     if (file in syntheticUnitFiles) return syntheticUnitFiles[file];
@@ -1342,6 +1356,44 @@ test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Da
   );
   assert.equal(
     isDarwinDivergentUnitTest("main/services/env-cleanup.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  // The bare-comparison detector catches runtime-only platform branches without
+  // flagging them as Darwin-divergent unit tests.
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    unitTestHasDarwinPlatformBranch("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-else.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-label.test.ts", {
       readFile: readSyntheticUnit,
     }),
     false,

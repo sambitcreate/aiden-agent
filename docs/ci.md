@@ -140,8 +140,19 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   When you add a test that only does its work on macOS, put its file in `macos`:
   `validateRegistry()` and `npm run test:ci-policy` fail closed if any file in
   `core-git`, `runtime-subagents`, or `renderer-other` skips off `darwin`,
-  skips on case-sensitive filesystems (`caseInsensitive`), or branches
-  assertions on `process.platform === "darwin"`.
+  skips on case-sensitive filesystems (`caseInsensitive`), or puts Darwin-only
+  assertions inside an `if (process.platform === "darwin")` branch; a bare
+  runtime comparison that renders the same assertion on both platforms (for
+  example `process.platform === "darwin" ? "Mac" : "computer"`) is reported by
+  `unitTestHasDarwinPlatformBranch()` but is not Darwin-divergent by itself.
+  The rule is file-granular, so a file that also has Linux-only assertions must
+  either keep those cases in a Linux lane (split the Darwin cases into a
+  separate `*-darwin.test.ts` file) or also run on Linux through a
+  linux-platform `workflowScripts` entry; `validateRegistry()` fails closed if
+  a `macos`-lane file with a Linux-only branch has no Linux run. Deliberate
+  exceptions belong in `darwinDivergentUnitAllowlist` with a `file` and
+  `reason`; entries are validated and fail closed when missing, duplicated,
+  outside a non-macos lane, or no longer Darwin-divergent.
 - Every ordinary file in
   the `pretest:serial`/`test:serial` graph belongs to exactly one lane. New files
   require explicit assignment; unknown shell commands, environment changes, test
@@ -158,9 +169,12 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     executed unconditionally in a blocking workflow job and step whose
     `continue-on-error` is absent or statically `false`, annotated with
     `platforms` and `areas` verified against parsed workflow `runs-on` and `if`
-    gates), or from the `manual` allowlist with a reason; every file covered
-    only by Linux-gated `workflowScripts` must avoid `darwin` platform branches
-    and appear in `linuxOnlyTestFiles` with a reason; every root
+    gates and limited to known change areas plus `mac-e2e` and `release`), or
+    from the `manual` allowlist with a reason; every Darwin-divergent unit test
+    file must belong to `lanes.macos` unless listed in
+    `darwinDivergentUnitAllowlist` with a reason; every file covered only by
+    Linux-gated `workflowScripts` must avoid `darwin` platform branches and
+    appear in `linuxOnlyTestFiles` with a reason; every root
     `package.json` `test:*` script and `build:native` must be covered by the
     serial graph, `workflowScripts`, a covered local alias, or `manualScripts`.
   - **Swift packages (`native/*/Package.swift`)**: every `.target`,
@@ -189,9 +203,10 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
     `npm run cli:dist` and `npm pack ./packages/cli`.
     Every allowlist (`manual`, `manualScripts`, `linuxOnlyTestFiles`,
-    `manualSwiftTargets`, `manualIosUiTests`) fails closed on stale entries
-    whenever CI begins executing a previously manual or Linux-only target. Prerequisite and preserved ids must be unique, so
-    the runner schedules each build once.
+    `darwinDivergentUnitAllowlist`, `manualSwiftTargets`, `manualIosUiTests`)
+    fails closed on stale entries whenever CI begins executing a previously
+    manual, Linux-only, or Darwin-divergent target. Prerequisite and preserved
+    ids must be unique, so the runner schedules each build once.
 - `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
   concurrently, then the four lanes concurrently with prefixed output (sharing
   one machine-sized pool of Node test workers), then the preserved commands.
