@@ -4,7 +4,6 @@
 
 import { createRequire } from "node:module";
 import { createSileroRegionDetector, loadSherpa, speechEngine } from "./local-speech-engine.js";
-import { decodeOggOpusToPcm16k } from "./local-speech-opus.js";
 import {
   createTranscribeCppEngine,
   transcribeCppPackage,
@@ -43,7 +42,6 @@ const handle = createLocalSpeechMessageHandler(
       detectRegions: createSileroRegionDetector(loadSherpa),
     }),
   ),
-  { decodeOggOpus: decodeOggOpusToPcm16k },
 );
 
 const parentPort = (

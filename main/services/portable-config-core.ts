@@ -577,38 +577,6 @@ function normalizeLegacySkills(value: unknown): Skill[] {
   return Array.isArray(value) ? uniqueById(value.filter(isSkill)) : [];
 }
 
-function normalizeTelegramProfiles(value: unknown): AppSettings["telegramProfiles"] {
-  if (!isRecord(value)) return undefined;
-  const result: NonNullable<AppSettings["telegramProfiles"]> = {};
-  for (const [name, raw] of Object.entries(value).slice(0, 16)) {
-    if (
-      !/^[a-z0-9]{1,32}$/u.test(name) ||
-      ["default", "main", "active"].includes(name) ||
-      !isRecord(raw)
-    )
-      continue;
-    const profile: NonNullable<AppSettings["telegramProfiles"]>[string] = {};
-    if (typeof raw.enabled === "boolean") profile.enabled = raw.enabled;
-    if (Number.isSafeInteger(raw.allowedUserId))
-      profile.allowedUserId = raw.allowedUserId as number;
-    if (typeof raw.providerId === "string" && raw.providerId.length <= 256)
-      profile.providerId = raw.providerId;
-    if (typeof raw.model === "string" && raw.model.length <= 256) profile.model = raw.model;
-    if (isGenerationThinkingLevel(raw.thinkingLevel)) profile.thinkingLevel = raw.thinkingLevel;
-    if (typeof raw.draftPreviews === "boolean") profile.draftPreviews = raw.draftPreviews;
-    if (["quiet", "thinking", "tools", "verbose"].includes(String(raw.activity)))
-      profile.activity = raw.activity as NonNullable<typeof profile.activity>;
-    if (raw.rendering === "rich" || raw.rendering === "html") profile.rendering = raw.rendering;
-    if (["hidden", "mirror", "always"].includes(String(raw.voiceMode)))
-      profile.voiceMode = raw.voiceMode as NonNullable<typeof profile.voiceMode>;
-    if (typeof raw.workspaceId === "string" && raw.workspaceId.length <= 256)
-      profile.workspaceId = raw.workspaceId;
-    if (typeof raw.threadedMode === "boolean") profile.threadedMode = raw.threadedMode;
-    result[name] = profile;
-  }
-  return result;
-}
-
 /** Gemini usage scope is the sole authority for the Google policy gate. */
 function normalizedSettingsVisibility(settings: {
   hiddenModelsByProvider?: unknown;
@@ -630,9 +598,25 @@ type ModelPreferenceFields = {
  * Settings keys of retired features. Pre-1.0 nothing migrates them: they are
  * dropped whenever settings.json is read, so the next save leaves them out.
  * `modelPadPlacements` and `modelPadMetric` belonged to the Model Pad, which
- * the Agent Slider replaced.
+ * the Agent Slider replaced; the `telegram*` keys to the Telegram bridge.
  */
-const RETIRED_SETTINGS_KEYS = ["modelPadPlacements", "modelPadMetric"] as const;
+const RETIRED_SETTINGS_KEYS = [
+  "modelPadPlacements",
+  "modelPadMetric",
+  "telegramEnabled",
+  "telegramAllowedUserId",
+  "telegramProviderId",
+  "telegramModel",
+  "telegramThinkingLevel",
+  "telegramDraftPreviews",
+  "telegramActivity",
+  "telegramRendering",
+  "telegramVoiceMode",
+  "telegramWorkspaceId",
+  "telegramProfiles",
+  "telegramActiveProfile",
+  "telegramThreadedMode",
+] as const;
 
 /**
  * Model-list pins and recent models: invalid entries are dropped, wrong
@@ -696,17 +680,12 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
     "dictationAccelerator",
     "scheduledDefaultTimezone",
     "profileName",
-    "telegramProviderId",
-    "telegramModel",
     "compactionEngine",
-    "telegramWorkspaceId",
-    "telegramActiveProfile",
   ] as const) {
     keepString(key);
   }
   for (const key of [
     "exaEnabled",
-    "telegramEnabled",
     "shortcutEnabled",
     "dictationEnabled",
     "dictationHoldToTalk",
@@ -736,13 +715,9 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
     "scheduledDefaultNotify",
     "chatCheckBacks",
     "keepAwakeWhileWorking",
-    "telegramDraftPreviews",
-    "telegramThreadedMode",
   ] as const) {
     keepBoolean(key);
   }
-  if (!Number.isSafeInteger(settings.telegramAllowedUserId))
-    delete normalized.telegramAllowedUserId;
   const quickChatDefaultPersistence = parseQuickChatDefaultPersistence(
     settings.quickChatDefaultPersistence,
   );
@@ -751,17 +726,6 @@ function normalizeSettingsShape(value: unknown): SettingsShape {
   } else {
     delete normalized.quickChatDefaultPersistence;
   }
-  if (!isGenerationThinkingLevel(settings.telegramThinkingLevel))
-    delete normalized.telegramThinkingLevel;
-  if (!["quiet", "thinking", "tools", "verbose"].includes(String(settings.telegramActivity)))
-    delete normalized.telegramActivity;
-  if (settings.telegramRendering !== "rich" && settings.telegramRendering !== "html")
-    delete normalized.telegramRendering;
-  if (!["hidden", "mirror", "always"].includes(String(settings.telegramVoiceMode)))
-    delete normalized.telegramVoiceMode;
-  const telegramProfiles = normalizeTelegramProfiles(settings.telegramProfiles);
-  if (telegramProfiles) normalized.telegramProfiles = telegramProfiles;
-  else delete normalized.telegramProfiles;
   for (const key of [
     "voiceProvider",
     "geminiUsageScope",
@@ -916,9 +880,6 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
   retainKnownValue("chatTitleProviderId", ["automatic", "apple-foundation-models", "chat-model"]);
   retainKnownValue("scheduledDefaultMode", ["llm", "script"]);
   retainKnownValue("scheduledDefaultPermission", ["read-only", "full"]);
-  retainKnownValue("telegramActivity", ["quiet", "thinking", "tools", "verbose"]);
-  retainKnownValue("telegramRendering", ["rich", "html"]);
-  retainKnownValue("telegramVoiceMode", ["hidden", "mirror", "always"]);
   retainKnownValue("dictationActivationMode", ["toggle", "hold", "hybrid"]);
   retainKnownValue("dictationLinuxPasteMethod", DICTATION_LINUX_PASTE_METHODS);
   retainKnownValue("dictationHistoryRetention", DICTATION_HISTORY_RETENTIONS);
@@ -940,12 +901,6 @@ export function runtimeSettingsFrom(settings: AppSettings): AppSettings {
     if (voiceLanguage) runtime.voiceLanguage = voiceLanguage;
     else delete runtime.voiceLanguage;
   }
-  if (!Number.isSafeInteger(settings.telegramAllowedUserId)) delete runtime.telegramAllowedUserId;
-  if (!isGenerationThinkingLevel(settings.telegramThinkingLevel))
-    delete runtime.telegramThinkingLevel;
-  const telegramProfiles = normalizeTelegramProfiles(settings.telegramProfiles);
-  if (telegramProfiles) runtime.telegramProfiles = telegramProfiles;
-  else delete runtime.telegramProfiles;
   if (settings.assistant !== undefined) {
     runtime.assistant = runtimeAssistantSettings(settings);
   }
