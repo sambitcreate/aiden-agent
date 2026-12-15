@@ -1157,18 +1157,6 @@ class AidenRemoteClient(
         botScope = AidenBotPrivateResponseScope.ChatProjection
     ) { bytes -> decode(bytes) }
 
-    suspend fun updateChat(
-        id: String,
-        revision: String,
-        title: String
-    ): AidenChat = executeRequest(
-        "/chats/$id",
-        method = "PATCH",
-        ifMatchRevision = revision,
-        bodyJson = json.encodeToString(ChatUpdateRequest(title = title)),
-        botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes -> decode(bytes) }
-
     suspend fun removeChat(id: String, revision: String) =
         executeRequest<Unit>(
             "/chats/$id",
@@ -1246,20 +1234,6 @@ class AidenRemoteClient(
             snoozedUntil = result.snoozedUntil
         )
     }
-
-    suspend fun moveChat(
-        id: String,
-        revision: String,
-        workspaceId: String,
-        idempotencyKey: UUID = UUID.randomUUID()
-    ): AidenChat = executeRequest(
-        "/chats/$id/move",
-        method = "POST",
-        ifMatchRevision = revision,
-        idempotencyKey = idempotencyKey,
-        bodyJson = json.encodeToString(ChatMoveRequest(workspaceId = workspaceId)),
-        botScope = AidenBotPrivateResponseScope.ChatProjection
-    ) { bytes -> decode(bytes) }
 
     /**
      * Revision 53 (`chat:new-worktree`, with `git:write`): the Mac makes a worktree named from
@@ -1781,7 +1755,7 @@ class AidenRemoteClient(
         onOpen = onOpen
     )
 
-    // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
+    // --- Contract revision 24: runs started on the Mac or by the scheduler ---
 
     /** Revision 73 (`runs:prompt-snapshot`): direct pending approval/question snapshot for a chat's active run. */
     suspend fun currentRunPendingPrompt(chatId: String): AidenCurrentRunPrompt {
@@ -3061,10 +3035,6 @@ class AidenRemoteClient(
         AidenScheduledTaskValidation.tasks(resp.tasks)
     }
 
-    suspend fun scheduledTask(id: String): AidenScheduledTask = executeRequest("/scheduled-tasks/$id") { bytes ->
-        decodeScheduledTask(bytes)
-    }
-
     suspend fun removeScheduledTask(id: String, revision: String) =
         executeRequest<Unit>(
             "/scheduled-tasks/$id",
@@ -3233,8 +3203,6 @@ class AidenRemoteClient(
         }
     }
 
-    suspend fun fileIndex(workspaceId: String): AidenWorkspaceFileIndex = workspaceFiles(workspaceId)
-
     suspend fun workspaceFile(workspaceId: String, fileId: String): AidenWorkspaceFileDocument = executeRequest(
         "/workspaces/$workspaceId/files/$fileId"
     ) { bytes ->
@@ -3334,26 +3302,6 @@ class AidenRemoteClient(
         val result = json.decodeFromString(AidenGitResultWire, String(bytes, Charsets.UTF_8))
         AidenWorkspaceEnvironmentValidation.validated(result)
     }
-
-    suspend fun gitCommit(
-        workspaceId: String,
-        snapshotId: String,
-        message: String,
-        scope: String
-    ): AidenGitResult = commitGit(
-        workspaceId = workspaceId,
-        snapshotId = snapshotId,
-        message = message,
-        stagedOnly = scope == "staged-reviewed"
-    )
-
-    suspend fun gitCommit(
-        workspaceId: String,
-        snapshotId: String,
-        message: String,
-        stagedOnly: Boolean,
-        idempotencyKey: UUID = UUID.randomUUID()
-    ): AidenGitResult = commitGit(workspaceId, snapshotId, message, stagedOnly, idempotencyKey)
 
     suspend fun gitPushCapability(workspaceId: String): AidenGitResult = executeRequest(
         "/workspaces/$workspaceId/git/push-capability"
@@ -3579,9 +3527,6 @@ class AidenRemoteClient(
     )
 
     @Serializable
-    private data class ChatUpdateRequest(val title: String)
-
-    @Serializable
     private data class ChatTriageResponse(
         val chatId: String,
         val revision: Int,
@@ -3615,12 +3560,6 @@ class AidenRemoteClient(
 
     @Serializable
     private data class ChatNewWorktreeRequest(val text: String)
-
-    @Serializable
-    private data class ChatMoveRequest(
-        val workspaceId: String,
-        val confirmedForeground: Boolean = true
-    )
 
     @Serializable
     private data class ScheduledTaskListResponse(val tasks: List<AidenScheduledTask>)

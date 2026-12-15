@@ -491,8 +491,6 @@ test("ordinary desktop chat policy admits warming but remote and background acco
     { owner: { id: 17, kind: "remote" as const, isDestroyed: () => false } },
     { usageSource: "scheduled" as const },
     { usageSource: "subagent" as const },
-    { usageSource: "telegram" as const },
-    { interactionSurface: "telegram" as const },
     { mode: "assistant-automation" as const },
   ])
     assert.equal(canWarmForegroundChat({ ...policy, ...excluded }), false);

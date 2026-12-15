@@ -203,14 +203,14 @@ struct AidenServer: Codable, Equatable, Sendable {
     static let chatAgentInterruptFeature = "chat-agent-interrupt-v1"
     static let chatReadStateFeature = "chat-read-state-v1"
     /// `POST /chats/{chatId}/triage` (Pin, Done, Snooze). Announced to phones
-    /// since the host's `AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION`.
+    /// since contract revision 52.
     static let chatTriageFeature = "chat-triage-v1"
     static let chatMessagesWindowFeature = "chat-messages-window-v1"
     static let chatMessagesWindowMetadataFeature = "chat-messages-window-metadata-v1"
     static let chatForkFeature = "chat-fork-v1"
     static let chatForkSummaryFeature = "chat-fork-summary-v1"
     /// Contract revision 24: phones may observe and control runs started on
-    /// the Mac, in Telegram or by the scheduler.
+    /// the Mac or by the scheduler.
     static let phoneRunControlFeature = "phone-run-control-v1"
     /// Contract revision 25: phones may view and control the Mac's shared
     /// iOS Simulators after negotiating `simulators:mobile`.

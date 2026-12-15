@@ -36,26 +36,6 @@ Because both `executing` and `unknown` serialize as `in_flight` with `expiresAt:
 4. **Pre-effect and receipt-backed retries:** Both `AidenOperationNotExecutedError` (nothing committed) and `AidenOperationReplaySafeRetryError` (the underlying action keeps its own durable exact receipt, used by `main/services/aiden-remote-bot-session.ts`) delete the ledger entry and rethrow `cause`. If saving that deletion fails, the caller still receives `409 idempotency_in_flight` and disk retains the admission.
 5. **Peer hosts:** On the desktop peer client (`main/handlers/peer-host-live.ts`, `renderer/lib/hosts/remote-host-adapter.ts`), a host's `409 idempotency_in_flight` (or lost/ambiguous answer) maps to `outcome_unknown`, keeping the send unresolved under its idempotency key rather than retrying blindly.
 
-## Telegram Bot reply outbox (`BOT_REPLY_ROW_TRANSITIONS`)
-
-Owner: `main/services/telegram/bot-reply-outbox.ts`.
-
-Every outbox row moves exclusively through `advanceBotReplyRow` and the `BOT_REPLY_ROW_TRANSITIONS` table; direct `row.state =` writes outside that helper are a bug. An in-memory `delivering` guard serializes delivery attempts per `requestId`.
-
-States: `awaiting`, `pending`, `sending`, `sent`, `interrupted`, `dismissed`, `failed`.
-
-| Event                | Valid prior states        | Next state    | Meaning                                                         |
-| -------------------- | ------------------------- | ------------- | --------------------------------------------------------------- |
-| `answered`           | `awaiting`, `interrupted` | `pending`     | Bot answer saved to the row.                                    |
-| `turn_interrupted`   | `awaiting`, `interrupted` | `interrupted` | Turn paused/interrupted; Resume may still answer.               |
-| `turn_dismissed`     | `awaiting`, `interrupted` | `dismissed`   | Person stopped or dismissed the turn (terminal).                |
-| `send_started`       | `pending`                 | `sending`     | First send attempt started; outcome is unknown until confirmed. |
-| `redelivery_started` | `sending`                 | `sending`     | Single duplicate-labelled retry (`(may be a duplicate)`).       |
-| `send_confirmed`     | `sending`                 | `sent`        | Telegram delivery confirmed (terminal).                         |
-| `send_abandoned`     | `pending`, `sending`      | `failed`      | Retries exhausted or target gone (terminal).                    |
-
-Events that do not match the row's current state return `undefined` and leave the row untouched, preventing a stale lock copy from repeating a finished send.
-
 ## Phone Bot outbox failure steps
 
 Shared fixture: `protocol/aiden-remote/v1/fixtures/bot-outbox-delivery.json` (`maxConnectionAttempts: 3`). Implementations: `aidenBotOutboxFailureStep` in `ios/AidenOnTheGo/Features/Bots/AidenBotSessionModel.swift` and `android/app/src/main/java/sbtbiswas/AidenOnTheGo/features/bots/AidenBotSessionController.kt`.

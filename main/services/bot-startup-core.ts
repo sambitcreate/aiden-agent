@@ -11,7 +11,6 @@ const PERSISTED_BOT_STATE_ENTRIES = [
   "bot-service",
   "bot-lifecycle-journal.json",
   "bot-folder-grants.json",
-  "telegram-bot-bindings.json",
 ] as const;
 
 /**

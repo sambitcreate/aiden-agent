@@ -432,7 +432,7 @@ export interface McpAppIndexEntryV1 {
   toolCallId: string;
   serverName: string;
   title: string;
-  /** Taken during a turn nobody here started (a Bot's routine, Telegram, a peer): never mounts on its own. */
+  /** Taken during a turn nobody here started (a Bot's routine, a peer): never mounts on its own. */
   unattended?: true;
 }
 

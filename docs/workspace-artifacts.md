@@ -2,7 +2,7 @@
 
 Workspace artifacts are small interactive pages that Aiden builds for a workspace and keeps in the **Artifacts** tab beside the chat. Each one shows status the person comes back to, for example the open pull requests, CI on main, a release checklist or a TODO board. Every chat in the workspace sees the same pages, and the data on them is read again each time the page refreshes.
 
-They are a desktop feature on macOS and Linux. The CLI, Bots, Telegram and the iOS and Android apps do not have them.
+They are a desktop feature on macOS and Linux. The CLI, Bots and the iOS and Android apps do not have them.
 
 ## Starting one
 
