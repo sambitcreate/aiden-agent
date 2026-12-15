@@ -9412,6 +9412,18 @@ test("generation watchdog resets only on model and tool activity and releases bo
   bounded.dispose();
   t.mock.timers.tick(24 * 60 * 60 * 1000);
   assert.deepEqual(expired, ["inactive", "deadline"]);
+
+  const heldExpired = [];
+  const held = api.createGenerationWatchdog((reason) => heldExpired.push(reason));
+  const release = held.hold();
+  t.mock.timers.tick(900_000);
+  assert.deepEqual(heldExpired, [], "an approval card holds the inactivity deadline");
+  release();
+  t.mock.timers.tick(299_000);
+  assert.deepEqual(heldExpired, [], "the inactivity deadline re-arms from the release");
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(heldExpired, ["inactive"]);
+  held.dispose();
 });
 
 test(
