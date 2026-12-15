@@ -230,7 +230,7 @@ class AidenBotCreateFlow(
      * let the failure go once the Mac's list shows it ([aidenBotCreateWasTaken]).
      */
     data class Failure(
-        @StringRes val message: Int,
+        @param:StringRes val message: Int,
         val draft: AidenBotCreateDraft,
         val replays: Boolean = false,
         val request: AidenBotCreateRequest? = null,
@@ -369,7 +369,7 @@ class AidenBotCreateFlow(
         val key = saved.key
         // The Mac keeps a key for a day; past that the same key could make a second Bot.
         val replays = request != null && key != null && aidenBotCreateReplayable(saved.createdAtMs, nowMs())
-        if (replays) attempts.adopt(AidenBotCreateAttempt(saved.draft, request!!, key!!, saved.createdAtMs))
+        if (replays) attempts.adopt(AidenBotCreateAttempt(saved.draft, request, key, saved.createdAtMs))
         _failure.value = Failure(
             // It may have reached the Mac, which no longer keeps its key: say so before another Create.
             if (request != null && !replays) R.string.bot_create_may_exist else R.string.bot_create_interrupted,
