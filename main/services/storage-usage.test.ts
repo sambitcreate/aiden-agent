@@ -1094,3 +1094,406 @@ test("picture hashes are read once per transcript", () => {
   assert.deepEqual([...imageHashes(`"sha256": "${hash}" "sha256": "${hash}"`)], [hash]);
   assert.equal(imageHashes(`"sha256": "short"`).size, 0);
 });
+
+test("a spent scan budget still measures every chat and marks skipped Git probes unchecked", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-budget-chat-"));
+  try {
+    const hash = "a".repeat(64);
+    const imagePath = path.join(root, "chats", "images", "aa", hash);
+    await fs.mkdir(path.dirname(imagePath), { recursive: true });
+    await fs.writeFile(imagePath, Buffer.alloc(8_192, 0x41));
+    const chats = [
+      chat("chat-a", { updatedAt: NOW - 10 * DAY }),
+      chat("chat-b", { updatedAt: NOW - 20 * DAY }),
+      chat("chat-c", { updatedAt: NOW - 30 * DAY }),
+    ];
+    await fs.writeFile(
+      path.join(root, "chats", "chat-a.json"),
+      JSON.stringify({ sha256: hash, text: "a".repeat(1_000) }),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(root, "chats", "chat-b.json"),
+      JSON.stringify({ text: "b".repeat(2_000) }),
+      "utf8",
+    );
+    await fs.writeFile(
+      path.join(root, "chats", "chat-c.json"),
+      JSON.stringify({ text: "c".repeat(3_000) }),
+      "utf8",
+    );
+    for (let index = 0; index < 20; index += 1) {
+      const target = path.join(root, "logs", `entry-${index}.log`);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, Buffer.alloc(128, 0x61));
+    }
+    let batchCalls = 0;
+    let singleCalls = 0;
+    let transcriptReads = 0;
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-1"), workspace("ws-2")],
+      listChats: async () => chats,
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => {
+        singleCalls += 1;
+        return { uncommitted: 0, unpushed: 0 };
+      },
+      worktreeGitStates: async () => {
+        batchCalls += 1;
+        return [
+          { uncommitted: 0, unpushed: 0 },
+          { uncommitted: 0, unpushed: 0 },
+        ];
+      },
+      readTranscript: async (filePath) => {
+        transcriptReads += 1;
+        return fs.readFile(filePath);
+      },
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => NOW,
+      limits: { maxEntries: 10, maxDurationMs: 60_000 },
+    });
+    try {
+      const report = await service.refresh();
+      assert.equal(report.scan.truncated, true);
+      assert.equal(batchCalls, 0, "pre-exhausted budget skips batch Git probes");
+      assert.equal(singleCalls, 0, "pre-exhausted budget skips single Git probes");
+      assert.equal(transcriptReads, 0, "spent budget skips transcript attribution reads");
+      assert.equal(report.worktrees.length, 2);
+      for (const entry of report.worktrees) {
+        assert.equal(entry.protected, true);
+        assert.equal(entry.protectionReason, "unchecked-git-state");
+      }
+      assert.equal(report.threads.length, 3);
+      for (const id of ["chat-a", "chat-b", "chat-c"]) {
+        const thread = report.threads.find((entry) => entry.chatId === id)!;
+        assert.equal(
+          thread.bytes,
+          await allocated(root, `chats/${id}.json`),
+          `${id} keeps its real transcript size when the budget is spent`,
+        );
+        assert.equal(thread.bytesComplete, false);
+        assert.equal(thread.imageCount, 0, "no image attribution ran after the budget was spent");
+      }
+    } finally {
+      service.dispose();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a time budget expiring during the batch Git probe aborts its signal deterministically", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-budget-git-"));
+  try {
+    await fs.mkdir(path.join(root, "chats"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "chats", "chat-0.json"),
+      JSON.stringify({ text: "x".repeat(500) }),
+      "utf8",
+    );
+    let clock = 0;
+    let batchEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      batchEntered = resolve;
+    });
+    let signalAborted = false;
+    let singleCalls = 0;
+    let transcriptReads = 0;
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-a"), workspace("ws-b")],
+      listChats: async () => [chat("chat-0")],
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => {
+        singleCalls += 1;
+        return { uncommitted: 0, unpushed: 0 };
+      },
+      worktreeGitStates: async (targets, options) => {
+        batchEntered();
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            signalAborted = true;
+            resolve();
+          };
+          if (options?.signal?.aborted) onAbort();
+          else options?.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+        return targets.map((_, index) => (index === 0 ? { uncommitted: 0, unpushed: 0 } : null));
+      },
+      readTranscript: async (filePath) => {
+        transcriptReads += 1;
+        return fs.readFile(filePath);
+      },
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => clock,
+      limits: { maxEntries: 100_000, maxDurationMs: 25 },
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const pending = service.refresh();
+      await entered;
+      clock = 25;
+      t.mock.timers.tick(25);
+      const report = await pending;
+      assert.equal(signalAborted, true, "maxDurationMs aborts the batch Git probe signal");
+      assert.equal(singleCalls, 0);
+      assert.equal(report.scan.truncated, true);
+      assert.equal(
+        report.worktrees.find((entry) => entry.workspaceId === "ws-a")?.protected,
+        false,
+      );
+      const unprobed = report.worktrees.find((entry) => entry.workspaceId === "ws-b");
+      assert.equal(unprobed?.protected, true);
+      assert.equal(unprobed?.protectionReason, "unchecked-git-state");
+      const thread = report.threads.find((entry) => entry.chatId === "chat-0")!;
+      assert.equal(thread.bytes, await allocated(root, "chats/chat-0.json"));
+      assert.equal(thread.bytesComplete, false);
+      assert.equal(transcriptReads, 0);
+    } finally {
+      t.mock.timers.reset();
+      service.dispose();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed interior batch Git probe stays unknown-git-state without dropping neighbours", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-batch-gap-"));
+  try {
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-1"), workspace("ws-2"), workspace("ws-3")],
+      listChats: async () => [],
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => ({ uncommitted: 0, unpushed: 0 }),
+      worktreeGitStates: async () => [
+        { uncommitted: 0, unpushed: 0 },
+        null,
+        { uncommitted: 1, unpushed: 0 },
+      ],
+      readTranscript: async () => undefined,
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => NOW,
+      limits: { maxEntries: 100_000, maxDurationMs: 60_000 },
+    });
+    try {
+      const report = await service.refresh();
+      const first = report.worktrees.find((entry) => entry.workspaceId === "ws-1");
+      const middle = report.worktrees.find((entry) => entry.workspaceId === "ws-2");
+      const last = report.worktrees.find((entry) => entry.workspaceId === "ws-3");
+      assert.equal(first?.protected, false);
+      assert.equal(middle?.protected, true);
+      assert.equal(middle?.protectionReason, "unknown-git-state");
+      assert.equal(last?.protected, true);
+      assert.equal(last?.protectionReason, "uncommitted");
+    } finally {
+      service.dispose();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("transcript reads are bounded by in-flight bytes as well as concurrency", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-transcript-bytes-"));
+  try {
+    await fs.mkdir(path.join(root, "chats"), { recursive: true });
+    const chats: ChatMeta[] = [];
+    const body = JSON.stringify({ text: "x".repeat(3 * 1024 * 1024) });
+    for (let index = 0; index < 6; index += 1) {
+      const id = `chat-large-${index}`;
+      chats.push(chat(id, { updatedAt: NOW - (100 + index) * DAY }));
+      await fs.writeFile(path.join(root, "chats", `${id}.json`), body, "utf8");
+    }
+    let active = 0;
+    let peakReads = 0;
+    let inFlightBytes = 0;
+    let peakBytes = 0;
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [],
+      listChats: async () => chats,
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => ({ uncommitted: 0, unpushed: 0 }),
+      readTranscript: async (filePath) => {
+        const contents = await fs.readFile(filePath);
+        active += 1;
+        peakReads = Math.max(peakReads, active);
+        inFlightBytes += contents.byteLength;
+        peakBytes = Math.max(peakBytes, inFlightBytes);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        try {
+          return contents;
+        } finally {
+          active -= 1;
+          inFlightBytes -= contents.byteLength;
+        }
+      },
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => NOW,
+      limits: { maxEntries: 100_000, maxDurationMs: 60_000 },
+    });
+    try {
+      const report = await service.refresh();
+      assert.equal(report.threads.length, 6);
+      assert.ok(peakReads > 1, `expected concurrent transcript reads, saw ${peakReads}`);
+      assert.ok(peakReads <= 5, `expected 3 MiB reads capped by 16 MiB, saw ${peakReads}`);
+      assert.ok(
+        peakBytes <= 16 * 1024 * 1024,
+        `expected at most 16 MiB in flight, saw ${peakBytes}`,
+      );
+    } finally {
+      service.dispose();
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("worktreeGitStates batches scan probes while describeThreads bounds concurrent transcript reads", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-storage-batch-"));
+  try {
+    const sharedHash = "a".repeat(64);
+    const uniqueHash = "b".repeat(64);
+    const sharedImgPath = path.join(root, "chats", "images", "aa", sharedHash);
+    const uniqueImgPath = path.join(root, "chats", "images", "bb", uniqueHash);
+    await fs.mkdir(path.dirname(sharedImgPath), { recursive: true });
+    await fs.mkdir(path.dirname(uniqueImgPath), { recursive: true });
+    await fs.writeFile(sharedImgPath, Buffer.alloc(16_384, 0x41));
+    await fs.writeFile(uniqueImgPath, Buffer.alloc(8_192, 0x42));
+    // Hard-link shared image into create-images; threads must still win attribution.
+    await fs.mkdir(path.join(root, "create-images"), { recursive: true });
+    await fs.link(sharedImgPath, path.join(root, "create-images", "dup.bin"));
+    // A sibling inside the same category must not steal the image path's credit.
+    await fs.mkdir(path.join(root, "chats", "zzz", "extra"), { recursive: true });
+    await fs.link(uniqueImgPath, path.join(root, "chats", "zzz", "extra", "dup.bin"));
+
+    const chats: ChatMeta[] = [];
+    for (let index = 0; index < 24; index += 1) {
+      const id = `chat-${String(index).padStart(2, "0")}`;
+      chats.push(chat(id, { updatedAt: NOW - (100 + index) * DAY }));
+      const body =
+        index === 0
+          ? JSON.stringify({ sha256: sharedHash, extra: { sha256: uniqueHash } })
+          : index === 1
+            ? JSON.stringify({ sha256: sharedHash })
+            : JSON.stringify({ text: `message-${index}` });
+      await fs.writeFile(path.join(root, "chats", `${id}.json`), body, "utf8");
+    }
+
+    let inFlightTranscripts = 0;
+    let peakTranscripts = 0;
+    let batchCalls = 0;
+    let singleCalls = 0;
+    const service = createStorageUsageService({
+      profileRoot: () => root,
+      listWorkspaces: async () => [workspace("ws-1"), workspace("ws-2"), workspace("ws-3")],
+      listChats: async () => chats,
+      isChatBusy: () => false,
+      isWorkspaceChanging: () => false,
+      hasOpenTerminal: () => false,
+      pinnedChatIds: async () => new Set<string>(),
+      scheduledTaskWorkspaceIds: async () => [],
+      removeWorktree: async () => undefined,
+      removeChat: async () => undefined,
+      worktreeGitState: async () => {
+        singleCalls += 1;
+        return { uncommitted: 0, unpushed: 0 };
+      },
+      worktreeGitStates: async (targets) => {
+        batchCalls += 1;
+        return targets.map((_, index) => ({
+          uncommitted: index === 1 ? 2 : 0,
+          unpushed: index === 2 ? 1 : 0,
+        }));
+      },
+      readTranscript: async (filePath) => {
+        inFlightTranscripts += 1;
+        peakTranscripts = Math.max(peakTranscripts, inFlightTranscripts);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        try {
+          return await fs.readFile(filePath);
+        } finally {
+          inFlightTranscripts -= 1;
+        }
+      },
+      clearLogs: async () => undefined,
+      clearBrowserCache: async () => undefined,
+      now: () => NOW,
+      limits: { maxEntries: 100_000, maxDurationMs: 10_000 },
+    });
+
+    const report = await service.refresh();
+    assert.equal(batchCalls, 1, "scan uses worktreeGitStates in one batched call");
+    assert.equal(
+      singleCalls,
+      0,
+      "scan does not fall back to worktreeGitState when batch port exists",
+    );
+    assert.ok(
+      peakTranscripts > 1,
+      `expected concurrent transcript reads, saw peak ${peakTranscripts}`,
+    );
+    assert.ok(
+      peakTranscripts <= 16,
+      `expected bounded transcript reads <= 16, saw ${peakTranscripts}`,
+    );
+
+    // Shared image is not counted for either chat-00 or chat-01; unique image is counted only for chat-00.
+    const chat0 = report.threads.find((entry) => entry.chatId === "chat-00")!;
+    const chat1 = report.threads.find((entry) => entry.chatId === "chat-01")!;
+    assert.equal(
+      chat0.bytes,
+      (await allocated(root, "chats/chat-00.json")) +
+        (await allocated(root, `chats/images/bb/${uniqueHash}`)),
+    );
+    assert.equal(chat1.bytes, await allocated(root, "chats/chat-01.json"));
+    // Hard-linked file was counted under threads, so artifacts (create-images) gets 0.
+    assert.equal(report.categories.find((entry) => entry.id === "artifacts")?.bytes ?? 0, 0);
+
+    // Worktree protection reflects batched states.
+    assert.equal(report.worktrees.find((entry) => entry.workspaceId === "ws-1")?.protected, false);
+    assert.equal(
+      report.worktrees.find((entry) => entry.workspaceId === "ws-2")?.protectionReason,
+      "uncommitted",
+    );
+    assert.equal(
+      report.worktrees.find((entry) => entry.workspaceId === "ws-3")?.protectionReason,
+      "unpushed",
+    );
+    service.dispose();
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

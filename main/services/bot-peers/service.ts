@@ -880,7 +880,7 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
     } catch {
       return { ok: false, code: "invalid", error: "Review the Bot messaging change." };
     }
-    let revoked: string | undefined;
+    let revoked: string | undefined, committed: string[] | undefined;
     const changed = new Set([botId]);
     try {
       const result = await serial("state", async (): Promise<BotPeerMutationResult> => {
@@ -1012,6 +1012,10 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
           },
           () => !invocation.signal.aborted,
         );
+        // The durable mutation has committed. If the connection aborts before the post-save
+        // lifetime check returns, the caller still gets an ambiguous failure, but listeners
+        // must still observe the committed change.
+        committed = [...changed];
         await lifetime(invocation);
         return {
           ok: true,
@@ -1020,10 +1024,12 @@ export function createBotPeerService(options: BotPeerServiceOptions) {
           snapshot: await settingsOf(state, bot),
         };
       });
+      committed = undefined;
       if (revoked) revokeLeases(revoked);
       if (result.ok && !result.replayed) notify([...changed]);
       return result;
     } catch (error) {
+      if (committed) notify(committed);
       if (revoked) {
         try {
           abortStaleLeases(await load());

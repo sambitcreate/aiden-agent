@@ -47,7 +47,7 @@ export function createCliMcpHost(options: CliMcpHostOptions): AidenMcpHost {
       options.state.acquireDeviceAuthorization(appId, tracksMutationDrain),
     recordProvenance: (chatId, entry) => provenance.record(chatId, entry),
     appVersion: options.appVersion,
-    hostName: async () => (await options.state.snapshot()).displayName,
+    hostName: async () => (await options.state.hostIdentity()).displayName,
   });
   return new AidenMcpHost({
     state: options.state,
