@@ -49,6 +49,11 @@ const SAFE_SESSION_ID = /^[a-zA-Z0-9._-]{1,200}$/u;
 const JOURNAL_INDEX_FILE = "aiden-journal-index.json";
 const JOURNAL_HEADER_SCAN_BYTES = 65_536;
 const JOURNAL_SCAN_CONCURRENCY = 12;
+/**
+ * Bump whenever the meaning of `historyHeaderValid` or the cached owner fields
+ * changes. Caches with an older or missing value are discarded and rebuilt.
+ */
+const DIR_CACHE_VALIDATION_VERSION = 1;
 
 interface CachedJournalFileRecord {
   stamp: string;
@@ -59,8 +64,9 @@ interface CachedJournalFileRecord {
   receiptOwnerId?: string;
   /**
    * True when the file's header (or migration receipt for `.migration-v1.json`)
-   * passed `hasChatHistory`'s strict validation rules. Optional for backward
-   * compatibility with older `version: 1` caches.
+   * passed `hasChatHistory`'s strict validation rules under
+   * `DIR_CACHE_VALIDATION_VERSION`. Optional for backward compatibility with
+   * older `version: 1` caches.
    */
   historyHeaderValid?: boolean;
   session?: PiPersistentSessionMetadata;
@@ -68,10 +74,17 @@ interface CachedJournalFileRecord {
 
 interface PersistedDirCache {
   signature: string;
+  /** Validator rules version for `historyHeaderValid` and cached owners. */
+  validationVersion: number;
   files: Record<string, CachedJournalFileRecord>;
 }
 
 interface JournalIndex {
+  /**
+   * 1 = tolerant/additive schema: readers ignore unknown keys, re-inspect
+   * records lacking `historyHeaderValid`, and discard a `dirCache` whose
+   * `validationVersion` does not match. Bump only for breaking changes.
+   */
   version: 1;
   chats: Record<string, string[]>;
   dirCache?: PersistedDirCache;
@@ -158,6 +171,34 @@ async function readJournalPrefix(filePath: string): Promise<string> {
     const prefix = buffer.subarray(0, bytesRead).toString("utf8");
     const newline = prefix.indexOf("\n");
     return newline >= 0 ? prefix.slice(0, newline) : prefix;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Lossy, no-follow header read for deletion ownership checks: a legacy v3
+ * header can still identify its owner after one invalid UTF-8 byte is replaced.
+ */
+async function readJournalPrefixLossy(filePath: string): Promise<string | undefined> {
+  let handle;
+  try {
+    handle = await fsPromises.open(
+      filePath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+  } catch {
+    return undefined;
+  }
+  try {
+    if (!(await handle.stat()).isFile()) return undefined;
+    const buffer = Buffer.alloc(JOURNAL_HEADER_SCAN_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, JOURNAL_HEADER_SCAN_BYTES, 0);
+    const prefix = buffer.subarray(0, bytesRead).toString("utf8");
+    const newline = prefix.indexOf("\n");
+    return newline >= 0 ? prefix.slice(0, newline) : prefix;
+  } catch {
+    return undefined;
   } finally {
     await handle.close();
   }
@@ -561,13 +602,23 @@ interface ScannedJournalFile {
   kind: JournalFileKind;
 }
 
+interface SkippedJournalEntry {
+  rel: string;
+  reason: string;
+}
+
 interface ScannedJournalTree {
   signature: string;
   /** All `.jsonl`-bearing files (primary `.jsonl` and auxiliary files). */
   files: ScannedJournalFile[];
-  /** Subset of `files` with `kind === "jsonl"`. */
-  jsonlFiles: ScannedJournalFile[];
+  /** Non-regular, symbolic-link, or unreadable entries skipped by a tolerant scan. */
+  skipped: SkippedJournalEntry[];
   auxiliaryPaths: Set<string>;
+}
+
+function journalScanErrorReason(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" ? code : "unreadable";
 }
 
 /**
@@ -578,28 +629,64 @@ interface ScannedJournalTree {
  * encountered, and excludes `root`'s own mtime/ctime and
  * `aiden-journal-index.json` staging files so index persistence does not
  * self-invalidate the tree signature.
+ *
+ * `tolerateInvalidEntries` restores delete/reconcile tolerance: bad entries are
+ * skipped and reported in `skipped` instead of failing the whole walk.
  */
-async function scanPiJournalTree(root: string): Promise<ScannedJournalTree> {
+async function scanPiJournalTree(
+  root: string,
+  options: { tolerateInvalidEntries?: boolean } = {},
+): Promise<ScannedJournalTree> {
+  const tolerant = options.tolerateInvalidEntries === true;
   const parts: string[] = [];
   const files: ScannedJournalFile[] = [];
-  const jsonlFiles: ScannedJournalFile[] = [];
+  const skipped: SkippedJournalEntry[] = [];
   const auxiliaryPaths = new Set<string>();
   const directories: Array<{ abs: string; rel: string; depth: number }> = [
     { abs: root, rel: "", depth: 0 },
   ];
   while (directories.length > 0) {
     const current = directories.pop()!;
-    const dirStat = await lstat(current.abs);
-    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-      throw new Error("Pi journal storage root must be a directory.");
+    let dirStat;
+    try {
+      dirStat = await lstat(current.abs);
+    } catch (error) {
+      if (!tolerant || current.rel === "") throw error;
+      const reason = journalScanErrorReason(error);
+      skipped.push({ rel: current.rel, reason });
+      parts.push(`x:${current.rel}:${reason}`);
+      continue;
     }
-    const entries = await readdir(current.abs, { withFileTypes: true });
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      if (!tolerant || current.rel === "") {
+        throw new Error("Pi journal storage root must be a directory.");
+      }
+      skipped.push({ rel: current.rel, reason: "non-directory" });
+      parts.push(`x:${current.rel}:non-directory`);
+      continue;
+    }
+    let entries;
+    try {
+      entries = await readdir(current.abs, { withFileTypes: true });
+    } catch (error) {
+      if (!tolerant || current.rel === "") throw error;
+      const reason = journalScanErrorReason(error);
+      skipped.push({ rel: current.rel, reason });
+      parts.push(`x:${current.rel}:${reason}`);
+      continue;
+    }
     entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
     const subdirNames: string[] = [];
     const fileEntries: Array<{ abs: string; rel: string; name: string }> = [];
     for (const entry of entries) {
       if (entry.isSymbolicLink()) {
-        throw new Error("Pi journal storage contains an uninspectable symbolic link.");
+        if (!tolerant) {
+          throw new Error("Pi journal storage contains an uninspectable symbolic link.");
+        }
+        const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+        skipped.push({ rel, reason: "symbolic link" });
+        parts.push(`x:${rel}:symlink`);
+        continue;
       }
       const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
@@ -621,15 +708,41 @@ async function scanPiJournalTree(root: string): Promise<ScannedJournalTree> {
       );
     }
     if (fileEntries.length > 0) {
-      const fileStats = await Promise.all(fileEntries.map((item) => lstat(item.abs)));
+      const fileStats = await Promise.all(
+        fileEntries.map(async (item) => {
+          try {
+            return { stat: await lstat(item.abs) };
+          } catch (error) {
+            if (!tolerant) throw error;
+            return { error };
+          }
+        }),
+      );
       for (let i = 0; i < fileEntries.length; i++) {
         const item = fileEntries[i]!;
-        const st = fileStats[i]!;
+        const result = fileStats[i]!;
+        if ("error" in result) {
+          const reason = journalScanErrorReason(result.error);
+          skipped.push({ rel: item.rel, reason });
+          parts.push(`x:${item.rel}:${reason}`);
+          continue;
+        }
+        const st = result.stat;
         if (st.isSymbolicLink()) {
-          throw new Error("Pi journal storage contains an uninspectable symbolic link.");
+          if (!tolerant) {
+            throw new Error("Pi journal storage contains an uninspectable symbolic link.");
+          }
+          skipped.push({ rel: item.rel, reason: "symbolic link" });
+          parts.push(`x:${item.rel}:symlink`);
+          continue;
         }
         if (!st.isFile()) {
-          throw new Error("Pi journal discovery found a non-regular file.");
+          if (!tolerant) {
+            throw new Error("Pi journal discovery found a non-regular file.");
+          }
+          skipped.push({ rel: item.rel, reason: "non-regular file" });
+          parts.push(`x:${item.rel}:non-regular:${st.mode}`);
+          continue;
         }
         parts.push(
           `f:${item.rel}:${st.dev}:${st.ino}:${st.mode}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`,
@@ -644,9 +757,7 @@ async function scanPiJournalTree(root: string): Promise<ScannedJournalTree> {
           kind,
         };
         files.push(scanned);
-        if (kind === "jsonl") {
-          jsonlFiles.push(scanned);
-        } else if (
+        if (
           item.name.endsWith(".jsonl.v3-backup") ||
           item.name.endsWith(".jsonl.migration-v1.json")
         ) {
@@ -658,7 +769,7 @@ async function scanPiJournalTree(root: string): Promise<ScannedJournalTree> {
   return {
     signature: parts.join("\n"),
     files,
-    jsonlFiles,
+    skipped,
     auxiliaryPaths,
   };
 }
@@ -1457,7 +1568,6 @@ export type PiOpenChatIfEligibleResult =
 interface IndexedJournalFileEntry {
   rel: string;
   abs: string;
-  name: string;
   depth: number;
   kind: JournalFileKind;
   record: CachedJournalFileRecord;
@@ -1482,6 +1592,7 @@ function isValidPersistedDirCache(value: unknown): value is PersistedDirCache {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Partial<PersistedDirCache>;
   if (typeof candidate.signature !== "string") return false;
+  if (candidate.validationVersion !== DIR_CACHE_VALIDATION_VERSION) return false;
   if (!candidate.files || typeof candidate.files !== "object" || Array.isArray(candidate.files)) {
     return false;
   }
@@ -1492,8 +1603,13 @@ function isValidPersistedDirCache(value: unknown): value is PersistedDirCache {
     if (typed.historyHeaderValid !== undefined && typeof typed.historyHeaderValid !== "boolean") {
       return false;
     }
-    if (typed.receiptOwnerId !== undefined && typeof typed.receiptOwnerId !== "string") {
-      return false;
+    for (const owner of [
+      typed.legacyOwnerId,
+      typed.currentHeaderOwnerId,
+      typed.migrationBackupOwnerId,
+      typed.receiptOwnerId,
+    ]) {
+      if (owner !== undefined && (typeof owner !== "string" || owner.length === 0)) return false;
     }
   }
   return true;
@@ -1563,13 +1679,13 @@ function buildDirIndexState(
   };
 }
 
-function patchDirIndexAfterSingleFileCreate(
+async function patchDirIndexAfterSingleFileCreate(
   root: string,
   previous: DirIndexState,
   afterTree: ScannedJournalTree,
   chatId: string,
   persisted: PiPersistentSessionMetadata,
-): DirIndexState | undefined {
+): Promise<DirIndexState | undefined> {
   const expectedRel = path.relative(root, persisted.path).split(path.sep).join("/");
   const addedFile = afterTree.files.find(
     (file) => file.rel === expectedRel && file.kind === "jsonl",
@@ -1579,20 +1695,37 @@ function patchDirIndexAfterSingleFileCreate(
     (file) => file.rel !== expectedRel && !previous.filesByRel.has(file.rel),
   );
   if (addedUnexpected) return undefined;
+  let inspected;
+  try {
+    inspected = await inspectPiSessionFile(addedFile.abs, { includeSession: false });
+  } catch {
+    return undefined;
+  }
+  if (
+    inspected.stamp !== addedFile.stamp ||
+    inspected.historyHeaderValid !== true ||
+    inspected.currentHeaderOwnerId !== chatId
+  ) {
+    return undefined;
+  }
   const updatedEntries: IndexedJournalFileEntry[] = [];
   for (const file of afterTree.files) {
     if (file.rel === expectedRel) {
       updatedEntries.push({
         rel: file.rel,
         abs: file.abs,
-        name: file.name,
         depth: file.depth,
         kind: file.kind,
         record: {
-          stamp: file.stamp,
-          currentHeaderOwnerId: chatId,
-          migrationBackupOwnerId: chatId,
-          historyHeaderValid: true,
+          stamp: inspected.stamp,
+          historyHeaderValid: inspected.historyHeaderValid,
+          ...(inspected.legacyOwnerId ? { legacyOwnerId: inspected.legacyOwnerId } : {}),
+          ...(inspected.currentHeaderOwnerId
+            ? { currentHeaderOwnerId: inspected.currentHeaderOwnerId }
+            : {}),
+          ...(inspected.migrationBackupOwnerId
+            ? { migrationBackupOwnerId: inspected.migrationBackupOwnerId }
+            : {}),
           ...(file.depth === 1 ? { session: persisted } : {}),
         },
       });
@@ -1656,10 +1789,13 @@ function patchDirIndexAfterExistingOpen(
 function serializeDirCache(dirIndex: DirIndexState): PersistedDirCache {
   const files: Record<string, CachedJournalFileRecord> = {};
   for (const [rel, entry] of dirIndex.filesByRel) {
+    // Quarantines accumulate without bound; keep them out of the whole-file cache payload.
+    if (entry.kind === "corrupt") continue;
     files[rel] = entry.record;
   }
   return {
     signature: dirIndex.signature,
+    validationVersion: DIR_CACHE_VALIDATION_VERSION,
     files,
   };
 }
@@ -1816,6 +1952,7 @@ export class PiCompactionSessionStore {
     root: string,
     tree: ScannedJournalTree,
     scanStartVersion: number,
+    options: { tolerateInvalidEntries?: boolean } = {},
   ): Promise<DirIndexState> {
     if (
       this.dirIndex &&
@@ -1853,7 +1990,6 @@ export class PiCompactionSessionStore {
         entries.push({
           rel: file.rel,
           abs: file.abs,
-          name: file.name,
           depth: file.depth,
           kind: file.kind,
           record: prev,
@@ -1874,6 +2010,7 @@ export class PiCompactionSessionStore {
               receiptInfo = await inspectMigrationReceiptFile(file.abs);
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+              if (options.tolerateInvalidEntries) return undefined;
               throw error;
             }
             const record: CachedJournalFileRecord = {
@@ -1884,7 +2021,6 @@ export class PiCompactionSessionStore {
             return {
               rel: file.rel,
               abs: file.abs,
-              name: file.name,
               depth: file.depth,
               kind: file.kind,
               record,
@@ -1897,6 +2033,7 @@ export class PiCompactionSessionStore {
             });
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+            if (options.tolerateInvalidEntries) return undefined;
             throw error;
           }
           const record: CachedJournalFileRecord = {
@@ -1916,7 +2053,6 @@ export class PiCompactionSessionStore {
           return {
             rel: file.rel,
             abs: file.abs,
-            name: file.name,
             depth: file.depth,
             kind: file.kind,
             record,
@@ -2151,7 +2287,7 @@ export class PiCompactionSessionStore {
           this.opening.size <= 1 &&
           this.dirMutationVersion === createVersion
         ) {
-          const updatedState = patchDirIndexAfterSingleFileCreate(
+          const updatedState = await patchDirIndexAfterSingleFileCreate(
             root,
             dirIndex,
             afterCreateTree,
@@ -2453,7 +2589,7 @@ export class PiCompactionSessionStore {
       if (this.opening.size === 0 && this.dirMutationVersion === forkVersion) {
         const afterForkTree = await scanPiJournalTree(root).catch(() => undefined);
         if (afterForkTree && this.opening.size === 0 && this.dirMutationVersion === forkVersion) {
-          const updatedState = patchDirIndexAfterSingleFileCreate(
+          const updatedState = await patchDirIndexAfterSingleFileCreate(
             root,
             beforeDirIndex,
             afterForkTree,
@@ -2527,12 +2663,22 @@ export class PiCompactionSessionStore {
     await this.opening.get(chatId);
     const { repo, root } = await this.repository();
     const scanStartVersion = this.dirMutationVersion;
-    const beforeTree = await scanPiJournalTree(root);
-    const dirIndex = await this.resolveDirIndex(root, beforeTree, scanStartVersion);
+    const beforeTree = await scanPiJournalTree(root, { tolerateInvalidEntries: true });
+    const dirIndex = await this.resolveDirIndex(root, beforeTree, scanStartVersion, {
+      tolerateInvalidEntries: true,
+    });
     const deleteVersion = ++this.dirMutationVersion;
     this.dirIndex = undefined;
     this.persistedDirCacheSignature = undefined;
     const removedPaths = new Set<string>();
+    const resolvedRootPrefix = `${path.resolve(root)}${path.sep}`;
+    const unlinkIfPresent = async (candidate: string, resolved: string): Promise<void> => {
+      if (removedPaths.has(resolved)) return;
+      await unlink(candidate).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      removedPaths.add(resolved);
+    };
     const matches = (dirIndex.sessionsByChatId.get(chatId) ?? []).filter(
       (metadata) => metadata.id === chatId && metadata.metadata?.kind === SESSION_METADATA_KIND,
     );
@@ -2542,28 +2688,52 @@ export class PiCompactionSessionStore {
       removedPaths.add(path.resolve(`${metadata.path}.pi084-backup`));
     }
     const index = await this.readIndex(root);
-    const resolvedRootPrefix = `${path.resolve(root)}${path.sep}`;
     for (const indexedPath of index.chats[chatId] ?? []) {
       const resolved = path.resolve(indexedPath);
       if (!resolved.startsWith(resolvedRootPrefix)) continue;
-      await unlink(resolved).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
-      removedPaths.add(resolved);
+      await unlinkIfPresent(resolved, resolved);
+    }
+    // Owned auxiliary files (backups, receipts, quarantines) stay private to
+    // the chat even when the index lost its `chats[chatId]` entry.
+    for (const entry of dirIndex.auxiliaryEntriesByChatId.get(chatId) ?? []) {
+      const resolved = path.resolve(entry.abs);
+      if (!resolved.startsWith(resolvedRootPrefix)) continue;
+      await unlinkIfPresent(entry.abs, resolved);
     }
     // Legacy journals are deleted only when their first JSONL header line has
     // an exact identity. Body text may mention a different chat in tool args.
     for (const legacyPath of dirIndex.allLegacyHeaderPathsByChatId.get(chatId) ?? []) {
       const resolved = path.resolve(legacyPath);
-      if (removedPaths.has(resolved)) continue;
-      await unlink(legacyPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
-      removedPaths.add(resolved);
+      if (!resolved.startsWith(resolvedRootPrefix)) continue;
+      await unlinkIfPresent(legacyPath, resolved);
     }
+    // A header with an invalid UTF-8 byte fails strict parsing above, so fall
+    // back to the tolerant lossy prefix read used before dirIndex existed.
+    for (const file of beforeTree.files) {
+      if (file.kind === "migration-receipt") continue;
+      const resolved = path.resolve(file.abs);
+      if (!resolved.startsWith(resolvedRootPrefix) || removedPaths.has(resolved)) continue;
+      const record = dirIndex.filesByRel.get(file.rel)?.record;
+      if (record?.historyHeaderValid === true) continue;
+      const header = await readJournalPrefixLossy(file.abs);
+      if (!header) continue;
+      if (!journalHeaderOwnsChat(header, chatId) && !currentJournalHeaderOwnsChat(header, chatId)) {
+        continue;
+      }
+      await unlinkIfPresent(file.abs, resolved);
+    }
+    // Persist the chat removal before the optional post-delete tree scan to
+    // narrow the crash window. A crash between the unlinks above and this
+    // write can still leave the deleted chat referenced by the index.
+    await this.mutateIndex(root, (next) => {
+      delete next.chats[chatId];
+      delete next.dirCache;
+    });
     let nextDirCache: PersistedDirCache | undefined;
     if (this.opening.size === 0 && this.dirMutationVersion === deleteVersion) {
-      const afterDeleteTree = await scanPiJournalTree(root).catch(() => undefined);
+      const afterDeleteTree = await scanPiJournalTree(root, {
+        tolerateInvalidEntries: true,
+      }).catch(() => undefined);
       if (afterDeleteTree && this.opening.size === 0 && this.dirMutationVersion === deleteVersion) {
         const updatedState = patchDirIndexAfterDelete(root, dirIndex, afterDeleteTree);
         if (updatedState) {
@@ -2572,15 +2742,15 @@ export class PiCompactionSessionStore {
         }
       }
     }
-    if (!nextDirCache) {
+    if (nextDirCache) {
+      await this.mutateIndex(root, (next) => {
+        delete next.chats[chatId];
+        next.dirCache = nextDirCache;
+      });
+    } else {
       this.dirIndex = undefined;
       this.persistedDirCacheSignature = undefined;
     }
-    await this.mutateIndex(root, (next) => {
-      delete next.chats[chatId];
-      if (nextDirCache) next.dirCache = nextDirCache;
-      else delete next.dirCache;
-    });
     cleanupSessionResources(chatId);
     this.sessions.delete(chatId);
     if (quarantine && this.quarantined.get(chatId) === quarantine) this.quarantined.delete(chatId);
@@ -2591,11 +2761,15 @@ export class PiCompactionSessionStore {
     const { root } = await this.repository();
     const indexed = await this.readIndex(root);
     const scanStartVersion = this.dirMutationVersion;
-    const tree = await scanPiJournalTree(root);
-    const dirIndex = await this.resolveDirIndex(root, tree, scanStartVersion);
+    const tree = await scanPiJournalTree(root, { tolerateInvalidEntries: true });
+    const dirIndex = await this.resolveDirIndex(root, tree, scanStartVersion, {
+      tolerateInvalidEntries: true,
+    });
     const candidates = new Set([
       ...Object.keys(indexed.chats),
       ...dirIndex.sessionsByChatId.keys(),
+      ...dirIndex.allLegacyHeaderPathsByChatId.keys(),
+      ...dirIndex.auxiliaryEntriesByChatId.keys(),
     ]);
     for (const chatId of candidates) {
       if (SAFE_SESSION_ID.test(chatId) && !validChatIds.has(chatId)) {
