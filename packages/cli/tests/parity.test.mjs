@@ -19,7 +19,7 @@ import {
   symlinkSync,
   realpathSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
@@ -9639,4 +9639,105 @@ test("Aiden's copy of Pi's per-provider default models matches the pinned pi-cod
     { ...api.PI_DEFAULT_MODEL_PER_PROVIDER },
     { ...resolver.defaultModelPerProvider },
   );
+});
+
+test("local getCliAgentDir matches pi-coding-agent getAgentDir across default and overridden paths", () => {
+  const previous = process.env.AIDEN_CODING_AGENT_DIR;
+  try {
+    const cases = [
+      undefined,
+      "",
+      "/tmp/aiden-custom-agent",
+      "relative/aiden-agent",
+      "~",
+      "~/custom-aiden-agent",
+      pathToFileURL("/tmp/aiden-file-url-agent").href,
+    ];
+    for (const value of cases) {
+      if (value === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+      else process.env.AIDEN_CODING_AGENT_DIR = value;
+      assert.equal(
+        api.getCliAgentDir(pkg),
+        api.getPiAgentDir(),
+        `mismatch for AIDEN_CODING_AGENT_DIR=${JSON.stringify(value)}`,
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+    else process.env.AIDEN_CODING_AGENT_DIR = previous;
+  }
+});
+
+test("local getCliAgentDir matches pi-coding-agent getAgentDir under PI_PACKAGE_DIR, including the no-piConfig fallback", (t) => {
+  const root = temporary(t);
+  const configured = join(root, "configured");
+  const plain = join(root, "plain");
+  const missing = join(root, "missing");
+  mkdirSync(configured);
+  mkdirSync(plain);
+  mkdirSync(missing);
+  writeFileSync(
+    join(configured, "package.json"),
+    JSON.stringify({ piConfig: { name: "aidentest", configDir: ".aidentest" } }),
+  );
+  writeFileSync(join(plain, "package.json"), JSON.stringify({ name: "not-aiden" }));
+  const apiUrl = pathToFileURL(join(pkg, "dist/parity-test-api.js")).href;
+  const script = (envVar) => `import * as api from ${JSON.stringify(apiUrl)};
+const results = [];
+const record = (label) =>
+  results.push({
+    label,
+    cli: api.getCliAgentDir(${JSON.stringify(pkg)}),
+    pi: api.getPiAgentDir(),
+  });
+record("default");
+process.env[${JSON.stringify(envVar)}] = "/tmp/aiden-package-override";
+record("override");
+process.env[${JSON.stringify(envVar)}] = "~/tilde-agent";
+record("tilde");
+process.stdout.write(JSON.stringify(results));`;
+  for (const [packageDir, envVar, homeConfigDir] of [
+    [configured, "AIDENTEST_CODING_AGENT_DIR", ".aidentest"],
+    [plain, "PI_CODING_AGENT_DIR", ".pi"],
+    [missing, "PI_CODING_AGENT_DIR", ".pi"],
+  ]) {
+    const env = { ...process.env, PI_PACKAGE_DIR: packageDir };
+    delete env.AIDEN_CODING_AGENT_DIR;
+    delete env.PI_CODING_AGENT_DIR;
+    delete env[envVar];
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script(envVar)], {
+      cwd: pkg,
+      encoding: "utf8",
+      env,
+      timeout: 60_000,
+    });
+    assert.equal(child.status, 0, child.stderr);
+    const results = JSON.parse(child.stdout);
+    for (const { label, cli, pi } of results) {
+      assert.equal(cli, pi, `mismatch for PI_PACKAGE_DIR=${packageDir} ${envVar} ${label}`);
+      if (label === "default")
+        assert.equal(cli, join(homedir(), homeConfigDir, "agent"), packageDir);
+      if (label === "override") assert.equal(cli, "/tmp/aiden-package-override");
+      if (label === "tilde") assert.equal(cli, join(homedir(), "tilde-agent"));
+    }
+  }
+});
+
+test("expandTildePath matches Pi's Windows shell path and tilde rules without depending on the host platform", () => {
+  const home = homedir();
+  const cases = [
+    ["/c/Users/x", "C:\\Users\\x"],
+    ["/mnt/c/Users/x", "C:\\Users\\x"],
+    ["/cygdrive/c/x", "C:\\x"],
+    ["//server/share", "//server/share"],
+    ["~\\x", join(home, "x")],
+    ["file:///C:/x", process.platform === "win32" ? "C:\\x" : "/C:/x"],
+    ["~/x", join(home, "x")],
+    ["~", home],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(api.expandTildePath(input, "win32"), expected, `win32 ${JSON.stringify(input)}`);
+  }
+  assert.equal(api.expandTildePath("/c/Users/x", "linux"), "/c/Users/x");
+  assert.equal(api.expandTildePath("~\\x", "linux"), "~\\x");
 });
