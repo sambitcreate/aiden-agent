@@ -12,9 +12,12 @@ test(
     const root = await temporaryDirectory(t, "aiden-files-test-");
     const file = path.join(root, "recovery.txt");
     await fs.writeFile(file, "original");
-    const handle = await fs.open(file, "r");
-    assert.equal(await linuxRecoveryUse(file), "open");
-    await handle.close();
-    assert.equal(await linuxRecoveryUse(file), "clear");
+    const procRoot = path.join(root, "proc");
+    const processRoot = path.join(procRoot, String(process.pid));
+    await fs.mkdir(path.join(processRoot, "fd"), { recursive: true });
+    await fs.symlink(file, path.join(processRoot, "fd", "7"));
+    assert.equal(await linuxRecoveryUse(file, procRoot), "open");
+    await fs.rm(path.join(processRoot, "fd", "7"));
+    assert.equal(await linuxRecoveryUse(file, procRoot), "clear");
   },
 );
