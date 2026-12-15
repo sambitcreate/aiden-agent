@@ -4,7 +4,7 @@
 // reaches the person's Mac; in Never ask only Block rules apply.
 
 import assert from "node:assert/strict";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -28,7 +28,11 @@ import {
   memoryApprovalRuleStore,
 } from "./store.js";
 import { fileApprovalRuleStore } from "./file-store.js";
-import { resolveWorktreeSourceWorkspaceId } from "./source-workspace.js";
+import { resolvePageRuleWithSource } from "./resolve-core.js";
+import {
+  resolveWorktreeSourceWorkspace,
+  resolveWorktreeSourceWorkspaceId,
+} from "./source-workspace.js";
 import type { Workspace } from "../types.js";
 import { temporaryDirectory } from "../../shared/temp-dir-test-support.js";
 
@@ -538,7 +542,37 @@ test("gate: a rules file that can't be read asks once in every mode, and an unat
   assert.equal(routine.outcome, "block");
 });
 
-test("a managed worktree inherits its source workspace rules and a worktree Allow never overrides a source Block or Ask", () => {
+function workspaceRecord(
+  id: string,
+  folderPath: string,
+  managedWorktree?: Workspace["managedWorktree"],
+): Workspace {
+  return {
+    id,
+    name: id,
+    folderPath,
+    permission: "ask",
+    createdAt: 1,
+    updatedAt: 1,
+    ...(managedWorktree ? { managedWorktree } : {}),
+  };
+}
+
+function managedRecord(
+  repositoryPath: string,
+  worktreePath: string,
+  sourceWorkspaceId?: string,
+): NonNullable<Workspace["managedWorktree"]> {
+  return {
+    ...(sourceWorkspaceId ? { sourceWorkspaceId } : {}),
+    repositoryPath,
+    worktreePath,
+    branch: "feat/test",
+    createdFromHead: "a".repeat(40),
+  };
+}
+
+test("a managed worktree inherits its source workspace's Block and Ask rules, never its Allow rules", () => {
   const sourceBlock = rule({ kind: "tool", tool: "run_command" }, "block", {
     kind: "workspace",
     workspaceId: "ws-source",
@@ -555,13 +589,13 @@ test("a managed worktree inherits its source workspace rules and a worktree Allo
     kind: "workspace",
     workspaceId: "ws-wt",
   });
+  const worktreeSubject = { workspaceId: "ws-wt", sourceWorkspaceId: "ws-source" };
 
   // Source Block beats worktree Allow.
   assert.equal(
     resolveApprovalRule([sourceBlock, worktreeAllowCmd], {
       tool: "run_command",
-      workspaceId: "ws-wt",
-      sourceWorkspaceId: "ws-source",
+      ...worktreeSubject,
     })?.decision,
     "block",
   );
@@ -570,8 +604,7 @@ test("a managed worktree inherits its source workspace rules and a worktree Allo
   assert.equal(
     resolveApprovalRule([sourceAsk, worktreeAllowRead], {
       tool: "read_file",
-      workspaceId: "ws-wt",
-      sourceWorkspaceId: "ws-source",
+      ...worktreeSubject,
     })?.decision,
     "ask",
   );
@@ -589,13 +622,12 @@ test("a managed worktree inherits its source workspace rules and a worktree Allo
     resolveApprovalRule([sourceBrowserAsk, worktreeSiteAllow], {
       tool: "browser_click",
       host: "www.example.com",
-      workspaceId: "ws-wt",
-      sourceWorkspaceId: "ws-source",
+      ...worktreeSubject,
     })?.decision,
     "ask",
   );
 
-  // Source's own more specific Allow still beats source's less specific Ask.
+  // Source's own Allow is not inherited, so it does not mask its Ask either.
   const sourceSiteAllow = rule({ kind: "site", host: "example.com" }, "allow", {
     kind: "workspace",
     workspaceId: "ws-source",
@@ -604,13 +636,12 @@ test("a managed worktree inherits its source workspace rules and a worktree Allo
     resolveApprovalRule([sourceBrowserAsk, sourceSiteAllow], {
       tool: "browser_click",
       host: "www.example.com",
-      workspaceId: "ws-wt",
-      sourceWorkspaceId: "ws-source",
+      ...worktreeSubject,
     })?.decision,
-    "allow",
+    "ask",
   );
 
-  // Worktree Ask still applies over source Allow.
+  // Worktree Ask still applies over an (uninherited) source Allow.
   const sourceAllowRead = rule({ kind: "tool", tool: "read_file" }, "allow", {
     kind: "workspace",
     workspaceId: "ws-source",
@@ -622,62 +653,122 @@ test("a managed worktree inherits its source workspace rules and a worktree Allo
   assert.equal(
     resolveApprovalRule([sourceAllowRead, worktreeAskRead], {
       tool: "read_file",
-      workspaceId: "ws-wt",
-      sourceWorkspaceId: "ws-source",
+      ...worktreeSubject,
     })?.decision,
     "ask",
   );
 
-  // Source Allow beats Mac Ask at equal specificity.
+  // A source Allow is never inherited: it neither runs card-free in the
+  // worktree nor overrides a Mac Ask or the worktree's own rules.
   const macAskRead = rule({ kind: "tool", tool: "read_file" }, "ask", MAC);
+  assert.equal(
+    resolveApprovalRule([sourceAllowRead], { tool: "read_file", ...worktreeSubject }),
+    undefined,
+  );
   assert.equal(
     resolveApprovalRule([macAskRead, sourceAllowRead], {
       tool: "read_file",
-      workspaceId: "ws-wt",
-      sourceWorkspaceId: "ws-source",
+      ...worktreeSubject,
+    })?.rule.id,
+    macAskRead.id,
+  );
+  assert.equal(
+    resolveApprovalRule([worktreeAllowRead], { tool: "read_file", ...worktreeSubject })?.decision,
+    "allow",
+    "a worktree keeps its own permissive rule",
+  );
+
+  // The source workspace still uses its own Allow rule directly.
+  assert.equal(
+    resolveApprovalRule([sourceAllowRead], {
+      tool: "read_file",
+      workspaceId: "ws-source",
     })?.decision,
     "allow",
   );
+
+  // A source Allow on a consequential connector call does not auto-run it in
+  // a worktree: with no rule answering there, the gate still asks.
+  const sourceSendAllow = rule({ kind: "connector-tool", ...GMAIL_SEND }, "allow", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  const sendPageRule = resolveApprovalRule([sourceSendAllow], {
+    connector: GMAIL_SEND,
+    ...worktreeSubject,
+  })?.decision;
+  assert.equal(sendPageRule, undefined);
+  assert.equal(
+    short("ask", { ...SEND, ...(sendPageRule ? { pageRule: sendPageRule } : {}) }),
+    "ask@consequential",
+  );
 });
 
-test("resolveWorktreeSourceWorkspaceId uses persisted sourceWorkspaceId and falls back to repositoryPath for legacy records", async () => {
-  const source: Workspace = {
-    id: "ws-source",
-    name: "Source",
-    folderPath: "/repos/project",
-    permission: "ask",
-    createdAt: 1,
-    updatedAt: 1,
-  };
-  const linkedWorktree: Workspace = {
-    id: "ws-wt-linked",
-    name: "Source · feat/a",
-    folderPath: "/worktrees/a",
-    permission: "ask",
-    managedWorktree: {
-      sourceWorkspaceId: "ws-source",
-      repositoryPath: "/repos/project",
-      worktreePath: "/worktrees/a",
-      branch: "feat/a",
-      createdFromHead: "a".repeat(40),
-    },
-    createdAt: 2,
-    updatedAt: 2,
-  };
-  const legacyWorktree: Workspace = {
-    id: "ws-wt-legacy",
-    name: "Source · feat/legacy",
-    folderPath: "/worktrees/legacy",
-    permission: "ask",
-    managedWorktree: {
-      repositoryPath: "/repos/project/",
-      worktreePath: "/worktrees/legacy",
-      branch: "feat/legacy",
-      createdFromHead: "b".repeat(40),
-    },
-    createdAt: 3,
-    updatedAt: 3,
-  };
+test("resolvePageRuleWithSource inherits restrictive source rules and fails closed when a worktree root is unresolved", async () => {
+  const sourceBlock = rule({ kind: "tool", tool: "run_command" }, "block", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  const sourceAllow = rule({ kind: "tool", tool: "read_file" }, "allow", {
+    kind: "workspace",
+    workspaceId: "ws-source",
+  });
+  const subject = { workspaceId: "ws-wt" };
+
+  assert.equal(
+    await resolvePageRuleWithSource(
+      [sourceBlock, sourceAllow],
+      { tool: "run_command", ...subject },
+      async () => ({
+        status: "resolved",
+        workspaceId: "ws-source",
+      }),
+    ),
+    "block",
+  );
+  assert.equal(
+    await resolvePageRuleWithSource([sourceAllow], { tool: "read_file", ...subject }, async () => ({
+      status: "resolved",
+      workspaceId: "ws-source",
+    })),
+    undefined,
+    "source Allow is not inherited",
+  );
+  assert.equal(
+    await resolvePageRuleWithSource(
+      [sourceBlock],
+      { tool: "run_command", ...subject },
+      async () => ({
+        status: "unresolved",
+      }),
+    ),
+    "unreadable",
+    "a worktree with no resolvable root asks rather than assuming no rules",
+  );
+  assert.equal(
+    await resolvePageRuleWithSource(
+      [sourceBlock],
+      { tool: "run_command", ...subject },
+      async () => ({
+        status: "not-worktree",
+      }),
+    ),
+    undefined,
+  );
+});
+
+test("resolveWorktreeSourceWorkspace validates persisted ids and falls back to canonical repository matching", async () => {
+  const source = workspaceRecord("ws-source", "/repos/project");
+  const linkedWorktree = workspaceRecord(
+    "ws-wt-linked",
+    "/worktrees/a",
+    managedRecord("/repos/project", "/worktrees/a", "ws-source"),
+  );
+  const legacyWorktree = workspaceRecord(
+    "ws-wt-legacy",
+    "/worktrees/legacy",
+    managedRecord("/repos/project/", "/worktrees/legacy"),
+  );
   const all = [source, linkedWorktree, legacyWorktree];
   let listCalls = 0;
   const lookup = {
@@ -688,9 +779,159 @@ test("resolveWorktreeSourceWorkspaceId uses persisted sourceWorkspaceId and fall
     },
   };
 
-  assert.equal(await resolveWorktreeSourceWorkspaceId("ws-source", lookup), undefined);
-  assert.equal(await resolveWorktreeSourceWorkspaceId("ws-wt-linked", lookup), "ws-source");
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-source", lookup), {
+    status: "not-worktree",
+  });
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-wt-linked", lookup), {
+    status: "resolved",
+    workspaceId: "ws-source",
+  });
   assert.equal(listCalls, 0, "persisted sourceWorkspaceId avoids listing all workspaces");
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-wt-legacy", lookup), {
+    status: "resolved",
+    workspaceId: "ws-source",
+  });
+  assert.equal(listCalls, 1, "legacy record falls back to repository matching");
   assert.equal(await resolveWorktreeSourceWorkspaceId("ws-wt-legacy", lookup), "ws-source");
-  assert.equal(listCalls, 1, "legacy record falls back to repositoryPath matching");
 });
+
+test("legacy path matching resolves a subdirectory-rooted workspace and never binds to the repository root workspace", async () => {
+  const root = workspaceRecord("ws-root", "/repos/project");
+  const web = workspaceRecord("ws-web", "/repos/project/packages/web");
+  const nestedWorktree = workspaceRecord(
+    "ws-wt-web",
+    "/worktrees/a/packages/web",
+    managedRecord("/repos/project/", "/worktrees/a"),
+  );
+  const rootWorktree = workspaceRecord(
+    "ws-wt-root",
+    "/worktrees/a",
+    managedRecord("/repos/project", "/worktrees/a"),
+  );
+  const all = [root, web, nestedWorktree, rootWorktree];
+  const lookup = {
+    getWorkspace: async (id: string) => all.find((w) => w.id === id),
+    listWorkspaces: async () => all,
+  };
+
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-wt-web", lookup), {
+    status: "resolved",
+    workspaceId: "ws-web",
+  });
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-wt-root", lookup), {
+    status: "resolved",
+    workspaceId: "ws-root",
+  });
+});
+
+test("nested legacy worktrees, dangling ids, self ids and cycles resolve to the root or fail closed", async () => {
+  const root = workspaceRecord("ws-root", "/repos/project");
+  const legacyParent = workspaceRecord(
+    "ws-legacy-parent",
+    "/worktrees/legacy",
+    managedRecord("/repos/project", "/worktrees/legacy"),
+  );
+  const nestedFromLegacy = workspaceRecord(
+    "ws-nested-from-legacy",
+    "/worktrees/nested",
+    managedRecord("/repos/project", "/worktrees/nested", "ws-legacy-parent"),
+  );
+  const nestedLegacy = workspaceRecord(
+    "ws-nested-legacy",
+    "/worktrees/nested-legacy",
+    managedRecord("/repos/project", "/worktrees/nested-legacy"),
+  );
+  const danglingWithRoot = workspaceRecord(
+    "ws-dangling-with-root",
+    "/worktrees/dangling-root",
+    managedRecord("/repos/project", "/worktrees/dangling-root", "ws-gone"),
+  );
+  const dangling = workspaceRecord(
+    "ws-dangling",
+    "/worktrees/dangling",
+    managedRecord("/repos/other", "/worktrees/dangling", "ws-gone"),
+  );
+  const selfParent = workspaceRecord(
+    "ws-self",
+    "/worktrees/self",
+    managedRecord("/repos/other", "/worktrees/self", "ws-self"),
+  );
+  const cycleA = workspaceRecord(
+    "ws-cycle-a",
+    "/worktrees/cycle-a",
+    managedRecord("/repos/cycle", "/worktrees/cycle-a", "ws-cycle-b"),
+  );
+  const cycleB = workspaceRecord(
+    "ws-cycle-b",
+    "/worktrees/cycle-b",
+    managedRecord("/repos/cycle", "/worktrees/cycle-b", "ws-cycle-a"),
+  );
+  const all = [
+    root,
+    legacyParent,
+    nestedFromLegacy,
+    nestedLegacy,
+    danglingWithRoot,
+    dangling,
+    selfParent,
+    cycleA,
+    cycleB,
+  ];
+  const lookup = {
+    getWorkspace: async (id: string) => all.find((w) => w.id === id),
+    listWorkspaces: async () => all,
+  };
+
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-nested-from-legacy", lookup), {
+    status: "resolved",
+    workspaceId: "ws-root",
+  });
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-nested-legacy", lookup), {
+    status: "resolved",
+    workspaceId: "ws-root",
+  });
+  assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-dangling-with-root", lookup), {
+    status: "resolved",
+    workspaceId: "ws-root",
+  });
+  for (const id of ["ws-dangling", "ws-self", "ws-cycle-a", "ws-cycle-b"]) {
+    assert.deepEqual(
+      await resolveWorktreeSourceWorkspace(id, lookup),
+      { status: "unresolved" },
+      id,
+    );
+    assert.equal(await resolveWorktreeSourceWorkspaceId(id, lookup), undefined, id);
+  }
+});
+
+test(
+  "legacy path matching normalizes symlinks and path spelling for subdirectory workspaces",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const base = await temporaryDirectory(t, "worktree-source-symlink-");
+    const repo = path.join(base, "repo");
+    const web = path.join(repo, "packages", "web");
+    const alias = path.join(base, "alias");
+    const worktree = path.join(base, "worktrees", "a");
+    const worktreeWeb = path.join(worktree, "packages", "web");
+    await mkdir(web, { recursive: true });
+    await mkdir(worktreeWeb, { recursive: true });
+    await symlink(repo, alias);
+    const root = workspaceRecord("ws-root", repo);
+    const webSource = workspaceRecord("ws-web", path.join(alias, "packages", "web"));
+    const legacyWorktree = workspaceRecord(
+      "ws-wt",
+      worktreeWeb,
+      managedRecord(`${alias}/`, worktree),
+    );
+    const all = [root, webSource, legacyWorktree];
+    const lookup = {
+      getWorkspace: async (id: string) => all.find((w) => w.id === id),
+      listWorkspaces: async () => all,
+    };
+    assert.deepEqual(await resolveWorktreeSourceWorkspace("ws-wt", lookup), {
+      status: "resolved",
+      workspaceId: "ws-web",
+    });
+  },
+);

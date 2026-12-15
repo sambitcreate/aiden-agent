@@ -6,10 +6,13 @@
 //   Blocked        a rule refuses the action
 //
 // Resolution: Block wins, else the most specific rule (site > tool >
-// connector). A rule owned by one workspace, or one migrated from a Bot,
-// answers only for that owner and outranks a rule for the whole Mac at the
-// same specificity. Natural-language rules ("When a Bot wants to …") are
-// matched by the Bot rules classifier, for Bots only.
+// connector); at equal specificity a rule owned by the workspace or Bot beats
+// one for the whole Mac, then the stricter one. A rule owned by one workspace,
+// or one migrated from a Bot, answers only for that owner. A managed worktree
+// also answers to its root source workspace's Block and Ask rules; a source
+// workspace's Allow rule is not inherited, and a worktree's Allow never
+// overrides a source Block or Ask. Natural-language rules ("When a Bot wants
+// to …") are matched by the Bot rules classifier, for Bots only.
 //
 // Rules never reach the person's Mac: in Ask and Auto, shell commands, file
 // changes and Computer Use ask on first use, and only a Mac grant ("Allowed
@@ -341,7 +344,10 @@ export interface ApprovalRuleSubject {
   host?: string;
   /** Who is acting: the rules owned by this workspace or Bot also answer. */
   workspaceId?: string;
-  /** Root project workspace id when acting in a managed worktree; its rules also answer. */
+  /**
+   * Root project workspace id when acting in a managed worktree; its Block and
+   * Ask rules also answer. Its Allow rules stay scoped to the source workspace.
+   */
   sourceWorkspaceId?: string;
   botId?: string;
 }
@@ -353,17 +359,26 @@ const SPECIFICITY: Readonly<Record<Exclude<ApprovalRuleTargetKind, "text">, numb
   connector: 1,
 };
 
-/** Whether a rule's owner answers for this subject: the whole Mac, or its own workspace or Bot. */
+/**
+ * Whether a rule's owner answers for this subject: the whole Mac, its own
+ * workspace or Bot, or — for a managed worktree — its root source workspace
+ * for restrictive rules only. A source workspace's Allow rule stays scoped to
+ * that workspace and never auto-approves in a worktree.
+ */
 export function approvalRuleOwnerAnswers(
   owner: ApprovalRuleOwner,
   subject: Pick<ApprovalRuleSubject, "workspaceId" | "sourceWorkspaceId" | "botId">,
+  decision: ApprovalRuleDecision,
 ): boolean {
   if (owner.kind === "mac") return true;
-  if (owner.kind === "workspace")
+  if (owner.kind === "workspace") {
+    if (subject.workspaceId !== undefined && owner.workspaceId === subject.workspaceId) return true;
     return (
-      (subject.workspaceId !== undefined && owner.workspaceId === subject.workspaceId) ||
-      (subject.sourceWorkspaceId !== undefined && owner.workspaceId === subject.sourceWorkspaceId)
+      decision !== "allow" &&
+      subject.sourceWorkspaceId !== undefined &&
+      owner.workspaceId === subject.sourceWorkspaceId
     );
+  }
   return subject.botId !== undefined && owner.botId === subject.botId;
 }
 
@@ -403,8 +418,10 @@ export interface ApprovalRuleResolution {
  * The rule that decides this action, if any: Block wins; else the most
  * specific rule (site > tool > connector); at equal specificity a rule owned
  * by the workspace or Bot beats one for the whole Mac, then the stricter one.
- * A worktree's Allow rule never overrides a Block or Ask rule on its source
- * workspace. Natural-language rules are not considered here.
+ * A managed worktree inherits only its source workspace's restrictive Block
+ * and Ask rules, never its Allow rules; a worktree's own Allow rule never
+ * overrides a Block or Ask rule on its source workspace. Natural-language
+ * rules are not considered here.
  */
 export function resolveApprovalRule(
   rules: readonly ApprovalRule[],
@@ -431,7 +448,7 @@ export function resolveApprovalRule(
   for (const rule of rules) {
     if (
       rule.target.kind === "text" ||
-      !approvalRuleOwnerAnswers(rule.owner, subject) ||
+      !approvalRuleOwnerAnswers(rule.owner, subject, rule.decision) ||
       !targetMatches(rule.target, subject)
     )
       continue;
@@ -484,7 +501,8 @@ export function approvalTextRulesFor(
   botId: string,
 ): ApprovalRule[] {
   return rules.filter(
-    (rule) => rule.target.kind === "text" && approvalRuleOwnerAnswers(rule.owner, { botId }),
+    (rule) =>
+      rule.target.kind === "text" && approvalRuleOwnerAnswers(rule.owner, { botId }, rule.decision),
   );
 }
 

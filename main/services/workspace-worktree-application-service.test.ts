@@ -1024,3 +1024,58 @@ test("worktree creation records root sourceWorkspaceId and restoration preserves
   assert.equal(restored.managedWorktree?.sourceWorkspaceId, "ws-root");
   assert.equal(restored.managedWorktree?.ownershipToken, "d".repeat(64));
 });
+
+test("creating a worktree from a legacy nested worktree records the resolved root, never the parent worktree id", async () => {
+  const legacyParent: Workspace = {
+    id: "ws-legacy-parent",
+    name: "Legacy Parent",
+    folderPath: "/aiden/worktrees/legacy",
+    permission: "ask",
+    createdAt: 2,
+    updatedAt: 2,
+    managedWorktree: {
+      repositoryPath: "/canonical/source",
+      worktreePath: "/aiden/worktrees/legacy",
+      branch: "feat/legacy",
+      createdFromHead: "b".repeat(40),
+    },
+  };
+  const legacyEnvironment = {
+    resolve: async (id: string) =>
+      id === legacyParent.id
+        ? { folderPath: legacyParent.folderPath!, workspace: legacyParent }
+        : undefined,
+    run: async <T>(
+      _owner: unknown,
+      _id: string,
+      operation: (
+        resolved: { folderPath: string; workspace: Workspace },
+        signal: AbortSignal,
+      ) => Promise<T>,
+    ): Promise<T> =>
+      operation(
+        { folderPath: legacyParent.folderPath!, workspace: legacyParent },
+        new AbortController().signal,
+      ),
+    runRecord: async (): Promise<never> => {
+      throw new Error("unexpected runRecord");
+    },
+  };
+
+  const resolvedRoot = await createWorkspaceWorktreeApplicationService(
+    creationOnlyDeps(legacyParent, [], {
+      environment: legacyEnvironment,
+      resolveRootSourceWorkspaceId: async (id) => (id === legacyParent.id ? "ws-root" : undefined),
+    }),
+  ).create(owner, legacyParent.id, "feat/child");
+  assert.equal(resolvedRoot.managedWorktree?.sourceWorkspaceId, "ws-root");
+
+  const unresolvedRoot = await createWorkspaceWorktreeApplicationService(
+    creationOnlyDeps(legacyParent, [], { environment: legacyEnvironment }),
+  ).create(owner, legacyParent.id, "feat/child-unresolved");
+  assert.equal(
+    "sourceWorkspaceId" in (unresolvedRoot.managedWorktree ?? {}),
+    false,
+    "an unresolved legacy parent is not recorded as the source",
+  );
+});

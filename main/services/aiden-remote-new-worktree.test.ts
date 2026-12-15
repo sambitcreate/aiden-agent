@@ -52,8 +52,13 @@ function harness(
 ) {
   const requests: Array<{ request: FirstMessageWorktreeRequest; seed: string }> = [];
   const owners: string[] = [];
+  const knownWorkspaces =
+    options.workspaces ??
+    (options.workspace ? [options.workspace] : "workspace" in options ? [] : [site]);
   const service = createAidenRemoteNewWorktrees({
-    getWorkspace: async () => ("workspace" in options ? options.workspace : site),
+    getWorkspace: async (id) =>
+      knownWorkspaces.find((workspace) => workspace.id === id) ??
+      ("workspace" in options ? options.workspace : undefined),
     branches: async () => {
       const branches = options.branches ?? repository;
       if (branches instanceof Error) throw branches;
@@ -432,6 +437,43 @@ test("stacking a worktree prefers managedWorktree.sourceWorkspaceId over reposit
     baseRef: "aiden/release-prep",
     fromOrigin: false,
     idempotencyKey: "k-linked",
+  });
+});
+
+test("stacking a legacy subdirectory-rooted worktree resolves its root workspace by canonical subfolder", async () => {
+  const subdirRoot: Workspace = {
+    id: "site-subdir",
+    name: "Site Subdir",
+    folderPath: "/Users/sam/projects/site/packages/web",
+    permission: "ask",
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const legacyWorktree: Workspace = {
+    ...siteWorktree,
+    id: "site-wt-web",
+    folderPath: "/Users/sam/.aiden/worktrees/site-1/packages/web",
+    managedWorktree: {
+      repositoryPath: "/Users/sam/projects/site/",
+      worktreePath: "/Users/sam/.aiden/worktrees/site-1",
+      branch: "aiden/release-prep",
+      createdFromHead: "abc",
+    },
+  };
+  const { service, requests } = harness({
+    workspace: legacyWorktree,
+    workspaces: [site, subdirRoot, legacyWorktree],
+    branches: { ...repository, branches: [...repository.branches, "aiden/release-prep"] },
+  });
+  await service.create("chat:lead-legacy", "site-wt-web", "Follow-up", "chat-11", {
+    key: "k-legacy",
+    stackOnWorktree: true,
+  });
+  assert.deepEqual(requests[0]!.request, {
+    sourceWorkspaceId: "site-subdir",
+    baseRef: "aiden/release-prep",
+    fromOrigin: false,
+    idempotencyKey: "k-legacy",
   });
 });
 

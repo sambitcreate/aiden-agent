@@ -276,13 +276,54 @@ test("managed worktrees enforce source workspace Block and Ask rules and clean u
   });
   expect(readScenario.error).toBeUndefined();
 
-  // 3. Add a rule owned directly by the worktree, delete the worktree, and verify
-  //    only the worktree's rule is removed while ws-source's rules remain intact.
+  // 3. Add rules owned directly by the worktree (page rule and remembered tool
+  //    approval rule), delete the worktree, and verify only the worktree's rules
+  //    are removed while ws-source's rules remain intact.
   const worktreeOwnRule = await invoke<ApprovalRule>(page, "chat:approvalRules:add", {
     target: { kind: "tool", tool: "write_file" },
     decision: "ask",
     owner: { kind: "workspace", workspaceId: askWorktree.id },
   });
+
+  const identity = (folder: string) => ({
+    lexical: folder,
+    canonical: folder,
+    device: "1",
+    inode: "1",
+    birthtime: "1",
+  });
+  const toolApprovalRulesFile = path.join(userDataDir, "tool-approval-rules.json");
+  const sourceToolRuleId = "tool-rule-source";
+  const worktreeToolRuleId = "tool-rule-worktree";
+  writeFileSync(
+    toolApprovalRulesFile,
+    `${JSON.stringify(
+      {
+        version: 2,
+        rules: [
+          {
+            id: sourceToolRuleId,
+            toolName: "run_command",
+            pattern: "echo source",
+            workspaceId: E2E_WORKSPACE_ID,
+            workspaceIdentity: identity(workspaceDir),
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+          {
+            id: worktreeToolRuleId,
+            toolName: "run_command",
+            pattern: "echo worktree",
+            workspaceId: askWorktree.id,
+            workspaceIdentity: identity(askWorktree.folderPath!),
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
 
   await invoke(page, "git:deleteManagedWorktree", askWorktree.id);
 
@@ -293,4 +334,10 @@ test("managed worktrees enforce source workspace Block and Ask rules and clean u
   expect(ruleIds.has(worktreeOwnRule.id)).toBe(false);
   expect(ruleIds.has(sourceBlockRule.id)).toBe(true);
   expect(ruleIds.has(sourceAskRule.id)).toBe(true);
+
+  const persistedToolRules = JSON.parse(readFileSync(toolApprovalRulesFile, "utf8")) as {
+    rules: Array<{ id: string; workspaceId: string }>;
+  };
+  expect(persistedToolRules.rules.some((rule) => rule.id === worktreeToolRuleId)).toBe(false);
+  expect(persistedToolRules.rules.some((rule) => rule.id === sourceToolRuleId)).toBe(true);
 });

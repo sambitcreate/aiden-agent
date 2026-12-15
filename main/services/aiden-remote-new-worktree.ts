@@ -25,6 +25,7 @@ import {
 } from "./managed-worktree-capacity.js";
 import type { GitBranches, Workspace } from "./types.js";
 import type { WorkspaceOperationDocumentOwner } from "./workspace-operation-registry.js";
+import { resolveWorktreeSourceWorkspace } from "./approval-rules/source-workspace.js";
 
 export interface AidenRemoteNewWorktreeDependencies {
   getWorkspace(workspaceId: string): Promise<Workspace | undefined>;
@@ -129,21 +130,16 @@ export function createAidenRemoteNewWorktrees(dependencies: AidenRemoteNewWorktr
       let workspace = await dependencies.getWorkspace(sourceWorkspaceId);
       let stackedBase: string | undefined;
       if (workspace?.managedWorktree && options.stackOnWorktree) {
-        // A worktree stacks from the workspace it came from, starting at its own branch.
+        // A worktree stacks from its root source workspace, starting at its own branch.
         const managed = workspace.managedWorktree;
-        const allWorkspaces = await dependencies.listWorkspaces?.();
-        const byId = managed.sourceWorkspaceId
-          ? (allWorkspaces?.find(
-              (candidate) =>
-                !candidate.managedWorktree && candidate.id === managed.sourceWorkspaceId,
-            ) ?? (await dependencies.getWorkspace(managed.sourceWorkspaceId)))
-          : undefined;
+        const resolved = await resolveWorktreeSourceWorkspace(workspace.id, {
+          getWorkspace: (id) => dependencies.getWorkspace(id),
+          listWorkspaces: async () => (await dependencies.listWorkspaces?.()) ?? [],
+        });
         const source =
-          (byId && !byId.managedWorktree ? byId : undefined) ??
-          allWorkspaces?.find(
-            (candidate) =>
-              !candidate.managedWorktree && candidate.folderPath === managed.repositoryPath,
-          );
+          resolved.status === "resolved"
+            ? await dependencies.getWorkspace(resolved.workspaceId)
+            : undefined;
         if (!source) {
           throw refusal(
             "Aiden couldn't find the workspace this worktree came from, so it can't make another worktree from it.",
