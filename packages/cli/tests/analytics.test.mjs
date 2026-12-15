@@ -35,6 +35,14 @@ const started = (h, launch = "foreground") => {
   return run;
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+/** Waits for the server's async activation to create its transport and core. */
+async function activated(h) {
+  for (const deadline = Date.now() + 2_000; h.created() === 0; ) {
+    assert.ok(Date.now() < deadline, "the transport was created");
+    await settle();
+  }
+  await settle();
+}
 
 /** A real process stopped inside the consent lock, until `resume()` or it is killed. */
 async function holdConsentLock(t, agentDir) {
@@ -465,7 +473,10 @@ test("an opt-out racing a server's first start stays off, and the server can't b
   };
 
   const run = started(h);
-  await settle();
+  for (const deadline = Date.now() + 2_000; !h.allowSend; ) {
+    assert.ok(Date.now() < deadline, "the server wrote an install ID");
+    await settle();
+  }
   assert.ok(optOut, "the server wrote an install ID");
   const [code] = await once(optOut, "close");
   assert.equal(code, 0);
@@ -520,7 +531,7 @@ test("events shared services report reach the server's client, before and after 
   const h = harness(t, { state: allowed });
   const run = api.startServerAnalytics("foreground", h.context);
   api.reportAnalyticsEvent("web_search_used", { search_provider: "brave" });
-  await settle();
+  await activated(h);
   api.reportAnalyticsEvent("connector_added", {
     preset_id: "github",
     transport: "http",
@@ -584,7 +595,7 @@ test("an uncaught exception is sanitized, flushed with a cap, then rethrown", as
   const hanging = fakeTransport({ flush: () => new Promise(() => {}) });
   const h = harness(t, { state: allowed, transport: hanging, crashFlushCapMs: 50 });
   started(h);
-  await settle();
+  await activated(h);
 
   const failure = new Error(
     "failed for jane@example.com in /Users/jane/secret/project.ts with sk-abcdefghijklmnopqrstuvwxyz012345",
@@ -614,7 +625,7 @@ test("an uncaught exception is sanitized, flushed with a cap, then rethrown", as
 test("a crash report keeps the error's type, frames and code, and never its message", async (t) => {
   const h = harness(t, { state: allowed, crashFlushCapMs: 20 });
   started(h);
-  await settle();
+  await activated(h);
   // What PostHog receives: the real transport runs this guard on every message.
   const value = (message) =>
     api.validateOutgoingEvent(message).properties.$exception_list.map((entry) => entry.value);
@@ -642,7 +653,7 @@ test("a crash report keeps the error's type, frames and code, and never its mess
 
   const nested = harness(t, { state: allowed });
   started(nested);
-  await settle();
+  await activated(nested);
   const outer = new Error("could not save acme-merger-q3.md");
   outer.cause = Object.assign(new Error("no room for acme-merger-q3.md"), { code: "ENOSPC" });
   api.reportServerRejection(outer);
@@ -651,7 +662,7 @@ test("a crash report keeps the error's type, frames and code, and never its mess
 
   const logged = harness(t, { state: allowed });
   started(logged);
-  await settle();
+  await activated(logged);
   for (const reason of [
     "notes/board-minutes.pdf is gone",
     new Error("~/work/acme/plan.md failed"),
@@ -668,7 +679,7 @@ test("a crash report keeps the error's type, frames and code, and never its mess
 test("the lines of a crash's message can't pose as frames, on an error or its cause", async (t) => {
   const h = harness(t, { state: allowed });
   started(h);
-  await settle();
+  await activated(h);
   const posing = (name) =>
     `save failed\n    at ${name} (${h.appDir}/chunks/server.js:7:9)\n    at /home/jane/notes.js:1:1`;
   const failure = new Error(posing("acme_merger_q3"));
@@ -694,7 +705,7 @@ test("the lines of a crash's message can't pose as frames, on an error or its ca
 test("a stack written before its error's message changed sends no frames", async (t) => {
   const h = harness(t, { state: allowed });
   started(h);
-  await settle();
+  await activated(h);
   const posing = (name) =>
     `save failed\n    at ${name} (${h.appDir}/chunks/server.js:7:9)\n    at /home/jane/notes.js:1:1`;
   const framesOf = async (error) => {
@@ -760,7 +771,7 @@ test("a crash during the stop still ends the process with the crash, not a clean
   });
   const h = harness(t, { state: allowed, transport: slowStop, crashFlushCapMs: 500 });
   const run = started(h);
-  await settle();
+  await activated(h);
   let finished = false;
   void run.finish().then(() => {
     finished = true;
@@ -777,7 +788,7 @@ test("a crash during the stop still ends the process with the crash, not a clean
 test("a fatal rejection is reported as one, and a stop in progress waits for the crash path", async (t) => {
   const h = harness(t, { state: allowed, crashFlushCapMs: 20 });
   const run = started(h);
-  await settle();
+  await activated(h);
   h.crashHost.emit("uncaughtException", new Error("rejected"), "unhandledRejection");
   let finished = false;
   void run.finish().then(() => {
@@ -792,7 +803,7 @@ test("a fatal rejection is reported as one, and a stop in progress waits for the
 test("when another listener owns uncaught exceptions the process keeps running", async (t) => {
   const h = harness(t, { state: allowed, crashFlushCapMs: 20 });
   const run = started(h);
-  await settle();
+  await activated(h);
   h.crashHost.on("uncaughtException", () => {});
   h.crashHost.emit("uncaughtException", new Error("survived"), "uncaughtException");
   // Stopping during the report still completes: this crash ends nothing.
@@ -809,7 +820,7 @@ test("when another listener owns uncaught exceptions the process keeps running",
 test("a crash loop stops reporting for the day instead of flooding the project", async (t) => {
   const h = harness(t, { state: allowed, crashFlushCapMs: 10 });
   started(h);
-  await settle();
+  await activated(h);
   h.crashHost.emit("uncaughtException", new Error("loop"), "uncaughtException");
   await settle();
   const saved = JSON.parse(readFileSync(join(h.agentDir, api.SERVER_CRASH_COUNT_FILE), "utf8"));
@@ -839,7 +850,7 @@ test("a crash loop stops reporting for the day instead of flooding the project",
 test("a rejection the server logged and survived is reported as an error, not a crash", async (t) => {
   const h = harness(t, { state: allowed });
   const run = started(h);
-  await settle();
+  await activated(h);
   api.reportServerRejection(new Error("turn failed in /Users/jane/project"));
   await settle();
   const report = h.sent.at(-1);
