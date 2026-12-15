@@ -4,7 +4,6 @@
 
 - Keep `main/tsconfig.json`: esbuild resolves the nearest tsconfig; without it, root path mappings override `packages: "external"` and bundle `node-pty`/`posthog-node` into main.
 - Main/preload production builds use `minifyWhitespace` + `minifySyntax` only. Never enable identifier minification; serialized functions and stack names rely on original names.
-- Use `opus-decoder` + `codec-parser` for Ogg/Opus, never `ogg-opus-decoder` (~12.8 MB via `opus-ml`).
 - A compiler upgrade at the same `xcrun` path does not invalidate `build/native/*.stamp`; delete the stamps to force a rebuild.
 - Root `dependencies` hold only packages reached by main/preload; `scripts/main-runtime-dependencies.test.mjs` verifies against the real esbuild metafile.
 

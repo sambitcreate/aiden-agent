@@ -37,7 +37,7 @@ test("a merged page names its tablist and links the selected tab to the panel", 
   const tabs = screen.getAllByRole("tab");
   assert.deepEqual(
     tabs.map((tab) => tab.textContent),
-    ["Control this device", "Control other devices", "Apps using Aiden", "Telegram"],
+    ["Control this device", "Control other devices", "Apps using Aiden"],
   );
   const selected = screen.getByRole("tab", { selected: true });
   assert.equal(selected.textContent, "Control other devices");

@@ -15,7 +15,6 @@ import { piRuntimeReplayPolicy } from "./pi-runtime-tool.js";
 test("Ask User Question runs in attended desktop and paired-device chats, including Bots", () => {
   const base = {
     usageSource: "chat",
-    interactionSurface: "desktop",
     assistantMode: false,
     botBound: false,
     rendererOwner: true,
@@ -31,26 +30,13 @@ test("Ask User Question runs in attended desktop and paired-device chats, includ
     shouldEnableAskUserQuestionExtension({ ...base, rendererOwner: false, remoteOwner: false }),
     false,
   );
-  assert.equal(
-    shouldEnableAskUserQuestionExtension({ ...base, interactionSurface: "telegram" }),
-    false,
-  );
   assert.equal(shouldEnableAskUserQuestionExtension({ ...base, assistantMode: true }), false);
   assert.equal(shouldEnableAskUserQuestionExtension({ ...base, botBound: true }), true);
-  assert.equal(
-    shouldEnableAskUserQuestionExtension({
-      ...base,
-      botBound: true,
-      interactionSurface: "telegram",
-    }),
-    false,
-  );
 });
 
 test("a Bot turn can offer five quick replies, but not six", async () => {
   const botScope = {
     usageSource: "chat",
-    interactionSurface: "desktop",
     assistantMode: false,
     botBound: true,
     rendererOwner: true,

@@ -916,6 +916,14 @@ jobs:
           --build-cache
           --stacktrace
 
+      - name: Verify Android release
+        run: >-
+          ./gradlew
+          :app:lintRelease
+          :app:assembleRelease
+          --build-cache
+          --stacktrace
+
       - name: Run Android Compose UI tests
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -1198,7 +1206,6 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
@@ -1555,7 +1562,6 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \
@@ -1656,7 +1662,6 @@ jobs:
             "/opt/Aiden Agent/Helpers/aiden-global-shortcuts-portal" \
             "/opt/Aiden Agent/Helpers/aiden-secret-service-authority" \
             "/opt/Aiden Agent/Helpers/aiden-worktree-remover" \
-            "/opt/Aiden Agent/Helpers/aiden-bot-inbox-writer" \
             "/opt/Aiden Agent/Helpers/aiden-lease-flock" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-run-store" \
             "/opt/Aiden Agent/Helpers/aiden-subagent-file-mutator" \

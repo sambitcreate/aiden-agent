@@ -274,7 +274,21 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
 - Android retains unit tests, lint, test compilation and emulator coverage, with
   Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. Hosted iOS compilation is not
+  enabled and APK publication only on main. **Verify Android** runs
+  `:app:testDebugUnitTest`, `:app:lintDebug`, and
+  `:app:compileDebugAndroidTestKotlin`; **Verify Android release** runs
+  `:app:lintRelease` and `:app:assembleRelease` so both variants are proven
+  before the debug APK steps. `android/app/build.gradle.kts` enforces Kotlin
+  `allWarningsAsErrors` through the `aidenAllWarningsAsErrors` Gradle property,
+  which defaults to `true` in CI and release (`-PaidenAllWarningsAsErrors=false`
+  is an explicit temporary bypass), and sets lint `abortOnError = true`,
+  `warningsAsErrors = true`, and `checkDependencies = true`. Only
+  environment-dependent SDK and remote dependency version checks
+  (`AndroidGradlePluginVersion`, `GradleDependency`, `NewerVersionAvailable`,
+  and `OldTargetApi`) remain informational for offline and runner-image
+  determinism; `npm run test:ci-policy` pins that exact informational set, the
+  property default, both CI lint variants, and rejects lint baselines,
+  `disable`, and `lintConfig` overrides. Hosted iOS compilation is not
   physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
@@ -754,6 +768,12 @@ test-without-building` printed nothing for about 35 minutes, until the
   (`No New chat button after opening Workspaces twice`) plus
   `AidenSandboxedHTMLUITests.testATapOnAPreviewLinkAsksFirstAndAScrollNeverDoes`
   (`a real tap must offer the link`).
+- iOS shell UI on #1124 (`fd37cff`, run 48493982672 / job 148989446388, whose
+  `ios/` changes are comments only): the known
+  `AidenAgentSliderUITests.testANewChatStaysOnTheStopItStartedOn`
+  (`No New chat button after opening Workspaces twice`, Workspaces tab selected
+  at its root). Unit tests passed, as did the Xcode 27 job. It failed again on
+  `3d394f0` and is explained below.
 
 The iOS shell UI smoke's `No New chat button` failures on #941, #938 and #1082
 were not a flake. On iOS 26 the dock's `accessibilityRepresentation` reported
@@ -762,11 +782,39 @@ frame's centre landed beside the tab. #1082 removed the representation, and
 `AidenStateMatrix.newChatButton` now names the screen state when the button
 never shows.
 
+The failures of that test on #1084, #1087 and #1124 had another cause,
+reproduced under CPU load on the iOS 26.5 simulator. Installing the app makes
+`liveactivitiesd` start it in the background for Live Activities that earlier
+tests left behind. When that start beat XCUITest's, the test joined a process
+without its `-AidenDemoScenario` arguments, which had no paired computer and so
+no New chat button. The first UI test after the unit tests is the one exposed.
+`AidenStateMatrix.launch` now detects that screen and launches once more.
+
 Release workflows, signing/notarization, publication and repository protection
 settings remain unchanged. The previous draft's release-admission rewrite has
 been removed to keep release hardening separate from this CI rollout.
 
 Shared public Remote DTO, parser and limit modules select both native clients even when edited without a server file, including Bot watches, Open work, routine models and their separately served directory, starter Bot presets, peers and resume contracts. Connection cards, message outcome categories, triage patches, approval controls and custom-model inputs also select native validation. Native source comments naming TypeScript files are not a complete contract inventory. Add newly mirrored public contracts to the inventory and cover their single-file classification. Generic host helpers remain on the desktop/CLI/Linux route.
+
+On 2026-12-14 two `main` E2E failures were fixed at their causes without
+changing any timeout, retry, assertion or the flaky-test gate:
+
+- `Electron E2E (2/6)` failed on `tests/e2e/workspace-settings.spec.ts` because
+  its `requestWith` helper matched the last request quoting the prompt, which
+  could be the tool-free chat-title side request instead of the agent completion
+  carrying `<name>Release notes</name>`. The helper now considers only
+  `/v1/chat/completions` requests with the agent's tool schema, matching the
+  fixture's own title/agent request distinction.
+- `Linux E2E (4/4)` flaked on `design-live-components.spec.ts` Scenario C:
+  after Focus cards only one node was selected for 10 seconds (`Expected: 8`,
+  `Received: 1`). A local Focus cards request selects `placed ∪ already` frames,
+  while main's companion `designCanvas:focus` broadcast carries no `select` and
+  can name only `placed`. `receiveFocus` only preserved local `select: true` for
+  an exact frame-set match, so that broadcast replaced the pending request and
+  left the previous Styles frame selected. `receiveFocus` now keeps the local
+  request when the broadcast names a subset of its frames, and
+  `activateComponentCards` selects the target frames directly when the reply
+  arrives. A unit regression test covers the subset broadcast.
 
 ## Cua Space disk reclaim
 

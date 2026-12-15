@@ -1,7 +1,7 @@
 // A desktop paired to `aiden serve` reads the host's chats with their Inbox
 // state: `/host/events`, live-run attention, read markers and triage.
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -14,9 +14,13 @@ const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // Distinct from the parity suite's default port: test files run in parallel.
 const PORT = 49376;
 
-function temporary(t) {
+const temporaryDirs = [];
+after(() => {
+  for (const dir of temporaryDirs) rmSync(dir, { recursive: true, force: true });
+});
+function temporary() {
   const dir = mkdtempSync(join(tmpdir(), "aiden-inbox-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  temporaryDirs.push(dir);
   return dir;
 }
 

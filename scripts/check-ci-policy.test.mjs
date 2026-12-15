@@ -280,6 +280,7 @@ function assertAndroidProvenance(workflow) {
 
   const orderedSteps = [
     "Verify Android",
+    "Verify Android release",
     "Run Android Compose UI tests",
     "Assemble installable debug APK",
     "Record APK checksum",
@@ -298,6 +299,361 @@ function assertAndroidProvenance(workflow) {
 
 test("Android keeps validation and publishes attested installable artifacts only on main", async () => {
   assertAndroidProvenance(await readFile(workflowUrl, "utf8"));
+});
+
+function stripKotlinComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/[^\n]*/gu, "");
+}
+
+function extractBraceBlock(source, headerRegex, label) {
+  const match = headerRegex.exec(source);
+  assert.ok(match, `Missing ${label} block in android/app/build.gradle.kts`);
+  const openBrace = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let index = openBrace; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(openBrace + 1, index);
+    }
+  }
+  assert.fail(`Unterminated ${label} block in android/app/build.gradle.kts`);
+}
+
+const ANDROID_INFORMATIONAL_LINT_CHECKS = [
+  "AndroidGradlePluginVersion",
+  "GradleDependency",
+  "NewerVersionAvailable",
+  "OldTargetApi",
+];
+
+function assertEffectiveBooleanSetting(block, propertyName, message) {
+  const assignments = [
+    ...block.matchAll(new RegExp(`\\b${propertyName}\\s*=\\s*([^\\n;]+)`, "gu")),
+  ];
+  assert.ok(assignments.length > 0, message);
+  assert.ok(
+    assignments.every((match) => match[1].trim() === "true"),
+    message,
+  );
+}
+
+function extractKotlinPropertyDeclaration(source, propertyName) {
+  const declarations = [...source.matchAll(new RegExp(`^val\\s+${propertyName}\\s*=`, "gmu"))];
+  assert.equal(
+    declarations.length,
+    1,
+    `android/app/build.gradle.kts must declare exactly one top-level ${propertyName} property`,
+  );
+  const lines = source.split("\n");
+  const startIndex = lines.findIndex((line) =>
+    new RegExp(`^val\\s+${propertyName}\\s*=`, "u").test(line),
+  );
+  assert.ok(startIndex >= 0, `Missing ${propertyName} property declaration`);
+  const declarationLines = [lines[startIndex]];
+  for (let index = startIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim() === "" || !/^\s/u.test(line)) break;
+    declarationLines.push(line);
+  }
+  return declarationLines.join("\n").trim();
+}
+
+function assertAndroidFatalWarningGates(gradleSource) {
+  const cleaned = stripKotlinComments(gradleSource);
+  const androidBlock = extractBraceBlock(cleaned, /\bandroid\s*\{/u, "android");
+  const lintBlock = extractBraceBlock(androidBlock, /\blint\s*\{/u, "android.lint");
+
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "abortOnError",
+    "android/app/build.gradle.kts lint block must set abortOnError = true",
+  );
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "warningsAsErrors",
+    "android/app/build.gradle.kts lint block must set warningsAsErrors = true",
+  );
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "checkDependencies",
+    "android/app/build.gradle.kts lint block must set checkDependencies = true",
+  );
+  for (const [forbidden, message] of [
+    [
+      /\bbaseline\b/u,
+      "android/app/build.gradle.kts lint block must not suppress warnings with a baseline file",
+    ],
+    [
+      /\blintConfig\b/u,
+      "android/app/build.gradle.kts lint block must not load an external lintConfig",
+    ],
+    [/\bdisable\b/u, "android/app/build.gradle.kts lint block must not disable lint checks"],
+  ]) {
+    assert.doesNotMatch(lintBlock, forbidden, message);
+  }
+
+  assert.equal(
+    [...lintBlock.matchAll(/\binformational\b/gu)].length,
+    1,
+    "android/app/build.gradle.kts lint block must keep only the pinned informational checks",
+  );
+  const informationalSet = /\binformational\s*\+=\s*setOf\(([\s\S]*?)\)/u.exec(lintBlock);
+  assert.ok(
+    informationalSet,
+    "android/app/build.gradle.kts lint block must set informational += setOf(...) with the pinned checks",
+  );
+  assert.equal(
+    informationalSet[1].replace(/"[^"]*"/gu, "").replace(/[\s,]/gu, ""),
+    "",
+    "android/app/build.gradle.kts lint block informational entries must be string literals",
+  );
+  const informationalIds = [...informationalSet[1].matchAll(/"([^"]+)"/gu)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(
+    informationalIds.toSorted(),
+    ANDROID_INFORMATIONAL_LINT_CHECKS.toSorted(),
+    "android/app/build.gradle.kts lint block must keep exactly the pinned informational checks",
+  );
+
+  const warningsProperty = extractKotlinPropertyDeclaration(cleaned, "aidenAllWarningsAsErrors");
+  assert.match(
+    warningsProperty,
+    /\b(?:findProperty|gradleProperty)\(\s*"aidenAllWarningsAsErrors"\s*\)/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must read the Gradle property",
+  );
+  assert.match(
+    warningsProperty,
+    /toBooleanStrictOrNull\(\)/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must accept only true or false",
+  );
+  assert.match(
+    warningsProperty,
+    /\?:\s*true\s*$/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must default to true",
+  );
+
+  const kotlinBlock = extractBraceBlock(cleaned, /\bkotlin\s*\{/u, "kotlin");
+  const compilerOptionsBlock = extractBraceBlock(
+    kotlinBlock,
+    /\bcompilerOptions\s*\{/u,
+    "kotlin.compilerOptions",
+  );
+  const kotlinWarningAssignments = [
+    ...compilerOptionsBlock.matchAll(
+      /\ballWarningsAsErrors(?:\.set\(\s*([^)]+)\s*\)|\s*=\s*([^\n;]+))/gu,
+    ),
+  ];
+  assert.ok(
+    kotlinWarningAssignments.length > 0 &&
+      kotlinWarningAssignments.every(
+        (match) => (match[1] ?? match[2]).trim() === "aidenAllWarningsAsErrors",
+      ),
+    "android/app/build.gradle.kts kotlin.compilerOptions must bind allWarningsAsErrors to the aidenAllWarningsAsErrors property whose default is true",
+  );
+}
+
+test("Android build enforces fatal Lint and Kotlin compiler warnings without a lint baseline", async () => {
+  const workflow = await readFile(workflowUrl, "utf8");
+  const androidJob = workflowJob(workflow, "android");
+  const verifyStep = workflowStep(androidJob, "Verify Android");
+  assert.match(verifyStep, /:app:lintDebug\b/u, "Verify Android step must run :app:lintDebug");
+  const releaseStep = workflowStep(androidJob, "Verify Android release");
+  assert.match(
+    releaseStep,
+    /:app:lintRelease\b/u,
+    "Verify Android release step must run :app:lintRelease",
+  );
+  assert.match(
+    releaseStep,
+    /:app:assembleRelease\b/u,
+    "Verify Android release step must run :app:assembleRelease",
+  );
+  assert.doesNotMatch(
+    releaseStep,
+    /^ {8}if:/mu,
+    "Verify Android release step must run on every Android change",
+  );
+
+  const gradleSource = await readFile(
+    new URL("../android/app/build.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  assertAndroidFatalWarningGates(gradleSource);
+
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+  const kotlinBindingPattern = /\ballWarningsAsErrors(?:\.set\([^)]*\)|\s*=\s*[^\n;]+)/u;
+  const kotlinBinding = gradleSource.match(kotlinBindingPattern)?.[0];
+  assert.ok(kotlinBinding, "Expected Kotlin allWarningsAsErrors binding");
+  const replaceKotlinBinding = (replacement) =>
+    gradleSource.replace(kotlinBindingPattern, replacement);
+
+  for (const [label, mutated, pattern] of [
+    [
+      "disabled abortOnError",
+      replaceOnce(gradleSource, "abortOnError = true", "abortOnError = false"),
+      /abortOnError = true/u,
+    ],
+    [
+      "overridden abortOnError",
+      replaceOnce(
+        gradleSource,
+        "abortOnError = true",
+        "abortOnError = true\n      abortOnError = false",
+      ),
+      /abortOnError = true/u,
+    ],
+    [
+      "disabled warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "warningsAsErrors = false"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "overridden warningsAsErrors",
+      replaceOnce(
+        gradleSource,
+        "warningsAsErrors = true",
+        "warningsAsErrors = true\n      warningsAsErrors = false",
+      ),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "commented out warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "// warningsAsErrors = true"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "disabled checkDependencies",
+      replaceOnce(gradleSource, "checkDependencies = true", "checkDependencies = false"),
+      /checkDependencies = true/u,
+    ],
+    [
+      "overridden checkDependencies",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        "checkDependencies = true\n      checkDependencies = false",
+      ),
+      /checkDependencies = true/u,
+    ],
+    [
+      "added lint baseline suppression",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      baseline = file("lint-baseline.xml")',
+      ),
+      /baseline/u,
+    ],
+    [
+      "added disabled lint check",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      disable += "MissingTranslation"',
+      ),
+      /disable/u,
+    ],
+    [
+      "replaced informational with disabled lint check",
+      replaceOnce(gradleSource, "informational += setOf(", "disable += setOf("),
+      /disable/u,
+    ],
+    [
+      "added external lint configuration",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      lintConfig = file("lint.xml")',
+      ),
+      /lintConfig/u,
+    ],
+    [
+      "added extra informational lint check",
+      replaceOnce(gradleSource, '"OldTargetApi"', '"OldTargetApi",\n        "MissingTranslation"'),
+      /informational/u,
+    ],
+    [
+      "dropped pinned informational lint check",
+      replaceOnce(gradleSource, '"OldTargetApi"', '"NewerVersionAvailable"'),
+      /informational/u,
+    ],
+    [
+      "added second informational assignment",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      informational += setOf("MissingTranslation")',
+      ),
+      /informational/u,
+    ],
+    [
+      "set Kotlin allWarningsAsErrors default to false",
+      replaceOnce(gradleSource, "?: true", "?: false"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "hardcoded Kotlin allWarningsAsErrors to true",
+      replaceKotlinBinding("allWarningsAsErrors.set(true)"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "disabled Kotlin allWarningsAsErrors",
+      replaceKotlinBinding("allWarningsAsErrors.set(false)"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via set(false)",
+      replaceKotlinBinding(`${kotlinBinding}\n        allWarningsAsErrors.set(false)`),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via = false",
+      replaceKotlinBinding(`${kotlinBinding}\n        allWarningsAsErrors = false`),
+      /aidenAllWarningsAsErrors/u,
+    ],
+  ]) {
+    assert.throws(() => assertAndroidFatalWarningGates(mutated), pattern, label);
+  }
+});
+
+test("Android Kotlin allWarningsAsErrors property defaults to true and accepts either compilerOptions spelling", async () => {
+  const gradleSource = await readFile(
+    new URL("../android/app/build.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  const propertyDeclaration = extractKotlinPropertyDeclaration(
+    stripKotlinComments(gradleSource),
+    "aidenAllWarningsAsErrors",
+  );
+  assert.match(propertyDeclaration, /\?:\s*true\s*$/u, "the guarded default must be true");
+  assert.doesNotThrow(() => assertAndroidFatalWarningGates(gradleSource));
+
+  const kotlinBindingPattern = /\ballWarningsAsErrors(?:\.set\([^)]*\)|\s*=\s*[^\n;]+)/u;
+  const alternateSpelling = gradleSource.replace(
+    kotlinBindingPattern,
+    "allWarningsAsErrors = aidenAllWarningsAsErrors",
+  );
+  assert.doesNotThrow(
+    () => assertAndroidFatalWarningGates(alternateSpelling),
+    "guard accepts the property assignment spelling as well as .set(...)",
+  );
+  assert.throws(
+    () =>
+      assertAndroidFatalWarningGates(
+        alternateSpelling.replace(
+          "allWarningsAsErrors = aidenAllWarningsAsErrors",
+          "allWarningsAsErrors = false",
+        ),
+      ),
+    /aidenAllWarningsAsErrors/u,
+    "property assignment spelling still rejects a literal value",
+  );
 });
 
 test("Android APK checksum manifest matches the extracted upload-artifact layout", async () => {
@@ -1293,8 +1649,43 @@ test("Pullfrog uses immutable action source and frozen local runtime with OIDC",
   assert.equal(agent.with.timeout, "2h");
 });
 
+test("release preflight checks drafts for every publishing job", async () => {
+  const parsedRelease = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const { jobs } = parsedRelease;
+  assert.equal(typeof parsedRelease.on?.push, "object", "release.yml push trigger must parse");
+  const pathsIgnore = parsedRelease.on.push["paths-ignore"];
+  assert.ok(
+    Array.isArray(pathsIgnore) && pathsIgnore.length > 0,
+    "release.yml push paths-ignore must be present",
+  );
+  assert.ok(
+    !pathsIgnore.includes(".github/workflows/release.yml"),
+    "release.yml must not ignore pushes to .github/workflows/release.yml",
+  );
+  assert.deepEqual(
+    jobs.prepare.permissions,
+    { contents: "write" },
+    "prepare needs contents: write so its preflight can read draft releases",
+  );
+  for (const jobName of ["prepare", "release", "linux-release", "publish"]) {
+    const versionStep = jobs[jobName].steps.find((step) => step.id === "version");
+    assert.ok(versionStep, `release.yml:${jobName} must declare a version preflight step`);
+    assert.equal(
+      versionStep.env?.GH_TOKEN,
+      "${{ github.token }}",
+      `release.yml:${jobName} preflight must pass GH_TOKEN for draft identity checks`,
+    );
+    assert.match(
+      String(versionStep.run ?? ""),
+      /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+      `release.yml:${jobName} preflight must check GitHub release drafts`,
+    );
+  }
+});
+
 test("every release build and publisher requires main even on manual dispatch", async () => {
-  const { jobs } = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const parsedRelease = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const { jobs } = parsedRelease;
   const mainEnabled = "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}";
   const mainPublish =
     "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}";
@@ -2025,11 +2416,20 @@ function assertPublishReleaseProvenance(workflow) {
 
 function assertReleaseProvenance(workflow) {
   assertTopLevelReadOnlyPermissions(workflow, "release.yml");
+  assertJobPermissions(
+    workflowJob(workflow, "prepare"),
+    ["contents: write"],
+    "Release prepare job",
+  );
   const parsed = parse(workflow);
   const writeJobs = Object.entries(parsed.jobs)
     .filter(([, job]) => job.permissions?.contents === "write")
     .map(([name]) => name);
-  assert.deepEqual(writeJobs, ["publish"], "Only jobs.publish may hold contents: write");
+  assert.deepEqual(
+    writeJobs,
+    ["prepare", "publish"],
+    "Only jobs.prepare and jobs.publish may hold contents: write",
+  );
   assertMacosReleaseProvenance(workflow);
   assertLinuxReleaseProvenance(workflow);
   assertPublishReleaseProvenance(workflow);
@@ -2130,6 +2530,13 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
       "top-level release contents: write",
       (source) =>
         source.replace("permissions:\n  contents: read", "permissions:\n  contents: write"),
+    ],
+    [
+      "prepare extra write permission",
+      (source) =>
+        mutateJob(source, "prepare", (job) =>
+          job.replace("      contents: write", "      contents: write\n      actions: write"),
+        ),
     ],
     [
       "macOS moving action ref",
@@ -3600,7 +4007,7 @@ test("workflows and repository shell scripts contain zero standalone ! commands 
   }
 });
 
-test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF helpers fail-closed", async () => {
+test("all five Linux packaging jobs verify aiden-agent and all 7 native ELF helpers fail-closed", async () => {
   const [ciRaw, releaseRaw, installersRaw] = await Promise.all([
     readFile(workflowUrl, "utf8"),
     readFile(releaseWorkflowUrl, "utf8"),
@@ -3644,7 +4051,7 @@ test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF help
     "/opt/Aiden Agent/aiden-agent",
     ...REQUIRED_HELPERS.map((helper) => `/opt/Aiden Agent/Helpers/${helper}`),
   ];
-  assert.equal(expectedBinaries.length, 9);
+  assert.equal(expectedBinaries.length, 8);
 
   for (const [label, runScript] of targets) {
     assert.equal(typeof runScript, "string", `${label}: missing packaging verification step`);
@@ -3712,7 +4119,7 @@ test("all five Linux packaging jobs verify aiden-agent and all 8 native ELF help
       assert.deepEqual(
         loggedTargets,
         expectedBinaries.map((target) => target.replace("/opt/Aiden Agent", installRoot)),
-        `${label}: must check main binary and all 8 ELF helpers`,
+        `${label}: must check main binary and every ELF helper`,
       );
 
       for (const missingTarget of ["aiden-agent", "Helpers/aiden-subagent-shell-runner"]) {

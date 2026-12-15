@@ -30,13 +30,7 @@ test("Linux package targets common distro formats and includes native helpers", 
   assert.doesNotThrow(() => assertLinuxBuildConfiguration(packageJson));
 });
 
-test("Linux package requires its lease and Bot inbox helpers and shared Generative UI libraries", () => {
-  const missingHelper = JSON.parse(JSON.stringify(packageJson));
-  missingHelper.build.linux.extraFiles = missingHelper.build.linux.extraFiles.filter(
-    (entry) => !String(entry.to).includes("aiden-bot-inbox-writer"),
-  );
-  assert.throws(() => assertLinuxBuildConfiguration(missingHelper), /aiden-bot-inbox-writer/u);
-
+test("Linux package requires its native helpers and shared Generative UI libraries", () => {
   const missingLeaseHelper = JSON.parse(JSON.stringify(packageJson));
   missingLeaseHelper.build.linux.extraFiles = missingLeaseHelper.build.linux.extraFiles.filter(
     (entry) => !String(entry.to).includes("aiden-lease-flock"),
@@ -115,7 +109,10 @@ test("Linux distribution refreshes models.dev only through the explicit release 
 
 test("Linux releases preserve the exact declared desktop version", () => {
   assert.doesNotMatch(releaseWorkflow, /GITHUB_RUN_NUMBER|npm version/u);
-  assert.match(releaseWorkflow, /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists"/u);
+  assert.match(
+    releaseWorkflow,
+    /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+  );
   assert.match(releaseWorkflow, /steps\.version\.outputs\.publish == 'true'/u);
 });
 
