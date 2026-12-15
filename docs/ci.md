@@ -274,7 +274,21 @@ Accessibility` in `assistant-scheduled-profile.spec.ts`) that the PR
   keyring) is a manual Arch/Omarchy VM check; no workflow runs it.
 - Android retains unit tests, lint, test compilation and emulator coverage, with
   Gradle's build cache and an Android 36 SDK/system-image `actions/cache` step
-  enabled and APK publication only on main. Hosted iOS compilation is not
+  enabled and APK publication only on main. **Verify Android** runs
+  `:app:testDebugUnitTest`, `:app:lintDebug`, and
+  `:app:compileDebugAndroidTestKotlin`; **Verify Android release** runs
+  `:app:lintRelease` and `:app:assembleRelease` so both variants are proven
+  before the debug APK steps. `android/app/build.gradle.kts` enforces Kotlin
+  `allWarningsAsErrors` through the `aidenAllWarningsAsErrors` Gradle property,
+  which defaults to `true` in CI and release (`-PaidenAllWarningsAsErrors=false`
+  is an explicit temporary bypass), and sets lint `abortOnError = true`,
+  `warningsAsErrors = true`, and `checkDependencies = true`. Only
+  environment-dependent SDK and remote dependency version checks
+  (`AndroidGradlePluginVersion`, `GradleDependency`, `NewerVersionAvailable`,
+  and `OldTargetApi`) remain informational for offline and runner-image
+  determinism; `npm run test:ci-policy` pins that exact informational set, the
+  property default, both CI lint variants, and rejects lint baselines,
+  `disable`, and `lintConfig` overrides. Hosted iOS compilation is not
   physical-device XCTest acceptance.
 
 On pull requests only, unit lanes run the registry files whose import graph
