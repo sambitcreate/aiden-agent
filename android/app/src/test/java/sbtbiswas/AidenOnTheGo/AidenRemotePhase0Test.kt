@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import sbtbiswas.AidenOnTheGo.models.*
+import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenServerTrust
 import sbtbiswas.AidenOnTheGo.networking.AidenServerTrustPolicy
 import sbtbiswas.AidenOnTheGo.protocol.AidenRawJsonDuplicateKeyScanner
@@ -298,9 +299,15 @@ class AidenRemotePhase0Test {
         val json = Json { ignoreUnknownKeys = true }
         val root = json.parseToJsonElement(jsonText).jsonObject
         val code = root.getValue("code").jsonPrimitive.content
+        val payload = AidenRemoteClient.decodePairingPayload(root.getValue("payload").jsonPrimitive.content)
         val bootstrap = json.decodeFromJsonElement<AidenManualPairingBootstrap>(root.getValue("bootstrap"))
 
         assertEquals("0123-4567-89AB-CDEF-GHJK", code)
+        assertEquals("aiden-pairing-v1", payload.kind)
+        assertEquals(1, payload.bootstrap.protocolVersion)
+        assertEquals("instance_fixture_01", payload.bootstrap.instanceId)
+        assertEquals("https://aiden-fixture.example.test/api/aiden/v1", payload.bootstrap.endpoint)
+        assertEquals("system", payload.trust.mode)
         assertEquals(1, bootstrap.protocolVersion)
         assertEquals("pairing_ssssssssssssssssssssssssssssssss", bootstrap.sessionId)
     }

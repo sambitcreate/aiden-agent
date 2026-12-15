@@ -12,9 +12,7 @@ import java.util.Locale
 @Serializable
 enum class AidenScheduledTaskMode {
     @SerialName("llm") LLM,
-    @SerialName("script") SCRIPT;
-
-    val title: String get() = if (this == LLM) "Ask Aiden" else "Run Script"
+    @SerialName("script") SCRIPT
 }
 
 @Serializable
