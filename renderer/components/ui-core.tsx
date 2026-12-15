@@ -474,15 +474,17 @@ export function FieldRowButton({
  * A grouped card that folds away reference controls behind a summary row. The
  * contents stay mounted, so a half-filled form survives closing it.
  *
- * `defaultOpen` follows the state it depends on, including when that state
- * loads late or later clears, until the person toggles the fold; after that
- * their choice wins.
+ * `defaultOpen` may turn true after mount, when the state it depends on loads
+ * late. The fold then opens, unless the person has already used it, and it stays
+ * open if that state later clears, unless `followDefaultOpen` asks it to close
+ * again with that state.
  */
 export function SettingsDisclosure({
   title,
   summary,
   badge,
   defaultOpen = false,
+  followDefaultOpen = false,
   className,
   children,
 }: React.PropsWithChildren<{
@@ -491,10 +493,16 @@ export function SettingsDisclosure({
   /** A status chip after the title, shown open or closed. */
   badge?: React.ReactNode;
   defaultOpen?: boolean;
+  /** Follow `defaultOpen` clearing as well, until the person toggles the fold. */
+  followDefaultOpen?: boolean;
   className?: string;
 }>) {
-  const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
-  const open = userOpen ?? defaultOpen;
+  const [open, setOpen] = React.useState(defaultOpen);
+  const [touched, setTouched] = React.useState(false);
+  if (!touched) {
+    if (defaultOpen && !open) setOpen(true);
+    else if (followDefaultOpen && !defaultOpen && open) setOpen(false);
+  }
   return (
     <details
       open={open}
@@ -507,7 +515,8 @@ export function SettingsDisclosure({
         className="flex min-h-14 cursor-default list-none items-center gap-3 rounded-[var(--settings-card-radius,var(--radius-card))] px-4 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-open:rounded-b-none [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden"
         onClick={(event) => {
           event.preventDefault();
-          setUserOpen(!open);
+          setTouched(true);
+          setOpen(!open);
         }}
       >
         <span className="min-w-0 flex-1">

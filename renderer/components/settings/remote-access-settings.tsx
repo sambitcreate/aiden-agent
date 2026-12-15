@@ -979,6 +979,7 @@ export function RemoteAccessSettings() {
         summary={`${connectionModeLabel(status.connectionMode)} · ${connectionSummary}`}
         badge={technicalBadge}
         defaultOpen={technicalNeedsAttention}
+        followDefaultOpen
       >
         <Field
           label="Local service"
