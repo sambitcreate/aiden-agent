@@ -288,6 +288,7 @@ type AidenRemoteRouterAuthenticatedDevice = Omit<
 
 type AidenRemoteRouterDeviceRegistry = {
   authenticate(credential: string): Promise<AidenRemoteRouterAuthenticatedDevice | null>;
+  getAuthenticatedDevice?(deviceId: string): Promise<AidenRemoteRouterAuthenticatedDevice | null>;
   acquireDeviceAuthorization: AidenRemoteStateRegistry["acquireDeviceAuthorization"];
   updateDeviceName?: AidenRemoteStateRegistry["updateDeviceName"];
   upgradeDeviceCapabilities?: AidenRemoteStateRegistry["upgradeDeviceCapabilities"];
@@ -1658,9 +1659,23 @@ function simulatorAudience(
   return device.type === "mac" || device.type === "linux" ? "desktop" : "mobile";
 }
 
+interface MemoizedRequestCredential {
+  devices: Pick<AidenRemoteRouterDeviceRegistry, "authenticate" | "getAuthenticatedDevice">;
+  credential: string;
+  deviceId: string;
+}
+
+// Device ids are never rebound: pairing creates one device record with one
+// opaque id and credential, credentials cannot be rotated onto another record,
+// and records are append-only except for name/capability/revocation updates.
+// Rechecking by id for the same request credential therefore re-verifies the
+// same credential's live revocation state and grants without repeating the
+// credential match; getAuthenticatedDevice rebuilds both from the live document.
+const verifiedRequestCredentials = new WeakMap<IncomingMessage, MemoizedRequestCredential>();
+
 async function authenticateCredential(
   request: IncomingMessage,
-  devices: Pick<AidenRemoteRouterDeviceRegistry, "authenticate">,
+  devices: Pick<AidenRemoteRouterDeviceRegistry, "authenticate" | "getAuthenticatedDevice">,
   /** One required grant, or a list of which the device must hold at least one. */
   capability: AidenRemoteCapability | readonly AidenRemoteCapability[],
 ): Promise<AidenRemoteRouterAuthenticatedDevice> {
@@ -1681,7 +1696,15 @@ async function authenticateCredential(
       401,
     );
   }
-  const device = await devices.authenticate(credential);
+  const memoized = verifiedRequestCredentials.get(request);
+  const canRecheckLive =
+    memoized !== undefined &&
+    memoized.devices === devices &&
+    memoized.credential === credential &&
+    typeof devices.getAuthenticatedDevice === "function";
+  const device = canRecheckLive
+    ? await devices.getAuthenticatedDevice!(memoized.deviceId)
+    : await devices.authenticate(credential);
   // An outside app's credential belongs to the loopback MCP server only. It
   // reads here exactly like an unknown credential, so this API never confirms
   // that an app token exists.
@@ -1700,6 +1723,9 @@ async function authenticateCredential(
       "This device was revoked in Aiden Settings.",
       403,
     );
+  }
+  if (!canRecheckLive) {
+    verifiedRequestCredentials.set(request, { devices, credential, deviceId: device.id });
   }
   const capabilities = negotiatedDeviceCapabilities(device);
   const required: readonly AidenRemoteCapability[] =
@@ -5576,8 +5602,8 @@ export function createAidenRemoteRequestHandler(
           closed = () => {
             if (!response.writableEnded) abort();
           };
-        request.once("aborted", abort);
         response.once("close", closed);
+        if (response.destroyed && !response.writableEnded) abort();
         const assertCurrent = async () => {
           controller.signal.throwIfAborted();
           dependencies.devices.acquireDeviceAuthorization(device.id, false)();
@@ -5708,7 +5734,6 @@ export function createAidenRemoteRequestHandler(
           writeJson(response, 200, result);
           return;
         } finally {
-          request.removeListener("aborted", abort);
           response.removeListener("close", closed);
           controller.abort();
         }
@@ -5898,8 +5923,10 @@ export function createAidenRemoteRequestHandler(
           connectorFields(body, []);
           const controller = new AbortController();
           const abort = () => controller.abort();
-          response.once("close", abort);
-          request.once("aborted", abort);
+          const closed = () => {
+            if (!response.writableEnded) abort();
+          };
+          response.once("close", closed);
           const assertCurrent = async () => {
             controller.signal.throwIfAborted();
             admitDevice(device.id)();
@@ -5918,7 +5945,7 @@ export function createAidenRemoteRequestHandler(
             admitDevice(device.id)();
             controller.signal.throwIfAborted();
           };
-          if (response.destroyed || request.aborted) abort();
+          if (response.destroyed && !response.writableEnded) abort();
           try {
             await assertCurrent();
             const result = await callBotWatch(() =>
@@ -5927,8 +5954,7 @@ export function createAidenRemoteRequestHandler(
             await assertCurrent();
             if (!controller.signal.aborted) writeJson(response, 200, result);
           } finally {
-            response.off("close", abort);
-            request.off("aborted", abort);
+            response.off("close", closed);
           }
           return;
         }
@@ -6363,10 +6389,12 @@ export function createAidenRemoteRequestHandler(
             403,
           );
         const controller = new AbortController();
-        const abort = () => controller.abort();
+        const closed = () => {
+          if (!response.writableEnded) controller.abort();
+        };
         if (cloning) {
-          response.once("close", abort);
-          if (response.destroyed || request.aborted) abort();
+          response.once("close", closed);
+          if (response.destroyed && !response.writableEnded) controller.abort();
         }
         try {
           const result = await dependencies.workspaces.create(
@@ -6377,7 +6405,7 @@ export function createAidenRemoteRequestHandler(
           );
           if (!controller.signal.aborted) writeJson(response, 201, result);
         } finally {
-          response.off("close", abort);
+          response.off("close", closed);
         }
         return;
       }
