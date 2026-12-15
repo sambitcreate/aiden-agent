@@ -763,7 +763,7 @@ class AidenBotSessionController(
             )
         )
         state = _state.asStateFlow()
-        if (held != null && adopted != held && sessionKey != null) store?.storeOutbox(sessionKey, this, adopted)
+        if (held != null && adopted != held) store?.storeOutbox(sessionKey, this, adopted)
         resumeController = resumeJournal?.let { journal -> AidenBotResumeController(object:AidenBotResumeTransport {
             override suspend fun status() = bounded { transport.resumeStatus(botId) }
             override suspend fun resume(key:UUID,request:AidenBotResumeRequest) = bounded { transport.resumeWithAcknowledgement(botId,key,request) }
