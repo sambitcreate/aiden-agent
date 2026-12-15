@@ -32,8 +32,6 @@ import org.junit.Test
 import sbtbiswas.AidenOnTheGo.auth.InMemoryAidenSecureStore
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestScheduleCards
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestScheduleCards
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunApproval
@@ -485,14 +483,14 @@ class AidenScheduleCardsContractTest {
         val offering = mac(base, offers = listOf(AidenRemoteCapability.SCHEDULE_CARDS, AidenRemoteCapability.BOT_ACTIVITY))
         assertTrue(offering.offersScheduleCards)
         assertFalse("offered is not held", offering.supportsScheduleCards)
-        assertTrue(aidenShouldRequestScheduleCards(offering, installationHolding(base)))
+        assertTrue(aidenTestWouldRequest(offering, installationHolding(base), AidenRemoteCapability.SCHEDULE_CARDS))
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installationHolding(base)).contains(AidenRemoteCapability.SCHEDULE_CARDS))
 
-        assertFalse("not offered", aidenShouldRequestScheduleCards(mac(base, emptyList()), installationHolding(base)))
+        assertFalse("not offered", aidenTestWouldRequest(mac(base, emptyList()), installationHolding(base), AidenRemoteCapability.SCHEDULE_CARDS))
         val held = base + AidenRemoteCapability.SCHEDULE_CARDS
         val holding = mac(held, emptyList())
         assertTrue(holding.supportsScheduleCards)
-        assertFalse("already held", aidenShouldRequestScheduleCards(holding, installationHolding(held)))
+        assertFalse("already held", aidenTestWouldRequest(holding, installationHolding(held), AidenRemoteCapability.SCHEDULE_CARDS))
     }
 
     @Test
@@ -502,7 +500,7 @@ class AidenScheduleCardsContractTest {
 
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":${JsonArray((names + "schedule:cards").map(::JsonPrimitive))}}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(serverBody(names + "schedule:cards", names + "schedule:cards")))
-        val granted = requireNotNull(aidenRequestScheduleCards(client, offering, installationHolding(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
         val ask = server.takeRequest()
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -515,7 +513,7 @@ class AidenScheduleCardsContractTest {
 
         for (status in listOf(400, 404)) {
             server.enqueue(refusal(status))
-            assertNull(aidenRequestScheduleCards(client, offering, installationHolding(base)))
+            assertNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
             assertEquals("/api/aiden/v1/device/capabilities", server.takeRequest().path)
         }
         assertEquals("a refusal reads nothing more", 4, server.requestCount)
@@ -524,16 +522,16 @@ class AidenScheduleCardsContractTest {
             """{"error":{"code":"credential_revoked","message":"Nope.","requestId":"req_1","retryable":false}}"""
         ))
         assertThrows(AidenRemoteClientException.Server::class.java) {
-            runBlocking { aidenRequestScheduleCards(client, offering, installationHolding(base)) }
+            runBlocking { aidenNegotiateForTest(client, offering, installationHolding(base)) }
         }
 
         val before = server.requestCount
-        assertNull(aidenRequestScheduleCards(client, mac(base, emptyList()), installationHolding(base)))
+        assertNull(aidenNegotiateForTest(client, mac(base, emptyList()), installationHolding(base)))
         assertEquals(before, server.requestCount)
     }
 
     @Test
-    fun connectingAsksForEachSoloGrantAloneWithScheduleCardsLastAndARefusalKeepsTheOthers() = runBlocking {
+    fun connectingBatchesAdvertisedGrantsAndFallsBackPerGroupOnScheduleCardsRefusal() = runBlocking {
         val names = base.map { it.rawValue }
         val offered = names + "bot:handoffs" + "schedule:cards"
         val held = Collections.synchronizedList(names.toMutableList())

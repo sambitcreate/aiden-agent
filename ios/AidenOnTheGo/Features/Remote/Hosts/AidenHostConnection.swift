@@ -539,7 +539,7 @@ final class AidenHostConnection {
                 return false
             } catch let error as AidenRemoteClientError {
                 if case .invalidResponse = error {
-                    delegate?.hostConnection(self, didFailWith: error)
+                    await record(error, over: route, recordsFailureState: false)
                     return false
                 }
                 // Feature discovery and the device-capability update are additive;
@@ -557,7 +557,7 @@ final class AidenHostConnection {
             do {
                 try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             } catch {
-                delegate?.hostConnection(self, didFailWith: error)
+                await record(error, over: route, recordsFailureState: false)
                 return false
             }
         }
@@ -692,7 +692,8 @@ final class AidenHostConnection {
     private func record(
         _ error: Error,
         over route: ConnectRoute,
-        fromConnectAttempt: Bool = false
+        fromConnectAttempt: Bool = false,
+        recordsFailureState: Bool = true
     ) async {
         if let clientError = error as? AidenRemoteClientError, clientError.isCredentialRevoked {
             if let delegate {
@@ -711,17 +712,19 @@ final class AidenHostConnection {
             }
             return
         }
-        let isServerError: Bool
-        if let clientError = error as? AidenRemoteClientError, case .server = clientError {
-            isServerError = true
-        } else {
-            isServerError = false
+        if recordsFailureState {
+            let isServerError: Bool
+            if let clientError = error as? AidenRemoteClientError, case .server = clientError {
+                isServerError = true
+            } else {
+                isServerError = false
+            }
+            guard lifecycle.recordNonRevocationFailure(
+                isServerError: isServerError,
+                fromConnectAttempt: fromConnectAttempt,
+                issue: AidenConnectionIssue.classify(error)
+            ) else { return }
         }
-        guard lifecycle.recordNonRevocationFailure(
-            isServerError: isServerError,
-            fromConnectAttempt: fromConnectAttempt,
-            issue: AidenConnectionIssue.classify(error)
-        ) else { return }
         if route == .interactive {
             delegate?.hostConnection(self, didFailWith: error)
         }
@@ -893,9 +896,12 @@ final class AidenHostConnection {
         let chunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(batchedMissing)
         for chunk in chunks {
             let chunkSet = Set(chunk)
-            let chunkGroups = eligibleGroups
-                .filter { $0.missing.contains(where: chunkSet.contains) }
-                .map(\.group)
+            // Keep fallback groups inside this chunk so a grouped capability is
+            // never re-sent in another chunk's fallback pass.
+            let chunkGroups: [[AidenRemoteCapability]] = eligibleGroups.compactMap { entry in
+                let inChunk = entry.group.filter(chunkSet.contains)
+                return inChunk.isEmpty ? nil : inChunk
+            }
             let negotiatedCapabilities: [AidenRemoteCapability]
             let refreshedServer: AidenServer
             do {
@@ -909,26 +915,28 @@ final class AidenHostConnection {
                 await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
                 return false
             } catch let error as AidenRemoteClientError {
-                if case .server(let statusCode, _) = error,
-                   statusCode == 400 || statusCode == 403 || statusCode == 404 {
-                    // A host refused the batch (e.g. unknown or individually rejected
-                    // opt-in); fall back per-group so every other advertised
-                    // capability still lands.
-                    for group in chunkGroups {
-                        guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
-                            return false
-                        }
-                    }
-                    continue
-                }
                 if case .invalidResponse = error {
-                    delegate?.hostConnection(self, didFailWith: error)
+                    await record(error, over: route, recordsFailureState: false)
                     return false
                 }
-                return true
+                // A refusal or unexpected server error must not drop the other
+                // advertised groups: fall back per group (the old sequential shape).
+                if chunkGroups.count == 1, Set(chunkGroups[0]) == chunkSet { continue }
+                for group in chunkGroups {
+                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                        return false
+                    }
+                }
+                continue
             } catch {
-                await handleRevocationDuringNegotiation(error, attempt: attempt, over: route)
-                return true
+                // Transport failure or timeout: isolate the failure per group.
+                if chunkGroups.count == 1, Set(chunkGroups[0]) == chunkSet { continue }
+                for group in chunkGroups {
+                    guard await negotiateCapabilityAloneIfNeeded(group, client: client, attempt: attempt, over: route) else {
+                        return false
+                    }
+                }
+                continue
             }
 
             guard refreshedServer.instanceId == instanceId else {
@@ -939,7 +947,7 @@ final class AidenHostConnection {
             do {
                 try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
             } catch {
-                delegate?.hostConnection(self, didFailWith: error)
+                await record(error, over: route, recordsFailureState: false)
                 return false
             }
         }
@@ -981,7 +989,7 @@ final class AidenHostConnection {
             return false
         } catch let error as AidenRemoteClientError {
             if case .invalidResponse = error {
-                delegate?.hostConnection(self, didFailWith: error)
+                await record(error, over: route, recordsFailureState: false)
                 return false
             }
             // A Mac without the route, or a refusal (400, 403, or 404), keeps the
@@ -1001,7 +1009,7 @@ final class AidenHostConnection {
         do {
             try delegate?.hostConnection(self, didNegotiate: negotiatedCapabilities, confirmedBy: refreshedServer)
         } catch {
-            delegate?.hostConnection(self, didFailWith: error)
+            await record(error, over: route, recordsFailureState: false)
             return false
         }
         return true

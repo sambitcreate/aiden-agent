@@ -105,11 +105,16 @@ final class AidenHostConnectionTests: XCTestCase {
 
     fileprivate final class SharedETagURLProtocol: URLProtocol {
         nonisolated(unsafe) static var handler: ((URLRequest) -> (HTTPURLResponse, Data))?
+        nonisolated(unsafe) static var failHandler: ((URLRequest) -> Error?)?
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
         override func startLoading() {
+            if let error = Self.failHandler?(request) {
+                client?.urlProtocol(self, didFailWithError: error)
+                return
+            }
             guard let handler = Self.handler else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
@@ -123,6 +128,21 @@ final class AidenHostConnectionTests: XCTestCase {
         }
 
         override func stopLoading() {}
+    }
+
+    fileprivate nonisolated static func requestBody(_ request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data
     }
 
     func testClientAndProbeClientShareConditionalETagCache() async throws {
@@ -766,5 +786,149 @@ final class AidenHostConnectionLifecycleTests: XCTestCase {
         captureLock.withLock { postCount = 0 }
         await connection.connect()
         XCTAssertEqual(captureLock.withLock { postCount }, 0, "Foreground reconnect must send 0 POST /device/capabilities requests")
+    }
+
+    @MainActor
+    func testNegotiateAdvertisedCapabilitiesFallsBackPerGroupOn500AndTimeout() async throws {
+        for mode in ["500", "timeout"] {
+            let captureLock = NSLock()
+            var failedBatch = false
+            var postBodies: [[String]] = []
+            let base = ["server:read", "chat:read", "workspace:read"]
+            let advertised = base + ["schedule:cards", "bot:images", "approval:cards"]
+            var granted = base
+
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [AidenHostConnectionTests.SharedETagURLProtocol.self]
+            let session = URLSession(configuration: config)
+            AidenHostConnectionTests.SharedETagURLProtocol.failHandler = { request in
+                guard mode == "timeout", request.httpMethod == "POST",
+                      (request.url?.path ?? "").hasSuffix("/device/capabilities") else { return nil }
+                let shouldFail = captureLock.withLock { () -> Bool in
+                    if failedBatch { return false }
+                    failedBatch = true
+                    return true
+                }
+                return shouldFail ? URLError(.timedOut) : nil
+            }
+            AidenHostConnectionTests.SharedETagURLProtocol.handler = { request in
+                let path = request.url?.path ?? ""
+                if request.httpMethod == "POST", path.hasSuffix("/device/capabilities") {
+                    let body = AidenHostConnectionTests.requestBody(request)
+                    let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+                    let accepts = (object?["accepts"] as? [String]) ?? []
+                    let shouldFail: Bool = captureLock.withLock {
+                        postBodies.append(accepts)
+                        if mode == "500", !failedBatch {
+                            failedBatch = true
+                            return true
+                        }
+                        return false
+                    }
+                    if shouldFail {
+                        let response = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                        return (response, Data(#"{"error":{"code":"internal_error","message":"Boom","requestId":"req-1","retryable":true}}"#.utf8))
+                    }
+                    captureLock.withLock {
+                        for cap in accepts where !granted.contains(cap) { granted.append(cap) }
+                    }
+                    let capsJSON = captureLock.withLock { granted.map { "\"\($0)\"" }.joined(separator: ",") }
+                    let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                    return (response, Data("{\"capabilities\":[\(capsJSON)]}".utf8))
+                }
+                if request.httpMethod == "GET", path.hasSuffix("/server") {
+                    let capsJSON = captureLock.withLock { granted.map { "\"\($0)\"" }.joined(separator: ",") }
+                    let advJSON = advertised.map { "\"\($0)\"" }.joined(separator: ",")
+                    let serverJSON = """
+                    {"protocolVersion":1,"instanceId":"studio","name":"Studio","appVersion":"0.73.0","capabilities":[\(capsJSON)],"serverCapabilities":[\(advJSON)],"connectionMode":"lan","serverTime":"2026-12-09T20:00:00Z","features":[]}
+                    """
+                    let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                    return (response, Data(serverJSON.utf8))
+                }
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (response, Data("{\"workspaces\":[]}".utf8))
+            }
+            defer {
+                AidenHostConnectionTests.SharedETagURLProtocol.handler = nil
+                AidenHostConnectionTests.SharedETagURLProtocol.failHandler = nil
+            }
+
+            var baseInstallation = AidenDemoHosts.installation(instanceId: "studio", name: "studio")
+            baseInstallation.deviceCapabilities = [.serverRead, .chatRead, .workspaceRead]
+            baseInstallation.serverCapabilities = [.serverRead, .chatRead, .workspaceRead]
+            let delegate = NegotiationCaptureDelegate(installation: baseInstallation)
+            let connection = AidenHostConnection(
+                installation: baseInstallation,
+                credential: { "demo-test-credential" },
+                clientFactory: { installation, credential in
+                    AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+                }
+            )
+            connection.delegate = delegate
+
+            await connection.connect()
+
+            XCTAssertTrue(delegate.installation.hasNegotiatedAccess(to: .scheduleCards), "\(mode): schedule:cards")
+            XCTAssertTrue(delegate.installation.hasNegotiatedAccess(to: .botImages), "\(mode): bot:images")
+            XCTAssertTrue(delegate.installation.hasNegotiatedAccess(to: .approvalCards), "\(mode): approval:cards")
+            XCTAssertTrue(delegate.failedErrors.isEmpty, "\(mode): fallback succeeded without surfacing an error")
+            let bodies = captureLock.withLock { postBodies }
+            let singleGroupBodies = bodies.filter { $0.count == 1 }
+            XCTAssertEqual(
+                Set(singleGroupBodies.map { $0.joined(separator: ",") }),
+                Set(["schedule:cards", "bot:images", "approval:cards"]),
+                "\(mode): each fallback request should name one group, without re-sending others; bodies=\(bodies)"
+            )
+            if mode == "500" {
+                XCTAssertEqual(bodies.count, 4, "\(mode): one failed batch plus three per-group fallbacks")
+            } else {
+                XCTAssertEqual(bodies.count, 3, "\(mode): three per-group fallbacks after the timed-out batch")
+            }
+        }
+    }
+
+    @MainActor
+    func testProbeNegotiationFailureDoesNotRaiseAppWideError() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AidenHostConnectionTests.SharedETagURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let advertised = ["server:read", "chat:read", "workspace:read", "bot:images"]
+        AidenHostConnectionTests.SharedETagURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "POST", path.hasSuffix("/device/capabilities") {
+                let capsJSON = advertised.map { "\"\($0)\"" }.joined(separator: ",")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (response, Data("{\"capabilities\":[\(capsJSON)]}".utf8))
+            }
+            if request.httpMethod == "GET", path.hasSuffix("/server") {
+                let capsJSON = advertised.map { "\"\($0)\"" }.joined(separator: ",")
+                let serverJSON = """
+                {"protocolVersion":1,"instanceId":"studio","name":"Studio","appVersion":"0.73.0","capabilities":["server:read","chat:read","workspace:read"],"serverCapabilities":[\(capsJSON)],"connectionMode":"lan","serverTime":"2026-12-09T20:00:00Z","features":[]}
+                """
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                return (response, Data(serverJSON.utf8))
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+            return (response, Data("{\"workspaces\":[]}".utf8))
+        }
+        defer { AidenHostConnectionTests.SharedETagURLProtocol.handler = nil }
+
+        var baseInstallation = AidenDemoHosts.installation(instanceId: "studio", name: "studio")
+        baseInstallation.deviceCapabilities = [.serverRead, .chatRead, .workspaceRead]
+        baseInstallation.serverCapabilities = [.serverRead, .chatRead, .workspaceRead]
+        let delegate = NegotiationCaptureDelegate(installation: baseInstallation)
+        delegate.failDidNegotiateWith = AidenRemoteClientError.invalidResponse
+        let connection = AidenHostConnection(
+            installation: baseInstallation,
+            credential: { "demo-test-credential" },
+            clientFactory: { installation, credential in
+                AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+            }
+        )
+        connection.delegate = delegate
+
+        await connection.connect(over: .probe)
+
+        XCTAssertTrue(delegate.failedErrors.isEmpty, "Probe negotiation must not surface an app-wide error banner")
     }
 }

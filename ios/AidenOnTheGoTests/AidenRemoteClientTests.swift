@@ -204,7 +204,7 @@ final class AidenRemoteClientTests: XCTestCase {
             XCTAssertEqual(object["clientVersion"] as? String, "1.0")
             XCTAssertEqual(object["acceptsDisplayName"] as? Bool, true)
             XCTAssertEqual(object["acceptsBotCapabilities"] as? Bool, true)
-            XCTAssertNil(object["acceptsProgressCapabilities"], "Progress access is negotiated after /server feature discovery.")
+            XCTAssertEqual(object["acceptsProgressCapabilities"] as? Bool, true)
             return Self.response(
                 for: request,
                 status: 200,
@@ -9315,12 +9315,32 @@ extension AidenRemoteClientTests {
         XCTAssertEqual(allPhone.count, 67)
         XCTAssertEqual(allPhone, AidenRemoteCapability.pairingBound.union(AidenRemoteCapability.negotiable))
         XCTAssertTrue(AidenRemoteCapability.pairingBound.isDisjoint(with: AidenRemoteCapability.negotiable))
+        let progress: [AidenRemoteCapability] = [
+            .tasksRead, .agentsRead, .questionsRespond, .skillsInvoke, .appControlsRead, .appControlsRespond,
+        ]
+        XCTAssertEqual(AidenRemoteCapability.pairingBound, Set(AidenRemoteCapability.v1Known).subtracting(progress))
+
+        // Membership parity with the shared canonical fixture (not just sizes).
+        let fixtureURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "contract", withExtension: "json"))
+        let fixtureRoot = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any]
+        )
+        let canonicalNames = try XCTUnwrap(fixtureRoot["phoneNegotiableCapabilities"] as? [String])
+        XCTAssertEqual(Set(canonicalNames).count, canonicalNames.count, "canonical fixture must not repeat names")
+        XCTAssertEqual(
+            AidenRemoteCapability.negotiable,
+            Set(canonicalNames.map { AidenRemoteCapability(rawValue: $0) }),
+            "iOS negotiable allow-set must match the canonical fixture membership"
+        )
 
         let negotiableList = AidenRemoteCapability.phoneNegotiable.filter { AidenRemoteCapability.negotiable.contains($0) }
         let singleBatch = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(negotiableList)
-        XCTAssertEqual(singleBatch.count, 1, "All 52 negotiable iOS capabilities must fit in one <= 960 byte batch")
-        let encodedSingle = try JSONEncoder().encode(["accepts": singleBatch[0].map(\.rawValue)])
-        XCTAssertLessThanOrEqual(encodedSingle.count, AidenRemoteCapability.maxNegotiationBatchBytes)
+        // The vocabulary may grow past one batch; chunking keeps every body <= 960 bytes.
+        XCTAssertEqual(singleBatch.flatMap { $0 }, negotiableList)
+        for chunk in singleBatch {
+            let encoded = try JSONEncoder().encode(["accepts": chunk.map(\.rawValue)])
+            XCTAssertLessThanOrEqual(encoded.count, AidenRemoteCapability.maxNegotiationBatchBytes)
+        }
 
         let oversized = negotiableList + (1...12).map { AidenRemoteCapability(rawValue: "synthetic:extra-capability-\($0)") }
         let splitChunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(oversized)
@@ -9334,12 +9354,13 @@ extension AidenRemoteClientTests {
         let keychain = AidenRemoteMemoryKeychain()
         let store = AidenInstallationStore(keychain: keychain)
         let pairingExchange = AidenRemotePairing.PairingExchange(
+            protocolVersion: 1,
             instanceId: "instance-all-67",
             deviceId: "device-all-67",
-            endpoint: URL(string: "https://aiden.test/api/aiden/v1")!,
-            serverSpkiSha256: "sha256/all67",
             credential: "credential-all-67",
             capabilities: Array(AidenRemoteCapability.pairingBound),
+            endpoint: URL(string: "https://aiden.test/api/aiden/v1")!,
+            serverSpkiSha256: "sha256/all67",
             displayName: "Full Desktop"
         )
         _ = try store.savePairing(pairingExchange, trust: makeSystemTrust(), name: "Full Desktop")
@@ -9385,7 +9406,6 @@ extension AidenRemoteClientTests {
         let now = Date(timeIntervalSince1970: 1_787_100_000)
         let bootstrap = makeBootstrap(now: now)
         let payload = AidenRemotePairing.PairingPayload(
-            protocolVersion: 1,
             bootstrap: bootstrap,
             trust: makeSystemTrust()
         )

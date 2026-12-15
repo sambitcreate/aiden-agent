@@ -63,12 +63,15 @@ class AidenInstallationStore(
         }
     }
 
-    private fun latestSnapshot(): InstallationsPersistenceModel =
-        InstallationsPersistenceModel(_installations.value, _activeInstallationId.value)
-
-    private fun writeSnapshotToDisk(model: InstallationsPersistenceModel) {
+    /**
+     * Captures the latest installations and active id under [diskWriteLock]
+     * and writes them atomically before releasing it. A delayed IO-lane write
+     * therefore cannot snapshot stale state or overwrite a newer save().
+     */
+    private fun writeSnapshotToDisk() {
         synchronized(diskWriteLock) {
             try {
+                val model = InstallationsPersistenceModel(_installations.value, _activeInstallationId.value)
                 storageDir.mkdirs()
                 val content = json.encodeToString(model)
                 val tempFile = File.createTempFile("installations.", ".tmp", storageDir)
@@ -99,12 +102,12 @@ class AidenInstallationStore(
 
     @Synchronized
     private fun save() {
-        writeSnapshotToDisk(latestSnapshot())
+        writeSnapshotToDisk()
     }
 
     private suspend fun persistOnIoLane() {
         withContext(persistenceDispatcher) {
-            writeSnapshotToDisk(latestSnapshot())
+            writeSnapshotToDisk()
         }
     }
 
@@ -249,8 +252,9 @@ class AidenInstallationStore(
                     negotiatedCapabilities.contains(AidenRemoteCapability.BOT_READ)) &&
                 (narrowedDeviceCapabilities.toSet() - negotiable == negotiatedCapabilities.toSet() - negotiable)
 
+        if (!negotiatedValid) return false
         val updated = item.copy(
-            deviceCapabilities = if (negotiatedValid) negotiatedCapabilities else narrowedDeviceCapabilities,
+            deviceCapabilities = negotiatedCapabilities,
             serverCapabilities = serverCapabilities,
             name = serverName ?: item.name,
             lastConnectedAt = Instant.now(),
@@ -259,7 +263,7 @@ class AidenInstallationStore(
         list[index] = updated
         _installations.value = list
         persistOnIoLane()
-        return negotiatedValid
+        return true
     }
 
     fun updateDeviceCapabilities(

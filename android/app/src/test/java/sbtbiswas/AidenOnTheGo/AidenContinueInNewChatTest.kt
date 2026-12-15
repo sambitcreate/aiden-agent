@@ -42,8 +42,6 @@ import sbtbiswas.AidenOnTheGo.features.chat.AidenChatViewModel
 import sbtbiswas.AidenOnTheGo.features.chat.AidenContinueInNewChat
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestChatContinueInNewChat
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestChatContinueInNewChat
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
@@ -218,10 +216,10 @@ class AidenContinueInNewChatTest {
         val base = listOf(AidenRemoteCapability.CHAT_READ, AidenRemoteCapability.CHAT_WRITE)
         val offering = mac(base)
         assertFalse("offered is not held", offering.supportsContinueInNewChat)
-        assertTrue(aidenShouldRequestChatContinueInNewChat(offering, installationHolding(base)))
+        assertTrue(aidenTestWouldRequest(offering, installationHolding(base), AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT))
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installationHolding(base)).contains(AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT))
-        assertFalse("not offered", aidenShouldRequestChatContinueInNewChat(mac(base, emptyList()), installationHolding(base)))
-        assertFalse("already held", aidenShouldRequestChatContinueInNewChat(mac(holds), installationHolding(holds)))
+        assertFalse("not offered", aidenTestWouldRequest(mac(base, emptyList()), installationHolding(base), AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT))
+        assertFalse("already held", aidenTestWouldRequest(mac(holds), installationHolding(holds), AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT))
         assertTrue(mac(holds).supportsContinueInNewChat)
         assertFalse("needs chat:write too", mac(holds - AidenRemoteCapability.CHAT_WRITE).supportsContinueInNewChat)
 
@@ -232,7 +230,7 @@ class AidenContinueInNewChatTest {
             """{"protocolVersion":1,"instanceId":"test_instance","name":"Mac","appVersion":"1.0.0","connectionMode":"lan",
                "serverTime":"2026-11-11T08:00:00.000Z","capabilities":$listed,"serverCapabilities":$listed}"""
         ))
-        val granted = requireNotNull(aidenRequestChatContinueInNewChat(client, offering, installationHolding(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
         val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -245,7 +243,7 @@ class AidenContinueInNewChatTest {
         server.enqueue(MockResponse().setResponseCode(400).setBody(
             """{"error":{"code":"invalid_request","message":"Unknown capability.","requestId":"req_1","retryable":false}}"""
         ))
-        assertNull("a Mac that refuses the name leaves the pairing as it was", aidenRequestChatContinueInNewChat(client, offering, installationHolding(base)))
+        assertNull("a Mac that refuses the name leaves the pairing as it was", aidenNegotiateForTest(client, offering, installationHolding(base)))
     }
 
     private fun workspace(id: String, name: String, noWorkspace: Boolean = false, createdAt: Instant? = null) = AidenWorkspace(

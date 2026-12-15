@@ -111,12 +111,70 @@ private val AIDEN_FEATURE_GATED_PROGRESS_CAPABILITIES: Set<AidenRemoteCapability
     AIDEN_PROGRESS_GRANTS.flatMap { (_, grants) -> grants }.toSet()
 
 /**
+ * Revision 37: a Mac that offers `bot:handoffs` in `serverCapabilities` is asked for it in the
+ * batched negotiation unless [installation] already holds it. Revision 40: `bot:handoff-notes`
+ * joins hand-offs only when the Mac offers it too, so a Mac on an earlier revision still grants
+ * hand-offs, and a phone that holds them asks for the notes alone once its Mac updates.
+ * Revision 43's `bot:handoff-on-mac` joins the same way. The group stays together during
+ * per-group fallback.
+ */
+internal fun aidenBotHandoffGrantsToRequest(server: AidenServer, installation: AidenInstallation): List<AidenRemoteCapability> {
+    if (!server.offersBotHandoffs) return emptyList()
+    val offered = listOfNotNull(
+        AidenRemoteCapability.BOT_HANDOFFS,
+        AidenRemoteCapability.BOT_HANDOFF_NOTES.takeIf { server.offersBotHandoffNotes },
+        AidenRemoteCapability.BOT_HANDOFF_ON_MAC.takeIf { server.offersBotHandoffOnMac }
+    )
+    return offered.filterNot { server.capabilities.contains(it) || installation.hasNegotiatedAccess(it) }
+}
+
+/**
+ * Opt-in groups offered after the feature-gated progress grants, in the order
+ * the old sequential negotiation used so per-group fallback keeps that order.
+ * Hand-offs are added first by their own group; BOT_UX capabilities stay one
+ * group each so a refusal of one name cannot take another down with it.
+ */
+private val AIDEN_NEGOTIABLE_OPT_IN_GROUPS: List<List<AidenRemoteCapability>> = listOf(
+    AidenRemoteCapability.PHONE_SCHEDULE_CARDS,
+    AidenRemoteCapability.PHONE_BOT_IMAGES,
+    AidenRemoteCapability.PHONE_BOT_ISSUES,
+    listOf(AidenRemoteCapability.BOT_ACCESS_REQUESTS),
+    listOf(AidenRemoteCapability.BOT_PLANS),
+    AidenRemoteCapability.PHONE_CHAT_JOBS,
+    AidenRemoteCapability.PHONE_ATTACHMENTS_RAW,
+    AidenRemoteCapability.PHONE_CHAT_NEW_WORKTREE,
+    AidenRemoteCapability.PHONE_CHAT_CONTINUE_IN_NEW_CHAT,
+    AidenRemoteCapability.PHONE_STREAM_SNAPSHOT_REASONS,
+    AidenRemoteCapability.PHONE_BOT_NEEDS_YOU,
+    listOf(AidenRemoteCapability.BOT_WATCHES),
+    listOf(AidenRemoteCapability.BOT_OPEN_WORK),
+    listOf(AidenRemoteCapability.BOT_ROUTINE_MODELS),
+    listOf(AidenRemoteCapability.BOT_PEERS),
+    AidenRemoteCapability.PHONE_BOT_MESSAGING,
+    listOf(AidenRemoteCapability.BOT_ALLOWED)
+) + AidenRemoteCapability.BOT_UX.map { listOf(it) } + listOf(
+    AidenRemoteCapability.PHONE_APPROVAL_PLAIN_WORDS,
+    listOf(AidenRemoteCapability.BOT_LAST_ACTIVE),
+    listOf(AidenRemoteCapability.BOT_MEMORY_TEXT),
+    AidenRemoteCapability.PHONE_AGENTS_WORKTREES,
+    AidenRemoteCapability.PHONE_AGENTS_BACKGROUND_V1,
+    AidenRemoteCapability.PHONE_AGENTS_CONTROL_V1,
+    AidenRemoteCapability.PHONE_AGENTS_QUESTIONS_V1,
+    AidenRemoteCapability.PHONE_AGENTS_ACCEPTANCE_V1,
+    AidenRemoteCapability.PHONE_AGENTS_CUSTOM_V1,
+    AidenRemoteCapability.PHONE_AGENTS_USAGE_V1,
+    AidenRemoteCapability.PHONE_AGENTS_WATCHDOG_V1,
+    AidenRemoteCapability.PHONE_AGENTS_WORKFLOWS_V1
+)
+
+/**
  * Returns the ordered capability groups to request in a batched
  * `POST /device/capabilities` call: feature-gated progress grants from
  * [aidenProgressCapabilitiesToRequest] combined with missing advertised opt-in
- * grants from [AidenRemoteCapability.NEGOTIABLE]. Preserves platform exclusions
- * (`chat:agent-slider`, `live:voice`, `agents:workflow-resume-v1`) and feature
- * gates (`app-controls:*` behind `chat-ui-panels-enabled-v1`).
+ * grants from [AidenRemoteCapability.REQUESTABLE]. Android's platform
+ * exclusions (`chat:agent-slider`, `live:voice`, `inbox:events`,
+ * `runs:prompt-snapshot`) are accepted in the canonical vocabulary but never
+ * requested here.
  */
 internal fun aidenNegotiableCapabilityGroupsToRequest(
     server: AidenServer,
@@ -132,508 +190,166 @@ internal fun aidenNegotiableCapabilityGroupsToRequest(
     }
 
     val advertised = server.serverCapabilities?.toSet() ?: return groups
+    val requestable = AidenRemoteCapability.REQUESTABLE.toSet()
 
-    val handoffs = aidenBotHandoffGrantsToRequest(server, installation).filter { seen.add(it) }
+    val handoffs = aidenBotHandoffGrantsToRequest(server, installation)
+        .filter { it in requestable && seen.add(it) }
     if (handoffs.isNotEmpty()) {
         groups.add(handoffs)
     }
 
     val handoffSet = AidenRemoteCapability.PHONE_BOT_HANDOFFS.toSet()
-    for (capability in AidenRemoteCapability.NEGOTIABLE) {
-        if (capability in AIDEN_FEATURE_GATED_PROGRESS_CAPABILITIES || capability in handoffSet) continue
-        if (capability in advertised && !installation.hasNegotiatedAccess(capability) && seen.add(capability)) {
-            groups.add(listOf(capability))
+    for (group in AIDEN_NEGOTIABLE_OPT_IN_GROUPS) {
+        val requested = group.filter { capability ->
+            capability !in handoffSet &&
+                capability !in AIDEN_FEATURE_GATED_PROGRESS_CAPABILITIES &&
+                capability in requestable &&
+                capability in advertised &&
+                !installation.hasNegotiatedAccess(capability) &&
+                seen.add(capability)
+        }
+        if (requested.isNotEmpty()) {
+            groups.add(requested)
         }
     }
 
     return groups
 }
 
-/**
- * Revision 37: a Mac that offers `bot:handoffs` in `serverCapabilities` is asked for it, in a
- * call of its own after the progress grants, unless [installation] already holds it. Revision 40:
- * `bot:handoff-notes` joins that call only when the Mac offers it too, so a Mac on an earlier
- * revision still grants hand-offs, and a phone that holds them asks for the notes alone once its Mac updates.
- * Revision 43's `bot:handoff-on-mac` joins the same way.
- */
-internal fun aidenBotHandoffGrantsToRequest(server: AidenServer, installation: AidenInstallation): List<AidenRemoteCapability> {
-    if (!server.offersBotHandoffs) return emptyList()
-    val offered = listOfNotNull(
-        AidenRemoteCapability.BOT_HANDOFFS,
-        AidenRemoteCapability.BOT_HANDOFF_NOTES.takeIf { server.offersBotHandoffNotes },
-        AidenRemoteCapability.BOT_HANDOFF_ON_MAC.takeIf { server.offersBotHandoffOnMac }
-    )
-    return offered.filterNot { server.capabilities.contains(it) || installation.hasNegotiatedAccess(it) }
-}
-
-internal fun aidenShouldRequestBotHandoffs(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenBotHandoffGrantsToRequest(server, installation).isNotEmpty()
-
-/**
- * Revision 39: a Mac that offers `schedule:cards` in `serverCapabilities` is asked
- * for it, in a call of its own after every other negotiation, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestScheduleCards(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.SCHEDULE_CARDS, server, installation)
-
-/**
- * Revision 45: a Mac that offers `bot:images` in `serverCapabilities` is asked for it, in a call
- * of its own after `schedule:cards`, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestBotImages(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_IMAGES, server, installation)
-
-/**
- * Revision 57: allow lists are offered and negotiated alone, preserving the existing grants.
- */
-internal suspend fun aidenRequestBotAllowed(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ALLOWED, client, server, installation, stillCurrent)
-
-internal suspend fun aidenRequestBotPlans(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_PLANS, client, server, installation, stillCurrent)
-
-/**
- * Revision 61 (provisional): `approval:cards`, `approvals:settings`, `bot:settings-changes`,
- * `bot:suggestions` and `bot:templates`, each asked for alone when the Mac lists it in
- * `serverCapabilities` and this pairing doesn't hold it, so a Mac that refuses one name keeps the
- * rest. Without a grant the phone keeps the screens it had.
- */
-internal fun aidenBotUxCapabilitiesToRequest(server: AidenServer, installation: AidenInstallation): List<AidenRemoteCapability> =
-    AidenRemoteCapability.BOT_UX.filter { aidenShouldRequestSoloCapability(it, server, installation) }
-
-internal suspend fun aidenRequestBotUxCapability(
-    capability: AidenRemoteCapability,
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? {
-    require(capability in AidenRemoteCapability.BOT_UX)
-    return aidenRequestSoloCapability(capability, client, server, installation, stillCurrent)
+private sealed interface BatchNegotiationOutcome {
+    data class Succeeded(val server: AidenServer) : BatchNegotiationOutcome
+    data object RejectedFallbackEligible : BatchNegotiationOutcome
+    data object Skipped : BatchNegotiationOutcome
 }
 
 /**
- * Revision 69: `approval:plain-words`, asked for alone after the revision-61
- * opt-ins when the Mac lists it. The Mac adds the words only beside `approval:cards`, so a refusal
- * leaves the typed card as it was.
+ * Negotiates all missing advertised progress and opt-in capabilities in a
+ * single batched `POST /device/capabilities` + `GET /server` round-trip
+ * (splitting only if the JSON payload would exceed 960 UTF-8 bytes). Runs
+ * at most one follow-up pass if turning on `acceptsProgressCapabilities`
+ * unlocks `agents:*` grants in `refreshed.serverCapabilities`. Falls back to
+ * per-group negotiation when a batch is refused or hits an unexpected server
+ * or transport error, so one failed request never drops the other groups.
  */
-internal suspend fun aidenRequestApprovalPlainWords(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.APPROVAL_PLAIN_WORDS, client, server, installation, stillCurrent)
-
-/**
- * Revision 71: `bot:last-active` or `bot:memory-text`, asked for alone after `approval:plain-words`
- * when the Mac lists it and [installation] doesn't hold it. A Mac that refuses it (400 or 404)
- * leaves the pairing as it was; its Bot list and memory cards then come as before.
- */
-internal suspend fun aidenRequestRevision71Capability(
-    capability: AidenRemoteCapability,
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (capability in AidenRemoteCapability.PHONE_REVISION_71 &&
-        aidenShouldRequestSoloCapability(capability, server, installation)
-    ) listOf(capability) else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:worktrees`, asked for alone when the host offers it so delegated agent
- * roster entries carry sanitized, host-path-free worktree summaries beside `agents:read`.
- */
-internal suspend fun aidenRequestAgentsWorktrees(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WORKTREES, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_WORKTREES)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:background-v1`, asked for alone when the host offers it so delegated agent
- * roster entries carry live background agents and optional `execution` beside `agents:read`.
- */
-internal suspend fun aidenRequestAgentsBackgroundV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_BACKGROUND_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_BACKGROUND_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:control-v1`, asked for alone when the host offers it so paired phones can
- * steer, retry, detach, and discard retained worktrees of delegated agents.
- */
-internal suspend fun aidenRequestAgentsControlV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_CONTROL_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_CONTROL_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:questions-v1`, asked for alone when the host offers it so paired phones can
- * observe `pendingQuestion` on blocked delegated agents and reply via `/questions/{questionId}/answer`.
- */
-internal suspend fun aidenRequestAgentsQuestionsV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_QUESTIONS_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_QUESTIONS_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:acceptance-v1`, asked for alone when the host offers it so paired phones can
- * observe the `verifying` milestone and closed-enum `acceptanceStatus` on delegated agents.
- */
-internal suspend fun aidenRequestAgentsAcceptanceV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_ACCEPTANCE_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:custom-v1`, asked for alone when the host offers it so paired phones can
- * display sanitized custom agent slugs (`agentName`) on delegated agents.
- */
-internal suspend fun aidenRequestAgentsCustomV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_CUSTOM_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_CUSTOM_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:usage-v1`, asked for alone when the host offers it so paired phones can
- * display sanitized model label, effort, and cumulative numeric usage on delegated agents.
- */
-internal suspend fun aidenRequestAgentsUsageV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_USAGE_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_USAGE_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:watchdog-v1`, asked for alone when the host offers it so paired phones can
- * display the closed `watchdogStatus` enum on delegated agents.
- */
-internal suspend fun aidenRequestAgentsWatchdogV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WATCHDOG_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_WATCHDOG_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-/**
- * Revision 73: `agents:workflows-v1`, asked for alone when the host offers it so paired phones can
- * display declarative workflow lane/stage progress and workflow milestones on delegated agents.
- */
-internal suspend fun aidenRequestAgentsWorkflowsV1(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(AidenRemoteCapability.AGENTS_WORKFLOWS_V1, server, installation)) {
-        listOf(AidenRemoteCapability.AGENTS_WORKFLOWS_V1)
-    } else emptyList(),
-    client, stillCurrent
-)
-
-internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
-
-internal suspend fun aidenRequestBotAccessRequests(
-    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, client, server, installation, stillCurrent)
-
-internal fun aidenShouldRequestBotIssues(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ISSUES, server, installation)
-
-/**
- * Revision 49: a Mac that offers `chat:jobs` in `serverCapabilities` is asked for it, in a call
- * of its own after `bot:issues`, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestChatJobs(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.CHAT_JOBS, server, installation)
-
-/**
- * Revision 50: a Mac that offers `attachments:raw` in `serverCapabilities` is asked for it, in a
- * call of its own after `chat:jobs`, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestRawUploads(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.ATTACHMENTS_RAW, server, installation)
-
-/**
- * Revision 53: a Mac that offers `chat:new-worktree` in `serverCapabilities` is asked for it, in a
- * call of its own after `attachments:raw`, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestChatNewWorktree(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.CHAT_NEW_WORKTREE, server, installation)
-
-/**
- * Revision 64: a Mac that offers `chat:continue-in-new-chat` in `serverCapabilities` is asked for
- * it, in a call of its own after `chat:new-worktree`, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestChatContinueInNewChat(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT, server, installation)
-
-/**
- * Revision 65: a Mac that offers `stream:snapshot-reasons` in `serverCapabilities` is asked for it
- * alone after `chat:continue-in-new-chat`, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestStreamSnapshotReasons(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS, server, installation)
-
-/**
- * Revision 68: a Mac that offers `bot:needs-you` in `serverCapabilities` is asked for it alone
- * after `stream:snapshot-reasons`, unless [installation] already holds it.
- */
-internal fun aidenShouldRequestBotNeedsYou(server: AidenServer, installation: AidenInstallation): Boolean =
-    aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_NEEDS_YOU, server, installation)
-
-private fun aidenShouldRequestSoloCapability(
-    capability: AidenRemoteCapability,
-    server: AidenServer,
-    installation: AidenInstallation
-): Boolean =
-    server.serverCapabilities?.contains(capability) == true &&
-        !server.capabilities.contains(capability) &&
-        !installation.hasNegotiatedAccess(capability)
-
-/** What asking a Mac for one solo grant came to: its fresh `/server`, and the grants to keep once it lists them all. */
-internal data class AidenSoloCapabilityNegotiation(val server: AidenServer, val granted: List<AidenRemoteCapability>?)
-
-/**
- * Revision 37: asks [server] for `bot:handoffs` (and, revision 40, `bot:handoff-notes` when it
- * offers them) in a call of its own (`accepts` names nothing else), then reads `/server` again. Returns null when nothing was asked, the Mac refused (a 400
- * or 404 only means it can't grant it), the read failed, or the pairing changed while it ran
- * ([stillCurrent]). [AidenSoloCapabilityNegotiation.granted] is set only once the Mac's own
- * `serverCapabilities` lists every grant it returned. A 401 or a revoked credential is rethrown.
- */
-internal suspend fun aidenRequestBotHandoffs(
+internal suspend fun aidenNegotiateCapabilities(
+    installationStore: AidenInstallationStore,
     client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestCapabilitiesAlone(aidenBotHandoffGrantsToRequest(server, installation), client, stillCurrent)
+    initialServer: AidenServer,
+    installationId: String,
+    instanceId: String,
+    isCurrent: () -> Boolean
+): AidenServer {
+    var currentServer = initialServer
+    val attempted = mutableSetOf<AidenRemoteCapability>()
+    repeat(2) { passIndex ->
+        if (!isCurrent()) return currentServer
+        val currentInstallation = installationStore.installations.value.firstOrNull { it.id == installationId }
+            ?: return currentServer
+        val groups = aidenNegotiableCapabilityGroupsToRequest(currentServer, currentInstallation)
+            .map { group -> group.filterNot { it in attempted } }
+            .filter { it.isNotEmpty() }
+        if (groups.isEmpty()) return currentServer
 
-/**
- * Revision 39: asks [server] for `schedule:cards` alone, exactly as
- * [aidenRequestBotHandoffs] asks for `bot:handoffs`. A Mac that refuses it (400 or 404) leaves
- * the pairing as it was; scheduled-task approvals then show the plain summary card.
- */
-internal suspend fun aidenRequestScheduleCards(
+        val batched = groups.flatten().distinct()
+        attempted.addAll(batched)
+        val chunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(batched)
+        var progressed = false
+        for (chunk in chunks) {
+            if (!isCurrent()) return currentServer
+            val chunkSet = chunk.toSet()
+            val chunkGroups = groups
+                .map { group -> group.filter { it in chunkSet } }
+                .filter { it.isNotEmpty() }
+            val outcome = attemptCapabilityBatch(
+                installationStore = installationStore,
+                client = client,
+                installationId = installationId,
+                instanceId = instanceId,
+                accepts = chunk,
+                isCurrent = isCurrent
+            )
+            when (outcome) {
+                is BatchNegotiationOutcome.Succeeded -> {
+                    currentServer = outcome.server
+                    progressed = true
+                }
+                BatchNegotiationOutcome.RejectedFallbackEligible -> {
+                    if (chunkGroups.size <= 1) continue
+                    for (group in chunkGroups) {
+                        if (!isCurrent()) return currentServer
+                        val fallback = attemptCapabilityBatch(
+                            installationStore = installationStore,
+                            client = client,
+                            installationId = installationId,
+                            instanceId = instanceId,
+                            accepts = group,
+                            isCurrent = isCurrent
+                        )
+                        if (fallback is BatchNegotiationOutcome.Succeeded) {
+                            currentServer = fallback.server
+                            progressed = true
+                        }
+                    }
+                }
+                BatchNegotiationOutcome.Skipped -> Unit
+            }
+        }
+        if (!progressed || passIndex > 0) return currentServer
+    }
+    return currentServer
+}
+
+private suspend fun attemptCapabilityBatch(
+    installationStore: AidenInstallationStore,
     client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.SCHEDULE_CARDS, client, server, installation, stillCurrent)
-
-/**
- * Revision 45: asks [server] for `bot:images` alone, exactly as [aidenRequestScheduleCards] asks
- * for `schedule:cards`. A Mac that refuses it (400 or 404) leaves the pairing as it was; its Bots'
- * shared images then read as a line that says to open the chat on the Mac.
- */
-internal suspend fun aidenRequestBotImages(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_IMAGES, client, server, installation, stillCurrent)
-
-internal suspend fun aidenRequestBotPeers(
-    client: AidenRemoteClient, server: AidenServer,
-    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_PEERS, client, server, installation, stillCurrent)
-
-/** Revision 59: routine-only model choices negotiate separately; no feature token. */
-internal suspend fun aidenRequestBotRoutineModels(
-    client: AidenRemoteClient, server: AidenServer,
-    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ROUTINE_MODELS, client, server, installation, stillCurrent)
-
-/** Revision 59: task text is exposed only after this isolated capability negotiation. */
-internal suspend fun aidenRequestBotOpenWork(
-    client: AidenRemoteClient, server: AidenServer,
-    installation: AidenInstallation, stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_OPEN_WORK, client, server, installation, stillCurrent)
-
-/** Revision 59: watches are negotiated alone only when the host offers them. */
-internal suspend fun aidenRequestBotWatches(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_WATCHES, client, server, installation, stillCurrent)
-
-/**
- * Revision 42: asks [server] for `bot:issues` alone, exactly as
- * [aidenRequestScheduleCards] asks for `schedule:cards`. A Mac that refuses it (400 or 404)
- * leaves the pairing as it was; the Bot chat then shows no issue cards.
- */
-internal suspend fun aidenRequestBotIssues(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_ISSUES, client, server, installation, stillCurrent)
-
-/**
- * Revision 49: asks [server] for `chat:jobs` alone, exactly as [aidenRequestScheduleCards] asks
- * for `schedule:cards`. A Mac that refuses it (400 or 404) leaves the pairing as it was; its chats
- * then show no background jobs on this phone.
- */
-internal suspend fun aidenRequestChatJobs(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.CHAT_JOBS, client, server, installation, stillCurrent)
-
-/**
- * Revision 50: asks [server] for `attachments:raw` alone. A Mac that refuses it (400 or 404)
- * leaves the pairing as it was; pictures then go as base64 inside JSON, as before.
- */
-internal suspend fun aidenRequestRawUploads(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.ATTACHMENTS_RAW, client, server, installation, stillCurrent)
-
-/**
- * Revision 53: asks [server] for `chat:new-worktree` alone, exactly as [aidenRequestScheduleCards]
- * asks for `schedule:cards`. A Mac that refuses it (400 or 404) leaves the pairing as it was; its
- * new chats then show no New worktree chip on this phone.
- */
-internal suspend fun aidenRequestChatNewWorktree(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.CHAT_NEW_WORKTREE, client, server, installation, stillCurrent)
-
-/**
- * Revision 64: asks [server] for `chat:continue-in-new-chat` alone. A Mac that refuses it (400 or
- * 404) leaves the pairing as it was; a chat whose folder is gone then shows only the Mac's reason.
- */
-internal suspend fun aidenRequestChatContinueInNewChat(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.CHAT_CONTINUE_IN_NEW_CHAT, client, server, installation, stillCurrent)
-
-/**
- * Revision 65: asks [server] for `stream:snapshot-reasons` alone. A Mac that refuses it (400 or
- * 404) leaves the pairing as it was; snapshots then carry the legacy three-key payload.
- */
-internal suspend fun aidenRequestStreamSnapshotReasons(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS, client, server, installation, stillCurrent)
-
-/**
- * Revision 68: asks [server] for `bot:needs-you` alone. A Mac that refuses it (400 or 404) leaves
- * the pairing as it was; its Bot list then never says a Bot needs the person.
- */
-internal suspend fun aidenRequestBotNeedsYou(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_NEEDS_YOU, client, server, installation, stillCurrent)
-
-internal suspend fun aidenRequestBotMessaging(
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean = { true }
-): AidenSoloCapabilityNegotiation? =
-    aidenRequestSoloCapability(AidenRemoteCapability.BOT_MESSAGING, client, server, installation, stillCurrent)
-
-private suspend fun aidenRequestSoloCapability(
-    capability: AidenRemoteCapability,
-    client: AidenRemoteClient,
-    server: AidenServer,
-    installation: AidenInstallation,
-    stillCurrent: () -> Boolean
-): AidenSoloCapabilityNegotiation? = aidenRequestCapabilitiesAlone(
-    if (aidenShouldRequestSoloCapability(capability, server, installation)) listOf(capability) else emptyList(),
-    client,
-    stillCurrent
-)
-
-private suspend fun aidenRequestCapabilitiesAlone(
-    missing: List<AidenRemoteCapability>,
-    client: AidenRemoteClient,
-    stillCurrent: () -> Boolean
-): AidenSoloCapabilityNegotiation? {
-    if (!stillCurrent() || missing.isEmpty()) return null
+    installationId: String,
+    instanceId: String,
+    accepts: List<AidenRemoteCapability>,
+    isCurrent: () -> Boolean
+): BatchNegotiationOutcome {
+    if (accepts.isEmpty() || !isCurrent()) {
+        return BatchNegotiationOutcome.Skipped
+    }
     return try {
-        val complete = client.updateDeviceCapabilities(missing)
-        if (!stillCurrent()) return null
+        val completeCapabilities = client.updateDeviceCapabilities(accepts)
+        if (!isCurrent()) return BatchNegotiationOutcome.Skipped
         val refreshed = client.server()
-        if (!stillCurrent()) return null
-        val listed = refreshed.serverCapabilities
-        AidenSoloCapabilityNegotiation(refreshed, complete.takeIf { listed != null && listed.containsAll(complete) })
+        if (!isCurrent()) return BatchNegotiationOutcome.Skipped
+        if (refreshed.instanceId != instanceId) {
+            throw AidenRemoteContractException.InvalidPairingExchange
+        }
+        val refreshedServerCapabilities = refreshed.serverCapabilities
+        if (refreshedServerCapabilities == null || !refreshedServerCapabilities.containsAll(completeCapabilities)) {
+            // /server did not confirm every requested grant; fail closed without
+            // persisting an unconfirmed grant or support projection.
+            return BatchNegotiationOutcome.Skipped
+        }
+        val updated = installationStore.updateNegotiatedCapabilities(
+            instanceId = instanceId,
+            serverCapabilities = refreshedServerCapabilities,
+            serverName = refreshed.name,
+            deviceCapabilities = refreshed.capabilities,
+            negotiatedCapabilities = completeCapabilities,
+            serverFeatures = refreshed.features
+        )
+        if (!updated) return BatchNegotiationOutcome.Skipped
+        BatchNegotiationOutcome.Succeeded(refreshed)
     } catch (error: CancellationException) {
+        throw error
+    } catch (error: AidenRemoteContractException.InvalidPairingExchange) {
         throw error
     } catch (error: AidenRemoteClientException.Server) {
         if (error.statusCode == 401 ||
+            error.isCredentialRevoked ||
             error.body.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.CREDENTIAL_REVOKED
-        ) throw error
-        null
+        ) {
+            throw error
+        }
+        BatchNegotiationOutcome.RejectedFallbackEligible
+    } catch (_: java.io.IOException) {
+        BatchNegotiationOutcome.RejectedFallbackEligible
     } catch (_: Exception) {
-        null
+        BatchNegotiationOutcome.Skipped
     }
 }
 
@@ -963,23 +679,31 @@ class AidenRemoteCoordinator(
                     serverFeatures = server.features
                 )
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
-                val negotiatedServer = negotiateAdvertisedCapabilities(
-                    generation = generation,
+                val negotiatedServer = aidenNegotiateCapabilities(
+                    installationStore = installationStore,
+                    client = newClient,
+                    initialServer = server,
                     installationId = installation.id,
                     instanceId = installation.instanceId,
-                    client = newClient,
-                    initialServer = server
+                    isCurrent = { isCurrent(generation, installation.id, newClient) }
                 )
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 // Persist the negotiated grant before publishing serverInfo;
                 // progress consumers use both values as one capability gate.
-                val finalWorkspacesResult = workspacesResult ?: try {
-                    Result.success(newClient.workspaces())
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Result.failure(error)
+                val finalWorkspacesResult = if (workspacesResult?.isSuccess == true) {
+                    workspacesResult
+                } else {
+                    // The concurrent prefetch failed (or was skipped); retry once after
+                    // negotiation before applying anything, and never apply a stale result.
+                    try {
+                        Result.success(newClient.workspaces())
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    }
                 }
+                if (!isCurrent(generation, installation.id, newClient)) return@launch
                 applyWorkspaceRefreshResult(
                     instanceId = installation.instanceId,
                     result = finalWorkspacesResult
@@ -1016,155 +740,6 @@ class AidenRemoteCoordinator(
             refreshIntentCatalog()
         }
         _hasCompletedWorkspaceRefresh.value = true
-    }
-
-    private fun currentInstallationFor(installationId: String): AidenInstallation? =
-        installationStore.installations.value.firstOrNull { it.id == installationId }
-
-    /**
-     * Negotiates all missing advertised progress and opt-in capabilities in a
-     * single batched `POST /device/capabilities` + `GET /server` round-trip
-     * (splitting only if the JSON payload would exceed 960 UTF-8 bytes). Runs
-     * at most one follow-up pass if turning on `acceptsProgressCapabilities`
-     * unlocks `agents:*` grants in `refreshed.serverCapabilities`. Falls back
-     * to per-group negotiation if a host rejects a batch with non-revocation
-     * HTTP 400, 403, or 404.
-     */
-    private suspend fun negotiateAdvertisedCapabilities(
-        generation: Long,
-        installationId: String,
-        instanceId: String,
-        client: AidenRemoteClient,
-        initialServer: AidenServer
-    ): AidenServer {
-        var currentServer = initialServer
-        val attempted = mutableSetOf<AidenRemoteCapability>()
-        repeat(2) { passIndex ->
-            if (!isCurrent(generation, installationId, client)) return currentServer
-            val currentInstallation = currentInstallationFor(installationId) ?: return currentServer
-            val groups = aidenNegotiableCapabilityGroupsToRequest(currentServer, currentInstallation)
-                .map { group -> group.filterNot { it in attempted } }
-                .filter { it.isNotEmpty() }
-            if (groups.isEmpty()) return currentServer
-
-            val batched = groups.flatten().distinct()
-            attempted.addAll(batched)
-            val chunks = AidenRemoteCapability.chunkForDeviceCapabilitiesRequest(batched)
-            var progressed = false
-            for (chunk in chunks) {
-                if (!isCurrent(generation, installationId, client)) return currentServer
-                val chunkSet = chunk.toSet()
-                val chunkGroups = groups.filter { group -> group.any { it in chunkSet } }
-                val outcome = attemptCapabilityBatch(
-                    generation = generation,
-                    installationId = installationId,
-                    instanceId = instanceId,
-                    client = client,
-                    accepts = chunk
-                )
-                when (outcome) {
-                    is BatchNegotiationOutcome.Succeeded -> {
-                        currentServer = outcome.server
-                        progressed = true
-                    }
-                    is BatchNegotiationOutcome.RejectedFallbackEligible -> {
-                        if (chunkGroups.size <= 1 && chunk.size <= 1) {
-                            // Already a single capability; nothing smaller to retry.
-                            continue
-                        }
-                        for (group in chunkGroups) {
-                            if (!isCurrent(generation, installationId, client)) return currentServer
-                            val fallbackGroups = if (group == chunk && group.size > 1) {
-                                group.map { listOf(it) }
-                            } else {
-                                listOf(group)
-                            }
-                            for (subGroup in fallbackGroups) {
-                                val fallback = attemptCapabilityBatch(
-                                    generation = generation,
-                                    installationId = installationId,
-                                    instanceId = instanceId,
-                                    client = client,
-                                    accepts = subGroup
-                                )
-                                if (fallback is BatchNegotiationOutcome.Succeeded) {
-                                    currentServer = fallback.server
-                                    progressed = true
-                                }
-                            }
-                        }
-                    }
-                    BatchNegotiationOutcome.Skipped -> Unit
-                }
-            }
-            if (!progressed || passIndex > 0) return currentServer
-        }
-        return currentServer
-    }
-
-    private sealed interface BatchNegotiationOutcome {
-        data class Succeeded(val server: AidenServer) : BatchNegotiationOutcome
-        data object RejectedFallbackEligible : BatchNegotiationOutcome
-        data object Skipped : BatchNegotiationOutcome
-    }
-
-    private suspend fun attemptCapabilityBatch(
-        generation: Long,
-        installationId: String,
-        instanceId: String,
-        client: AidenRemoteClient,
-        accepts: List<AidenRemoteCapability>
-    ): BatchNegotiationOutcome {
-        if (accepts.isEmpty() || !isCurrent(generation, installationId, client)) {
-            return BatchNegotiationOutcome.Skipped
-        }
-        return try {
-            val completeCapabilities = client.updateDeviceCapabilities(accepts)
-            if (!isCurrent(generation, installationId, client)) return BatchNegotiationOutcome.Skipped
-            val refreshed = client.server()
-            if (!isCurrent(generation, installationId, client)) return BatchNegotiationOutcome.Skipped
-            if (refreshed.instanceId != instanceId) {
-                throw AidenRemoteContractException.InvalidPairingExchange
-            }
-            val refreshedServerCapabilities = refreshed.serverCapabilities
-            if (refreshedServerCapabilities != null && refreshedServerCapabilities.containsAll(completeCapabilities)) {
-                installationStore.updateNegotiatedCapabilities(
-                    instanceId = instanceId,
-                    serverCapabilities = refreshedServerCapabilities,
-                    serverName = refreshed.name,
-                    deviceCapabilities = refreshed.capabilities,
-                    negotiatedCapabilities = completeCapabilities,
-                    serverFeatures = refreshed.features
-                )
-            } else {
-                installationStore.updateServerCapabilitiesAsync(
-                    instanceId = instanceId,
-                    serverCapabilities = refreshedServerCapabilities ?: refreshed.capabilities,
-                    serverName = refreshed.name,
-                    deviceCapabilities = refreshed.capabilities,
-                    serverFeatures = refreshed.features
-                )
-            }
-            BatchNegotiationOutcome.Succeeded(refreshed)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: AidenRemoteContractException.InvalidPairingExchange) {
-            throw error
-        } catch (error: AidenRemoteClientException.Server) {
-            if (error.statusCode == 401 ||
-                error.isCredentialRevoked ||
-                error.body.code == sbtbiswas.AidenOnTheGo.protocol.AidenRemoteErrorCode.CREDENTIAL_REVOKED
-            ) {
-                throw error
-            }
-            if (error.statusCode == 400 || error.statusCode == 403 || error.statusCode == 404) {
-                BatchNegotiationOutcome.RejectedFallbackEligible
-            } else {
-                BatchNegotiationOutcome.Skipped
-            }
-        } catch (_: Exception) {
-            BatchNegotiationOutcome.Skipped
-        }
     }
 
     /** Re-reads the Mac's workspaces; callers that must see the result can join the returned job. */

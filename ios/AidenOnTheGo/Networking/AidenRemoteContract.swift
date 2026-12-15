@@ -657,11 +657,11 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     static let appControlsRespond = Self(rawValue: "app-controls:respond")
     static let skillsInvoke = Self(rawValue: "skills:invoke")
 
-    static let pairingBound: Set<Self> = [
-        .serverRead, .chatRead, .chatWrite, .approvalRespond,
-        .workspaceRead, .workspaceBrowse, .workspaceManage,
-        .filesRead, .filesWrite, .gitRead, .gitWrite,
-        .scheduleRead, .scheduleWrite, .botRead, .botWrite,
+    /// Progress grants a paired device may negotiate after pairing; every
+    /// other v1Known capability stays pairing-bound.
+    private static let phoneProgress: Set<Self> = [
+        .tasksRead, .agentsRead, .questionsRespond, .skillsInvoke,
+        .appControlsRead, .appControlsRespond,
     ]
 
     static let v1Known: [Self] = [
@@ -672,6 +672,10 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         .questionsRespond, .skillsInvoke, .appControlsRead, .appControlsRespond,
     ]
 
+    /// Pairing-bound grants derived from `v1Known` minus the progress grants so
+    /// the allow-set never drifts from the pairing vocabulary.
+    static let pairingBound: Set<Self> = Set(v1Known).subtracting(phoneProgress)
+
     /// Contract revision 24: the pairing vocabulary plus the phone-scoped run
     /// subset, which a phone can only negotiate (never receive at pairing).
     /// Contract revision 26 adds the phone simulator viewer grant.
@@ -679,28 +683,27 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// the memory and routine proposal session entries.
     /// Contract revision 30 adds `bot:activity`, which only opts the device into
     /// the activity and queued session frames and Bot detail `chatActivity`.
-    /// Contract revision 37 adds `bot:handoffs`, asked for in a call of its own.
-    /// Contract revision 39 adds `schedule:cards`, also asked for alone, after
-    /// any other negotiation.
+    /// Contract revision 37 adds `bot:handoffs`, negotiated with the other advertised opt-ins.
+    /// Contract revision 39 adds `schedule:cards`, negotiated with the other advertised opt-ins.
     /// Contract revision 40 adds `bot:handoff-notes`, asked for with `bot:handoffs`.
     /// Contract revision 43 adds `bot:handoff-on-mac`, asked for the same way.
-    /// Contract revision 45 adds `bot:images`, asked for alone.
-    /// Contract revision 49 adds `chat:jobs`, asked for alone.
-    /// Contract revision 50 adds `attachments:raw`, asked for alone.
-    /// Contract revision 53 adds `chat:new-worktree`, asked for alone.
-    /// Contract revision 59 adds `bot:watches`, asked for alone.
-    /// Contract revision 59 adds `bot:open-work`, asked for alone.
-    /// Contract revision 59 adds `bot:routine-models`, asked for alone.
-    /// Contract revision 59 adds `bot:peers`, asked for alone.
-    /// Contract revision 64 adds `chat:continue-in-new-chat`, asked for alone.
-    /// Contract revision 68 adds `bot:needs-you`, asked for alone.
-    /// Contract revision 70 adds `chat:agent-slider`, asked for alone.
-    /// Contract revision 71 adds `bot:last-active` and `bot:memory-text`, each alone.
+    /// Contract revision 45 adds `bot:images`.
+    /// Contract revision 49 adds `chat:jobs`.
+    /// Contract revision 50 adds `attachments:raw`.
+    /// Contract revision 53 adds `chat:new-worktree`.
+    /// Contract revision 59 adds `bot:watches`.
+    /// Contract revision 59 adds `bot:open-work`.
+    /// Contract revision 59 adds `bot:routine-models`.
+    /// Contract revision 59 adds `bot:peers`.
+    /// Contract revision 64 adds `chat:continue-in-new-chat`.
+    /// Contract revision 68 adds `bot:needs-you`.
+    /// Contract revision 70 adds `chat:agent-slider`.
+    /// Contract revision 71 adds `bot:last-active` and `bot:memory-text`.
 
     /// Contract revision 61 adds `approval:cards`, `approvals:settings`,
-    /// `bot:settings-changes`, `bot:suggestions` and `bot:templates`, each alone.
-    /// Contract revision 54 adds `bot:messaging`, also asked for alone.
-    /// Contract revision 69 adds `approval:plain-words`, asked for alone after `approval:cards`.
+    /// `bot:settings-changes`, `bot:suggestions` and `bot:templates`.
+    /// Contract revision 54 adds `bot:messaging`.
+    /// Contract revision 69 adds `approval:plain-words` beside `approval:cards`.
     static let phoneNegotiable: [Self] = v1Known + [
         Self(rawValue: "runs:observe"), Self(rawValue: "runs:control"),
         Self(rawValue: "simulators:mobile"), Self(rawValue: "bot:cards"),
@@ -785,11 +788,11 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// Bot session entries. It grants no authority.
     static let botCards = Self(rawValue: "bot:cards")
 
-    /// Revision 57: the allow list and repeated-approval offers, negotiated alone.
+    /// Revision 57: the allow list and repeated-approval offers, negotiated with the advertised opt-ins.
     static let botAllowed = Self(rawValue: "bot:allowed")
-    /// Revision 56: host-owned plan cards, negotiated alone.
+    /// Revision 56: host-owned plan cards, negotiated with the advertised opt-ins.
     static let botPlans = Self(rawValue: "bot:plans")
-    /// Revision 55: access cards and folder-access issues, negotiated alone.
+    /// Revision 55: access cards and folder-access issues, negotiated with the advertised opt-ins.
     static let botAccessRequests = Self(rawValue: "bot:access-requests")
     static let botMessaging = Self(rawValue: "bot:messaging")
 
@@ -800,13 +803,13 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// Revision 37: the device receives the session `handoff` field and
     /// frames, the `paused` state and Bot `paused` flags, and the `bot_paused`
     /// error, and may answer hand-offs and pause or resume the Bot (which also
-    /// needs `bot:write`). A Mac that predates it refuses the whole request
-    /// that names it, so the device asks for it alone.
+    /// needs `bot:write`). A Mac that predates it refuses the whole batch that
+    /// names it; phones fall back per-group so the hand-off group lands alone.
     static let botHandoffs = Self(rawValue: "bot:handoffs")
 
     /// Revision 40: a hand-off card that takes no note says so (`takesNote`).
-    /// It grants no authority. A Mac on an earlier revision refuses the name, so the
-    /// device asks for it only from a Mac that offers it.
+    /// It grants no authority. A Mac on an earlier revision refuses the name, so phones
+    /// request it only from a Mac that offers it, alongside hand-offs.
     static let botHandoffNotes = Self(rawValue: "bot:handoff-notes")
 
     /// Revision 43: a step on the Bot's own browser or computer says so
@@ -816,90 +819,93 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
 
     /// Revision 45: the device receives `shared_image` Bot session entries
     /// and may read their bytes. It grants no other authority. A Mac on an
-    /// earlier revision refuses the name, so the device asks for it alone.
+    /// earlier revision refuses the name; phones negotiate it in the batch and fall
+    /// back per-group on refusal.
     static let botImages = Self(rawValue: "bot:images")
 
     /// Revision 39: the device receives the display-only
     /// `schedule` card on scheduled-task approvals, which the host adds only
     /// while the device also holds `schedule:read`. It grants no authority. A
-    /// host older than revision 39 refuses the whole request that names it
-    /// (`400`), and one without approvals answers `404`, so the device asks for
-    /// it alone, after any other negotiation.
+    /// host older than revision 39 refuses the whole batch that names it (`400`),
+    /// and one without approvals answers `404`; phones fall back per-group so the
+    /// refusal leaves every other grant in place.
     static let scheduleCards = Self(rawValue: "schedule:cards")
 
     /// Revision 49: the device may list a chat's background jobs on the Mac
     /// (with `chat:read`) and stop one (with `chat:write`). It widens nothing a
     /// chat grant does not already allow. A Mac on an earlier revision refuses
-    /// the name, so the device asks for it alone.
+    /// the name; phones negotiate it in the batch and fall back per-group.
     static let chatJobs = Self(rawValue: "chat:jobs")
 
     /// Revision 50: the device may send a PNG or JPEG picture to the chat and
     /// Bot upload routes as its own bytes instead of base64 inside JSON, about
     /// a quarter fewer bytes. It widens nothing an upload grant does not
-    /// already allow. A Mac on an earlier revision refuses the name, so the
-    /// device asks for it alone.
+    /// already allow. A Mac on an earlier revision refuses the name; phones
+    /// negotiate it in the batch and fall back per-group.
     static let attachmentsRaw = Self(rawValue: "attachments:raw")
 
     /// Revision 53: with `git:write`, the device may move an empty Workspace
     /// chat into a new worktree made from its first message
     /// (`POST /chats/{chatId}/worktree`). A Mac on an earlier revision refuses
-    /// the name, so the device asks for it alone.
+    /// the name; phones negotiate it in the batch and fall back per-group.
     static let chatNewWorktree = Self(rawValue: "chat:new-worktree")
 
     /// Revision 64: a `workspace_unavailable` refusal carries why the chat's
     /// folder is gone and whether the whole chat can continue in a new chat,
     /// and `POST /chats/{chatId}/fork` accepts `{"continueIn":{"workspaceId"}}`.
     /// The Mac sends those details only to a device that holds this, because
-    /// older phones refuse detail keys they don't know, so it is asked for alone.
+    /// older phones refuse detail keys they don't know; phones negotiate it with the
+    /// other advertised opt-ins and fall back per-group.
     static let chatContinueInNewChat = Self(rawValue: "chat:continue-in-new-chat")
 
     /// Revision 65: `/streams/{streamId}/events` `snapshot` payloads carry
     /// `reason` (`gap` | `reset`), distinguishing retention gaps from provider
-    /// resets. Asked for alone so older hosts do not reject the progress batch.
+    /// resets. Negotiated with the other advertised opt-ins, falling back per-group so
+    /// older hosts do not reject the progress batch.
     static let streamSnapshotReasons = Self(rawValue: "stream:snapshot-reasons")
 
     /// Revision 68: `GET /bots` summaries carry `needsYou: true` for a Bot
     /// waiting on the person (an approval, a question, a hand-off or an open
     /// issue). It grants no authority. A Mac on an earlier revision refuses the
-    /// name, so the device asks for it alone.
+    /// name; phones negotiate it in the batch and fall back per-group.
     static let botNeedsYou = Self(rawValue: "bot:needs-you")
 
     /// Revision 70: a turn this device sends saves its model and thinking level
     /// as the chat's own, as a turn sent from the Mac's composer does, so the
-    /// Agent Slider on `GET /models` matches what the next turn runs. Asked for
-    /// alone so older hosts do not reject the progress batch.
+    /// Agent Slider on `GET /models` matches what the next turn runs. Negotiated with
+    /// the other advertised opt-ins, falling back per-group on refusal.
     static let chatAgentSlider = Self(rawValue: "chat:agent-slider")
 
     /// Revision 71: `GET /bots` summaries carry `lastActiveAt` and, when the
     /// Bot's last turn did not finish cleanly, `lastTurnEnd`. It grants no
-    /// authority. Asked for alone so older hosts do not reject the batch.
+    /// authority. Negotiated with the other advertised opt-ins, falling back per-group.
     static let botLastActive = Self(rawValue: "bot:last-active")
 
     /// Revision 71: `memory_update` Bot session entries carry the saved
-    /// `text`, alongside `bot:cards`. It grants no authority. Asked for alone
-    /// so older hosts do not reject the batch.
+    /// `text`, alongside `bot:cards`. It grants no authority. Negotiated with the other
+    /// advertised opt-ins, with per-group fallback when older hosts refuse a name.
     static let botMemoryText = Self(rawValue: "bot:memory-text")
 
     /// Revision 73: delegated agent roster entries carry sanitized, host-path-free
     /// `worktree` summaries (`branch`, `disposition`, counts, relative `changedFiles`).
-    /// Display-only, pairs with `agents:read`, and asked for alone so older hosts do
-    /// not reject the progress batch.
+    /// Display-only, pairs with `agents:read`, and negotiated with the other advertised
+    /// opt-ins with per-group fallback when older hosts refuse a name.
     static let agentsWorktrees = Self(rawValue: "agents:worktrees")
     /// Revision 73: live background delegated agents and optional `execution` on agent rosters.
     static let agentsBackgroundV1 = Self(rawValue: "agents:background-v1")
-    /// Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`), negotiated alone.
+    /// Revision 73: live delegated agent controls (`steer`, `retry`, `detach`, `discard-worktree`), negotiated with the other advertised opt-ins.
     static let agentsControlV1 = Self(rawValue: "agents:control-v1")
-    /// Revision 73: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`), negotiated alone.
+    /// Revision 73: delegated agent pending questions & answers (`pendingQuestion`, `/questions/{questionId}/answer`), negotiated with the other advertised opt-ins.
     static let agentsQuestionsV1 = Self(rawValue: "agents:questions-v1")
-    /// Revision 73: display-only verifying milestone and closed-enum `acceptanceStatus`, negotiated alone.
+    /// Revision 73: display-only verifying milestone and closed-enum `acceptanceStatus`, negotiated with the other advertised opt-ins.
     static let agentsAcceptanceV1 = Self(rawValue: "agents:acceptance-v1")
-    /// Revision 73: display-only sanitized custom agent slug (`agentName`), negotiated alone.
+    /// Revision 73: display-only sanitized custom agent slug (`agentName`), negotiated with the other advertised opt-ins.
     static let agentsCustomV1 = Self(rawValue: "agents:custom-v1")
-    /// Revision 73: display-only `modelLabel`, `effort`, and numeric `usage`, negotiated alone.
+    /// Revision 73: display-only `modelLabel`, `effort`, and numeric `usage`, negotiated with the other advertised opt-ins.
     static let agentsUsageV1 = Self(rawValue: "agents:usage-v1")
-    /// Revision 73: display-only closed `watchdogStatus`, negotiated alone.
+    /// Revision 73: display-only closed `watchdogStatus`, negotiated with the other advertised opt-ins.
     static let agentsWatchdogV1 = Self(rawValue: "agents:watchdog-v1")
-    /// Revision 73: display-only closed `workflow` summary & workflow milestones, negotiated alone.
+    /// Revision 73: display-only closed `workflow` summary & workflow milestones, negotiated with the other advertised opt-ins.
     static let agentsWorkflowsV1 = Self(rawValue: "agents:workflows-v1")
     /// Revision 73: workflow resume route, `stage_reused` milestone, and `canResumeWorkflow`. Not
     /// negotiable: the app has no Resume action yet, so it never takes the grant.
@@ -909,8 +915,8 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
     /// `issues` frames, a summary `issueCount`, and issue items in the routine
     /// notification feed, and may answer a card through
     /// `POST /bots/{botId}/issues/{issueId}/act` (which also needs `bot:write`).
-    /// It grants no authority. A Mac on an earlier revision refuses the name,
-    /// so the device asks for it alone, after any other negotiation.
+    /// It grants no authority. A Mac on an earlier revision refuses the name;
+    /// phones negotiate it in the batch and fall back per-group.
     static let botIssues = Self(rawValue: "bot:issues")
 
     /// Connector-watch management; reads also need bot:read, changes need bot:write.
