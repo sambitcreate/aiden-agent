@@ -5053,6 +5053,195 @@ test("MCP withholds servers switched off for the model and hidden tools, without
   );
 });
 
+test("CLI Bot tool assembly loads granted MCP servers and exposes their exact tools", async (t) => {
+  const dir = temporary(t),
+    daemon = api.createDaemonChats(dir),
+    granted = fixtureServer(dir, "granted");
+  api.atomicJson(join(dir, "aiden-mcp.json"), [granted]);
+  api.atomicJson(join(dir, "models.json"), {
+    providers: {
+      "cli-test": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKey: "test-only",
+        models: [
+          {
+            id: "test",
+            name: "Test",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+  const runtime = await api.createCliBots(dir, daemon);
+  daemon.setBots(runtime);
+  t.after(async () => {
+    await runtime.stop();
+    await daemon.stop();
+  });
+  const audienceId = "cli:local",
+    notice = await runtime.application.noticeStatus(audienceId);
+  await runtime.application.acknowledgeNotice(audienceId, {
+    version: notice.version,
+    decision: "customize_first",
+    confirmedForeground: true,
+  });
+  const catalog = await runtime.application.capabilityCatalog(audienceId),
+    provider = catalog.providers.find((item) => item.label === "cli-test"),
+    connection = catalog.connections.find((item) => item.label === "granted");
+  assert.ok(provider, JSON.stringify(catalog.providers));
+  assert.ok(connection?.available, JSON.stringify(catalog.connections));
+  const bot = await runtime.application.createBot({
+    audienceId,
+    bot: {
+      name: "MCP helper",
+      instructions: "Use granted MCP tools",
+      avatar: { version: 1, shape: "wisp", color: "lilac" },
+    },
+    access: {
+      accessMode: "custom",
+      catalogRevision: catalog.revision,
+      custom: {
+        providerId: provider.id,
+        modelId: provider.models[0].id,
+        fileScopeIds: [],
+        shellEnabled: false,
+        connectionIds: [connection.id],
+        skillIds: [],
+        otherCapabilityIds: [],
+      },
+    },
+  });
+  const chat = await runtime.application.createChat({
+    audienceId,
+    botId: bot.id,
+    providerId: "cli-test",
+    model: "test",
+  });
+  const lease = await runtime.authority.admit({ audienceId, botId: bot.id, chatId: chat.id });
+  try {
+    const tools = await runtime.tools(lease);
+    const first = tools.find((tool) => tool.name === "granted__first");
+    assert.ok(first, JSON.stringify(tools.map((tool) => tool.name)));
+    assert.ok(tools.some((tool) => tool.name === "granted__second"));
+    assert.match(
+      JSON.stringify(await first.execute("granted-call", { value: "granted" })),
+      /Echo granted/u,
+    );
+  } finally {
+    lease.release();
+  }
+});
+
+test("CLI Bot MCP loading rejects promptly and cancels sibling grants when one granted server fails", async (t) => {
+  const dir = temporary(t),
+    daemon = api.createDaemonChats(dir),
+    good = fixtureServer(dir, "good"),
+    failing = fixtureServer(dir, "failing", "fail-reload"),
+    hanging = fixtureServer(dir, "hanging", "hang-reload");
+  api.atomicJson(join(dir, "aiden-mcp.json"), [good, failing, hanging]);
+  api.atomicJson(join(dir, "models.json"), {
+    providers: {
+      "cli-test": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKey: "test-only",
+        models: [
+          {
+            id: "test",
+            name: "Test",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+  const runtime = await api.createCliBots(dir, daemon);
+  daemon.setBots(runtime);
+  t.after(async () => {
+    await runtime.stop();
+    await daemon.stop();
+  });
+  const audienceId = "cli:local",
+    notice = await runtime.application.noticeStatus(audienceId);
+  await runtime.application.acknowledgeNotice(audienceId, {
+    version: notice.version,
+    decision: "customize_first",
+    confirmedForeground: true,
+  });
+  const catalog = await runtime.application.capabilityCatalog(audienceId),
+    provider = catalog.providers.find((item) => item.label === "cli-test"),
+    connections = ["good", "failing", "hanging"].map((label) =>
+      catalog.connections.find((item) => item.label === label),
+    );
+  assert.ok(provider, JSON.stringify(catalog.providers));
+  for (const connection of connections) {
+    assert.ok(connection?.available, JSON.stringify(catalog.connections));
+  }
+  const bot = await runtime.application.createBot({
+    audienceId,
+    bot: {
+      name: "MCP failure helper",
+      instructions: "Use granted MCP tools",
+      avatar: { version: 1, shape: "wisp", color: "lilac" },
+    },
+    access: {
+      accessMode: "custom",
+      catalogRevision: catalog.revision,
+      custom: {
+        providerId: provider.id,
+        modelId: provider.models[0].id,
+        fileScopeIds: [],
+        shellEnabled: false,
+        connectionIds: connections.map((connection) => connection.id),
+        skillIds: [],
+        otherCapabilityIds: [],
+      },
+    },
+  });
+  const chat = await runtime.application.createChat({
+    audienceId,
+    botId: bot.id,
+    providerId: "cli-test",
+    model: "test",
+  });
+  const lease = await runtime.authority.admit({ audienceId, botId: bot.id, chatId: chat.id });
+  try {
+    const started = Date.now();
+    await assert.rejects(runtime.tools(lease), /reload failed/u);
+    assert.ok(
+      Date.now() - started < 5000,
+      "the failing load aborts the hanging sibling instead of waiting for its list timeout",
+    );
+  } finally {
+    lease.release();
+  }
+});
+
+test("CLI MCP pool connection honours caller abort during a hung connect", async (t) => {
+  const dir = temporary(t),
+    hung = fixtureServer(dir, "hung-connect", "hang");
+  api.atomicJson(join(dir, "aiden-mcp.json"), [hung]);
+  const pool = api.createCliMcpPool(dir);
+  t.after(() => pool.close());
+  const controller = new AbortController(),
+    reason = new Error("stop connecting");
+  const started = Date.now();
+  const connecting = pool.connection(hung, controller.signal);
+  setTimeout(() => controller.abort(reason), 25);
+  await assert.rejects(connecting, (error) => error === reason);
+  assert.ok(Date.now() - started < 2000, "aborted connect settles promptly");
+});
+
 test("MCP connections survive token refreshes, rebuild on sign-out, and connect once under concurrency", async (t) => {
   const dir = temporary(t);
   let initializes = 0;
