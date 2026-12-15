@@ -120,6 +120,11 @@ import {
 } from "../../../main/services/protected-agent-config-paths.js";
 import { cliWorkspaceCodingTools } from "./workspace-coding-tools.ts";
 import { createGenerationWatchdog } from "./generation-watchdog.ts";
+import {
+  FORGET_MEMORY_TOOL_NAME,
+  REMEMBER_MEMORY_TOOL_NAME,
+  memoryProvenanceForGeneration,
+} from "../../../main/services/memory-context.js";
 
 /**
  * The approval summary a paired phone shows. A call with only a command or path reads
@@ -360,6 +365,7 @@ export function createDaemonChats(agentDir: string) {
         usageSource: UsageRequestSource;
         turnId?: string;
         botAudienceId?: string;
+        approvalsUnavailable?: boolean;
         onTurnAccepted?(): void;
       },
     ) {
@@ -454,6 +460,7 @@ export function createDaemonChats(agentDir: string) {
       usageSource: UsageRequestSource;
       turnId?: string;
       botAudienceId?: string;
+      approvalsUnavailable?: boolean;
       onTurnAccepted?(): void;
     },
     entry: DaemonGenerationRun<AgentSession>,
@@ -463,6 +470,14 @@ export function createDaemonChats(agentDir: string) {
     let removeBotAbort = () => {};
     const disposeOwner = owner.onInvalidated(() => entry.requestStopQuietly());
     const watchdog = createGenerationWatchdog(() => entry.requestStopQuietly());
+    const withApprovalWatchdog = async <T>(run: () => Promise<T>): Promise<T> => {
+      const release = watchdog.hold();
+      try {
+        return await run();
+      } finally {
+        release();
+      }
+    };
     // Every event also feeds the run journal, so a paired desktop sees the run even after its owner leaves.
     const send: typeof owner.send = (channel, payload) => {
       recorders.recordRunNotification(runs, streamId, channel, payload);
@@ -574,6 +589,7 @@ export function createDaemonChats(agentDir: string) {
       let promptCacheRequest: PromptCacheRequestObservation | undefined;
       // PreToolUse context waits for its tool's result; a hook's `continue: false` ends the turn after the tool.
       const preToolContext = new Map<string, string>();
+      const memoryHookAskNotes = new Map<string, string>();
       let hookStop: string | undefined;
       const requestHookStop = (outcome: HookOutcome | undefined) => {
         if (!outcome?.stopTurn || hookStop !== undefined) return;
@@ -768,22 +784,85 @@ export function createDaemonChats(agentDir: string) {
       // A corrupt settings file or wedged shared DB must degrade to
       // no-memory, never brick the generation (desktop parity: llm-client
       // warns and continues without memory).
+      const input = params.messages.at(-1) ?? chat.messages.at(-1);
+      if (!input) throw new Error("A user message is required.");
+      const stored =
+        "id" in input && typeof input.id === "string"
+          ? chat.messages.find((message) => message.id === input.id && message.role === "user")
+          : chat.messages.findLast(
+              (message) => message.role === "user" && message.content === input.content,
+            );
       const toldFacts = memoryFactsTold.get(chat.id) ?? new Set<string>();
       if (!botAdmission && hasWorkspaceAccess) memoryFactsTold.set(chat.id, toldFacts);
+      // An approval needs a surface that can answer it: a paired device's own
+      // stream, or a desktop renderer owner. Outside MCP app turns and other
+      // unattended surfaces get recall-only memory instead of a card nobody
+      // can answer.
+      const canApproveMemory =
+        attended &&
+        options.approvalsUnavailable !== true &&
+        (owner.kind === "remote" || owner.id !== 0);
+      const memoryProvenance =
+        canApproveMemory && stored
+          ? memoryProvenanceForGeneration(chat, options.turnId ?? streamId, true, stored.id)
+          : undefined;
+      const requestMemoryApproval: NonNullable<
+        Parameters<typeof createMemoryInlineExtension>[0]["requestApproval"]
+      > = async ({ toolCallId, toolName, summary, signal }) => {
+        const hookAskNote = memoryHookAskNotes.get(toolCallId);
+        memoryHookAskNotes.delete(toolCallId);
+        timeline.toolAwaitingApproval(toolCallId);
+        const approvalSignal = signal
+          ? AbortSignal.any([entry.abort.signal, signal])
+          : entry.abort.signal;
+        return withApprovalWatchdog(() =>
+          approvals.request(
+            {
+              streamId,
+              toolCallId,
+              toolName,
+              summary: hookAskNote ? `${summary}\n\n${hookAskNote}` : summary,
+            },
+            approvalSignal,
+            owner.documentId,
+            ({ approvalId, toolCallId: id, toolName: name, summary: shown }) =>
+              send("chat:approval", {
+                streamId,
+                approvalId,
+                toolCallId: id,
+                toolName: name,
+                summary: shown,
+              }),
+          ),
+        );
+      };
       const memory =
         botAdmission || !hasWorkspaceAccess
           ? undefined
           : await createMemoryInlineExtension({
               agentDir,
               workspaceRoot: cwd,
-              readOnly: unattended,
+              readOnly: !canApproveMemory,
+              provenance: memoryProvenance,
               toldFacts,
+              requestApproval: requestMemoryApproval,
+              revalidateAfterApproval: async ({ args, original }) => {
+                await assertAuthority();
+                if (
+                  JSON.stringify(args) !== original ||
+                  (await accessForWorkspaceAsync(agentDir, workspace.id)) === "none" ||
+                  (await accessForAsync(agentDir, cwd)) === "none"
+                )
+                  throw new Error("The tool request was denied, changed or expired.");
+              },
             }).catch((error: unknown) => {
               process.stderr.write(
                 `[daemon-chats] memory unavailable: ${error instanceof Error ? error.message : error}\n`,
               );
               return { name: "aiden-memory", factory: () => undefined };
             });
+      const memoryWriteToolNames =
+        memory && "writeToolNames" in memory ? memory.writeToolNames : new Set<string>();
       if (memory && "close" in memory && memory.close) closers.push(memory.close);
       const agentsInstructions = botAdmission
         ? undefined
@@ -931,6 +1010,26 @@ export function createDaemonChats(agentDir: string) {
                       block: true,
                       reason: `${hookBlockText(hooked)} No one is here to approve it on this turn.`,
                     };
+                  if (
+                    event.toolName === REMEMBER_MEMORY_TOOL_NAME ||
+                    event.toolName === FORGET_MEMORY_TOOL_NAME
+                  ) {
+                    // The memory extension enforces approval inside its own
+                    // write tools; the host only routes an unregistered write
+                    // tool to an immediate refusal and carries a hook's ask
+                    // reason to the card the tool raises.
+                    if (!memoryWriteToolNames.has(event.toolName))
+                      return {
+                        block: true,
+                        reason: "Memory writes require a current attended source turn.",
+                      };
+                    if (hookAsks)
+                      memoryHookAskNotes.set(
+                        event.toolCallId,
+                        hookAskText(hooked).slice(0, HOOK_ASK_SUMMARY_CHARS),
+                      );
+                    return;
+                  }
                   if (tier === "full" && !hookAsks) return;
                   const original = JSON.stringify(event.input);
                   if (Buffer.byteLength(original) > 1_700)
@@ -943,27 +1042,29 @@ export function createDaemonChats(agentDir: string) {
                     workspaceRoot: cwd,
                     home: homedir(),
                   });
-                  const outcome = await approvals.request(
-                    {
-                      streamId,
-                      toolCallId: event.toolCallId,
-                      toolName: event.toolName,
-                      summary: hookAsks
-                        ? `${daemonApprovalSummary(event.toolName, event.input)}\n\n${hookAskText(hooked).slice(0, HOOK_ASK_SUMMARY_CHARS)}`
-                        : daemonApprovalSummary(event.toolName, event.input),
-                      ...(reading ? { reading } : {}),
-                    },
-                    entry.abort.signal,
-                    owner.documentId,
-                    ({ approvalId, toolCallId, toolName, summary, reading: shown }) =>
-                      send("chat:approval", {
+                  const outcome = await withApprovalWatchdog(() =>
+                    approvals.request(
+                      {
                         streamId,
-                        approvalId,
-                        toolCallId,
-                        toolName,
-                        summary,
-                        ...(shown ? { reading: shown } : {}),
-                      }),
+                        toolCallId: event.toolCallId,
+                        toolName: event.toolName,
+                        summary: hookAsks
+                          ? `${daemonApprovalSummary(event.toolName, event.input)}\n\n${hookAskText(hooked).slice(0, HOOK_ASK_SUMMARY_CHARS)}`
+                          : daemonApprovalSummary(event.toolName, event.input),
+                        ...(reading ? { reading } : {}),
+                      },
+                      entry.abort.signal,
+                      owner.documentId,
+                      ({ approvalId, toolCallId, toolName, summary, reading: shown }) =>
+                        send("chat:approval", {
+                          streamId,
+                          approvalId,
+                          toolCallId,
+                          toolName,
+                          summary,
+                          ...(shown ? { reading: shown } : {}),
+                        }),
+                    ),
                   );
                   await assertAuthority();
                   if (
@@ -987,6 +1088,7 @@ export function createDaemonChats(agentDir: string) {
                 const hookToolName = daemonHookToolName(event.toolName);
                 const preContext = preToolContext.get(event.toolCallId);
                 preToolContext.delete(event.toolCallId);
+                memoryHookAskNotes.delete(event.toolCallId);
                 const outcome = hooks.has("PostToolUse", hookToolName)
                   ? await dispatchHook(
                       "PostToolUse",
@@ -1154,14 +1256,6 @@ export function createDaemonChats(agentDir: string) {
           });
         }
       });
-      const input = params.messages.at(-1) ?? chat.messages.at(-1);
-      if (!input) throw new Error("A user message is required.");
-      const stored =
-        "id" in input && typeof input.id === "string"
-          ? chat.messages.find((message) => message.id === input.id && message.role === "user")
-          : chat.messages.findLast(
-              (message) => message.role === "user" && message.content === input.content,
-            );
       const attachments = parseAttachments(withReadableImages(input.attachments)) ?? [];
       const supportsImages = model.input.includes("image");
       const grabbedElements =
