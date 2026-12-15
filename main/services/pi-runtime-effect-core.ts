@@ -468,7 +468,9 @@ export function parseDurablePiRuntimeEffect(value: unknown): DurablePiRuntimeEff
     !timestamp(record.updatedAt) ||
     record.updatedAt < record.preparedAt ||
     (record.recoveryRecordedAt !== undefined &&
-      (!timestamp(record.recoveryRecordedAt) || record.recoveryRecordedAt < record.updatedAt))
+      (!isPiRuntimeEffectTerminal(record.state) ||
+        !timestamp(record.recoveryRecordedAt) ||
+        record.recoveryRecordedAt < record.updatedAt))
   ) {
     return undefined;
   }

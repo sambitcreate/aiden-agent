@@ -2048,6 +2048,10 @@
       "reason": "Timing budget; run on demand with npm run test:memory:perf."
     },
     {
+      "file": "main/services/pi-runtime-effect-store.perf.test.ts",
+      "reason": "Timing budget; run on demand with npm run test:effects:perf."
+    },
+    {
       "file": "scripts/stt-smoke.test.ts",
       "reason": "Needs downloaded local speech models; npm run test:stt-smoke sets AIDEN_STT_SMOKE=1."
     },
@@ -2116,6 +2120,10 @@
     {
       "script": "test:gemini-live:packaged:authorized",
       "reason": "Requires macOS TCC screen and microphone authorization on a physical Mac."
+    },
+    {
+      "script": "test:effects:perf",
+      "reason": "Local timing budget benchmark for main/services/pi-runtime-effect-store.perf.test.ts."
     },
     {
       "script": "test:memory:perf",
