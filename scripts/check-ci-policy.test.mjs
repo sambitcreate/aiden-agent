@@ -1295,8 +1295,43 @@ test("Pullfrog uses immutable action source and frozen local runtime with OIDC",
   assert.equal(agent.with.timeout, "2h");
 });
 
+test("release preflight checks drafts for every publishing job", async () => {
+  const parsedRelease = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const { jobs } = parsedRelease;
+  assert.equal(typeof parsedRelease.on?.push, "object", "release.yml push trigger must parse");
+  const pathsIgnore = parsedRelease.on.push["paths-ignore"];
+  assert.ok(
+    Array.isArray(pathsIgnore) && pathsIgnore.length > 0,
+    "release.yml push paths-ignore must be present",
+  );
+  assert.ok(
+    !pathsIgnore.includes(".github/workflows/release.yml"),
+    "release.yml must not ignore pushes to .github/workflows/release.yml",
+  );
+  assert.deepEqual(
+    jobs.prepare.permissions,
+    { contents: "write" },
+    "prepare needs contents: write so its preflight can read draft releases",
+  );
+  for (const jobName of ["prepare", "release", "linux-release", "publish"]) {
+    const versionStep = jobs[jobName].steps.find((step) => step.id === "version");
+    assert.ok(versionStep, `release.yml:${jobName} must declare a version preflight step`);
+    assert.equal(
+      versionStep.env?.GH_TOKEN,
+      "${{ github.token }}",
+      `release.yml:${jobName} preflight must pass GH_TOKEN for draft identity checks`,
+    );
+    assert.match(
+      String(versionStep.run ?? ""),
+      /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+      `release.yml:${jobName} preflight must check GitHub release drafts`,
+    );
+  }
+});
+
 test("every release build and publisher requires main even on manual dispatch", async () => {
-  const { jobs } = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const parsedRelease = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const { jobs } = parsedRelease;
   const mainEnabled = "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}";
   const mainPublish =
     "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}";
@@ -2027,11 +2062,20 @@ function assertPublishReleaseProvenance(workflow) {
 
 function assertReleaseProvenance(workflow) {
   assertTopLevelReadOnlyPermissions(workflow, "release.yml");
+  assertJobPermissions(
+    workflowJob(workflow, "prepare"),
+    ["contents: write"],
+    "Release prepare job",
+  );
   const parsed = parse(workflow);
   const writeJobs = Object.entries(parsed.jobs)
     .filter(([, job]) => job.permissions?.contents === "write")
     .map(([name]) => name);
-  assert.deepEqual(writeJobs, ["publish"], "Only jobs.publish may hold contents: write");
+  assert.deepEqual(
+    writeJobs,
+    ["prepare", "publish"],
+    "Only jobs.prepare and jobs.publish may hold contents: write",
+  );
   assertMacosReleaseProvenance(workflow);
   assertLinuxReleaseProvenance(workflow);
   assertPublishReleaseProvenance(workflow);
@@ -2132,6 +2176,13 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
       "top-level release contents: write",
       (source) =>
         source.replace("permissions:\n  contents: read", "permissions:\n  contents: write"),
+    ],
+    [
+      "prepare extra write permission",
+      (source) =>
+        mutateJob(source, "prepare", (job) =>
+          job.replace("      contents: write", "      contents: write\n      actions: write"),
+        ),
     ],
     [
       "macOS moving action ref",

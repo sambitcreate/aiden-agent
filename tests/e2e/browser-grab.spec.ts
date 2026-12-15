@@ -356,7 +356,11 @@ test("grabbing a React element attaches an inspectable chip, masks secrets, and 
 
     const completion = [...lmStudio.requests]
       .reverse()
-      .find((req) => req.url === "/v1/chat/completions");
+      .find(
+        (req) =>
+          req.url === "/v1/chat/completions" &&
+          Boolean((req.body as { tools?: unknown[] } | null)?.tools?.length),
+      );
     expect(completion).toBeDefined();
     const body = completion!.body as {
       messages: Array<{
