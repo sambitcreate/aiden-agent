@@ -8666,6 +8666,109 @@ test("a fully wired host tells every device type at most the server feature budg
   }
 });
 
+test("a fully wired host keeps desktop serverCapabilities within the shipped 64-entry budget while phones keep their opt-ins", async () => {
+  const { advertisedServerCapabilities } = await import("./aiden-remote-router.js");
+  const { AIDEN_REMOTE_CAPABILITIES, AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES } =
+    await import("./aiden-remote-protocol.js");
+  const { PEER_MAX_CAPABILITIES } = await import("./peer-pairing.js");
+  // Every optional surface wired (including future flags) so any newly added capability appears here too.
+  const everything: import("./aiden-remote-router.js").AidenRemoteRouterDependencies = new Proxy(
+    () => true,
+    {
+      get(_target, prop) {
+        if (prop === "supportsQuestionPrompts") return () => true;
+        if (typeof prop === "string" && prop.startsWith("supports")) return true;
+        return everything;
+      },
+    },
+  ) as unknown as import("./aiden-remote-router.js").AidenRemoteRouterDependencies;
+
+  const desktopNeeded = [
+    "server:read",
+    "chat:read",
+    "chat:write",
+    "bot:read",
+    "bot:write",
+    "tasks:read",
+    "agents:read",
+    "questions:respond",
+    "skills:invoke",
+    "host:events",
+    "runs:observe",
+    "runs:control",
+    "simulators:control",
+    "bot:activity",
+    "bot:handoffs",
+    "bot:handoff-notes",
+    "bot:handoff-on-mac",
+    "bot:images",
+    "bot:cards",
+    "bot:access-requests",
+    "bot:plans",
+    "attachments:raw",
+  ];
+  for (const type of ["mac", "linux"] as const) {
+    const offered = advertisedServerCapabilities(
+      { type, acceptsBotCapabilities: true, acceptsProgressCapabilities: true },
+      everything,
+    );
+    assert.ok(
+      offered.length <= AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES,
+      `${type} hears ${offered.length} serverCapabilities; shipped <=0.73.0 desktops refuse more than ${AIDEN_REMOTE_MAX_DESKTOP_SERVER_CAPABILITIES}`,
+    );
+    assert.ok(offered.length <= PEER_MAX_CAPABILITIES, type);
+    assert.equal(new Set(offered).size, offered.length, type);
+    for (const grant of desktopNeeded) {
+      assert.equal(offered.includes(grant as AidenRemoteCapability), true, `${type}:${grant}`);
+    }
+    assert.equal(offered.includes("agents:worktrees"), false, type);
+    assert.equal(offered.includes("agents:workflow-resume-v1"), false, type);
+    assert.equal(offered.includes("live:voice"), false, type);
+    assert.equal(offered.includes("inbox:events"), false, type);
+  }
+  const desktopOnlyCapabilities = new Set(["simulators:control", "host:events"]);
+  for (const type of ["iphone", "ipad", "android"] as const) {
+    const offered = advertisedServerCapabilities(
+      { type, acceptsBotCapabilities: true, acceptsProgressCapabilities: true },
+      everything,
+    );
+    assert.equal(new Set(offered).size, offered.length, type);
+    // Confirms the proxy wired every non-desktop-only capability in the protocol.
+    assert.equal(
+      offered.length,
+      AIDEN_REMOTE_CAPABILITIES.length - desktopOnlyCapabilities.size,
+      type,
+    );
+    assert.equal(offered.includes("agents:worktrees"), true, type);
+    assert.equal(offered.includes("agents:workflow-resume-v1"), true, type);
+    assert.equal(offered.includes("live:voice"), true, type);
+    assert.equal(offered.includes("inbox:events"), true, type);
+    assert.equal(offered.includes("runs:prompt-snapshot"), true, type);
+  }
+
+  // Desktop negotiation of phone-only revision-73 agent opt-ins is refused so grants stay within serverCapabilities.
+  const desktopHost = await fixture({
+    deviceType: "mac",
+    acceptsProgressCapabilities: true,
+    capabilities: ["server:read", "chat:read", "agents:read"],
+  });
+  try {
+    const res = await fetch(`${desktopHost.base}/device/capabilities`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${"a".repeat(43)}`,
+        "aiden-protocol-version": "1",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ accepts: ["agents:worktrees"] }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error.code, "capability_denied");
+  } finally {
+    await desktopHost.close();
+  }
+});
+
 test("a paired desktop's host feed carries paused Bot rows only when it holds bot:handoffs on a host that serves them", async () => {
   const cases: Array<[grants: AidenRemoteCapability[], wired: boolean, expected: boolean]> = [
     [[...HOST_GRANTS, "bot:read", "bot:handoffs"], true, true],
@@ -12128,5 +12231,157 @@ test("revision 80: agents:workflow-resume-v1 advertises on /server and gates POS
     );
   } finally {
     await withResume.close();
+  }
+});
+
+test("multi-check speech and Bot routes verify credentials once per request while rechecking live revocation and grants", async () => {
+  const credential = "a".repeat(43);
+  const headers = {
+    authorization: `Bearer ${credential}`,
+    "aiden-protocol-version": "1",
+    "content-type": "application/json",
+  };
+  let authenticateCalls = 0;
+  let recheckCalls = 0;
+  let revoked = false;
+  let removed = false;
+  let capabilities: AidenRemoteCapability[] = [
+    "server:read",
+    "chat:read",
+    "chat:write",
+    "bot:read",
+    "bot:write",
+    "bot:routine-models",
+  ];
+  let onListRoutines: (() => void) | undefined;
+
+  const handler = createAidenRemoteRequestHandler({
+    instanceId: "instance-1",
+    displayName: () => "Studio Mac",
+    appVersion: "0.73.0",
+    connectionMode: () => "lan",
+    devices: {
+      acquireDeviceAuthorization: () => () => undefined,
+      authenticate: async (token) => {
+        authenticateCalls += 1;
+        if (token !== credential) return null;
+        return {
+          id: "device-1",
+          name: "iPhone",
+          type: "iphone",
+          revoked,
+          acceptsBotCapabilities: true,
+          acceptsProgressCapabilities: true,
+          capabilities: new Set(capabilities),
+        };
+      },
+      getAuthenticatedDevice: async (deviceId) => {
+        recheckCalls += 1;
+        if (removed || deviceId !== "device-1") return null;
+        return {
+          id: "device-1",
+          name: "iPhone",
+          type: "iphone",
+          revoked,
+          acceptsBotCapabilities: true,
+          acceptsProgressCapabilities: true,
+          capabilities: new Set(capabilities),
+        };
+      },
+    },
+    pairing: {
+      exchange: async () => {
+        throw new Error("unused");
+      },
+    },
+    speech: {
+      status: async () => ({ available: true, models: [] }) as never,
+      select: async () => ({}) as never,
+      startDownload: async () => ({}) as never,
+      cancelDownload: async () => ({}) as never,
+      deleteModel: async () => ({}) as never,
+      transcribe: async () => ({ text: "ok" }) as never,
+    },
+    botRoutineModels: {
+      listRoutines: async (botId) => {
+        onListRoutines?.();
+        return {
+          botId,
+          routines: [],
+        } as never;
+      },
+      resumeStatus: async () => ({}) as never,
+      read: async () => ({}) as never,
+      catalog: async () => ({}) as never,
+      readRuns: async () => ({}) as never,
+      save: async () => ({}) as never,
+    },
+    now: Date.now,
+    log: () => {},
+  });
+
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}/api/aiden/v1`;
+
+  try {
+    // 1. POST /speech/transcriptions verifies credentials once and rechecks live state once.
+    const speechOk = await fetch(`${base}/speech/transcriptions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ audioBase64: "" }),
+    });
+    assert.equal(speechOk.status, 200);
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 2. Multi-check Bot route verifies once and rejects mid-request revocation with 403.
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      revoked = true;
+    };
+    const revokedMidRequest = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(revokedMidRequest.status, 403);
+    assert.equal((await revokedMidRequest.json()).error?.code, "credential_revoked");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 3. Multi-check Bot route verifies once and rejects mid-request capability drop with 403.
+    revoked = false;
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      capabilities = ["server:read", "chat:read", "bot:read"];
+    };
+    const capabilityDropped = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(capabilityDropped.status, 403);
+    assert.equal((await capabilityDropped.json()).error?.code, "capability_denied");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 4. A record that disappears mid-request makes the id-only recheck fail closed.
+    capabilities = [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "bot:read",
+      "bot:write",
+      "bot:routine-models",
+    ];
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      removed = true;
+    };
+    const deviceRemoved = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(deviceRemoved.status, 401);
+    assert.equal((await deviceRemoved.json()).error?.code, "authentication_required");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

@@ -481,15 +481,6 @@ export function transcribeLocalPcm16(
   return transcribeAudio({ kind: "pcm16", pcm }, modelId, signal);
 }
 
-/** Ogg/Opus voice notes (Telegram). The worker decodes them to 16 kHz and rejects notes over 30 minutes. */
-export function transcribeLocalOggOpus(
-  bytes: Uint8Array,
-  modelId: string,
-  signal?: AbortSignal,
-): Promise<string> {
-  return transcribeAudio({ kind: "ogg-opus", bytes }, modelId, signal);
-}
-
 /** Aiden Remote sends base64 PCM16; decode it once and transcribe. */
 export function transcribePcm16Base64(pcmBase64: string, modelId: string): Promise<string> {
   return transcribeLocalPcm16(decodeAidenRemotePcm16ToInt16(pcmBase64), modelId);

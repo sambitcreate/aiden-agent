@@ -33,12 +33,9 @@ const attended: ChatTurnAudience = { unattended: false, remoteAudience: false, v
 
 test("the chat's declarations depend on the chat alone", () => {
   assert.deepEqual(chatToolOffers(workspace), { hooks: true });
-  // Hooks belong to workspace chats; Bots, routines and Telegram never declare them.
+  // Hooks belong to workspace chats; Bots and routines never declare them.
   assert.deepEqual(chatToolOffers({ ...workspace, bot: true }), { hooks: false });
   assert.deepEqual(chatToolOffers({ ...workspace, usageSource: "schedule" }), { hooks: false });
-  assert.deepEqual(chatToolOffers({ ...workspace, interactionSurface: "telegram" }), {
-    hooks: false,
-  });
   assert.deepEqual(chatToolOffers({ ...workspace, excludedToolNames: new Set(["hooks"]) }), {
     hooks: false,
   });
@@ -286,7 +283,6 @@ test("only a workspace chat turn with no window and no paired device is windowle
     ["a turn in the chat's window", { ...owed, window: true }, false, true],
     ["a paired device's turn", { ...owed, remote: true }, false, false],
     ["a scheduled run", { ...owed, usageSource: "scheduled" }, false, false],
-    ["a Telegram turn", { ...owed, interactionSurface: "telegram" }, false, false],
     ["an Assistant turn", { ...owed, assistantMode: true }, false, false],
     ["a Bot turn", { ...owed, botBound: true }, false, false],
   ];
@@ -325,7 +321,6 @@ test("Aiden's settings and scheduling tools are declared only for a turn a perso
       false,
     ],
     ["a Bot turn", { ...owed, window: true, botBound: true }, may, false],
-    ["a Telegram turn", { ...owed, remote: true, interactionSurface: "telegram" }, may, false],
     ["an unattended Assistant turn", { ...owed, window: true, assistantMode: true }, may, false],
     [
       "an attended Assistant turn",
@@ -473,7 +468,6 @@ test("only a chat turn the person wrote counts as theirs; a scheduled run postin
     ],
     ["an owed turn answering a notice", "chat", { windowless: true }, false],
     ["a goal round", "chat", { goalRound: true }, false],
-    ["a Telegram turn", "telegram", {}, false],
   ];
   for (const [label, usageSource, options, personWrote] of cases) {
     assert.equal(

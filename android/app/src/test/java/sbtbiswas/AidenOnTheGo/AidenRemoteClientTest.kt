@@ -1355,7 +1355,7 @@ class AidenRemoteClientTest {
         }
     }
 
-    // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
+    // --- Contract revision 24: runs started on the Mac or by the scheduler ---
 
     @Test
     fun testPhoneRunCapabilitiesAreNegotiableButNeverInventedByTheMac() = runBlocking {

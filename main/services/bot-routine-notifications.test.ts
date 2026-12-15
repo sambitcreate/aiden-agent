@@ -148,7 +148,6 @@ test("lists due rows newest first, at most 100, after since", async (t) => {
     log: h.log,
     gate: ALWAYS_NOW_GATE,
     mac: async () => {},
-    telegram: async () => {},
     now: () => NOW + HOUR,
   });
   const beforeRelease = await h.feed.list(NOW);
@@ -172,7 +171,6 @@ test("never lists silent, skipped or blocked runs", async (t) => {
     log,
     gate: ALWAYS_NOW_GATE,
     mac: async () => undefined,
-    telegram: async () => undefined,
     now: () => NOW,
   });
   const runs: ScheduledRun[] = [];
@@ -476,7 +474,6 @@ test("persisted access issue audience survives restart and pruning of the issue 
     gate: ALWAYS_NOW_GATE,
     now: () => NOW,
     mac: async () => {},
-    telegram: async () => {},
   });
   await funnel.deliver({
     botId: "bot_fixture_01",

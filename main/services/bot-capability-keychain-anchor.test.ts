@@ -5,8 +5,6 @@ import {
   botCapabilitySecurityInteractiveWrite,
   createBotCapabilityKeychainAnchor,
   createBotCapabilityKeychainBootstrapMarker,
-  createTelegramBotBindingKeychainAnchor,
-  createTelegramBotBindingKeychainBootstrapMarker,
   type BotCapabilitySecurityCommand,
 } from "./bot-capability-keychain-anchor.js";
 
@@ -153,16 +151,6 @@ test("canonical user-data roots isolate distinct authority and bootstrap marker 
     command,
     keychainExists,
   });
-  const telegramBindings = createTelegramBotBindingKeychainAnchor({
-    account: productionAccount,
-    command,
-    keychainExists,
-  });
-  const telegramBootstrap = createTelegramBotBindingKeychainBootstrapMarker({
-    account: productionAccount,
-    command,
-    keychainExists,
-  });
   const productionProof = "a".repeat(64);
   const developmentProof = "b".repeat(64);
   await production.store("production-head", null);
@@ -173,8 +161,6 @@ test("canonical user-data roots isolate distinct authority and bootstrap marker 
     { phase: "pending", keyProof: productionProof },
   );
   await developmentMarker.store({ phase: "pending", keyProof: developmentProof }, null);
-  await telegramBindings.store("7:" + "c".repeat(64), null);
-  await telegramBootstrap.store("consumed", null);
   await developmentMarker.store(
     { phase: "consumed", keyProof: developmentProof },
     { phase: "pending", keyProof: developmentProof },
@@ -189,10 +175,8 @@ test("canonical user-data roots isolate distinct authority and bootstrap marker 
     phase: "consumed",
     keyProof: developmentProof,
   });
-  assert.equal(await telegramBindings.load(), "7:" + "c".repeat(64));
-  assert.equal(await telegramBootstrap.load(), "consumed");
-  assert.equal(values.size, 6);
-  assert.equal(new Set([...values.keys()].map((key) => key.split("/", 1)[0])).size, 4);
+  assert.equal(values.size, 4);
+  assert.equal(new Set([...values.keys()].map((key) => key.split("/", 1)[0])).size, 2);
   const secrets = [
     "production-head",
     "development-head",

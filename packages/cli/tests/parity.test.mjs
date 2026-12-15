@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import fsPromises from "node:fs/promises";
-import test from "node:test";
+import test, { after } from "node:test";
 import {
   mkdtempSync,
   mkdirSync,
@@ -17,8 +17,9 @@ import {
   closeSync,
   ftruncateSync,
   symlinkSync,
+  realpathSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
@@ -30,9 +31,13 @@ import { request as httpsRequest } from "node:https";
 import * as api from "../dist/parity-test-api.js";
 
 const pkg = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-function temporary(t) {
+const temporaryDirs = [];
+after(() => {
+  for (const dir of temporaryDirs) rmSync(dir, { recursive: true, force: true });
+});
+function temporary() {
   const dir = mkdtempSync(join(tmpdir(), "aiden-parity-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  temporaryDirs.push(dir);
   return dir;
 }
 function extension(extension) {
@@ -45,7 +50,7 @@ function extension(extension) {
   return { events, tools };
 }
 
-test("atomic stores serialize mutations, protect credentials, and reject cross-process contention/corruption", async (t) => {
+test("atomic stores serialize mutations, protect credentials, wait for a same-process holder, and refuse corruption", async (t) => {
   const dir = temporary(t),
     file = join(dir, "store.json"),
     store = new api.JsonStore(file, []);
@@ -58,18 +63,46 @@ test("atomic stores serialize mutations, protect credentials, and reject cross-p
   );
   assert.equal((await store.load()).length, 10);
   assert.equal(statSync(file).mode & 0o777, 0o600);
+  // A same-process holder makes an async store wait, never claim "another process".
   const release = api.acquireLease(file);
-  await assert.rejects(
-    new api.JsonStore(file, []).update(() => {}),
-    /Another Aiden process/,
-  );
+  const waiting = new api.JsonStore(file, []).update((draft) => {
+    draft.push("after");
+  });
+  let settled = false;
+  void waiting.finally(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(settled, false, "the store waits for the in-process lease");
   release();
+  await waiting;
+  assert.equal((await store.load()).at(-1), "after");
   writeFileSync(file, "broken");
   await assert.rejects(
     store.update(() => {}),
     /Cannot read/,
   );
+  // A save must not silently replace a file nobody can parse.
+  await assert.rejects(store.save([]), /Cannot read/);
   assert.equal(readFileSync(file, "utf8"), "broken");
+});
+
+test("two JsonStores on one file serialize same-process writes instead of failing or losing entries", async (t) => {
+  const file = join(temporary(t), "shared-store.json");
+  const left = new api.JsonStore(file, []);
+  const right = new api.JsonStore(file, []);
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      (i % 2 === 0 ? left : right).update((draft) => {
+        draft.push(i);
+      }),
+    ),
+  );
+  const saved = await left.load();
+  assert.deepEqual(
+    [...saved].sort((a, b) => a - b),
+    Array.from({ length: 20 }, (_, i) => i),
+  );
 });
 
 test("a stale CLI lease cannot be reclaimed by two processes", async (t) => {
@@ -166,6 +199,226 @@ test("CLI new-protocol metadata with a recycled live pid is reclaimable", (t) =>
   });
   const release = api.acquireLease(file);
   release();
+});
+
+test("acquireLeaseAsync enforces cross-process and same-process exclusivity and reclaims stale flock-v1 metadata", async (t) => {
+  const dir = temporary(t),
+    file = join(dir, "async-held.json"),
+    lock = `${file}.lock`,
+    result = join(dir, "result");
+  mkdirSync(lock);
+  api.atomicJson(join(lock, "owner.json"), { pid: process.pid, startedAt: 1 });
+  await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+  // A refused acquisition must not have rewritten or removed the live owner.
+  assert.deepEqual(JSON.parse(readFileSync(join(lock, "owner.json"), "utf8")), {
+    pid: process.pid,
+    startedAt: 1,
+  });
+  api.atomicJson(join(lock, "owner.json"), {
+    protocol: "flock-v1",
+    pid: process.pid,
+    startedAt: 1,
+  });
+  const release = await api.acquireLeaseAsync(file);
+  try {
+    assert.equal(statSync(api.leaseGuardPath(file)).mode & 0o777, 0o600);
+    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
+  } finally {
+    await release();
+  }
+  // A real child process holds the guard: both variants report contention.
+  const child = spawn(
+    process.execPath,
+    [join(pkg, "tests", "fixtures", "lease-child.mjs"), "plain", file, "", "", result],
+    { stdio: "ignore" },
+  );
+  try {
+    const deadline = Date.now() + 20_000;
+    let outcome = "";
+    while (!outcome) {
+      if (existsSync(result)) outcome = readFileSync(result, "utf8");
+      if (Date.now() > deadline)
+        throw new Error("The competing process did not finish acquisition");
+      if (!outcome) await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    }
+    assert.match(outcome, /^owned:/);
+    await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
+  }
+  const reacquired = await api.acquireLeaseAsync(file);
+  await reacquired();
+});
+
+test("a same-process async lease waits for its holder instead of reporting another process", async (t) => {
+  const file = join(temporary(t), "in-process.json");
+  const first = await api.acquireLeaseAsync(file);
+  let secondAcquired = false;
+  const second = api.acquireLeaseAsync(file).then(async (release) => {
+    secondAcquired = true;
+    await release();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(secondAcquired, false, "the second lease waits while the first is held");
+  await first();
+  await second;
+  assert.equal(secondAcquired, true);
+});
+
+test("acquireLeaseAsync removes a partial lock and frees its guard when owner metadata cannot be written", async (t) => {
+  const dir = temporary(t),
+    file = join(dir, "rollback.json"),
+    lock = `${file}.lock`;
+  const nodeFsPromises = createRequire(import.meta.url)("node:fs/promises");
+  const { open: originalOpen } = nodeFsPromises;
+  t.after(() => {
+    nodeFsPromises.open = originalOpen;
+    syncBuiltinESMExports();
+  });
+  nodeFsPromises.open = async (target, flags, ...rest) => {
+    if (String(target).startsWith(join(lock, ".owner.json")) && String(target).endsWith(".tmp"))
+      throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(target, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await assert.rejects(api.acquireLeaseAsync(file), /I\/O error/);
+  assert.equal(existsSync(lock), false, "the partially published lock is removed");
+  nodeFsPromises.open = originalOpen;
+  syncBuiltinESMExports();
+  const release = await api.acquireLeaseAsync(file);
+  await release();
+});
+
+test(
+  "a hung lock helper is killed, reported once, and retries do not stack",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = temporary(t),
+      file = join(dir, "hung-helper.json"),
+      helper = join(dir, "hung-helper.sh"),
+      grandchildFile = join(dir, "grandchild.pid");
+    writeFileSync(
+      helper,
+      '#!/bin/sh\nsleep 300 &\necho $! > "$AIDEN_TEST_GRANDCHILD_PID"\nexec sleep 300\n',
+      { mode: 0o755 },
+    );
+    const previous = process.env.AIDEN_TEST_GRANDCHILD_PID;
+    process.env.AIDEN_TEST_GRANDCHILD_PID = grandchildFile;
+    let killed = false;
+    const killGrandchild = () => {
+      if (killed) return;
+      killed = true;
+      try {
+        const pid = Number(readFileSync(grandchildFile, "utf8"));
+        if (Number.isSafeInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    };
+    t.after(() => {
+      killGrandchild();
+      if (previous === undefined) delete process.env.AIDEN_TEST_GRANDCHILD_PID;
+      else process.env.AIDEN_TEST_GRANDCHILD_PID = previous;
+    });
+
+    const began = Date.now();
+    await assert.rejects(
+      api.tryAcquireProcessLifetimeLockAsync(file, helper, 100),
+      /helper timed out after 100ms/,
+    );
+    assert.ok(Date.now() - began < 3_000, "the timeout does not wait for the child forever");
+    // The helper's background grandchild still holds the guard fd and stdio pipes,
+    // so an attempt made now must not spawn a second helper behind them.
+    const retryBegan = Date.now();
+    await assert.rejects(
+      api.tryAcquireProcessLifetimeLockAsync(file, helper, 100),
+      /previous lock helper has not exited yet/,
+    );
+    assert.ok(Date.now() - retryBegan < 1_000, "a retry does not spawn a second helper");
+
+    killGrandchild();
+    const helperPath = api.cliLeaseHelperPath();
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        const release = await api.tryAcquireProcessLifetimeLockAsync(file, helperPath, 5_000);
+        assert.ok(release, "the guard is free after the killed helper's grandchild exits");
+        await release();
+        break;
+      } catch (error) {
+        if (!/previous lock helper has not exited yet/.test(String(error)) || Date.now() > deadline)
+          throw error;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+  },
+);
+
+test("JsonStore writes compact JSON for machine ledgers and indented JSON for user configs", async (t) => {
+  const dir = temporary(t);
+  const configFile = join(dir, "config.json");
+  const ledgerFile = join(dir, "ledger.json");
+  const configStore = new api.JsonStore(configFile, {});
+  const ledgerStore = new api.JsonStore(ledgerFile, {}, { compact: true });
+  await configStore.save({ enabled: true, nested: { count: 2 } });
+  await ledgerStore.save({ enabled: true, nested: { count: 2 } });
+  const configText = readFileSync(configFile, "utf8");
+  const ledgerText = readFileSync(ledgerFile, "utf8");
+  assert.equal(configText.includes("\n  "), true);
+  assert.equal(configText.endsWith("\n"), true);
+  assert.equal(ledgerText.includes("\n"), false);
+  assert.deepEqual(JSON.parse(ledgerText), { enabled: true, nested: { count: 2 } });
+  assert.equal(statSync(configFile).mode & 0o777, 0o600);
+  assert.equal(statSync(ledgerFile).mode & 0o777, 0o600);
+
+  await api.recordUsage(dir, "chat", {
+    role: "assistant",
+    provider: "test",
+    model: "m1",
+    timestamp: Date.UTC(2026, 10, 2, 12),
+    stopReason: "stop",
+    content: [],
+    usage: {
+      input: 5,
+      output: 3,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 8,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+    },
+  });
+  const usageText = readFileSync(join(dir, "usage.json"), "utf8");
+  assert.equal(usageText.includes("\n"), false);
+  assert.equal(statSync(join(dir, "usage.json")).mode & 0o777, 0o600);
+});
+
+test("accessForAsync and accessForWorkspaceAsync revalidate live disk grants and folder moves", async (t) => {
+  const dir = temporary(t);
+  const folder = join(dir, "project");
+  const moved = join(dir, "project-moved");
+  mkdirSync(folder);
+  // Workspaces are stored by canonical path; `/var` is a symlink on macOS.
+  const folderPath = realpathSync(folder);
+  const id = api.workspaceId(folderPath);
+  const store = (access) =>
+    api.workspaceStore(dir).save([{ id, name: "project", folderPath, access }]);
+  await store("full");
+  assert.equal(await api.accessForAsync(dir, folder), "full");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "full");
+
+  await store("none");
+  assert.equal(await api.accessForAsync(dir, folder), "none");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
+
+  await store("full");
+  renameSync(folder, moved);
+  assert.equal(await api.accessForAsync(dir, folder), "none");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
 });
 
 test("CLI lease reclaims null owner metadata under a free guard", (t) => {
@@ -280,17 +533,17 @@ test("headless command output survives a pipe when it exceeds the kernel pipe bu
 test("stored keys use authenticated file encryption and separate names", async (t) => {
   const dir = temporary(t),
     credentials = api.insightCredentials(dir);
-  await credentials.write("telegram", "bot-secret");
-  assert.equal(await credentials.read("telegram"), "bot-secret");
+  await credentials.write("one", "stored-secret");
+  assert.equal(await credentials.read("one"), "stored-secret");
   assert.equal(await credentials.read("other"), undefined);
   assert.ok(
-    !readFileSync(join(dir, "credentials", "insights.json"), "utf8").includes("bot-secret"),
+    !readFileSync(join(dir, "credentials", "insights.json"), "utf8").includes("stored-secret"),
   );
-  await credentials.delete("telegram");
-  assert.equal(await credentials.read("telegram"), undefined);
+  await credentials.delete("one");
+  assert.equal(await credentials.read("one"), undefined);
 });
 
-test("the retired insights keys and caches are deleted, other keys stay, and a second run is harmless", async (t) => {
+test("retired insights and Telegram keys and files are deleted, other keys stay, and a second run is harmless", async (t) => {
   const dir = temporary(t),
     credentials = api.insightCredentials(dir),
     original = globalThis.fetch;
@@ -303,6 +556,7 @@ test("the retired insights keys and caches are deleted, other keys stay, and a s
   await credentials.write("aa", "aa-secret");
   await credentials.write("openrouter", "benchmark-secret");
   await credentials.write("telegram", "bot-secret");
+  await credentials.write("mcp:other", "kept-secret");
   // A retired key that no longer decrypts is still removed.
   const file = join(dir, "credentials", "insights.json"),
     stored = JSON.parse(readFileSync(file, "utf8"));
@@ -311,13 +565,23 @@ test("the retired insights keys and caches are deleted, other keys stay, and a s
   await assert.rejects(credentials.read("aa"));
   writeFileSync(join(dir, "aa-insights.json"), "null\n");
   writeFileSync(join(dir, "openrouter-insights.json"), "{}\n");
+  writeFileSync(join(dir, "telegram.json"), "{}\n");
+  writeFileSync(join(dir, "telegram-runtime.json"), "{}\n");
+  mkdirSync(join(dir, "telegram-owners"));
+  writeFileSync(join(dir, "telegram-owners", "default.json"), "{}\n");
   writeFileSync(join(dir, "models-dev.json"), "{}\n");
-  await api.cleanUpRetiredInsights(dir);
-  await api.cleanUpRetiredInsights(dir);
-  assert.deepEqual(await credentials.list(), ["telegram"]);
-  assert.equal(await credentials.read("telegram"), "bot-secret");
-  assert.equal(existsSync(join(dir, "aa-insights.json")), false);
-  assert.equal(existsSync(join(dir, "openrouter-insights.json")), false);
+  await api.cleanUpRetiredData(dir);
+  await api.cleanUpRetiredData(dir);
+  assert.deepEqual(await credentials.list(), ["mcp:other"]);
+  assert.equal(await credentials.read("mcp:other"), "kept-secret");
+  for (const name of [
+    "aa-insights.json",
+    "openrouter-insights.json",
+    "telegram.json",
+    "telegram-runtime.json",
+    "telegram-owners",
+  ])
+    assert.equal(existsSync(join(dir, name)), false, name);
   assert.equal(existsSync(join(dir, "models-dev.json")), true);
 });
 
@@ -1253,30 +1517,6 @@ test("provider import rejects invalid configuration without replacing the previo
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "models.json"), "utf8")), original);
 });
 
-test("Telegram is disabled without an explicit owner even when a token exists", async (t) => {
-  const dir = temporary(t);
-  api.atomicJson(join(dir, "telegram.json"), { telegramEnabled: true });
-  const previous = process.env.AIDEN_TELEGRAM_TOKEN;
-  process.env.AIDEN_TELEGRAM_TOKEN = "test-only";
-  t.after(() => {
-    if (previous === undefined) delete process.env.AIDEN_TELEGRAM_TOKEN;
-    else process.env.AIDEN_TELEGRAM_TOKEN = previous;
-  });
-  const chats = api.createDaemonChats(dir);
-  let calls = 0;
-  const telegram = api.createCliTelegram(dir, chats, {
-    getMe() {
-      calls++;
-      throw new Error("must not call");
-    },
-  });
-  await telegram.start();
-  await telegram.stopAndSettle();
-  await chats.stop();
-  assert.equal(calls, 0);
-  assert.equal(telegram.getStatus().status, "disabled");
-});
-
 test("CLI speech uses an isolated worker and rejects uninstalled models without downloading", async (t) => {
   const dir = temporary(t),
     original = process.env.AIDEN_CLI_ENTRY;
@@ -1353,7 +1593,7 @@ test("daemon chat generation persists context and denies revoked workspace autho
   await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
   const daemon = api.createDaemonChats(dir);
   await daemon.chatStore.create({
-    id: "telegram-test",
+    id: "daemon-test",
     title: "Daemon chat",
     workspaceId: workspace.id,
   });
@@ -1366,25 +1606,25 @@ test("daemon chat generation persists context and denies revoked workspace autho
     send: (channel, value) => events.push({ channel, value }),
   };
   async function turn(content) {
-    const admission = daemon.llmClient.beginChatTurn("telegram-test", "stream", "test");
+    const admission = daemon.llmClient.beginChatTurn("daemon-test", "stream", "test");
     assert.ok(admission);
-    assert.equal(daemon.llmClient.beginChatTurn("telegram-test", "other", "test"), null);
+    assert.equal(daemon.llmClient.beginChatTurn("daemon-test", "other", "test"), null);
     try {
-      await daemon.chatStore.appendMessage("telegram-test", { role: "user", content });
+      await daemon.chatStore.appendMessage("daemon-test", { role: "user", content });
       admission.settleAsyncWork();
       await daemon.llmClient.start(
         "stream",
         {
-          chatId: "telegram-test",
+          chatId: "daemon-test",
           workspaceId: workspace.id,
           providerId: "cli-test",
           model: "test",
           messages: [{ role: "user", content }],
         },
         owner,
-        { usageSource: "telegram" },
+        { usageSource: "scheduled" },
       );
-      await daemon.llmClient.waitForChatIdle("telegram-test");
+      await daemon.llmClient.waitForChatIdle("daemon-test");
     } finally {
       admission.release();
     }
@@ -1400,7 +1640,7 @@ test("daemon chat generation persists context and denies revoked workspace autho
   assert.ok(requests[0].tools.some((tool) => tool.function.name === "todo"));
   assert.ok(requests[0].tools.some((tool) => tool.function.name === "recall_memory"));
   assert.ok(JSON.stringify(requests[1].messages).includes("apricot"));
-  assert.equal((await daemon.chatStore.get("telegram-test")).messages.length, 4);
+  assert.equal((await daemon.chatStore.get("daemon-test")).messages.length, 4);
   await api.workspaceCommand(dir, ["access", workspace.id, "none"]);
   await turn("Must be denied");
   assert.equal(requests.length, 2);
@@ -1479,7 +1719,7 @@ test("a daemon turn that fails before its session opens still stops the MCP serv
           messages: [{ role: "user", content: "Hello" }],
         },
         owner,
-        { usageSource: "telegram" },
+        { usageSource: "scheduled" },
       ),
       true,
     );
@@ -1624,11 +1864,12 @@ test("a turn's usage recorded as one batch leaves the same ledger as recording e
 });
 
 test("a turn's usage batch survives a transient ledger failure without losing or doubling records", async (t) => {
-  const nodeFs = createRequire(import.meta.url)("node:fs");
-  const { readFileSync: originalRead, openSync: originalOpen } = nodeFs;
+  const nodeFsPromises = createRequire(import.meta.url)("node:fs/promises");
+  const { readFile: originalRead, open: originalOpen, rm: originalRemove } = nodeFsPromises;
   t.after(() => {
-    nodeFs.readFileSync = originalRead;
-    nodeFs.openSync = originalOpen;
+    nodeFsPromises.readFile = originalRead;
+    nodeFsPromises.open = originalOpen;
+    nodeFsPromises.rm = originalRemove;
     syncBuiltinESMExports();
   });
   const message = (model) => ({
@@ -1650,19 +1891,19 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   const turn = [message("one"), message("two"), message("three")];
   const expected = temporary(t);
   await api.recordUsages(expected, "chat", turn);
-  const ledger = (dir) => JSON.parse(originalRead(join(dir, "usage.json"), "utf8"));
+  const ledger = (dir) => JSON.parse(readFileSync(join(dir, "usage.json"), "utf8"));
 
   // The batch's read fails once; every message is still recorded.
   const readFails = temporary(t);
   let reads = 0;
-  nodeFs.readFileSync = (path, ...rest) => {
+  nodeFsPromises.readFile = async (path, ...rest) => {
     if (String(path) === join(readFails, "usage.json") && ++reads === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalRead(path, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(readFails, "chat", turn);
-  nodeFs.readFileSync = originalRead;
+  nodeFsPromises.readFile = originalRead;
   syncBuiltinESMExports();
   assert.equal(reads > 1, true, "the records were retried after the failed read");
   assert.deepEqual(ledger(readFails), ledger(expected));
@@ -1670,14 +1911,14 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   // The write fails after its rename (the directory fsync); the turn is not counted twice.
   const syncFails = temporary(t);
   let syncs = 0;
-  nodeFs.openSync = (path, flags, ...rest) => {
+  nodeFsPromises.open = async (path, flags, ...rest) => {
     if (String(path) === syncFails && flags === "r" && ++syncs === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalOpen(path, flags, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(syncFails, "chat", turn);
-  nodeFs.openSync = originalOpen;
+  nodeFsPromises.open = originalOpen;
   syncBuiltinESMExports();
   assert.equal(syncs, 1);
   assert.deepEqual(ledger(syncFails), ledger(expected));
@@ -1688,20 +1929,20 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   const unverifiable = temporary(t);
   let unverifiableSyncs = 0,
     unverifiableReads = 0;
-  nodeFs.openSync = (path, flags, ...rest) => {
+  nodeFsPromises.open = async (path, flags, ...rest) => {
     if (String(path) === unverifiable && flags === "r" && ++unverifiableSyncs === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalOpen(path, flags, ...rest);
   };
-  nodeFs.readFileSync = (path, ...rest) => {
+  nodeFsPromises.readFile = async (path, ...rest) => {
     if (String(path) === join(unverifiable, "usage.json") && ++unverifiableReads === 2)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalRead(path, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(unverifiable, "chat", turn);
-  nodeFs.openSync = originalOpen;
-  nodeFs.readFileSync = originalRead;
+  nodeFsPromises.open = originalOpen;
+  nodeFsPromises.readFile = originalRead;
   syncBuiltinESMExports();
   assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
   assert.deepEqual(ledger(unverifiable), ledger(expected));
@@ -1709,10 +1950,9 @@ test("a turn's usage batch survives a transient ledger failure without losing or
 
   // Releasing the lease fails after a successful write; the turn is not counted twice.
   const releaseFails = temporary(t);
-  const originalRemove = nodeFs.rmSync;
   let removals = 0;
-  nodeFs.rmSync = (target, ...rest) => {
-    const result = originalRemove(target, ...rest);
+  nodeFsPromises.rm = async (target, ...rest) => {
+    const result = await originalRemove(target, ...rest);
     if (String(target) === join(releaseFails, "usage-writer.lock") && ++removals === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return result;
@@ -1721,7 +1961,7 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   try {
     await api.recordUsages(releaseFails, "chat", turn);
   } finally {
-    nodeFs.rmSync = originalRemove;
+    nodeFsPromises.rm = originalRemove;
     syncBuiltinESMExports();
   }
   assert.equal(removals, 1, "no record was retried after the batch was written");
@@ -4813,6 +5053,195 @@ test("MCP withholds servers switched off for the model and hidden tools, without
   );
 });
 
+test("CLI Bot tool assembly loads granted MCP servers and exposes their exact tools", async (t) => {
+  const dir = temporary(t),
+    daemon = api.createDaemonChats(dir),
+    granted = fixtureServer(dir, "granted");
+  api.atomicJson(join(dir, "aiden-mcp.json"), [granted]);
+  api.atomicJson(join(dir, "models.json"), {
+    providers: {
+      "cli-test": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKey: "test-only",
+        models: [
+          {
+            id: "test",
+            name: "Test",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+  const runtime = await api.createCliBots(dir, daemon);
+  daemon.setBots(runtime);
+  t.after(async () => {
+    await runtime.stop();
+    await daemon.stop();
+  });
+  const audienceId = "cli:local",
+    notice = await runtime.application.noticeStatus(audienceId);
+  await runtime.application.acknowledgeNotice(audienceId, {
+    version: notice.version,
+    decision: "customize_first",
+    confirmedForeground: true,
+  });
+  const catalog = await runtime.application.capabilityCatalog(audienceId),
+    provider = catalog.providers.find((item) => item.label === "cli-test"),
+    connection = catalog.connections.find((item) => item.label === "granted");
+  assert.ok(provider, JSON.stringify(catalog.providers));
+  assert.ok(connection?.available, JSON.stringify(catalog.connections));
+  const bot = await runtime.application.createBot({
+    audienceId,
+    bot: {
+      name: "MCP helper",
+      instructions: "Use granted MCP tools",
+      avatar: { version: 1, shape: "wisp", color: "lilac" },
+    },
+    access: {
+      accessMode: "custom",
+      catalogRevision: catalog.revision,
+      custom: {
+        providerId: provider.id,
+        modelId: provider.models[0].id,
+        fileScopeIds: [],
+        shellEnabled: false,
+        connectionIds: [connection.id],
+        skillIds: [],
+        otherCapabilityIds: [],
+      },
+    },
+  });
+  const chat = await runtime.application.createChat({
+    audienceId,
+    botId: bot.id,
+    providerId: "cli-test",
+    model: "test",
+  });
+  const lease = await runtime.authority.admit({ audienceId, botId: bot.id, chatId: chat.id });
+  try {
+    const tools = await runtime.tools(lease);
+    const first = tools.find((tool) => tool.name === "granted__first");
+    assert.ok(first, JSON.stringify(tools.map((tool) => tool.name)));
+    assert.ok(tools.some((tool) => tool.name === "granted__second"));
+    assert.match(
+      JSON.stringify(await first.execute("granted-call", { value: "granted" })),
+      /Echo granted/u,
+    );
+  } finally {
+    lease.release();
+  }
+});
+
+test("CLI Bot MCP loading rejects promptly and cancels sibling grants when one granted server fails", async (t) => {
+  const dir = temporary(t),
+    daemon = api.createDaemonChats(dir),
+    good = fixtureServer(dir, "good"),
+    failing = fixtureServer(dir, "failing", "fail-reload"),
+    hanging = fixtureServer(dir, "hanging", "hang-reload");
+  api.atomicJson(join(dir, "aiden-mcp.json"), [good, failing, hanging]);
+  api.atomicJson(join(dir, "models.json"), {
+    providers: {
+      "cli-test": {
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:9/v1",
+        apiKey: "test-only",
+        models: [
+          {
+            id: "test",
+            name: "Test",
+            reasoning: false,
+            input: ["text"],
+            contextWindow: 32000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
+        ],
+      },
+    },
+  });
+  const runtime = await api.createCliBots(dir, daemon);
+  daemon.setBots(runtime);
+  t.after(async () => {
+    await runtime.stop();
+    await daemon.stop();
+  });
+  const audienceId = "cli:local",
+    notice = await runtime.application.noticeStatus(audienceId);
+  await runtime.application.acknowledgeNotice(audienceId, {
+    version: notice.version,
+    decision: "customize_first",
+    confirmedForeground: true,
+  });
+  const catalog = await runtime.application.capabilityCatalog(audienceId),
+    provider = catalog.providers.find((item) => item.label === "cli-test"),
+    connections = ["good", "failing", "hanging"].map((label) =>
+      catalog.connections.find((item) => item.label === label),
+    );
+  assert.ok(provider, JSON.stringify(catalog.providers));
+  for (const connection of connections) {
+    assert.ok(connection?.available, JSON.stringify(catalog.connections));
+  }
+  const bot = await runtime.application.createBot({
+    audienceId,
+    bot: {
+      name: "MCP failure helper",
+      instructions: "Use granted MCP tools",
+      avatar: { version: 1, shape: "wisp", color: "lilac" },
+    },
+    access: {
+      accessMode: "custom",
+      catalogRevision: catalog.revision,
+      custom: {
+        providerId: provider.id,
+        modelId: provider.models[0].id,
+        fileScopeIds: [],
+        shellEnabled: false,
+        connectionIds: connections.map((connection) => connection.id),
+        skillIds: [],
+        otherCapabilityIds: [],
+      },
+    },
+  });
+  const chat = await runtime.application.createChat({
+    audienceId,
+    botId: bot.id,
+    providerId: "cli-test",
+    model: "test",
+  });
+  const lease = await runtime.authority.admit({ audienceId, botId: bot.id, chatId: chat.id });
+  try {
+    const started = Date.now();
+    await assert.rejects(runtime.tools(lease), /reload failed/u);
+    assert.ok(
+      Date.now() - started < 5000,
+      "the failing load aborts the hanging sibling instead of waiting for its list timeout",
+    );
+  } finally {
+    lease.release();
+  }
+});
+
+test("CLI MCP pool connection honours caller abort during a hung connect", async (t) => {
+  const dir = temporary(t),
+    hung = fixtureServer(dir, "hung-connect", "hang");
+  api.atomicJson(join(dir, "aiden-mcp.json"), [hung]);
+  const pool = api.createCliMcpPool(dir);
+  t.after(() => pool.close());
+  const controller = new AbortController(),
+    reason = new Error("stop connecting");
+  const started = Date.now();
+  const connecting = pool.connection(hung, controller.signal);
+  setTimeout(() => controller.abort(reason), 25);
+  await assert.rejects(connecting, (error) => error === reason);
+  assert.ok(Date.now() - started < 2000, "aborted connect settles promptly");
+});
+
 test("MCP connections survive token refreshes, rebuild on sign-out, and connect once under concurrency", async (t) => {
   const dir = temporary(t);
   let initializes = 0;
@@ -5479,7 +5908,8 @@ test("MCP migration recovers a completed copy and refuses conflicting or invalid
 
 test("MCP reads stay available while another process owns the Aiden MCP lease", async (t) => {
   const dir = temporary(t),
-    destination = join(dir, "aiden-mcp.json");
+    destination = join(dir, "aiden-mcp.json"),
+    result = join(dir, "owner");
   const server = {
     id: "kept",
     name: "Kept",
@@ -5488,7 +5918,20 @@ test("MCP reads stay available while another process owns the Aiden MCP lease", 
     command: "example",
   };
   api.atomicJson(destination, [server]);
-  const release = api.acquireLease(destination);
+  // A real second process owns the lease; a same-process holder would be waited for.
+  const child = spawn(
+    process.execPath,
+    [join(pkg, "tests", "fixtures", "lease-child.mjs"), "plain", destination, "", "", result],
+    { stdio: "ignore" },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  });
+  for (const deadline = Date.now() + 20_000; !existsSync(result); ) {
+    assert.ok(Date.now() < deadline, "the owner process took the lease");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.match(readFileSync(result, "utf8"), /^owned:/);
   try {
     // CLI startup and `aiden mcp list` both read without anything to migrate,
     // whether mcp.json is absent or holds native pi configuration.
@@ -5511,7 +5954,11 @@ test("MCP reads stay available while another process owns the Aiden MCP lease", 
     );
     assert.equal(existsSync(join(dir, "mcp.json")), true);
   } finally {
-    release();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
   }
   api.migrateAidenMcpConfig(dir, api.validateMcpServer);
   assert.equal(existsSync(join(dir, "mcp.json")), false);
@@ -8865,7 +9312,7 @@ test("workspace daemon and scheduled file tools refuse outside paths and credent
                 messages: [{ role: "user", content: "Read the files" }],
               },
               owner,
-              { usageSource: "telegram" },
+              { usageSource: "scheduled" },
             ),
             true,
           );
@@ -9048,7 +9495,7 @@ test(
             messages: [{ role: "user", content: "Keep working" }],
           },
           owner,
-          { usageSource: "telegram" },
+          { usageSource: "scheduled" },
         ),
         true,
       );
@@ -9385,4 +9832,105 @@ test("Aiden's copy of Pi's per-provider default models matches the pinned pi-cod
     { ...api.PI_DEFAULT_MODEL_PER_PROVIDER },
     { ...resolver.defaultModelPerProvider },
   );
+});
+
+test("local getCliAgentDir matches pi-coding-agent getAgentDir across default and overridden paths", () => {
+  const previous = process.env.AIDEN_CODING_AGENT_DIR;
+  try {
+    const cases = [
+      undefined,
+      "",
+      "/tmp/aiden-custom-agent",
+      "relative/aiden-agent",
+      "~",
+      "~/custom-aiden-agent",
+      pathToFileURL("/tmp/aiden-file-url-agent").href,
+    ];
+    for (const value of cases) {
+      if (value === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+      else process.env.AIDEN_CODING_AGENT_DIR = value;
+      assert.equal(
+        api.getCliAgentDir(pkg),
+        api.getPiAgentDir(),
+        `mismatch for AIDEN_CODING_AGENT_DIR=${JSON.stringify(value)}`,
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AIDEN_CODING_AGENT_DIR;
+    else process.env.AIDEN_CODING_AGENT_DIR = previous;
+  }
+});
+
+test("local getCliAgentDir matches pi-coding-agent getAgentDir under PI_PACKAGE_DIR, including the no-piConfig fallback", (t) => {
+  const root = temporary(t);
+  const configured = join(root, "configured");
+  const plain = join(root, "plain");
+  const missing = join(root, "missing");
+  mkdirSync(configured);
+  mkdirSync(plain);
+  mkdirSync(missing);
+  writeFileSync(
+    join(configured, "package.json"),
+    JSON.stringify({ piConfig: { name: "aidentest", configDir: ".aidentest" } }),
+  );
+  writeFileSync(join(plain, "package.json"), JSON.stringify({ name: "not-aiden" }));
+  const apiUrl = pathToFileURL(join(pkg, "dist/parity-test-api.js")).href;
+  const script = (envVar) => `import * as api from ${JSON.stringify(apiUrl)};
+const results = [];
+const record = (label) =>
+  results.push({
+    label,
+    cli: api.getCliAgentDir(${JSON.stringify(pkg)}),
+    pi: api.getPiAgentDir(),
+  });
+record("default");
+process.env[${JSON.stringify(envVar)}] = "/tmp/aiden-package-override";
+record("override");
+process.env[${JSON.stringify(envVar)}] = "~/tilde-agent";
+record("tilde");
+process.stdout.write(JSON.stringify(results));`;
+  for (const [packageDir, envVar, homeConfigDir] of [
+    [configured, "AIDENTEST_CODING_AGENT_DIR", ".aidentest"],
+    [plain, "PI_CODING_AGENT_DIR", ".pi"],
+    [missing, "PI_CODING_AGENT_DIR", ".pi"],
+  ]) {
+    const env = { ...process.env, PI_PACKAGE_DIR: packageDir };
+    delete env.AIDEN_CODING_AGENT_DIR;
+    delete env.PI_CODING_AGENT_DIR;
+    delete env[envVar];
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script(envVar)], {
+      cwd: pkg,
+      encoding: "utf8",
+      env,
+      timeout: 60_000,
+    });
+    assert.equal(child.status, 0, child.stderr);
+    const results = JSON.parse(child.stdout);
+    for (const { label, cli, pi } of results) {
+      assert.equal(cli, pi, `mismatch for PI_PACKAGE_DIR=${packageDir} ${envVar} ${label}`);
+      if (label === "default")
+        assert.equal(cli, join(homedir(), homeConfigDir, "agent"), packageDir);
+      if (label === "override") assert.equal(cli, "/tmp/aiden-package-override");
+      if (label === "tilde") assert.equal(cli, join(homedir(), "tilde-agent"));
+    }
+  }
+});
+
+test("expandTildePath matches Pi's Windows shell path and tilde rules without depending on the host platform", () => {
+  const home = homedir();
+  const cases = [
+    ["/c/Users/x", "C:\\Users\\x"],
+    ["/mnt/c/Users/x", "C:\\Users\\x"],
+    ["/cygdrive/c/x", "C:\\x"],
+    ["//server/share", "//server/share"],
+    ["~\\x", join(home, "x")],
+    ["file:///C:/x", process.platform === "win32" ? "C:\\x" : "/C:/x"],
+    ["~/x", join(home, "x")],
+    ["~", home],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(api.expandTildePath(input, "win32"), expected, `win32 ${JSON.stringify(input)}`);
+  }
+  assert.equal(api.expandTildePath("/c/Users/x", "linux"), "/c/Users/x");
+  assert.equal(api.expandTildePath("~\\x", "linux"), "~\\x");
 });

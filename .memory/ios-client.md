@@ -36,7 +36,7 @@
 - **Bot deep links:** `aiden-otg://bot/{botId}/chat[?instance=]` never creates a chat (lands on Bot with a notice if none exists).
 
 ## UI, Media & XCTest Pitfalls
-- **Telegram-style chat top bar (`AidenChatTitleBar.swift`):** Pass the avatar view directly as the `Button` label — wrapping in `Label` makes the bar draw `"More"` even with `.labelStyle(.iconOnly)`. Bot chats place the 52 pt face in the toolbar principal slot and the title capsule in a top `safeAreaBar` pulled up 10 pt so UIKit hit-tests the full capsule.
+- **Chat top bar (`AidenChatTitleBar.swift`):** Pass the avatar view directly as the `Button` label — wrapping in `Label` makes the bar draw `"More"` even with `.labelStyle(.iconOnly)`. Bot chats place the 52 pt face in the toolbar principal slot and the title capsule in a top `safeAreaBar` pulled up 10 pt so UIKit hit-tests the full capsule.
 - **Custom text selection:** SwiftUI `.textSelection` cannot add custom menu actions; "Select Text" / "Ask about this" uses a `UITextView` sheet with `editMenuForTextIn`.
 - **Bot shared images (`bot:images`):** Cache bytes in a 32 MiB LRU (`AidenSharedImageBytes`), prune IDs removed from the transcript, and clear on chat close.
 - **Browser recordings:** iOS plays MP4 via AVKit only (WebM prompts to watch on Mac). Each Play writes a UUID-suffixed file; the observable card state owns the file before presenting full-screen playback, invalidates in-flight generations on removal/replacement, and releases by exact file path on dismissal.
