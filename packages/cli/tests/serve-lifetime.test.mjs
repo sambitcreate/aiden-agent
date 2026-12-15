@@ -332,8 +332,12 @@ test("a second signal force-quits a foreground server whose drain is stuck", pos
   await api.remoteDaemonCommand(box.agentDir, "schedule", ["save", input]);
   // Far more than a socket buffers, so the reply cannot finish until the client reads.
   const file = join(box.agentDir, "schedules.json"),
-    [task] = JSON.parse(readFileSync(file, "utf8"));
-  api.atomicJson(file, [{ ...task, prompt: "x".repeat(4 * 1024 * 1024) }]);
+    rawPersisted = JSON.parse(readFileSync(file, "utf8")),
+    [task] = Array.isArray(rawPersisted) ? rawPersisted : rawPersisted.tasks;
+  api.atomicJson(file, {
+    version: 1,
+    tasks: [{ ...task, prompt: "x".repeat(4 * 1024 * 1024) }],
+  });
   const client = createConnection(box.socket);
   client.on("error", () => {});
   t.after(() => client.destroy());
