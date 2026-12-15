@@ -198,6 +198,8 @@ export async function createCliRemoteChats(
       const device = await state.getDevice(deviceId);
       return device?.type === "mac" || device?.type === "linux";
     },
+    // An outside MCP app's turns have no approval channel of their own.
+    deviceIsOutsideApp: async (deviceId) => (await state.getDevice(deviceId))?.type === "agent",
     // An outside MCP app's chats and turns are never product analytics.
     deviceReportsAnalytics: async (deviceId) => (await state.getDevice(deviceId))?.type !== "agent",
     // Paired devices have no route to acknowledge the Bot access notice, so a

@@ -1902,6 +1902,7 @@ export class AidenRemoteChatService {
             botAudienceId?: string;
             excludeToolNames?: ReadonlySet<string>;
             questionPromptsUnavailable?: true;
+            approvalsUnavailable?: true;
             leadChatTurn?: true;
             onTurnAccepted(): void;
           },
@@ -3824,6 +3825,9 @@ export class AidenRemoteChatService {
           const owner = this.options.streams.create(deviceId, streamId, chatId, turnId);
           const workspaceId = persistedChatWorkspaceId(authoritative.workspaceId);
           let accepted = false;
+          const outsideApp =
+            !isChatAudience(deviceId) &&
+            (await this.options.deviceIsOutsideApp?.(deviceId)) === true;
           const surface = remoteGenerationSurface({
             chatId,
             turnId,
@@ -3841,9 +3845,8 @@ export class AidenRemoteChatService {
               ? {}
               : { questionPromptsUnavailable: true }),
             ...(isChatAudience(deviceId) ? { leadChatTurn: true } : {}),
-            ...(!isChatAudience(deviceId) &&
-            (await this.options.deviceIsOutsideApp?.(deviceId)) === true
-              ? { excludeToolNames: OUTSIDE_APP_EXCLUDED_TOOLS }
+            ...(outsideApp
+              ? { excludeToolNames: OUTSIDE_APP_EXCLUDED_TOOLS, approvalsUnavailable: true }
               : {}),
             onTurnAccepted: () => {
               accepted = true;
