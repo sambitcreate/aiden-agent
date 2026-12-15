@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   aidenTailscaleHealthEndpoint,
-  aidenTailscaleCanonicalLoopbackPort,
   aidenTailscaleCanonicalLoopbackTargets,
   classifyAidenTailscaleRoute,
   planAidenTailscaleConnect,
@@ -135,13 +134,17 @@ test("Tailscale health endpoints accept only exact canonical or legacy loopback 
   );
 });
 
-test("canonical route inspection returns only an exact loopback Aiden target port", () => {
-  assert.equal(aidenTailscaleCanonicalLoopbackPort(status(target)), 43_177);
-  assert.equal(aidenTailscaleCanonicalLoopbackPort(status("http://127.0.0.1:43177")), 43_177);
-  assert.equal(aidenTailscaleCanonicalLoopbackPort(status()), undefined);
-  assert.equal(
-    aidenTailscaleCanonicalLoopbackPort(status("http://127.0.0.1:43177/private")),
-    undefined,
+test("canonical route inspection returns only exact loopback Aiden targets", () => {
+  assert.deepEqual(aidenTailscaleCanonicalLoopbackTargets(status(target)), [
+    { target, port: 43_177 },
+  ]);
+  assert.deepEqual(aidenTailscaleCanonicalLoopbackTargets(status("http://127.0.0.1:43177")), [
+    { target: "http://127.0.0.1:43177", port: 43_177 },
+  ]);
+  assert.deepEqual(aidenTailscaleCanonicalLoopbackTargets(status()), []);
+  assert.deepEqual(
+    aidenTailscaleCanonicalLoopbackTargets(status("http://127.0.0.1:43177/private")),
+    [],
   );
   assert.deepEqual(
     aidenTailscaleCanonicalLoopbackTargets({
