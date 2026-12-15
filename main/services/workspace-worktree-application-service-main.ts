@@ -42,12 +42,17 @@ import { workspaceEnvironmentApplicationService } from "./workspace-environment-
 import { workspaceMutationGate } from "./workspace-mutation-gate.js";
 import { workspaceOperationRegistry } from "./workspace-operation-registry.js";
 import { createWorkspaceWorktreeApplicationService } from "./workspace-worktree-application-service.js";
+import { resolveWorktreeSourceWorkspace } from "./approval-rules/source-workspace.js";
 import { removeWorkspaceArtifacts } from "./workspace-artifacts/main.js";
 import { designGrants } from "./design-canvas/grants-main.js";
 import { designCanvasLoader } from "./design-canvas/lazy-main.js";
 
 export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplicationService({
   environment: workspaceEnvironmentApplicationService,
+  resolveRootSourceWorkspaceId: async (workspaceId) => {
+    const resolved = await resolveWorktreeSourceWorkspace(workspaceId, configStore);
+    return resolved.status === "resolved" ? resolved.workspaceId : undefined;
+  },
   ensureWorktreeRoot: () => ensureUserDataDir("worktrees"),
   ensureSnapshotRoot: () => ensureUserDataDir("worktree-snapshots"),
   createWorktree: gitCreateWorktree,
@@ -144,6 +149,18 @@ export const workspaceWorktreeApplicationService = createWorkspaceWorktreeApplic
   removeWorkspace: async (workspaceId) => {
     await configStore.removeWorkspace(workspaceId);
     await removeWorkspaceArtifacts(workspaceId);
+    const { approvalRules } = await import("./approval-rules/store-main.js");
+    await approvalRules.forgetOwner({ kind: "workspace", workspaceId }).catch((error: unknown) => {
+      logger.error("workspace", "Could not remove the worktree's approval rules.", error);
+    });
+    const { toolApprovalRules } = await import("./tool-approval-rules-main.js");
+    await toolApprovalRules.forgetWorkspace(workspaceId).catch((error: unknown) => {
+      logger.error(
+        "workspace",
+        "Could not remove the worktree's remembered tool approval rules.",
+        error,
+      );
+    });
     await designCanvasLoader.run(({ removeDesignCanvasWorkspace }) =>
       removeDesignCanvasWorkspace(workspaceId),
     );
