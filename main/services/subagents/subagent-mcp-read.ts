@@ -10,6 +10,7 @@ import { assertUniqueMcpAgentToolNames, mcpScopedAgentToolName } from "../mcp-to
 import type { McpServer } from "../types.js";
 import { textCarriesStructured } from "../mcp-structured-text.js";
 import { redactStructuredContent } from "./subagent-mcp-client-core.js";
+import { runSubagentMcpConcurrentWave } from "./subagent-mcp-concurrent.js";
 import {
   MAX_SUBAGENT_MCP_SCOPES,
   MAX_SUBAGENT_MCP_TOOLS_PER_SCOPE,
@@ -1012,11 +1013,14 @@ async function inspectUnifiedRemoteScope(input: {
   const server = await input.host.resolveServer(input.scope.serverId, input.signal);
   if (!server?.enabled || server.transport === "stdio") {
     if (readBindings.length > 0) return drift();
-    throw new Error("Subagent MCP mutation requires a configured remote server.");
+    throw new SubagentMcpReadError(
+      "invalid_binding",
+      "Subagent MCP mutation requires a configured remote server.",
+    );
   }
   for (const binding of mutationBindings) {
     if (isMcpToolHidden(server, binding.toolName)) {
-      throw new Error("MCP mutation binding changed.");
+      throw new SubagentMcpReadError("authority_drift", "MCP mutation binding changed.");
     }
   }
   let connectionRevision: string | undefined;
@@ -1026,16 +1030,19 @@ async function inspectUnifiedRemoteScope(input: {
     connectionFingerprint = subagentMcpConnectionFingerprint(server, client.credentialRevision);
     if (!(await client.credentialRevisionIsCurrent(input.signal))) {
       if (readBindings.length > 0) return drift();
-      throw new Error("MCP credential revision changed.");
+      throw new SubagentMcpReadError("authority_drift", "MCP credential revision changed.");
     }
     if (connectionFingerprint !== input.scope.connectionFingerprint) {
       if (readBindings.length > 0) return drift();
-      throw new Error("Subagent MCP mutation binding changed during tool assembly.");
+      throw new SubagentMcpReadError(
+        "authority_drift",
+        "Subagent MCP mutation binding changed during tool assembly.",
+      );
     }
     const remoteInventory = await client.listTools(input.signal);
     if (!(await client.credentialRevisionIsCurrent(input.signal))) {
       if (readBindings.length > 0) return drift();
-      throw new Error("MCP credential revision changed.");
+      throw new SubagentMcpReadError("authority_drift", "MCP credential revision changed.");
     }
     const inventory = normalizeSubagentMcpInventoryV2(remoteInventory, client.redactCredentialText);
     const readTools = new Map<string, NormalizedSubagentMcpRemoteTool>();
@@ -1058,7 +1065,7 @@ async function inspectUnifiedRemoteScope(input: {
     for (const binding of mutationBindings) {
       const tool = inventory.find(({ toolName }) => toolName === binding.toolName);
       if (!tool || tool.effect !== "mutating") {
-        throw new Error("MCP mutation binding changed.");
+        throw new SubagentMcpReadError("authority_drift", "MCP mutation binding changed.");
       }
       mutationTools.set(binding.toolName, tool);
     }
@@ -1130,49 +1137,28 @@ export async function inspectSubagentMcpScopesConcurrently(input: {
   if (input.scopes.length === 0) return new Map();
   if (input.signal?.aborted) throw abortReason(input.signal);
 
-  const waveController = new AbortController();
-  const relay = () => waveController.abort(abortReason(input.signal));
-  input.signal?.addEventListener("abort", relay, { once: true });
-  let firstError: unknown;
-  let hasError = false;
-  try {
-    const tasks = input.scopes.map(async (scope) => {
+  const inspections = await runSubagentMcpConcurrentWave({
+    items: input.scopes,
+    signal: input.signal,
+    cancelledMessage: "MCP read cancelled.",
+    run: (scope, signal) => {
       const hasReadTools = scope.tools.some((tool) => tool.effect === "read");
-      try {
-        if (hasReadTools) {
-          return await boundedOperation({
-            parentSignal: waveController.signal,
-            timeoutMs: policy.timeoutMs,
-            operation: (signal) => inspectUnifiedRemoteScope({ host: input.host, scope, signal }),
-          });
-        }
-        return await inspectUnifiedRemoteScope({
-          host: input.host,
-          scope,
-          signal: waveController.signal,
+      if (hasReadTools) {
+        return boundedOperation({
+          parentSignal: signal,
+          timeoutMs: policy.timeoutMs,
+          operation: (operationSignal) =>
+            inspectUnifiedRemoteScope({ host: input.host, scope, signal: operationSignal }),
         });
-      } catch (error) {
-        if (!hasError) {
-          hasError = true;
-          firstError = error;
-          waveController.abort(error);
-        }
-        throw error;
       }
-    });
-    const settled = await Promise.allSettled(tasks);
-    if (input.signal?.aborted) throw abortReason(input.signal);
-    if (hasError) throw firstError;
-    const byServerId = new Map<string, UnifiedSubagentMcpServerInspection>();
-    for (let index = 0; index < input.scopes.length; index += 1) {
-      const outcome = settled[index]!;
-      if (outcome.status === "rejected") throw outcome.reason;
-      byServerId.set(input.scopes[index]!.serverId, outcome.value);
-    }
-    return byServerId;
-  } finally {
-    input.signal?.removeEventListener("abort", relay);
+      return inspectUnifiedRemoteScope({ host: input.host, scope, signal });
+    },
+  });
+  const byServerId = new Map<string, UnifiedSubagentMcpServerInspection>();
+  for (let index = 0; index < input.scopes.length; index += 1) {
+    byServerId.set(input.scopes[index]!.serverId, inspections[index]!);
   }
+  return byServerId;
 }
 
 export async function createReadOnlySubagentMcpTools(input: {
@@ -1200,6 +1186,17 @@ export async function createReadOnlySubagentMcpTools(input: {
   for (const scope of input.scopes) {
     const preinspected = input.preinspectedServers?.get(scope.serverId);
     if (preinspected) {
+      for (const binding of scope.tools) {
+        const remote = preinspected.get(binding.toolName);
+        if (
+          !remote ||
+          remote.schemaHash !== binding.schemaHash ||
+          remote.effect !== "read" ||
+          remote.effect !== binding.effect
+        ) {
+          return drift();
+        }
+      }
       remoteByServerId.set(scope.serverId, preinspected);
     } else {
       scopesToInspect.push(scope);
@@ -1207,38 +1204,20 @@ export async function createReadOnlySubagentMcpTools(input: {
   }
 
   if (scopesToInspect.length > 0) {
-    const waveController = new AbortController();
-    const relay = () => waveController.abort(abortReason(input.signal));
-    input.signal?.addEventListener("abort", relay, { once: true });
-    let firstError: unknown;
-    let hasError = false;
-    try {
-      const tasks = scopesToInspect.map(async (scope) => {
-        try {
-          return await boundedOperation({
-            parentSignal: waveController.signal,
-            timeoutMs: policy.timeoutMs,
-            operation: (signal) => inspectExactRemoteScope({ host: input.host, scope, signal }),
-          });
-        } catch (error) {
-          if (!hasError) {
-            hasError = true;
-            firstError = error;
-            waveController.abort(error);
-          }
-          throw error;
-        }
-      });
-      const settled = await Promise.allSettled(tasks);
-      if (input.signal?.aborted) throw abortReason(input.signal);
-      if (hasError) throw firstError;
-      for (let index = 0; index < scopesToInspect.length; index += 1) {
-        const outcome = settled[index]!;
-        if (outcome.status === "rejected") throw outcome.reason;
-        remoteByServerId.set(scopesToInspect[index]!.serverId, outcome.value);
-      }
-    } finally {
-      input.signal?.removeEventListener("abort", relay);
+    const inspections = await runSubagentMcpConcurrentWave({
+      items: scopesToInspect,
+      signal: input.signal,
+      cancelledMessage: "MCP read cancelled.",
+      run: (scope, signal) =>
+        boundedOperation({
+          parentSignal: signal,
+          timeoutMs: policy.timeoutMs,
+          operation: (operationSignal) =>
+            inspectExactRemoteScope({ host: input.host, scope, signal: operationSignal }),
+        }),
+    });
+    for (let index = 0; index < scopesToInspect.length; index += 1) {
+      remoteByServerId.set(scopesToInspect[index]!.serverId, inspections[index]!);
     }
   }
 
@@ -1248,7 +1227,14 @@ export async function createReadOnlySubagentMcpTools(input: {
     if (!remoteTools) return drift();
     for (const binding of scope.tools) {
       const remote = remoteTools.get(binding.toolName);
-      if (!remote) return drift();
+      if (
+        !remote ||
+        remote.schemaHash !== binding.schemaHash ||
+        remote.effect !== "read" ||
+        remote.effect !== binding.effect
+      ) {
+        return drift();
+      }
       tools.push({
         name: subagentMcpAgentToolNameForBinding(scope, binding, peerServerIds),
         label: binding.toolName,

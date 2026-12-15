@@ -34,12 +34,18 @@ import type {
   FinishDurableSubagentEffectV2Input,
   PrepareDurableSubagentEffectV2Input,
 } from "./subagent-effect-v2.js";
+import {
+  closeBoundedSubagentMcpClient,
+  SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS,
+} from "./subagent-mcp-client-core.js";
+import { runSubagentMcpConcurrentWave } from "./subagent-mcp-concurrent.js";
 
 export const MAX_SUBAGENT_MCP_MUTATION_RAW_RESULT_BYTES = 256 * 1024;
 export const MAX_SUBAGENT_MCP_MUTATION_RESULT_TEXT_BYTES = 128 * 1024;
 export const MAX_SUBAGENT_MCP_MUTATION_RESULT_PARTS = 256;
 export const SUBAGENT_MCP_MUTATION_APPROVAL_WINDOW_MS = 60_000;
-export const SUBAGENT_MCP_MUTATION_CLOSE_GRACE_MS = 2_000;
+export const SUBAGENT_MCP_MUTATION_CLOSE_GRACE_MS = SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS;
+export const SUBAGENT_MCP_MUTATION_INSPECTION_CONCURRENCY = 4;
 
 const EXACT_HASH = /^[a-f0-9]{64}$/u;
 const SUCCESS_PREFIX =
@@ -344,15 +350,23 @@ function boundedMutationResult(
 }
 
 async function closeBounded(session: SubagentMcpMutationRemoteSessionV2): Promise<boolean> {
+  return closeBoundedSubagentMcpClient(session);
+}
+
+async function closeLateSession(
+  opening: Promise<SubagentMcpMutationRemoteSessionV2>,
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      session.close().then(
-        () => true,
-        () => false,
+    await Promise.race([
+      opening.then(
+        async (lateSession) => {
+          await closeBounded(lateSession);
+        },
+        () => undefined,
       ),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), SUBAGENT_MCP_MUTATION_CLOSE_GRACE_MS);
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SUBAGENT_MCP_MUTATION_CLOSE_GRACE_MS);
       }),
     ]);
   } finally {
@@ -394,10 +408,7 @@ async function inspectFresh(
   try {
     session = await raceWithAbort(opening, signal);
   } catch (error) {
-    void opening.then(
-      (lateSession) => void closeBounded(lateSession),
-      () => undefined,
-    );
+    await closeLateSession(opening);
     throw error;
   }
   let inspected:
@@ -846,7 +857,7 @@ export function subagentMcpMutationBindingsV2(
   scopes: readonly SubagentMcpScopeV2[],
   toolNameFor: (serverId: string, toolName: string) => string,
 ): SubagentMcpMutationBindingV2[] {
-  return scopes.flatMap((scope) =>
+  const bindings = scopes.flatMap((scope) =>
     scope.tools.flatMap((tool) =>
       tool.effect === "mutating"
         ? [
@@ -860,9 +871,11 @@ export function subagentMcpMutationBindingsV2(
         : [],
     ),
   );
+  validateSubagentMcpMutationBindingsV2(bindings);
+  return bindings;
 }
 
-function validateMutationBindingsSynchronously(
+export function validateSubagentMcpMutationBindingsV2(
   bindings: readonly SubagentMcpMutationBindingV2[],
 ): void {
   const serverIds = new Set<string>();
@@ -903,7 +916,7 @@ export async function createSubagentMcpMutationToolsV2(input: {
   /** Optional pre-inspected mutation inventories keyed by serverId from unified assembly. */
   preinspectedServers?: ReadonlyMap<string, ReadonlyMap<string, SubagentMcpMutationInspectionV2>>;
 }): Promise<AgentTool[]> {
-  validateMutationBindingsSynchronously(input.bindings);
+  validateSubagentMcpMutationBindingsV2(input.bindings);
   if (input.bindings.length === 0) return [];
   if (input.signal.aborted) throw mutationAbortReason(input.signal);
 
@@ -926,72 +939,55 @@ export async function createSubagentMcpMutationToolsV2(input: {
   }
 
   if (pendingByServer.size > 0) {
-    const waveController = new AbortController();
-    const relay = () => waveController.abort(mutationAbortReason(input.signal));
-    input.signal.addEventListener("abort", relay, { once: true });
-    let firstError: unknown;
-    let hasError = false;
-    const recordError = (error: unknown): never => {
-      if (!hasError) {
-        hasError = true;
-        firstError = error;
-        waveController.abort(error);
-      }
-      throw error;
-    };
-    try {
-      const tasks: Promise<void>[] = [];
-      if (input.host.inspectServerBindings) {
-        const inspectServerBindings = input.host.inspectServerBindings.bind(input.host);
-        for (const [serverId, serverBindings] of pendingByServer.entries()) {
-          tasks.push(
-            (async () => {
-              try {
-                const serverInspections = await inspectServerBindings(
-                  serverId,
-                  serverBindings,
-                  waveController.signal,
-                );
-                for (const binding of serverBindings) {
-                  const inspection = serverInspections.get(binding.tool.toolName);
-                  if (!inspection || !exactInspection(binding, inspection)) {
-                    throw new Error("Subagent MCP mutation binding changed during tool assembly.");
-                  }
-                  inspectionsByKey.set(`${binding.serverId}\0${binding.tool.toolName}`, inspection);
+    const serverGroups = [...pendingByServer.entries()];
+    const inspectedGroups = input.host.inspectServerBindings
+      ? await (() => {
+          const inspectServerBindings = input.host.inspectServerBindings!.bind(input.host);
+          return runSubagentMcpConcurrentWave({
+            items: serverGroups,
+            signal: input.signal,
+            cancelledMessage: "MCP mutation cancelled.",
+            run: async ([serverId, serverBindings], signal) => {
+              const serverInspections = await inspectServerBindings(
+                serverId,
+                serverBindings,
+                signal,
+              );
+              return serverBindings.map((binding) => {
+                const inspection = serverInspections.get(binding.tool.toolName);
+                if (!inspection || !exactInspection(binding, inspection)) {
+                  throw new Error("Subagent MCP mutation binding changed during tool assembly.");
                 }
-              } catch (error) {
-                recordError(error);
+                return { binding, inspection };
+              });
+            },
+          });
+        })()
+      : await runSubagentMcpConcurrentWave({
+          items: serverGroups,
+          signal: input.signal,
+          concurrency: SUBAGENT_MCP_MUTATION_INSPECTION_CONCURRENCY,
+          cancelledMessage: "MCP mutation cancelled.",
+          run: async ([, serverBindings], signal) => {
+            const results: Array<{
+              binding: SubagentMcpMutationBindingV2;
+              inspection: SubagentMcpMutationInspectionV2;
+            }> = [];
+            for (const binding of serverBindings) {
+              if (signal.aborted) throw mutationAbortReason(signal);
+              const inspected = await inspectFresh(input.host, binding, signal);
+              if (!exactInspection(binding, inspected.inspection)) {
+                throw new Error("Subagent MCP mutation binding changed during tool assembly.");
               }
-            })(),
-          );
-        }
-      } else {
-        for (const serverBindings of pendingByServer.values()) {
-          for (const binding of serverBindings) {
-            tasks.push(
-              (async () => {
-                try {
-                  const inspected = await inspectFresh(input.host, binding, waveController.signal);
-                  if (!exactInspection(binding, inspected.inspection)) {
-                    throw new Error("Subagent MCP mutation binding changed during tool assembly.");
-                  }
-                  inspectionsByKey.set(
-                    `${binding.serverId}\0${binding.tool.toolName}`,
-                    inspected.inspection,
-                  );
-                } catch (error) {
-                  recordError(error);
-                }
-              })(),
-            );
-          }
-        }
+              results.push({ binding, inspection: inspected.inspection });
+            }
+            return results;
+          },
+        });
+    for (const group of inspectedGroups) {
+      for (const { binding, inspection } of group) {
+        inspectionsByKey.set(`${binding.serverId}\0${binding.tool.toolName}`, inspection);
       }
-      await Promise.allSettled(tasks);
-      if (input.signal.aborted) throw mutationAbortReason(input.signal);
-      if (hasError) throw firstError;
-    } finally {
-      input.signal.removeEventListener("abort", relay);
     }
   }
 

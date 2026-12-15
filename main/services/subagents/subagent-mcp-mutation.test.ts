@@ -752,44 +752,60 @@ test("createSubagentMcpMutationHost.inspectServerBindings batches per server con
   assert.equal(hiddenConnections, 0);
 });
 
-test("mutation tool assembly falls back to concurrent openFreshSession and closes siblings on error", async () => {
-  const b1: SubagentMcpMutationBindingV2 = {
-    ...binding,
-    childAgentToolName: "docs__one",
-    tool: { ...binding.tool, toolName: "one" },
-  };
-  const b2: SubagentMcpMutationBindingV2 = {
-    ...binding,
-    childAgentToolName: "docs__two",
-    tool: { ...binding.tool, toolName: "two" },
-  };
-  const b3: SubagentMcpMutationBindingV2 = {
-    ...binding,
-    childAgentToolName: "docs__three",
-    tool: { ...binding.tool, toolName: "three" },
-  };
+test("mutation tool assembly falls back to a bounded per-server openFreshSession pool and closes siblings on error", async () => {
+  const makeBinding = (serverId: string, toolName: string): SubagentMcpMutationBindingV2 => ({
+    childAgentToolName: `${serverId}__${toolName}`,
+    serverId,
+    connectionFingerprint: "a".repeat(64),
+    tool: { ...binding.tool, toolName },
+  });
+  const inspectedFor = (
+    current: SubagentMcpMutationBindingV2,
+    overrides: Partial<SubagentMcpMutationInspectionV2> = {},
+  ): SubagentMcpMutationInspectionV2 => ({
+    ...inspection(),
+    serverId: current.serverId,
+    connectionFingerprint: current.connectionFingerprint,
+    toolName: current.tool.toolName,
+    schemaHash: current.tool.schemaHash,
+    ...overrides,
+  });
+  const bindings = [
+    makeBinding("docs-a", "one"),
+    makeBinding("docs-a", "two"),
+    makeBinding("docs-b", "one"),
+    makeBinding("docs-c", "one"),
+    makeBinding("docs-d", "one"),
+    makeBinding("docs-e", "one"),
+    makeBinding("docs-f", "one"),
+  ];
 
   let inFlight = 0;
   let maxInFlight = 0;
-  const resolvers = new Map<string, () => void>();
+  const inFlightByServer = new Map<string, number>();
+  let maxPerServer = 0;
   let releaseAll!: () => void;
-  const allEntered = new Promise<void>((resolve) => {
+  const gate = new Promise<void>((resolve) => {
     releaseAll = resolve;
   });
+  let releaseAtPoolBound!: () => void;
+  const poolBoundReached = new Promise<void>((resolve) => {
+    releaseAtPoolBound = resolve;
+  });
+  let started = 0;
   const fallbackHost: SubagentMcpMutationHostV2 = {
     async openFreshSession(current) {
       inFlight += 1;
+      started += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
+      const perServer = (inFlightByServer.get(current.serverId) ?? 0) + 1;
+      inFlightByServer.set(current.serverId, perServer);
+      maxPerServer = Math.max(maxPerServer, perServer);
+      if (inFlight === 4) releaseAtPoolBound();
       return {
         async inspect() {
-          await new Promise<void>((resolve) => {
-            resolvers.set(current.tool.toolName, resolve);
-            if (resolvers.size === 3) releaseAll();
-          });
-          return {
-            ...inspection(),
-            toolName: current.tool.toolName,
-          };
+          await gate;
+          return inspectedFor(current);
         },
         dispatchRaw() {
           throw new Error("assembly must not dispatch");
@@ -797,40 +813,42 @@ test("mutation tool assembly falls back to concurrent openFreshSession and close
         redactCredentialText: (text) => text,
         async close() {
           inFlight -= 1;
+          inFlightByServer.set(current.serverId, (inFlightByServer.get(current.serverId) ?? 1) - 1);
         },
       };
     },
   };
 
   const promise = createSubagentMcpMutationToolsV2({
-    bindings: [b1, b2, b3],
+    bindings,
     host: fallbackHost,
     signal: new AbortController().signal,
   });
-  await allEntered;
-  resolvers.get("three")!();
-  resolvers.get("two")!();
-  resolvers.get("one")!();
+  await poolBoundReached;
+  releaseAll();
   const tools = await promise;
-  assert.equal(maxInFlight, 3);
+  assert.equal(started, bindings.length);
+  assert.equal(maxInFlight, 4);
+  assert.equal(maxPerServer, 1);
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ["docs__one", "docs__two", "docs__three"],
+    bindings.map((item) => item.childAgentToolName),
   );
 
   // Sibling abort & closeBounded drain on error.
   const closed: string[] = [];
   const aborted: string[] = [];
+  const failingBindings = [
+    makeBinding("docs-a", "one"),
+    makeBinding("docs-b", "two"),
+    makeBinding("docs-c", "three"),
+  ];
   const failingFallbackHost: SubagentMcpMutationHostV2 = {
     async openFreshSession(current) {
       return {
         async inspect(signal) {
           if (current.tool.toolName === "two") {
-            return {
-              ...inspection(),
-              toolName: "two",
-              schemaHash: "f".repeat(64),
-            };
+            return inspectedFor(current, { schemaHash: "f".repeat(64) });
           }
           return await new Promise<SubagentMcpMutationInspectionV2>((_resolve, reject) => {
             const onAbort = () => {
@@ -854,7 +872,7 @@ test("mutation tool assembly falls back to concurrent openFreshSession and close
   };
   await assert.rejects(
     createSubagentMcpMutationToolsV2({
-      bindings: [b1, b2, b3],
+      bindings: failingBindings,
       host: failingFallbackHost,
       signal: new AbortController().signal,
     }),
@@ -862,4 +880,39 @@ test("mutation tool assembly falls back to concurrent openFreshSession and close
   );
   assert.deepEqual(aborted.sort(), ["one", "three"]);
   assert.deepEqual(closed.sort(), ["one", "three", "two"]);
+});
+
+test("a fallback session that finishes opening after abort is closed before rejecting", async () => {
+  let resolveSession!: (session: SubagentMcpMutationRemoteSessionV2) => void;
+  let closeStarted = 0;
+  let closeFinished = 0;
+  const host: SubagentMcpMutationHostV2 = {
+    openFreshSession: () =>
+      new Promise<SubagentMcpMutationRemoteSessionV2>((resolve) => {
+        resolveSession = resolve;
+      }),
+  };
+  const controller = new AbortController();
+  const promise = createSubagentMcpMutationToolsV2({
+    bindings: [{ ...binding, tool: { ...binding.tool, toolName: "one" } }],
+    host,
+    signal: controller.signal,
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  controller.abort(new Error("stop opening"));
+  resolveSession({
+    inspect: async () => ({ ...inspection(), toolName: "one" }),
+    dispatchRaw() {
+      throw new Error("assembly must not dispatch");
+    },
+    redactCredentialText: (text) => text,
+    async close() {
+      closeStarted += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      closeFinished += 1;
+    },
+  });
+  await assert.rejects(promise, /stop opening/u);
+  assert.equal(closeStarted, 1);
+  assert.equal(closeFinished, 1);
 });

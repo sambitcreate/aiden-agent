@@ -14,6 +14,14 @@ import type {
 
 const mutationHostReadHosts = new WeakMap<SubagentMcpMutationHostV2, SubagentMcpReadHost>();
 
+/**
+ * Exact object-identity gate for unified read/mutation inspection. A mutation
+ * host registered by `createSubagentMcpMutationHost(readHost)` qualifies only
+ * when assembly receives that same `readHost` reference. A wrapper/proxy host
+ * that merely forwards `resolveServer`/`withClient` (or a method borrowed off
+ * the host) is a different identity and returns false, safely forcing two
+ * separate concurrent inspection waves instead of silently sharing a session.
+ */
 export function subagentMcpMutationHostSharesReadHost(
   mutationHost: SubagentMcpMutationHostV2,
   readHost: SubagentMcpReadHost,
@@ -25,7 +33,11 @@ function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error("MCP mutation cancelled.");
 }
 
-/** Fresh remote-only production client held for exactly one inspection/call lifecycle. */
+/**
+ * Fresh remote-only production client held for exactly one inspection/call
+ * lifecycle. The exact `readHost` reference is recorded so unified inspection
+ * can verify both hosts share the same read-host identity.
+ */
 export function createSubagentMcpMutationHost(
   readHost: SubagentMcpReadHost,
 ): SubagentMcpMutationHostV2 {

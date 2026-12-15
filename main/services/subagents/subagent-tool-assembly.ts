@@ -19,6 +19,7 @@ import {
   type SubagentMcpMutationInspectionV2,
 } from "./subagent-mcp-mutation.js";
 import { subagentMcpMutationHostSharesReadHost } from "./subagent-mcp-mutation-host-core.js";
+import { runSubagentMcpConcurrentWave } from "./subagent-mcp-concurrent.js";
 import type { SubagentWebProxyHost } from "./subagent-web-proxy.js";
 import { buildSubagentCapabilityTools } from "./capability-tools.js";
 import {
@@ -148,6 +149,10 @@ export async function buildProductionSubagentChildTools(
           subagentMcpAgentToolNameForBinding({ serverId }, { toolName }, mcpServerIds),
         )
       : [];
+  // Unified inspection shares one read-host identity; only a mutation host
+  // created from this exact read-host object reference qualifies. A wrapper or
+  // forwarding read host (even one delegating to the same methods) falls back
+  // safely to separate concurrent read and mutation inspection waves.
   const canUnifyMcpInspection =
     readScopes.length > 0 &&
     mutationScopes.length > 0 &&
@@ -191,59 +196,34 @@ export async function buildProductionSubagentChildTools(
   let mcpTools: AgentTool[] = [];
   let mutationTools: AgentTool[] = [];
   if (readScopes.length > 0 && mutationScopes.length > 0 && !canUnifyMcpInspection) {
-    const waveController = new AbortController();
-    const relay = () =>
-      waveController.abort(
-        input.signal?.reason instanceof Error
-          ? input.signal.reason
-          : new Error("MCP assembly cancelled."),
-      );
-    input.signal?.addEventListener("abort", relay, { once: true });
-    let firstError: unknown;
-    let hasError = false;
-    const recordError = (error: unknown): never => {
-      if (!hasError) {
-        hasError = true;
-        firstError = error;
-        waveController.abort(error);
-      }
-      throw error;
-    };
-    try {
-      const [readOutcome, mutationOutcome] = await Promise.allSettled([
-        createReadOnlySubagentMcpTools({
-          scopes: readScopes,
-          peerServerIds: mcpServerIds,
-          host: dependencies.mcpHost,
-          signal: waveController.signal,
-          assertRetryAuthority: currentReadAuthority,
-          consumeNetworkOperation: () => {
-            const current = currentReadAuthority();
-            const consumed = input.consumeNetworkOperation?.(current);
-            if (consumed !== true) {
-              throw new Error("Subagent MCP network budget was not granted.");
-            }
-          },
-        }).catch(recordError),
-        createSubagentMcpMutationToolsV2({
-          bindings: mutationBindings,
-          host: dependencies.mcpMutationHost!,
-          signal: waveController.signal,
-        }).catch(recordError),
-      ]);
-      if (input.signal?.aborted) {
-        throw input.signal.reason instanceof Error
-          ? input.signal.reason
-          : new Error("MCP assembly cancelled.");
-      }
-      if (hasError) throw firstError;
-      if (readOutcome.status === "rejected") throw readOutcome.reason;
-      if (mutationOutcome.status === "rejected") throw mutationOutcome.reason;
-      mcpTools = readOutcome.value;
-      mutationTools = mutationOutcome.value;
-    } finally {
-      input.signal?.removeEventListener("abort", relay);
-    }
+    const [readTools, mutationToolsResult] = await runSubagentMcpConcurrentWave({
+      items: ["read", "mutation"] as const,
+      signal: input.signal,
+      cancelledMessage: "MCP assembly cancelled.",
+      run: (kind, signal) =>
+        kind === "read"
+          ? createReadOnlySubagentMcpTools({
+              scopes: readScopes,
+              peerServerIds: mcpServerIds,
+              host: dependencies.mcpHost,
+              signal,
+              assertRetryAuthority: currentReadAuthority,
+              consumeNetworkOperation: () => {
+                const current = currentReadAuthority();
+                const consumed = input.consumeNetworkOperation?.(current);
+                if (consumed !== true) {
+                  throw new Error("Subagent MCP network budget was not granted.");
+                }
+              },
+            })
+          : createSubagentMcpMutationToolsV2({
+              bindings: mutationBindings,
+              host: dependencies.mcpMutationHost!,
+              signal,
+            }),
+    });
+    mcpTools = readTools;
+    mutationTools = mutationToolsResult;
   } else {
     if (readScopes.length > 0) {
       mcpTools = await createReadOnlySubagentMcpTools({

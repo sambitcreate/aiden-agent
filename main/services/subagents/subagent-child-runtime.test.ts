@@ -739,8 +739,110 @@ test("buildProductionSubagentChildTools inspects 3 mixed servers concurrently in
         mcpMutationHost: createSubagentMcpMutationHost(hiddenReadHost),
       },
     ),
-    /mutation binding changed|read failed/u,
+    (error: unknown) => error instanceof Error && error.message === "MCP mutation binding changed.",
   );
   assert.equal(betaConnections, 0);
   assert.deepEqual(abortedSiblings.sort(), ["alpha", "gamma"]);
+
+  // A mutating tool reclassified as read-only after approval is not rewritten into a read failure.
+  const reclassifiedReadHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) =>
+      op({
+        credentialRevision: "e".repeat(64),
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => {
+          const tools = toolsByServer.get(srv.id) ?? [];
+          return srv.id === "beta"
+            ? tools.map((tool) =>
+                tool.name === "beta_mut_a"
+                  ? {
+                      ...tool,
+                      annotations: { readOnlyHint: true, destructiveHint: false },
+                    }
+                  : tool,
+              )
+            : tools;
+        },
+        callTool: async () => {
+          throw new Error("unexpected callTool");
+        },
+      }),
+  };
+  await assert.rejects(
+    buildProductionSubagentChildTools(
+      {
+        workspaceRoot: "/tmp",
+        permission: "ask",
+        role: "implementer",
+        inheritedCeiling: [],
+        authority,
+        currentAuthority: () => authority,
+        consumeNetworkOperation: () => true,
+        mcpMutationsEnabled: true,
+        shellEnabled: true,
+        now: () => 1_000,
+        signal: new AbortController().signal,
+      },
+      {
+        webHost,
+        mcpHost: reclassifiedReadHost,
+        mcpMutationHost: createSubagentMcpMutationHost(reclassifiedReadHost),
+      },
+    ),
+    (error: unknown) => error instanceof Error && error.message === "MCP mutation binding changed.",
+  );
+});
+
+test("unified MCP inspection requires the exact read-host identity; a wrapper falls back to two sessions", async () => {
+  let sessions = 0;
+  const readHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => (id === server.id ? server : undefined),
+    withClient: async (_server, _signal, operation) => {
+      sessions += 1;
+      return operation({
+        credentialRevision: "c".repeat(64),
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => [remoteTool, remoteMutationTool],
+        callTool: async () => ({ content: [{ type: "text", text: "evidence" }] }),
+      });
+    },
+  };
+  const inspected = await inspectSubagentMcpServer({
+    server,
+    withClient: readHost.withClient,
+    signal: new AbortController().signal,
+  });
+  const authority = assemblyAuthority(inspected, { mcpEffects: "all" });
+  const mutationHost = createSubagentMcpMutationHost(readHost);
+  const wrapperReadHost: SubagentMcpReadHost = {
+    resolveServer: (id, signal) => readHost.resolveServer(id, signal),
+    withClient: (srv, signal, operation) => readHost.withClient(srv, signal, operation),
+  };
+  sessions = 0;
+  const assembly = await buildProductionSubagentChildTools(
+    {
+      workspaceRoot: "/tmp",
+      permission: "ask",
+      role: "implementer",
+      inheritedCeiling: [],
+      authority,
+      currentAuthority: () => authority,
+      consumeNetworkOperation: () => true,
+      mcpMutationsEnabled: true,
+      shellEnabled: true,
+      now: () => 1_000,
+      signal: new AbortController().signal,
+    },
+    {
+      webHost: { toolForAuthority: () => null },
+      mcpHost: wrapperReadHost,
+      mcpMutationHost: mutationHost,
+    },
+  );
+  assert.equal(sessions, 2, "the wrapper read host disables unified one-session inspection");
+  assert.equal(assembly.outboundApprovalBindings.length, 1);
+  assert.equal(assembly.mcpMutationApprovalBindings.length, 1);
 });

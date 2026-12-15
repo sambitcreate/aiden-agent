@@ -7,9 +7,11 @@ import {
   classifySubagentMcpToolEffect,
   classifySubagentMcpToolV2,
   createReadOnlySubagentMcpTools,
+  inspectSubagentMcpScopesConcurrently,
   inspectSubagentMcpServer,
   subagentMcpApprovalBindings,
   subagentMcpConnectionFingerprint,
+  type NormalizedSubagentMcpRemoteTool,
   type SubagentMcpClientPort,
   type SubagentMcpReadHost,
   type SubagentMcpRemoteTool,
@@ -992,4 +994,112 @@ test("read scope assembly inspects distinct servers concurrently in deterministi
   );
   assert.deepEqual(abortedSiblings.sort(), ["alpha", "gamma"]);
   assert.deepEqual(settledSiblings.sort(), ["alpha", "gamma"]);
+});
+
+test("preinspected read inventories are still revalidated against exact schema and effect bindings", async () => {
+  const h = harness();
+  h.setTools([
+    readTool(),
+    readTool({ name: "mutate", annotations: { readOnlyHint: false, destructiveHint: true } }),
+  ]);
+  const scope = await approvedScope(h);
+  const inspected = await inspect(h);
+  const mutating = inspected.tools.find(({ toolName }) => toolName === "mutate");
+  assert.ok(mutating && mutating.effect === "mutating");
+  const readBinding = scope.tools[0];
+  assert.ok(readBinding);
+  let sessions = 0;
+  const host: SubagentMcpReadHost = {
+    resolveServer: async () => {
+      throw new Error("preinspected validation must not resolve servers");
+    },
+    withClient: async () => {
+      sessions += 1;
+      throw new Error("preinspected validation must not open a session");
+    },
+  };
+  const rejectsDrift = (preinspected: NormalizedSubagentMcpRemoteTool) =>
+    assert.rejects(
+      createReadOnlySubagentMcpTools({
+        scopes: [scope],
+        host,
+        consumeNetworkOperation: () => undefined,
+        preinspectedServers: new Map([
+          [scope.serverId, new Map([[readBinding.toolName, preinspected]])],
+        ]),
+      }),
+      (error: unknown) =>
+        error instanceof SubagentMcpReadError &&
+        error.code === "authority_drift" &&
+        error.message === "MCP read authority changed and requires a new exact approval.",
+    );
+  await rejectsDrift({
+    toolName: readBinding.toolName,
+    schemaHash: "f".repeat(64),
+    effect: "read",
+    inputSchema: { type: "object" },
+  });
+  await rejectsDrift({
+    toolName: readBinding.toolName,
+    schemaHash: readBinding.schemaHash,
+    effect: "mutating",
+    effectProfile: mutating.effectProfile,
+    inputSchema: { type: "object" },
+  });
+  assert.equal(sessions, 0);
+});
+
+test("unified inspection reports the earliest scoped failure deterministically even when a later server fails first", async () => {
+  const servers = new Map<string, McpServer>([
+    ["alpha", configuredServer({ id: "alpha", url: "https://alpha.example.test/mcp" })],
+    ["beta", configuredServer({ id: "beta", url: "https://beta.example.test/mcp" })],
+  ]);
+  const mutateTool = readTool({
+    name: "mutate",
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  });
+  const baseHost: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (_srv, _signal, op) =>
+      op({
+        credentialRevision: CREDENTIAL_REVISION,
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => [mutateTool],
+        callTool: async () => ({ content: [] }),
+      }),
+  };
+  const scopes = await Promise.all(
+    ["alpha", "beta"].map(async (id) => {
+      const inspected = await inspectSubagentMcpServer({
+        server: servers.get(id)!,
+        withClient: baseHost.withClient,
+        signal: new AbortController().signal,
+      });
+      return {
+        serverId: inspected.serverId,
+        connectionFingerprint: inspected.connectionFingerprint,
+        tools: [...inspected.tools],
+      };
+    }),
+  );
+  const host: SubagentMcpReadHost = {
+    resolveServer: async (id) => servers.get(id),
+    withClient: async (srv, _signal, op) =>
+      op({
+        credentialRevision: CREDENTIAL_REVISION,
+        credentialRevisionIsCurrent: async () => true,
+        redactCredentialText: (text) => text,
+        listTools: async () => {
+          if (srv.id === "beta") throw new Error("beta failed first");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          throw new Error("alpha failed second");
+        },
+        callTool: async () => ({ content: [] }),
+      }),
+  };
+  await assert.rejects(
+    inspectSubagentMcpScopesConcurrently({ scopes, host }),
+    (error: unknown) => error instanceof Error && error.message === "alpha failed second",
+  );
 });
