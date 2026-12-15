@@ -57,12 +57,14 @@ test("the store keeps a visual's latest local state and refuses everything else"
     uiVisuals: [VISUAL],
   });
   const [user, assistant] = withVisual.messages;
+  const beforeStateRevision = (await store.get(chat.id))?.summaryRevision;
   assert.equal(
     await store.updateUiVisualState(chat.id, assistant!.id, "ui-abc", { tab: "b" }),
     true,
   );
   const reread = await createChatStore(async () => directory).get(chat.id);
   assert.deepEqual(reread?.messages[1]?.uiVisuals?.[0]?.state, { tab: "b" });
+  assert.notEqual(reread?.summaryRevision, beforeStateRevision);
   assert.equal(
     await store.updateUiVisualState(chat.id, assistant!.id, "ui-missing", { tab: "c" }),
     false,

@@ -12,8 +12,10 @@ import {
   collectSourceTests,
   discoverCliTestFiles,
   discoverIosUiTests,
+  discoverSmokeScripts,
   discoverSwiftPackages,
   discoverTestFiles,
+  manualTestFiles,
   parseIosUiTestSource,
   parseIosUiTestSources,
   parseSwiftPackageManifest,
@@ -21,6 +23,7 @@ import {
   readPackageManifest,
   readRegistry,
   readWorkflows,
+  runnerLabelToPlatform,
   validateRegistry,
 } from "./ci-test-registry.mjs";
 
@@ -266,6 +269,34 @@ test("every test file on disk runs in CI or is allowlisted as manual", () => {
       validateRegistry({ discoveredFiles: [...discovered, "renderer/lib/new-feature.test.ts"] }),
     /never run in CI: \["renderer\/lib\/new-feature\.test\.ts"\]/u,
   );
+});
+
+test("manual allowlist accepts standalone smoke scripts", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "aiden-manual-smoke-"));
+  try {
+    mkdirSync(path.join(root, "scripts"));
+    writeFileSync(path.join(root, "scripts/example-smoke.mjs"), "process.exit(0);\n");
+    assert.deepEqual(
+      [
+        ...manualTestFiles(
+          { manual: [{ file: "scripts/example-smoke.mjs", reason: "manual smoke" }] },
+          root,
+        ),
+      ],
+      ["scripts/example-smoke.mjs"],
+    );
+    assert.throws(
+      () =>
+        manualTestFiles({ manual: [{ file: "scripts/deleted-smoke.mjs", reason: "gone" }] }, root),
+      /missing or unsupported test file: scripts\/deleted-smoke\.mjs/u,
+    );
+    assert.throws(
+      () => manualTestFiles({ manual: [{ file: "scripts/example-smoke.mjs" }] }, root),
+      /Every manual test entry needs a file and reason/u,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("manual allowlist entries are required for intentionally manual suites and cannot go stale", () => {
@@ -1023,6 +1054,192 @@ test("root package.json test:* scripts and build:native fail closed when unwired
   assert.throws(
     () => validateRegistry({ registry: missingManualScript }),
     /Manual script allowlist references a missing or unsupported package script: test:deleted-packaged-check/u,
+  );
+});
+
+test("standalone *-smoke.* scripts are discovered and fail closed when unwired", () => {
+  const discoveredSmoke = discoverSmokeScripts();
+  assert.ok(discoveredSmoke.includes("scripts/workflow-script-worker-smoke.mjs"));
+  assert.ok(discoveredSmoke.includes("scripts/run-foreground-file-tools-smoke.mjs"));
+  assert.ok(!discoveredSmoke.some((file) => file.includes("/fixtures/")));
+
+  assert.throws(
+    () =>
+      validateRegistry({
+        discoveredSmokeScripts: [...discoveredSmoke, "scripts/example-smoke.mjs"],
+      }),
+    /never run in CI: \["scripts\/example-smoke\.mjs"\]/u,
+  );
+});
+
+test("workflowScripts require verified platforms and areas matching parsed workflows", () => {
+  const missingPlatforms = structuredClone(readRegistry());
+  delete missingPlatforms.workflowScripts[0].platforms;
+  assert.throws(
+    () => validateRegistry({ registry: missingPlatforms }),
+    /must declare non-empty platforms/u,
+  );
+
+  const wrongPlatforms = structuredClone(readRegistry());
+  const linuxNative = wrongPlatforms.workflowScripts.find(
+    (entry) => entry.script === "test:linux-native",
+  );
+  linuxNative.platforms = ["darwin", "linux"];
+  assert.throws(() => validateRegistry({ registry: wrongPlatforms }), /platforms mismatch/u);
+
+  const wrongAreas = structuredClone(readRegistry());
+  const catalogEntry = wrongAreas.workflowScripts.find(
+    (entry) => entry.script === "test:model-catalog",
+  );
+  catalogEntry.areas = ["desktop"];
+  assert.throws(() => validateRegistry({ registry: wrongAreas }), /areas mismatch/u);
+
+  const unknownArea = structuredClone(readRegistry());
+  const diagnosticsEntry = unknownArea.workflowScripts.find(
+    (entry) => entry.script === "test:diagnostics",
+  );
+  diagnosticsEntry.areas = ["always"];
+  assert.throws(
+    () => validateRegistry({ registry: unknownArea }),
+    /Workflow script test:diagnostics declares invalid area: "always"/u,
+  );
+
+  assert.equal(runnerLabelToPlatform("xcode-27"), "darwin");
+  assert.equal(runnerLabelToPlatform("macos-26"), "darwin");
+  assert.equal(runnerLabelToPlatform("ubuntu-24.04"), "linux");
+  assert.equal(runnerLabelToPlatform("windows-latest"), null);
+});
+
+test("darwinDivergentUnitAllowlist entries are validated and fail closed when unknown or stale", () => {
+  const registry = structuredClone(readRegistry());
+  assert.deepEqual(registry.darwinDivergentUnitAllowlist, []);
+
+  const allowed = structuredClone(readRegistry());
+  const macosLane = allowed.lanes.find((lane) => lane.name === "macos");
+  const coreGitLane = allowed.lanes.find((lane) => lane.name === "core-git");
+  macosLane.files = macosLane.files.filter(
+    (file) => file !== "main/services/download-quarantine.test.ts",
+  );
+  coreGitLane.files.push("main/services/download-quarantine.test.ts");
+  allowed.darwinDivergentUnitAllowlist.push({
+    file: "main/services/download-quarantine.test.ts",
+    reason: "both-platform assertions stay in core-git",
+  });
+  assert.deepEqual(validateRegistry({ registry: allowed }).darwinDivergentUnitAllowlist, [
+    "main/services/download-quarantine.test.ts",
+  ]);
+
+  const missingReason = structuredClone(allowed);
+  missingReason.darwinDivergentUnitAllowlist[0].reason = " ";
+  assert.throws(
+    () => validateRegistry({ registry: missingReason }),
+    /Every darwinDivergentUnitAllowlist entry needs a file and reason/u,
+  );
+
+  const duplicate = structuredClone(allowed);
+  duplicate.darwinDivergentUnitAllowlist.push({
+    file: "main/services/download-quarantine.test.ts",
+    reason: "duplicate",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: duplicate }),
+    /Duplicate darwinDivergentUnitAllowlist entry: main\/services\/download-quarantine\.test\.ts/u,
+  );
+
+  const unknown = structuredClone(readRegistry());
+  unknown.darwinDivergentUnitAllowlist.push({
+    file: "main/services/deleted.test.ts",
+    reason: "gone",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: unknown }),
+    /darwinDivergentUnitAllowlist references a missing or unsupported test file: main\/services\/deleted\.test\.ts/u,
+  );
+
+  const notInNonMacLane = structuredClone(readRegistry());
+  notInNonMacLane.darwinDivergentUnitAllowlist.push({
+    file: "main/services/download-quarantine.test.ts",
+    reason: "already in macos",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: notInNonMacLane }),
+    /not assigned to a non-macos unit lane: main\/services\/download-quarantine\.test\.ts/u,
+  );
+
+  const notDivergent = structuredClone(readRegistry());
+  notDivergent.darwinDivergentUnitAllowlist.push({
+    file: "main/services/design-canvas/design-md/watcher.test.ts",
+    reason: "no longer divergent",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: notDivergent }),
+    /names a file that is not Darwin-divergent: main\/services\/design-canvas\/design-md\/watcher\.test\.ts/u,
+  );
+});
+
+test("macOS-lane files with Linux-only branches must remain covered on Linux", () => {
+  assert.doesNotThrow(() => validateRegistry());
+  assert.throws(
+    () =>
+      validateRegistry({
+        readFile: (relativePath) =>
+          relativePath === "main/services/download-quarantine.test.ts"
+            ? 'import test from "node:test";\ntest("linux", () => { if (process.platform === "linux") { assert.ok(true); } });\n'
+            : undefined,
+      }),
+    /macos-lane test files with Linux-only branches must also run on Linux via a linux-platform workflowScript or split the platform cases: \["main\/services\/download-quarantine\.test\.ts"\]/u,
+  );
+  assert.doesNotThrow(() =>
+    validateRegistry({
+      readFile: (relativePath) =>
+        relativePath === "main/services/subagents/subagent-run-store-io.test.ts"
+          ? 'import test from "node:test";\ntest("linux", () => { if (process.platform === "linux") { assert.ok(true); } });\n'
+          : undefined,
+    }),
+  );
+});
+
+test("non-macos unit lanes reject Darwin-divergent unit tests and Linux-only workflow tests require linuxOnlyTestFiles without darwin branches", () => {
+  const misplacedRegistry = structuredClone(readRegistry());
+  const macosLane = misplacedRegistry.lanes.find((lane) => lane.name === "macos");
+  const coreGitLane = misplacedRegistry.lanes.find((lane) => lane.name === "core-git");
+  macosLane.files = macosLane.files.filter(
+    (file) => file !== "main/services/download-quarantine.test.ts",
+  );
+  coreGitLane.files.push("main/services/download-quarantine.test.ts");
+  assert.throws(
+    () => validateRegistry({ registry: misplacedRegistry }),
+    /Darwin-divergent unit test files must belong to the "macos" lane: \["core-git:main\/services\/download-quarantine\.test\.ts"\]/u,
+  );
+
+  const missingLinuxOnly = structuredClone(readRegistry());
+  missingLinuxOnly.linuxOnlyTestFiles = missingLinuxOnly.linuxOnlyTestFiles.filter(
+    (entry) => entry.file !== "scripts/verify-linux-package.test.mjs",
+  );
+  assert.throws(
+    () => validateRegistry({ registry: missingLinuxOnly }),
+    /covered only by Linux-gated workflowScripts.*scripts\/verify-linux-package\.test\.mjs/u,
+  );
+
+  const staleLinuxOnly = structuredClone(readRegistry());
+  staleLinuxOnly.linuxOnlyTestFiles.push({
+    file: "renderer/components/window-controls.test.tsx",
+    reason: "stale now that window-controls runs in test:serial",
+  });
+  assert.throws(
+    () => validateRegistry({ registry: staleLinuxOnly }),
+    /no longer Linux-only workflow tests.*renderer\/components\/window-controls\.test\.tsx/u,
+  );
+
+  assert.throws(
+    () =>
+      validateRegistry({
+        readFile: (relativePath) =>
+          relativePath === "scripts/verify-linux-package.test.mjs"
+            ? 'if (process.platform === "darwin") { assert.ok(true); }\n'
+            : undefined,
+      }),
+    /Linux-only workflow test files branch on darwin.*scripts\/verify-linux-package\.test\.mjs/u,
   );
 });
 
