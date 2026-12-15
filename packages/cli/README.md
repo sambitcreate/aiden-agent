@@ -61,7 +61,7 @@ done
 Every setup step is a short command you run once over SSH.
 
 1. **Sign in to a model provider.** `aiden auth login <provider>` prints a browser URL or device code to open on any device, or asks for an API key and validates it. `aiden auth list` shows what is configured; standard provider environment variables also work. `aiden auth login openai` supports Sign in with ChatGPT; Anthropic supports its browser and copy-code flows.
-2. **Add a workspace.** `aiden workspace add /absolute/project`, then `aiden workspace access <id> full|ask|none`. Ask mode needs one approval per tool call from a paired device; unattended scheduled runs need Full access. The server's Bots run in the Ask approval mode (there is no approval model on a server), so a Bot routine skips a step that needs your OK and says so instead of waiting.
+2. **Add a workspace.** `aiden workspace add /absolute/project`, then `aiden workspace access <id> full|ask|none`. Ask mode needs one approval per tool call from a paired device; unattended scheduled runs need Full access. `remember_fact` and `forget_fact` always require explicit owner approval from a paired device even in Full access, and record `model_proposal` provenance for the approving turn; scheduled, Bot, and outside-app turns have no approval channel, so their memory is recall-only and omits the write tools. The server's Bots run in the Ask approval mode (there is no approval model on a server), so a Bot routine skips a step that needs your OK and says so instead of waiting.
 3. **Optionally, connectors and providers.** `aiden mcp presets` and `aiden mcp preset <id>` add MCP connectors from the desktop's catalog (for ones that need an API key, `mcp preset` prints a server file to fill in and pass to `aiden mcp add`), `aiden mcp login <id>` signs in, and `aiden provider import <models.json>` adds custom OpenAI-compatible, Ollama or LM Studio providers.
 
 ## Running the server
@@ -167,7 +167,7 @@ Workspace chats hosted by `aiden serve` use the desktop's file and search tools:
 
 `run_command` starts a bounded shell in the workspace with Aiden's filtered environment. It is not a filesystem sandbox: an approved shell command retains the server user's OS access, including paths outside the workspace. Use workspace and Bot permissions with that distinction in mind.
 
-Daemon chat and scheduled inference runs stop after five minutes without a model message update or tool execution event. Streaming text, thinking, tool arguments and tool start, update or completion events refresh this inactivity deadline. An absolute six-hour limit still stops a run that keeps producing events. A tool approval expires after five minutes; activity never extends that approval's own expiry. Existing scheduled turn, tool-call and response-size budgets also remain in force.
+Daemon chat and scheduled inference runs stop after five minutes without a model message update or tool execution event. Streaming text, thinking, tool arguments and tool start, update or completion events refresh this inactivity deadline. An absolute six-hour limit still stops a run that keeps producing events. A tool approval expires after five minutes; activity never extends that approval's own expiry, and the inactivity deadline is held while an approval card is pending so an unanswered card blocks the tool and resumes the turn instead of stopping the whole run. Existing scheduled turn, tool-call and response-size budgets also remain in force.
 
 ## Bots
 

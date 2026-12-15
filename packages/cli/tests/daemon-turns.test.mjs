@@ -247,16 +247,25 @@ function ownerFor(documentId = "owner") {
   };
 }
 
-/** An owner that approves every `chat:approval` card for the fixture's daemon. */
+/** An owner that approves every memory `chat:approval` card for the fixture's daemon. */
 function approvingOwnerFor(daemon, documentId = "owner") {
   const owner = ownerFor(documentId);
   const send = owner.send.bind(owner);
   owner.send = (channel, value) => {
     send(channel, value);
-    if (channel === "chat:approval")
+    if (
+      channel === "chat:approval" &&
+      (value.toolName === "remember_fact" || value.toolName === "forget_fact")
+    )
       daemon.llmClient.approve(value.approvalId, "allow", documentId);
   };
   return owner;
+}
+
+/** Waits with a deadline for an owner's next approval card instead of hanging forever. */
+async function approvalFrom(owner, label) {
+  await until(() => owner.of("chat:approval").length > 0, label);
+  return owner.of("chat:approval").at(-1);
 }
 
 /** The ordinary ingress order: reserve, durably append the user message, settle, hand off. */
@@ -269,11 +278,13 @@ async function beginTurn(
     usageSource = "chat",
     text = "Hello",
     create = true,
+    turnId,
+    approvalsUnavailable = false,
   } = {},
 ) {
   if (create)
     await daemon.chatStore.create({ id: chatId, title: chatId, workspaceId: workspace.id });
-  const lease = daemon.llmClient.beginChatTurn(chatId, streamId, owner.documentId);
+  const lease = daemon.llmClient.beginChatTurn(chatId, turnId ?? streamId, owner.documentId);
   assert.ok(lease, "the turn was admitted");
   await daemon.chatStore.appendMessage(chatId, { role: "user", content: text });
   lease.settleAsyncWork();
@@ -287,7 +298,11 @@ async function beginTurn(
       messages: [{ role: "user", content: text }],
     },
     owner,
-    { usageSource },
+    {
+      usageSource,
+      ...(turnId ? { turnId } : {}),
+      ...(approvalsUnavailable ? { approvalsUnavailable: true } : {}),
+    },
   );
   return { lease, owner, streamId, started };
 }
@@ -2870,7 +2885,7 @@ test("relocating an active workspace behind a symlink mid-turn blocks tools and 
 
   steps.push(callTool("list_dir", { path: "." }), reply("Unreached"));
   const { owner } = await beginTurn({ daemon, workspace }, "mid-turn-relocate");
-  const approval = await owner.next("chat:approval");
+  const approval = await approvalFrom(owner, "list_dir approval");
 
   renameSync(wsDir, relocatedDir);
   symlinkSync(relocatedDir, wsDir);
@@ -3413,19 +3428,35 @@ test("remember_fact and forget_fact require explicit approval in full workspaces
     store,
   });
 
+  // 0. An earlier turn gives the chat a prior user message that must not be the anchor.
+  f.steps.push(reply("Hello."));
+  await beginTurn(f, "mem-approval", {
+    streamId: "stream-mem-0",
+    turnId: "turn-mem-0",
+    text: "Hello before memory.",
+  });
+  await f.daemon.llmClient.waitForChatIdle("mem-approval");
+  const earlierUser = (await f.daemon.chatStore.get("mem-approval"))?.messages.find(
+    (message) => message.role === "user",
+  );
+
   // 1. remember_fact waits for owner approval even in a "full" workspace.
   const factText = "Canary preference marker alpha-7391";
   const owner1 = ownerFor("remote-owner");
   f.steps.push(callTool("remember_fact", { fact: factText, alwaysOn: true }), reply("Saved."));
   await beginTurn(f, "mem-approval", {
     streamId: "stream-mem-1",
+    turnId: "turn-mem-1",
     text: "Remember my canary preference.",
     owner: owner1,
+    create: false,
   });
-  const rememberApproval = await owner1.next("chat:approval");
+  const rememberApproval = await approvalFrom(owner1, "remember_fact approval");
   assert.equal(rememberApproval.toolName, "remember_fact");
   assert.match(rememberApproval.summary, new RegExp(factText, "u"));
   assert.match(rememberApproval.summary, /Source: model_proposal:/u);
+  assert.match(rememberApproval.summary, /turn:turn-mem-1/u);
+  assert.equal(rememberApproval.streamId, "stream-mem-1");
   assert.deepEqual(
     await store.list(scope),
     [],
@@ -3436,7 +3467,9 @@ test("remember_fact and forget_fact require explicit approval in full workspaces
   await f.daemon.llmClient.waitForChatIdle("mem-approval");
 
   const storedChat = await f.daemon.chatStore.get("mem-approval");
-  const anchorUserMessage = storedChat?.messages.find((message) => message.role === "user");
+  const userMessages = storedChat?.messages.filter((message) => message.role === "user") ?? [];
+  const anchorUserMessage = userMessages.at(-1);
+  assert.ok(earlierUser && anchorUserMessage && earlierUser.id !== anchorUserMessage.id);
   const facts = await store.list(scope);
   assert.equal(facts.length, 1);
   assert.equal(facts[0].text, factText);
@@ -3444,23 +3477,46 @@ test("remember_fact and forget_fact require explicit approval in full workspaces
   assert.deepEqual(facts[0].provenance, {
     kind: "model_proposal",
     chatId: "mem-approval",
-    turnId: "stream-mem-1",
-    anchorMessageId: anchorUserMessage?.id,
+    turnId: "turn-mem-1",
+    anchorMessageId: anchorUserMessage.id,
   });
   const views = await workspaceMemoryFacts.list(f.workspace.id);
   assert.equal(views.length, 1);
   assert.equal(views[0].savedBy, "aiden");
 
-  // 2. forget_fact also waits for explicit approval; denying keeps the fact.
+  // 2. Denying remember_fact writes nothing and tells the model it was not approved.
+  const ownerDenied = ownerFor("remote-owner");
+  const deniedFact = "Canary preference marker denied-9002";
+  f.steps.push(callTool("remember_fact", { fact: deniedFact, alwaysOn: false }), reply("Okay."));
+  await beginTurn(f, "mem-approval", {
+    streamId: "stream-mem-deny",
+    turnId: "turn-mem-deny",
+    text: "Remember my denied canary preference.",
+    owner: ownerDenied,
+    create: false,
+  });
+  const deniedRemember = await approvalFrom(ownerDenied, "denied remember_fact approval");
+  assert.equal(deniedRemember.toolName, "remember_fact");
+  assert.equal(f.daemon.llmClient.approve(deniedRemember.approvalId, "deny", "remote-owner"), true);
+  await f.daemon.llmClient.waitForChatIdle("mem-approval");
+  assert.equal((await store.list(scope)).length, 1, "denied remember_fact writes nothing");
+  assert.equal(
+    (await store.list(scope)).some((fact) => fact.text === deniedFact),
+    false,
+  );
+  assert.match(JSON.stringify(f.requests.at(-1).messages), /Memory proposal was not approved\./u);
+
+  // 3. forget_fact also waits for explicit approval; denying keeps the fact.
   const owner2 = ownerFor("remote-owner");
   f.steps.push(callTool("forget_fact", { factId: facts[0].id }), reply("Kept."));
   await beginTurn(f, "mem-approval", {
     streamId: "stream-mem-2",
+    turnId: "turn-mem-2",
     text: "Forget my canary preference.",
     owner: owner2,
     create: false,
   });
-  const denyApproval = await owner2.next("chat:approval");
+  const denyApproval = await approvalFrom(owner2, "denied forget_fact approval");
   assert.equal(denyApproval.toolName, "forget_fact");
   assert.match(denyApproval.summary, new RegExp(`Forget exactly: “${factText}”`, "u"));
   assert.match(denyApproval.summary, new RegExp(`\\[memory:${facts[0].id}\\]`, "u"));
@@ -3468,20 +3524,64 @@ test("remember_fact and forget_fact require explicit approval in full workspaces
   await f.daemon.llmClient.waitForChatIdle("mem-approval");
   assert.equal((await store.list(scope)).length, 1, "denied forget_fact leaves the fact intact");
 
-  // 3. Approving forget_fact removes the fact.
+  // 4. Approving forget_fact removes the fact.
   const owner3 = ownerFor("remote-owner");
   f.steps.push(callTool("forget_fact", { factId: facts[0].id }), reply("Forgotten."));
   await beginTurn(f, "mem-approval", {
     streamId: "stream-mem-3",
+    turnId: "turn-mem-3",
     text: "Really forget my canary preference.",
     owner: owner3,
     create: false,
   });
-  const allowForget = await owner3.next("chat:approval");
+  const allowForget = await approvalFrom(owner3, "allowed forget_fact approval");
   assert.equal(allowForget.toolName, "forget_fact");
   assert.equal(f.daemon.llmClient.approveAsHost(allowForget.approvalId, "allow"), true);
   await f.daemon.llmClient.waitForChatIdle("mem-approval");
   assert.deepEqual(await store.list(scope), [], "approved forget_fact removes the fact");
+
+  // 5. A fact whose expiry passed is unavailable to forget_fact without an approval card.
+  const pastStore = new api.MemoryStore({
+    root: () => api.sharedMemoryRoot(f.dir),
+    now: () => 1_000,
+  });
+  let expiredFact;
+  try {
+    expiredFact = await pastStore.put({
+      scope,
+      text: "Canary expired fact beta-1042",
+      provenance: {
+        kind: "model_proposal",
+        chatId: "mem-approval",
+        turnId: "turn-old",
+        anchorMessageId: "anchor-old",
+      },
+      expiresAt: 2_000,
+    });
+  } finally {
+    await pastStore.close();
+  }
+  const ownerExpired = ownerFor("remote-owner");
+  f.steps.push(callTool("forget_fact", { factId: expiredFact.id }), reply("Expired."));
+  await beginTurn(f, "mem-approval", {
+    streamId: "stream-mem-expired",
+    turnId: "turn-mem-expired",
+    text: "Forget the expired canary preference.",
+    owner: ownerExpired,
+    create: false,
+  });
+  await f.daemon.llmClient.waitForChatIdle("mem-approval");
+  assert.deepEqual(
+    ownerExpired.of("chat:approval"),
+    [],
+    "an expired fact never raises an approval card",
+  );
+  assert.match(JSON.stringify(f.requests.at(-1).messages), /no longer available in this scope/u);
+  assert.equal(
+    (await store.list(scope)).some((fact) => fact.id === expiredFact.id),
+    true,
+    "the refused removal leaves the expired row untouched",
+  );
 });
 
 test(
@@ -3513,7 +3613,7 @@ test(
       text: "Remember I prefer concise replies.",
       owner,
     });
-    const approval = await owner.next("chat:approval");
+    const approval = await approvalFrom(owner, "hook memory approval");
     assert.equal(approval.toolName, "remember_fact");
     assert.match(approval.summary, /Remember exactly: “Prefers concise replies”/u);
     assert.match(approval.summary, /Confirm durable memory write\./u);
@@ -3521,6 +3621,38 @@ test(
     await f.daemon.llmClient.waitForChatIdle("mem-hook");
   },
 );
+
+test("a turn with no approval channel is recall-only and never waits on a memory approval", async (t) => {
+  const f = await fixture(t, { access: "full" });
+  const store = new api.MemoryStore({ root: () => api.sharedMemoryRoot(f.dir) });
+  t.after(() => store.close());
+  const owner = ownerFor("no-approver-owner");
+  f.steps.push(
+    callTool("remember_fact", { fact: "Never written without an approver", alwaysOn: true }),
+    reply("Memory is read-only here."),
+  );
+  await beginTurn(f, "no-approver", {
+    streamId: "stream-no-approver",
+    turnId: "turn-no-approver",
+    text: "Remember this without an approver.",
+    owner,
+    approvalsUnavailable: true,
+  });
+  await until(
+    () => !f.daemon.llmClient.isChatBusy("no-approver"),
+    "the no-approver turn to settle without an approval card",
+  );
+  assert.deepEqual(owner.of("chat:approval"), [], "no approval card is raised");
+  const toolNames = f.requests[0].tools.map((tool) => tool.function.name);
+  assert.ok(toolNames.includes("recall_memory"), toolNames.join());
+  assert.equal(toolNames.includes("remember_fact"), false, toolNames.join());
+  assert.equal(toolNames.includes("forget_fact"), false, toolNames.join());
+  assert.deepEqual(
+    await store.list({ kind: "workspace", id: api.workspaceScopeId(f.dir) }),
+    [],
+    "no memory fact is written",
+  );
+});
 
 test("a chat without a user anchor message stays recall-only (omits remember_fact and forget_fact)", async (t) => {
   const f = await fixture(t, { access: "full" });

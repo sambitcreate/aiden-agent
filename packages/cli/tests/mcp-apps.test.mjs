@@ -528,7 +528,7 @@ test("the Claude Code and Codex commands keep the token out of their config file
   assert.equal(blocked.split(token).length - 1, 1, "the token is shown once");
 });
 
-test("supervised /mcp remember_fact in a full workspace waits for approval and persists model_proposal provenance", async (t) => {
+test("supervised /mcp turns in a full workspace are recall-only for memory and never wait on an approval", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "aiden-mcp-memory-approval-"));
   const workspaceDir = join(dir, "project");
   mkdirSync(workspaceDir, { recursive: true });
@@ -539,6 +539,7 @@ test("supervised /mcp remember_fact in a full workspace waits for approval and p
     else process.env.AIDEN_CLI_ENTRY = originalEntry;
   });
   const factText = "Canary preference marker alpha-7391";
+  const requests = [];
   const steps = [
     (response) => {
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -584,7 +585,11 @@ test("supervised /mcp remember_fact in a full workspace waits for approval and p
           id: "x",
           object: "chat.completion.chunk",
           choices: [
-            { index: 0, delta: { role: "assistant", content: "Saved." }, finish_reason: null },
+            {
+              index: 0,
+              delta: { role: "assistant", content: "Memory is read-only for app turns." },
+              finish_reason: null,
+            },
           ],
         })}\n\n`,
       );
@@ -599,8 +604,9 @@ test("supervised /mcp remember_fact in a full workspace waits for approval and p
     },
   ];
   const provider = createServer(async (request, response) => {
-    request.resume();
-    await once(request, "end");
+    let body = "";
+    for await (const part of request) body += part;
+    requests.push(JSON.parse(body));
     const step = steps.shift();
     if (!step) {
       response.writeHead(500);
@@ -646,7 +652,7 @@ test("supervised /mcp remember_fact in a full workspace waits for approval and p
   const workspace = await api.workspaceCommand(dir, ["add", workspaceDir]);
   await api.workspaceCommand(dir, ["access", workspace.id, "full"]);
   daemon = api.createDaemonChats(dir);
-  scheduler = api.createCliScheduler(dir, daemon);
+  scheduler = api.createCliScheduler(dir);
   remote = await api.createCliRemote(dir, daemon, scheduler, {
     port: 49382,
     mcpPort: 0,
@@ -669,24 +675,11 @@ test("supervised /mcp remember_fact in a full workspace waits for approval and p
     providerId: "cli-test",
     modelId: "test",
   });
-  const waiting = await callTool(url, app.token, "aiden_chat_wait", {
+  let finished = await callTool(url, app.token, "aiden_chat_wait", {
     chatId: started.chatId,
     runId: started.runId,
     timeoutSeconds: 10,
   });
-  assert.equal(waiting.state, "waiting_for_approval", JSON.stringify(waiting));
-  assert.deepEqual(
-    await store.list(scope),
-    [],
-    "MemoryStore must remain empty while waiting for approval",
-  );
-
-  const pendingApprovalId = daemon.runs.list().find((entry) => entry.runId === started.runId)
-    ?.pendingApprovalIds[0];
-  assert.ok(pendingApprovalId, "expected pending approval in host run registry");
-  assert.equal(daemon.llmClient.approveAsHost(pendingApprovalId, "allow"), true);
-
-  let finished = { state: "running" };
   for (let attempt = 0; attempt < 6 && finished.state === "running"; attempt += 1) {
     finished = await callTool(url, app.token, "aiden_chat_wait", {
       chatId: started.chatId,
@@ -695,12 +688,14 @@ test("supervised /mcp remember_fact in a full workspace waits for approval and p
     });
   }
   assert.equal(finished.state, "done", JSON.stringify(finished));
-
-  const facts = await store.list(scope);
-  assert.equal(facts.length, 1);
-  assert.equal(facts[0].text, factText);
-  assert.equal(facts[0].provenance.kind, "model_proposal");
-  const views = await workspaceMemoryFacts.list(workspace.id);
-  assert.equal(views.length, 1);
-  assert.equal(views[0].savedBy, "aiden");
+  assert.ok(requests.length >= 1, "the provider was called");
+  const offeredTools = requests[0].tools.map((tool) => tool.function.name);
+  assert.ok(offeredTools.includes("recall_memory"), offeredTools.join());
+  assert.equal(offeredTools.includes("remember_fact"), false, offeredTools.join());
+  assert.equal(offeredTools.includes("forget_fact"), false, offeredTools.join());
+  const pending =
+    daemon.runs.list().find((entry) => entry.runId === started.runId)?.pendingApprovalIds ?? [];
+  assert.deepEqual(pending, [], "an app turn never leaves a memory approval pending");
+  assert.deepEqual(await store.list(scope), [], "an app turn never writes memory");
+  assert.deepEqual(await workspaceMemoryFacts.list(workspace.id), []);
 });
