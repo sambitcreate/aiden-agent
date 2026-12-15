@@ -45,6 +45,7 @@ object AidenBotAvatarMemoryCache {
 fun AidenBotCanonicalAvatarView(
     avatar: AidenBotAvatar,
     botId: String,
+    modifier: Modifier = Modifier,
     coordinator: AidenRemoteCoordinator? = null,
     client: AidenRemoteClient? = null,
     botCache: AidenBotCache? = null,
@@ -52,7 +53,6 @@ fun AidenBotCanonicalAvatarView(
     size: Dp = 48.dp,
     /** The Bot is working: its sprite moves, or a badge on its photo says so (R8, R19). */
     working: Boolean = false,
-    modifier: Modifier = Modifier,
     /** What the Bot is doing, for the Bot chat header and running Bot cards; see [AidenBotSemanticAvatarView]. */
     state: AidenBotAvatarState? = null
 ) {
