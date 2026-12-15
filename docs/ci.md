@@ -90,9 +90,13 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   `build/native/`) to feed the macOS `e2e` shards, saving a `macos-26` slot on
   desktop pull requests without macOS-only E2E specs. `verify` runs diagnostics,
   branding, the foreground file-tools Electron smoke,
-  `test:subagent-worker-smoke:run`, and production-profile diagnostics against
-  the restored bundle; the model-catalog suite runs in its own Ubuntu `catalog`
-  job.
+  `test:subagent-worker-smoke:run`, `test:workflow-script-worker-smoke:run`
+  (locally `npm run test:workflow-script-worker-smoke` builds
+  `build/main/workflow-script-host.cjs` and runs the Node 22 `--permission`
+  sandbox smoke; `packages/cli/Dockerfile` and `server-bundle.yml` also run it
+  against `packages/cli/dist/app/workflow-script-host.cjs`), and
+  production-profile diagnostics against the restored bundle; the model-catalog
+  suite runs in its own Ubuntu `catalog` job, in `npm test`, and in `release.yml`.
 - Workflows cache toolchain downloads with 40-character SHA-pinned actions:
   `@electron/get` (`~/.cache/electron` and `~/Library/Caches/electron`) before
   every root `npm ci` that runs `electron/install.js` (isolating `fedora:44`
@@ -133,7 +137,22 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   asserts less off macOS, plus the native helper suites, terminal coverage and
   Rust checks. Main runs all four lanes on macOS, so a macOS-only regression in a
   file that stayed in an Ubuntu lane is caught at merge rather than on its PR.
-  When you add a test that only does its work on macOS, put its file in `macos`.
+  When you add a test that only does its work on macOS, put its file in `macos`:
+  `validateRegistry()` and `npm run test:ci-policy` fail closed if any file in
+  `core-git`, `runtime-subagents`, or `renderer-other` skips off `darwin`,
+  skips on case-sensitive filesystems (`caseInsensitive`), or puts Darwin-only
+  assertions inside an `if (process.platform === "darwin")` branch; a bare
+  runtime comparison that renders the same assertion on both platforms (for
+  example `process.platform === "darwin" ? "Mac" : "computer"`) is reported by
+  `unitTestHasDarwinPlatformBranch()` but is not Darwin-divergent by itself.
+  The rule is file-granular, so a file that also has Linux-only assertions must
+  either keep those cases in a Linux lane (split the Darwin cases into a
+  separate `*-darwin.test.ts` file) or also run on Linux through a
+  linux-platform `workflowScripts` entry; `validateRegistry()` fails closed if
+  a `macos`-lane file with a Linux-only branch has no Linux run. Deliberate
+  exceptions belong in `darwinDivergentUnitAllowlist` with a `file` and
+  `reason`; entries are validated and fail closed when missing, duplicated,
+  outside a non-macos lane, or no longer Darwin-divergent.
 - Every ordinary file in
   the `pretest:serial`/`test:serial` graph belongs to exactly one lane. New files
   require explicit assignment; unknown shell commands, environment changes, test
@@ -143,11 +162,19 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   dependency-free before `npm ci`, while `validateRegistry()` runs static
   multi-ecosystem manifest discovery on Ubuntu in `jobs.policy` without requiring
   macOS runners or Xcode:
-  - **JS/TS test files and root scripts**: every `*.test.*` file under `main/`,
-    `renderer/` and `scripts/` must be reachable from the serial graph, from a
-    `workflowScripts` entry (npm scripts executed unconditionally in a blocking
-    workflow job and step whose `continue-on-error` is absent or statically
-    `false`), or from the `manual` allowlist with a reason; every root
+  - **JS/TS test files, smoke scripts, and root scripts**: every `*.test.*` file
+    and standalone `*-smoke.(cjs|mjs|js|ts|tsx)` script under `main/`,
+    `renderer/` and `scripts/` (outside `fixtures/` and `node_modules/`) must be
+    reachable from the serial graph, from a `workflowScripts` entry (npm scripts
+    executed unconditionally in a blocking workflow job and step whose
+    `continue-on-error` is absent or statically `false`, annotated with
+    `platforms` and `areas` verified against parsed workflow `runs-on` and `if`
+    gates and limited to known change areas plus `mac-e2e` and `release`), or
+    from the `manual` allowlist with a reason; every Darwin-divergent unit test
+    file must belong to `lanes.macos` unless listed in
+    `darwinDivergentUnitAllowlist` with a reason; every file covered only by
+    Linux-gated `workflowScripts` must avoid `darwin` platform branches and
+    appear in `linuxOnlyTestFiles` with a reason; every root
     `package.json` `test:*` script and `build:native` must be covered by the
     serial graph, `workflowScripts`, a covered local alias, or `manualScripts`.
   - **Swift packages (`native/*/Package.swift`)**: every `.target`,
@@ -175,10 +202,11 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     keyless bundle (`npm run cli:build`) and running
     `npm --prefix packages/cli test` without `AIDEN_POSTHOG_PROJECT_KEY` before
     `npm run cli:dist` and `npm pack ./packages/cli`.
-    Every allowlist (`manual`, `manualScripts`, `manualSwiftTargets`,
-    `manualIosUiTests`) fails closed on stale entries whenever CI begins executing
-    a previously manual target. Prerequisite and preserved ids must be unique, so
-    the runner schedules each build once.
+    Every allowlist (`manual`, `manualScripts`, `linuxOnlyTestFiles`,
+    `darwinDivergentUnitAllowlist`, `manualSwiftTargets`, `manualIosUiTests`)
+    fails closed on stale entries whenever CI begins executing a previously
+    manual, Linux-only, or Darwin-divergent target. Prerequisite and preserved
+    ids must be unique, so the runner schedules each build once.
 - `npm test` runs `scripts/run-ci-tests.mjs --parallel`: the prerequisites
   concurrently, then the four lanes concurrently with prefixed output (sharing
   one machine-sized pool of Node test workers), then the preserved commands.
