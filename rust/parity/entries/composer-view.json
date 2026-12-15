@@ -81,22 +81,17 @@
     "rust": [
       "rust/features/approvals/tests/parity/chat_approval_card.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "a Bot's card names the Bot, keeps its own Always, and notes how often it was allowed",
-        "reason": "Bot approvals arrive with Bots (v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "while Aiden Live is on an approval, the card says whether to speak or tap",
-        "reason": "Aiden Live arrives in v0.5",
-        "milestone": "v0.5"
-      }
-    ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "12a738e80675e3e20767cb24e142c8de86d82c1536b4e2256cae40d2ce76b633"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "a Bot's card names the Bot, keeps its own Always, and notes how often it was allowed",
+        "milestone": "v0.5",
+        "reason": "Review-H2B 2026-12-15: the card itself renders this and the feature test passes (features/approvals/tests/parity/chat_approval_card.rs), but the desktop app has no Bot chat that could show it. Drop this once the Bot chat lands."
+      }
+    ]
   },
   {
     "ts": "renderer/components/composer-attachments-mounted.test.tsx",
@@ -109,11 +104,6 @@
       "rust/features/composer/tests/parity/composer_attachments_mounted.rs"
     ],
     "excludedCases": [
-      {
-        "title": "with Let Live use the open chat off, the composer and Send are the user's alone",
-        "reason": "Aiden Live arrives in v0.5",
-        "milestone": "v0.5"
-      },
       {
         "title": "queued design comments go with the next send as a text block and their pictures, then leave the tray",
         "reason": "design comments, element chips and Design elements.txt belong to design mode (v0.6)",

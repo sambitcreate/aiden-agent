@@ -183,3 +183,49 @@ fn a_subagents_card_is_counted_as_the_subagents() {
         &json!({"kind": "subagent", "mode": "ask", "chat": "subagent"}),
     );
 }
+
+/// rust-only: on the Bot surface an Always counts as the Bot's allow list, and a decision the host
+/// marks as not the person's is not counted. `BotApprovals` does not report card events yet, so the TS
+/// case that drives it stays excluded.
+#[test]
+fn the_bot_surface_counts_always_as_the_bots_allow_list_and_skips_a_host_decision() {
+    let events: Arc<Mutex<Vec<Event>>> = Arc::new(Mutex::new(Vec::new()));
+    let reported = events.clone();
+    let analytics = Arc::new(ApprovalCardAnalytics::new(
+        ApprovalAnalyticsSource { surface: "bot", mode: Arc::new(|_| ApprovalMode::Bot) },
+        Arc::new(move |event: &Event| reported.lock().unwrap().push(event.clone())),
+    ));
+    let coordinator = ToolApprovalCoordinator::new(Box::new(|_| Ok(())), None, None, Some(analytics));
+
+    let bot_request = |wait_id: &str| ApprovalRequest {
+        stream_id: "bot:b1".into(),
+        approval_id: Some(wait_id.into()),
+        tool_call_id: format!("call-{wait_id}"),
+        tool_name: "send_email".into(),
+        summary: "Send email".into(),
+        scopes: Some(vec![
+            aiden_shared::tool_approval_scope::ToolApprovalScope::Once,
+            aiden_shared::tool_approval_scope::ToolApprovalScope::Always,
+        ]),
+        ..Default::default()
+    };
+
+    let always = coordinator.request(bot_request("w1"), None, None);
+    assert!(coordinator.decide_as_host("w1", true, decide_payload("always"), true));
+    assert_eq!(always.wait(), ApprovalOutcome::Allowed);
+
+    let expired = coordinator.request(bot_request("w2"), None, None);
+    // An expiry settles as Denied with by_person = false, so it is not counted as the person's answer.
+    assert!(coordinator.decide_as_host("w2", false, None, false));
+    assert_eq!(expired.wait(), ApprovalOutcome::Denied);
+
+    let events = events.lock().unwrap();
+    aiden_testkit::assert_json_eq(
+        &events_json(&events),
+        &json!([
+            {"event": "approval_shown", "props": {"kind": "tool", "mode": "bot", "chat": "bot"}},
+            {"event": "approval_answered", "props": {"kind": "tool", "mode": "bot", "chat": "bot", "scope": "bot"}},
+            {"event": "approval_shown", "props": {"kind": "tool", "mode": "bot", "chat": "bot"}},
+        ]),
+    );
+}

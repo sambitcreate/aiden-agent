@@ -3,14 +3,15 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::android_device_feature_actions::{
-    ANDROID_TEXT_CHUNK_BYTES, AndroidEraseDeps, android_pull_command, android_recording_remote_path,
-    android_remove_remote_file_command, android_screenrecord_command, android_stop_screenrecord_command,
-    chunk_device_text, erase_android_emulator,
+    ANDROID_SCREENRECORD_LIMIT_S, ANDROID_TEXT_CHUNK_BYTES, AndroidEraseDeps, android_pull_command,
+    android_recording_remote_path, android_remove_remote_file_command, android_screenrecord_command,
+    android_stop_screenrecord_command, chunk_device_text, erase_android_emulator,
 };
 use crate::device_actions::{
-    DeviceActionUnavailableError, DeviceCommandOptions, DeviceCommandRunner, DeviceErasePhase,
+    DeviceActionCommand, DeviceActionUnavailableError, DeviceCommandOptions, DeviceCommandRunner, DeviceErasePhase,
     device_record_video_command, erase_device, read_device_clipboard, write_device_clipboard,
 };
 use crate::device_recording::{DeviceRecorder, DeviceRecorderDeps, DeviceRecordingRemote, DeviceRecordingStart};
@@ -44,6 +45,17 @@ pub struct ResolvedLocalTarget {
     pub env: Option<std::collections::HashMap<String, String>>,
 }
 
+/// A cloneable runner for asynchronous device work (an Android recording's stop, pull and
+/// cleanup run after the service call that started it has returned).
+pub trait FeatureCommandRunner: Send + Sync {
+    fn run(
+        &self,
+        command: &str,
+        args: &[String],
+        options: &DeviceCommandOptions,
+    ) -> Result<crate::device_actions::DeviceCommandResult, String>;
+}
+
 pub trait DeviceFeatureServicePort {
     fn local_target(&mut self, host_id: &str, device_id: &str, booted: bool) -> Result<ResolvedLocalTarget, String>;
     fn refresh_local(&mut self) -> Result<(), String>;
@@ -51,6 +63,92 @@ pub trait DeviceFeatureServicePort {
     fn screenshot(&mut self, host_id: &str, device_id: &str) -> Result<Vec<u8>, String>;
     fn shutdown_local(&mut self, host_id: &str, device_id: &str) -> Result<(), String>;
     fn runner(&mut self) -> &mut dyn DeviceCommandRunner;
+    /// The same command surface as [`Self::runner`], shared with the recording remote.
+    fn shared_runner(&self) -> Option<std::sync::Arc<dyn FeatureCommandRunner>> {
+        None
+    }
+}
+
+/// Runs feature commands through the local device host, with its environment and cancellation.
+pub struct HostFeatureRunner(pub Arc<dyn crate::device_runtime::LocalDeviceHostPort>);
+
+impl FeatureCommandRunner for HostFeatureRunner {
+    fn run(
+        &self,
+        command: &str,
+        args: &[String],
+        options: &DeviceCommandOptions,
+    ) -> Result<crate::device_actions::DeviceCommandResult, String> {
+        self.0.run_with(command, args, options)
+    }
+}
+
+const ADB_RECORDING_STEP_TIMEOUT_MS: u64 = 15_000;
+const ADB_PULL_TIMEOUT_MS: u64 = 120_000;
+
+/// `adb shell screenrecord` writes on the emulator; this stops it there, pulls it here, and deletes
+/// it there (`androidRecording`).
+struct AndroidRecordingRemote {
+    runner: Arc<dyn FeatureCommandRunner>,
+    serial: String,
+    /// Set when the recorder builds the command, before anything else can run.
+    remote_path: Arc<Mutex<Option<String>>>,
+}
+
+impl AndroidRecordingRemote {
+    fn step(&self, timeout_ms: u64, command: impl FnOnce(&str, &str) -> DeviceActionCommand) -> Result<bool, String> {
+        let path = self.remote_path.lock().ok().and_then(|path| path.clone());
+        let path = path.ok_or_else(|| "The recording never started.".to_string())?;
+        let command = command(&self.serial, &path);
+        let options = DeviceCommandOptions { timeout_ms: Some(timeout_ms), ..Default::default() };
+        self.runner.run(&command.command, &command.args, &options).map(|result| result.code == 0)
+    }
+}
+
+impl DeviceRecordingRemote for AndroidRecordingRemote {
+    fn stop(&mut self) -> Result<(), String> {
+        // An unreached device never stopped its recorder, so its file may still be unfinished.
+        match self.step(ADB_RECORDING_STEP_TIMEOUT_MS, android_stop_screenrecord_command) {
+            Ok(true) => Ok(()),
+            _ => Err("The emulator's recorder could not be stopped.".to_string()),
+        }
+    }
+
+    fn collect(&mut self, local_file: &Path) -> Result<(), String> {
+        let file = local_file.to_string_lossy().to_string();
+        match self.step(ADB_PULL_TIMEOUT_MS, |serial, path| android_pull_command(serial, path, &file)) {
+            Ok(true) => Ok(()),
+            _ => Err("The recording could not be copied from the emulator.".to_string()),
+        }
+    }
+
+    fn cleanup(&mut self) -> Result<(), String> {
+        // A recorder still running (its local adb was killed) stops before its file goes.
+        drop(self.step(ADB_RECORDING_STEP_TIMEOUT_MS, android_stop_screenrecord_command));
+        self.step(ADB_RECORDING_STEP_TIMEOUT_MS, android_remove_remote_file_command).map(|_| ())
+    }
+}
+
+/// A recording's command builder: the local file and the recording's id.
+pub type RecordingCommand = Box<dyn FnOnce(&Path, &str) -> DeviceActionCommand>;
+
+/// An emulator recording: the command that records into a file on the emulator, and the remote that
+/// stops, pulls and deletes that file.
+pub(crate) fn android_recording(
+    runner: Arc<dyn FeatureCommandRunner>,
+    serial: &str,
+) -> (RecordingCommand, Box<dyn DeviceRecordingRemote>) {
+    let remote_path = Arc::new(Mutex::new(None));
+    let remote = AndroidRecordingRemote { runner, serial: serial.to_string(), remote_path: Arc::clone(&remote_path) };
+    let serial = serial.to_string();
+    let command = Box::new(move |_file: &Path, id: &str| {
+        let path = android_recording_remote_path(id).unwrap_or_else(|_| "/sdcard/aiden-rec.mp4".to_string());
+        if let Ok(mut slot) = remote_path.lock() {
+            *slot = Some(path.clone());
+        }
+        android_screenrecord_command(&serial, &path, ANDROID_SCREENRECORD_LIMIT_S)
+    });
+    (command, Box::new(remote))
 }
 
 pub struct DeviceFeatures<S, R, C, F, H>
@@ -215,32 +313,30 @@ where
         Ok(bytes)
     }
 
-    #[allow(clippy::type_complexity)]
     pub fn start_recording(
         &mut self,
         chat_id: &str,
         target: &DeviceFeatureTarget,
-        android_remote_factory: Option<Box<dyn FnOnce(&str, &str) -> Box<dyn DeviceRecordingRemote>>>,
     ) -> Result<DeviceRecordingInfo, String> {
         let resolved = self.resolve(target, true)?;
         let device_id = resolved.device.id.clone();
         let platform = resolved.device.platform;
         if platform == DevicePlatform::Android {
-            let serial = device_id.clone();
-            let remote = android_remote_factory.map(|f| f(&serial, &device_id));
+            // Without a way to stop, pull and delete the emulator's file there is no recording to save.
+            let runner = self
+                .service
+                .shared_runner()
+                .ok_or_else(|| "This emulator cannot be recorded right now.".to_string())?;
+            let (command, remote) = android_recording(runner, &device_id);
             return self.recorder.start(DeviceRecordingStart {
                 chat_id: chat_id.to_string(),
                 platform,
                 host_id: target.host_id.clone(),
-                device_id: device_id.clone(),
-                command: Box::new(move |_file, id| {
-                    let remote_path =
-                        android_recording_remote_path(id).unwrap_or_else(|_| format!("/sdcard/aiden-rec-{id}.mp4"));
-                    android_screenrecord_command(&serial, &remote_path, 180)
-                }),
+                device_id,
+                command,
                 env: resolved.env,
                 max_duration_ms: Some(ANDROID_RECORDING_MAX_MS),
-                remote,
+                remote: Some(remote),
             });
         }
         let udid = device_id.clone();
@@ -261,6 +357,16 @@ where
 
     pub fn stop_recording(&mut self, id: &str) -> Result<DeviceRecordingInfo, String> {
         self.recorder.stop(id, DeviceRecordingStopReason::User)
+    }
+
+    /// All known recordings, newest last.
+    pub fn recordings(&self) -> Vec<DeviceRecordingInfo> {
+        self.recorder.list()
+    }
+
+    /// Notifies a subscriber whenever recordings change (IPC `devices:recordings`).
+    pub fn on_recordings(&mut self, listener: impl FnMut(&[DeviceRecordingInfo]) + 'static) {
+        self.recorder.on_change(listener);
     }
 
     pub fn save_recording(
@@ -351,6 +457,11 @@ where
         }
         self.recorder.discard_where(|_| true);
     }
+
+    /// Stops and deletes every recording (app quit).
+    pub fn stop(&mut self) {
+        self.stop_all(false);
+    }
 }
 
 /// Helper to build the three adb commands for an Android recording remote lifecycle.
@@ -373,6 +484,3 @@ pub fn android_recording_commands(
         android_remove_remote_file_command(serial, &remote),
     ))
 }
-
-#[allow(dead_code)]
-fn _use_opts(_: &DeviceCommandOptions) {}

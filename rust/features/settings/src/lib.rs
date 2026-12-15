@@ -16,6 +16,7 @@ pub mod app_controls;
 pub mod appearance;
 pub mod approval_rules;
 pub mod approvals;
+pub mod bot_bubbles;
 pub mod bot_computers;
 pub mod computer_use;
 pub mod fake;
@@ -31,6 +32,7 @@ pub mod shell;
 pub mod shortcuts;
 pub mod skills;
 pub mod subagents;
+pub mod telegram;
 // NOTE(S-final3): the sidebar update banner.
 pub mod update_banner;
 pub mod web_search;

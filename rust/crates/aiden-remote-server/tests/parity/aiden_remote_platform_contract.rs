@@ -82,8 +82,12 @@ async fn remote_runtime_keeps_linux_lifecycle_and_bot_route_gates_explicit() {
 
     // Bot routes stay closed while the host does not support Bots, and no Bot capability or
     // feature is advertised to a phone.
-    let app =
-        App::new(Options { capabilities: vec!["chat:read", "chat:write", "server:read"], ..Options::default() }).await;
+    let app = App::new(Options {
+        capabilities: vec!["bot:read", "chat:read", "chat:write", "server:read"],
+        accepts_bot: true,
+        ..Options::default()
+    })
+    .await;
     let bots = app.get("/bots").await;
     assert_eq!(bots.status, 404);
     assert_eq!(

@@ -113,34 +113,35 @@ async fn live_startup_times_out_missing_setup_and_closes_a_session_that_resolves
 /// ts: owner invalidation can synchronously cancel a newly connected published session
 #[test]
 fn owner_invalidation_can_synchronously_cancel_a_newly_connected_published_session() {
+    use aiden_live::gemini_live::transcription_core::{InvalidatableOwner, SharedBindingRecord};
     use std::sync::atomic::{AtomicBool, Ordering};
-    let published = AtomicBool::new(false);
-    let cancelled = std::sync::Arc::new(AtomicBool::new(false));
-    let published_flag = &published;
-    let cancelled_clone = std::sync::Arc::clone(&cancelled);
     struct Owner<'a> {
         published: &'a AtomicBool,
+        cancelled: std::sync::Arc<AtomicBool>,
     }
-    impl<'a> aiden_live::gemini_live::transcription_core::InvalidatableOwner for Owner<'a> {
+    impl InvalidatableOwner for Owner<'_> {
         fn is_destroyed(&self) -> bool {
             true
         }
         fn on_invalidated(&self, listener: Box<dyn FnOnce() + Send>) -> Box<dyn FnOnce() + Send> {
             assert!(self.published.load(Ordering::SeqCst), "session must be discoverable before subscribing");
             listener();
+            assert!(self.cancelled.load(Ordering::SeqCst), "invalidation must cancel synchronously");
             Box::new(|| {})
         }
     }
-    let owner = Owner { published: published_flag };
-    let record = aiden_live::gemini_live::transcription_core::OwnerBindingRecord::default();
-    let (_, bound) = bind_owner_invalidation(
-        record,
-        &owner,
-        || {
-            published_flag.store(true, Ordering::SeqCst);
-        },
-        || {
-            cancelled_clone.store(true, Ordering::SeqCst);
+    let published = AtomicBool::new(false);
+    let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+    let cancel = std::sync::Arc::clone(&cancelled);
+    let record = SharedBindingRecord::default();
+    let settled = std::sync::Arc::clone(&record);
+    let bound = bind_owner_invalidation(
+        &record,
+        &Owner { published: &published, cancelled: std::sync::Arc::clone(&cancelled) },
+        || published.store(true, Ordering::SeqCst),
+        move || {
+            settled.lock().unwrap().settled = true;
+            cancel.store(true, Ordering::SeqCst);
         },
     );
     assert!(!bound);

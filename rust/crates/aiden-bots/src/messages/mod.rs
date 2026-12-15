@@ -7,7 +7,6 @@ pub mod courier;
 pub mod framing;
 pub mod ledger;
 pub mod lifecycle;
-pub mod real_courier;
 pub mod roster;
 pub mod sessions;
 pub mod shared;

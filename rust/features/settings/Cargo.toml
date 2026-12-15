@@ -30,11 +30,15 @@ aiden-settings-core.workspace = true
 aiden-computer-use.workspace = true
 aiden-peer.workspace = true
 aiden-bot-computers.workspace = true
+aiden-telegram.workspace = true
 qrcode.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true
 image.workspace = true
+aiden-feature-live.workspace = true
+aiden-feature-scheduled.workspace = true
+aiden-schedule.workspace = true
 aiden-shell.workspace = true
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true

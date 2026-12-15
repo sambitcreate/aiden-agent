@@ -43,7 +43,12 @@ pub struct RoutineOriginEvent {
 }
 
 /// Extract the routine task id from a `routine:<taskId>:<suffix>` request id.
+/// A turn reporting that a Bot's started chats ended (`routine:chatdone:…`) runs like a routine
+/// but belongs to none, so it returns `None`.
 pub fn bot_routine_task_id_of(request_id: &str) -> Option<&str> {
+    if request_id.starts_with(crate::ingress::BOT_CHAT_ENDING_REQUEST_PREFIX) {
+        return None;
+    }
     let rest = request_id.strip_prefix("routine:")?;
     let (id, suffix) = rest.split_once(':')?;
     if id.is_empty() || suffix.is_empty() {

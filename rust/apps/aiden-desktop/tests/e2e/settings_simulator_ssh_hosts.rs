@@ -30,7 +30,7 @@ fn adds_validates_persists_and_removes_an_ssh_host_without_contacting_it() {
     fill_in_view(&mut app, "ssh-editor-target", "-oProxyCommand=touch /tmp/aiden-e2e");
     app.wait_until("the target error", |a| a.has_text_containing("not starting with a dash"));
     assert!(app.is_disabled("button", "Test connection"));
-    click_in_view(&mut app, "ssh-editor-save");
+    click_in_view(&mut app, "ssh-editor-confirm");
     app.pump();
     assert!(app.role("dialog", "Add SSH host").is_some(), "an invalid draft keeps the dialog open");
     assert!(backend.ssh_inspect_calls().is_empty());
@@ -40,7 +40,7 @@ fn adds_validates_persists_and_removes_an_ssh_host_without_contacting_it() {
     fill_in_view(&mut app, "ssh-editor-target", "me@build-mac.invalid");
     fill_in_view(&mut app, "ssh-editor-identity", "~/.ssh/build_mac");
     fill_in_view(&mut app, "ssh-editor-port", "2222");
-    click_in_view(&mut app, "ssh-editor-save");
+    click_in_view(&mut app, "ssh-editor-confirm");
     app.wait_until("the dialog to close", |a| a.role("dialog", "Add SSH host").is_none());
     let rows = app.h.state().devices.ssh_hosts.len();
     assert_eq!(rows, 1);
@@ -59,15 +59,27 @@ fn adds_validates_persists_and_removes_an_ssh_host_without_contacting_it() {
     assert_eq!(persisted[0].identity_file.as_deref(), Some("~/.ssh/build_mac"));
 
     // Saving an edit keeps what was not touched, the identity file included.
-    click_in_view(&mut app, &format!("ssh-edit-{host_id}"));
+    click_in_view(&mut app, &format!("ssh-more-{host_id}"));
+    app.wait_until("the Edit menuitem", |a| a.role("menuitem", "Edit…").is_some());
+    app.click_role("menuitem", "Edit…");
     app.wait_until("the Edit SSH host dialog", |a| a.role("dialog", "Edit SSH host").is_some());
-    click_in_view(&mut app, "ssh-editor-save");
+    click_in_view(&mut app, "ssh-editor-confirm");
     app.wait_until("the edit to save", |a| a.role("dialog", "Edit SSH host").is_none());
     assert_eq!(read_ssh_hosts(&app.h.state().devices.ssh_store_dir).hosts, persisted);
 
     // Test connection runs the probe without installing or saving anything.
-    click_in_view(&mut app, &format!("ssh-test-{host_id}"));
-    app.wait_until("the SSH probe", |a| a.h.state().devices.ui.ssh_editor.test_message.is_some());
+    click_in_view(&mut app, &format!("ssh-more-{host_id}"));
+    app.wait_until("the Test menuitem", |a| a.role("menuitem", "Test connection").is_some());
+    app.click_role("menuitem", "Test connection");
+    app.wait_until("the SSH probe", |a| {
+        a.h.state()
+            .devices
+            .ui
+            .ssh_editor
+            .checks
+            .get(&host_id)
+            .is_some_and(|check| !matches!(check, aiden_devices::shared::device_ssh_hosts::DeviceHostCheck::Pending))
+    });
     assert_eq!(backend.ssh_inspect_calls(), vec![host_id.clone()]);
 
     // Relaunching keeps the saved host, disconnected until asked.

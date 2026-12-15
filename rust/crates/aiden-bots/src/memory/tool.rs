@@ -318,10 +318,19 @@ pub fn bot_memory_allowed_with_peer(request_ids: &[Option<&str>], peer_ingress: 
 pub type TurnAllows = Arc<dyn Fn(&str, &[Option<&str>]) -> bool + Send + Sync>;
 
 /// `withBotMemoryIngress`: withhold memory writes and recall on Bot-message inputs.
+///
+/// Says nothing about a peer's turn: a host whose turn came from a peer uses
+/// [`with_bot_memory_ingress_for`].
 pub fn with_bot_memory_ingress(base: TurnAllows) -> TurnAllows {
+    with_bot_memory_ingress_for(base, false)
+}
+
+/// [`with_bot_memory_ingress`] for one execution, stating whether a peer started it. A peer turn's
+/// request ids need not say so themselves.
+pub fn with_bot_memory_ingress_for(base: TurnAllows, peer_ingress: bool) -> TurnAllows {
     Arc::new(move |name, request_ids| {
         if name == BOT_MEMORY_TOOL_NAME {
-            return bot_memory_allowed(request_ids);
+            return bot_memory_allowed_with_peer(request_ids, peer_ingress);
         }
         if name == "bot_recall"
             && (request_ids.is_empty() || request_ids.iter().any(|id| is_bot_message_request_id(*id)))

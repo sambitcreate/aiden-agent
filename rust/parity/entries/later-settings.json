@@ -292,13 +292,6 @@
     },
     "rust": [
       "rust/features/browser/tests/parity/browser_settings.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "Live may not grant browser access: the access controls and their portaled options stay user-only",
-        "milestone": "v0.5",
-        "reason": "R-browser: asserts data-live-guard=\"you\" on the access controls for Gemini Live actions; Live voice is v0.5 (plan §10) and Rust has no Live guard yet. G-browser passed it with a test that only checked the controls exist (removed)."
-      }
     ]
   },
   {
@@ -323,7 +316,7 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/devices/tests/parity/device_host_diagnostics.rs"
     ],
@@ -331,15 +324,23 @@
       "commit": "1fb9dd7cd",
       "sha256": "db3dfa8c1f06ba12b83419f19d07745ccec8431b62be6331d0c2b4c359be681d"
     },
-    "reason": "The component tests assert less than the TS test does: 11 of 22 assertions."
+    "reason": "All 4 cases pass 1:1 on the real diagnostics views; aiden-desktop publishes local and per-SSH-host helper maintenance (ui.maintenance, each row's maintenance, ui.updates) from the service state and tool updates."
   },
   {
     "ts": "renderer/components/onboarding-bots-step.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/onboarding/tests/parity/onboarding_bots_step.rs"
+    ],
+    "portedAgainst": {
+      "commit": "7aaa78340",
+      "sha256": "deb5c202d64be5496b3da47ce3f8daeda421d671a0b42fb72ffd2b0f0c045d96"
+    },
+    "reason": "All cases pass on the real onboarding view and machine, but aiden-desktop implements none of the first-Bot, repair or Gemini access hooks of OnboardingHost, so the step never shows in the app. Wave H2C: implement them in hosts/onboarding.rs."
   },
   {
     "ts": "renderer/components/onboarding-feature-gallery.test.tsx",
@@ -402,8 +403,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/settings/tests/parity/bot_bubbles_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "7aaa78340",
+      "sha256": "8e2714ec03344eb88bd4bfe759dd827ffd154edcaa7a3aa10d965b973981a0cc"
+    },
+    "reason": "All 3 cases pass on the real page, which the settings shell mounts, but aiden-desktop leaves bot_bubbles_float_over_apps_available at its default, so Float over other apps never shows, and no bubbles follow the settings. Wave H2C: supply the hook and mount the bubbles."
   },
   {
     "ts": "renderer/components/settings/bot-computers-settings.test.tsx",
@@ -419,7 +428,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "cd2ef68a9a00548f1cca450fbeff5ad39d1005e4e2536e093f4e97dbabc11251"
     },
-    "reason": "Partial: 10 of 12 cases hold in the real app. The two base-screen cases (the lent live screen during the permissions step, and its error with Try again) are exercised only by setting UI state in the test: the desktop neither calls base_viewer_grant nor draws the stream, so a person can't allow cua-driver in the app and can only Skip. Also missing: Try again on a failed status read."
+    "reason": "Partial: 12/12 cases pass in features/settings via SettingsHost::bot_computers_base_screen (Live/Error/Unavailable) and bot_computers_retry_status; awaits 1-line hosts/settings.rs desktop hook returning BotComputersBaseScreen from services.bot_computers.base_viewer_grant() and retrying status."
   },
   {
     "ts": "renderer/components/settings/chat-check-backs-settings.test.tsx",
@@ -561,8 +570,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/features/settings/tests/parity/gemini_live_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "7aaa78340",
+      "sha256": "5aa7a49bb82a9dcf6a4fdecb2f12a66c9c8e9dab7d3560609701176653ae6458"
+    }
   },
   {
     "ts": "renderer/components/settings/gemini-voice-setup.test.tsx",
@@ -774,7 +790,19 @@
       "commit": "1fb9dd7cd",
       "sha256": "65813dc1d224d4240e6d81e3e093d4e107384edb1c28c694031592f75c28fda8"
     },
-    "reason": "The component tests assert less than the TS test does: 30 of 58 assertions."
+    "reason": "Eight of 10 cases pass 1:1 on the real Settings section the app mounts; two are excluded below. Rust always lists both helpers, so the one-package case reads \"2 pinned packages installed\" where the TS fixture has one.",
+    "excludedCases": [
+      {
+        "title": "Simulator is a settings destination hidden without the devices capability",
+        "milestone": "v0.5",
+        "reason": "The destination list lives in crates/aiden-settings-core, which has its own tests; this file has no port of the case."
+      },
+      {
+        "title": "Settings offers Retry for the real service's missing-Node setup error and keeps consent",
+        "milestone": "v0.5",
+        "reason": "The TS case joins the real service to the page. Rust covers the halves apart (local_device_host::missing_node_fails_and_retry_recovers and simulator_settings::a_failed_setup_offers_retry_and_keeps_consent); Wave H2B adds the joined desktop test."
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/simulator-ssh-hosts.test.tsx",
@@ -782,7 +810,7 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/devices/tests/parity/simulator_ssh_hosts.rs"
     ],
@@ -790,7 +818,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "ed309ce8c2047412276cd3ccf7ef15e2d9c7f7bb08c606034f87f1acc69203a2"
     },
-    "reason": "The component tests assert less than the TS test does: 21 of 40 assertions."
+    "reason": "All 7 cases pass 1:1 on the real section and editor form; aiden-desktop mounts ssh_host_editor_form in its dialog, sets save_attempted, stores per-host DeviceHostCheck results in ssh_editor.checks, uses the shared More menu for Test/Edit/Remove and passes tests/e2e/settings_simulator_ssh_hosts.rs."
   },
   {
     "ts": "renderer/components/settings/skills-settings.test.tsx",
@@ -903,8 +931,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "portedAgainst": {
+      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
+      "sha256": "77d2e3b365df749621421b685e584de846834c22d9a33c616e720aa28046d57a"
+    },
+    "rust": [
+      "rust/features/settings/tests/parity/telegram_settings.rs"
+    ],
+    "reason": "All 14 tests run on the real page in the Settings shell, but aiden-desktop does not implement its Telegram host methods or show the section yet (Wave H2B)."
   },
   {
     "ts": "renderer/components/settings/tts-settings.test.tsx",

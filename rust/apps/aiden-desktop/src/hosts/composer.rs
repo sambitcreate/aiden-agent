@@ -527,13 +527,16 @@ impl ComposerHost for App {
         let target = (!section.is_empty()).then(|| section.to_owned());
         App::navigate(self, Route::Settings { section: target });
     }
+    fn live_chat_access(&self) -> bool {
+        self.live.settings.chat_access
+    }
     // NOTE R-voice: the composer mic records through the dictation runtime and inserts at the caret.
     fn voice_input(&self) -> Option<aiden_feature_composer::ComposerVoiceInput> {
         use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
         Some(aiden_feature_composer::ComposerVoiceInput {
             recording: self.composer_dictation.phase == ComposerDictationPhase::Recording,
             transcribing: self.composer_dictation.phase == ComposerDictationPhase::Transcribing,
-            mic_busy: false,
+            mic_busy: !aiden_feature_live::composer_live_button::composer_dictation_enabled(self.live.session_active()),
             previewing: self.composer_dictation.is_textbox_readonly()
                 && !self.composer_dictation.live_preview.is_empty(),
         })

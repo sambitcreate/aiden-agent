@@ -135,6 +135,12 @@ impl AidenRemoteTtsService {
         hex
     }
 
+    /// The 30-second sweep (TS `idleTimer`): stops sessions idle for two minutes and drops the
+    /// ones whose phone lost access. The host that mounts the service runs it on a timer.
+    pub fn reclaim_idle(&self) {
+        self.reclaim_idle_locked(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()), false);
+    }
+
     fn reclaim_idle_locked(&self, st: &mut RemoteState, capacity: bool) {
         if st.closed {
             return;

@@ -223,7 +223,8 @@ fn failure(status: u16, reason: &str, body: &str) -> String {
 fn timeout_message(err: &ureq::Error, timeout_ms: u64) -> String {
     match err {
         ureq::Error::Timeout(_) => format!("Voice transcription timed out after {} s.", timeout_ms.div_ceil(1000)),
-        other => other.to_string(),
+        // The request never got an answer: `fetch`'s own words, which `is_retryable_cloud_failure` knows.
+        other => format!("fetch failed: {other}"),
     }
 }
 

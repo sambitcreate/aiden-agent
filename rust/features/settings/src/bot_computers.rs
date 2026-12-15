@@ -28,6 +28,8 @@ use crate::widgets::{field, field_with_hint, option_key, settings_group};
 
 /// Element keys for the Bot computers settings page.
 pub const PAGE_KEY: &str = "bot-computers-settings-page";
+/// The screen-reader announcement of what setup is doing.
+pub const ANNOUNCEMENT_KEY: &str = "bot-computers-announcement";
 pub const SET_UP_KEY: &str = "bot-computers-set-up";
 pub const CANCEL_KEY: &str = "bot-computers-cancel";
 pub const UPDATE_BASE_KEY: &str = "bot-computers-update-base";
@@ -37,6 +39,18 @@ pub const SKIP_PERMISSIONS_KEY: &str = "bot-computers-skip-permissions";
 pub const PROGRESS_KEY: &str = "bot-computers-progress";
 pub const BASE_SCREEN_KEY: &str = "bot-computers-base-screen";
 pub const BASE_SCREEN_RETRY_KEY: &str = "bot-computers-base-screen-retry";
+pub const STATUS_RETRY_KEY: &str = "bot-computers-status-retry";
+
+/// State of the lent base computer screen during the permissions step
+/// (`botComputers:baseViewerGrant`).
+pub enum BotComputersBaseScreen {
+    /// The host does not yet provide a live base-screen stream.
+    Unavailable,
+    /// The host granted a live viewer for the base computer (`hostId`, `deviceId`, optional live surface).
+    Live { host_id: String, device_id: String, surface: Option<Box<El>> },
+    /// Fetching the base viewer grant or connecting to the base screen failed.
+    Error(String),
+}
 pub const RUNNING_LIMIT_HINT_KEY: &str = "bot-computers-running-limit-hint";
 pub const MAX_RUNNING_SELECT_KEY: &str = "bot-computers-max-running";
 pub const IDLE_STOP_SELECT_KEY: &str = "bot-computers-idle-stop";
@@ -202,9 +216,13 @@ fn permission_row(name: &str, allowed: bool, look: &Look) -> El {
     row()
         .gap(6.0)
         .items_center()
-        .child(icon(glyph, 14.0).color(glyph_color))
+        .child(icon(glyph, 16.0).color(glyph_color))
         .child(text(name).font(t.small).color(p.text))
         .child(text(state_label).font(t.small).color(if allowed { p.text2 } else { p.text3 }))
+}
+
+fn on_retry_status<H: SettingsHost>(host: &mut H, _tx: &mut Tx) {
+    host.bot_computers_retry_status();
 }
 
 fn permissions_section<H: SettingsHost + 'static>(
@@ -215,9 +233,11 @@ fn permissions_section<H: SettingsHost + 'static>(
     let (p, t) = (&look.p, &look.t);
     let acting = host.settings_ui().bot_computers.acting;
     let screen_error = host.settings_ui().bot_computers.base_screen_error.clone();
-    let base_screen = if let Some(err) = screen_error {
-        col()
+    let base_screen = match (screen_error, host.bot_computers_base_screen(look)) {
+        // A screen that connected wins over an earlier failure.
+        (Some(err), BotComputersBaseScreen::Unavailable) | (_, BotComputersBaseScreen::Error(err)) => col()
             .key(BASE_SCREEN_KEY)
+            .role("alert")
             .w_full()
             .padding(12.0)
             .gap(8.0)
@@ -231,9 +251,27 @@ fn permissions_section<H: SettingsHost + 'static>(
                     .icon(&lucide::REFRESH_CW)
                     .on_press(on_retry_base_screen::<H>)
                     .build(p, t),
-            )
-    } else {
-        col()
+            ),
+        (_, BotComputersBaseScreen::Live { host_id: _, device_id, surface }) => {
+            let mut region = col()
+                .key(BASE_SCREEN_KEY)
+                .role("region")
+                .label("Base computer screen")
+                .w_full()
+                .padding(12.0)
+                .gap(8.0)
+                .radius(RADII.card)
+                .fill(p.control);
+            if let Some(el) = surface {
+                region = region.child(*el);
+            } else {
+                region = region.child(
+                    text(format!("Connecting to base computer ({device_id})…")).font(t.small).color(p.text2),
+                );
+            }
+            region
+        }
+        (None, BotComputersBaseScreen::Unavailable) => col()
             .key(BASE_SCREEN_KEY)
             .w_full()
             .padding(12.0)
@@ -243,7 +281,7 @@ fn permissions_section<H: SettingsHost + 'static>(
                 text("The base computer's screen can't be shown here yet. Choose Skip to finish with Bots that act on the screen only.")
                     .font(t.small)
                     .color(p.text2),
-            )
+            ),
     };
 
     let perms = permissions.unwrap_or(BotComputerGuestPermissions { accessibility: false, screen_recording: false });
@@ -453,13 +491,18 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
         ));
     }
 
-    let mut page_col = col().key(PAGE_KEY).w_full().gap(20.0).child(settings_group(
-        "bot-computers-setup-group",
-        "Setup",
-        None,
-        setup_fields,
-        look,
-    ));
+    // Announce what setup is doing; the bar carries the percentage.
+    let announcement =
+        if matches!(setup, BotComputerSetupState::Downloading { .. }) { "Downloading macOS" } else { summary.as_str() };
+    let mut page_col = col().key(PAGE_KEY).w_full().gap(20.0).child(
+        col()
+            .w_full()
+            .child(settings_group("bot-computers-setup-group", "Setup", None, setup_fields, look))
+            // `sr-only`: one clipped point, so it is read out and never seen.
+            .child(el().absolute(0.0, 0.0).w(1.0).h(1.0).clip_rounded(0.0).child(
+                text(announcement.to_owned()).key(ANNOUNCEMENT_KEY).font(t.small).live_region(LiveRegion::Polite),
+            )),
+    );
 
     if !unsupported {
         let max_label = if status.settings.max_running == 1 {
@@ -682,13 +725,21 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
     match host.bot_computers_status() {
         Some(Ok(status)) => render_status(host, &status, look),
-        Some(Err(err)) => col().key(PAGE_KEY).w_full().child(callout(
-            "Couldn't check Bot computers",
-            Some(err),
-            Some(Tone::Red),
-            p,
-            t,
-        )),
+        Some(Err(err)) => col()
+            .key(PAGE_KEY)
+            .w_full()
+            .gap(12.0)
+            .child(callout("Couldn't check Bot computers", Some(err), Some(Tone::Red), p, t))
+            .child(
+                row().child(
+                    Button::new(STATUS_RETRY_KEY, "Try again")
+                        .size(Size::Small)
+                        .variant(Variant::Filled)
+                        .icon(&lucide::REFRESH_CW)
+                        .on_press(on_retry_status::<H>)
+                        .build(p, t),
+                ),
+            ),
         None => col()
             .key(PAGE_KEY)
             .w_full()

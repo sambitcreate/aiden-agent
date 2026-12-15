@@ -664,6 +664,106 @@ fn stored_timeline(message: &Object, content: &str) -> Option<Value> {
     )
 }
 
+/// One visual a message's capped projection lists, with what its phone viewer document is built from.
+#[derive(Debug, Clone)]
+pub enum MessageVisual {
+    /// An HTML artifact; its markup is read from the artifact store.
+    Html {
+        /// Projected title.
+        title: String,
+        /// `"wide"`, when the visual is.
+        layout: Option<String>,
+    },
+    /// A native Aiden UI visual.
+    Ui {
+        /// Projected title.
+        title: String,
+        /// `"wide"`, when the visual is.
+        layout: Option<String>,
+        /// The stored visual.
+        visual: Box<aiden_genui_core::aiden_ui::ChatUiVisualV1>,
+    },
+}
+
+/// `messageMayHoldVisual` and then `projectMessageVisuals`: the visual `visual_id` names in this
+/// message, or `None` when its capped projection does not list it.
+pub fn message_visual(message: &Object, visual_id: &str) -> Option<MessageVisual> {
+    let holds = |key: &str, id: &str| {
+        message
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|entries| entries.iter().any(|entry| entry.get(id).and_then(Value::as_str) == Some(visual_id)))
+    };
+    if message.get("role").and_then(Value::as_str) != Some("assistant")
+        || !(holds("htmlArtifacts", "mediaId") || holds("uiVisuals", "id"))
+    {
+        return None;
+    }
+    let projected = project_visuals(message, &project_attachments(message))
+        .into_iter()
+        .find(|visual| visual.get("id").and_then(Value::as_str) == Some(visual_id))?;
+    let title = projected.get("title").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let layout = projected.get("layout").and_then(Value::as_str).map(str::to_owned);
+    if projected.get("kind").and_then(Value::as_str) == Some("html") {
+        return Some(MessageVisual::Html { title, layout });
+    }
+    let visual = aiden_genui_core::aiden_ui::parse_chat_ui_visuals(message.get("uiVisuals")?)?
+        .into_iter()
+        .find(|visual| visual.id == visual_id)?;
+    Some(MessageVisual::Ui { title, layout, visual: Box::new(visual) })
+}
+
+/// `visualSnapshotImages(visual, attachments)` as the viewer's `(id, mimeType, data)` entries.
+pub fn message_visual_images(
+    visual: &aiden_genui_core::aiden_ui::ChatUiVisualV1,
+    attachments: &[Value],
+) -> Vec<(String, String, String)> {
+    let text = |record: &Object, key: &str| record.get(key).and_then(Value::as_str).map(str::to_owned);
+    let attachments: Vec<aiden_genui_core::snapshot_core::SnapshotAttachment> = attachments
+        .iter()
+        .filter_map(Value::as_object)
+        .filter_map(|record| {
+            Some(aiden_genui_core::snapshot_core::SnapshotAttachment {
+                id: text(record, "id")?,
+                name: text(record, "name").unwrap_or_default(),
+                mime_type: text(record, "mimeType")?,
+                kind: text(record, "kind")?,
+                size: record.get("size").and_then(Value::as_f64).unwrap_or(0.0) as u64,
+                data: text(record, "data").filter(|data| !data.is_empty()),
+            })
+        })
+        .collect();
+    aiden_genui_core::snapshot_core::visual_snapshot_images(visual, Some(&attachments))
+        .into_iter()
+        .filter_map(|image| Some((image.id, image.mime_type, image.data?)))
+        .collect()
+}
+
+/// Whether a tool step of this message's own stored timeline saved the browser recording.
+pub fn message_names_recording(message: &Object, recording_id: &str) -> bool {
+    let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
+    message
+        .get("timeline")
+        .and_then(|timeline| {
+            aiden_generation_core::timeline::parse_generation_timeline_value(
+                timeline,
+                Some(utf16_len(content) as f64),
+                None,
+                &crate::recaps::HostRecaps,
+            )
+        })
+        .as_ref()
+        .and_then(|timeline| timeline.get("steps"))
+        .and_then(Value::as_array)
+        .is_some_and(|steps| {
+            steps.iter().any(|step| {
+                step.get("kind").and_then(Value::as_str) == Some("tool")
+                    && step.get("recording").and_then(|recording| recording.get("id")).and_then(Value::as_str)
+                        == Some(recording_id)
+            })
+        })
+}
+
 /// `projectMessageOutcome`: a stored provider failure first (the phone's failure card), then a
 /// failed or cancelled timeline.
 fn project_outcome(message: &Object, content: &str) -> Option<Value> {

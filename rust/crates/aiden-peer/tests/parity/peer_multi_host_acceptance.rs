@@ -31,6 +31,7 @@ use aiden_remote_host::host_feed::{HostFeedOptions, HostFeedService, HostFeedSou
 use aiden_remote_host::host_runs::{
     HostRunOptions, HostRunOrigin, HostRunRegistry, HostRunService, HostRunServiceOptions,
 };
+use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::{HostError, HostResult};
 use aiden_remote_server::router::RouterExtensions;
 use aiden_shared::chat_row_state::ChatRowState;
@@ -351,6 +352,91 @@ fn approve(run: &str, id: &str, decision: &str) -> HostChatApprovalInput {
     }
 }
 
+struct StudioBots(Arc<Mutex<StudioChats>>);
+
+/// A Bot route this story never reaches.
+fn unused<'a>() -> BoxFut<'a, HostResult<Value>> {
+    Box::pin(async { Err(aiden_remote_server::http::endpoint_unavailable()) })
+}
+
+impl aiden_remote_server::bots::RemoteBotsHost for StudioBots {
+    fn list(&self) -> BoxFut<'_, HostResult<Value>> {
+        Box::pin(async { Ok(json!({ "bots": [], "maxBots": 256 })) })
+    }
+    fn get<'a>(&'a self, _bot_id: &'a str, _device_id: &'a str) -> BoxFut<'a, HostResult<Value>> {
+        unused()
+    }
+    fn create<'a>(&'a self, _device_id: &'a str, _key: &'a str, _body: &'a Value) -> BoxFut<'a, HostResult<Value>> {
+        unused()
+    }
+    fn update_identity<'a>(
+        &'a self,
+        _bot_id: &'a str,
+        _revision: &'a str,
+        _body: &'a Value,
+        _device_id: &'a str,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        unused()
+    }
+    fn capability_catalog<'a>(&'a self, _device: &'a str, _bot: Option<&'a str>) -> BoxFut<'a, HostResult<Value>> {
+        unused()
+    }
+    fn update_access<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _bot_id: &'a str,
+        _revision: &'a str,
+        _body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        unused()
+    }
+    fn create_chat<'a>(
+        &'a self,
+        _device_id: &'a str,
+        bot_id: &'a str,
+        _key: &'a str,
+        _body: &'a Value,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        let mut st = self.0.lock().unwrap();
+        let existing = st
+            .chats
+            .values()
+            .find(|c| c.get("botId").and_then(Value::as_str) == Some(bot_id))
+            .and_then(|c| c.get("id").and_then(Value::as_str))
+            .map(str::to_owned);
+        let chat_id = if let Some(id) = existing {
+            id
+        } else {
+            let id = format!("chat-{bot_id}");
+            let chat = json!({
+                "id": id,
+                "botId": bot_id,
+                "title": "Reviewer",
+                "workspaceId": "ws-site",
+                "createdAt": 5_000,
+                "updatedAt": 5_000,
+                "messages": [],
+            });
+            st.chats.insert(id.clone(), chat.as_object().cloned().unwrap());
+            id
+        };
+        let rev = format!("rev_{}", "b".repeat(43));
+        let bid = bot_id.to_owned();
+        Box::pin(async move {
+            Ok(json!({
+                "id": chat_id,
+                "botId": bid,
+                "workspaceId": "ws-site",
+                "title": "Reviewer",
+                "createdAt": iso_ms(5_000),
+                "updatedAt": iso_ms(5_000),
+                "revision": rev,
+                "messages": [],
+            }))
+        })
+    }
+}
+
 /// ts: a Mac paired by setup code finds, follows and controls another Mac's work, and comes back after a dropped link and a new key
 #[tokio::test]
 async fn a_mac_paired_by_setup_code_finds_follows_and_controls_another_macs_work_and_comes_back_after_a_dropped_link_and_a_new_key()
@@ -359,6 +445,10 @@ async fn a_mac_paired_by_setup_code_finds_follows_and_controls_another_macs_work
     let ext = RouterExtensions {
         host_runs: Some(studio.host_runs.clone()),
         host_feed_live: Some(studio.feed.clone()),
+        bots: aiden_remote_server::bots::RemoteBotsExtensions {
+            bots: Some(Arc::new(StudioBots(studio.state.clone()))),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let host = PeerTestHost::start(PeerTestHostOptions {
@@ -546,6 +636,12 @@ async fn a_mac_paired_by_setup_code_finds_follows_and_controls_another_macs_work
     )
     .await;
     assert!(sidebar().await.1.chats.iter().any(|c| c.chat_id == started.chat_id), "the new chat is in the sidebar");
+
+    // Open a Bot chat on Mac B: creates one on the first call, reuses it on the second.
+    let bot_chat_1 = starter.open_bot_chat("bot-reviewer").await.unwrap();
+    let bot_chat_2 = starter.open_bot_chat("bot-reviewer").await.unwrap();
+    assert_eq!(bot_chat_1, bot_chat_2);
+    assert!(studio.state.lock().unwrap().chats.contains_key(&bot_chat_1));
 
     // The link drops: this Mac shows B offline, then resumes the feed from its cursor.
     let sequence_before = feed().unwrap().sequence;

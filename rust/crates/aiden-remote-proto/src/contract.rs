@@ -22,7 +22,7 @@ use crate::sse::{StreamEvent, assert_ordered_events, parse_stream_event, safe_in
 use crate::strict_json::assert_json_value;
 use crate::text::{bounded_js_text, scalar_len};
 use crate::time::{date_time_value, parse_rfc3339};
-use crate::tokens::{Capability, ErrorCode, EventType};
+use crate::tokens::{Capability, ErrorCode, EventType, LEGACY_CAPABILITIES};
 
 /// Features the canonical fixture's server must advertise (revision ≥ 34 adds gzip speech).
 const REQUIRED_FIXTURE_FEATURES: &[(&str, &str)] = &[
@@ -252,6 +252,139 @@ pub fn is_feature_token(token: &str) -> bool {
         && bytes.len() <= MAX_SERVER_FEATURE_LENGTH
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
         && bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+/// `parseAidenRemoteSkillCatalogEntry`.
+fn parse_skill_catalog_entry(value: &Value, label: &str) -> Result<(), ProtoError> {
+    let Some(entry) = value.as_object() else {
+        return fail(format!("{label} must be an object."));
+    };
+    exact_keys(entry, &["invocationId", "name", "description", "source", "available", "unavailableReason"], label)?;
+    bounded_string(entry, "invocationId", 64)?;
+    bounded_string(entry, "name", 80)?;
+    // A skill with no description frontmatter legitimately projects "".
+    match entry.get("description").and_then(Value::as_str) {
+        Some(description) if scalar_len(description) <= 240 => {}
+        Some(_) => return fail("Aiden Remote field description exceeds 240 characters."),
+        None => return fail("Aiden Remote fixture field description must be a string."),
+    }
+    if !entry
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| ["builtin", "configured", "workspace", "global"].contains(&source))
+    {
+        return fail(format!("{label} source is invalid."));
+    }
+    let Some(available) = entry.get("available").and_then(Value::as_bool) else {
+        return fail(format!("{label} available must be a boolean."));
+    };
+    let reason = entry.contains_key("unavailableReason");
+    if reason {
+        bounded_string(entry, "unavailableReason", 160)?;
+    }
+    match (available, reason) {
+        (true, true) => fail(format!("{label} unavailableReason is only valid when unavailable.")),
+        (false, false) => fail(format!("{label} unavailableReason is required when unavailable.")),
+        _ => Ok(()),
+    }
+}
+
+/// `parseAidenRemoteSkillCatalog`. The keys are exact, so the checked value is the parsed one.
+pub fn parse_skill_catalog(value: &Value, label: &str) -> Result<Value, ProtoError> {
+    let Some(catalog) = value.as_object() else {
+        return fail(format!("{label} must be an object."));
+    };
+    exact_keys(catalog, &["skills"], label)?;
+    let Some(skills) = catalog.get("skills").and_then(Value::as_array).filter(|skills| skills.len() <= 500) else {
+        return fail(format!("{label} skills must be a bounded array."));
+    };
+    let mut ids = std::collections::HashSet::new();
+    for skill in skills {
+        parse_skill_catalog_entry(skill, label)?;
+        if !ids.insert(skill.get("invocationId").and_then(Value::as_str)) {
+            return fail(format!("{label} invocationIds must be unique."));
+        }
+    }
+    Ok(value.clone())
+}
+
+/// `parseLegacyNonNegotiatingFixture`: what a device paired before capability negotiation sees.
+/// The keys are exact, so the checked value is the parsed one.
+pub fn parse_legacy_non_negotiating(value: &Value, instance_id: &str) -> Result<Value, ProtoError> {
+    let (Some(section), Some(pairing), Some(server)) = (
+        value.as_object(),
+        value.get("pairingExchange").and_then(Value::as_object),
+        value.get("server").and_then(Value::as_object),
+    ) else {
+        return fail("Legacy non-negotiating fixture is invalid.");
+    };
+    exact_keys(section, &["pairingExchange", "server"], "Legacy non-negotiating fixture")?;
+    exact_keys(
+        pairing,
+        &[
+            "protocolVersion",
+            "instanceId",
+            "deviceId",
+            "credential",
+            "capabilities",
+            "displayName",
+            "endpoint",
+            "serverSpkiSha256",
+        ],
+        "Legacy pairing exchange",
+    )?;
+    exact_keys(
+        server,
+        &[
+            "protocolVersion",
+            "instanceId",
+            "name",
+            "appVersion",
+            "capabilities",
+            "connectionMode",
+            "minimumClientVersion",
+            "serverTime",
+        ],
+        "Legacy server projection",
+    )?;
+    if [pairing, server].iter().any(|side| side.get("protocolVersion").and_then(Value::as_f64) != Some(1.0)) {
+        return fail("Legacy fixture protocolVersion must be 1.");
+    }
+    if [pairing, server].iter().any(|side| side.get("instanceId").and_then(Value::as_str) != Some(instance_id)) {
+        return fail("Legacy fixture instance does not match the canonical fixture.");
+    }
+    assert_endpoint(bounded_js_text(pairing.get("endpoint"), "Legacy pairing endpoint", 2_048, false)?)?;
+    if !is_spki_pin(bounded_js_text(pairing.get("serverSpkiSha256"), "Legacy pairing fingerprint", 80, false)?) {
+        return fail("Legacy pairing fingerprint must be a SHA-256 SPKI digest.");
+    }
+    let paired = parse_capability_list(pairing.get("capabilities"), "legacy pairing")?;
+    let granted = parse_capability_list(server.get("capabilities"), "legacy server device-grant")?;
+    if paired != granted || paired.iter().any(|capability| !LEGACY_CAPABILITIES.contains(capability)) {
+        return fail("Legacy non-negotiating fixture must contain only matching legacy grants.");
+    }
+    bounded_js_text(pairing.get("instanceId"), "Legacy pairing instanceId", 128, false)?;
+    bounded_js_text(pairing.get("deviceId"), "Legacy pairing deviceId", 128, false)?;
+    assert_base64url_32(
+        bounded_js_text(pairing.get("credential"), "Legacy pairing credential", 43, false)?,
+        "Legacy pairing credential",
+    )?;
+    if pairing.contains_key("displayName") {
+        bounded_js_text(pairing.get("displayName"), "Legacy pairing displayName", 80, false)?;
+    }
+    bounded_js_text(server.get("name"), "Legacy server name", 80, false)?;
+    bounded_js_text(server.get("appVersion"), "Legacy server appVersion", 40, false)?;
+    if !server
+        .get("connectionMode")
+        .and_then(Value::as_str)
+        .is_some_and(|mode| ["lan", "tailscale", "both"].contains(&mode))
+    {
+        return fail("Legacy server connectionMode is invalid.");
+    }
+    if server.contains_key("minimumClientVersion") {
+        bounded_js_text(server.get("minimumClientVersion"), "Legacy server minimumClientVersion", 40, false)?;
+    }
+    date_time_value(bounded_js_text(server.get("serverTime"), "Legacy serverTime", 80, false)?, "Legacy serverTime")?;
+    Ok(value.clone())
 }
 
 /// `parseErrorEnvelopeFixture`.

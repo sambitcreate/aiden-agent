@@ -114,7 +114,7 @@ const PRIVATE_SUMMARY_KEYS: [&str; 10] = [
 
 /// `AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS`: credential, prompt and tool-result material never
 /// crosses the wire, normalized like the TS checker.
-const PRIVATE_BOT_WIRE_KEYS: [&str; 30] = [
+const PRIVATE_BOT_WIRE_KEYS: [&str; 27] = [
     "credential",
     "credentials",
     "secret",
@@ -142,10 +142,14 @@ const PRIVATE_BOT_WIRE_KEYS: [&str; 30] = [
     "toolresults",
     "reasoning",
     "reasoningcontent",
-    "credentialdigest",
-    "systemprompt",
-    "authorization",
 ];
+
+/// `isPrivateBotWireKey`: a private Bot key, or any forbidden wire key, normalized.
+pub fn is_private_bot_wire_key(key: &str) -> bool {
+    let key = normalized(key);
+    PRIVATE_BOT_WIRE_KEYS.contains(&key.as_str())
+        || crate::tokens::FORBIDDEN_WIRE_KEYS.iter().any(|entry| normalized(entry) == key)
+}
 
 /// `normalizedPrivateWireKey`: lower-case, with `-`, `_`, `.` and whitespace removed.
 fn normalized(key: &str) -> String {
@@ -200,7 +204,8 @@ fn walk(
     Ok(())
 }
 
-fn walk_value(
+/// `walkJsonEntries`: every object entry with its path (`[]` for an array step).
+pub(crate) fn walk_value(
     value: &Value,
     path: &mut Vec<String>,
     visit: &mut impl FnMut(&str, &[String]) -> Result<(), ProtoError>,
@@ -243,10 +248,8 @@ pub fn assert_no_private_summary_fields(value: &Value, label: &str) -> Result<()
     let mut path = Vec::new();
     walk_value(value, &mut path, &mut |key, at| {
         let normalized_key = normalized(key);
-        let forbidden = crate::tokens::FORBIDDEN_WIRE_KEYS.iter().any(|entry| normalized(entry) == normalized_key);
         if PRIVATE_SUMMARY_KEYS.contains(&normalized_key.as_str())
-            || PRIVATE_BOT_WIRE_KEYS.contains(&normalized_key.as_str())
-            || forbidden
+            || is_private_bot_wire_key(key)
             || is_private_child_projection_key(key)
         {
             return fail(format!("{label} contains private field {}.", display_path(at)));

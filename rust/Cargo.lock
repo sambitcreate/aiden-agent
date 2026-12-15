@@ -327,6 +327,8 @@ name = "aiden-approvals"
 version = "0.1.0"
 dependencies = [
  "aiden-analytics",
+ "aiden-bot-runtime",
+ "aiden-bots",
  "aiden-core",
  "aiden-fs",
  "aiden-json",
@@ -342,7 +344,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "url",
 ]
 
@@ -404,6 +408,121 @@ dependencies = [
  "tokio",
  "tokio-util",
  "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-bot-handlers"
+version = "0.1.0"
+dependencies = [
+ "aiden-bot-routine-events",
+ "aiden-bot-runtime",
+ "aiden-bots",
+ "aiden-chats",
+ "aiden-composer-core",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-profile",
+ "aiden-remote-host",
+ "aiden-shared",
+ "aiden-telegram",
+ "async-trait",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-bot-routine-events"
+version = "0.1.0"
+dependencies = [
+ "aiden-bots",
+ "aiden-composio",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-mcp",
+ "aiden-net-trust",
+ "aiden-schedule",
+ "aiden-web",
+ "async-trait",
+ "base64 0.23.1",
+ "futures-util",
+ "getrandom 0.4.3",
+ "icu_normalizer",
+ "indexmap",
+ "jsonschema",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aiden-bot-runtime"
+version = "0.1.0"
+dependencies = [
+ "aiden-agent-core",
+ "aiden-agent-runtime",
+ "aiden-analytics",
+ "aiden-approvals",
+ "aiden-bot-computers",
+ "aiden-bot-routine-events",
+ "aiden-bots",
+ "aiden-browser",
+ "aiden-chat-orchestration",
+ "aiden-chats",
+ "aiden-composer-core",
+ "aiden-composio",
+ "aiden-computer-use",
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-limits",
+ "aiden-mcp",
+ "aiden-mcp-oauth",
+ "aiden-pi-ai",
+ "aiden-protocol",
+ "aiden-schedule",
+ "aiden-secrets",
+ "aiden-shared",
+ "aiden-skills",
+ "aiden-subagent-tools",
+ "aiden-subagents",
+ "aiden-tools",
+ "aiden-transcript-core",
+ "aiden-web",
+ "async-trait",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "pretty_assertions",
+ "regex",
+ "rusqlite",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
  "url",
  "uuid",
 ]
@@ -837,18 +956,22 @@ dependencies = [
 name = "aiden-devices"
 version = "0.1.0"
 dependencies = [
+ "aiden-net-trust",
+ "aiden-remote-tls",
  "base64 0.23.1",
  "icu_normalizer",
  "image",
  "pretty_assertions",
  "regex",
  "rustix 1.1.6",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -932,6 +1055,62 @@ dependencies = [
  "pretty_assertions",
  "rune",
  "rune-core",
+ "serde_json",
+]
+
+[[package]]
+name = "aiden-feature-bot-bubbles"
+version = "0.1.0"
+dependencies = [
+ "aiden-core",
+ "aiden-fs",
+ "aiden-icons",
+ "aiden-json",
+ "aiden-rune-test",
+ "aiden-theme",
+ "aiden-ui",
+ "pretty_assertions",
+ "rune",
+ "rune-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aiden-feature-bots"
+version = "0.1.0"
+dependencies = [
+ "aiden-core",
+ "aiden-icons",
+ "aiden-json",
+ "aiden-kernel",
+ "aiden-rune-test",
+ "aiden-shared",
+ "aiden-theme",
+ "aiden-ui",
+ "icu_normalizer",
+ "pretty_assertions",
+ "rune",
+ "rune-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aiden-feature-bots-pages"
+version = "0.1.0"
+dependencies = [
+ "aiden-bot-computers",
+ "aiden-core",
+ "aiden-icons",
+ "aiden-json",
+ "aiden-rune-test",
+ "aiden-theme",
+ "aiden-ui",
+ "pretty_assertions",
+ "rune",
+ "rune-core",
+ "serde",
  "serde_json",
 ]
 
@@ -1051,6 +1230,7 @@ dependencies = [
  "aiden-icons",
  "aiden-json",
  "aiden-kernel",
+ "aiden-profile",
  "aiden-provider-prefs",
  "aiden-rune-test",
  "aiden-settings-core",
@@ -1161,6 +1341,8 @@ dependencies = [
  "aiden-browser",
  "aiden-computer-use",
  "aiden-core",
+ "aiden-feature-live",
+ "aiden-feature-scheduled",
  "aiden-generation-core",
  "aiden-hooks",
  "aiden-icons",
@@ -1171,10 +1353,12 @@ dependencies = [
  "aiden-mcp",
  "aiden-peer",
  "aiden-rune-test",
+ "aiden-schedule",
  "aiden-settings-core",
  "aiden-shared",
  "aiden-shell",
  "aiden-subagents",
+ "aiden-telegram",
  "aiden-testkit",
  "aiden-theme",
  "aiden-ui",
@@ -1596,6 +1780,7 @@ dependencies = [
  "aiden-testkit",
  "async-trait",
  "base64 0.23.1",
+ "icu_collator",
  "pretty_assertions",
  "regex",
  "tempfile",
@@ -1864,15 +2049,19 @@ dependencies = [
  "aiden-json",
  "aiden-protocol",
  "aiden-remote-crypto",
+ "aiden-schedule",
  "aiden-shared",
  "aiden-testkit",
  "aiden-tools",
+ "base64 0.23.1",
  "fancy-regex 0.21.0",
  "jsonschema",
  "pretty_assertions",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]
@@ -1883,6 +2072,9 @@ dependencies = [
  "aiden-analytics",
  "aiden-approvals",
  "aiden-artifacts",
+ "aiden-bot-routine-events",
+ "aiden-bot-runtime",
+ "aiden-bots",
  "aiden-browser",
  "aiden-chat-orchestration",
  "aiden-chats",
@@ -1893,8 +2085,10 @@ dependencies = [
  "aiden-extensions",
  "aiden-generation-core",
  "aiden-json",
+ "aiden-limits",
  "aiden-live",
  "aiden-memory",
+ "aiden-profile",
  "aiden-protocol",
  "aiden-provider-prefs",
  "aiden-providers",
@@ -1931,6 +2125,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "url",
  "uuid",
 ]
 
@@ -2138,6 +2333,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]
@@ -2363,6 +2559,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "aiden-telegram"
+version = "0.1.0"
+dependencies = [
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-net-trust",
+ "aiden-schedule",
+ "aiden-shared",
+ "aiden-skills",
+ "aiden-voice",
+ "async-trait",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "indexmap",
+ "pretty_assertions",
+ "regex",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "aiden-terminal"
 version = "0.1.0"
 dependencies = [
@@ -2530,6 +2757,8 @@ dependencies = [
 name = "aiden-web"
 version = "0.1.0"
 dependencies = [
+ "aiden-bots",
+ "aiden-fs",
  "aiden-json",
  "aiden-net-trust",
  "aiden-testkit",
@@ -2541,6 +2770,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "ureq",
  "url",

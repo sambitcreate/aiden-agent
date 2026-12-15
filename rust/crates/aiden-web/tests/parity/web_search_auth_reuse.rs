@@ -1,7 +1,4 @@
 //! port-of: main/services/web-search-auth-reuse.test.ts
-//!
-//! The Bot inventory-lease case is excluded to v0.5 (Bots); its lease registry is Bot-runtime
-//! inventory, which does not exist until the Bots milestone.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -435,4 +432,122 @@ fn durable_binding_storage_is_owner_only_and_contains_no_secret_value() {
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// ts: binding publication invalidates active Bot inventory leases before and after durable writes
+#[test]
+fn binding_publication_invalidates_active_bot_inventory_leases_before_and_after_durable_writes() {
+    use aiden_bots::runtime_inventory_lease::{BotRuntimeInventoryLeaseRegistry, BotRuntimeInventoryMutation};
+    use aiden_fs::{DataStore, DataStoreOptions};
+
+    struct DataStoreBindingStore {
+        store: DataStore<aiden_json::Value>,
+    }
+
+    impl ExistingAuthBindingStore for DataStoreBindingStore {
+        fn load(&self) -> Result<ExistingAuthBindingDocument, String> {
+            let value = self.store.load().map_err(|e| e.to_string())?;
+            normalize_existing_auth_binding_document(&value)
+        }
+
+        fn update(
+            &self,
+            mutation: &mut dyn FnMut(&mut ExistingAuthBindingDocument),
+            is_current: &dyn Fn() -> bool,
+        ) -> Result<(), String> {
+            self.store
+                .update(
+                    |draft| {
+                        let mut doc = normalize_existing_auth_binding_document(draft).unwrap_or_default();
+                        mutation(&mut doc);
+                        *draft = doc.to_value();
+                        Ok(())
+                    },
+                    is_current,
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let dir_path = directory.path().to_path_buf();
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let inventory = Arc::new(BotRuntimeInventoryLeaseRegistry::new());
+
+    let options = DataStoreOptions::<aiden_json::Value> {
+        max_bytes: Some(128 * 1_024),
+        file_mode: Some(0o600),
+        try_normalize: Some(Arc::new(|value| {
+            Ok(normalize_existing_auth_binding_document(value)
+                .map(|doc| doc.to_value())
+                .map_err(std::io::Error::other)?)
+        })),
+        is_safe: Some(Arc::new(|value| normalize_existing_auth_binding_document(value).is_ok())),
+        before_write_publish: Some({
+            let events = Arc::clone(&events);
+            let inventory = Arc::clone(&inventory);
+            Arc::new(move |_, _| {
+                events.lock().unwrap().push("before");
+                inventory.invalidate(BotRuntimeInventoryMutation::ProviderCredential);
+                Ok(())
+            })
+        }),
+        after_write_publish: Some({
+            let events = Arc::clone(&events);
+            let inventory = Arc::clone(&inventory);
+            Arc::new(move |_, _| {
+                events.lock().unwrap().push("after");
+                inventory.invalidate(BotRuntimeInventoryMutation::ProviderCredential);
+                Ok(())
+            })
+        }),
+        ..Default::default()
+    };
+
+    let store = Arc::new(DataStoreBindingStore {
+        store: DataStore::new(
+            "bindings.json",
+            empty_existing_auth_binding_document().to_value(),
+            Arc::new(move || dir_path.clone()),
+            options,
+        ),
+    });
+
+    let h = open_ai_harness();
+    struct HarnessCredentials(Arc<Mutex<Option<StoredCredential>>>);
+    impl CredentialRead for HarnessCredentials {
+        fn read(&self, provider_id: &str) -> Option<StoredCredential> {
+            (provider_id == "openai").then(|| self.0.lock().unwrap().clone()).flatten()
+        }
+    }
+    struct HarnessModels(Arc<Mutex<ModelCatalog>>);
+    impl ExistingAuthModelCatalog for HarnessModels {
+        fn provider(&self, provider_id: &str) -> Option<CatalogProvider> {
+            self.0.lock().unwrap().provider(provider_id)
+        }
+        fn model(&self, provider_id: &str, model_id: &str) -> Option<CatalogModel> {
+            self.0.lock().unwrap().model(provider_id, model_id)
+        }
+        fn models(&self, provider_id: &str) -> Vec<CatalogModel> {
+            self.0.lock().unwrap().models(provider_id)
+        }
+    }
+
+    let service = ExistingAuthReuseService::new(
+        Arc::new(HarnessCredentials(Arc::clone(&h.credential))),
+        Arc::new(HarnessModels(Arc::clone(&h.catalog))),
+        store,
+        Arc::new(|| 2_000_000_000_000.0),
+    );
+
+    let consent_lease = inventory.acquire();
+    service.consent(&consent("gpt-5.6", "openai"), &|| true).unwrap();
+    assert_eq!(*events.lock().unwrap(), vec!["before", "after"]);
+    assert!(consent_lease.signal().aborted());
+
+    let revoke_lease = inventory.acquire();
+    service.revoke(&|| true).unwrap();
+    assert_eq!(*events.lock().unwrap(), vec!["before", "after", "before", "after"]);
+    assert!(revoke_lease.signal().aborted());
 }

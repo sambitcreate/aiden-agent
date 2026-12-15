@@ -111,6 +111,10 @@ members = [
     "crates/aiden-devices",
     "crates/aiden-bots",
     "crates/aiden-bot-computers",
+    "crates/aiden-bot-runtime",
+    "crates/aiden-bot-routine-events",
+    "crates/aiden-telegram",
+    "crates/aiden-bot-handlers",
     # Tier 2: Rune feature crates (no cross-feature dependencies).
     "features/transcript",
     "features/composer",
@@ -127,6 +131,9 @@ members = [
     "features/subagents",
     "features/live",
     "features/devices",
+    "features/bots",
+    "features/bots-pages",
+    "features/bot-bubbles",
     # Tier 4: apps.
     "apps/aiden-desktop",
     "apps/aiden-server",
@@ -217,6 +224,10 @@ default-members = [
     "crates/aiden-devices",
     "crates/aiden-bots",
     "crates/aiden-bot-computers",
+    "crates/aiden-bot-runtime",
+    "crates/aiden-bot-routine-events",
+    "crates/aiden-telegram",
+    "crates/aiden-bot-handlers",
     "features/transcript",
     "features/composer",
     "features/approvals",
@@ -232,6 +243,9 @@ default-members = [
     "features/subagents",
     "features/live",
     "features/devices",
+    "features/bots",
+    "features/bots-pages",
+    "features/bot-bubbles",
     "apps/aiden-desktop",
     "apps/aiden-server",
     "apps/aiden-sink",
@@ -331,6 +345,10 @@ aiden-live = { path = "crates/aiden-live" }
 aiden-devices = { path = "crates/aiden-devices" }
 aiden-bots = { path = "crates/aiden-bots" }
 aiden-bot-computers = { path = "crates/aiden-bot-computers" }
+aiden-bot-runtime = { path = "crates/aiden-bot-runtime" }
+aiden-bot-routine-events = { path = "crates/aiden-bot-routine-events" }
+aiden-telegram = { path = "crates/aiden-telegram" }
+aiden-bot-handlers = { path = "crates/aiden-bot-handlers" }
 aiden-feature-transcript = { path = "features/transcript" }
 aiden-feature-composer = { path = "features/composer" }
 aiden-feature-approvals = { path = "features/approvals" }
@@ -346,6 +364,9 @@ aiden-feature-peers = { path = "features/peers" }
 aiden-feature-subagents = { path = "features/subagents" }
 aiden-feature-live = { path = "features/live" }
 aiden-feature-devices = { path = "features/devices" }
+aiden-feature-bots = { path = "features/bots" }
+aiden-feature-bots-pages = { path = "features/bots-pages" }
+aiden-feature-bot-bubbles = { path = "features/bot-bubbles" }
 aiden-desktop = { path = "apps/aiden-desktop" }
 
 # Serialization. serde_json keeps object keys in insertion order, as JavaScript does.

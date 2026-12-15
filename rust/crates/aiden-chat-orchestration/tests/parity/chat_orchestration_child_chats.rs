@@ -1747,3 +1747,309 @@ async fn a_lead_chats_started_chats_run_only_in_its_own_workspace() {
     assert!(matches!(outcomes[1], ChildChatStartOutcome::Started { .. }));
     assert_eq!(h.remote.inner.lock().unwrap().chats.len(), 1);
 }
+
+// -----------------------------------------------------------------------------
+// Bot child-chat cases (main/services/chat-orchestration/child-chats.test.ts)
+
+mod bot_child_chats {
+    use std::collections::HashMap;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+
+    use aiden_approvals::approval_mode::{
+        ApprovalMode, MacGrantClass, WorkspaceApprovalPolicy, workspace_approval_policy,
+    };
+    use aiden_approvals::run_approval::{GenerationApprovalInput, generation_approval_policy};
+    use aiden_chat_orchestration::child_chats::bot_lead::{
+        BotStartPlacePorts, BotStartWorkspace, bot_lead_ceiling, bot_start_place,
+    };
+    use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
+    use aiden_chat_orchestration::child_chats::service::{
+        ChildChatLead, ChildChatSendOptions, ChildChatStartOutcome, ChildChatStartRequest, ChildChatWorkspaceMode,
+        ChildChats, ChildChatsDeps, ChildWorktreeOptions,
+    };
+    use aiden_json::json;
+
+    use super::{FakeRemote, MemoryLinkStorage, req};
+
+    const BOT_CHAT: &str = "bot-conv-1";
+
+    struct BotHarness {
+        remote: Arc<FakeRemote>,
+        links: Arc<ChatLinkStore>,
+        child_chats: Arc<ChildChats>,
+        workspaces: HashMap<String, aiden_json::Value>,
+    }
+
+    impl BotHarness {
+        fn turn_policy(&self, chat_id: &str) -> Option<WorkspaceApprovalPolicy> {
+            let workspace_id = self.remote.inner.lock().unwrap().chats.get(chat_id).unwrap().workspace_id.clone();
+            let workspace = self.workspaces.get(&workspace_id).cloned();
+            generation_approval_policy(
+                &GenerationApprovalInput {
+                    workspace,
+                    bot_bound: false,
+                    mode: None,
+                    permission: None,
+                    ceiling: self.links.ceiling_for(chat_id),
+                },
+                || json!({ "approvalMode": "never" }),
+            )
+        }
+    }
+
+    struct TestBotPorts {
+        workspaces: HashMap<String, (BotStartWorkspace, aiden_json::Value)>,
+        allowed: Vec<String>,
+    }
+
+    impl BotStartPlacePorts for TestBotPorts {
+        fn get_workspace<'a>(
+            &'a self,
+            workspace_id: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<BotStartWorkspace>> + Send + 'a>> {
+            let ws = self.workspaces.get(workspace_id).map(|(w, _)| w.clone());
+            Box::pin(async move { ws })
+        }
+
+        fn workspace_policy<'a>(
+            &'a self,
+            workspace_id: &'a str,
+        ) -> Pin<Box<dyn Future<Output = Option<WorkspaceApprovalPolicy>> + Send + 'a>> {
+            let policy = self
+                .workspaces
+                .get(workspace_id)
+                .map(|(_, value)| workspace_approval_policy(Some(value), ApprovalMode::Never));
+            Box::pin(async move { policy })
+        }
+
+        fn allowed<'a>(
+            &'a self,
+            bot_id: &'a str,
+            workspace: &'a BotStartWorkspace,
+        ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+            let ok = bot_id == "bot-cos" && self.allowed.iter().any(|id| id == &workspace.id);
+            Box::pin(async move { ok })
+        }
+    }
+
+    fn project_ws(id: &str, scratch: bool) -> (BotStartWorkspace, aiden_json::Value) {
+        let ws = BotStartWorkspace {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            folder_path: Some(format!("/projects/{id}")),
+            scratch,
+            no_workspace: false,
+        };
+        let value = json!({
+            "id": id,
+            "name": id,
+            "folderPath": format!("/projects/{id}"),
+            "permission": "ask",
+            "approvalMode": "never",
+            "macGrants": { "shell": true, "files": true },
+            "scratch": scratch,
+        });
+        (ws, value)
+    }
+
+    fn setup_bot(bot_mode: ApprovalMode, allowed: &[&str]) -> BotHarness {
+        let remote = FakeRemote::new();
+        let links = Arc::new(ChatLinkStore::new(MemoryLinkStorage::new()));
+        let mut ws_map = HashMap::new();
+        let mut json_map = HashMap::new();
+        for (id, scratch) in [("w-sparkbar", false), ("w-other", false), ("w-scratch", true)] {
+            let (ws, val) = project_ws(id, scratch);
+            ws_map.insert(id.to_owned(), (ws, val.clone()));
+            json_map.insert(id.to_owned(), val);
+        }
+        let ports =
+            Arc::new(TestBotPorts { workspaces: ws_map, allowed: allowed.iter().map(|s| (*s).to_owned()).collect() });
+        let remote_for_svc = Arc::clone(&remote);
+        let child_chats = Arc::new(ChildChats::new(ChildChatsDeps {
+            services: Arc::new(move || {
+                let r = Arc::clone(&remote_for_svc);
+                Box::pin(
+                    async move { Ok(r as Arc<dyn aiden_chat_orchestration::child_chats::service::ChildChatServices>) },
+                )
+            }),
+            links: Arc::clone(&links),
+            lead: Arc::new(move |_| {
+                Box::pin(async move {
+                    Ok(ChildChatLead {
+                        workspace_id: None,
+                        title: "COS".to_owned(),
+                        ceiling: bot_lead_ceiling(bot_mode),
+                        bot_id: Some("bot-cos".to_owned()),
+                    })
+                })
+            }),
+            place: Some(Arc::new(move |lead, workspace_id| {
+                let ports = Arc::clone(&ports);
+                Box::pin(async move { bot_start_place(ports.as_ref(), &lead, &workspace_id).await })
+            })),
+            answer_in: Arc::new(|| Box::pin(async { "Aiden on Studio".to_owned() })),
+            on_run_ended: None,
+            discard_worktree: None,
+            on_changed: None,
+            now: Arc::new(|| 1_000),
+        }));
+        BotHarness { remote, links, child_chats, workspaces: json_map }
+    }
+
+    /// ts: a Bot starts a chat in a workspace it may use, under its own conversation's audience, naming itself
+    #[tokio::test]
+    async fn a_bot_starts_a_chat_in_a_workspace_it_may_use_under_its_own_conversations_audience_naming_itself() {
+        let h = setup_bot(ApprovalMode::Never, &["w-sparkbar"]);
+        let outcomes = h
+            .child_chats
+            .start(
+                BOT_CHAT,
+                "call-1",
+                &[ChildChatStartRequest {
+                    place: Some("w-sparkbar".to_owned()),
+                    ..req("Fix Review #15", "Run 46180452228 fails in pullfrog.")
+                }],
+                ChildChatSendOptions::default(),
+            )
+            .await
+            .unwrap();
+        let ChildChatStartOutcome::Started { chat_id, .. } = &outcomes[0] else {
+            panic!("expected Started, got {:?}", outcomes[0]);
+        };
+        let state = h.remote.inner.lock().unwrap();
+        let chat = state.chats.get(chat_id).unwrap();
+        assert_eq!(chat.audience, format!("chat:{BOT_CHAT}"));
+        assert_eq!(chat.workspace_id, "w-sparkbar");
+        assert!(chat.messages[0].1.starts_with("The Bot “COS” started this chat"), "{}", chat.messages[0].1);
+        assert!(chat.messages[0].1.ends_with("Run 46180452228 fails in pullfrog."), "{}", chat.messages[0].1);
+        drop(state);
+
+        let link = h.links.get(chat_id).unwrap();
+        assert_eq!(link.lead_chat_id, BOT_CHAT);
+        assert_eq!(link.lead_bot_id.as_deref(), Some("bot-cos"));
+        let children: Vec<String> = h.links.children_of(BOT_CHAT).into_iter().map(|c| c.child_chat_id).collect();
+        assert_eq!(children, vec![chat_id.clone()]);
+    }
+
+    /// ts: a Bot in Ask mode can't get Never-ask work done by starting a chat in a Never-ask workspace
+    #[tokio::test]
+    async fn a_bot_in_ask_mode_cant_get_never_ask_work_done_by_starting_a_chat_in_a_never_ask_workspace() {
+        let strict = setup_bot(ApprovalMode::Ask, &["w-sparkbar"]);
+        let asked = strict
+            .child_chats
+            .start(
+                BOT_CHAT,
+                "call-1",
+                &[ChildChatStartRequest { place: Some("w-sparkbar".to_owned()), ..req("Fix it", "fix") }],
+                ChildChatSendOptions::default(),
+            )
+            .await
+            .unwrap();
+        let ChildChatStartOutcome::Started { chat_id: asked_id, .. } = &asked[0] else {
+            panic!("expected Started");
+        };
+        let asked_policy = strict.turn_policy(asked_id).unwrap();
+        assert_eq!(asked_policy.mode, ApprovalMode::Ask);
+        let mut grants: Vec<&str> = asked_policy.mac_grants.into_iter().map(MacGrantClass::as_str).collect();
+        grants.sort();
+        assert_eq!(grants, vec!["files", "shell"]);
+
+        let loose = setup_bot(ApprovalMode::Never, &["w-sparkbar"]);
+        let ran = loose
+            .child_chats
+            .start(
+                BOT_CHAT,
+                "call-1",
+                &[ChildChatStartRequest { place: Some("w-sparkbar".to_owned()), ..req("Fix it", "fix") }],
+                ChildChatSendOptions::default(),
+            )
+            .await
+            .unwrap();
+        let ChildChatStartOutcome::Started { chat_id: ran_id, .. } = &ran[0] else {
+            panic!("expected Started");
+        };
+        assert_eq!(loose.turn_policy(ran_id).unwrap().mode, ApprovalMode::Never);
+    }
+
+    /// ts: a Bot starts nothing without naming a workspace, in one it may not use, or outside a project folder
+    #[tokio::test]
+    async fn a_bot_starts_nothing_without_naming_a_workspace_in_one_it_may_not_use_or_outside_a_project_folder() {
+        let h = setup_bot(ApprovalMode::Never, &["w-sparkbar", "w-scratch"]);
+        let outcomes = h
+            .child_chats
+            .start(
+                BOT_CHAT,
+                "call-1",
+                &[
+                    req("Nowhere", "a"),
+                    ChildChatStartRequest { place: Some("w-other".to_owned()), ..req("Not allowed", "b") },
+                    ChildChatStartRequest { place: Some("w-scratch".to_owned()), ..req("Scratch", "c") },
+                    ChildChatStartRequest { place: Some("w-gone".to_owned()), ..req("Unknown", "d") },
+                    ChildChatStartRequest { place: Some("w-sparkbar".to_owned()), ..req("Allowed", "e") },
+                ],
+                ChildChatSendOptions::default(),
+            )
+            .await
+            .unwrap();
+        let first_four: Vec<&str> = outcomes[..4]
+            .iter()
+            .map(|o| match o {
+                ChildChatStartOutcome::Failed { error, .. } => error.as_str(),
+                ChildChatStartOutcome::Started { .. } => "started",
+            })
+            .collect();
+        assert_eq!(
+            first_four,
+            vec![
+                "Name the workspace to start this chat in.",
+                "You may not start chats in “w-other”. Ask the person to add it in your profile under Start chats in workspaces.",
+                "Chats can only be started in a project folder.",
+                "That workspace isn't on this Mac. List the workspaces you may start chats in first.",
+            ]
+        );
+        assert!(matches!(outcomes[4], ChildChatStartOutcome::Started { .. }));
+        assert_eq!(h.remote.inner.lock().unwrap().chats.len(), 1, "a refused start makes no chat");
+        assert_eq!(h.links.children_of(BOT_CHAT).len(), 1);
+    }
+
+    /// ts: a Bot's start in a new worktree stacks on the workspace it named, and a replay finds the same chat
+    #[tokio::test]
+    async fn a_bots_start_in_a_new_worktree_stacks_on_the_workspace_it_named_and_a_replay_finds_the_same_chat() {
+        let h = setup_bot(ApprovalMode::Never, &["w-sparkbar"]);
+        let request = ChildChatStartRequest {
+            place: Some("w-sparkbar".to_owned()),
+            workspace: ChildChatWorkspaceMode::NewWorktree,
+            branch_name: Some("aiden/fix-review".to_owned()),
+            ..req("Fix it", "fix")
+        };
+        let first = h
+            .child_chats
+            .start(BOT_CHAT, "call-1", std::slice::from_ref(&request), ChildChatSendOptions::default())
+            .await
+            .unwrap();
+        let again = h
+            .child_chats
+            .start(BOT_CHAT, "call-1", std::slice::from_ref(&request), ChildChatSendOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(again, first);
+        let state = h.remote.inner.lock().unwrap();
+        assert_eq!(state.chats.len(), 1);
+        assert_eq!(state.worktree_moves.len(), 1);
+        assert_eq!(
+            state.worktree_moves[0].options,
+            ChildWorktreeOptions {
+                key: state.worktree_moves[0].key.clone(),
+                stack_on_worktree: true,
+                branch_name: Some("aiden/fix-review".to_owned()),
+                base_ref: None,
+            }
+        );
+        let ChildChatStartOutcome::Started { branch, .. } = &first[0] else {
+            panic!("expected Started");
+        };
+        assert_eq!(branch.as_deref(), Some("aiden/wt-1"));
+    }
+}

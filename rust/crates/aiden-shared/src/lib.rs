@@ -10,6 +10,7 @@
 pub mod assistant_turn_stats;
 pub mod attachment_contract;
 pub mod bot_routine_thinking;
+pub mod bots;
 pub mod browser_element_grab;
 pub mod chat_row_state;
 pub mod child_chats;

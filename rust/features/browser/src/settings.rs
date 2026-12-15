@@ -28,6 +28,16 @@ pub const LINKS_SELECT_MENU_KEY: &str = "links-opening-menu";
 /// Key for the BrowserSettings dialog.
 pub const BROWSER_SETTINGS_DIALOG_KEY: &str = "browser-settings-dialog";
 
+/// Live app-control guard attached to guarded browser settings controls and their portaled
+/// option lists (`data-live-guard`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BrowserLiveGuard(pub &'static str);
+
+/// The nearest `data-live-guard` value on a hit-tested browser settings element or its ancestors.
+pub fn picked_live_guard(picked: &rune::Picked) -> Option<&'static str> {
+    picked.data::<BrowserLiveGuard>().map(|g| g.0)
+}
+
 /// Human-readable label for a [`BrowserLinkOpening`] value.
 pub const fn link_opening_label(value: BrowserLinkOpening) -> &'static str {
     match value {
@@ -130,6 +140,37 @@ pub(crate) type SelectOption = (String, String);
 /// `p-1`, `max-h-72`) whose `option` rows are menu items `pl-7` with a 14 pt check before the
 /// selected one. `onValueChange` fires only for a different value, as Radix does.
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+fn settings_select_guarded<H: BrowserHost>(
+    ui: &crate::host::BrowserUiState,
+    popups: &mut Vec<El>,
+    key: &'static str,
+    aria_label: &str,
+    width: f32,
+    value: &str,
+    options: Vec<SelectOption>,
+    live_guard: Option<&'static str>,
+    on_change: impl Fn(&mut H, &str, &mut Tx) + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    browser_select_guarded::<H>(
+        ui,
+        popups,
+        key,
+        aria_label,
+        (width, SelectSize::Default),
+        value,
+        options,
+        live_guard,
+        on_change,
+        m,
+        p,
+        t,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 fn settings_select<H: BrowserHost>(
     ui: &crate::host::BrowserUiState,
     popups: &mut Vec<El>,
@@ -143,7 +184,7 @@ fn settings_select<H: BrowserHost>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    browser_select::<H>(ui, popups, key, aria_label, (width, SelectSize::Default), value, options, on_change, m, p, t)
+    settings_select_guarded::<H>(ui, popups, key, aria_label, width, value, options, None, on_change, m, p, t)
 }
 
 /// [`settings_select`] at a chosen trigger size (`SelectTrigger className="h-7 …"` is
@@ -157,6 +198,24 @@ pub(crate) fn browser_select<H: BrowserHost>(
     (width, size): (f32, SelectSize),
     value: &str,
     options: Vec<SelectOption>,
+    on_change: impl Fn(&mut H, &str, &mut Tx) + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    browser_select_guarded::<H>(ui, popups, key, aria_label, (width, size), value, options, None, on_change, m, p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+fn browser_select_guarded<H: BrowserHost>(
+    ui: &crate::host::BrowserUiState,
+    popups: &mut Vec<El>,
+    key: &'static str,
+    aria_label: &str,
+    (width, size): (f32, SelectSize),
+    value: &str,
+    options: Vec<SelectOption>,
+    live_guard: Option<&'static str>,
     on_change: impl Fn(&mut H, &str, &mut Tx) + 'static,
     m: &Motion,
     p: &Pal,
@@ -200,6 +259,9 @@ pub(crate) fn browser_select<H: BrowserHost>(
         .raise()
         .scroll(rune::ScrollSpec::default())
         .modal_tx(true, move |h: &mut H, _tx: &mut Tx| close(h));
+    if let Some(guard) = live_guard {
+        list = list.data(BrowserLiveGuard(guard));
+    }
     for s in p.elevation.popover {
         list = list.box_shadow(aiden_ui::pal::to_shadow(s));
     }
@@ -628,51 +690,59 @@ pub fn browser_settings_dialog<H: BrowserHost>(host: &H, state: &BrowserState, v
         &t,
     ));
     let agent_allowed_default = defaults.agent_access == BrowserAgentAccess::Allow;
-    new_tabs = new_tabs.child(checkbox::<H>(
-        "browser-settings-agent-default",
-        "Allow Aiden to use browsers by default",
-        agent_allowed_default,
-        false,
-        move |h: &mut H| {
-            h.on_browser_command_sync(BrowserPanelCommand::SetDefaultAgentAccess(!agent_allowed_default));
-        },
-        &p,
-        &t,
-    ));
     let override_value = match state.agent_access_override {
         BrowserAgentAccessOverride::Inherit => "inherit",
         BrowserAgentAccessOverride::Allow => "allow",
         BrowserAgentAccessOverride::Off => "off",
     };
-    new_tabs = new_tabs.child(setting_row(
-        "Access in this workspace",
-        settings_select::<H>(
-            ui,
-            &mut popups,
-            "browser-settings-ws-access",
-            "Access in this workspace",
-            192.0,
-            override_value,
-            vec![
-                ("inherit".to_owned(), "Use global default".to_owned()),
-                ("allow".to_owned(), "Allow".to_owned()),
-                ("off".to_owned(), "Off".to_owned()),
-            ],
-            |h: &mut H, v: &str, tx: &mut Tx| {
-                let next = match v {
-                    "allow" => BrowserAgentAccessOverride::Allow,
-                    "off" => BrowserAgentAccessOverride::Off,
-                    _ => BrowserAgentAccessOverride::Inherit,
-                };
-                h.on_browser_command(BrowserPanelCommand::SetWorkspaceAgentAccess(next), tx);
+    // Browser access is the user's call: Live may not grant it, here or in the portaled options.
+    // The group is a `display: contents` wrapper in React, so it keeps the section's own row gap.
+    let access_controls = col()
+        .w_full()
+        .gap(10.0)
+        .data(BrowserLiveGuard("you"))
+        .child(checkbox::<H>(
+            "browser-settings-agent-default",
+            "Allow Aiden to use browsers by default",
+            agent_allowed_default,
+            false,
+            move |h: &mut H| {
+                h.on_browser_command_sync(BrowserPanelCommand::SetDefaultAgentAccess(!agent_allowed_default));
             },
-            &m,
             &p,
             &t,
-        ),
-        &p,
-        &t,
-    ));
+        ))
+        .child(setting_row(
+            "Access in this workspace",
+            settings_select_guarded::<H>(
+                ui,
+                &mut popups,
+                "browser-settings-ws-access",
+                "Access in this workspace",
+                192.0,
+                override_value,
+                vec![
+                    ("inherit".to_owned(), "Use global default".to_owned()),
+                    ("allow".to_owned(), "Allow".to_owned()),
+                    ("off".to_owned(), "Off".to_owned()),
+                ],
+                Some("you"),
+                |h: &mut H, v: &str, tx: &mut Tx| {
+                    let next = match v {
+                        "allow" => BrowserAgentAccessOverride::Allow,
+                        "off" => BrowserAgentAccessOverride::Off,
+                        _ => BrowserAgentAccessOverride::Inherit,
+                    };
+                    h.on_browser_command(BrowserPanelCommand::SetWorkspaceAgentAccess(next), tx);
+                },
+                &m,
+                &p,
+                &t,
+            ),
+            &p,
+            &t,
+        ));
+    new_tabs = new_tabs.child(access_controls);
     new_tabs = new_tabs
         .child(
             text(format!(

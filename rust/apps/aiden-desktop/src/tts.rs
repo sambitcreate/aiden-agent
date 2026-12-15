@@ -4,6 +4,7 @@
 
 pub mod audio;
 pub mod remote_speech;
+pub mod voice_recorder;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -381,6 +382,12 @@ impl DesktopTtsState {
             speech_downloads: remote_speech::SpeechDownloads::default(),
             jobs,
         }
+    }
+
+    /// The paired-phone Read Aloud adapter (`AidenRemoteTtsService`) over the same TTS service.
+    #[must_use]
+    pub fn remote_read_aloud(&self) -> Arc<aiden_tts::AidenRemoteTtsService> {
+        Arc::new(aiden_tts::AidenRemoteTtsService::new(Arc::clone(&self.service)))
     }
 
     /// Tests only: send synthesis to a loopback server.

@@ -100,6 +100,18 @@ pub use views::subagent_composer_pill::{
 };
 pub use views::todo::todo_panel;
 
+/// Live app-control guard attached to guarded composer elements (`data-live-guard`).
+///
+/// Main's Live app-control port reads the nearest guard via [`picked_live_guard`] on hit-tested
+/// elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerLiveGuard(pub &'static str);
+
+/// The nearest `data-live-guard` value on a hit-tested composer element or its ancestors.
+pub fn picked_live_guard(picked: &rune::Picked) -> Option<&'static str> {
+    picked.data::<ComposerLiveGuard>().map(|g| g.0)
+}
+
 /// A workspace as the composer lists it (`Workspace`, the fields the picker reads).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceEntry {
@@ -690,5 +702,11 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn set_until_goal(&mut self, chat_id: &str, command: &str) -> Result<(), String> {
         let _ = (chat_id, command);
         Ok(())
+    }
+    /// Whether Aiden Live may type in and send from the open chat (`aidenLiveChatAccess` setting).
+    /// Defaults to `true` (`settings?.aidenLiveChatAccess !== false`); when `false`, the composer
+    /// carries `data-live-guard="you"`.
+    fn live_chat_access(&self) -> bool {
+        true
     }
 }

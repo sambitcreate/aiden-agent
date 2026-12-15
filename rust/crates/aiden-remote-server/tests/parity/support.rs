@@ -255,6 +255,10 @@ impl TurnRunner for FakeTurns {
         })
     }
 
+    fn start_bot(&self, start: TurnStart, _bot_audience_id: String) -> BoxFut<'_, Result<(), TurnRefusal>> {
+        self.start(start)
+    }
+
     fn cancel(&self, stream_id: &str, owner: &str) -> bool {
         self.calls.lock().unwrap().push(format!("cancel:{owner}:{stream_id}"));
         true
@@ -360,7 +364,22 @@ pub struct Options {
     pub peer_routes: Option<aiden_remote_server::router::PeerRoutesFn>,
     /// Contract revision 71: workspace saved pages (`workspaceArtifacts`).
     pub workspace_artifacts: Option<Arc<aiden_remote_server::workspace_artifacts::AidenRemoteWorkspaceArtifactService>>,
+    /// Remote Read Aloud playback host (`readAloud`).
+    pub read_aloud: Option<Arc<dyn aiden_remote_server::read_aloud::RemoteReadAloudHost>>,
+    /// `botChat`: `chat-1` is retained by `bot-1`, under these Bot options.
+    pub bot_chat: Option<aiden_remote_server::chats::ChatBots>,
+    /// Puts a wrapper around the chat store (call recording).
+    pub backend: Option<WrapBackend>,
+    /// Adds chat-service options the named fields do not cover.
+    pub wire_chats: Option<Box<dyn FnOnce(ChatService) -> ChatService>>,
+    /// Adds router dependencies the named fields do not cover.
+    pub extend: Option<Box<dyn FnOnce(&mut aiden_remote_server::router::RouterExtensions)>>,
 }
+
+/// `Options::backend`.
+pub type WrapBackend = Box<
+    dyn FnOnce(Arc<dyn aiden_remote_server::chats::ChatBackend>) -> Arc<dyn aiden_remote_server::chats::ChatBackend>,
+>;
 
 /// The TS fixture's `forks` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -578,6 +597,11 @@ impl Default for Options {
             schedules: None,
             peer_routes: None,
             workspace_artifacts: None,
+            read_aloud: None,
+            bot_chat: None,
+            backend: None,
+            wire_chats: None,
+            extend: None,
         }
     }
 }
@@ -902,49 +926,39 @@ impl aiden_remote_host::ports::BackgroundJobsPort for V3Host {
 }
 
 impl aiden_remote_host::ports::ApprovalSettingsPort for V3Host {
-    fn mode(&self) -> HostResult<Value> {
+    fn mode(&self) -> aiden_remote_host::util::BoxFut<'_, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-mode".to_owned());
-        Ok(json!({"mode": "ask", "autoAvailable": true}))
+        Box::pin(async { Ok(json!({"mode": "ask", "autoAvailable": true})) })
     }
 
-    fn set_mode(&self, _body: &Value) -> HostResult<Value> {
+    fn set_mode<'a>(&'a self, _body: &'a Value) -> aiden_remote_host::util::BoxFut<'a, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-set-mode".to_owned());
-        Ok(json!({"mode": "never", "autoAvailable": true}))
+        Box::pin(async { Ok(json!({"mode": "never", "autoAvailable": true})) })
     }
 
-    fn rules(&self) -> HostResult<Value> {
+    fn rules(&self) -> aiden_remote_host::util::BoxFut<'_, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-rules".to_owned());
-        Ok(json!({"rows": []}))
+        Box::pin(async { Ok(json!({"rows": []})) })
     }
 
-    fn add_rule(&self, _body: &Value) -> HostResult<Value> {
+    fn add_rule<'a>(&'a self, _body: &'a Value) -> aiden_remote_host::util::BoxFut<'a, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-add".to_owned());
-        Ok(json!({"rows": []}))
+        Box::pin(async { Ok(json!({"rows": []})) })
     }
 
-    fn picker(&self) -> HostResult<Value> {
+    fn picker(&self) -> aiden_remote_host::util::BoxFut<'_, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-picker".to_owned());
-        Ok(json!({"options": []}))
+        Box::pin(async { Ok(json!({"options": []})) })
     }
 
-    fn change<'a>(
-        &'a self,
-        _device_id: &'a str,
-        _key: &'a str,
-        _body: &'a Value,
-    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<Value>> {
+    fn change_rule<'a>(&'a self, _body: &'a Value) -> aiden_remote_host::util::BoxFut<'a, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-change".to_owned());
         Box::pin(async { Ok(json!({"rows": []})) })
     }
 
-    fn remove<'a>(
-        &'a self,
-        _device_id: &'a str,
-        _key: &'a str,
-        _body: &'a Value,
-    ) -> aiden_remote_host::util::BoxFut<'a, HostResult<aiden_remote_host::ports::ActionOutcome>> {
+    fn remove_rule<'a>(&'a self, _body: &'a Value) -> aiden_remote_host::util::BoxFut<'a, HostResult<Value>> {
         self.calls.lock().unwrap().push("approvals-remove".to_owned());
-        Box::pin(async { Ok(aiden_remote_host::ports::ActionOutcome::Body(json!({"rows": []}))) })
+        Box::pin(async { Ok(json!({"rows": []})) })
     }
 }
 
@@ -1234,8 +1248,14 @@ pub struct App {
 
 /// Seeds `chat-1`'s transcript: one exchange plus `extra` filler messages.
 pub fn seed_chat(store: &ChatStore, workspace: &str, extra: usize) -> String {
+    seed_chat_of(store, workspace, extra, None)
+}
+
+/// [`seed_chat`], retained by `bot` when one is named.
+pub fn seed_chat_of(store: &ChatStore, workspace: &str, extra: usize, bot: Option<&str>) -> String {
     let chat = store
         .create(NewChat {
+            bot_id: bot.map(str::to_owned),
             // The TS fixture's chat id; the real store keeps it.
             id: Some("chat-1".to_owned()),
             workspace_id: Some(workspace.to_owned()),
@@ -1288,7 +1308,7 @@ pub fn memory_registry(now: Arc<AtomicI64>) -> Arc<StateRegistry> {
 
 impl App {
     /// `await fixture(options)`.
-    pub async fn new(options: Options) -> Self {
+    pub async fn new(mut options: Options) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("chats")).unwrap();
         let now = Arc::new(AtomicI64::new(5_000));
@@ -1312,7 +1332,7 @@ impl App {
                 .unwrap();
             chat.get("id").and_then(Value::as_str).unwrap().to_owned()
         } else {
-            seed_chat(&store, "workspace-1", options.extra_messages)
+            seed_chat_of(&store, "workspace-1", options.extra_messages, options.bot_chat.is_some().then_some("bot-1"))
         };
         let devices = Arc::new(FakeDevices {
             auth: options.auth,
@@ -1386,6 +1406,12 @@ impl App {
         } else {
             backend
         };
+        let backend = match options.backend.take() {
+            Some(wrap) => wrap(backend),
+            None => backend,
+        };
+        let (bot_chat, wire_chats, extend) =
+            (options.bot_chat.take(), options.wire_chats.take(), options.extend.take());
         let chats = options.chats.then(|| {
             let service = ChatService::new(ChatServiceDeps {
                 store: backend.clone(),
@@ -1398,6 +1424,14 @@ impl App {
             })
             .unwrap();
             let service = if options.skills { service.with_skills(skills_fixture()) } else { service };
+            let service = match bot_chat {
+                Some(bots) => service.with_bots(bots),
+                None => service,
+            };
+            let service = match wire_chats {
+                Some(wire) => wire(service),
+                None => service,
+            };
             let service = if options.continue_in_new_chat {
                 let held = options.capabilities.contains(&"chat:continue-in-new-chat");
                 service.with_continue_in_new_chat(Arc::new(move |_device: &str| Box::pin(async move { held })))
@@ -1573,16 +1607,28 @@ impl App {
             extensions.host_feed_live = options.host_feed_live.clone();
             extensions.peer_routes = options.peer_routes.clone();
             extensions.workspace_artifacts = options.workspace_artifacts.clone();
+            extensions.read_aloud = options.read_aloud.clone();
             if let Some(schedules) = options.schedules.clone() {
                 extensions.schedules = Some(schedules);
             }
+            if let Some(extend) = extend {
+                extend(&mut extensions);
+            }
             router = router.with_extensions(extensions);
-        } else if options.peer_routes.is_some() || options.workspace_artifacts.is_some() {
-            let extensions = aiden_remote_server::router::RouterExtensions {
+        } else if extend.is_some()
+            || options.peer_routes.is_some()
+            || options.workspace_artifacts.is_some()
+            || options.read_aloud.is_some()
+        {
+            let mut extensions = aiden_remote_server::router::RouterExtensions {
                 peer_routes: options.peer_routes.clone(),
                 workspace_artifacts: options.workspace_artifacts.clone(),
+                read_aloud: options.read_aloud.clone(),
                 ..aiden_remote_server::router::RouterExtensions::default()
             };
+            if let Some(extend) = extend {
+                extend(&mut extensions);
+            }
             router = router.with_extensions(extensions);
         }
         let router = Arc::new(router);
@@ -1860,4 +1906,9 @@ impl aiden_remote_host::ports::HostRunsPort for RecordingHostRuns {
             }))
         })
     }
+}
+
+/// One of the shared Remote v1 fixtures (`protocol/aiden-remote/v1/fixtures/`).
+pub fn fixture_file(name: &str) -> Value {
+    aiden_json::parse(&aiden_testkit::repo_file(&format!("protocol/aiden-remote/v1/fixtures/{name}"))).unwrap()
 }

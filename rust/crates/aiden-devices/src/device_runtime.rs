@@ -20,9 +20,7 @@ use url::Url;
 
 use crate::android_device_actions::{is_emulator_serial, read_android_device_settings, run_android_device_action};
 use crate::android_device_feature_actions::{
-    ANDROID_TEXT_CHUNK_BYTES, AndroidEraseDeps, android_pull_command, android_recording_remote_path,
-    android_remove_remote_file_command, android_screenrecord_command, android_stop_screenrecord_command,
-    chunk_device_text, erase_android_emulator,
+    ANDROID_TEXT_CHUNK_BYTES, AndroidEraseDeps, chunk_device_text, erase_android_emulator,
 };
 use crate::device_actions::{
     DeviceCommandOptions, DeviceCommandResult, DeviceHostContext, DeviceHostHelpers, read_device_settings,
@@ -34,13 +32,9 @@ use crate::device_recording::{
 };
 use crate::device_tool_maintenance::{DeviceToolMaintenanceError, ToolMaintenancePolicy, ToolMaintenanceSpec};
 use crate::device_toolchain::{
-    AGENT_DEVICE, DEVICE_HUB, NODE_REQUIRED_REASON, ToolSpec, default_login_shell_lookup, device_node_environment,
-    device_tool_paths, ensure_tool, installed_tool_versions, is_executable_file, is_tool_installed,
-    resolve_device_node, resolve_npm, run_npm_process,
-};
-use crate::local_device_host::{
-    android_sdk_env, android_unavailable_reason, find_android_sdk, find_android_studio_java,
-    is_installed_daemon_command, is_stale_hub_process, parse_daemon_process, xcode_unavailable_reason,
+    AGENT_DEVICE, DEVICE_HUB, NODE_REQUIRED_REASON, ToolSpec, default_login_shell_lookup, device_tool_paths,
+    ensure_tool, installed_tool_versions, is_executable_file, is_tool_installed, resolve_device_node, resolve_npm,
+    run_npm_process,
 };
 use crate::peer_devices::{DevicePeerHost, PeerDeviceError, PeerSimulator, PeerSimulatorListing};
 use crate::shared::{
@@ -74,10 +68,6 @@ const COMMAND_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const HUB_TEXT_TIMEOUT_MS: u64 = 10_000;
 /// How long one read of a live event feed lasts; the drawer reads a snapshot, not the stream.
 const EVENT_LOG_READ_MS: u64 = 1_500;
-const ADB_RECORDING_STEP_TIMEOUT_MS: u64 = 15_000;
-const ADB_PULL_TIMEOUT_MS: u64 = 120_000;
-const HUB_READY_TIMEOUT_MS: u64 = 30_000;
-const DAEMON_READY_TIMEOUT_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostReady {
@@ -225,6 +215,9 @@ impl DeviceProcessRunner for SystemProcessRunner {
     }
 }
 
+/// Hears a supervised hub's health: `restarting`, `ready` or `failed`, and why.
+pub type HostHealthListener = Box<dyn FnMut(&str, Option<&str>) + Send>;
+
 /// The local Mac device host (mirrors `DeviceHost` in `device-host.ts`).
 pub trait LocalDeviceHostPort: Send + Sync {
     fn id(&self) -> &str {
@@ -260,6 +253,12 @@ pub trait LocalDeviceHostPort: Send + Sync {
     }
     fn stop_agent(&self);
     fn stop(&self);
+    /// The part of [`Self::stop`] that never waits: refuses the start that is running and signals the
+    /// hub. [`DeviceServiceView::begin_revoke`] calls it on the user's thread, so the helpers that take
+    /// seconds to end are left to the queued revoke's own `stop`.
+    fn interrupt(&self) {}
+    /// Reports the supervised hub's restarts (`onHealth`): `restarting`, `ready` or `failed`.
+    fn on_health(&self, _listener: HostHealthListener) {}
     fn running_hub_version(&self) -> Option<String> {
         self.current().map(|_| DEVICE_HUB.version.to_string())
     }
@@ -478,10 +477,42 @@ struct ProxyState {
 ///
 /// Reading never waits for the service. [`DeviceServiceView::begin_revoke`] takes effect at once,
 /// so turning a consent off does not wait behind the job that is running.
-#[derive(Debug, Default)]
-pub struct DeviceServiceView(Mutex<ViewState>);
+///
+/// Lock order: no code here calls the host or a listener while it holds the view's own lock.
+#[derive(Default)]
+pub struct DeviceServiceView {
+    state: Mutex<ViewState>,
+    /// `onState`. A hub restart and a close are announced from here, so a listener must not lock the
+    /// service: the job that holds it may be waiting to announce as well.
+    listeners: Mutex<Vec<StateListener>>,
+}
 
-#[derive(Debug, Default)]
+type StateListener = Box<dyn FnMut(&DeviceServiceState) + Send>;
+
+impl std::fmt::Debug for DeviceServiceView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceServiceView").field("state", &self.lock().state).finish_non_exhaustive()
+    }
+}
+
+/// A close the service has not applied to its own sessions yet: a whole chat, or one device in it.
+#[derive(Clone)]
+struct PendingClose {
+    chat_id: String,
+    device: Option<(String, String)>,
+}
+
+impl PendingClose {
+    fn covers(&self, session: &DeviceSession) -> bool {
+        session.chat_id == self.chat_id
+            && self
+                .device
+                .as_ref()
+                .is_none_or(|(host_id, device_id)| *host_id == session.host_id && *device_id == session.device_id)
+    }
+}
+
+#[derive(Default)]
 struct ViewState {
     state: Option<Arc<DeviceServiceState>>,
     shim_dir: Option<PathBuf>,
@@ -489,6 +520,16 @@ struct ViewState {
     local_host_id: String,
     /// Revokes the user asked for that the service has not applied yet, per consent.
     revoking: [u32; 4],
+    /// The local host itself, so its hub is asked for and never remembered: a hub that crashed or
+    /// restarted has another port, and its old one may already belong to another program.
+    host: Option<Arc<dyn LocalDeviceHostPort>>,
+    /// The newest hub health the service has not applied to its own status yet.
+    health: Option<(DeviceHostStatus, Option<String>)>,
+    /// Closes the service has not applied to its own sessions yet.
+    pending_closes: Vec<PendingClose>,
+    /// Close serials per session key and per chat, bumped by closes that arrive while a job holds
+    /// the service so an in-flight open can see that the user closed it first.
+    closes: HashMap<String, u64>,
 }
 
 fn consent_slot(kind: DeviceConsentKind) -> usize {
@@ -502,7 +543,14 @@ fn consent_slot(kind: DeviceConsentKind) -> usize {
 
 impl DeviceServiceView {
     fn lock(&self) -> std::sync::MutexGuard<'_, ViewState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tells every `onState` listener about `state`. Never called with the view's state locked.
+    fn announce(&self, state: &DeviceServiceState) {
+        for listener in self.listeners.lock().unwrap_or_else(PoisonError::into_inner).iter_mut() {
+            listener(state);
+        }
     }
 
     /// The newest published state. A consent being revoked already reads as off.
@@ -543,7 +591,14 @@ impl DeviceServiceView {
     /// Turns `kind` off for every reader now. Call once per [`DeviceService::revoke_consent`]
     /// that is about to be queued; the revoke itself ends it.
     pub fn begin_revoke(&self, kind: DeviceConsentKind) {
-        self.lock().revoking[consent_slot(kind)] += 1;
+        let host = {
+            let mut view = self.lock();
+            view.revoking[consent_slot(kind)] += 1;
+            if kind == DeviceConsentKind::Streaming { view.host.clone() } else { None }
+        };
+        if let Some(host) = host {
+            host.interrupt();
+        }
     }
 
     /// Whether a revoke that covers `kind` is waiting for the service.
@@ -557,6 +612,105 @@ impl DeviceServiceView {
         let slot = &mut view.revoking[consent_slot(kind)];
         *slot = slot.saturating_sub(1);
     }
+
+    /// Closes one session now, while a long device job may hold the service lock. Bumps the close
+    /// serial an in-flight [`DeviceService::open`] checks, and removes the session from the
+    /// published view state at once.
+    pub fn close_session(&self, chat_id: &str, host_id: &str, device_id: &str) {
+        self.close_now(
+            local_session_key(chat_id, host_id, device_id),
+            PendingClose { chat_id: chat_id.to_string(), device: Some((host_id.to_string(), device_id.to_string())) },
+        );
+    }
+
+    /// Closes every session of a chat now, while a long device job may hold the service lock.
+    pub fn close_chat(&self, chat_id: &str) {
+        self.close_now(chat_close_key(chat_id), PendingClose { chat_id: chat_id.to_string(), device: None });
+    }
+
+    fn close_now(&self, key: String, close: PendingClose) {
+        let changed = {
+            let mut view = self.lock();
+            bump_close_in(&mut view.closes, key);
+            let changed =
+                view.state.as_mut().filter(|state| state.sessions.iter().any(|s| close.covers(s))).map(|state| {
+                    let mut next = (**state).clone();
+                    next.sessions.retain(|s| !close.covers(s));
+                    *state = Arc::new(next);
+                    Arc::clone(state)
+                });
+            // Applied to the service's own sessions before it publishes again, so progress from the
+            // running job never brings a closed session back.
+            view.pending_closes.push(close);
+            changed
+        };
+        if let Some(state) = changed {
+            self.announce(&state);
+        }
+    }
+
+    /// A supervised hub restart (`host.onHealth`). It arrives on the host's own thread.
+    fn hub_health(&self, health: &str, detail: Option<&str>) {
+        let next = match health {
+            "restarting" => (DeviceHostStatus::Starting, Some("Restarting the device hub…".to_string())),
+            "ready" => (DeviceHostStatus::Ready, None),
+            _ => (DeviceHostStatus::Error, detail.map(str::to_string)),
+        };
+        let state = {
+            let mut view = self.lock();
+            if view.revoking[0] > 0 {
+                return;
+            }
+            let host_id = view.local_host_id.clone();
+            let Some(state) = view.state.as_mut().filter(|state| state.consent.streaming) else {
+                return;
+            };
+            let mut shown = (**state).clone();
+            shown.host_status = next.0;
+            shown.unavailable_reason = None;
+            shown.host_statuses.insert(host_id.clone(), DeviceHostState { status: next.0, detail: next.1.clone() });
+            for host in shown.hosts.iter_mut().filter(|host| host.id == host_id) {
+                host.status = next.0;
+                host.detail = next.1.clone();
+            }
+            *state = Arc::new(shown);
+            let state = Arc::clone(state);
+            view.health = Some(next);
+            state
+        };
+        self.announce(&state);
+    }
+
+    /// The local hub origin reachable by `mobile` (or paired desktops) without waiting for the
+    /// service lock, so a new remote stream never blocks behind an install or boot.
+    pub fn hub_origin(&self, mobile: bool) -> Option<String> {
+        if !self.sharing(mobile) {
+            return None;
+        }
+        let host = self.lock().host.clone();
+        let origin = host?.current()?.hub_origin;
+        // A revoke may have landed while the host answered.
+        self.sharing(mobile).then_some(origin)
+    }
+
+    fn close_count(&self, chat_id: &str, host_id: &str, device_id: &str) -> u64 {
+        let view = self.lock();
+        close_count_in(&view.closes, chat_id, host_id, device_id)
+    }
+
+    fn bump_close(&self, key: String) {
+        bump_close_in(&mut self.lock().closes, key);
+    }
+}
+
+fn close_count_in(closes: &HashMap<String, u64>, chat_id: &str, host_id: &str, device_id: &str) -> u64 {
+    closes.get(&local_session_key(chat_id, host_id, device_id)).copied().unwrap_or(0)
+        + closes.get(&chat_close_key(chat_id)).copied().unwrap_or(0)
+}
+
+fn bump_close_in(closes: &mut HashMap<String, u64>, key: String) {
+    let count = closes.entry(key).or_insert(0);
+    *count += 1;
 }
 
 /// The device service: consent, host lifecycle, local/peer/SSH listings, sessions, actions,
@@ -581,7 +735,6 @@ pub struct DeviceService {
     local_tools: Option<DeviceToolVersions>,
     local_tools_error: Option<String>,
     shim_dir: Option<PathBuf>,
-    closes: HashMap<String, u64>,
     consent_epoch: u64,
     streaming_epoch: u64,
     peer_epoch: u64,
@@ -591,8 +744,6 @@ pub struct DeviceService {
     loaded: bool,
     snapshot: DeviceServiceState,
     view: Arc<DeviceServiceView>,
-    #[allow(clippy::type_complexity)]
-    state_listeners: Vec<Box<dyn FnMut(&DeviceServiceState) + Send>>,
     #[allow(clippy::type_complexity)]
     reveal_listeners: Vec<(u64, Box<dyn FnMut(&str, Option<&DeviceRevealTarget>) + Send>)>,
     reveal_next_id: u64,
@@ -917,7 +1068,6 @@ impl DeviceService {
             local_tools: None,
             local_tools_error: None,
             shim_dir: None,
-            closes: HashMap::new(),
             consent_epoch: 0,
             streaming_epoch: 0,
             peer_epoch: 0,
@@ -927,18 +1077,31 @@ impl DeviceService {
             loaded: false,
             snapshot: empty_snapshot(),
             view: Arc::default(),
-            state_listeners: Vec::new(),
             reveal_listeners: Vec::new(),
             reveal_next_id: 1,
             sharing_listeners: [Vec::new(), Vec::new()],
             sharing_was: [false, false],
         };
+        service.view.lock().host = Some(Arc::clone(&service.ports.host));
+        let view = Arc::downgrade(&service.view);
+        service.ports.host.on_health(Box::new(move |health, detail| {
+            if let Some(view) = view.upgrade() {
+                view.hub_health(health, detail);
+            }
+        }));
         service.load();
         service
     }
 
     pub fn load(&mut self) -> &DeviceServiceState {
         if self.loaded {
+            let waiting = {
+                let view = self.view.lock();
+                view.health.is_some() || !view.pending_closes.is_empty()
+            };
+            if waiting {
+                self.publish();
+            }
             return &self.snapshot;
         }
         self.loaded = true;
@@ -979,7 +1142,7 @@ impl DeviceService {
     }
 
     pub fn on_state(&mut self, listener: impl FnMut(&DeviceServiceState) + Send + 'static) {
-        self.state_listeners.push(Box::new(listener));
+        self.view.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Box::new(listener));
     }
 
     pub fn on_sharing_changed(&mut self, mobile: bool, listener: impl FnMut(bool) + Send + 'static) {
@@ -1103,20 +1266,32 @@ impl DeviceService {
         if let Ok(mut live) = self.live_ssh.lock() {
             *live = self.ssh.iter().map(|s| (s.config.id.clone(), Arc::clone(&s.host))).collect();
         }
-        self.snapshot = self.snapshot_value();
-        {
+        loop {
+            let (closes, health) = {
+                let mut view = self.view.lock();
+                (std::mem::take(&mut view.pending_closes), view.health.take())
+            };
+            self.sessions.retain(|session| !closes.iter().any(|close| close.covers(session)));
+            if let Some((status, detail)) = health.filter(|_| self.consent.streaming) {
+                self.host_status = status;
+                self.host_detail = detail;
+                self.unavailable_reason = None;
+            }
+            self.snapshot = self.snapshot_value();
             let mut view = self.view.lock();
+            if !view.pending_closes.is_empty() || view.health.is_some() {
+                // One arrived while the snapshot was taken; publishing it now would undo it.
+                continue;
+            }
             view.state = Some(Arc::new(self.snapshot.clone()));
             view.shim_dir = self.agent_shim_dir();
             view.sharing = [self.sharing_for(false), self.sharing_for(true)];
             if view.local_host_id.is_empty() {
                 view.local_host_id = self.ports.host.id().to_string();
             }
+            break;
         }
-        let snapshot = self.snapshot.clone();
-        for listener in &mut self.state_listeners {
-            listener(&snapshot);
-        }
+        self.view.announce(&self.snapshot);
         for (idx, mobile) in [(0usize, false), (1usize, true)] {
             let now = self.sharing_for(mobile);
             if self.sharing_was[idx] == now {
@@ -1130,6 +1305,8 @@ impl DeviceService {
     }
 
     fn set_host(&mut self, status: DeviceHostStatus, detail: Option<String>, reason: Option<String>) {
+        // What the service just learned is newer than a health report still waiting.
+        self.view.lock().health = None;
         self.host_status = status;
         self.host_detail = detail;
         self.unavailable_reason = reason;
@@ -1137,7 +1314,7 @@ impl DeviceService {
     }
 
     fn idle_status(&self) -> (DeviceHostStatus, Option<String>) {
-        if !self.consent.streaming {
+        if !self.streaming_on() {
             return (DeviceHostStatus::NeedsConsent, None);
         }
         if self.ports.host.current().is_some() {
@@ -1281,14 +1458,15 @@ impl DeviceService {
         if !self.streaming_on() {
             // Streaming was turned off while the hub installed or started; the revoke wins.
             host.stop();
+            let (status, detail) = self.idle_status();
+            self.devices.clear();
+            self.sessions.clear();
+            self.set_host(if self.enabled { status } else { DeviceHostStatus::Disabled }, detail, None);
             return None;
         }
         match result {
             Ok(ready) => {
-                self.host_status = DeviceHostStatus::Ready;
-                self.host_detail = None;
-                self.unavailable_reason = None;
-                self.publish();
+                self.set_host(DeviceHostStatus::Ready, None, None);
                 Some(ready)
             }
             Err(HostPortError::ToolsMissing(_)) => {
@@ -1692,16 +1870,6 @@ impl DeviceService {
         Ok(entry)
     }
 
-    fn close_count(&self, chat_id: &str, host_id: &str, device_id: &str) -> u64 {
-        self.closes.get(&local_session_key(chat_id, host_id, device_id)).copied().unwrap_or(0)
-            + self.closes.get(&chat_close_key(chat_id)).copied().unwrap_or(0)
-    }
-
-    fn bump_close(&mut self, key: String) {
-        let count = self.closes.entry(key).or_insert(0);
-        *count += 1;
-    }
-
     fn add_ssh_entry(&mut self, config: SshDeviceHostConfig) {
         let Some(port) = self.ports.ssh.clone() else {
             return;
@@ -1893,23 +2061,11 @@ impl DeviceService {
             self.streaming_epoch += 1;
         }
         match kind {
-            DeviceConsentKind::PeerSharing | DeviceConsentKind::MobileSharing => {
+            DeviceConsentKind::PeerSharing => {
                 self.consent.peer_sharing = false;
+            }
+            DeviceConsentKind::MobileSharing => {
                 self.consent.mobile_sharing = false;
-                self.consent = DeviceConsent {
-                    streaming: self.consent.streaming,
-                    agent_access: self.consent.agent_access,
-                    peer_sharing: if kind == DeviceConsentKind::PeerSharing {
-                        false
-                    } else {
-                        self.consent.peer_sharing
-                    },
-                    mobile_sharing: if kind == DeviceConsentKind::MobileSharing {
-                        false
-                    } else {
-                        self.consent.mobile_sharing
-                    },
-                };
             }
             DeviceConsentKind::Streaming => {
                 self.consent = DeviceConsent::default();
@@ -2162,7 +2318,7 @@ impl DeviceService {
         if self.ssh.iter().any(|s| s.config.id == host_id_owned) {
             let ready = self.require_ssh(&host_id_owned)?;
             let epoch = self.ssh_epoch;
-            let closed = self.close_count(chat_id, &host_id_owned, &device_id_owned);
+            let closed = self.view.close_count(chat_id, &host_id_owned, &device_id_owned);
             let mut device = self
                 .ssh
                 .iter()
@@ -2182,7 +2338,7 @@ impl DeviceService {
             {
                 return Err("Simulator streaming was turned off while opening.".to_string());
             }
-            if self.close_count(chat_id, &host_id_owned, &device_id_owned) != closed {
+            if self.view.close_count(chat_id, &host_id_owned, &device_id_owned) != closed {
                 return Err("The simulator was closed while it was opening.".to_string());
             }
             if let Some(entry) = self.ssh.iter_mut().find(|s| s.config.id == host_id_owned) {
@@ -2219,13 +2375,13 @@ impl DeviceService {
                 .cloned()
                 .ok_or_else(|| "That simulator is no longer available.".to_string())?;
             let epoch = self.peer_epoch;
-            let closed = self.close_count(chat_id, host_id, device_id);
+            let closed = self.view.close_count(chat_id, host_id, device_id);
             let peer_port = self.ports.peers.clone().ok_or_else(|| "Paired Macs are unavailable.".to_string())?;
             let opened = peer_port.open(host_id, device_id).map_err(|e| e.to_string())?;
             if epoch != self.peer_epoch || !self.streaming_on() || !self.peers.iter().any(|(id, _)| id == host_id) {
                 return Err("Simulator streaming was turned off while opening.".to_string());
             }
-            if self.close_count(chat_id, host_id, device_id) != closed {
+            if self.view.close_count(chat_id, host_id, device_id) != closed {
                 return Err("The simulator was closed while it was opening.".to_string());
             }
             let renamed_avd = requested.platform == DevicePlatform::Android
@@ -2270,7 +2426,7 @@ impl DeviceService {
         }
         let ready = self.require_ready(host_id)?;
         let epoch = self.streaming_epoch;
-        let closed = self.close_count(chat_id, host_id, device_id);
+        let closed = self.view.close_count(chat_id, host_id, device_id);
         let mut device = self.devices.iter().find(|d| d.host_id == host_id && d.id == device_id).cloned();
         if device.is_none() {
             self.list_devices(&ready)?;
@@ -2281,7 +2437,7 @@ impl DeviceService {
         if epoch != self.streaming_epoch || !self.streaming_on() {
             return Err("Simulator streaming was turned off while opening.".to_string());
         }
-        if self.close_count(chat_id, host_id, device_id) != closed {
+        if self.view.close_count(chat_id, host_id, device_id) != closed {
             return Err("The simulator was closed while it was opening.".to_string());
         }
         if let Some(existing) =
@@ -2353,7 +2509,7 @@ impl DeviceService {
 
     pub fn close(&mut self, chat_id: &str, host_id: &str, device_id: &str, shutdown: bool) -> Result<(), String> {
         self.load();
-        self.bump_close(local_session_key(chat_id, host_id, device_id));
+        self.view.bump_close(local_session_key(chat_id, host_id, device_id));
         self.sessions.retain(|s| !(s.chat_id == chat_id && s.host_id == host_id && s.device_id == device_id));
         if shutdown {
             if self.ssh.iter().any(|s| s.config.id == host_id) {
@@ -2415,7 +2571,7 @@ impl DeviceService {
 
     pub fn close_chat(&mut self, chat_id: &str) {
         drop(fs::remove_dir_all(self.base_dir.join("screenshots").join(chat_hash(chat_id))));
-        self.bump_close(chat_close_key(chat_id));
+        self.view.bump_close(chat_close_key(chat_id));
         let before = self.sessions.len();
         self.sessions.retain(|s| s.chat_id != chat_id);
         if self.sessions.len() != before {
@@ -3086,7 +3242,7 @@ impl DeviceService {
             }
             listeners.clear();
         }
-        self.state_listeners.clear();
+        self.view.listeners.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.reveal_listeners.clear();
         self.publish();
     }
@@ -3360,22 +3516,34 @@ impl DeviceService {
     ) -> Result<crate::client::FoldState, String> {
         self.load();
         let (ready, device) = self.local_target(host_id, device_id, true)?;
+        use crate::client::FoldPosture;
         if device.platform != DevicePlatform::Android {
             return Err("Fold posture is only for Android foldable emulators.".to_string());
         }
         let url = format!("{}/vendor/serve-emu/api/fold?device={device_id}", ready.hub_origin);
+        // serve-emu calls an open emulator "opened"; the desktop's drawer still says "flat".
+        let posture = if posture == "flat" { "opened" } else { posture };
         let body = serde_json::to_vec(&json!({ "posture": posture })).unwrap_or_default();
-        let response =
-            self.ports.fetch.fetch("POST", &url, Some(&body), HUB_REQUEST_TIMEOUT_MS).map_err(|e| e.to_string())?;
+        let response = self
+            .ports
+            .fetch
+            .fetch("POST", &url, Some(&body), crate::client::ANDROID_FOLD_TIMEOUT_MS as u64)
+            .map_err(|e| e.to_string())?;
         let payload = response.json().unwrap_or(Value::Null);
         if !response.ok || payload.get("ok").and_then(Value::as_bool) == Some(false) {
-            return Err("The emulator did not change its fold posture.".to_string());
+            let refusal = payload.get("error").and_then(Value::as_str).filter(|error| !error.is_empty());
+            return Err(refusal.unwrap_or("The emulator did not change its fold posture.").to_string());
         }
-        let parsed = crate::client::parse_fold_response(&payload).unwrap_or_else(|| {
-            let posture = crate::client::FoldPosture::parse(posture).unwrap_or(crate::client::FoldPosture::Flat);
-            crate::client::FoldState { posture, angle_deg: posture.default_angle_deg() }
-        });
-        Ok(parsed)
+        // A hub that answers without a `fold` confirmed the posture it was asked for.
+        let asked = FoldPosture::parse(&posture.replace('-', "_")).unwrap_or(FoldPosture::Opened);
+        let (posture, angle_deg) = if payload.get("fold").is_some() {
+            let fold = crate::client::parse_fold_response(&payload)?;
+            let angle = crate::client::android_fold_angle(Some(&fold));
+            (fold.posture.unwrap_or(asked), angle.unwrap_or_else(|| asked.default_angle_deg()))
+        } else {
+            (asked, asked.default_angle_deg())
+        };
+        Ok(crate::client::FoldState { posture, angle_deg })
     }
 
     /// Tool versions currently installed on disk for this Mac.
@@ -3400,43 +3568,21 @@ impl DeviceService {
         Ok(())
     }
 
-    /// Reads the accessibility tree for a listed, booted local device.
-    pub fn ax_nodes(&mut self, host_id: &str, device_id: &str) -> Result<Vec<crate::client::ax::AxNode>, String> {
+    /// Reads the accessibility tree for a listed, booted local device. What the helper reports
+    /// when it has none (an animation, a secure window) is in the tree's errors.
+    pub fn ax_tree(&mut self, host_id: &str, device_id: &str) -> Result<crate::client::DeviceAxTree, String> {
         self.load();
         let (ready, device) = self.local_target(host_id, device_id, true)?;
-        let url = if device.platform == DevicePlatform::Android {
-            format!("{}/vendor/serve-emu/api/accessibility?device={device_id}", ready.hub_origin)
-        } else {
-            format!("{}/vendor/serve-sim/helper/{device_id}/ax", ready.hub_origin)
-        };
-        let response = self.ports.fetch.fetch("GET", &url, None, HUB_REQUEST_TIMEOUT_MS).map_err(|e| e.to_string())?;
-        if !response.ok {
-            return Err("The accessibility tree could not be read.".to_string());
-        }
-        let payload = response.json().ok_or_else(|| "The accessibility tree could not be read.".to_string())?;
-        if device.platform == DevicePlatform::Ios {
-            let root = payload.get("tree").unwrap_or(&payload);
-            Ok(crate::client::ax::flatten_ios_ax_tree(root, crate::client::ax::MAX_AX_NODES))
-        } else {
-            let nodes = payload
-                .get("nodes")
-                .or_else(|| payload.get("elements"))
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            if let Some(arr) = payload.get("nodes").and_then(Value::as_array) {
-                let parsed: Vec<crate::client::ax::AxNode> = arr
-                    .iter()
-                    .filter_map(|v| serde_json::from_value::<crate::client::ax::AxNode>(v.clone()).ok())
-                    .collect();
-                if !parsed.is_empty() {
-                    return Ok(parsed);
-                }
-            }
-            let width = payload.get("width").and_then(Value::as_f64).unwrap_or(1080.0);
-            let height = payload.get("height").and_then(Value::as_f64).unwrap_or(2400.0);
-            Ok(crate::client::ax::parse_android_uiautomator_nodes(&nodes, width, height))
-        }
+        let url = format!("{}{}", ready.hub_origin, crate::client::device_ax_path(device.platform, device_id));
+        let response = self.ports.fetch.fetch("GET", &url, None, HUB_REQUEST_TIMEOUT_MS)?;
+        crate::client::read_device_ax_response(device.platform, response.status, &response.text())
+            .map_err(|error| error.to_string())
+    }
+
+    /// [`Self::ax_tree`]'s elements, or the helper's own explanation.
+    pub fn ax_nodes(&mut self, host_id: &str, device_id: &str) -> Result<Vec<crate::client::AxNode>, String> {
+        let tree = self.ax_tree(host_id, device_id)?;
+        tree.errors.into_iter().next().map_or(Ok(tree.elements), Err)
     }
 
     /// Reads the recent event log / logcat lines for a listed, booted local device.

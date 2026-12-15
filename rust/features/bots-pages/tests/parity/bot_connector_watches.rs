@@ -1,0 +1,560 @@
+//! port-of: renderer/main/bots/bot-connector-watches.test.tsx
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use aiden_feature_bots_pages::connector_watches::{
+    BotConnectorWatchCondition, BotConnectorWatchCreateInput, BotConnectorWatchIdentityInput,
+    BotConnectorWatchTemplate, BotConnectorWatchView, BotConnectorWatchesState, ConnectorSourceChoice,
+    ConnectorWatchAction, ConnectorWatchDraft, ConnectorWatchJournal, PendingConnectorWatchOp,
+    bot_connector_watches_view,
+};
+use rune::{Cx, El};
+
+use super::{all_text, has_role_name, kit, mount_with, states};
+
+const BOT_ID: &str = "bot-a";
+
+fn default_templates(calendar_available: bool) -> Vec<BotConnectorWatchTemplate> {
+    vec![
+        BotConnectorWatchTemplate {
+            id: "mail_messages".to_owned(),
+            kind: "email".to_owned(),
+            label: "New emails".to_owned(),
+            available: true,
+            unavailable_reason: None,
+        },
+        BotConnectorWatchTemplate {
+            id: "calendar_upcoming".to_owned(),
+            kind: "calendar".to_owned(),
+            label: "Upcoming calendar events".to_owned(),
+            available: calendar_available,
+            unavailable_reason: if calendar_available {
+                None
+            } else {
+                Some("Calendar watches are not available yet.".to_owned())
+            },
+        },
+    ]
+}
+
+struct CwFixture {
+    state: BotConnectorWatchesState,
+    journal: ConnectorWatchJournal,
+    discoveries: usize,
+    checks: usize,
+    runs: usize,
+    create_ids: Vec<String>,
+    run_ids: Vec<String>,
+    run_receipts: HashSet<String>,
+    drop_first_create: bool,
+    run_lost_then_denied_then_ok: bool,
+    seq: u64,
+}
+
+impl CwFixture {
+    fn new(calendar_available: bool) -> Self {
+        Self {
+            state: BotConnectorWatchesState {
+                supported: true,
+                unavailable_reason: None,
+                templates: default_templates(calendar_available),
+                watches: Vec::new(),
+                discovered: Vec::new(),
+                draft: None,
+                preview: Vec::new(),
+                confirm_remove_id: None,
+                error: None,
+                notice: None,
+            },
+            journal: ConnectorWatchJournal::default(),
+            discoveries: 0,
+            checks: 0,
+            runs: 0,
+            create_ids: Vec::new(),
+            run_ids: Vec::new(),
+            run_receipts: HashSet::new(),
+            drop_first_create: false,
+            run_lost_then_denied_then_ok: false,
+            seq: 0,
+        }
+    }
+
+    fn next_id(&mut self, prefix: &str) -> String {
+        self.seq += 1;
+        format!("{prefix}-{}", self.seq)
+    }
+
+    fn execute_create(&mut self, input: BotConnectorWatchCreateInput) {
+        self.journal.save(BOT_ID, &PendingConnectorWatchOp::Create(input.clone()));
+        self.create_ids.push(input.mutation_id.clone());
+        if !self.state.watches.iter().any(|w| w.id == input.mutation_id) {
+            let tpl = if matches!(input.condition, BotConnectorWatchCondition::Calendar { .. }) {
+                "calendar_upcoming"
+            } else {
+                "mail_messages"
+            };
+            self.state.watches.push(BotConnectorWatchView {
+                id: input.mutation_id.clone(),
+                bot_id: input.bot_id.clone(),
+                name: input.name.clone(),
+                prompt: input.prompt.clone(),
+                condition: input.condition.clone(),
+                every_minutes: input.every_minutes,
+                revision: "r1".to_owned(),
+                template_id: tpl.to_owned(),
+                enabled: true,
+                state: "waiting".to_owned(),
+            });
+        }
+        if self.drop_first_create && self.create_ids.len() == 1 {
+            self.state.error = Some("Response lost.".to_owned());
+            return;
+        }
+        self.journal.clear(BOT_ID);
+        self.state.error = None;
+        self.state.draft = None;
+    }
+
+    fn execute_run_now(&mut self, input: BotConnectorWatchIdentityInput) {
+        self.journal.save(BOT_ID, &PendingConnectorWatchOp::RunNow(input.clone()));
+        self.run_ids.push(input.mutation_id.clone());
+        let first_commit = self.run_receipts.insert(input.mutation_id.clone());
+        if first_commit {
+            self.runs += 1;
+        }
+        if self.run_lost_then_denied_then_ok {
+            if self.run_ids.len() == 1 {
+                self.state.error = Some("Response lost.".to_owned());
+                return;
+            }
+            if self.run_ids.len() == 2 {
+                self.state.error =
+                    Some("Schedules access removed. The earlier outcome is still unconfirmed.".to_owned());
+                return;
+            }
+        }
+        self.journal.clear(BOT_ID);
+        self.state.error = None;
+        self.state.notice = Some("Run request confirmed.".to_owned());
+    }
+}
+
+fn view(f: &CwFixture, _: &mut Cx<CwFixture>) -> El {
+    let (p, t, _) = kit();
+    let pending = f.journal.load(BOT_ID);
+    bot_connector_watches_view(
+        &f.state,
+        pending.as_ref(),
+        Rc::new(|st: &mut CwFixture, action: ConnectorWatchAction| match action {
+            ConnectorWatchAction::OpenAdd => st.state.draft = Some(ConnectorWatchDraft::default()),
+            ConnectorWatchAction::OpenEdit(id) => {
+                if let Some(w) = st.state.watches.iter().find(|w| w.id == id) {
+                    st.state.draft = Some(ConnectorWatchDraft::from_existing(w));
+                }
+            }
+            ConnectorWatchAction::DiscoverSources => {
+                st.discoveries += 1;
+                st.state.discovered = vec![
+                    ConnectorSourceChoice {
+                        id: "opaque-inbox".to_owned(),
+                        template_id: "mail_messages".to_owned(),
+                        provider_label: "Mail".to_owned(),
+                        account_label: "Work".to_owned(),
+                        resource_label: "Inbox".to_owned(),
+                        available: true,
+                    },
+                    ConnectorSourceChoice {
+                        id: "opaque-team-calendar".to_owned(),
+                        template_id: "calendar_upcoming".to_owned(),
+                        provider_label: "Google Calendar".to_owned(),
+                        account_label: "Work".to_owned(),
+                        resource_label: "Team events".to_owned(),
+                        available: true,
+                    },
+                ];
+            }
+            ConnectorWatchAction::TestCheck => {
+                st.checks += 1;
+                let is_cal = st.state.draft.as_ref().is_some_and(|d| d.template_id == "calendar_upcoming");
+                st.state.preview = if is_cal {
+                    vec!["Team planning · 10:00".to_owned()]
+                } else {
+                    vec!["Meeting notes".to_owned(), "New receipt".to_owned()]
+                };
+            }
+            ConnectorWatchAction::Submit => {
+                let Some(d) = st.state.draft.clone() else { return };
+                if let Some(ref id) = d.editing_id {
+                    let cond = d.build_condition();
+                    if let Some(w) = st.state.watches.iter_mut().find(|w| w.id == *id) {
+                        if d.expected_revision.as_deref() != Some(w.revision.as_str()) {
+                            let latest = w.clone();
+                            if let Some(cur) = st.state.draft.as_mut() {
+                                cur.conflict_watch = Some(latest);
+                            }
+                            return;
+                        }
+                        w.name = d.name;
+                        w.prompt = d.prompt;
+                        w.condition = cond;
+                        w.every_minutes = d.every_minutes;
+                        w.revision = "r3".to_owned();
+                    }
+                    st.state.draft = None;
+                } else {
+                    let mid = st.next_id("cw");
+                    let cond = d.build_condition();
+                    st.execute_create(BotConnectorWatchCreateInput {
+                        bot_id: BOT_ID.to_owned(),
+                        mutation_id: mid,
+                        name: d.name,
+                        prompt: d.prompt,
+                        source_choice_id: d.source_choice_id.unwrap_or_default(),
+                        condition: cond,
+                        every_minutes: d.every_minutes,
+                    });
+                }
+            }
+            ConnectorWatchAction::KeepEditsAgainstNewer => {
+                if let Some(d) = st.state.draft.as_mut()
+                    && let Some(c) = d.conflict_watch.take()
+                {
+                    d.expected_revision = Some(c.revision);
+                }
+            }
+            ConnectorWatchAction::ToggleEnabled { id, enabled } => {
+                if let Some(w) = st.state.watches.iter_mut().find(|w| w.id == id) {
+                    w.enabled = enabled;
+                    w.revision = "r2".to_owned();
+                }
+            }
+            ConnectorWatchAction::RunNow(id) => {
+                let rev = st.state.watches.iter().find(|w| w.id == id).map(|w| w.revision.clone()).unwrap_or_default();
+                let mid = st.next_id("run");
+                st.execute_run_now(BotConnectorWatchIdentityInput {
+                    bot_id: BOT_ID.to_owned(),
+                    id,
+                    mutation_id: mid,
+                    expected_revision: rev,
+                });
+            }
+            ConnectorWatchAction::RequestRemove(id) => st.state.confirm_remove_id = Some(id),
+            ConnectorWatchAction::CancelRemove => st.state.confirm_remove_id = None,
+            ConnectorWatchAction::ConfirmRemove => {
+                if let Some(id) = st.state.confirm_remove_id.take() {
+                    st.state.watches.retain(|w| w.id != id);
+                }
+            }
+            ConnectorWatchAction::RetryPending => {
+                if let Some(op) = st.journal.load(BOT_ID) {
+                    match op {
+                        PendingConnectorWatchOp::Create(input) => st.execute_create(input),
+                        PendingConnectorWatchOp::RunNow(input) => st.execute_run_now(input),
+                    }
+                }
+            }
+        }),
+        &p,
+        &t,
+    )
+}
+
+/// ts: profile reads stay offline until explicit discovery; preview does not save or start the Bot
+#[test]
+fn profile_reads_stay_offline_until_explicit_discovery_preview_does_not_save_or_start_the_bot() {
+    let mut h = mount_with(CwFixture::new(false), view);
+    assert!(all_text(&h).contains("No connected-app watches"));
+    assert_eq!(h.state().discoveries, 0);
+
+    h.click("cw-open-add");
+    h.settle();
+    h.click("cw-discover");
+    h.settle();
+    assert_eq!(h.state().discoveries, 1);
+    let txt = all_text(&h);
+    assert!(txt.contains("Calendar watches are not available yet"));
+    assert!(txt.contains("The first successful Mail check records a baseline without waking the Bot"));
+    assert!(!txt.contains("The first Calendar check can report events"));
+
+    h.update(|s, _| {
+        let d = s.state.draft.as_mut().unwrap();
+        d.name = "Work receipts".to_owned();
+        d.prompt = "File the new receipts.".to_owned();
+        d.source_choice_id = Some("opaque-inbox".to_owned());
+    });
+    h.click("cw-test");
+    h.settle();
+    assert!(all_text(&h).contains("Meeting notes"));
+    assert_eq!(h.state().checks, 1);
+    assert!(h.state().state.watches.is_empty());
+    assert_eq!(h.state().runs, 0);
+
+    h.update(|s, _| s.state.draft.as_mut().unwrap().sender = "billing@example.com".to_owned());
+    h.settle();
+    h.click("cw-submit");
+    h.settle();
+    assert_eq!(h.state().state.watches.len(), 1);
+    assert_eq!(
+        h.state().state.watches[0].condition,
+        BotConnectorWatchCondition::Email { unread_only: false, sender: Some("billing@example.com".to_owned()) }
+    );
+}
+
+/// ts: an eligible Calendar source supports preview, durable replay and saved-watch management
+#[test]
+fn an_eligible_calendar_source_supports_preview_durable_replay_and_saved_watch_management() {
+    let mut f = CwFixture::new(true);
+    f.drop_first_create = true;
+    let mut h = mount_with(f, view);
+    assert_eq!(h.state().discoveries, 0);
+
+    h.click("cw-open-add");
+    h.settle();
+    h.update(|s, _| {
+        let d = s.state.draft.as_mut().unwrap();
+        d.template_id = "calendar_upcoming".to_owned();
+        d.name = "Team agenda".to_owned();
+        d.prompt = "Prepare the agenda for upcoming team events.".to_owned();
+        d.look_ahead_minutes = 120;
+        d.timezone = "America/New_York".to_owned();
+        d.every_minutes = 15;
+    });
+    h.settle();
+    assert!(all_text(&h).contains("The first Calendar check can report events already in the upcoming window"));
+    assert!(states(&h, "button", "Add watch").iter().any(|s| s == "disabled"));
+
+    h.click("cw-discover");
+    h.update(|s, _| s.state.draft.as_mut().unwrap().source_choice_id = Some("opaque-team-calendar".to_owned()));
+    h.settle();
+    h.click("cw-test");
+    h.settle();
+    assert!(all_text(&h).contains("Team planning · 10:00"));
+
+    h.click("cw-submit");
+    h.settle();
+    assert!(all_text(&h).contains("Response lost."));
+    assert_eq!(h.state().state.watches.len(), 1);
+    assert!(states(&h, "button", "Add watch").iter().any(|s| s == "disabled"));
+
+    // Remount from journal preserves lookAhead & timezone without rediscovering sources.
+    let pending = h.state().journal.load(BOT_ID).unwrap();
+    if let PendingConnectorWatchOp::Create(ref c) = pending {
+        let restored = ConnectorWatchDraft::from_pending_create(c);
+        assert_eq!(restored.look_ahead_minutes, 120);
+        assert_eq!(restored.timezone, "America/New_York");
+    }
+    h.click("cw-retry-pending");
+    h.settle();
+    assert_eq!(h.state().create_ids.len(), 2);
+    assert_eq!(h.state().create_ids[0], h.state().create_ids[1]);
+    assert_eq!(h.state().discoveries, 1);
+
+    // Edit, toggle, run now, and remove.
+    let watch_id = h.state().state.watches[0].id.clone();
+    h.click(&format!("cw-edit-{watch_id}"));
+    h.settle();
+    h.update(|s, _| {
+        let d = s.state.draft.as_mut().unwrap();
+        d.look_ahead_minutes = 180;
+        d.timezone = "Europe/London".to_owned();
+    });
+    h.click("cw-submit");
+    h.settle();
+    assert_eq!(
+        h.state().state.watches[0].condition,
+        BotConnectorWatchCondition::Calendar { look_ahead_minutes: 180, timezone: "Europe/London".to_owned() }
+    );
+    h.click(&format!("cw-switch-{watch_id}"));
+    h.settle();
+    assert!(!h.state().state.watches[0].enabled);
+    h.click(&format!("cw-run-{watch_id}"));
+    h.settle();
+    assert_eq!(h.state().runs, 1);
+    h.click(&format!("cw-remove-{watch_id}"));
+    h.settle();
+    h.click("cw-rm-confirm");
+    h.settle();
+    assert!(h.state().state.watches.is_empty());
+    assert!(h.state().journal.is_empty());
+}
+
+/// ts: a lost create response freezes the request across remount and replay leaves one watch
+#[test]
+fn a_lost_create_response_freezes_the_request_across_remount_and_replay_leaves_one_watch() {
+    let mut f = CwFixture::new(false);
+    f.drop_first_create = true;
+    let mut h = mount_with(f, view);
+    h.click("cw-open-add");
+    h.settle();
+    h.update(|s, _| {
+        let d = s.state.draft.as_mut().unwrap();
+        d.name = "Work receipts".to_owned();
+        d.prompt = "File the new receipts.".to_owned();
+        d.source_choice_id = Some("opaque-inbox".to_owned());
+    });
+    h.settle();
+    h.click("cw-submit");
+    h.settle();
+    assert_eq!(h.state().state.watches.len(), 1);
+    assert!(states(&h, "textbox", "Watch name").iter().any(|s| s == "disabled"));
+
+    h.click("cw-retry-pending");
+    h.settle();
+    assert_eq!(h.state().create_ids.len(), 2);
+    assert_eq!(h.state().create_ids[0], h.state().create_ids[1]);
+    assert_eq!(h.state().state.watches.len(), 1);
+    assert!(h.state().journal.is_empty());
+}
+
+/// ts: a revision conflict preserves edits and requires review before replacing the newer version
+#[test]
+fn a_revision_conflict_preserves_edits_and_requires_review_before_replacing_the_newer_version() {
+    let mut f = CwFixture::new(false);
+    f.state.watches.push(BotConnectorWatchView {
+        id: "w-1".to_owned(),
+        bot_id: BOT_ID.to_owned(),
+        name: "Receipts".to_owned(),
+        prompt: "File receipts".to_owned(),
+        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None },
+        every_minutes: 30,
+        revision: "r1".to_owned(),
+        template_id: "mail_messages".to_owned(),
+        enabled: true,
+        state: "waiting".to_owned(),
+    });
+    let mut h = mount_with(f, view);
+    h.click("cw-edit-w-1");
+    h.settle();
+    h.update(|s, _| s.state.draft.as_mut().unwrap().prompt = "Only file paid receipts".to_owned());
+    h.update(|s, _| s.state.watches[0].revision = "r2".to_owned());
+    h.update(|s, _| s.state.watches[0].prompt = "Newer setting from phone".to_owned());
+    h.click("cw-submit");
+    h.settle();
+    assert!(all_text(&h).contains("Watch changed elsewhere"));
+    assert_eq!(h.state().state.draft.as_ref().unwrap().prompt, "Only file paid receipts");
+    assert!(states(&h, "button", "Save watch").iter().any(|s| s == "disabled"));
+
+    h.click("cw-keep-edits");
+    h.settle();
+    h.click("cw-submit");
+    h.settle();
+    assert_eq!(h.state().state.watches[0].prompt, "Only file paid receipts");
+}
+
+/// ts: pause, run and confirmed deletion act on the current watch and refresh its row
+#[test]
+fn pause_run_and_confirmed_deletion_act_on_the_current_watch_and_refresh_its_row() {
+    let mut f = CwFixture::new(false);
+    f.state.watches.push(BotConnectorWatchView {
+        id: "w-1".to_owned(),
+        bot_id: BOT_ID.to_owned(),
+        name: "Receipts".to_owned(),
+        prompt: "File receipts".to_owned(),
+        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None },
+        every_minutes: 30,
+        revision: "r1".to_owned(),
+        template_id: "mail_messages".to_owned(),
+        enabled: true,
+        state: "waiting".to_owned(),
+    });
+    let mut h = mount_with(f, view);
+    h.click("cw-switch-w-1");
+    h.settle();
+    assert!(!states(&h, "switch", "Receipts on").iter().any(|s| s == "checked"));
+    h.click("cw-run-w-1");
+    h.settle();
+    assert!(all_text(&h).contains("Run request confirmed"));
+    assert_eq!(h.state().runs, 1);
+
+    h.click("cw-remove-w-1");
+    h.settle();
+    assert_eq!(h.state().state.watches.len(), 1);
+    h.click("cw-rm-confirm");
+    h.settle();
+    assert!(all_text(&h).contains("No connected-app watches"));
+    assert!(h.state().state.watches.is_empty());
+}
+
+/// ts: older or unsupported hosts provide guidance without exposing creation controls
+#[test]
+fn older_or_unsupported_hosts_provide_guidance_without_exposing_creation_controls() {
+    let mut f = CwFixture::new(false);
+    f.state.supported = false;
+    f.state.unavailable_reason = Some("Update the owning computer.".to_owned());
+    let h = mount_with(f, view);
+    assert!(all_text(&h).contains("Update the owning computer."));
+    assert!(!has_role_name(&h, "button", "Add watch"));
+    assert_eq!(h.state().discoveries, 0);
+}
+
+/// ts: a rejected retry cannot discard an earlier unknown Run or allow a fresh identity
+#[test]
+fn a_rejected_retry_cannot_discard_an_earlier_unknown_run_or_allow_a_fresh_identity() {
+    let mut f = CwFixture::new(false);
+    f.run_lost_then_denied_then_ok = true;
+    f.state.watches.push(BotConnectorWatchView {
+        id: "w-1".to_owned(),
+        bot_id: BOT_ID.to_owned(),
+        name: "Receipts".to_owned(),
+        prompt: "File receipts".to_owned(),
+        condition: BotConnectorWatchCondition::Email { unread_only: false, sender: None },
+        every_minutes: 30,
+        revision: "r1".to_owned(),
+        template_id: "mail_messages".to_owned(),
+        enabled: true,
+        state: "waiting".to_owned(),
+    });
+    let mut h = mount_with(f, view);
+    h.click("cw-run-w-1");
+    h.settle();
+    assert!(all_text(&h).contains("Response lost."));
+
+    h.click("cw-retry-pending");
+    h.settle();
+    assert!(all_text(&h).contains("The earlier outcome is still unconfirmed"));
+    assert!(states(&h, "button", "Run Receipts now").iter().any(|s| s == "disabled"));
+    assert_eq!(h.state().runs, 1);
+
+    h.click("cw-retry-pending");
+    h.settle();
+    assert!(all_text(&h).contains("Run request confirmed"));
+    assert!(!all_text(&h).contains("Change waiting for confirmation"));
+    assert_eq!(h.state().runs, 1);
+    let uniq: HashSet<&String> = h.state().run_ids.iter().collect();
+    assert_eq!(uniq.len(), 1);
+}
+
+/// ts: a valid escaped prompt retains its uncertain create across remount and performs a same-key replay
+#[test]
+fn a_valid_escaped_prompt_retains_its_uncertain_create_across_remount_and_performs_a_same_key_replay() {
+    let mut f = CwFixture::new(false);
+    f.drop_first_create = true;
+    let prompt = format!("A{}B", "\n".repeat(26_000));
+    let mut h = mount_with(f, view);
+    h.click("cw-open-add");
+    h.settle();
+    h.update(|s, _| {
+        let d = s.state.draft.as_mut().unwrap();
+        d.name = "Work receipts".to_owned();
+        d.prompt = prompt.clone();
+        d.source_choice_id = Some("opaque-inbox".to_owned());
+    });
+    h.settle();
+    h.click("cw-submit");
+    h.settle();
+    assert!(h.state().journal.raw_len(BOT_ID) > 50_000);
+    let loaded = h.state().journal.load(BOT_ID).unwrap();
+    if let PendingConnectorWatchOp::Create(ref c) = loaded {
+        assert_eq!(c.prompt, prompt);
+    } else {
+        panic!("expected Create");
+    }
+
+    h.click("cw-retry-pending");
+    h.settle();
+    assert_eq!(h.state().create_ids.len(), 2);
+    assert_eq!(h.state().create_ids[0], h.state().create_ids[1]);
+    assert_eq!(h.state().state.watches.len(), 1);
+    assert!(h.state().journal.is_empty());
+}

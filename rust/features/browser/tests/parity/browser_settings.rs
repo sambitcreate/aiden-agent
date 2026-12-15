@@ -66,3 +66,36 @@ fn browser_settings_apply_as_they_change_so_the_dialog_offers_one_done_and_no_ca
     assert!(!h.state().ui.settings_open);
     assert_eq!(h.state().commands.len(), 1, "closing sends nothing that would undo or repeat the change");
 }
+
+/// ts: Live may not grant browser access: the access controls and their portaled options stay user-only
+#[test]
+fn live_may_not_grant_browser_access_the_access_controls_and_their_portaled_options_stay_user_only() {
+    let mut h = Harness::mount(SettingsHarness::new(), view, (900.0, 700.0), false);
+    let dialog = h.by_role("dialog", "Browser settings").expect("Browser settings dialog");
+
+    let guard_of = |h: &Harness<SettingsHarness>, node: &aiden_rune_test::Node| -> Option<&'static str> {
+        let (x, y) = node.center();
+        h.rt.element_at(x, y).and_then(|picked| aiden_feature_browser::picked_live_guard(&picked))
+    };
+
+    let allow_default =
+        h.by_role("checkbox", "Allow Aiden to use browsers by default").expect("default access checkbox");
+    assert_eq!(guard_of(&h, &allow_default), Some("you"));
+
+    let trigger = h.by_role("combobox", "Access in this workspace").expect("workspace access combobox");
+    assert_eq!(guard_of(&h, &trigger), Some("you"));
+
+    let open_links = h.by_role("combobox", "Open links in").expect("Open links in combobox");
+    assert_eq!(guard_of(&h, &open_links), None, "other rows stay open to Live");
+
+    h.click_node(&trigger);
+    h.settle();
+    let allow = h.by_role("option", "Allow").expect("Allow option");
+    let dialog_prefix = format!("{}/", dialog.info.path);
+    let trigger_prefix = format!("{}/", trigger.info.path);
+    assert!(
+        !allow.info.path.starts_with(&dialog_prefix) && !allow.info.path.starts_with(&trigger_prefix),
+        "the options are portaled out of the row"
+    );
+    assert_eq!(guard_of(&h, &allow), Some("you"));
+}

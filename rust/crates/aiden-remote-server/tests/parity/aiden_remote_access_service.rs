@@ -2492,3 +2492,43 @@ async fn withdrawing_an_approved_pairing_closes_its_host_feed_while_another_peer
     feed.close();
     app.cleanup().await;
 }
+
+/// ts: Bot-only roots do not contribute to the phone-folder settings count
+#[tokio::test]
+async fn bot_only_roots_do_not_contribute_to_the_phone_folder_settings_count() {
+    let app = Fixture::new(FixtureOptions {
+        initial: Some(Arc::new(|state: &mut StateDocument| {
+            state.approved_roots = vec![
+                json!({
+                    "id": "root_phone",
+                    "label": "Phone",
+                    "folderPath": "/test/phone",
+                    "device": "1",
+                    "inode": "2",
+                    "policyRevision": "test",
+                    "createdAt": 1,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                json!({
+                    "id": "root_bot",
+                    "label": "Phone",
+                    "folderPath": "/test/bot",
+                    "device": "1",
+                    "inode": "2",
+                    "policyRevision": "test",
+                    "createdAt": 1,
+                    "botsOnly": true,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ];
+        })),
+        ..FixtureOptions::default()
+    })
+    .await;
+    assert_eq!(app.service.status().await.unwrap().approved_root_count, 1);
+    app.cleanup().await;
+}

@@ -138,6 +138,133 @@ async fn foreground_raw_tool_byte_limits_reject_the_whole_inventory_without_requ
     }
 }
 
+/// ts: the initiating foreground lifetime fences every raw inventory RPC page, including admission reads
+#[tokio::test]
+async fn the_initiating_foreground_lifetime_fences_every_raw_inventory_rpc_page_including_admission_reads() {
+    use aiden_mcp::inventory::{BotConnectorForegroundLifetime, with_bot_connector_foreground_lifetime};
+
+    for invalidate in ["abort", "authorization"] {
+        let signal = AbortSignal::new();
+        let current = Arc::new(AtomicBool::new(true));
+        let signal_in_server = signal.clone();
+        let current_in_server = Arc::clone(&current);
+        let (client, pages, list_page) = raw_page_reader(
+            move |_page| {
+                if invalidate == "abort" {
+                    signal_in_server.abort(McpError::cancelled("Foreground lifetime ended."));
+                } else {
+                    current_in_server.store(false, Ordering::SeqCst);
+                }
+                aiden_json::json!({ "tools": [], "nextCursor": "second" })
+            },
+            256 * 1024,
+        )
+        .await;
+        let current_check = Arc::clone(&current);
+        let lifetime = BotConnectorForegroundLifetime {
+            signal,
+            assert_current: Arc::new(move || {
+                let is_current = current_check.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    if !is_current {
+                        return Err(McpError::io("Foreground authorization changed."));
+                    }
+                    Ok(())
+                })
+            }),
+        };
+        let result = with_bot_connector_foreground_lifetime(lifetime, async move {
+            list_mcp_tool_inventory(McpToolInventoryOptions {
+                list_page,
+                signal: None,
+                assert_current: Arc::new(|| Ok(())),
+                limits: Some(COMPOSIO_WATCH_INVENTORY_LIMITS),
+            })
+            .await
+        })
+        .await;
+        assert!(result.is_err(), "{invalidate}: expected rejection");
+        assert_eq!(
+            pages.load(Ordering::SeqCst),
+            1,
+            "{invalidate}: no next metadata page after the document or device lifetime ends"
+        );
+        client.close().await.ok();
+    }
+}
+
+/// ts: background selected-metadata renewal fences every raw page after authorization changes
+#[tokio::test]
+async fn background_selected_metadata_renewal_fences_every_raw_page_after_authorization_changes() {
+    use aiden_mcp::inventory::{
+        BotConnectorMetadataRenewal, bot_connector_inventory_cache_only, with_bot_connector_cached_inventory_scope,
+        with_bot_connector_metadata_renewal,
+    };
+
+    let current = Arc::new(AtomicBool::new(true));
+    let current_in_server = Arc::clone(&current);
+    let (client, pages, list_page) = raw_page_reader(
+        move |_page| {
+            current_in_server.store(false, Ordering::SeqCst);
+            aiden_json::json!({ "tools": [], "nextCursor": "never-request" })
+        },
+        COMPOSIO_WATCH_INVENTORY_LIMITS.max_page_bytes,
+    )
+    .await;
+
+    let current_check = Arc::clone(&current);
+    with_bot_connector_cached_inventory_scope("selected", async move {
+        let renewal = BotConnectorMetadataRenewal {
+            server_id: "selected".to_owned(),
+            signal: AbortSignal::new(),
+            assert_current: Arc::new(move || {
+                let is_current = current_check.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    if !is_current {
+                        return Err(McpError::io("source allowance revoked"));
+                    }
+                    Ok(())
+                })
+            }),
+        };
+        let err = with_bot_connector_metadata_renewal(renewal, async move {
+            list_mcp_tool_inventory(McpToolInventoryOptions {
+                list_page,
+                signal: None,
+                assert_current: Arc::new(|| Ok(())),
+                limits: Some(COMPOSIO_WATCH_INVENTORY_LIMITS),
+            })
+            .await
+        })
+        .await
+        .unwrap_err();
+        assert!(err.message().contains("revoked"), "{}", err.message());
+        assert!(bot_connector_inventory_cache_only());
+
+        let switch_err = with_bot_connector_metadata_renewal(
+            BotConnectorMetadataRenewal {
+                server_id: "other".to_owned(),
+                signal: AbortSignal::new(),
+                assert_current: Arc::new(|| Box::pin(async { Ok(()) })),
+            },
+            async { Ok(()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(switch_err.message().contains("cannot switch"), "{}", switch_err.message());
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        pages.load(Ordering::SeqCst),
+        1,
+        "no second page or replacement connector after the source lost authority"
+    );
+    client.close().await.ok();
+}
+
 /// ts: inventory follows opaque cursors and retains later-page schemas and annotations
 #[tokio::test]
 async fn inventory_follows_opaque_cursors_and_retains_later_page_schemas_and_annotations() {

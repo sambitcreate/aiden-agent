@@ -115,6 +115,23 @@ pub struct FeatureCapabilities {
     pub child_chats: Option<bool>,
 }
 
+impl FeatureCapabilities {
+    /// The tour's view of [`aiden_core::HostCapabilities`] (`hostPlatformCapabilities`). Design mode
+    /// is not a platform capability: a host that does not ship it sets `design_mode: Some(false)`.
+    pub fn from_host_capabilities(host: &aiden_core::HostCapabilities) -> Self {
+        Self {
+            computer_use: host.computer_use,
+            bots: host.bots,
+            bot_computers: host.bot_computers,
+            platform: host.platform,
+            design_mode: None,
+            design_live: None,
+            mcp_server: Some(host.mcp_server),
+            child_chats: Some(host.child_chats),
+        }
+    }
+}
+
 const BOT_ONLY: [&str; 5] = ["bots", "botOpenWork", "botRoutineModels", "botPeers", "botWatches"];
 const LINUX_COMMANDS: &str = "Use Ctrl-K or / for app commands, and $ to attach a reusable skill.";
 const DESIGN_STATIC: &str = "Turn a chat into a design canvas with the Design button or /design. Arrange notes, shapes, flows, images, and static files beside your chat, and send comments back to Aiden.";

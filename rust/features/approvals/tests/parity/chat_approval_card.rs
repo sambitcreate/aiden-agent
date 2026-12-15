@@ -3,7 +3,8 @@
 use aiden_approvals::card_model::{CommandReading, CommandTag};
 use aiden_feature_approvals::fake::{FakeApprovalsHost, MESSAGE_BOX_KEY, OTHER_FIELD_KEY, TERMINAL_KEY, view};
 use aiden_feature_approvals::{
-    APPROVAL_ARRIVAL_MS, ApprovalStatus, ApprovalsState, CARD_KEY, PendingApproval, status_line,
+    APPROVAL_ARRIVAL_MS, AlwaysOption, ApprovalStatus, ApprovalsState, CARD_KEY, LiveVoiceApprovalMode,
+    PendingApproval, picked_live_guard, status_line,
 };
 use aiden_rune_test::Harness;
 use aiden_shared::tool_approval_preview::tool_approval_preview;
@@ -1137,4 +1138,114 @@ fn a_helpers_card_is_named_for_the_helper_and_takes_focus_itself_so_moving_to_it
     h.press("Enter");
     h.press(" ");
     assert!(h.state().decisions().is_empty());
+}
+
+/// ts: a Bot's card names the Bot, keeps its own Always, and notes how often it was allowed
+#[test]
+fn a_bots_card_names_the_bot_keeps_its_own_always_and_notes_how_often_it_was_allowed() {
+    let mut p = PendingApproval::new("wait-1", "calendar__create_event", "Create event");
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Always];
+    p.notes = vec!["You’ve allowed this 3 times in the last 2 weeks.".to_owned()];
+
+    let mut state = ApprovalsState {
+        requester: "Ada".to_owned(),
+        always_option: Some(AlwaysOption {
+            label: "Always allow for Ada".to_owned(),
+            hint: "Ada won’t ask again for this.".to_owned(),
+        }),
+        ..ApprovalsState::default()
+    };
+    state.present(p, 1);
+
+    let mut h = Harness::mount(FakeApprovalsHost::new(state), view, (560.0, 720.0), false);
+    h.settle();
+
+    assert!(card_named(&h, "Request from Ada: Review before Calendar create event"));
+    let texts = subtree_texts(&h, CARD_KEY);
+    assert!(texts.iter().any(|t| t == "Ada is paused until you choose."), "texts: {texts:?}");
+    assert!(texts.iter().any(|t| t == "You’ve allowed this 3 times in the last 2 weeks."), "texts: {texts:?}");
+    let status_texts = subtree_texts(&h, "approval-live-status");
+    assert_eq!(status_texts, vec!["Ada needs approval for Calendar create event"]);
+
+    h.click("approval-more");
+    assert_eq!(menu_items(&h), vec!["Always allow for AdaAda won’t ask again for this."]);
+    h.click("approval-remember-always");
+    assert_eq!(h.state().decisions(), [("allow", Some("always"))]);
+}
+
+/// ts: while Aiden Live is on an approval, the card says whether to speak or tap
+#[test]
+fn while_aiden_live_is_on_an_approval_the_card_says_whether_to_speak_or_tap() {
+    let mut state = ApprovalsState { live_voice: Some(LiveVoiceApprovalMode::Voice), ..ApprovalsState::default() };
+    state.present(PendingApproval::new("approval-1", "run_command", "Run command: npm test"), 1);
+
+    let mut h = Harness::mount(FakeApprovalsHost::new(state), view, (560.0, 720.0), false);
+    h.settle();
+
+    let notes = h.all_by_role("note");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].name(), Some("Live is listening. Say “allow” or “deny”."));
+
+    assert_eq!(
+        subtree_texts(&h, "approval-live-status"),
+        ["Approval needed for Run command. Live is listening: say allow or deny"]
+    );
+
+    h.update(|host, _| host.state.live_voice = Some(LiveVoiceApprovalMode::Tap));
+    let notes = h.all_by_role("note");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].name(), Some("Live can’t answer this one. Tap to choose."));
+
+    h.update(|host, _| host.state.live_voice = None);
+    assert!(h.all_by_role("note").is_empty(), "no hint when Live is not on it");
+}
+
+/// rust-only: `ChatApprovalCard` wraps the card in `<LiveGuard guard="you">`, and its portaled menu
+/// carries the guard along; TS covers the guard itself in `live-guard.test.tsx`.
+#[test]
+fn aiden_live_can_never_press_an_approvals_buttons_or_its_menu() {
+    let guard_of = |h: &Harness<FakeApprovalsHost>, key: &str| {
+        let (x, y) = h.by_key(key).unwrap_or_else(|| panic!("{key}")).center();
+        let picked = h.rt.element_at(x, y).expect("drawn");
+        assert!(picked.path().contains(key), "{key} is on top, not {}", picked.path());
+        picked_live_guard(&picked)
+    };
+    let mut p = PendingApproval::new("approval-1", "run_command", "Run command: npm test");
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Always];
+    let mut h = mount_with(p, 1, false);
+    for key in ["approval-deny", "approval-allow", "approval-more"] {
+        assert_eq!(guard_of(&h, key), Some("you"), "{key}");
+    }
+    h.click("approval-more");
+    h.settle();
+    assert_eq!(guard_of(&h, "approval-remember-always"), Some("you"));
+
+    let mut access = PendingApproval::new("approval-2", "computer_use", "Use your Mac");
+    access.details = Some(aiden_json::json!({ "kind": "computer-use-access" }));
+    let h = mount_with(access, 1, false);
+    assert_eq!(subtree_texts(&h, "approval-live-status"), ["Approval needed for Computer Use"]);
+    assert_eq!(guard_of(&h, "approval-allow"), Some("you"), "the Computer Use card too");
+}
+
+/// rust-only: `disabledReason` shows its note, blocks every answer, and hides the Live hint.
+#[test]
+fn a_card_that_cannot_be_answered_here_says_why_and_takes_no_answer() {
+    let mut p = PendingApproval::new("approval-1", "run_command", "Run command: npm test");
+    p.scopes = vec![ToolApprovalScope::Once, ToolApprovalScope::Always];
+    let mut state = ApprovalsState { live_voice: Some(LiveVoiceApprovalMode::Voice), ..ApprovalsState::default() };
+    state.present(p, 1);
+    let mut host = FakeApprovalsHost::new(state);
+    host.disabled_reason = Some("Studio is offline.".to_owned());
+    let mut h = Harness::mount(host, view, (560.0, 720.0), false);
+    h.settle();
+
+    assert!(subtree_texts(&h, CARD_KEY).iter().any(|t| t == "Studio is offline."));
+    assert_eq!(h.all_by_role("note").len(), 1, "only the reason, not the Live hint");
+    assert_eq!(subtree_texts(&h, "approval-live-status"), ["Approval needed for Run command"]);
+    for key in ["approval-deny", "approval-allow", "approval-more"] {
+        h.click(key);
+    }
+    h.settle();
+    assert!(h.state().decisions().is_empty());
+    assert!(h.all_by_role("menuitem").is_empty());
 }

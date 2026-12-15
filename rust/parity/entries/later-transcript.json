@@ -383,7 +383,7 @@
     "spec": "docs/plans/rust-rune-port/transcript.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/live/tests/parity/composer_live_button.rs"
     ],
@@ -391,7 +391,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "5347d96fc37b71bee455670edbaa0d9302e8815a5f81bbc8bf9f042e5ae19cdb"
     },
-    "reason": "Review-H1-live-2 2026-12-15: the button, its labels, the swap delay and press guard are real, and the desktop hands dictation over before Live starts. The dictation hand-off, dock, start-once, Linux and missing-microphone cases only test local variables or the offer rule, not the window."
+    "reason": "Review-H2B 2026-12-15: the composer draws ComposerSlotView through LiveSlotSwap (350 ms guard); a start goes through LiveLauncher, LiveDock and LiveStartGate, which first stops and transcribes a running dictation. Covered by desktop e2e in live_voice.rs and voice_dictation.rs."
   },
   {
     "ts": "renderer/components/composer-mentions.test.tsx",

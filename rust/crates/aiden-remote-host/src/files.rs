@@ -949,6 +949,7 @@ impl AidenRemoteFileService {
             Option<&ManagedWorktreeRootIdentity>,
             &FileIdentity,
             &HandleClaims,
+            &(dyn Fn() -> bool + Send + Sync),
         ) -> HostResult<Value>,
     ) -> HostResult<Value> {
         let release = self.handles.pin(Some(file_id));
@@ -956,7 +957,7 @@ impl AidenRemoteFileService {
             let stored =
                 self.handles.claims_for(file_id, HandleKind::File).map_err(|error| error.map(HandleResource::File))?;
             let owner = self.owners.owner(device_id);
-            self.application.run(owner.as_ref(), device_id, workspace_id, &mut |resolved, _aborted| {
+            self.application.run(owner.as_ref(), device_id, workspace_id, &mut |resolved, aborted| {
                 let Some(display_path) = stored.display_path.clone() else {
                     return Err(HandleError(HandleCode::WrongDevice).map(HandleResource::File));
                 };
@@ -1001,7 +1002,7 @@ impl AidenRemoteFileService {
                     .map_err(|error| error.map(HandleResource::File))?;
                 let identity =
                     FileIdentity { device: stored.filesystem_device.clone(), inode: stored.filesystem_inode.clone() };
-                operation(resolved, &display_path, confinement.as_ref(), &identity, &stored)
+                operation(resolved, &display_path, confinement.as_ref(), &identity, &stored, aborted)
             })
         })();
         release.release();
@@ -1014,7 +1015,7 @@ impl AidenRemoteFileService {
             device_id,
             workspace_id,
             file_id,
-            |resolved, display_path, confinement, identity, _claims| match confinement {
+            |resolved, display_path, confinement, identity, _claims, aborted| match confinement {
                 Some(root) => {
                     let read: ConfinedRead =
                         read_confined_file(root, display_path, Some(&identity.device), Some(&identity.inode))
@@ -1033,6 +1034,9 @@ impl AidenRemoteFileService {
                     let document =
                         read_workspace_file(Path::new(&resolved.folder_path), display_path, Some(identity), None)
                             .map_err(|_| crate::workspace_files::map_snapshot_read_error())?;
+                    if aborted() {
+                        return Err(crate::workspace_files::map_snapshot_read_error());
+                    }
                     Ok(projected_document(file_id, display_path, &document))
                 }
             },
@@ -1042,7 +1046,7 @@ impl AidenRemoteFileService {
     /// `write(deviceId, workspaceId, fileId, value)`.
     pub fn write(&self, device_id: &str, workspace_id: &str, file_id: &str, value: &Value) -> HostResult<Value> {
         let (content, expected_version) = parse_write(value)?;
-        self.with_resolved_file(device_id, workspace_id, file_id, |resolved, display_path, confinement, identity, claims| {
+        self.with_resolved_file(device_id, workspace_id, file_id, |resolved, display_path, confinement, identity, claims, aborted| {
             let lexical_target = Path::new(&resolved.folder_path).join(display_path);
             let canonical_target = std::fs::canonicalize(&lexical_target).unwrap_or_else(|_| std::path::PathBuf::from(&claims.canonical_path));
             assert_remote_may_write_target(&[
@@ -1102,7 +1106,8 @@ impl AidenRemoteFileService {
                     exclusive_identity: identity.clone(),
                     is_target_allowed: Some(Arc::new(|candidates: &[&str]| is_remote_writable_target(candidates))),
                 };
-                let options = WorkspaceFileWriteOptions { authorized_target: Some(authorized) };
+                let options =
+                    WorkspaceFileWriteOptions { authorized_target: Some(authorized), is_cancelled: Some(aborted) };
                 let (document, installed) = write_workspace_file_installing(
                     Path::new(&resolved.folder_path),
                     display_path,

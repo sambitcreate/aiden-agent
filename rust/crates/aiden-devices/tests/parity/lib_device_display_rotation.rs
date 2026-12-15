@@ -1,68 +1,72 @@
 //! port-of: renderer/lib/device-display-rotation.test.ts
+//!
+//! Port of `renderer/lib/device-display-rotation.test.ts`. The CSS helpers (`rotatedMediaStyle`,
+//! `fittedScreenStyle`) are computed sizes here: the decoder turns the pixels itself, so a turned
+//! frame arrives already transposed, and the fitted box is laid out in points.
 
-use aiden_devices::client::{AxRect, fit_rotated_screen, rotate_ax_rect};
-use aiden_devices::shared::DevicePlatform;
+use aiden_devices::client::{
+    DeviceScreenSize, device_display_rotation, displayed_aspect, displayed_ax_screen, fitted_screen_size,
+};
+use aiden_devices::shared::{DeviceOrientationValue, DevicePlatform};
+
+use DeviceOrientationValue::{LandscapeLeft, LandscapeRight, Portrait, PortraitUpsideDown};
+use DevicePlatform::{Android, Ios};
+
+fn screen(orientation: DeviceOrientationValue) -> DeviceScreenSize {
+    DeviceScreenSize { width: 1206.0, height: 2622.0, orientation }
+}
 
 /// ts: a portrait-sized iOS frame reporting landscape or upside down is turned upright
 #[test]
-fn portrait_ios_frame_reporting_landscape_turned_upright() {
-    let f = fit_rotated_screen(390.0, 844.0, 90, DevicePlatform::Ios, 1000.0, 600.0);
-    assert_eq!(f.rotation_deg, 90);
-    assert!(f.width > f.height);
-    let f180 = fit_rotated_screen(390.0, 844.0, 180, DevicePlatform::Ios, 1000.0, 600.0);
-    assert_eq!(f180.rotation_deg, 180);
-    assert!(f180.height > f180.width);
-    let f270 = fit_rotated_screen(390.0, 844.0, 270, DevicePlatform::Ios, 1000.0, 600.0);
-    assert_eq!(f270.rotation_deg, 270);
-    assert!(f270.width > f270.height);
+fn a_portrait_sized_ios_frame_is_turned_upright() {
+    for (orientation, rotation) in
+        [(Portrait, 0), (LandscapeLeft, 90), (LandscapeRight, -90), (PortraitUpsideDown, 180)]
+    {
+        assert_eq!(device_display_rotation(Ios, Some(&screen(orientation))), rotation, "{orientation:?}");
+    }
 }
 
 /// ts: frames that are already landscape, Android frames, and unknown screens are drawn as they come
 #[test]
-fn already_landscape_or_android_not_rotated() {
-    let f1 = fit_rotated_screen(844.0, 390.0, 90, DevicePlatform::Ios, 1000.0, 600.0);
-    assert_eq!(f1.rotation_deg, 0);
-    assert!(f1.width > f1.height);
-    let f2 = fit_rotated_screen(390.0, 844.0, 90, DevicePlatform::Android, 1000.0, 600.0);
-    assert_eq!(f2.rotation_deg, 0);
-    assert!(f2.height > f2.width);
-    let f3 = fit_rotated_screen(0.0, 0.0, 90, DevicePlatform::Ios, 1000.0, 600.0);
-    assert_eq!(f3.rotation_deg, 0);
+fn already_landscape_android_and_unknown_frames_are_drawn_as_they_come() {
+    let landscape = DeviceScreenSize { width: 2622.0, height: 1206.0, orientation: LandscapeLeft };
+    assert_eq!(device_display_rotation(Ios, Some(&landscape)), 0);
+    assert_eq!(device_display_rotation(Android, Some(&screen(LandscapeLeft))), 0);
+    assert_eq!(device_display_rotation(Ios, None), 0);
 }
 
 /// ts: a sideways turn shows the device landscape and draws the raw frame at the screen box's transposed size
 #[test]
-fn sideways_turn_shows_landscape() {
-    let f = fit_rotated_screen(400.0, 800.0, 270, DevicePlatform::Ios, 800.0, 800.0);
-    assert_eq!(f.rotation_deg, 270);
-    assert!((f.width / f.height - 2.0).abs() < 1e-6);
-    assert!((f.width - 800.0).abs() < 1e-6);
-    assert!((f.height - 400.0).abs() < 1e-6);
+fn a_sideways_turn_shows_the_device_landscape() {
+    let sideways = screen(LandscapeLeft);
+    let rotation = device_display_rotation(Ios, Some(&sideways));
+    let aspect = displayed_aspect(&sideways, rotation);
+    assert!(aspect > 1.0, "the box is landscape");
+    assert!((displayed_aspect(&sideways, 0) - 1206.0 / 2622.0).abs() < f64::EPSILON);
+    // The turned media is the screen box's height wide and its width tall, so it covers the box exactly.
+    let (width, height) = fitted_screen_size(aspect, (800.0, 600.0));
+    assert!((height / width - sideways.width / sideways.height).abs() < 1e-9);
 }
 
 /// ts: the screen box keeps the displayed aspect whether its parent is width- or height-bound
 #[test]
-fn screen_box_keeps_aspect_width_or_height_bound() {
-    let w_bound = fit_rotated_screen(400.0, 800.0, 0, DevicePlatform::Ios, 200.0, 1000.0);
-    assert!((w_bound.width - 200.0).abs() < 1e-6);
-    assert!((w_bound.height - 400.0).abs() < 1e-6);
-    let h_bound = fit_rotated_screen(400.0, 800.0, 0, DevicePlatform::Ios, 1000.0, 400.0);
-    assert!((h_bound.width - 200.0).abs() < 1e-6);
-    assert!((h_bound.height - 400.0).abs() < 1e-6);
+fn the_screen_box_keeps_the_displayed_aspect_in_any_parent() {
+    for (parent_width, parent_height) in [(400.0, 600.0), (1200.0, 300.0), (800.0, 368.0)] {
+        let (width, height) = fitted_screen_size(2.174, (parent_width, parent_height));
+        assert!(width <= parent_width + 1e-6 && height <= parent_height + 1e-6, "fits the parent");
+        assert!((width / height - 2.174).abs() < 1e-6, "keeps the aspect");
+        let fills = (width - parent_width).abs() < 1e-6 || (height - parent_height).abs() < 1e-6;
+        assert!(fills, "is as large as the parent allows");
+    }
 }
 
 /// ts: the overlay maps its tree into the displayed screen once a raw frame is turned
 #[test]
-fn overlay_maps_into_displayed_screen() {
-    let r = AxRect { x: 0.0, y: 0.0, width: 0.5, height: 0.25 };
-    let rot180 = rotate_ax_rect(&r, 180);
-    assert!((rot180.x - 0.5).abs() < 1e-9);
-    assert!((rot180.y - 0.75).abs() < 1e-9);
-    assert!((rot180.width - 0.5).abs() < 1e-9);
-    assert!((rot180.height - 0.25).abs() < 1e-9);
-    let rot90 = rotate_ax_rect(&r, 90);
-    assert!((rot90.width - 0.25).abs() < 1e-9);
-    assert!((rot90.height - 0.5).abs() < 1e-9);
-    let rot0 = rotate_ax_rect(&r, 0);
-    assert_eq!(rot0, r);
+fn the_overlay_maps_its_tree_into_the_displayed_screen() {
+    let raw = screen(LandscapeLeft);
+    let turned = DeviceScreenSize { width: 2622.0, height: 1206.0, orientation: LandscapeLeft };
+    assert_eq!(displayed_ax_screen(Some(raw), 90), Some(turned));
+    assert_eq!(displayed_ax_screen(Some(screen(PortraitUpsideDown)), 180), Some(screen(Portrait)));
+    assert_eq!(displayed_ax_screen(Some(raw), 0), Some(raw));
+    assert_eq!(displayed_ax_screen(None, 90), None);
 }

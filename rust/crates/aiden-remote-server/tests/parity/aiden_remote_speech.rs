@@ -10,7 +10,12 @@ use aiden_remote_server::speech::{
     RemoteSpeechEngineStatus, RemoteSpeechInputSpec, RemoteSpeechLicense, RemoteSpeechModel, RemoteSpeechTranscript,
     RemoteSpeechUsageRecord, complete_aiden_remote_speech_transcription, decode_aiden_remote_pcm16_to_int16,
 };
-use aiden_voice::local_speech::catalog::{SpeechModelHost, SpeechModelSpec, format_size_label, speech_models_for_host};
+use aiden_voice::local_speech::catalog::{
+    SpeechModelHost, SpeechModelSpec, languages_label, speech_model, speech_models_for_host,
+};
+use aiden_voice::local_speech::downloads::{
+    DownloadModelSpec, ListedSpeechModel, SpeechModelManager, SpeechModelManagerOptions,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use pretty_assertions::assert_eq;
@@ -48,24 +53,37 @@ pub(crate) fn make_model(id: &str, installed: bool) -> RemoteSpeechModel {
     }
 }
 
-fn spec_to_remote_model(spec: &SpeechModelSpec, recommended: bool) -> RemoteSpeechModel {
+/// What the real model manager lists for `catalog` with nothing installed. `None` is the portable
+/// catalog it defaults to.
+fn listed_models(catalog: Option<Vec<&SpeechModelSpec>>) -> Vec<RemoteSpeechModel> {
+    let root = tempfile::tempdir().unwrap();
+    let manager = SpeechModelManager::new(SpeechModelManagerOptions {
+        catalog: catalog.map(|specs| specs.into_iter().map(DownloadModelSpec::from).collect()),
+        ..SpeechModelManagerOptions::new(root.path().to_owned())
+    });
+    manager.list_models().into_iter().map(listed_model).collect()
+}
+
+fn listed_model(model: ListedSpeechModel) -> RemoteSpeechModel {
+    let spec = speech_model(&model.id).unwrap();
+    let languages: Vec<&str> = model.languages.iter().map(String::as_str).collect();
     RemoteSpeechModel {
-        id: spec.id.to_owned(),
-        name: spec.name.to_owned(),
-        description: spec.description.to_owned(),
-        size_label: format_size_label(spec.archive.bytes),
-        quant: spec.quant.unwrap_or("int8").to_owned(),
-        languages_label: format!("{} languages", spec.languages.len()),
+        languages_label: languages_label(&languages),
+        id: model.id,
+        name: model.name,
+        description: model.description,
+        size_label: model.size_label,
+        quant: model.quant,
         accuracy: spec.accuracy,
         speed: spec.speed,
-        recommended,
-        installed: false,
-        languages: spec.languages.iter().map(|s| (*s).to_owned()).collect(),
+        recommended: model.recommended,
+        installed: model.installed,
+        languages: model.languages,
         capabilities: RemoteSpeechCapabilities {
-            auto_detect: spec.capabilities.auto_detect,
-            language_hint: spec.capabilities.language_hint,
-            translate_to_english: spec.capabilities.translate_to_english,
-            max_window_seconds: spec.capabilities.max_window_seconds,
+            auto_detect: model.capabilities.auto_detect,
+            language_hint: model.capabilities.language_hint,
+            translate_to_english: model.capabilities.translate_to_english,
+            max_window_seconds: model.capabilities.max_window_seconds,
         },
         license: RemoteSpeechLicense {
             name: spec.license.name.to_owned(),
@@ -74,23 +92,6 @@ fn spec_to_remote_model(spec: &SpeechModelSpec, recommended: bool) -> RemoteSpee
         },
         download: None,
     }
-}
-
-fn catalog_models(host: SpeechModelHost) -> Vec<RemoteSpeechModel> {
-    let specs = speech_models_for_host(host);
-    let mut rec_assigned = false;
-    specs
-        .into_iter()
-        .map(|spec| {
-            let rec = if spec.recommended && !rec_assigned {
-                rec_assigned = true;
-                true
-            } else {
-                false
-            };
-            spec_to_remote_model(spec, rec)
-        })
-        .collect()
 }
 
 pub(crate) struct MockDeps {
@@ -375,7 +376,7 @@ async fn a_failed_asynchronous_mac_transcript_preserves_its_original_error_when_
 /// ts: remote speech status lists the pinned catalog with capabilities and passes a verify phase through
 #[tokio::test]
 async fn remote_speech_status_lists_the_pinned_catalog_with_capabilities_and_passes_a_verify_phase_through() {
-    let portable_models = catalog_models(SpeechModelHost { platform: "win32", arch: "x64" });
+    let portable_models = listed_models(None);
     let deps = MockDeps::new(portable_models);
     *deps.downloads.lock().unwrap() = vec![RemoteSpeechDownloadState {
         id: "whisper-turbo".into(),
@@ -439,7 +440,8 @@ async fn remote_speech_status_lists_the_pinned_catalog_with_capabilities_and_pas
     assert!(validator.is_valid(&fixture["speechStatus"]));
 
     // Apple Silicon catalog adds Parakeet on Metal + 2 streaming models and recommends Parakeet on Metal.
-    let apple_models = catalog_models(SpeechModelHost { platform: "darwin", arch: "arm64" });
+    let apple_models =
+        listed_models(Some(speech_models_for_host(SpeechModelHost { platform: "darwin", arch: "arm64" })));
     let apple_deps = MockDeps::new(apple_models);
     let apple_status =
         AidenRemoteSpeechServiceCore::new(apple_deps as Arc<dyn AidenRemoteSpeechDependencies>).status().await.unwrap();

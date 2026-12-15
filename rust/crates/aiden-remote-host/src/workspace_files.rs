@@ -737,9 +737,24 @@ pub enum RecoveryUse {
 
 /// `WorkspaceFileWriteOptions`.
 #[derive(Default, Clone)]
-pub struct WorkspaceFileWriteOptions {
+pub struct WorkspaceFileWriteOptions<'a> {
     /// The remote handle's authorized target.
     pub authorized_target: Option<WorkspaceFileWriteTarget>,
+    /// The operation's signal (`signal.aborted`): a save whose authority is gone installs nothing.
+    pub is_cancelled: Option<&'a (dyn Fn() -> bool + Send + Sync)>,
+}
+
+impl WorkspaceFileWriteOptions<'_> {
+    /// `throwIfAborted(signal)`.
+    fn check(options: Option<&Self>) -> Result<(), WorkspaceFileError> {
+        if options.and_then(|options| options.is_cancelled).is_some_and(|is_cancelled| is_cancelled()) {
+            return Err(WorkspaceFileError::new(
+                WorkspaceFileErrorCode::IoError,
+                "The workspace operation was cancelled.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The inode a save installed.
@@ -1074,8 +1089,9 @@ pub fn write_workspace_file_installing(
     content: &str,
     expected_version: &str,
     hooks: Option<&WorkspaceFileWriteHooks>,
-    options: Option<&WorkspaceFileWriteOptions>,
+    options: Option<&WorkspaceFileWriteOptions<'_>>,
 ) -> Result<(WorkspaceFileDocument, InstalledWorkspaceFileIdentity), WorkspaceFileError> {
+    WorkspaceFileWriteOptions::check(options)?;
     let next_bytes = content.as_bytes();
     if next_bytes.len() as u64 > MAX_EDITOR_BYTES {
         return Err(WorkspaceFileError::new(
@@ -1092,6 +1108,7 @@ pub fn write_workspace_file_installing(
     if let Some(hook) = hooks.and_then(|hooks| hooks.before_resolve.as_ref()) {
         hook();
     }
+    WorkspaceFileWriteOptions::check(options)?;
     let authorized = options.and_then(|options| options.authorized_target.as_ref());
     let (full_path, relative_path, parent_identity) = match authorized {
         Some(authorized) => verify_authorized_target(root, supplied_path, authorized, None)?,
@@ -1121,6 +1138,7 @@ pub fn write_workspace_file_installing(
     if let Some(hook) = hooks.and_then(|hooks| hooks.before_stage.as_ref()) {
         hook();
     }
+    WorkspaceFileWriteOptions::check(options)?;
     if let Some(authorized) = authorized {
         verify_authorized_target(root, supplied_path, authorized, parent_identity)?;
     }
@@ -1151,6 +1169,7 @@ pub fn write_workspace_file_installing(
         if let Some(hook) = hooks.and_then(|hooks| hooks.before_displace.as_ref()) {
             hook();
         }
+        WorkspaceFileWriteOptions::check(options)?;
         if let Some(authorized) = authorized {
             verify_authorized_target(root, supplied_path, authorized, parent_identity)?;
         }
@@ -1173,6 +1192,7 @@ pub fn write_workspace_file_installing(
         if let Some(hook) = hooks.and_then(|hooks| hooks.before_install.as_ref()) {
             hook();
         }
+        WorkspaceFileWriteOptions::check(options)?;
         if let Some((authorized, expected_parent)) = authorized.zip(parent_identity) {
             verify_before_install(
                 root,

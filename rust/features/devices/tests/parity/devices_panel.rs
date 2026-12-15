@@ -1,462 +1,429 @@
 //! port-of: renderer/components/devices-panel.test.tsx
 
-use std::collections::BTreeMap;
-
-use crate::TestHarness as Harness;
 use aiden_devices::shared::devices::{
-    DeviceConsent, DeviceHostInfo, DeviceHostKind, DeviceHostState, DeviceHostStatus, DeviceKind, DevicePlatform,
-    DevicePlatformAvailability, DeviceServiceState, DeviceSession, DeviceSessionOpenedBy, DeviceSummary,
-    LOCAL_DEVICE_HOST_ID, ToolVersionSummary,
+    DeviceHostInfo, DeviceHostKind, DeviceHostStatus, DeviceKind, DevicePlatform, DevicePlatformAvailability,
+    DeviceServiceState, DeviceSettings, DeviceSummary,
 };
-use aiden_feature_devices::{DevicesCommand, DevicesHost, DevicesUiState, ViewerStreamStatus, devices_panel};
-use aiden_theme::{AppearanceConfig, SystemAppearance};
-use aiden_ui::{Pal, Type};
-use rune::{El, Tx, col};
+use aiden_feature_devices::{DevicesCommand, ViewerStreamStatus, device_status_label};
+use pretty_assertions::assert_eq;
 
-#[derive(Default)]
-struct TestDevicesHost {
-    state: Option<DeviceServiceState>,
-    ui: DevicesUiState,
-    commands: Vec<DevicesCommand>,
-}
+use crate::{CHAT, Page, TestHost, host_info, iphone, pixel, service_state, session, this_mac};
 
-impl DevicesHost for TestDevicesHost {
-    fn device_state(&self) -> Option<&DeviceServiceState> {
-        self.state.as_ref()
-    }
-    fn devices_ui(&self) -> &DevicesUiState {
-        &self.ui
-    }
-    fn devices_ui_mut(&mut self) -> &mut DevicesUiState {
-        &mut self.ui
-    }
-    fn devices_kit(&self) -> (Pal, Type, bool) {
-        let applied = aiden_theme::apply(&AppearanceConfig::default(), SystemAppearance::default());
-        (Pal::new(&applied), Type::of(&applied), true)
-    }
-    fn on_device_command(&mut self, command: DevicesCommand, _tx: &mut Tx) {
-        self.commands.push(command);
-    }
-}
-
-fn ready_state(devices: Vec<DeviceSummary>) -> DeviceServiceState {
-    DeviceServiceState {
-        host_status: DeviceHostStatus::Ready,
-        host_statuses: BTreeMap::new(),
-        hosts: vec![],
-        consent: DeviceConsent { streaming: true, agent_access: false, peer_sharing: false, mobile_sharing: false },
-        devices,
-        sessions: vec![],
-        tool_versions: ToolVersionSummary { hub: "0.9.5".into(), agent: "0.13.4".into() },
-        unavailable_reason: None,
-        ssh_hosts: None,
-    }
-}
-
-fn sim_device(host_id: &str, id: &str, name: &str, booted: bool, platform: DevicePlatform) -> DeviceSummary {
+fn ipad() -> DeviceSummary {
     DeviceSummary {
-        host_id: host_id.into(),
-        id: id.into(),
-        name: name.into(),
-        platform,
-        version: if platform == DevicePlatform::Ios { "iOS 18.0".into() } else { "Android 14".into() },
-        booted,
-        kind: DeviceKind::Iphone,
+        id: "UDID-2".to_owned(),
+        name: "iPad Air".to_owned(),
+        booted: false,
+        kind: DeviceKind::Ipad,
+        ..iphone()
     }
 }
 
-fn session(host_id: &str, device_id: &str, chat_id: &str) -> DeviceSession {
-    DeviceSession {
-        chat_id: chat_id.into(),
-        host_id: host_id.into(),
-        device_id: device_id.into(),
-        opened_by: DeviceSessionOpenedBy::User,
-    }
+fn view(state: DeviceServiceState) -> Page {
+    Page::panel(TestHost::with_state(state))
 }
 
-fn view(h: &TestDevicesHost, _cx: &mut rune::Cx<TestDevicesHost>) -> El {
-    col().w_full().h_full().child(devices_panel(h))
+fn ready(devices: Vec<DeviceSummary>) -> DeviceServiceState {
+    DeviceServiceState { devices, ..service_state(DeviceHostStatus::Ready) }
 }
 
 /// ts: the stateful panel renders a checking state before any IPC answers
 #[test]
-fn stateful_panel_renders_checking_state_before_any_ipc_answers() {
-    let mut h = Harness::new(TestDevicesHost::default(), view);
-    h.render();
-    assert!(h.text().contains("Checking simulator status"));
+fn the_stateful_panel_renders_a_checking_state_before_any_ipc_answers() {
+    let page = Page::panel(TestHost::default());
+    assert!(page.status("Checking simulator setup"));
+    assert!(page.role("region", "Simulators").is_some());
 }
 
 /// ts: a failed first state read stops the checking spinner and offers Try again
 #[test]
-fn failed_first_state_read_stops_checking_spinner_and_offers_try_again() {
-    let mut host = TestDevicesHost::default();
-    host.ui.load_error = Some("IPC timed out".into());
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("IPC timed out"));
-    assert!(txt.contains("Try again"));
+fn a_failed_first_state_read_stops_the_checking_spinner_and_offers_try_again() {
+    let mut host = TestHost::default();
+    host.ui.load_error = Some("Device service is not running.".to_owned());
+    let mut page = Page::panel(host);
+    assert!(!page.shows("Checking simulator setup"));
+    assert!(page.shows("Couldn’t check simulator setup"));
+    assert!(page.alerts("Device service is not running."));
+    assert!(page.has("Try again"));
+    page.click("devices-retry-load");
+    assert_eq!(page.host().commands, [DevicesCommand::Refresh]);
 }
 
 /// ts: consent explains npm and the node-datachannel prebuilt download before setup
 #[test]
-fn consent_explains_npm_and_node_datachannel_prebuilt_download_before_setup() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![]);
-    st.host_status = DeviceHostStatus::NeedsConsent;
-    st.consent.streaming = false;
-    host.state = Some(st);
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("from npm"));
-    assert!(txt.contains("node-datachannel download its prebuilt native binary"));
-    assert!(txt.contains("Set up simulator streaming"));
+fn consent_explains_npm_and_the_node_datachannel_prebuilt_download_before_setup() {
+    let mut page = view(service_state(DeviceHostStatus::NeedsConsent));
+    for copy in ["iOS Simulator", "Xcode", "from npm", "node-datachannel download its prebuilt native binary"] {
+        assert!(page.shows(copy), "{copy}");
+    }
+    assert!(page.role("region", "Simulators").is_some());
+    page.assert_no_coloured_borders();
+    assert!(!page.button("Set up simulator streaming").disabled());
+    page.click("devices-enable-consent");
+    assert_eq!(page.host().commands, [DevicesCommand::SetEnabled { enabled: true }]);
+    assert!(view(service_state(DeviceHostStatus::Disabled)).button("Set up simulator streaming").disabled());
+}
+
+/// The drawn size of the line that starts with `copy`.
+fn line_size(page: &Page, copy: &str) -> (f32, f32) {
+    let line = page.h.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with(copy)));
+    let [_, _, width, height] = line.unwrap_or_else(|| panic!("no line starts with {copy:?}")).rect;
+    (width, height)
 }
 
 /// ts: compact panels keep explanations for assistive technology
 #[test]
 fn compact_panels_keep_explanations_for_assistive_technology() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![]);
-    st.host_status = DeviceHostStatus::NeedsConsent;
-    st.consent.streaming = false;
-    host.state = Some(st);
+    let mut host = TestHost::with_state(service_state(DeviceHostStatus::NeedsConsent));
     host.ui.compact = true;
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("node-datachannel"));
+    let page = Page::panel(host);
+    let copy = "Watch and control iOS Simulators from Xcode and Android Emulators";
+    assert!(page.shows(copy));
+    assert_eq!(line_size(&page, copy), (1.0, 1.0), "read, not drawn");
 }
 
 /// ts: installing, starting, stopped, unavailable, and error each render their own state
 #[test]
 fn installing_starting_stopped_unavailable_and_error_each_render_their_own_state() {
-    for (status, expected) in [
-        (DeviceHostStatus::Installing, "Installing simulator helpers"),
-        (DeviceHostStatus::Starting, "Starting simulator helper"),
-        (DeviceHostStatus::Stopped, "Simulator helper is stopped"),
-        (DeviceHostStatus::Unavailable, "Simulators are unavailable"),
-        (DeviceHostStatus::Error, "Something went wrong"),
-    ] {
-        let mut host = TestDevicesHost::default();
-        let mut st = ready_state(vec![]);
-        st.host_status = status;
-        if status == DeviceHostStatus::Error {
-            st.host_statuses.insert(
-                LOCAL_DEVICE_HOST_ID.into(),
-                DeviceHostState { status: DeviceHostStatus::Error, detail: Some("Something went wrong".into()) },
-            );
-        }
-        host.state = Some(st);
-        let mut h = Harness::new(host, view);
-        h.render();
-        assert!(h.text().contains(expected), "status {status:?} -> {}", h.text());
+    let mut state = service_state(DeviceHostStatus::Installing);
+    state.host_statuses.get_mut("local").unwrap().detail = Some("expo-device-hub@0.12.0".to_owned());
+    let installing = view(state);
+    assert!(installing.shows("Installing simulator helpers"));
+    assert!(installing.status("expo-device-hub@0.12.0"));
+    assert!(view(service_state(DeviceHostStatus::Starting)).shows("Starting simulator helpers"));
+    assert!(view(service_state(DeviceHostStatus::Stopped)).has("Start"));
+    let mut state = service_state(DeviceHostStatus::Unavailable);
+    state.unavailable_reason = Some("Install Xcode first.".to_owned());
+    let unavailable = view(state);
+    for copy in ["Simulators unavailable", "Install Xcode first.", "Try again"] {
+        assert!(unavailable.shows(copy), "{copy}");
     }
+    let mut host = TestHost::with_state(service_state(DeviceHostStatus::Error));
+    host.ui.maintenance.last_error = Some("The device hub exited.".to_owned());
+    assert!(Page::panel(host).alerts("The device hub exited."));
 }
 
 /// ts: the ready list offers Open or Boot & open, and needs an active chat
 #[test]
-fn ready_list_offers_open_or_boot_and_open_and_needs_active_chat() {
-    let mut host = TestDevicesHost::default();
-    host.state = Some(ready_state(vec![
-        sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone Booted", true, DevicePlatform::Ios),
-        sim_device(LOCAL_DEVICE_HOST_ID, "u2", "iPhone Off", false, DevicePlatform::Ios),
-    ]));
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("Open"));
-    assert!(txt.contains("Boot & open"));
-    assert!(txt.contains("Open a chat to launch a simulator"));
+fn the_ready_list_offers_open_or_boot_and_open_and_needs_an_active_chat() {
+    let mut page = view(ready(vec![iphone(), ipad()]));
+    assert!(page.shows("iPhone 17 Pro"));
+    assert!(page.shows("iOS 27.0 · Booted"));
+    assert!(page.has("Open iPhone 17 Pro"));
+    assert!(page.has("Boot and open iPad Air"));
+    assert!(page.line("Boot & open").is_some());
+    assert!(page.has("Refresh simulators"));
+    page.click("open-local-UDID-2");
+    let open = DevicesCommand::OpenDevice { host_id: "local".to_owned(), device_id: "UDID-2".to_owned() };
+    assert_eq!(page.host().commands, [open]);
+
+    let mut host = TestHost::with_state(ready(vec![iphone()]));
+    host.ui.active_chat_id = None;
+    let no_chat = Page::panel(host);
+    assert!(no_chat.shows("Open a chat to attach a simulator"));
+    assert!(no_chat.button("Open iPhone 17 Pro").disabled());
+    assert!(view(ready(Vec::new())).shows("No iOS simulators found"));
 }
 
 /// ts: agent access is an explicit, labelled switch that discloses the npm install
 #[test]
-fn agent_access_is_an_explicit_labelled_switch_that_discloses_npm_install() {
-    let mut host = TestDevicesHost::default();
-    host.state = Some(ready_state(vec![]));
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("Allow agent access"));
-    assert!(txt.contains("agent-device"));
+fn agent_access_is_an_explicit_labelled_switch_that_discloses_the_npm_install() {
+    let mut off = view(ready(vec![iphone()]));
+    assert!(off.line("Let Aiden use simulators").is_some());
+    assert!(!off.switch("Let Aiden use simulators").on());
+    assert!(off.shows("installs agent-device from npm"));
+    off.click("devices-agent-access");
+    assert_eq!(off.host().commands, [DevicesCommand::SetAgentAccess { enabled: true }]);
+    let mut state = ready(vec![iphone()]);
+    state.consent.agent_access = true;
+    let mut host = TestHost::with_state(state);
+    host.ui.maintenance.in_progress = true;
+    let on = Page::panel(host).switch("Let Aiden use simulators");
+    assert!(on.on());
+    assert!(on.disabled());
+    let mut host = TestHost::with_state(ready(Vec::new()));
+    host.ui.compact = true;
+    assert_eq!(line_size(&Page::panel(host), "In chats, Aiden can open"), (1.0, 1.0), "read, not drawn");
+}
+
+fn peer_phone() -> DeviceSummary {
+    DeviceSummary { host_id: "peer:studio".to_owned(), name: "iPhone 17".to_owned(), ..iphone() }
+}
+
+fn peer(id: &str, name: &str, status: DeviceHostStatus) -> DeviceHostInfo {
+    host_info(id, DeviceHostKind::Peer, name, status)
 }
 
 /// ts: a lone Mac keeps the flat list while paired Macs group devices by host
 #[test]
-fn lone_mac_keeps_flat_list_while_paired_macs_group_devices_by_host() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![
-        sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone 16", true, DevicePlatform::Ios),
-        sim_device("mac-2", "u2", "iPad Pro", true, DevicePlatform::Ios),
-    ]);
-    st.hosts = vec![
+fn a_lone_mac_keeps_the_flat_list_while_paired_macs_group_devices_by_host() {
+    let groups = |page: &Page| {
+        page.spoken().into_iter().filter(|node| node.role == "region" && node.key.starts_with("devices-host-")).count()
+    };
+    assert_eq!(groups(&view(ready(vec![iphone()]))), 0);
+    let mut state = ready(vec![iphone(), peer_phone()]);
+    state.hosts = vec![
+        this_mac(DeviceHostStatus::Ready),
+        peer("peer:studio", "Studio", DeviceHostStatus::Ready),
         DeviceHostInfo {
-            id: LOCAL_DEVICE_HOST_ID.into(),
-            kind: DeviceHostKind::Local,
-            name: "This Mac".into(),
-            status: DeviceHostStatus::Ready,
-            detail: None,
-            tools: None,
-            tool_inspection_error: None,
-            platforms: None,
-        },
-        DeviceHostInfo {
-            id: "mac-2".into(),
-            kind: DeviceHostKind::Peer,
-            name: "Studio Mac".into(),
-            status: DeviceHostStatus::Ready,
-            detail: None,
-            tools: None,
-            tool_inspection_error: None,
-            platforms: None,
+            detail: Some("Could not reach Laptop.".to_owned()),
+            ..peer("peer:laptop", "Laptop", DeviceHostStatus::Unavailable)
         },
     ];
-    host.state = Some(st);
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("Studio Mac"));
-    assert!(txt.contains("iPad Pro"));
+    let grouped = view(state);
+    assert_eq!(groups(&grouped), 3);
+    let top = |name: &str| grouped.line(name).expect(name).info.rect[1];
+    assert!(top("This Mac") < top("Studio"), "this Mac is listed first");
+    assert_eq!(grouped.at("devices-host-peer:studio").expect("Studio's group").name, "Studio");
+    assert!(grouped.has("Open iPhone 17"));
+    assert!(grouped.shows("Could not reach Laptop."));
+    let retries = grouped.roles("button").iter().filter(|button| button.name.contains("Try again")).count();
+    assert_eq!(retries, 1, "only the unreachable Mac offers a retry");
+    grouped.assert_no_coloured_borders();
 }
 
 /// ts: sharing with paired Macs is a labelled switch shown only while this Mac is ready
 #[test]
 fn sharing_with_paired_macs_is_a_labelled_switch_shown_only_while_this_mac_is_ready() {
-    let mut host = TestDevicesHost::default();
-    host.state = Some(ready_state(vec![]));
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("Share with paired Macs"));
+    let mut state = ready(Vec::new());
+    state.consent.peer_sharing = true;
+    let page = view(state);
+    assert!(page.line("Share with paired Macs").is_some());
+    assert!(page.switch("Share with paired Macs").on());
+    assert!(page.shows("Turning this off disconnects them"));
+    assert!(!view(service_state(DeviceHostStatus::Stopped)).shows("Share with paired Macs"));
 }
 
 /// ts: a ready paired Mac keeps the list usable when this Mac's helpers are unavailable
 #[test]
-fn ready_paired_mac_keeps_list_usable_when_this_mac_helpers_are_unavailable() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![sim_device("mac-2", "u2", "Remote iPhone", true, DevicePlatform::Ios)]);
-    st.host_status = DeviceHostStatus::Unavailable;
-    st.hosts = vec![DeviceHostInfo {
-        id: "mac-2".into(),
-        kind: DeviceHostKind::Peer,
-        name: "Studio Mac".into(),
-        status: DeviceHostStatus::Ready,
-        detail: None,
-        tools: None,
-        tool_inspection_error: None,
-        platforms: None,
-    }];
-    host.state = Some(st);
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("Remote iPhone"));
+fn a_ready_paired_mac_keeps_the_list_usable_when_this_macs_helpers_are_unavailable() {
+    let mut state = service_state(DeviceHostStatus::Unavailable);
+    state.devices = vec![peer_phone()];
+    state.hosts = vec![
+        DeviceHostInfo {
+            detail: Some("Xcode is not installed.".to_owned()),
+            ..this_mac(DeviceHostStatus::Unavailable)
+        },
+        peer("peer:studio", "Studio", DeviceHostStatus::Ready),
+    ];
+    let page = view(state.clone());
+    assert!(page.has("Open iPhone 17"));
+    assert!(page.shows("Xcode is not installed."));
+    assert!(!page.shows("Share with paired Macs"));
+    // Without streaming consent nothing from a peer is shown.
+    state.consent.streaming = false;
+    assert!(!view(state).shows("Open iPhone 17"));
 }
+
+const SCREEN: &str = "devices-viewer-screen";
 
 /// ts: an open session for this chat renders the viewer, other chats see the list
 #[test]
-fn open_session_for_this_chat_renders_viewer_other_chats_see_list() {
-    let mut host = TestDevicesHost::default();
-    let mut st =
-        ready_state(vec![sim_device(LOCAL_DEVICE_HOST_ID, "udid-1", "iPhone 16 Pro", true, DevicePlatform::Ios)]);
-    st.sessions = vec![session(LOCAL_DEVICE_HOST_ID, "udid-1", "chat-1")];
-    host.state = Some(st);
-    host.ui.active_chat_id = Some("chat-1".into());
-    host.ui.selected_session = Some((LOCAL_DEVICE_HOST_ID.into(), "udid-1".into()));
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("Rotate"));
-
-    h.mutate(|s| s.ui.active_chat_id = Some("chat-2".into()));
-    h.mutate(|s| s.ui.selected_session = None);
-    h.render();
-    assert!(h.text().contains("iOS Simulators"));
+fn an_open_session_for_this_chat_renders_the_viewer_other_chats_see_the_list() {
+    let mut state = ready(vec![iphone()]);
+    state.sessions = vec![session(CHAT, "local", "UDID-1")];
+    let mut page = view(state);
+    assert!(page.at(SCREEN).is_some());
+    page.update(|host| host.ui.active_chat_id = Some("chat-2".to_owned()));
+    assert!(page.at(SCREEN).is_none());
+    assert!(page.has("Open iPhone 17 Pro"));
 }
 
 /// ts: each device tab shows its own session, and no selection shows the picker
 #[test]
-fn each_device_tab_shows_its_own_session_and_no_selection_shows_picker() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![
-        sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone 16", true, DevicePlatform::Ios),
-        sim_device(LOCAL_DEVICE_HOST_ID, "a1", "Pixel 8", true, DevicePlatform::Android),
-    ]);
-    st.sessions = vec![session(LOCAL_DEVICE_HOST_ID, "u1", "chat-1"), session(LOCAL_DEVICE_HOST_ID, "a1", "chat-1")];
-    host.state = Some(st);
-    host.ui.active_chat_id = Some("chat-1".into());
-    host.ui.selected_session = Some((LOCAL_DEVICE_HOST_ID.into(), "a1".into()));
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("Pixel 8"));
-
-    h.mutate(|s| s.ui.selected_session = None);
-    h.mutate(|s| s.ui.active_chat_id = Some("chat-other".into()));
-    h.render();
-    assert!(h.text().contains("iOS Simulators"));
+fn each_device_tab_shows_its_own_session_and_no_selection_shows_the_picker() {
+    let mut state = ready(vec![iphone(), ipad()]);
+    state.sessions = vec![session(CHAT, "local", "UDID-1"), session(CHAT, "local", "UDID-2")];
+    let mut host = TestHost::with_state(state);
+    host.ui.workspace.update_tabs(CHAT, |tabs| tabs.open_picker());
+    let mut page = Page::panel(host);
+    let shown = |page: &Page| page.at("devices-viewer").map(|viewer| viewer.name);
+    page.click("device-tab-local-UDID-2");
+    assert_eq!(shown(&page).as_deref(), Some("iPad Air"));
+    assert!(page.control("tab", "iPad Air").is("selected"));
+    page.click("device-tab-local-UDID-1");
+    assert_eq!(shown(&page).as_deref(), Some("iPhone 17 Pro"));
+    page.click("device-tab-picker");
+    assert_eq!(shown(&page), None);
+    assert!(page.has("Boot and open iPad Air"));
+    // A tab whose session already ended falls back to the picker rather than another device.
+    page.update(|host| host.ui.selected_session = Some(("local".to_owned(), "GONE".to_owned())));
+    assert_eq!(shown(&page), None);
 }
 
 /// ts: a floating device's tab offers Dock instead of a second stream
 #[test]
-fn floating_devices_tab_offers_dock_instead_of_second_stream() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone 16", true, DevicePlatform::Ios)]);
-    st.sessions = vec![session(LOCAL_DEVICE_HOST_ID, "u1", "chat-1")];
-    host.state = Some(st);
-    host.ui.active_chat_id = Some("chat-1".into());
-    host.ui.selected_session = Some((LOCAL_DEVICE_HOST_ID.into(), "u1".into()));
-    host.ui.floating_session = Some((LOCAL_DEVICE_HOST_ID.into(), "u1".into()));
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("Floating over chat"));
-    assert!(txt.contains("Dock"));
+fn a_floating_devices_tab_offers_dock_instead_of_a_second_stream() {
+    let mut host = TestHost::viewing(iphone());
+    let target = ("local".to_owned(), "UDID-1".to_owned());
+    host.ui.floating_session = Some(target.clone());
+    let mut page = Page::panel(host);
+    assert!(page.shows("iPhone 17 Pro is floating over the chat"));
+    assert!(page.has("Dock in this tab"));
+    assert!(page.at(SCREEN).is_none());
+    page.click("devices-dock-btn");
+    assert_eq!(page.host().commands, [DevicesCommand::DockSession { host_id: target.0, device_id: target.1 }]);
 }
 
 /// ts: the viewer rail offers Float over chat only where the device can float
 #[test]
-fn viewer_rail_offers_float_over_chat_only_where_device_can_float() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone 16", true, DevicePlatform::Ios)]);
-    st.sessions = vec![session(LOCAL_DEVICE_HOST_ID, "u1", "chat-1")];
-    host.state = Some(st);
-    host.ui.active_chat_id = Some("chat-1".into());
-    host.ui.selected_session = Some((LOCAL_DEVICE_HOST_ID.into(), "u1".into()));
+fn the_viewer_rail_offers_float_over_chat_only_where_the_device_can_float() {
+    let mut host = TestHost::viewing(iphone());
     host.ui.can_float = true;
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("Float over chat"));
+    let mut page = Page::panel(host);
+    assert!(page.has("Float over chat"));
+    page.update(|host| host.ui.can_float = false);
+    assert!(!page.has("Float over chat"));
+}
 
-    h.mutate(|s| s.ui.can_float = false);
-    h.render();
-    assert!(!h.text().contains("Float over chat"));
+/// The screen's drawn width over its height.
+fn aspect(page: &Page) -> f32 {
+    let [_, _, width, height] = page.h.by_key(SCREEN).expect("the screen").info.rect;
+    width / height
 }
 
 /// ts: the viewer shell labels every control and exposes a focusable screen
 #[test]
-fn viewer_shell_labels_every_control_and_exposes_focusable_screen() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone 16", true, DevicePlatform::Ios)]);
-    st.sessions = vec![session(LOCAL_DEVICE_HOST_ID, "u1", "chat-1")];
-    host.state = Some(st);
-    host.ui.active_chat_id = Some("chat-1".into());
-    host.ui.selected_session = Some((LOCAL_DEVICE_HOST_ID.into(), "u1".into()));
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    for label in ["Home", "Rotate", "Screenshot", "Record", "Close"] {
-        assert!(txt.contains(label), "missing {label}");
+fn the_viewer_shell_labels_every_control_and_exposes_a_focusable_screen() {
+    let page = Page::viewer(TestHost::viewing(iphone()), Some(DeviceSettings::default()));
+    for name in [
+        "Home",
+        "Lock",
+        "Rotate",
+        "Switch to dark appearance",
+        "Text size",
+        "Screenshot to chat",
+        "Device tools",
+        "Shut down simulator",
+        "Close simulator",
+    ] {
+        assert!(page.has(name), "{name}");
     }
+    assert!(page.role("toolbar", "Simulator controls").is_some());
+    let screen = page.h.by_key(SCREEN).expect("the screen");
+    assert_eq!((screen.info.role, screen.info.focusable), ("group", true));
+    assert!(page.at("device-viewer-status").expect("the status").is("live-polite"));
+    assert!((aspect(&page) - 390.0 / 844.0).abs() < 0.01, "{}", aspect(&page));
 }
 
 /// ts: an active viewer shows the flat screen until a frame proves the stream can be framed in 3D
 #[test]
-fn active_viewer_shows_flat_screen_until_frame_proves_stream_can_be_framed_in_3d() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone 16", true, DevicePlatform::Ios)]);
-    st.sessions = vec![session(LOCAL_DEVICE_HOST_ID, "u1", "chat-1")];
-    host.state = Some(st);
-    host.ui.active_chat_id = Some("chat-1".into());
-    host.ui.selected_session = Some((LOCAL_DEVICE_HOST_ID.into(), "u1".into()));
-    host.ui.frame_3d_ready = false;
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("Flat screen"));
-
-    h.mutate(|s| s.ui.frame_3d_ready = true);
-    h.render();
-    assert!(h.text().contains("3D device frame"));
+fn an_active_viewer_shows_the_flat_screen_until_a_frame_proves_the_stream_can_be_framed_in_3d() {
+    let mut page = Page::panel(TestHost::viewing(iphone()));
+    assert!(page.at(SCREEN).is_some());
+    assert!(!page.has("3D view"));
+    page.update(|host| host.ui.frame_3d_ready = true);
+    assert!(page.has("3D view"));
+    assert!(page.button("Flat view").on());
 }
 
 /// ts: viewer status labels
 #[test]
 fn viewer_status_labels() {
-    assert_eq!(ViewerStreamStatus::Connecting.label(), "Connecting…");
-    assert_eq!(ViewerStreamStatus::Live.label(), "Live");
-    assert_eq!(ViewerStreamStatus::Reconnecting.label(), "Reconnecting…");
-    assert_eq!(ViewerStreamStatus::Offline.label(), "Disconnected");
+    assert_eq!(device_status_label(ViewerStreamStatus::Connecting, false), "Connecting…");
+    assert_eq!(device_status_label(ViewerStreamStatus::Live, true), "Live");
+    assert_eq!(device_status_label(ViewerStreamStatus::Live, false), "Live, input reconnecting…");
+    assert_eq!(device_status_label(ViewerStreamStatus::Offline, false), "Disconnected");
+}
+
+fn platform(platform: DevicePlatform, reason: Option<&str>) -> DevicePlatformAvailability {
+    DevicePlatformAvailability { platform, available: reason.is_none(), reason: reason.map(str::to_owned) }
+}
+
+fn with_platforms(devices: Vec<DeviceSummary>, ios: Option<&str>, android: Option<&str>) -> Page {
+    let mut state = ready(devices);
+    let platforms = vec![platform(DevicePlatform::Ios, ios), platform(DevicePlatform::Android, android)];
+    state.hosts = vec![DeviceHostInfo { platforms: Some(platforms), ..this_mac(DeviceHostStatus::Ready) }];
+    view(state)
 }
 
 /// ts: this Mac lists iOS Simulators and Android Emulators in their own sections
 #[test]
 fn this_mac_lists_ios_simulators_and_android_emulators_in_their_own_sections() {
-    let mut host = TestDevicesHost::default();
-    host.state = Some(ready_state(vec![
-        sim_device(LOCAL_DEVICE_HOST_ID, "u1", "iPhone 16", true, DevicePlatform::Ios),
-        sim_device(LOCAL_DEVICE_HOST_ID, "a1", "Pixel_8_API_34", true, DevicePlatform::Android),
-    ]));
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("iOS Simulators"));
-    assert!(txt.contains("Android Emulators"));
-    assert!(txt.contains("Pixel_8_API_34"));
+    let fold =
+        DeviceSummary { id: "Pixel_Fold_API_35".to_owned(), name: "Pixel Fold".to_owned(), booted: false, ..pixel() };
+    let page = with_platforms(vec![iphone(), pixel(), fold], None, None);
+    assert_eq!(page.at("devices-local-ios").expect("the iOS section").name, "iOS Simulators");
+    let android = page.at("devices-local-android").expect("the Android section");
+    assert_eq!(android.name, "Android Emulators");
+    let top = |name: &str| page.line(name).expect(name).info.rect[1];
+    assert!(top("iOS Simulators") < top("Android Emulators"), "iOS is listed first");
+    assert!(page.shows("Android 15.0 · Booted"));
+    assert!(page.has("Open Pixel 9"));
+    assert!(page.has("Boot and open Pixel Fold"));
+    // The Android section holds only Android devices.
+    assert!(android.text.contains("Pixel 9") && !android.text.contains("iPhone 17 Pro"), "{}", android.text);
 }
 
 /// ts: a platform this Mac cannot run says why instead of listing nothing
 #[test]
-fn platform_this_mac_cannot_run_says_why_instead_of_listing_nothing() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![]);
-    st.hosts = vec![DeviceHostInfo {
-        id: LOCAL_DEVICE_HOST_ID.into(),
-        kind: DeviceHostKind::Local,
-        name: "This Mac".into(),
-        status: DeviceHostStatus::Ready,
-        detail: None,
-        tools: None,
-        tool_inspection_error: None,
-        platforms: Some(vec![
-            DevicePlatformAvailability {
-                platform: DevicePlatform::Ios,
-                available: false,
-                reason: Some("Xcode is not installed".into()),
-            },
-            DevicePlatformAvailability { platform: DevicePlatform::Android, available: true, reason: None },
-        ]),
-    }];
-    host.state = Some(st);
-    let mut h = Harness::new(host, view);
-    h.render();
-    assert!(h.text().contains("Xcode is not installed"));
+fn a_platform_this_mac_cannot_run_says_why_instead_of_listing_nothing() {
+    let reason = "Android SDK not found. Install it with Android Studio, or set ANDROID_HOME to your SDK folder.";
+    let page = with_platforms(vec![iphone()], None, Some(reason));
+    assert!(page.line("Android Emulators").is_some());
+    assert!(page.shows("Android SDK not found. Install it with Android Studio, or set ANDROID_HOME"));
+    assert!(page.has("Open iPhone 17 Pro"));
+    let empty = with_platforms(Vec::new(), Some("Xcode was not found."), None);
+    assert!(empty.shows("Xcode was not found."));
+    assert!(empty.shows("No Android emulators found. Create one in Android Studio"));
+    empty.assert_no_coloured_borders();
 }
 
 /// ts: a paired Mac's Android emulators get their own section under that Mac
 #[test]
-fn paired_macs_android_emulators_get_their_own_section_under_that_mac() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![sim_device("mac-2", "emu-1", "Pixel Fold", true, DevicePlatform::Android)]);
-    st.hosts = vec![DeviceHostInfo {
-        id: "mac-2".into(),
-        kind: DeviceHostKind::Peer,
-        name: "Studio Mac".into(),
-        status: DeviceHostStatus::Ready,
-        detail: None,
-        tools: None,
-        tool_inspection_error: None,
-        platforms: None,
-    }];
-    host.state = Some(st);
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    assert!(txt.contains("Studio Mac"));
-    assert!(txt.contains("Android Emulators"));
-    assert!(txt.contains("Pixel Fold"));
+fn a_paired_macs_android_emulators_get_their_own_section_under_that_mac() {
+    let mut state = ready(vec![iphone(), DeviceSummary { host_id: "peer:studio".to_owned(), ..pixel() }]);
+    state.hosts = vec![this_mac(DeviceHostStatus::Ready), peer("peer:studio", "Studio", DeviceHostStatus::Ready)];
+    let page = view(state);
+    let studio = page.at("devices-host-peer:studio").expect("Studio's group");
+    assert!(page.at("devices-peer:studio-android").is_some() && studio.text.contains("Android Emulators"));
+    assert!(page.at("devices-peer:studio-ios").is_none());
 }
 
 /// ts: an Android viewer swaps the iOS rail for Back, Home, Recents, and Power
 #[test]
-fn android_viewer_swaps_ios_rail_for_back_home_recents_and_power() {
-    let mut host = TestDevicesHost::default();
-    let mut st = ready_state(vec![sim_device(LOCAL_DEVICE_HOST_ID, "a1", "Pixel 8", true, DevicePlatform::Android)]);
-    st.sessions = vec![session(LOCAL_DEVICE_HOST_ID, "a1", "chat-1")];
-    host.state = Some(st);
-    host.ui.active_chat_id = Some("chat-1".into());
-    host.ui.selected_session = Some((LOCAL_DEVICE_HOST_ID.into(), "a1".into()));
-    let mut h = Harness::new(host, view);
-    h.render();
-    let txt = h.text();
-    for label in ["Back", "Home", "Recents", "Power"] {
-        assert!(txt.contains(label), "missing {label}");
+fn an_android_viewer_swaps_the_ios_rail_for_back_home_recents_and_power() {
+    let page = Page::viewer(TestHost::viewing(pixel()), Some(DeviceSettings::default()));
+    for name in ["Back", "Home", "Recents", "Power", "Rotate", "Shut down emulator", "Close emulator"] {
+        assert!(page.has(name), "{name}");
     }
-    assert!(!txt.contains("Rotate"));
+    assert!(!page.has("Lock"));
+    assert!(page.role("toolbar", "Emulator controls").is_some());
+    assert_eq!(page.role_descriptions(), ["emulator screen"]);
+    assert!((aspect(&page) - 1080.0 / 2400.0).abs() < 0.01, "{}", aspect(&page));
+    // Fold controls appear only once the emulator reports a hinge.
+    assert!(!page.shows("Fold device"));
+}
+
+/// Not in the TS suite, where every key needs the stream's socket: an emulator's keys go through the
+/// device service, so they work while it has no picture. A simulator's wait for the stream.
+#[test]
+fn an_emulators_keys_work_before_its_stream() {
+    let connecting = |device| {
+        let mut host = TestHost::viewing(device);
+        host.ui.stream_status = ViewerStreamStatus::Connecting;
+        Page::panel(host)
+    };
+    let mut android = connecting(pixel());
+    for name in ["Back", "Home", "Recents", "Power"] {
+        assert!(!android.button(name).disabled(), "{name}");
+    }
+    android.click("viewer-rail-back");
+    let back =
+        |command: &DevicesCommand| matches!(command, DevicesCommand::ViewerAction { action, .. } if action == "back");
+    assert!(android.host().commands.iter().any(back));
+    let ios = connecting(iphone());
+    assert!(ios.button("Home").disabled() && ios.button("Lock").disabled());
+}
+
+/// Not in the TS suite: shutting down asks first, and closing only closes the session.
+#[test]
+fn shutting_down_asks_first() {
+    let mut page = Page::panel(TestHost::viewing(iphone()));
+    page.click("viewer-shutdown");
+    assert_eq!(page.host().ui.shutdown_confirm, Some(("local".to_owned(), "UDID-1".to_owned())));
+    assert!(page.host().commands.is_empty());
+    page.click("viewer-close");
+    let close = DevicesCommand::CloseSession { host_id: "local".to_owned(), device_id: "UDID-1".to_owned() };
+    assert_eq!(page.host().commands, [close]);
 }

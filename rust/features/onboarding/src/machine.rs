@@ -6,7 +6,7 @@ use aiden_provider_prefs::types::Provider;
 use aiden_settings_core::onboarding::{OnboardingOutcome, OnboardingSnapshot, SatisfiedStep, onboarding_step_index};
 use rune::Tx;
 
-use crate::host::{Connected, OnboardingHost};
+use crate::host::{Connected, OnboardingHost, ProvidersState};
 
 /// The name field's limit (`maxLength={80}`).
 pub const NAME_MAX_CHARS: usize = 80;
@@ -44,6 +44,8 @@ impl Step {
 
 /// Messages the machine shows.
 pub mod copy {
+    pub const GOOGLE_ACCESS_FAILED: &str = "Couldn’t save Google chat access.";
+    pub const GOOGLE_UNREADABLE: &str = "Couldn’t read the saved Google connection.";
     pub const NO_CHAT_MODEL: &str =
         "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.";
     pub const PROFILE_FAILED: &str = "Couldn't save your profile name.";
@@ -77,23 +79,41 @@ pub fn can_continue<H: OnboardingHost>(host: &H) -> bool {
         && match step(host) {
             Step::Profile => !name(host).trim().is_empty(),
             Step::Provider => ui.connected.is_some(),
-            Step::Tour => true,
+            Step::Tour => !ui.creating_bot,
         }
 }
 
 /// Main's state arrived (`loadOnboarding`): opens at the first unsatisfied step when
 /// incomplete, or closes when already completed/deferred.
 pub fn loaded<H: OnboardingHost>(host: &mut H, snapshot: Result<OnboardingSnapshot, String>) {
-    let ui = host.onboarding_ui_mut();
     match snapshot {
         Ok(snapshot) => {
-            ui.open = snapshot.state.outcome == OnboardingOutcome::Incomplete;
+            let next_open = snapshot.state.outcome == OnboardingOutcome::Incomplete;
+            let bots_cap = host.feature_capabilities().is_some_and(|c| c.bots);
+            // Only a first run that is still open can reach the Bots step; completed launches or
+            // hosts without the Bots capability never read the Bot store here.
+            let bots_visible = next_open && bots_cap && host.bots_list_is_empty().unwrap_or(false);
+            let ui = host.onboarding_ui_mut();
+            ui.open = next_open;
+            ui.first_bot_shown = bots_visible && snapshot.state.last_satisfied_step != SatisfiedStep::Bots;
+            ui.first_bot = crate::bots_step::FirstBotState::Idle;
+            ui.started_bot_id = None;
+            ui.first_bot_access = None;
+            ui.creating_bot = false;
             ui.index = onboarding_step_index(&snapshot);
+            ui.provider_skipped = snapshot.state.selected_provider_id.is_none()
+                && snapshot.state.last_satisfied_step == SatisfiedStep::Bots;
+            // A new load starts over: nothing chosen in an earlier run may reach this one's finish.
+            ui.attempt += 1;
+            ui.connected = None;
+            ui.provider_error = None;
+            ui.google_scope_dialog = None;
+            ui.ready_provider_id = snapshot.state.selected_provider_id.clone();
             ui.snapshot_provider_id = snapshot.state.selected_provider_id;
             ui.state_ready = true;
             ui.load_error = None;
         }
-        Err(message) => ui.load_error = Some(message),
+        Err(message) => host.onboarding_ui_mut().load_error = Some(message),
     }
 }
 
@@ -132,7 +152,7 @@ fn go_to<H: OnboardingHost>(host: &mut H, index: usize, tx: &mut Tx) {
 /// Back: the previous step (a new connection attempt starts over).
 pub fn back<H: OnboardingHost>(host: &mut H, tx: &mut Tx) {
     let ui = host.onboarding_ui();
-    if !ui.state_ready || ui.index == 0 || ui.saving {
+    if !ui.state_ready || ui.index == 0 || ui.saving || ui.creating_bot {
         return;
     }
     let index = ui.index - 1;
@@ -167,6 +187,69 @@ pub fn use_connection<H: OnboardingHost>(host: &mut H, provider: &Provider) {
         }
         None => host.onboarding_ui_mut().provider_error = Some(copy::NO_CHAT_MODEL.to_owned()),
     }
+}
+
+/// `settings:setGeminiUsageScope`'s voice-only choice.
+pub const TRANSCRIPTION_ONLY: &str = "transcription_only";
+/// `settings:setGeminiUsageScope`'s choice that adds Google chat models.
+pub const MODELS_AND_TRANSCRIPTION: &str = "models_and_transcription";
+
+/// Google has a key, but the person only allowed transcription (`needsGoogleChatAccess`).
+pub fn needs_google_chat_access<H: OnboardingHost>(host: &H, provider: &Provider) -> bool {
+    provider.id == "google"
+        && provider.has_key
+        && host.onboarding_gemini_usage_scope().as_deref() == Some(TRANSCRIPTION_ONLY)
+}
+
+/// Finish connection / Review chat access (`repairConnection`).
+pub fn repair_connection<H: OnboardingHost>(host: &mut H, provider: &Provider, tx: &mut Tx) {
+    if host.onboarding_ui().saving {
+        return;
+    }
+    if needs_google_chat_access(host, provider) {
+        host.onboarding_ui_mut().google_scope_dialog = Some(TRANSCRIPTION_ONLY.to_owned());
+    } else {
+        host.onboarding_ui_mut().provider_error = None;
+        host.repair_connection(provider, tx);
+    }
+}
+
+/// A provider's key or sign-in was saved from onboarding (`BuiltinProviderEditor`'s `onSaved`):
+/// Google without chat access asks for it first, and every other provider is confirmed. The app
+/// calls this with the provider as re-read from the store.
+pub fn provider_connected<H: OnboardingHost>(host: &mut H, provider: &Provider) {
+    if provider.id == "google" && host.onboarding_gemini_usage_scope().as_deref() == Some(TRANSCRIPTION_ONLY) {
+        host.onboarding_ui_mut().google_scope_dialog = Some(TRANSCRIPTION_ONLY.to_owned());
+    } else {
+        use_connection(host, provider);
+    }
+}
+
+/// Save Gemini access. Choosing transcription alone saves and closes; only Models + transcription
+/// confirms Google for chat. A failure stays in the dialog, so the choice can be retried.
+pub fn save_google_scope<H: OnboardingHost>(host: &mut H) {
+    let ui = host.onboarding_ui_mut();
+    let Some(scope) = ui.google_scope_dialog.clone().filter(|_| !ui.saving) else { return };
+    ui.provider_error = None;
+    if let Err(message) = host.set_gemini_usage_scope(&scope) {
+        host.onboarding_ui_mut().provider_error =
+            Some(if message.is_empty() { copy::GOOGLE_ACCESS_FAILED.to_owned() } else { message });
+        return;
+    }
+    if scope == MODELS_AND_TRANSCRIPTION {
+        let google = match host.onboarding_providers() {
+            ProvidersState::Ready(list) => list.into_iter().find(|provider| provider.id == "google"),
+            _ => None,
+        };
+        match google {
+            Some(google) => use_connection(host, &google),
+            None => host.onboarding_ui_mut().provider_error = Some(copy::GOOGLE_UNREADABLE.to_owned()),
+        }
+        if host.onboarding_ui().provider_error.is_some() {
+            return;
+        }
+    }
+    host.onboarding_ui_mut().google_scope_dialog = None;
 }
 
 /// Choose another connection.
@@ -252,9 +335,18 @@ fn finish<H: OnboardingHost>(host: &mut H, tx: &mut Tx) {
     };
     match host.set_onboarding_outcome(outcome, selected.as_deref()) {
         Ok(_) => {
-            let ui = host.onboarding_ui_mut();
-            ui.saving = false;
-            ui.open = false;
+            let (started_bot_id, first_bot_access) = {
+                let ui = host.onboarding_ui_mut();
+                ui.saving = false;
+                ui.open = false;
+                (ui.started_bot_id.take(), ui.first_bot_access.take())
+            };
+            if let Some(bot_id) = started_bot_id {
+                host.open_bot_chat(&bot_id);
+                if let Some(access) = first_bot_access {
+                    crate::bots_step::accept_first_bot_access(host, &bot_id, access);
+                }
+            }
             host.onboarding_closed(tx);
         }
         Err(message) => {

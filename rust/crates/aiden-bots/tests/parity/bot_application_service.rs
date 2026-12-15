@@ -328,6 +328,7 @@ impl FixtureState {
             file_scopes: file_scope_res,
             connections: conn_res,
             other_capabilities: self.extra_other_caps.clone(),
+            full_snapshot: None,
         }
     }
 }
@@ -2900,8 +2901,14 @@ fn bot_access_save_re_bases_a_stale_client_catalog_revision_onto_the_current_sna
     app.st.lock().unwrap().catalog_revision_plan = VecDeque::from(["catalog:churned".into()]);
     app.service.initialize().unwrap();
     app.seed_chat("chat:canonical", &owner.id, 1, 0);
+    {
+        let mut g = app.st.lock().unwrap();
+        let chat = g.chats.get_mut("chat:canonical").unwrap();
+        (chat.provider_id, chat.model) = (Some("provider:old".into()), Some("model:old".into()));
+    }
     let rev = app.st.lock().unwrap().policies.get(&owner.id).unwrap().revision.clone();
-    app.service
+    let result = app
+        .service
         .update_bot_access(&UpdateBotAccessInput {
             audience_id: "device:a".into(),
             bot_id: owner.id.clone(),
@@ -2920,9 +2927,13 @@ fn bot_access_save_re_bases_a_stale_client_catalog_revision_onto_the_current_sna
             },
         })
         .unwrap();
+    assert_eq!(result.access_mode, "full");
     let g = app.st.lock().unwrap();
+    assert_eq!(g.catalog_targets.last().cloned().flatten(), Some(owner.id));
     assert_eq!(g.policy_catalog_revisions.last().map(String::as_str), Some("catalog:churned"));
     assert_eq!(g.chats.get("chat:canonical").unwrap().provider_id.as_deref(), Some("provider:exact"));
+    assert_eq!(g.chats.get("chat:canonical").unwrap().model.as_deref(), Some("model:exact"));
+    assert_eq!(g.events.iter().filter(|event| *event == "chat:model-update").count(), 1);
 }
 
 /// ts: Bot access save still re-bases and commits when catalog churn persists
@@ -2933,10 +2944,11 @@ fn bot_access_save_still_re_bases_and_commits_when_catalog_churn_persists() {
     app.st.lock().unwrap().catalog_revision_plan = VecDeque::from(["catalog:churn-a".into()]);
     app.service.initialize().unwrap();
     let rev = app.st.lock().unwrap().policies.get(&owner.id).unwrap().revision.clone();
-    app.service
+    let result = app
+        .service
         .update_bot_access(&UpdateBotAccessInput {
             audience_id: "device:a".into(),
-            bot_id: owner.id,
+            bot_id: owner.id.clone(),
             expected_revision: rev,
             refuse_drifted_grants: None,
             no_wider_than_full: false,
@@ -2952,6 +2964,8 @@ fn bot_access_save_still_re_bases_and_commits_when_catalog_churn_persists() {
             },
         })
         .unwrap();
+    assert_eq!(result.access_mode, "full");
+    assert_eq!(app.st.lock().unwrap().catalog_targets.last().cloned().flatten(), Some(owner.id));
     assert_eq!(app.st.lock().unwrap().policy_catalog_revisions.last().map(String::as_str), Some("catalog:churn-a"));
 }
 
@@ -3116,7 +3130,9 @@ fn startup_rolls_a_pending_bot_delete_forward() {
     );
     app.service.initialize().unwrap();
     assert!(app.service.list().unwrap().is_empty());
-    assert!(app.st.lock().unwrap().pending.is_empty());
+    let g = app.st.lock().unwrap();
+    assert!(g.bots.is_empty() && g.pending.is_empty());
+    assert!(g.events.iter().any(|event| event == "identity:delete"));
 }
 
 /// ts: archived Bots left by an older release are erased at startup
@@ -3141,7 +3157,10 @@ fn archived_bots_left_by_an_older_release_are_erased_at_startup() {
     let g = app.st.lock().unwrap();
     assert_eq!(g.bots.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), vec![live.id.as_str()]);
     assert!(!g.chats.contains_key(&chat.id));
-    assert!(!g.policies.contains_key(&archived.id));
+    assert!(!g.chat_policies.contains_key(&chat.id));
+    assert!(!g.policies.contains_key(&archived.id) && !g.homes.contains_key(&archived.id));
+    assert_eq!(g.policies[&live.id].access_mode, "full");
+    assert!(g.pending.is_empty());
 }
 
 /// ts: a pending archive or restore from an older release erases its Bot and closes
@@ -3585,6 +3604,7 @@ fn copying_a_bot_chat_reopens_the_canonical_chat_without_duplication() {
     let copy = app.service.copy_chat(&owner.id, &src.id).unwrap();
     assert_eq!(copy.id, src.id);
     assert_eq!(app.st.lock().unwrap().chats.len(), 1);
+    assert!(app.st.lock().unwrap().pending.is_empty());
 }
 
 /// ts: new Bot chats publish policy before chat and later copies reopen it
@@ -3645,8 +3665,14 @@ fn initialization_gives_legacy_bot_chats_inherited_policy_without_moving_history
         app.st.lock().unwrap().chats.get("chat:legacy").unwrap().workspace_id.as_deref(),
         Some("old-visible-workspace")
     );
+    assert_eq!(app.st.lock().unwrap().chats["chat:legacy"].messages[0].content, "Keep me");
     let copy = app.service.copy_chat("bot:one", "chat:legacy").unwrap();
+    assert_eq!((copy.id.as_str(), copy.workspace_id.as_deref()), ("chat:legacy", Some("old-visible-workspace")));
     assert_eq!(copy.messages[0].content, "Keep me");
+    let policies = app.st.lock().unwrap().chat_policies.len();
+    let restarted = AppFixture::build_service(&app.ports, false, false, None, None, None, None, None, None);
+    restarted.initialize().unwrap();
+    assert_eq!(app.st.lock().unwrap().chat_policies.len(), policies);
 }
 
 /// ts: a stale chat owner prevents visible create and compensates its pending policy
@@ -3679,6 +3705,7 @@ fn failed_identity_creation_rolls_back_only_uncommitted_policy_and_empty_home() 
     let app = AppFixture::new(vec![], false, false);
     app.st.lock().unwrap().fail_identity_create = true;
     app.service.initialize().unwrap();
+    app.st.lock().unwrap().events.clear();
     assert!(
         app.service
             .create_bot(CreateBotApplicationInput {
@@ -3696,6 +3723,7 @@ fn failed_identity_creation_rolls_back_only_uncommitted_policy_and_empty_home() 
     );
     let g = app.st.lock().unwrap();
     assert!(g.bots.is_empty() && g.policies.is_empty() && g.homes.is_empty() && g.pending.is_empty());
+    assert!(g.events.ends_with(&["policy:rollback".into(), "home:rollback".into(), "journal:rollback".into()]));
 }
 
 /// ts: startup reconciliation finishes a visible identity without creating a duplicate home
@@ -4085,14 +4113,20 @@ fn a_bots_persistent_chat_cannot_be_deleted_independently() {
             assert_current: None,
         })
         .unwrap();
+    app.st.lock().unwrap().events.clear();
     assert!(matches!(
         app.service.delete_chat(&owner.id, &backing.id),
         Err(BotApplicationError::PersistentChatDeletion)
     ));
-    assert!(app.st.lock().unwrap().chats.contains_key(&backing.id));
+    {
+        let g = app.st.lock().unwrap();
+        assert!(g.chats.contains_key(&backing.id) && g.chat_policies.contains_key(&backing.id));
+        assert!(g.pending.is_empty() && !g.events.iter().any(|event| event == "chat:remove"));
+    }
     let restarted = AppFixture::build_service(&app.ports, false, false, None, None, None, None, None, None);
     restarted.initialize().unwrap();
-    assert_eq!(restarted.list_chats(&owner.id).unwrap().len(), 1);
+    let listed = restarted.list_chats(&owner.id).unwrap();
+    assert_eq!(listed.iter().filter(|chat| chat.id == backing.id).count(), 1);
 }
 
 /// ts: delete-chat recovery is idempotent at every durable checkpoint
@@ -4449,69 +4483,337 @@ fn folder_recovery_preserves_its_fail_closed_fence_for_errors() {
 /// ts: uncertain folder publication keeps its root and recovery fence until the real checkpoint rolls forward
 #[test]
 fn uncertain_folder_publication_keeps_its_root_and_recovery_fence_until_the_real_checkpoint_rolls_forward() {
-    let (app, mut input) = AppFixture::folder_setup(vec![]);
-    input.audience_id = "desktop:local".into();
-    // Simulate uncertain commit: update_bot_policy publishes to store, then fails; get_bot_policy also fails until restart!
-    app.st.lock().unwrap().fail_update_bot_policy_after_publish = true;
-    app.st.lock().unwrap().fail_get_bot_policy_err = None;
-    let st_c = app.st.clone();
-    // When recover_folder_record inspects the policy after uncertain commit, store is paused (uncertain).
-    app.st.lock().unwrap().on_bind_hook = Some(Arc::new(move || {
-        // After bind_custom, policy save will publish and throw, and subsequent get_bot_policy will see paused uncertain state.
-        let _ = &st_c;
-    }));
-    // Use fail_remove_owned_msg / fail_get_bot_policy_err via a direct test of uncertain recovery fence:
-    let meta = fs::metadata(&app.folder_path).unwrap();
-    let root_id = "root_uncertain".to_string();
-    let root = ApprovedFolderRoot {
-        id: root_id.clone(),
-        folder_path: input.folder_path.clone(),
-        label: "Taxes".into(),
-        device: meta.dev().to_string(),
-        inode: meta.ino().to_string(),
-        created_at: 1,
-        bots_only: true,
-        operation_id: Some(input.operation_id.clone()),
+    use aiden_bots::application_service::BotCapabilityStoreAppPort;
+    use aiden_bots::capability::bindings::{
+        BindBotCustomSelectionInput, bind_bot_custom_selection, create_bot_capability_opaque_id_mint,
+        reconcile_bound_bot_custom_selection,
     };
-    app.st.lock().unwrap().approved_roots.push(root.clone());
-    // Publish binding + policy selection as if file write succeeded before anchor failed
-    {
-        let mut g = app.st.lock().unwrap();
-        let opt_id = format!("scope:{root_id}");
-        g.policies.get_mut("bot:folder").unwrap().custom.as_mut().unwrap().file_scope_ids.push(opt_id.clone());
-        g.bot_bindings.get_mut("bot:folder").unwrap().file_scopes.push(AppBoundFileScope {
-            source_id: root_id.clone(),
-            option_id: opt_id,
-            kind: "approved_location".into(),
-        });
+    use aiden_bots::capability::catalog_core::{
+        BotCapabilityInventory, BotFileScopeInventory, BotProviderInventory, BotProviderModelInventory,
+        BotShellInventory, build_bot_capability_catalog_snapshot,
+    };
+    use aiden_bots::capability::contracts::{
+        BotCapabilityBootstrapMarker, BotCapabilityBootstrapMarkerState, BotCapabilityRollbackAnchor,
+    };
+    use aiden_bots::capability::errors::BotCapabilityUnavailableError;
+    use aiden_bots::capability::shared::BotNoticeStatus;
+    use aiden_bots::capability::state_checkpoint::{
+        BotCapabilityInitialBootstrapDisposition, BotCapabilityStateCheckpointOptions,
+        create_bot_capability_state_checkpoint,
+    };
+    use aiden_bots::capability::store::{
+        BotCapabilityStore, BotCapabilityStoreOptions, StoreCreateBotPolicyInput, create_bot_capability_store,
+    };
+    use aiden_bots::capability_key_store::{BotCapabilityOpaqueKeyStore, BotCapabilityOpaqueKeyStoreOptions};
+    use aiden_bots::capability_lease::BotCapabilityLeaseRegistry;
+    use sha2::{Digest, Sha256};
+
+    struct TestAnchor {
+        value: Mutex<Option<String>>,
+        fail_next: Mutex<bool>,
     }
-    app.ports
-        .journal()
-        .put(BotFolderGrantRecord {
-            input: input.clone(),
-            root_id: root_id.clone(),
-            owns_root: true,
-            state: "pending".into(),
-            option_id: None,
-            result_revision: None,
+    impl BotCapabilityRollbackAnchor for TestAnchor {
+        fn load(&self) -> Result<Option<String>, BotCapabilityUnavailableError> {
+            Ok(self.value.lock().unwrap().clone())
+        }
+        fn store(&self, value: &str, expected: Option<&str>) -> Result<(), BotCapabilityUnavailableError> {
+            let mut guard = self.value.lock().unwrap();
+            assert_eq!(guard.as_deref(), expected);
+            let mut fail = self.fail_next.lock().unwrap();
+            if *fail {
+                *fail = false;
+                return Err(BotCapabilityUnavailableError::with_message("Keychain anchor write failed"));
+            }
+            *guard = Some(value.to_owned());
+            Ok(())
+        }
+    }
+
+    struct TestMarker {
+        value: Mutex<Option<BotCapabilityBootstrapMarkerState>>,
+    }
+    impl BotCapabilityBootstrapMarker for TestMarker {
+        fn load(&self) -> Result<Option<BotCapabilityBootstrapMarkerState>, BotCapabilityUnavailableError> {
+            Ok(self.value.lock().unwrap().clone())
+        }
+        fn store(
+            &self,
+            next: &BotCapabilityBootstrapMarkerState,
+            expected: Option<&BotCapabilityBootstrapMarkerState>,
+        ) -> Result<(), BotCapabilityUnavailableError> {
+            let mut guard = self.value.lock().unwrap();
+            assert_eq!(guard.as_ref(), expected);
+            *guard = Some(next.clone());
+            Ok(())
+        }
+    }
+
+    struct RealCatalogPort {
+        st: Arc<Mutex<FixtureState>>,
+        key: [u8; 32],
+    }
+    impl RealCatalogPort {
+        fn build_snapshot(&self) -> Result<AppCatalogSnapshot, BotApplicationError> {
+            let hash = |value: &str| -> String {
+                let mut h = Sha256::new();
+                h.update(value.as_bytes());
+                h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+            };
+            let mint = create_bot_capability_opaque_id_mint(&self.key)
+                .map_err(|e| BotApplicationError::Other(e.to_string()))?;
+            let roots = self.st.lock().unwrap().approved_roots.clone();
+            let mut file_scopes = vec![
+                BotFileScopeInventory {
+                    source_id: "home".into(),
+                    label: "Bot folder".into(),
+                    description: None,
+                    available: true,
+                    kind: "bot_home".into(),
+                    scope_fingerprint: hash("home"),
+                },
+                BotFileScopeInventory {
+                    source_id: "mac".into(),
+                    label: "This Mac".into(),
+                    description: None,
+                    available: true,
+                    kind: "full_mac".into(),
+                    scope_fingerprint: hash("mac"),
+                },
+            ];
+            for root in roots {
+                file_scopes.push(BotFileScopeInventory {
+                    source_id: root.id,
+                    label: root.label,
+                    description: None,
+                    available: true,
+                    kind: "approved_location".into(),
+                    scope_fingerprint: hash(&root.folder_path),
+                });
+            }
+            let inventory = BotCapabilityInventory {
+                providers: vec![BotProviderInventory {
+                    source_id: "provider".into(),
+                    label: "Provider".into(),
+                    available: true,
+                    connection_fingerprint: hash("provider"),
+                    models: vec![BotProviderModelInventory {
+                        source_id: "model".into(),
+                        label: "Model".into(),
+                        available: true,
+                        supports_images: None,
+                        model_fingerprint: hash("model"),
+                    }],
+                }],
+                file_scopes,
+                shell: BotShellInventory { available: false, shell_fingerprint: hash("shell") },
+                connections: vec![],
+                skills: vec![],
+                other_capabilities: vec![],
+            };
+            let snap = build_bot_capability_catalog_snapshot(&inventory, BotNoticeStatus::Pending, &mint)
+                .map_err(|e| BotApplicationError::Other(e.to_string()))?;
+            Ok(AppCatalogSnapshot::from_capability_snapshot(snap))
+        }
+    }
+    impl AppCatalogPort for RealCatalogPort {
+        fn snapshot(
+            &self,
+            _audience_id: &str,
+            _bot_id: Option<&str>,
+            _retained_bindings: &[AppBotBinding],
+            _retained_providers: &[AppRetainedProvider],
+        ) -> Result<AppCatalogSnapshot, BotApplicationError> {
+            self.build_snapshot()
+        }
+        fn snapshot_for_runtime(
+            &self,
+            _bot_id: Option<&str>,
+            _retained_bindings: &[AppBotBinding],
+            _retained_providers: &[AppRetainedProvider],
+        ) -> Result<AppCatalogSnapshot, BotApplicationError> {
+            self.build_snapshot()
+        }
+        fn bind_custom(
+            &self,
+            _audience_id: &str,
+            _bot_id: Option<&str>,
+            selection: &BotCustomSelection,
+            catalog_revision: &str,
+            snapshot: &AppCatalogSnapshot,
+        ) -> Result<AppBotBinding, BotApplicationError> {
+            let full = snapshot.full_snapshot.as_ref().expect("full_snapshot");
+            let sel_json = serde_json::to_value(selection).map_err(|e| BotApplicationError::Other(e.to_string()))?;
+            let bound = bind_bot_custom_selection(&BindBotCustomSelectionInput {
+                selection: &sel_json,
+                catalog_revision,
+                snapshot: full,
+                retained_binding: None,
+            })
+            .map_err(|e| BotApplicationError::Other(e.to_string()))?;
+            AppBotBinding::from_bound(&bound)
+        }
+        fn reconcile(
+            &self,
+            binding: &AppBotBinding,
+            _audience_id: &str,
+            _bot_id: &str,
+            snapshot: &AppCatalogSnapshot,
+        ) -> Result<String, BotApplicationError> {
+            let full = snapshot.full_snapshot.as_ref().expect("full_snapshot");
+            let bound = binding.to_bound()?.expect("bound selection");
+            let res = reconcile_bound_bot_custom_selection(&bound, full)
+                .map_err(|e| BotApplicationError::Other(e.to_string()))?;
+            Ok(res.state.as_str().to_owned())
+        }
+    }
+
+    let (app, mut input) = AppFixture::folder_setup(vec![]);
+    let capability_root = app.private_root.join("authority");
+    let anchor = Arc::new(TestAnchor { value: Mutex::new(None), fail_next: Mutex::new(false) });
+    let marker = Arc::new(TestMarker { value: Mutex::new(None) });
+    let open_store = || -> Arc<BotCapabilityStore> {
+        let root_a = capability_root.clone();
+        let root_b = capability_root.clone();
+        let root_c = capability_root.clone();
+        let key_store = BotCapabilityOpaqueKeyStore::new(BotCapabilityOpaqueKeyStoreOptions {
+            root: Arc::new(move || root_a.clone()),
+            random_key: Some(Arc::new(|| vec![31u8; 32])),
+        });
+        let checkpoint = create_bot_capability_state_checkpoint(BotCapabilityStateCheckpointOptions {
+            root: Arc::new(move || Ok(root_b.clone())),
+            key_store,
+            anchor: anchor.clone(),
+            bootstrap_marker: marker.clone(),
+            inspect_initial_bootstrap: Arc::new(|| BotCapabilityInitialBootstrapDisposition::Clean),
+            before_head_write: None,
+            after_head_write: None,
+        });
+        Arc::new(create_bot_capability_store(
+            BotCapabilityStoreOptions::new(move || root_c.clone())
+                .with_leases(Arc::new(BotCapabilityLeaseRegistry::new()))
+                .with_checkpoint(checkpoint),
+        ))
+    };
+
+    let real_catalog = Arc::new(RealCatalogPort { st: app.st.clone(), key: [31u8; 32] });
+    let first = open_store();
+    first.initialize().unwrap();
+    let initial_app_snap = real_catalog.build_snapshot().unwrap();
+    let initial = initial_app_snap.full_snapshot.as_ref().unwrap();
+    let bot_home_id =
+        initial.catalog.file_scopes.iter().find(|scope| scope.kind == BotFileScopeKind::BotHome).unwrap().id.clone();
+    let selection = BotCustomSelection {
+        provider_id: initial.catalog.providers[0].id.clone(),
+        model_id: initial.catalog.providers[0].models[0].id.clone(),
+        file_scope_ids: vec![bot_home_id],
+        shell_enabled: false,
+        connection_ids: vec![],
+        skill_ids: vec![],
+        other_capability_ids: vec![],
+    };
+    let sel_json = serde_json::to_value(&selection).unwrap();
+    let initial_binding = bind_bot_custom_selection(&BindBotCustomSelectionInput {
+        selection: &sel_json,
+        catalog_revision: &initial.catalog.revision,
+        snapshot: initial,
+        retained_binding: None,
+    })
+    .unwrap();
+    let policy = first
+        .create_bot_policy(&StoreCreateBotPolicyInput {
+            bot_id: "bot:folder",
+            catalog: &initial.catalog,
+            access: &json!({
+                "accessMode": "custom",
+                "catalogRevision": initial.catalog.revision,
+                "custom": sel_json,
+            }),
+            binding: Some(&initial_binding),
+            model_binding: None,
+            vision_model_binding: None,
+            assert_current: None,
         })
         .unwrap();
-    // While paused on uncertain commit, startup fails closed and keeps root & pending record intact
-    app.st.lock().unwrap().fail_get_bot_policy_err =
-        Some(BotApplicationError::Other("paused after an uncertain commit".into()));
-    let paused = AppFixture::build_service(&app.ports, true, false, None, None, None, None, None, None);
-    assert!(paused.initialize().unwrap_err().to_string().contains("paused after an uncertain commit"));
-    assert_eq!(app.ports.journal().list().unwrap()[0].state, "pending");
+
+    let build_real_service = |store: Arc<BotCapabilityStore>| {
+        let st_c = app.st.clone();
+        let st_o = app.st.clone();
+        BotApplicationService::new(BotApplicationDeps {
+            bot_store: app.ports.clone(),
+            chat_store: app.ports.clone(),
+            capability_store: Arc::new(BotCapabilityStoreAppPort::new(store)),
+            catalog: real_catalog.clone(),
+            managed_workspace: app.ports.clone(),
+            lifecycle_journal: app.ports.clone(),
+            migration_seal: app.ports.clone(),
+            mutation_gate: BotMutationGate::new(),
+            inventory_leases: None,
+            approved_folders: Some(app.ports.clone()),
+            model_thinking_levels: None,
+            delete_chat_with_effects: None,
+            delete_bot_photo: None,
+            forget_bot_approval_rules: None,
+            delete_bot_browser_profile: None,
+            legacy_transcript_wipe: None,
+            assert_chat_deletion_allowed: None,
+            known_preset_ids: ["chief-of-staff".into()].into_iter().collect(),
+            capture_analytics_reporter: None,
+            mint_bot_id: Some(Arc::new(|| "bot:new".into())),
+            mint_chat_id: Some(Arc::new(move || {
+                let mut g = st_c.lock().unwrap();
+                g.chat_seq += 1;
+                format!("chat:{}", g.chat_seq)
+            })),
+            mint_operation_id: Some(Arc::new(move || {
+                let mut g = st_o.lock().unwrap();
+                g.op_seq += 1;
+                format!("operation:{}", g.op_seq)
+            })),
+        })
+    };
+
+    let service = build_real_service(first.clone());
+    service.initialize().unwrap();
+    input.audience_id = "desktop:local".into();
+    input.expected_revision = policy.revision.clone();
+
+    *anchor.fail_next.lock().unwrap() = true;
+    let err = service.grant_bot_folder(input.clone(), None).unwrap_err();
+    assert!(
+        matches!(err, BotApplicationError::CapabilityUnavailable(_)),
+        "expected CapabilityUnavailable, got {err:?}"
+    );
+
+    let records = app.ports.journal().list().unwrap();
+    assert_eq!(records[0].state, "pending", "uncertainty cannot be recorded as a rollback");
+    let record_root_id = records[0].root_id.clone();
+    assert_eq!(app.st.lock().unwrap().approved_roots[0].id, record_root_id);
     assert_eq!(app.st.lock().unwrap().folder_removes, 0);
 
-    // After restart, checkpoint rolls forward -> record becomes committed, replay returns already_allowed
-    app.st.lock().unwrap().fail_get_bot_policy_err = None;
-    let restarted = AppFixture::build_service(&app.ports, true, false, None, None, None, None, None, None);
+    let chat_err = service.get_canonical_chat("bot:folder").unwrap_err().to_string();
+    assert!(chat_err.contains("paused until Aiden restarts"), "got: {chat_err}");
+    let audit_err = first.audit_bot_inventory(&["bot:folder".to_owned()]).unwrap_err().to_string();
+    assert!(audit_err.contains("paused after an uncertain commit"), "got: {audit_err}");
+
+    let published: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(capability_root.join("bot-capabilities.json")).unwrap()).unwrap();
+    assert!(
+        published["policies"][0]["binding"]["fileScopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|scope| scope["sourceId"].as_str() == Some(record_root_id.as_str()))
+    );
+
+    let restarted_store = open_store();
+    let restarted = build_real_service(restarted_store);
     restarted.initialize().unwrap();
     assert_eq!(app.ports.journal().list().unwrap()[0].state, "committed");
+    assert_eq!(app.st.lock().unwrap().approved_roots[0].id, record_root_id);
     assert_eq!(app.st.lock().unwrap().folder_removes, 0);
     assert!(restarted.bot_folder_grant_committed("bot:folder", &input.operation_id).unwrap());
     assert_eq!(restarted.grant_bot_folder(input, None).unwrap(), "already_allowed");
+    assert_eq!(app.ports.journal().list().unwrap()[0].root_id, record_root_id);
     assert!(app.folder_path.is_dir());
 }
 
@@ -4558,4 +4860,46 @@ fn bot_count_metadata_cannot_move_an_earlier_action_to_a_new_analytics_sender() 
         std::thread::yield_now();
     }
     assert!(current.lock().unwrap().is_empty());
+}
+
+/// rust-only: a lost inventory lease found inside the real store's commit stays a lost lease, so the save is retried
+#[test]
+fn a_lost_lease_inside_the_stores_commit_stays_a_lost_lease() {
+    use aiden_bots::application_service::BotCapabilityStoreAppPort;
+    use aiden_bots::capability::store::{BotCapabilityStore, BotCapabilityStoreOptions};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().to_path_buf();
+    let store = Arc::new(BotCapabilityStore::new(BotCapabilityStoreOptions::new(move || dir.clone())));
+    store.initialize().unwrap();
+    let port = BotCapabilityStoreAppPort::new(store);
+    let catalog = AppFixture::new(vec![], false, false).st.lock().unwrap().build_catalog(false).catalog;
+    let access = |model: Option<&str>| AppBotAccessUpdate {
+        access_mode: "full".into(),
+        catalog_revision: catalog.revision.clone(),
+        confirmed_foreground: Some(true),
+        web_search_enabled: None,
+        provider_id: model.map(|_| catalog.providers[0].id.clone()),
+        model_id: model.map(str::to_owned),
+        custom: None,
+        vision_model: None,
+    };
+    let calls = AtomicUsize::new(0);
+    let lost = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Err(BotApplicationError::InventoryLeaseInvalid("The inventory changed.".into()))
+    };
+    let refused = port.create_bot_policy("bot:ada", &catalog, &access(None), None, None, &lost).unwrap_err();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the store runs the fence: {refused:?}");
+    assert!(matches!(refused, BotApplicationError::InventoryLeaseInvalid(_)), "{refused:?}");
+    assert!(port.get_bot_policy("bot:ada").is_err(), "nothing was saved");
+
+    // Without a snapshot a chosen model cannot be bound, so it is refused, never dropped.
+    let unbound = port
+        .create_bot_policy("bot:ada", &catalog, &access(Some(&catalog.providers[0].models[0].id)), None, None, &|| {
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(matches!(unbound, BotApplicationError::CapabilityUnavailable(_)), "{unbound:?}");
+    assert!(port.get_bot_policy("bot:ada").is_err());
 }

@@ -11,23 +11,37 @@
 
 pub mod app_control;
 mod chat;
+pub mod computer_use;
 mod media;
+pub mod transcription;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aiden_feature_live::composer_live_button::{LiveLaunchState, composer_live_button, press_composer_live};
-use aiden_feature_live::live_ribbon::{LiveRibbonAction, LiveRibbonState, LiveRibbonView, live_ribbon};
+use aiden_feature_live::composer_live_button::{
+    ComposerSlotView, LIVE_SWAP_DELAY_MS, LiveLaunchState, LiveLauncher, LiveSlotSwap, SlotAction, composer_live_button,
+};
+use aiden_feature_live::live_dock::{
+    LiveCornerPill, LiveDock, LiveDockEffect, LiveDockInput, LiveStartGate, live_corner_pill, live_setup_start_button,
+};
+use aiden_feature_live::live_preferences::{LivePreferenceSaver, LivePreferencesPatch};
+use aiden_feature_live::live_ribbon::{
+    LiveCornerComposer, LiveCornerContainer, LiveCornerDock, LivePreferencesListener, LiveRibbonAction, LiveRibbonMark,
+    LiveRibbonOffset, LiveRibbonOffsetListener, LiveRibbonState, LiveRibbonView, live_corner_clearance, live_outline,
+    live_ribbon_end_present, live_ribbon_layer, live_ribbon_offset_key, live_ribbon_state,
+};
 use aiden_feature_live::live_screen_source_picker::{LiveScreenSourceAction, live_screen_source_picker};
 use aiden_feature_live::settings::{
-    AidenLiveSettings, LiveChatAccessSettings, LiveVoiceApprovalSettings, live_chat_access_settings_view,
-    live_voice_approval_settings_view,
+    AidenLiveSettings, AidenLiveSettingsAction, AidenLiveSettingsPageState, LiveAudioDevices, LiveChatAccessSettings,
+    LiveVoiceApprovalSettings, aiden_live_settings_page as feature_live_settings_page,
 };
 use aiden_feature_settings::SettingsHost;
 use aiden_json::{Object, Value};
-use aiden_live::aiden_live_settings::{AidenLivePreferences, aiden_live_preferences};
+use aiden_live::aiden_live_settings::{
+    AidenLivePreferences, AidenLiveRibbonColors, AidenLiveSettingsFields, aiden_live_preferences,
+};
 use aiden_live::assistant_live_controller::{
     AssistantLiveApi, AssistantLiveController, AssistantLiveDependencies, AssistantLiveError, AssistantLiveEvent,
     AssistantLiveSnapshot, CaptureContextPort, ComputerUsePort, DisplayFrameSourcePort, LiveConnectionCue,
@@ -67,11 +81,10 @@ use aiden_live::signal::AbortSignal;
 use aiden_settings_core::SettingsSection;
 use aiden_shell_core::route::Route;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::switch;
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el, row, text};
 
+use self::computer_use::LiveComputerUse;
 use crate::app::{App, LaunchEnv, Services, WakeSlot};
 
 /// Aiden captures only the main display, and only on macOS.
@@ -160,7 +173,8 @@ impl RendererDocumentOwner for DesktopLiveOwner {
         let call: Arc<dyn Fn() + Send + Sync> = {
             let flag = Arc::clone(&flag);
             Arc::new(move || {
-                if let Some(listener) = locked(&flag).take() {
+                let listener = locked(&flag).take();
+                if let Some(listener) = listener {
                     listener();
                 }
             })
@@ -250,6 +264,30 @@ pub struct LiveDesktop {
     pub ribbon: LiveRibbonState,
     /// Composer primary-slot inputs.
     pub composer: LiveLaunchState,
+    /// Per-composer swap delay + 350ms accidental-press guard (`LiveSlotSwap`).
+    pub slot_swap: LiveSlotSwap,
+    /// Shared Live entry point for composer, corner pill, and shortcut.
+    pub launcher: LiveLauncher,
+    /// Window-level Live dock (shares `stop_arm` with `ribbon`).
+    pub dock: LiveDock,
+    /// Single-flight start gate around dictation microphone handoff.
+    pub start_gate: LiveStartGate,
+    /// Shared ordered preference saver for both the ribbon `•••` menu and Settings.
+    pub preference_saver: LivePreferenceSaver,
+    /// Settings → Voice & Speech → Aiden Live page state (`aiden_live_settings_page`).
+    pub settings_page: AidenLiveSettingsPageState,
+    /// Whether the ribbon was mounted on the previous frame (for `unmount()`).
+    ribbon_mounted: bool,
+    /// Pending preference patches emitted by the ribbon's `•••` menu.
+    pending_preference_patches: Arc<Mutex<Vec<LivePreferencesPatch>>>,
+    /// Pending ribbon drag offset to persist under `live_ribbon_offset_key("main")`.
+    pending_ribbon_offset: Arc<Mutex<Option<LiveRibbonOffset>>>,
+    /// Pending `launcher.launch()` request triggered from the composer Live button.
+    pending_dock_launch: Arc<AtomicBool>,
+    /// Pending `on_before_start` dictation handoffs waiting for the UI thread to release the mic.
+    pending_dictation_handoffs: Arc<Mutex<Vec<tokio::sync::oneshot::Sender<()>>>>,
+    /// One-use Computer Use tokens for Live sessions.
+    pub computer_use: LiveComputerUse,
     /// Whether the settings phrase list is open.
     pub phrases_open: bool,
     /// Voice approvals controller.
@@ -275,6 +313,8 @@ pub struct LiveDesktop {
     google: Option<GoogleProvider>,
     /// This press landed on the ribbon's Confirm or Cancel.
     answering: bool,
+    /// Keys Live itself just sent the control it is using, still to be heard by the window.
+    live_keys: usize,
     /// The window port Aiden Live uses to look at and act in Aiden.
     pub app_control_port: Arc<dyn AidenAppControlPort>,
     /// Settings → Aiden Live UI state for the chat access switch.
@@ -335,10 +375,11 @@ impl LiveDesktop {
         let bridge = app_control::Bridge::new(wake.clone());
         let app_control_port = app_control::Port::attach(&bridge);
         let owner = Arc::new(DesktopLiveOwner::default());
-        let set_up =
-            crate::ui_state::load_from(user_data).get(SETUP_COMPLETE_KEY).and_then(Value::as_str) == Some("true");
+        let ui_state = crate::ui_state::load_from(user_data);
+        let set_up = ui_state.get(SETUP_COMPLETE_KEY).and_then(Value::as_str) == Some("true");
         let setup_completed = Arc::new(AtomicBool::new(set_up));
         let pending_open_settings = Arc::new(Mutex::new(None));
+        let computer_use = LiveComputerUse::new(Arc::clone(&services.computer_use));
 
         let microphone = media::LiveMicrophone::device(user_data);
         let (service, seams) = production_seams(
@@ -352,6 +393,7 @@ impl LiveDesktop {
             env_map,
             screen_enabled,
             &wake,
+            &computer_use,
         );
 
         let controller = make_controller(
@@ -372,8 +414,69 @@ impl LiveDesktop {
             Arc::clone(&services.chats),
             wake.clone(),
         );
+        // Redraw when `voice_approvals` changes so the approval card's Live voice/tap hint updates.
+        voice_approvals.subscribe({
+            let (changed, wake) = (Arc::clone(&activity_changed), wake.clone());
+            move || {
+                changed.store(true, Ordering::SeqCst);
+                wake.wake();
+            }
+        });
         // Listens for as long as the window lives; the setting decides whether it answers.
         drop(voice_approvals.start());
+
+        let pending_preference_patches: Arc<Mutex<Vec<LivePreferencesPatch>>> = Arc::new(Mutex::new(Vec::new()));
+        let pending_ribbon_offset: Arc<Mutex<Option<LiveRibbonOffset>>> = Arc::new(Mutex::new(None));
+        let pending_dock_launch = Arc::new(AtomicBool::new(false));
+        let pending_dictation_handoffs: Arc<Mutex<Vec<tokio::sync::oneshot::Sender<()>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        let launcher = LiveLauncher::new();
+        {
+            let handoffs = Arc::clone(&pending_dictation_handoffs);
+            let wake = wake.clone();
+            launcher.on_before_start(move || {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                locked(&handoffs).push(tx);
+                wake.wake();
+                Box::pin(async move {
+                    drop(rx.await);
+                })
+            });
+        }
+
+        let stored_offset =
+            LiveRibbonOffset::parse(ui_state.get(&live_ribbon_offset_key("main")).and_then(Value::as_str));
+        let ribbon = LiveRibbonState {
+            voice: preferences.voice.clone(),
+            speed: preferences.speed,
+            accent_colors: matches!(preferences.ribbon_colors, AidenLiveRibbonColors::Accent),
+            preferences_listener: Some(LivePreferencesListener::new({
+                let queue = Arc::clone(&pending_preference_patches);
+                let wake = wake.clone();
+                move |patch| {
+                    locked(&queue).push(patch);
+                    wake.wake();
+                }
+            })),
+            offset_listener: Some(LiveRibbonOffsetListener::new({
+                let slot = Arc::clone(&pending_ribbon_offset);
+                let wake = wake.clone();
+                move |offset| {
+                    *locked(&slot) = Some(offset);
+                    wake.wake();
+                }
+            })),
+            ..Default::default()
+        };
+        locked(&ribbon.placement).offset = stored_offset;
+        let dock = LiveDock { stop_arm: ribbon.stop_arm.clone() };
+        let preference_saver = LivePreferenceSaver::new(fields_from_preferences(&preferences));
+        let mut settings_page = AidenLiveSettingsPageState::default();
+        settings_page.audio.value = saved_audio_devices(&ui_state);
+        // Playback always goes to the system's speaker (`Playback::set_sink_id` has no device to pick).
+        settings_page.audio.output_supported = false;
+
         let mut live = Self {
             activity,
             activity_changed,
@@ -388,17 +491,25 @@ impl LiveDesktop {
                 phrases_open: false,
             },
             saved: Arc::clone(&saved),
-            ribbon: LiveRibbonState {
-                voice: preferences.voice.clone(),
-                speed: preferences.speed,
-                ..Default::default()
-            },
+            ribbon,
             composer: LiveLaunchState {
                 draft_empty: true,
                 live_offered: gemini_live,
                 can_use: true,
                 ..Default::default()
             },
+            slot_swap: LiveSlotSwap::new(),
+            launcher,
+            dock,
+            start_gate: LiveStartGate::new(),
+            preference_saver,
+            settings_page,
+            ribbon_mounted: false,
+            pending_preference_patches,
+            pending_ribbon_offset,
+            pending_dock_launch,
+            pending_dictation_handoffs,
+            computer_use,
             phrases_open: false,
             voice_approvals,
             app_control,
@@ -416,6 +527,7 @@ impl LiveDesktop {
             microphone,
             google: None,
             answering: false,
+            live_keys: 0,
             app_control_port,
             chat_access_ui: LiveChatAccessSettings { checked: preferences.chat_access, disabled: false },
             voice_approval_ui: LiveVoiceApprovalSettings {
@@ -458,6 +570,12 @@ impl LiveDesktop {
         self.controller.set_playback_speed(self.ribbon.speed);
     }
 
+    /// Whether a Live session is currently connecting, active, or closing.
+    pub fn session_active(&self) -> bool {
+        let view = self.controller.view();
+        view.active || view.busy || view.state == "closing"
+    }
+
     /// The settings object the desktop keeps in sync with `settings.json`.
     pub fn saved_settings(&self) -> Object {
         locked(&self.saved).clone()
@@ -478,10 +596,12 @@ impl LiveDesktop {
         self.settings.chat_access = preferences.chat_access;
         self.settings.voice_approvals = preferences.voice_approvals;
         self.settings.app_control = preferences.app_control;
-        self.ribbon.voice = preferences.voice;
+        self.ribbon.voice = preferences.voice.clone();
         self.ribbon.speed = preferences.speed;
-        self.ribbon.accent_colors =
-            matches!(preferences.ribbon_colors, aiden_live::aiden_live_settings::AidenLiveRibbonColors::Accent);
+        self.ribbon.accent_colors = matches!(preferences.ribbon_colors, AidenLiveRibbonColors::Accent);
+        if !self.preference_saver.busy() && self.preference_saver.queued() == 0 {
+            self.preference_saver = LivePreferenceSaver::new(fields_from_preferences(&preferences));
+        }
         self.voice_approvals.set_enabled(self.settings.voice_approvals);
         self.chat_access_ui.checked = preferences.chat_access;
         self.voice_approval_ui.enabled = preferences.voice_approvals;
@@ -490,6 +610,15 @@ impl LiveDesktop {
         self.enabled_ui = raw.get("aidenLiveEnabled").and_then(Value::as_bool) != Some(false);
         self.button_visible_ui = raw.get("aidenLiveButtonVisible").and_then(Value::as_bool) != Some(false);
         self.settings.disabled = false;
+        self.settings_page.enabled = self.enabled_ui;
+        self.settings_page.button_visible = self.button_visible_ui;
+        self.settings_page.chat_access.checked = preferences.chat_access;
+        self.settings_page.voice_approvals.enabled = preferences.voice_approvals;
+        self.settings_page.voice_approvals.phrases_open = self.phrases_open;
+        self.settings_page.app_control = preferences.app_control;
+        self.settings_page.voice_and_look.voice = preferences.voice;
+        self.settings_page.voice_and_look.speed = preferences.speed;
+        self.settings_page.voice_and_look.ribbon_colors = preferences.ribbon_colors;
         self.controller.set_playback_speed(preferences.speed);
         if was_enabled != self.enabled_ui {
             if !self.enabled_ui {
@@ -590,13 +719,49 @@ impl LiveDesktop {
 
     /// The composer Live button is due (and past the swap delay).
     pub fn live_button_visible(&self) -> bool {
-        self.composer.primary_action() == "live"
+        matches!(ComposerSlotView::from_state(&self.composer, Some(&self.slot_swap)), ComposerSlotView::Live { .. })
     }
 
-    /// The floating ribbon should show.
+    /// The floating ribbon should show (only while a session is active, as in `AssistantDockPresentation`).
     pub fn ribbon_visible(&self) -> bool {
+        self.controller.view().active
+    }
+
+    /// The corner pill should show while a session is starting/stopping or showing an error.
+    pub fn corner_pill_visible(&self) -> bool {
         let view = self.controller.view();
-        view.active || view.busy || view.error.is_some()
+        self.enabled_ui
+            && self.gemini_live
+            && !view.active
+            && (view.busy || view.state == "closing" || view.error.is_some())
+    }
+}
+
+/// The window's saved layout as the `localStorage` the Live device choice is kept in.
+struct UiStateDevices<'a>(&'a Object);
+
+impl aiden_voice::sounds::DeviceStorage for UiStateDevices<'_> {
+    fn get_item(&self, key: &str) -> Option<String> {
+        self.0.get(key).and_then(Value::as_str).map(ToOwned::to_owned)
+    }
+
+    fn set_item(&mut self, _key: &str, _value: &str) -> Result<(), String> {
+        Err("read only".to_owned())
+    }
+}
+
+/// `readLiveAudioDevices`.
+fn saved_audio_devices(ui_state: &Object) -> LiveAudioDevices {
+    let saved = aiden_voice::sounds::read_live_audio_devices(&UiStateDevices(ui_state));
+    LiveAudioDevices { input: saved.input, output: saved.output }
+}
+
+fn fields_from_preferences(prefs: &AidenLivePreferences) -> AidenLiveSettingsFields {
+    AidenLiveSettingsFields {
+        aiden_live_voice: Some(prefs.voice.clone()),
+        aiden_live_speed: Some(prefs.speed),
+        aiden_live_ribbon_colors: Some(prefs.ribbon_colors),
+        ..AidenLiveSettingsFields::default()
     }
 }
 
@@ -734,6 +899,7 @@ struct ServiceApi {
     ids: Arc<dyn aiden_core::IdSource>,
     wake: WakeSlot,
     screen_enabled: bool,
+    computer_use: LiveComputerUse,
 }
 
 impl AssistantLiveApi for ServiceApi {
@@ -824,6 +990,13 @@ impl AssistantLiveApi for ServiceApi {
         let owner = Arc::clone(&self.owner);
         Box::new(move || owner.set_event_sink(None))
     }
+
+    fn authorize_computer_use(&self) -> Option<BoxFuture<Result<Option<String>, String>>> {
+        let computer_use = self.computer_use.clone();
+        let token = self.ids.uuid();
+        let owner: Arc<dyn RendererDocumentOwner> = Arc::clone(&self.owner) as _;
+        Some(Box::pin(async move { Ok(computer_use.authorize(owner, token).await) }))
+    }
 }
 
 #[allow(clippy::too_many_arguments, reason = "the production seams are assembled once here")]
@@ -838,6 +1011,7 @@ fn production_seams(
     env_map: HashMap<String, String>,
     screen_enabled: bool,
     wake: &WakeSlot,
+    computer_use: &LiveComputerUse,
 ) -> (Arc<GeminiLiveService>, LiveSeams) {
     let model = experimental_gemini_live_model(&env_map).map(str::to_owned);
     let credentials = services.provider_services.pi_credentials.clone();
@@ -908,7 +1082,7 @@ fn production_seams(
         acceptance_evidence: None,
         on_analytics: None,
         prepare_tools: Some(prepare_tools),
-        prepare_computer_use: None,
+        prepare_computer_use: Some(computer_use.prepare_fn()),
     }));
     let api: Arc<dyn AssistantLiveApi> = Arc::new(ServiceApi {
         service: Arc::clone(&service),
@@ -916,6 +1090,7 @@ fn production_seams(
         ids: env.ids.clone(),
         wake: wake.clone(),
         screen_enabled,
+        computer_use: computer_use.clone(),
     });
 
     // Production audio/capture ports (lazy: nothing starts until the controller starts a session).
@@ -1179,6 +1354,158 @@ pub fn persist_setting(app: &mut App, key: &str, value: Value) -> Result<(), Str
     Ok(())
 }
 
+fn mark_from_view(view: &aiden_live::assistant_live_controller::AssistantLiveView) -> LiveRibbonMark {
+    if view.error.is_some() {
+        return LiveRibbonMark::Error;
+    }
+    if view.busy && !view.active {
+        return LiveRibbonMark::Connecting;
+    }
+    if !view.active {
+        return if view.available { LiveRibbonMark::Ready } else { LiveRibbonMark::Unavailable };
+    }
+    if view.computer_use_acting {
+        return LiveRibbonMark::Acting;
+    }
+    match view.state.as_str() {
+        "speaking" => LiveRibbonMark::Speaking,
+        "thinking" => LiveRibbonMark::Thinking,
+        _ => LiveRibbonMark::Listening,
+    }
+}
+
+fn dock_input_for(app: &App, view: &aiden_live::assistant_live_controller::AssistantLiveView) -> LiveDockInput {
+    let activity = locked(&app.live.activity).get().cloned();
+    let mark = mark_from_view(view);
+    let kind = live_ribbon_state(mark, activity.as_ref());
+    let closing = view.state == "closing";
+    LiveDockInput {
+        visible: view.visible,
+        enabled: app.live.enabled_ui,
+        button_visible: app.live.button_visible_ui && app.live.chat.reachable(),
+        host_supported: app.live.gemini_live,
+        active: view.active,
+        busy: view.busy,
+        closing,
+        setup_completed: app.live.setup_completed.load(Ordering::SeqCst),
+        setup_complete: view.setup_complete,
+        available: view.available,
+        ribbon_end_present: live_ribbon_end_present(kind, activity.as_ref()),
+        ribbon_end_disabled: view.busy || closing,
+    }
+}
+
+fn drain_dictation_handoffs(app: &mut App) {
+    let waiters: Vec<tokio::sync::oneshot::Sender<()>> =
+        locked(&app.live.pending_dictation_handoffs).drain(..).collect();
+    if waiters.is_empty() {
+        return;
+    }
+    crate::dictation::release_for_live(app);
+    for waiter in waiters {
+        waiter.send(()).ok();
+    }
+}
+
+fn persist_ribbon_offset(app: &mut App, offset: LiveRibbonOffset) {
+    let key = live_ribbon_offset_key("main");
+    if let Some(stored) = offset.stored() {
+        crate::ui_state::persist(app, &key, &stored);
+    } else {
+        let mut state = crate::ui_state::load(app);
+        if state.remove(&key).is_some() {
+            let path = app.paths.user_data.join(crate::ui_state::RUST_UI_STATE_FILE);
+            crate::write_guard::check(&path, &app.paths);
+            let options =
+                aiden_fs::WriteJson { space: Some(2), trailing_newline: true, write: aiden_fs::WriteAtomic::default() };
+            drop(aiden_fs::write_json_atomic(&path, &Value::Object(state), options));
+        }
+    }
+}
+
+fn apply_live_preferences_patch(app: &mut App, patch: LivePreferencesPatch) {
+    if patch.is_empty() {
+        return;
+    }
+    app.live.preference_saver.save(patch);
+    apply_shown_preferences(app);
+    while let Some(pending) = app.live.preference_saver.take_next() {
+        let patch_obj = pending.patch.to_fields().to_object();
+        let value = Value::Object(patch_obj);
+        let result = app.services.settings.set(&value).map_err(|error| error.to_string()).map(|_| {
+            app.reload_settings();
+            app.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, &value);
+            app.services.remote.recheck_live_voice();
+            let prefs = app.live.preferences();
+            fields_from_preferences(&prefs)
+        });
+        if let Err(ref error) = result {
+            app.toast_error_now(error, None);
+        }
+        app.live.preference_saver.finish(pending.generation, result);
+        apply_shown_preferences(app);
+    }
+    app.sync();
+}
+
+fn apply_shown_preferences(app: &mut App) {
+    let prefs = aiden_feature_live::live_preferences::live_ribbon_preferences(app.live.preference_saver.shown());
+    app.live.ribbon.voice = prefs.voice.clone();
+    app.live.ribbon.speed = prefs.speed;
+    app.live.ribbon.accent_colors = matches!(prefs.ribbon_colors, AidenLiveRibbonColors::Accent);
+    app.live.settings_page.voice_and_look.voice = prefs.voice;
+    app.live.settings_page.voice_and_look.speed = prefs.speed;
+    app.live.settings_page.voice_and_look.ribbon_colors = prefs.ribbon_colors;
+    app.live.controller.set_playback_speed(prefs.speed);
+}
+
+fn run_dock_effect(app: &mut App, effect: LiveDockEffect) {
+    match effect {
+        LiveDockEffect::None | LiveDockEffect::FocusEnd => {}
+        LiveDockEffect::Stop => {
+            let controller = app.live.controller.clone();
+            spawn_with_wake(app.live.wake.clone())(Box::pin(async move {
+                controller.stop().await;
+            }));
+            app.live.app_control.reset();
+        }
+        LiveDockEffect::OpenSettings(section) => {
+            let target = match section {
+                "geminiLive" => SettingsSection::GeminiLive,
+                "computerUse" => SettingsSection::ComputerUse,
+                _ => SettingsSection::Providers,
+            };
+            app.navigate(Route::Settings { section: Some(target.id().to_owned()) });
+        }
+        LiveDockEffect::Setup | LiveDockEffect::Start => {
+            let controller_for_setup = app.live.controller.clone();
+            let controller_for_start = app.live.controller.clone();
+            let wake = app.live.wake.clone();
+            let work = LiveDock::run_handoff(
+                effect,
+                &app.live.launcher,
+                &app.live.start_gate,
+                move || {
+                    spawn_with_wake(wake.clone())(Box::pin(async move {
+                        controller_for_setup.set_setup_open(true).await;
+                    }));
+                },
+                move || {
+                    Box::pin(async move {
+                        controller_for_start.start().await;
+                    })
+                },
+            );
+            // Release any active dictation immediately so `handoff.await` resolves cleanly.
+            drain_dictation_handoffs(app);
+            if let Some(future) = work {
+                spawn_with_wake(app.live.wake.clone())(future);
+            }
+        }
+    }
+    app.services.wake.wake();
+}
+
 /// `App::poll` hook: app-control commands and ports, the composer swap-delay timer, ribbon and
 /// settings state from the controller, and pending "open Settings" requests from a deferred press.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
@@ -1186,6 +1513,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut changed = app_control::poll(app, tx);
     changed |= chat::poll(app);
     changed |= app.live.activity_changed.swap(false, Ordering::SeqCst);
+    drain_dictation_handoffs(app);
+
+    // Drain ribbon preference patches through the shared `LivePreferenceSaver`.
+    let pref_patches: Vec<LivePreferencesPatch> = locked(&app.live.pending_preference_patches).drain(..).collect();
+    for patch in pref_patches {
+        apply_live_preferences_patch(app, patch);
+        changed = true;
+    }
+    // Persist any ribbon drag offset change under `live_ribbon_offset_key("main")`.
+    let pending_offset = locked(&app.live.pending_ribbon_offset).take();
+    if let Some(offset) = pending_offset {
+        persist_ribbon_offset(app, offset);
+        changed = true;
+    }
+
     check_google(app);
     let now_ms = app.now().max(0) as u64;
     let view = app.live.controller.view();
@@ -1195,6 +1537,26 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         crate::ui_state::persist(app, SETUP_COMPLETE_KEY, "true");
     }
     app.live.voice_ending.set_active(view.active);
+
+    let dock_input = dock_input_for(app, &view);
+    {
+        let pending = Arc::clone(&app.live.pending_dock_launch);
+        let wake = app.live.wake.clone();
+        dock_input.publish(
+            &app.live.launcher,
+            Arc::new(move || {
+                pending.store(true, Ordering::SeqCst);
+                wake.wake();
+            }),
+        );
+    }
+    app.live.dock.sync(&dock_input);
+    if app.live.pending_dock_launch.swap(false, Ordering::SeqCst) {
+        let effect = app.live.dock.handle_shortcut(&dock_input, tx);
+        run_dock_effect(app, effect);
+        changed = true;
+    }
+
     let draft_empty = app.composer.edit.text.trim().is_empty()
         && app.composer.attachments.is_empty()
         && app.composer.mentions.is_empty()
@@ -1205,21 +1567,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let button_visible = app.live.button_visible_ui;
     // Live can only use an ordinary chat, so a Bot's or another computer's keeps Send.
     let live_offered = enabled && button_visible && app.live.gemini_live && app.live.chat.reachable();
-    let session_on = view.active || view.busy;
+    let session_on = view.active || view.busy || view.state == "closing";
     let wanted_live = draft_empty && live_offered && !session_on && !running && !dictating && view.available;
-    let mut composer = app.live.composer;
-    if wanted_live {
-        if !app.live.live_wanted || composer.live_shown_at == 0 {
-            composer.live_shown_at = now_ms;
-            tx.wake_after(Duration::from_millis(aiden_feature_live::composer_live_button::LIVE_SWAP_DELAY_MS));
-        }
-        app.live.live_wanted = true;
-    } else {
-        if app.live.live_wanted {
-            composer.live_shown_at = 0;
-        }
-        app.live.live_wanted = false;
+    let wanted = if wanted_live { SlotAction::Live } else { SlotAction::Send };
+    if app.live.slot_swap.update(wanted, now_ms) {
+        tx.wake_after(Duration::from_millis(LIVE_SWAP_DELAY_MS));
     }
+    if app.live.slot_swap.fire_timer(now_ms) {
+        changed = true;
+    }
+    let prev_slot = ComposerSlotView::from_state(&app.live.composer, Some(&app.live.slot_swap));
+    let mut composer = app.live.composer;
     composer.draft_empty = draft_empty;
     composer.live_offered = live_offered;
     composer.can_use = view.available && !view.busy;
@@ -1228,7 +1586,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     composer.dictating = dictating;
     composer.needs_setup = !app.live.setup_completed.load(Ordering::SeqCst);
     composer.now_ms = now_ms;
-    if app.live.composer.primary_action() != composer.primary_action()
+    composer.live_shown_at = app.live.slot_swap.shown_at;
+    app.live.live_wanted = wanted_live;
+    let next_slot = ComposerSlotView::from_state(&composer, Some(&app.live.slot_swap));
+    if prev_slot != next_slot
         || app.live.composer.needs_setup != composer.needs_setup
         || app.live.composer.session_on != composer.session_on
     {
@@ -1236,9 +1597,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     }
     app.live.composer = composer;
 
+    let mark = mark_from_view(&view);
+    let output_level = if view.state == "speaking" { app.live.controller.output_level() } else { 0.0 };
     let mut ribbon = app.live.ribbon.clone();
     let previous = (
         ribbon.listening,
+        ribbon.mark_state,
         ribbon.muted,
         ribbon.busy,
         ribbon.error.clone(),
@@ -1246,29 +1610,21 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         ribbon.live_caption.clone(),
     );
     ribbon.listening = view.active;
+    ribbon.mark_state = mark;
     ribbon.muted = view.microphone_muted;
     ribbon.busy = view.busy || view.state == "closing";
     ribbon.connecting = view.busy && !view.active;
     ribbon.error = view.error.clone();
     ribbon.screen_source = view.screen_source_label.clone();
-    let last_caption = view.captions.last().cloned();
-    match last_caption {
-        Some(caption) => match caption.direction {
-            aiden_live::assistant_live_controller::LiveCaptionDirection::Input => {
-                ribbon.user_caption = Some(caption.text);
-            }
-            aiden_live::assistant_live_controller::LiveCaptionDirection::Output => {
-                ribbon.live_caption = Some(caption.text);
-            }
-        },
-        None => {
-            ribbon.user_caption = None;
-            ribbon.live_caption = None;
-        }
-    }
+    ribbon.mic_level = view.microphone_level;
+    ribbon.output_level = output_level;
+    ribbon.reduce_motion = app.applied.reduce_motion;
+    ribbon.hidden = false;
+    ribbon.set_captions(&view.captions);
     if previous
         != (
             ribbon.listening,
+            ribbon.mark_state,
             ribbon.muted,
             ribbon.busy,
             ribbon.error.clone(),
@@ -1279,6 +1635,17 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     app.live.ribbon = ribbon;
+    if app.live.ribbon_visible() {
+        app.live.ribbon_mounted = true;
+        changed |= app.live.ribbon.animate_wave(tx);
+    } else if app.live.ribbon_mounted {
+        app.live.ribbon_mounted = false;
+        app.live.ribbon.unmount();
+        changed = true;
+    }
+
+    // Keep Settings → Voice & Speech → Aiden Live page state synced with live controller + computer use.
+    sync_settings_page_state(app, &view);
 
     // A deferred press that needs Settings navigates there.
     let pending = locked(&app.live.pending_open_settings).take();
@@ -1292,6 +1659,36 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed
+}
+
+fn sync_settings_page_state(app: &mut App, view: &aiden_live::assistant_live_controller::AssistantLiveView) {
+    let caps = app.settings_capabilities();
+    let cu_status = app.services.computer_use.status_snapshot();
+    let computer_use_checking = cu_status.is_none();
+    let cu_status = cu_status.and_then(Result::ok);
+    let scheduled_tasks_on =
+        app.live.saved_settings().get("scheduledTasksEnabled").and_then(Value::as_bool) != Some(false);
+    let shortcut_active = app.bindings().get(aiden_keymap::CommandId::AssistantOpen).is_some();
+    let page = &mut app.live.settings_page;
+    page.enabled = app.live.enabled_ui;
+    page.button_visible = app.live.button_visible_ui;
+    page.computer_use_supported = caps.computer_use;
+    page.gemini_live_supported = app.live.gemini_live;
+    page.linux_microphone = app.live.platform == aiden_core::Platform::Linux;
+    page.live_loaded = view.availability_checked;
+    page.live_available = view.available;
+    page.live_reason = view.availability_detail.clone();
+    page.live_model = view.model.clone();
+    page.microphone = Some(view.microphone_permission.as_str().to_owned());
+    page.computer_use_ready = cu_status.as_ref().is_some_and(|s| s.ready);
+    page.computer_use_checking = computer_use_checking;
+    page.computer_use_detail = cu_status.as_ref().map(|s| s.detail.clone()).unwrap_or_default();
+    page.scheduled_tasks_on = scheduled_tasks_on;
+    page.shortcut_active = shortcut_active;
+    page.chat_access.checked = app.live.settings.chat_access;
+    page.voice_approvals.enabled = app.live.settings.voice_approvals;
+    page.voice_approvals.phrases_open = app.live.phrases_open;
+    page.app_control = app.live.settings.app_control;
 }
 
 /// Takes over what `settings.json` holds now; `App::reload_settings` calls it after every change.
@@ -1339,19 +1736,39 @@ pub fn toast_action(app: &mut App, action: &str) -> bool {
 }
 
 /// Hears the user's own presses and keys in the window, so Live lets go the moment they act
-/// (`LiveAppControlLayer`'s capture listeners). Nothing is consumed. Aiden never makes input events
-/// itself, so every one heard here is the user's.
-pub fn hear_user_input(root: El) -> El {
-    root.on_any_press(|app: &mut App, _button, _at, _tx| {
-        let answers_confirmation = std::mem::take(&mut app.live.answering);
-        user_input(app, "pointerdown", None, answers_confirmation);
-    })
-    .on_key_preview(|app: &mut App, key, tx| {
-        let answers_confirmation =
-            tx.focus_within("live-ribbon-confirm-yes") || tx.focus_within("live-ribbon-confirm-no");
-        user_key(app, key, answers_confirmation);
-        false
-    })
+/// (`LiveAppControlLayer`'s capture listeners). Nothing is consumed. The keys Live sends to the
+/// control it is using are counted as they go out (`live_keys`), so they never read as the user.
+pub fn hear_user_input(app: &App, root: El) -> El {
+    let root = root
+        .on_any_press(|app: &mut App, _button, _at, _tx| {
+            let answers_confirmation = std::mem::take(&mut app.live.answering);
+            user_input(app, "pointerdown", None, answers_confirmation);
+        })
+        .on_key_preview(|app: &mut App, key, tx| {
+            if app.live.live_keys > 0 {
+                app.live.live_keys -= 1;
+                return false;
+            }
+            let answers_confirmation =
+                tx.focus_within("live-ribbon-confirm-yes") || tx.focus_within("live-ribbon-confirm-no");
+            user_key(app, key, answers_confirmation);
+            false
+        });
+    // Rune skips a frame that would look the same, and Live reads a frame as it is drawn. This one
+    // point of near-clear paint changes with every look, so a still window draws for it.
+    match app.live.app_control_bridge.frame() {
+        0 => root,
+        frame => {
+            let alpha = if frame % 2 == 0 { 0.004 } else { 0.008 };
+            root.child(
+                el().key("live-look-frame")
+                    .pin(Some(0.0), Some(0.0), None, None)
+                    .size(1.0, 1.0)
+                    .fill(rune::Color::WHITE.alpha(alpha))
+                    .inert(),
+            )
+        }
+    }
 }
 
 /// A key the window heard with nothing focused.
@@ -1378,13 +1795,17 @@ fn user_input(app: &mut App, event_type: &str, key: Option<String>, answers_conf
 }
 
 // ---------------------------------------------------------------------------------------------
-// Views: composer Live button, ribbon, setup dialog, screen picker, Settings → Aiden Live.
+// Views: composer Live button, ribbon, corner pill, outline, setup dialog, screen picker,
+// Settings → Aiden Live.
 
 /// Wraps the composer so its primary slot shows Live in Send's place (pinned to the exact
 /// 28×28 Send slot at the composer's bottom-right; the disabled Send underneath is covered).
 pub fn composer_with_primary(app: &App, composer: El, p: &Pal, t: &Type) -> El {
     let mut host = el().key("composer-live-host").w_full().child(composer);
-    if app.live.live_button_visible() {
+    if matches!(
+        ComposerSlotView::from_state(&app.live.composer, Some(&app.live.slot_swap)),
+        ComposerSlotView::Live { .. }
+    ) {
         let button = composer_live_button(
             &app.live.composer,
             |app: &mut App, tx: &mut Tx| on_composer_live_press(app, tx),
@@ -1396,42 +1817,102 @@ pub fn composer_with_primary(app: &App, composer: El, p: &Pal, t: &Type) -> El {
     host
 }
 
-/// Triggers the composer Live button from the `assistant.open` shortcut.
+/// Triggers Live from the `assistant.open` shortcut via `LiveDock::handle_shortcut` + `run_handoff`.
 pub fn trigger_from_shortcut(app: &mut App, tx: &mut Tx) {
-    on_composer_live_press(app, tx);
+    let view = app.live.controller.view();
+    let input = dock_input_for(app, &view);
+    let effect = app.live.dock.handle_shortcut(&input, tx);
+    run_dock_effect(app, effect);
 }
 
-fn on_composer_live_press(app: &mut App, _tx: &mut Tx) {
-    if !press_composer_live(app.live.composer.live_shown_at, app.now().max(0) as u64) {
+fn on_composer_live_press(app: &mut App, tx: &mut Tx) {
+    let now_ms = app.now().max(0) as u64;
+    if !app.live.slot_swap.press_live(now_ms, &app.live.launcher) {
         return;
     }
-    release_dictation(app);
-    app.live.controller.request_open();
+    if app.live.pending_dock_launch.swap(false, Ordering::SeqCst) {
+        let view = app.live.controller.view();
+        let input = dock_input_for(app, &view);
+        let effect = app.live.dock.handle_shortcut(&input, tx);
+        run_dock_effect(app, effect);
+    }
+}
+
+fn start_live_from_setup(app: &mut App) {
+    let controller = app.live.controller.clone();
+    let work = app.live.start_gate.start_after_handoff(&app.live.launcher, move || {
+        Box::pin(async move {
+            controller.start().await;
+        })
+    });
+    drain_dictation_handoffs(app);
+    if let Some(future) = work {
+        spawn_with_wake(app.live.wake.clone())(future);
+    }
     app.services.wake.wake();
 }
 
-/// Dictation lets go of the microphone before Live takes it.
-fn release_dictation(app: &mut App) {
-    if app.dictation.composer_recording() {
-        crate::dictation::toggle_composer(app);
-    } else if app.dictation.pill_visible() {
-        crate::dictation::cancel(app);
-    }
+/// A Live surface that keeps clear of the composer (the ribbon or the corner pill) is on screen.
+pub fn shows_over_composer(app: &App) -> bool {
+    app.live.ribbon_visible() || app.live.corner_pill_visible()
 }
 
-/// Overlays mounted at the window root: ribbon, setup dialog, screen source picker.
-pub fn overlays(app: &App, p: &Pal, t: &Type) -> Vec<El> {
+/// Overlays mounted at the window root: ribbon, corner pill, outline, setup dialog, screen picker.
+/// `composer` is the box the chat composer was laid out in (`measureChatComposer`), if one shows.
+pub fn overlays(app: &App, composer: Option<[f32; 4]>, p: &Pal, t: &Type) -> Vec<El> {
     let view = app.live.controller.view();
+    let viewport = App::viewport(app);
+    let composer = composer.filter(|[_, _, width, height]| *width > 0.0 && *height > 0.0).map(|[x, y, width, _]| {
+        LiveCornerComposer { left: f64::from(x), right: f64::from(x + width), top: f64::from(y) }
+    });
+    let activity = locked(&app.live.activity).get().cloned();
+    let mark = mark_from_view(&view);
     let mut out = Vec::new();
+
     if app.live.ribbon_visible() {
-        let activity = locked(&app.live.activity).get().cloned();
-        let ribbon_state = app.live.ribbon.clone();
-        let view_state = LiveRibbonView { state: ribbon_state, activity };
-        let ribbon = live_ribbon(&view_state, |app: &mut App, action| app.live.on_ribbon_action(action), p, t);
+        let view_state = LiveRibbonView { state: app.live.ribbon.clone(), activity: activity.clone() };
         out.push(
-            el().key("live-ribbon-overlay").pin(None, None, Some(16.0), Some(128.0)).paint_order(70).child(ribbon),
+            live_ribbon_layer(
+                &view_state,
+                viewport,
+                composer,
+                |app: &mut App, action| app.live.on_ribbon_action(action),
+                p,
+                t,
+            )
+            .paint_order(70),
         );
     }
+
+    if app.live.corner_pill_visible() {
+        let dock_right = f64::from(viewport.0) - 16.0;
+        let dock_left = (dock_right - 120.0).max(0.0);
+        let clearance = live_corner_clearance(
+            composer,
+            LiveCornerDock { left: dock_left, right: dock_right, height: 32.0 },
+            LiveCornerContainer { top: 0.0, bottom: f64::from(viewport.1) },
+            None,
+        );
+        let bottom = (clearance.max(16.0)) as f32;
+        let pill = LiveCornerPill {
+            mark,
+            closing: view.state == "closing",
+            active: view.active,
+            stop_revealed: app.live.dock.stop_arm.is_armed(),
+            setup_completed: app.live.setup_completed.load(Ordering::SeqCst),
+            setup_open: view.setup_open,
+            level: view.microphone_level,
+            reduce_motion: app.applied.reduce_motion,
+            time: (app.now().max(0) as f64) / 1000.0,
+        };
+        out.push(
+            el().key("live-corner-dock")
+                .pin(None, None, Some(16.0), Some(bottom))
+                .paint_order(68)
+                .child(live_corner_pill(&pill, |app: &mut App, tx: &mut Tx| trigger_from_shortcut(app, tx), p, t)),
+        );
+    }
+
     if view.setup_open && !view.active {
         let detail = view.availability_detail.clone();
         let mic_detail = view.microphone_permission_detail.clone();
@@ -1464,20 +1945,7 @@ pub fn overlays(app: &App, p: &Pal, t: &Type) -> Vec<El> {
                             .build(p, t),
                     );
                 }
-                actions.child(
-                    Button::new("live-setup-start", "Start Live")
-                        .variant(Variant::Accent)
-                        .size(Size::Small)
-                        .on_press(|app: &mut App, _| {
-                            release_dictation(app);
-                            let controller = app.live.controller.clone();
-                            spawn_detached(async move {
-                                controller.start().await;
-                            });
-                            app.services.wake.wake();
-                        })
-                        .build(p, t),
-                )
+                actions.child(live_setup_start_button(|app: &mut App, _| start_live_from_setup(app), p, t))
             })
             .child(
                 Button::new("live-setup-cancel", "Cancel")
@@ -1501,6 +1969,7 @@ pub fn overlays(app: &App, p: &Pal, t: &Type) -> Vec<El> {
                 .child(panel),
         );
     }
+
     if let Some(sources) = &view.screen_source_choices {
         let mapped: Vec<aiden_feature_live::live_screen_source_picker::LiveScreenSource> = sources
             .iter()
@@ -1545,6 +2014,14 @@ pub fn overlays(app: &App, p: &Pal, t: &Type) -> Vec<El> {
             );
         }
     }
+
+    if app.live.app_control.get().acting {
+        out.push(
+            live_outline(app.live.ribbon.ribbon_colors(), viewport, app.applied.reduce_motion, false, p)
+                .paint_order(90),
+        );
+    }
+
     out
 }
 
@@ -1556,176 +2033,91 @@ pub fn voice_speech_page_with_live(app: &App, section: SettingsSection, look: &a
     crate::hosts::voice::voice_speech_page(app, section, look)
 }
 
-/// The Aiden Live page (`gemini-live-settings.tsx`, live-chat-access-settings, voice approvals,
-/// live app control).
+/// The Aiden Live page (`gemini-live-settings.tsx`), rendered via `aiden_feature_live::settings::aiden_live_settings_page`.
 pub fn aiden_live_settings_page(app: &App, look: &aiden_feature_settings::Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let saved = app.live.saved_settings();
-    let enabled = saved.get("aidenLiveEnabled").and_then(Value::as_bool) != Some(false);
-    let button_visible = saved.get("aidenLiveButtonVisible").and_then(Value::as_bool) != Some(false);
-    let view = app.live.controller.view();
-    let computer_use_supported = app.settings_capabilities().computer_use;
-    let description = if computer_use_supported {
-        "Speak naturally and let Aiden act on your screen during Live. Stop Live to end session access."
-    } else {
-        "Speak naturally with Aiden, and let it use your chats and move through Aiden during Live. Stop Live to end session access."
-    };
-    let mut page = col().key("aiden-live-settings").w_full().gap(20.0).child(
-        col()
-            .key("aiden-live-callout")
-            .gap(4.0)
-            .child(
-                row()
-                    .gap(8.0)
-                    .items_center()
-                    .child(text("Aiden Live").font(t.large_strong).color(p.text))
-                    .child(text("Beta").font(t.small_strong).color(p.accent_text)),
-            )
-            .child(text(description).font(t.small).color(p.text2).wrap()),
-    );
-    let switch_row = |key: &str, label: &str, checked: bool, setting: &'static str| -> El {
-        let control = switch(
-            key,
-            label,
-            checked,
-            move |app: &mut App| {
-                let current = app.live.saved_settings().get(setting).and_then(Value::as_bool) != Some(false);
-                if let Err(error) = persist_setting(app, setting, Value::from(!current)) {
-                    app.toast_error_now(&error, None);
-                }
-            },
-            p,
-        );
-        field(key, label, None, control, FieldLayout::Trailing, Chrome::Settings, p, t)
-    };
-    page = page.child(field_set(
-        "aiden-live-availability",
-        "Availability",
-        Some("Turns voice and on-screen actions on or off."),
-        {
-            let mut rows = vec![switch_row("aiden-live-enabled-switch", "Aiden Live", enabled, "aidenLiveEnabled")];
-            if enabled {
-                rows.push(switch_row(
-                    "aiden-live-button-switch",
-                    "Show Live in the send button",
-                    button_visible,
-                    "aidenLiveButtonVisible",
-                ));
-            }
-            rows
-        },
-        Chrome::Settings,
-        p,
-        t,
-    ));
-    if enabled {
-        let readiness = vec![
-            field(
-                "aiden-live-model-row",
-                "Google Live model",
-                Some(&if view.available {
-                    format!("Using {}.", view.model.clone().unwrap_or_else(|| "Google Gemini".to_owned()))
-                } else {
-                    "Connect a Google API key and choose an approved Live model.".to_owned()
-                }),
-                Button::new("aiden-live-manage-providers", "Manage")
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .on_press(|app: &mut App, _| {
-                        app.navigate(Route::Settings { section: Some(SettingsSection::Providers.id().to_owned()) });
-                    })
-                    .build(p, t),
-                FieldLayout::Trailing,
-                Chrome::Settings,
-                p,
-                t,
-            ),
-            field(
-                "aiden-live-microphone-row",
-                "Microphone",
-                Some(&view.microphone_permission_detail),
-                Button::new("aiden-live-allow-microphone", "Allow")
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .on_press(|app: &mut App, _| {
-                        let controller = app.live.controller.clone();
-                        spawn_detached(async move {
-                            controller.request_microphone_permission().await;
-                        });
-                        app.services.wake.wake();
-                    })
-                    .build(p, t),
-                FieldLayout::Trailing,
-                Chrome::Settings,
-                p,
-                t,
-            ),
-        ];
-        page = page.child(field_set("aiden-live-readiness", "Live readiness", None, readiness, Chrome::Settings, p, t));
+    feature_live_settings_page::<App>(
+        &app.live.settings_page,
+        |app: &mut App| &mut app.live.settings_page,
+        on_live_settings_action,
+        &look.m,
+        &look.p,
+        &look.t,
+    )
+}
 
-        // Chats: the real feature view.
-        let chat_state = app.live.chat_access_ui.clone();
-        page = page.child(live_chat_access_settings_view::<App>(
-            &chat_state,
-            |app: &mut App| &mut app.live.chat_access_ui,
-            |app: &mut App, next| {
-                if let Err(error) = persist_setting(app, "aidenLiveChatAccess", Value::from(next)) {
-                    app.toast_error_now(&error, None);
-                }
-            },
-            p,
-            t,
-        ));
-        // Approvals: the real feature view incl. the phrase list.
-        let voice_state = app.live.voice_approval_ui.clone();
-        page = page.child(live_voice_approval_settings_view::<App>(
-            &voice_state,
-            |app: &mut App| &mut app.live.voice_approval_ui,
-            |app: &mut App, next| {
-                let current =
-                    app.live.saved_settings().get("aidenLiveVoiceApprovals").and_then(Value::as_bool).unwrap_or(true);
-                if current != next
-                    && let Err(error) = persist_setting(app, "aidenLiveVoiceApprovals", Value::from(next))
-                {
-                    app.toast_error_now(&error, None);
-                }
-                app.live.phrases_open = app.live.voice_approval_ui.phrases_open;
-            },
-            p,
-            t,
-        ));
-        // In Aiden: user-only switch.
-        let app_control_switch = switch(
-            "aiden-live-app-control-switch",
-            "Let Live move through Aiden",
-            app.live.app_control_ui,
-            |app: &mut App| {
-                let next = !app.live.app_control_ui;
-                app.live.app_control_ui = next;
-                if let Err(error) = persist_setting(app, "aidenLiveAppControl", Value::from(next)) {
-                    app.toast_error_now(&error, None);
-                }
-            },
-            p,
-        );
-        page = page.child(field_set(
-            "aiden-live-app-control-group",
-            "In Aiden",
-            Some("Live can open pages, press buttons and fill in fields in this window. It asks you before deleting or signing out, and never answers approvals or touches keys."),
-            vec![field(
-                "aiden-live-app-control-row",
-                "Let Live move through Aiden",
-                None,
-                app_control_switch,
-                FieldLayout::Trailing,
-                Chrome::Settings,
-                p,
-                t,
-            )],
-            Chrome::Settings,
-            p,
-            t,
-        ));
+fn on_live_settings_action(app: &mut App, action: AidenLiveSettingsAction) {
+    match action {
+        AidenLiveSettingsAction::SetEnabled(enabled) => {
+            if let Err(error) = persist_setting(app, "aidenLiveEnabled", Value::from(enabled)) {
+                app.toast_error_now(&error, None);
+            }
+        }
+        AidenLiveSettingsAction::SetButtonVisible(visible) => {
+            if let Err(error) = persist_setting(app, "aidenLiveButtonVisible", Value::from(visible)) {
+                app.toast_error_now(&error, None);
+            }
+        }
+        AidenLiveSettingsAction::Navigate(section) => {
+            let target = match section.as_str() {
+                "computerUse" => SettingsSection::ComputerUse,
+                "scheduledTasks" => SettingsSection::ScheduledTasks,
+                "shortcut" => SettingsSection::Shortcut,
+                "geminiLive" => SettingsSection::GeminiLive,
+                _ => SettingsSection::Providers,
+            };
+            app.navigate(Route::Settings { section: Some(target.id().to_owned()) });
+        }
+        AidenLiveSettingsAction::RequestMicrophone => {
+            let controller = app.live.controller.clone();
+            spawn_detached(async move {
+                controller.request_microphone_permission().await;
+            });
+            app.services.wake.wake();
+        }
+        AidenLiveSettingsAction::Preferences(patch) => {
+            apply_live_preferences_patch(app, patch);
+        }
+        AidenLiveSettingsAction::SetChatAccess(enabled) => {
+            if let Err(error) = persist_setting(app, "aidenLiveChatAccess", Value::from(enabled)) {
+                app.toast_error_now(&error, None);
+            }
+        }
+        AidenLiveSettingsAction::SetVoiceApprovals(enabled) => {
+            if let Err(error) = persist_setting(app, "aidenLiveVoiceApprovals", Value::from(enabled)) {
+                app.toast_error_now(&error, None);
+            }
+        }
+        AidenLiveSettingsAction::TogglePhrases => {
+            app.live.phrases_open = !app.live.phrases_open;
+            app.live.voice_approval_ui.phrases_open = app.live.phrases_open;
+            app.live.settings_page.voice_approvals.phrases_open = app.live.phrases_open;
+        }
+        AidenLiveSettingsAction::SetAppControl(enabled) => {
+            app.live.app_control_ui = enabled;
+            if let Err(error) = persist_setting(app, "aidenLiveAppControl", Value::from(enabled)) {
+                app.toast_error_now(&error, None);
+            }
+        }
+        AidenLiveSettingsAction::RefreshAudio => {
+            app.live.settings_page.audio.error = None;
+            app.live.settings_page.audio.testing = false;
+        }
+        AidenLiveSettingsAction::TestSpeaker => {
+            let dir = app.paths.user_data.clone();
+            spawn_detached(async move {
+                play_live_cue(&dir, LiveConnectionCue::Connected);
+            });
+            app.live.settings_page.audio.error = None;
+        }
+        AidenLiveSettingsAction::SetAudioDevices(devices) => {
+            // `saveLiveAudioDevices`: a choice for this computer, kept beside the window's layout.
+            let value = aiden_json::json!({ "input": devices.input.clone(), "output": devices.output.clone() });
+            crate::ui_state::persist(
+                app,
+                aiden_voice::sounds::LIVE_AUDIO_DEVICES_STORAGE_KEY,
+                &aiden_json::to_string(&value),
+            );
+            app.live.settings_page.audio.value = devices;
+        }
     }
-    page
 }

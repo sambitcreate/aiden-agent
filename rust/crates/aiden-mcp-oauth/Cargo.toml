@@ -13,6 +13,7 @@ aiden-fs.workspace = true
 aiden-mcp.workspace = true
 aiden-secrets.workspace = true
 base64.workspace = true
+icu_collator.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

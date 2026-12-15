@@ -276,20 +276,163 @@ fn page_bytes(result: &McpToolPage, max_page_bytes: usize) -> Option<usize> {
     .map(|value| aiden_json::to_string(&value).len())
 }
 
+/// `BotConnectorForegroundLifetime`: fences raw inventory RPC pages to the initiating
+/// foreground document or device lifetime (`main/services/bot-connector-inventory-scope.ts`).
+#[derive(Clone)]
+pub struct BotConnectorForegroundLifetime {
+    /// Cancellation signal for the initiating foreground lifetime.
+    pub signal: AbortSignal,
+    /// Rechecks that foreground authorization is still current before and after every raw page.
+    pub assert_current: Arc<dyn Fn() -> McpFuture<'static, Result<(), McpError>> + Send + Sync>,
+}
+
+/// `BotConnectorMetadataRenewal`: fences background selected-metadata renewal raw RPC pages
+/// (`main/services/bot-connector-inventory-scope.ts`).
+#[derive(Clone)]
+pub struct BotConnectorMetadataRenewal {
+    /// The selected connector server id whose metadata is being renewed.
+    pub server_id: String,
+    /// Cancellation signal for the renewal.
+    pub signal: AbortSignal,
+    /// Rechecks that source authorization is still current before and after every raw page.
+    pub assert_current: Arc<dyn Fn() -> McpFuture<'static, Result<(), McpError>> + Send + Sync>,
+}
+
+#[derive(Clone, Default)]
+struct BotConnectorInventoryScope {
+    server_id: Option<String>,
+    cached_only: bool,
+    foreground: Option<BotConnectorForegroundLifetime>,
+    metadata_renewal: Option<BotConnectorMetadataRenewal>,
+}
+
+tokio::task_local! {
+    static BOT_CONNECTOR_INVENTORY_SCOPE: BotConnectorInventoryScope;
+}
+
+fn current_bot_connector_scope() -> BotConnectorInventoryScope {
+    BOT_CONNECTOR_INVENTORY_SCOPE.try_with(Clone::clone).unwrap_or_default()
+}
+
+/// `botConnectorInventoryServer`.
+pub fn bot_connector_inventory_server() -> Option<String> {
+    current_bot_connector_scope().server_id
+}
+
+/// `botConnectorInventoryCacheOnly`.
+pub fn bot_connector_inventory_cache_only() -> bool {
+    current_bot_connector_scope().cached_only
+}
+
+/// `botConnectorForegroundLifetime`.
+pub fn bot_connector_foreground_lifetime() -> Option<BotConnectorForegroundLifetime> {
+    current_bot_connector_scope().foreground
+}
+
+/// `withBotConnectorInventoryScope`: watch work may inspect only its selected live connection.
+pub async fn with_bot_connector_inventory_scope<T, F>(server_id: &str, operation: F) -> Result<T, McpError>
+where
+    F: std::future::Future<Output = Result<T, McpError>>,
+{
+    let mut scope = current_bot_connector_scope();
+    if let Some(parent) = &scope.server_id
+        && parent != server_id
+    {
+        return Err(McpError::io("Watch work cannot switch its selected connector."));
+    }
+    scope.server_id = Some(server_id.to_owned());
+    BOT_CONNECTOR_INVENTORY_SCOPE.scope(scope, operation).await
+}
+
+/// `withBotConnectorCachedInventoryScope`.
+pub async fn with_bot_connector_cached_inventory_scope<T, F>(server_id: &str, operation: F) -> Result<T, McpError>
+where
+    F: std::future::Future<Output = Result<T, McpError>>,
+{
+    let mut scope = current_bot_connector_scope();
+    if let Some(parent) = &scope.server_id
+        && parent != server_id
+    {
+        return Err(McpError::io("Watch work cannot switch its selected connector."));
+    }
+    scope.server_id = Some(server_id.to_owned());
+    scope.cached_only = true;
+    BOT_CONNECTOR_INVENTORY_SCOPE.scope(scope, operation).await
+}
+
+/// `withBotConnectorForegroundLifetime`.
+pub async fn with_bot_connector_foreground_lifetime<T, F>(lifetime: BotConnectorForegroundLifetime, operation: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    let mut scope = current_bot_connector_scope();
+    scope.foreground = Some(lifetime);
+    BOT_CONNECTOR_INVENTORY_SCOPE.scope(scope, operation).await
+}
+
+/// `withBotConnectorMetadataRenewal`: only the accepted source-reader enters this; ordinary model
+/// assembly remains cache-only.
+pub async fn with_bot_connector_metadata_renewal<T, F>(
+    input: BotConnectorMetadataRenewal,
+    operation: F,
+) -> Result<T, McpError>
+where
+    F: std::future::Future<Output = Result<T, McpError>>,
+{
+    let mut scope = current_bot_connector_scope();
+    if let Some(parent) = &scope.server_id
+        && parent != &input.server_id
+    {
+        return Err(McpError::io("Watch work cannot switch its selected connector."));
+    }
+    scope.server_id = Some(input.server_id.clone());
+    scope.metadata_renewal = Some(input);
+    scope.cached_only = false;
+    BOT_CONNECTOR_INVENTORY_SCOPE.scope(scope, operation).await
+}
+
+/// `assertBotConnectorMetadataRenewalCurrent`.
+pub async fn assert_bot_connector_metadata_renewal_current() -> Result<(), McpError> {
+    let scope = current_bot_connector_scope();
+    let Some(value) = scope.metadata_renewal else {
+        return Ok(());
+    };
+    value.signal.check()?;
+    if scope.server_id.as_deref() != Some(value.server_id.as_str()) {
+        return Err(McpError::io("Connector metadata renewal changed source."));
+    }
+    (value.assert_current)().await?;
+    value.signal.check()
+}
+
 /// `listMcpToolInventory`: one `tools/list` page at a time; publish only a complete inventory.
 pub async fn list_mcp_tool_inventory(options: McpToolInventoryOptions<'_>) -> Result<Vec<Value>, McpError> {
     let limits = options.limits;
     if let Some(limits) = limits {
         validate_limits(limits)?;
     }
+    let foreground = bot_connector_foreground_lifetime();
     // The caller's signal is used as-is so a caller that aborts synchronously (before a page
     // returns) is observed synchronously by the page it aborted.
-    let signal = options.signal.clone().unwrap_or_default();
+    let signal = match (&options.signal, &foreground) {
+        (Some(caller), None) => caller.clone(),
+        (None, Some(fg)) => fg.signal.clone(),
+        (Some(caller), Some(fg)) => AbortSignal::any([caller.clone(), fg.signal.clone()]),
+        (None, None) => AbortSignal::default(),
+    };
     let assert_current = {
         let signal = signal.clone();
+        let caller_signal = options.signal.clone();
+        let fg_signal = foreground.as_ref().map(|fg| fg.signal.clone());
         let assert_current = options.assert_current.clone();
         Arc::new(move || {
             signal.check()?;
+            if let Some(caller) = &caller_signal {
+                caller.check()?;
+            }
+            if let Some(fg) = &fg_signal {
+                fg.check()?;
+            }
             assert_current()
         }) as Arc<dyn Fn() -> Result<(), McpError> + Send + Sync>
     };
@@ -300,8 +443,18 @@ pub async fn list_mcp_tool_inventory(options: McpToolInventoryOptions<'_>) -> Re
     let mut total_bytes = 0usize;
     let max_pages = limits.map_or(MCP_TOOL_INVENTORY_MAX_PAGES, |limits| limits.max_pages);
     for _page in 0..max_pages {
+        assert_bot_connector_metadata_renewal_current().await?;
+        if let Some(fg) = &foreground {
+            fg.signal.check()?;
+            (fg.assert_current)().await?;
+        }
         assert_current()?;
         let result = (options.list_page)(cursor.clone(), signal.clone()).await?;
+        assert_bot_connector_metadata_renewal_current().await?;
+        if let Some(fg) = &foreground {
+            fg.signal.check()?;
+            (fg.assert_current)().await?;
+        }
         assert_current()?;
         if let Some(limits) = limits {
             let bytes = page_bytes(&result, limits.max_page_bytes)

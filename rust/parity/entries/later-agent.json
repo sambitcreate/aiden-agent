@@ -29,39 +29,7 @@
     "portedAgainst": {
       "commit": "c198e6539",
       "sha256": "3e976ac616d5c528005a0a0eef52bfc5e37312654b2d21b7441422bca2747fa9"
-    },
-    "excludedCases": [
-      {
-        "title": "list shows every legacy grant in place, scoped to its owner, with the page's own rules",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
-      },
-      {
-        "title": "Allow → Block on a Bot's allowance removes it for good and blocks it for that Bot only",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
-      },
-      {
-        "title": "Remove reaches each grant's own store, and Ask drops an allowance without widening anything",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
-      },
-      {
-        "title": "Do it myself turns a Bot's rule in words into a hand-off and back; words never allow",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
-      },
-      {
-        "title": "Block on a Bot's rule in words keeps every character, emoji included, and survives the next launch",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
-      },
-      {
-        "title": "a Block the rules page can't hold is refused, and the Bot's rule or allowance stays as it was",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5; the Bot allow list, Bot rules and Bot Computer Use grants do not exist before it."
-      }
-    ]
+    }
   },
   {
     "ts": "main/handlers/goals.test.ts",
@@ -292,20 +260,14 @@
     "milestone": "v0.2",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-approvals/tests/parity/approval_analytics.rs"
+      "rust/crates/aiden-approvals/tests/parity/approval_analytics.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/approval_analytics.rs"
     ],
     "reason": "All 5 non-Bot cases ported 1:1 and passing against aiden_approvals::approval_analytics::ApprovalCardAnalytics through the real ToolApprovalCoordinator (registry-only enum props, the same seam the TS test drives). App gap, tracked in .orch/reports/R-D-approvals.md: the Rust desktop has no analytics transport (no PostHog key or sender in v0.2, providers/analytics.rs), so no app path emits approval_shown/approval_answered yet; the service card path (aiden_chat_orchestration::service::before_tool_call) must call ApprovalAnalytics when the transport lands.",
     "portedAgainst": {
       "commit": "a7e377140",
       "sha256": "af8458110c9a5843b0308c7f81d3197d5a905febcc418e3322ccef2cfd6c2550"
-    },
-    "excludedCases": [
-      {
-        "title": "a Bot's Always is counted as the Bot's allow list; an expiry is not the person's answer",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots are v0.5; createBotApprovals (the Bot approval bridge) does not exist before it."
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/approval-gate/run-taint.test.ts",
@@ -498,29 +460,7 @@
     "portedAgainst": {
       "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
       "sha256": "f4878e9f2fcaa99bd32e58ef6c504b2e35f7b1eaaef712cd2c9c08fb14e8216a"
-    },
-    "excludedCases": [
-      {
-        "title": "a Bot starts a chat in a workspace it may use, under its own conversation's audience, naming itself",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5."
-      },
-      {
-        "title": "a Bot in Ask mode can't get Never-ask work done by starting a chat in a Never-ask workspace",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5."
-      },
-      {
-        "title": "a Bot starts nothing without naming a workspace, in one it may not use, or outside a project folder",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5."
-      },
-      {
-        "title": "a Bot's start in a new worktree stacks on the workspace it named, and a replay finds the same chat",
-        "milestone": "v0.5",
-        "reason": "Plan section 10: Bots and Bot computers are v0.5."
-      }
-    ]
+    }
   },
   {
     "ts": "main/services/chat-orchestration/completion-delivery.test.ts",
@@ -1952,18 +1892,6 @@
       "rust/crates/aiden-mcp/tests/parity/mcp_tool_inventory.rs"
     ],
     "reason": "Implementation: aiden_mcp::inventory (paged bounded list incl. COMPOSIO_WATCH_INVENTORY_LIMITS foreground budgets, listMcpToolInventory, output-schema guard with jsonschema + format assertion, guarded dispatch, readGuardedMcpInventory, live-client dispatch, per-connection TTL/list_changed cache). Wired into live desktop and server turns via aiden_chat_orchestration::mcp::McpManager (ToolCatalog::mcp_tools, mcp:status, Settings → Connectors).",
-    "excludedCases": [
-      {
-        "title": "the initiating foreground lifetime fences every raw inventory RPC page, including admission reads",
-        "milestone": "v0.5",
-        "reason": "Bot connector scope: the case drives bot-connector-inventory-scope.ts (withBotConnector*), which is not ported. Plan section 10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, ...\""
-      },
-      {
-        "title": "background selected-metadata renewal fences every raw page after authorization changes",
-        "milestone": "v0.5",
-        "reason": "Bot connector scope: the case drives bot-connector-inventory-scope.ts (withBotConnector*), which is not ported. Plan section 10: \"v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, ...\""
-      }
-    ],
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "8b840065d472482cdb0ac7c536933650f6b850037eca0107f0e00a70239befa6"
@@ -2406,13 +2334,6 @@
     "milestone": "v0.2",
     "status": "ported",
     "reason": "aiden_web::search::existing_auth ports the binding document/consent/status/options/resolve contracts (8/9 cases; Bot inventory leases are v0.5). Desktop: hosts/web_search_existing_auth.rs binds the owner-only userData web-search-existing-auth-bindings.json (aiden-profile allowlist: desktop allowed, server denied; plan section 4.7 row), Pi credentials and the Pi model registry; Settings consent/revoke and the snapshot status/options/readiness go through it, and turns resolve the binding before every OpenAI request (WebSearchService credentials resolve_existing_auth). aiden serve has no binding, as the server profile denies the file. Desktop lib test consenting_to_reuse_an_openai_sign_in_makes_openai_web_search_ready_and_revoke_keeps_the_key.",
-    "excludedCases": [
-      {
-        "title": "binding publication invalidates active Bot inventory leases before and after durable writes",
-        "milestone": "v0.5",
-        "reason": "Bot inventory leases are Bot-runtime inventory (plan v0.5 Bots and Bot computers)."
-      }
-    ],
     "rust": [
       "rust/crates/aiden-web/tests/parity/web_search_auth_reuse.rs"
     ],
@@ -2863,7 +2784,7 @@
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/devices/tests/parity/device_tools_panel.rs"
     ],
@@ -2871,7 +2792,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "06c6e1a5fbb8cdd8571c3865276e80abd3d6f29d742dd1fb3c8247d2ce34476e"
     },
-    "reason": "The component tests assert less than the TS test does (25 of 52 assertions), and the Rust drawer draws its controls without handlers, so the app does not show it."
+    "reason": "All 9 cases pass 1:1 on the real drawer, which aiden-desktop now mounts: device_tools_connected is true, on_device_action, on_device_settings_read and on_duo_commands are implemented through DeviceFeatures and the real device IPC routers, and the desktop's own drawer is gone."
   },
   {
     "ts": "renderer/components/git-branch-picker-draft.test.tsx",

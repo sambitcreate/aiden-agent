@@ -15,6 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
+use crate::client::DeviceScreenSize;
 use crate::mjpeg_still_frame::{MJPEG_MAX_PART_BYTES, mjpeg_boundary};
 
 /// iOS helper input message tags (`renderer/lib/device-stream.ts` `IOS_MSG_*`).
@@ -171,23 +172,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// `deviceHubUrl`: a proxied hub URL with the grant token and host in the query.
 pub fn device_hub_url(grant_origin: &str, token: &str, host_id: &str, path: &str, websocket: bool) -> String {
-    let scheme = if websocket { "ws://" } else { "http://" };
-    let rest = grant_origin
-        .strip_prefix("http://")
-        .or_else(|| grant_origin.strip_prefix("ws://"))
-        .or_else(|| grant_origin.strip_prefix("https://"))
-        .unwrap_or(grant_origin);
-    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
-    let separator = if path.contains('?') { '&' } else { '?' };
-    let mut encoded_host = String::new();
-    for byte in host_id.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded_host.push(char::from(byte));
-        } else {
-            encoded_host.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    format!("{scheme}{rest}{path}{separator}t={token}&host={encoded_host}")
+    crate::client::stream_core::hub_url(grant_origin, token, host_id, path, websocket)
 }
 
 /// A tiny HTTP/1.1 GET response reader for the loopback proxy stream endpoint.
@@ -697,19 +682,16 @@ pub fn parse_ios_screen_config(bytes: &[u8]) -> Option<(u32, u32, String)> {
     (width > 0 && height > 0).then_some((width, height, orientation))
 }
 
-/// `deviceDisplayRotation`: the clockwise quarter turns that show a raw portrait framebuffer the
-/// way its rotated simulator is held. A framebuffer already wider than tall is never turned.
+/// `deviceDisplayRotation` for a parsed screen config.
 pub fn ios_display_rotation(config: &(u32, u32, String)) -> i32 {
-    let (width, height, orientation) = config;
-    if width > height {
-        return 0;
-    }
-    match orientation.as_str() {
-        "landscape_left" => 90,
-        "landscape_right" => 270,
-        "portrait_upside_down" => 180,
-        _ => 0,
-    }
+    let screen = ios_screen_size(config);
+    crate::client::device_display_rotation(crate::shared::DevicePlatform::Ios, screen.as_ref())
+}
+
+/// A parsed screen config as the size and orientation the display math takes.
+pub fn ios_screen_size((width, height, orientation): &(u32, u32, String)) -> Option<DeviceScreenSize> {
+    let orientation = crate::shared::DeviceOrientationValue::parse(orientation)?;
+    Some(DeviceScreenSize { width: f64::from(*width), height: f64::from(*height), orientation })
 }
 
 /// `rawPoint`: a touch on the turned picture, in the raw portrait framebuffer's space.

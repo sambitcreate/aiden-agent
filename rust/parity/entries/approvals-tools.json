@@ -26,23 +26,6 @@
       "rust/crates/aiden-computer-use/tests/parity/decision_table_cu.rs",
       "rust/crates/aiden-acp/tests/parity/decision_table_acp.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "Bot Computer Use call: ${actionName}",
-        "reason": "Bot runtime is v0.5.",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot connection tool (send email)",
-        "reason": "Bot runtime is v0.5.",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot disclosure tool (share_image)",
-        "reason": "Bot runtime is v0.5.",
-        "milestone": "v0.5"
-      }
-    ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "41c6b00bd6df9535bbcd57ab4efc58c7c2927d6ec429cc0e2acbb3df06af3591"
@@ -221,13 +204,6 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-approvals/tests/parity/tool_approval.rs"
-    ],
-    "excludedCases": [
-      {
-        "title": "re-asking an id from inside its publication leaves the replacement pending and answerable",
-        "reason": "Re-entrant publication only happens from the Bot runtime approval bridge (v0.5).",
-        "milestone": "v0.5"
-      }
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

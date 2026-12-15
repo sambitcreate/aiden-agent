@@ -14,6 +14,7 @@ mod chat_session_control;
 mod host_resources;
 mod new_chat_targets;
 mod peer_bootstrap_transport;
+mod peer_bot_sessions;
 mod peer_connections;
 mod peer_discovery;
 mod peer_host_feed_cache;

@@ -1,11 +1,7 @@
 //! port-of: tests/e2e/settings-unification.spec.ts
 //!
-//! The v0.1 Settings pages are Providers, Approvals, Appearance, Keyboard shortcuts and About
-//! (`SettingsCapabilities::v0_1`). All 7 v0.1 cases run end-to-end against the real desktop app
-//! (`Open chat links in` is M2 / v0.2 Links and intentionally omitted in v0.1). The 9 v0.2 cases
-//! (Live audio, Skills, Voice & Speech text field, Voice & Speech merged tabs, Context & Limits
-//! budgets and paid cache warming, Inline visuals, Bot messaging, and Settings search across v0.2
-//! targets) stay excluded in the desktop ledger shard (`milestone: v0.2`).
+//! Every case runs end-to-end against the real desktop app except the settings-search one, which
+//! stays excluded in the desktop ledger shard: Appearance has no search anchor for its Links row.
 
 use std::collections::BTreeMap;
 
@@ -231,8 +227,8 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
 
 /// ts: a Settings page or tab opens at the top, not at the last page's offset
 ///
-/// No v0.1 page declares tabs, so the merged-page half has no v0.1 tab to switch; the page half
-/// runs at a short window where every page scrolls.
+/// Runs at a short window where every page scrolls. The Links-row step stays with the excluded
+/// settings-search case: Appearance has no search anchor yet.
 #[test]
 fn a_settings_page_opens_at_the_top_not_at_the_last_pages_offset() {
     let mut app = launched();
@@ -255,6 +251,20 @@ fn a_settings_page_opens_at_the_top_not_at_the_last_pages_offset() {
     click_nav(&mut app, "Appearance");
     app.wait_until("the Appearance heading", |a| a.role("heading", "Appearance").is_some());
     assert!(in_viewport(&app, "heading", "Appearance"), "reopened page starts at its top");
+
+    // A tab on a merged page starts at the top too, and the chosen tab keeps focus.
+    click_nav(&mut app, "Voice & Speech");
+    app.wait_until("the Voice & Speech heading", |a| a.role("heading", "Voice & Speech").is_some());
+    let tab_top = |a: &AppHarness| a.role("tab", "Text to Speech").map(|tab| tab.info.rect[1]);
+    let top = tab_top(&app).expect("Text to Speech tab");
+    app.h.wheel(CONTENT_KEY, -40.0);
+    app.pump();
+    app.wait_until("a scrolled tab row", |a| tab_top(a).is_some_and(|y| y < top - 1.0));
+    app.click_role("tab", "Text to Speech");
+    app.wait_until("Text to Speech selected", |a| a.has_state("tab", "Text to Speech", "selected"));
+    app.wait_until("the tab opens at its top", |a| tab_top(a).is_some_and(|y| (y - top).abs() <= 1.0));
+    let tab = app.role("tab", "Text to Speech").and_then(|tab| tab.info.key).expect("the tab's key");
+    assert!(app.h.focused().is_some_and(|key| key.ends_with(&tab)), "the chosen tab keeps focus");
 }
 
 /// Clicks a Settings nav destination, first bringing it into view as Playwright's `click()`
@@ -887,4 +897,192 @@ fn text_fields_rest_on_a_fill_and_deepen_it_on_focus_without_an_accent_edge() {
     let focused = shell(&app);
     assert_eq!(focused.border_color, rest.border_color, "focus never changes the border");
     assert!(app.role("textbox", "Heard as").expect("the field").info.focused, "the field holds focus");
+}
+
+/// ts: Live audio selectors keep long labels and chevrons inside their bounds
+#[test]
+fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
+    let mut app = launched();
+    app.h.update(|s, _| {
+        use aiden_feature_live::settings::{LiveAudioDevice, LiveAudioDevices};
+        s.live.settings_page.audio.value =
+            LiveAudioDevices { input: "fixture-mic".to_owned(), output: "fixture-speaker".to_owned() };
+        s.live.settings_page.audio.devices = vec![
+            LiveAudioDevice {
+                device_id: "fixture-mic".to_owned(),
+                kind: "audioinput".to_owned(),
+                label: "MacBook Pro Microphone (Built-in) with a deliberately very long device name".to_owned(),
+            },
+            LiveAudioDevice {
+                device_id: "fixture-speaker".to_owned(),
+                kind: "audiooutput".to_owned(),
+                label: "MacBook Pro Speakers (Built-in) with a deliberately very long device name".to_owned(),
+            },
+        ];
+    });
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Voice & Speech");
+    app.wait_until("Aiden Live tab", |a| a.role("tab", "Aiden Live").is_some());
+    app.click_role("tab", "Aiden Live");
+    app.wait_until("Live input device", |a| a.role("combobox", "Live input device").is_some());
+
+    for width in [1280.0_f32, 600.0, 390.0] {
+        app.resize((width, 900.0));
+        app.pump();
+        for name in ["Live input device", "Live output device"] {
+            let trigger = app.role("combobox", name).expect(name);
+            let outer = trigger.info.rect;
+            assert!(outer[2] > 0.0 && outer[3] > 0.0, "{name} has non-zero bounds at {width}");
+            let prefix = format!("{}/", trigger.info.path);
+            let children: Vec<_> = app
+                .h
+                .elements()
+                .into_iter()
+                .filter(|e| !e.inert && !e.exiting && e.path.starts_with(&prefix) && e.rect[2] > 0.0)
+                .collect();
+            assert!(
+                children.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("MacBook Pro"))),
+                "{name} contains MacBook Pro label at {width}"
+            );
+            for child in &children {
+                assert!(
+                    child.rect[0] + child.rect[2] <= outer[0] + outer[2] + 1.5
+                        && child.rect[1] + child.rect[3] <= outer[1] + outer[3] + 1.5,
+                    "{name} child stays inside trigger bounds at {width}"
+                );
+            }
+        }
+    }
+}
+
+/// ts: the Bot messaging switch persists through the real settings handler
+#[test]
+fn the_bot_messaging_switch_persists_through_the_real_settings_handler() {
+    let mut app = launched();
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Approvals");
+    app.wait_until("Bot messaging switch", |a| a.role("switch", "Bot messaging").is_some());
+    assert!(app.has_state("switch", "Bot messaging", "checked"));
+
+    let toggle = app.role("switch", "Bot messaging").expect("Bot messaging switch");
+    if let Some(key) = toggle.info.key.as_deref() {
+        click_revealed(&mut app, key);
+    } else {
+        app.click_role("switch", "Bot messaging");
+    }
+    app.wait_until("Bot messaging unchecked", |a| !a.has_state("switch", "Bot messaging", "checked"));
+    let saved = app.state().services.settings.get_raw().unwrap_or_default();
+    assert_eq!(saved.get("botMessaging").and_then(Value::as_bool), Some(false));
+
+    // Persists across relaunch.
+    let mut reopened = app.relaunch();
+    reopened.click_button("Settings");
+    reopened.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    reopened.click_button("Approvals");
+    reopened.wait_until("Bot messaging switch", |a| a.role("switch", "Bot messaging").is_some());
+    assert!(!reopened.has_state("switch", "Bot messaging", "checked"));
+
+    // Invalid patch is rejected by the real settings handler.
+    let invalid = reopened
+        .state()
+        .services
+        .settings
+        .set(&aiden_json::json!({ "botMessaging": "false" }))
+        .unwrap_err()
+        .to_string();
+    assert!(invalid.contains("Invalid Bot messaging setting"), "got {invalid}");
+
+    // Turning back on clears `botMessaging: false`.
+    let toggle = reopened.role("switch", "Bot messaging").expect("Bot messaging switch");
+    if let Some(key) = toggle.info.key.as_deref() {
+        click_revealed(&mut reopened, key);
+    } else {
+        reopened.click_role("switch", "Bot messaging");
+    }
+    reopened.wait_until("Bot messaging re-checked", |a| a.has_state("switch", "Bot messaging", "checked"));
+    let saved = reopened.state().services.settings.get_raw().unwrap_or_default();
+    let shown = aiden_settings_service::runtime_settings::runtime_settings_from(&saved);
+    assert!(shown.get("botMessaging").is_none(), "`settings:get` leaves the default out");
+}
+
+/// Rust-only: a Live device choice is this computer's own (`aiden.live.audio-devices.v1` in
+/// `localStorage`), never a synced setting, and it is still chosen after a relaunch.
+#[test]
+fn a_live_device_choice_stays_out_of_settings_and_survives_relaunch() {
+    const KEY: &str = "aiden.live.audio-devices.v1";
+    let mut app = launched();
+    app.h.update(|s, _| aiden_desktop::ui_state::persist(s, KEY, r#"{"input":"fixture-mic","output":"default"}"#));
+    let mut app = app.relaunch();
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Voice & Speech");
+    app.click_role("tab", "Aiden Live");
+    app.wait_until("Live input device", |a| a.role("combobox", "Live input device").is_some());
+    let input = app.role("combobox", "Live input device").and_then(|n| n.info.key).expect("the input select");
+    assert!(combobox_shows(&app, &input, "Selected device unavailable"), "the saved choice is read back");
+
+    click_revealed(&mut app, &input);
+    app.wait_until("the device list", |a| a.role("menuitemradio", "System default").is_some());
+    app.click_role("menuitemradio", "System default");
+    app.wait_until("System default chosen", |a| combobox_shows(a, &input, "System default"));
+    assert_eq!(ui_state(&app).get(KEY).and_then(Value::as_str), Some(r#"{"input":"default","output":"default"}"#));
+    let settings = aiden_e2e::read_optional_json(&app.paths().user_data.join("settings.json")).unwrap_or(Value::Null);
+    assert!(!aiden_json::to_string(&settings).contains("DeviceId"), "settings.json holds no device");
+}
+
+/// Whether the Settings nav button `name` carries `aria-current="page"`.
+fn is_current_page(app: &AppHarness, name: &str) -> bool {
+    fn walk(node: &serde_json::Value, key: &str) -> bool {
+        let field = |name: &str| node.get(name).and_then(serde_json::Value::as_str);
+        if field("key") == Some(key) {
+            return field("current") == Some("page");
+        }
+        node.get("children").and_then(serde_json::Value::as_array).is_some_and(|all| all.iter().any(|n| walk(n, key)))
+    }
+    app.button(name).and_then(|node| node.info.key).is_some_and(|key| walk(&app.h.a11y(), &key))
+}
+
+/// ts: a merged Settings page switches tabs in place and Back to app leaves in one step
+#[test]
+fn a_merged_settings_page_switches_tabs_in_place_and_back_to_app_leaves_in_one_step() {
+    let mut app = launched();
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Voice & Speech");
+    app.wait_until("Voice tab selected", |a| a.has_state("tab", "Voice", "selected"));
+
+    for name in ["Text to Speech", "Aiden Live", "Voice"] {
+        app.click_role("tab", name);
+        app.wait_until(&format!("{name} tab selected"), |a| a.has_state("tab", name, "selected"));
+        assert!(app.role("tabpanel", name).is_some(), "{name} panel shows");
+        assert!(is_current_page(&app, "Voice & Speech"), "the nav keeps its page");
+        assert!(app.role("heading", "Voice & Speech").is_some(), "Voice & Speech heading stays visible");
+    }
+
+    app.click_button("Back to app");
+    app.wait_until("Settings closed in one step", |a| a.role("navigation", "Settings").is_none());
+}
+
+/// Rust-only e2e: settings search opens the Text to Speech tab for "read aloud" and scrolls
+/// Bot messaging into view on Approvals for "message each other". (Appearance's `Links` anchor
+/// scroll lives in `features/settings/src/appearance.rs`, outside this wave's owned scope.)
+#[test]
+fn settings_search_opens_tts_tab_and_bot_messaging_on_approvals() {
+    let mut app = launched();
+    app.resize((1100.0, 620.0));
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    let search_key =
+        app.role("searchbox", "Search settings").and_then(|n| n.info.key).expect("Search settings searchbox");
+
+    app.fill(&search_key, "read aloud");
+    app.click_button("Voice & Speech");
+    app.wait_until("Text to Speech tab selected", |a| a.has_state("tab", "Text to Speech", "selected"));
+
+    app.fill(&search_key, "message each other");
+    app.click_button("Approvals");
+    app.wait_until("Approvals tab selected", |a| a.has_state("tab", "Approvals", "selected"));
+    app.wait_until("Bot messaging in viewport", |a| in_viewport(a, "switch", "Bot messaging"));
 }

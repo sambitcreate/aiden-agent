@@ -400,43 +400,14 @@
     "status": "ported",
     "excludedCases": [
       {
-        "title": "a Bot's second turn extends the first, memory section included",
-        "milestone": "v0.5",
-        "reason": "plan 8.2 / section 10: Bots are v0.5"
-      },
-      {
-        "title": "a Bot's own memory save keeps the next turn's prefix",
-        "milestone": "v0.5",
-        "reason": "plan 8.2 / section 10: Bots are v0.5"
-      },
-      {
-        "title": "a Bot chat: a routine turn, a person's turn and a Telegram turn",
-        "milestone": "v0.5",
-        "reason": "plan 8.2 / section 10: Bots & Telegram are v0.5"
-      },
-      {
-        "title": "Bot open work changing between turns does not change system",
-        "milestone": "v0.5",
-        "reason": "plan 8.2 / section 10: Bots are v0.5"
-      },
-      {
-        "title": "a person's Bot memory edit rewrites system once and never re-sends the text it replaced (${label})",
-        "milestone": "v0.5",
-        "reason": "plan 8.2 / section 10: Bots are v0.5"
-      },
-      {
-        "title": "a Bot memory re-read that only adds keeps every earlier system message (${label})",
-        "milestone": "v0.5",
-        "reason": "plan 8.2 / section 10: Bots are v0.5"
-      },
-      {
         "title": "${label}: two design turns whose DESIGN.md counts differ send the same system prompt and tools",
         "milestone": "v0.6",
         "reason": "plan 8.2 / section 10: Design mode is v0.6"
       }
     ],
     "rust": [
-      "rust/crates/aiden-chat-orchestration/tests/parity/prompt_prefix_stability.rs"
+      "rust/crates/aiden-chat-orchestration/tests/parity/prompt_prefix_stability.rs",
+      "rust/crates/aiden-bot-runtime/tests/parity/prompt_prefix_stability.rs"
     ],
     "portedAgainst": {
       "commit": "9e47da2a0",

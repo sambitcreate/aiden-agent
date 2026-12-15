@@ -283,6 +283,8 @@ pub fn approvals_chip<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
 
     let mut control = row()
         .key(APPROVALS_CONTROL_KEY)
+        // Approvals are the user's to change: Aiden Live never opens or picks them.
+        .data(crate::ComposerLiveGuard("you"))
         .items_center()
         .min_h(32.0)
         .on_hover_change(|h: &mut H, inside, _tx| {

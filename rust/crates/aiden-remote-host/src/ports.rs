@@ -498,20 +498,19 @@ pub enum ActionOutcome {
 /// The Mac's approval mode and rules (`/approvals/*`), revision 61.
 pub trait ApprovalSettingsPort: Send + Sync {
     /// `GET /approvals/mode`.
-    fn mode(&self) -> HostResult<Value>;
+    fn mode(&self) -> BoxFut<'_, HostResult<Value>>;
     /// `PUT /approvals/mode`.
-    fn set_mode(&self, body: &Value) -> HostResult<Value>;
+    fn set_mode<'a>(&'a self, body: &'a Value) -> BoxFut<'a, HostResult<Value>>;
     /// `GET /approvals/rules`.
-    fn rules(&self) -> HostResult<Value>;
+    fn rules(&self) -> BoxFut<'_, HostResult<Value>>;
     /// `POST /approvals/rules`.
-    fn add_rule(&self, body: &Value) -> HostResult<Value>;
+    fn add_rule<'a>(&'a self, body: &'a Value) -> BoxFut<'a, HostResult<Value>>;
     /// `GET /approvals/rules/picker`.
-    fn picker(&self) -> HostResult<Value>;
+    fn picker(&self) -> BoxFut<'_, HostResult<Value>>;
     /// `POST /approvals/rules/change`.
-    fn change<'a>(&'a self, device_id: &'a str, key: &'a str, body: &'a Value) -> BoxFut<'a, HostResult<Value>>;
+    fn change_rule<'a>(&'a self, body: &'a Value) -> BoxFut<'a, HostResult<Value>>;
     /// `POST /approvals/rules/remove`.
-    fn remove<'a>(&'a self, device_id: &'a str, key: &'a str, body: &'a Value)
-    -> BoxFut<'a, HostResult<ActionOutcome>>;
+    fn remove_rule<'a>(&'a self, body: &'a Value) -> BoxFut<'a, HostResult<Value>>;
 }
 
 /// Provider creation from a phone (`POST /providers`), revision 61.

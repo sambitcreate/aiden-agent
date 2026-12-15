@@ -16,6 +16,8 @@ pub(crate) fn system_now_ms() -> i64 {
 
 pub mod bonjour_browse;
 pub mod bootstrap;
+pub mod bot_session_compat;
+pub mod bot_sessions;
 pub mod discovery;
 pub mod feed_cache;
 pub mod handlers;
@@ -41,6 +43,14 @@ pub use bonjour_browse::{
 pub use bootstrap::{
     PeerBootstrapClient, PeerBootstrapFactory, PeerBootstrapMode, PeerBootstrapOptions, PeerBootstrapRequest,
     PeerBootstrapTransport, create_peer_bootstrap_transport,
+};
+pub use bot_session_compat::{
+    PeerBotSessionFrame, parse_peer_bot_session_event, peer_bot_session_compat, peer_bot_session_page_compat,
+    peer_bot_session_page_cursor,
+};
+pub use bot_sessions::{
+    BotSessionRequestFn, PEER_BOT_SESSION_CHANNEL, PeerBotSessionConnection, PeerBotSessionStreamState,
+    PeerBotSessionStreams, PeerBotSessionStreamsOptions, PeerBotSessionSubscription,
 };
 pub use discovery::{
     MAX_LAN_CANDIDATES, MAX_TAILSCALE_CANDIDATES, PEER_BROWSE_SETTLE_MS, PEER_PROBE_CONCURRENCY, PEER_PROBE_TIMEOUT_MS,

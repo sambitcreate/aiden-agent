@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use aiden_json::{Value, json};
 use aiden_peer::hosts::host_chat_adapter::HostAvailability;
 use aiden_peer::hosts::new_chat_targets::{
-    CreatedProjectsEvent, RemoteProjectChoice, created_projects, new_chat_machines, parse_remote_new_chat_search,
-    reduce_created_projects, remote_bot_groups, remote_project_choices,
+    CreatedProjectsEvent, RemoteBotPhotoAsset, RemoteProjectChoice, created_projects, new_chat_machines,
+    parse_remote_new_chat_search, reduce_created_projects, remote_bot_groups, remote_project_choices,
 };
 use aiden_peer::types::{
     PeerBlockedReason, PeerConnectionState, PeerFeedState, PeerHostFeedSnapshot, PeerHostStatus, PeerHostView,
@@ -371,6 +371,66 @@ fn a_remote_bot_keeps_its_avatar_and_says_it_needs_the_person_as_its_own_mac_doe
     );
     assert!(offline[0].bots.iter().all(|b| !b.working));
     assert!(offline[0].bots[0].needs_you);
+}
+
+fn remote_photo_for(row: Value) -> Option<RemoteBotPhotoAsset> {
+    let mut bot_grants = chat_grants();
+    bot_grants.extend(["bot:read".to_owned(), "bot:write".to_owned()]);
+    let mut feeds = BTreeMap::new();
+    feeds.insert("host-b".to_owned(), Some(feed("host-b", Vec::new(), vec![row], false)));
+    let groups = remote_bot_groups(
+        &[view("host-b", "Studio", bot_grants, true)],
+        &[connected("host-b")],
+        &feeds,
+        Some("darwin"),
+    );
+    groups[0].bots[0].photo.clone()
+}
+
+/// Not in the TS suite: `remote-bot-photo-asset.test.ts` does not exist, so the parser is pinned
+/// through `remoteBotGroups` against the exact `avatar.asset` shape a paired host sends.
+#[test]
+fn remote_bot_photos_resolve_from_the_avatar_asset_and_reject_malformed_ones() {
+    let revision = format!("avatar_revision_{}", "a".repeat(32));
+    let valid = json!({
+        "assetRevision": revision,
+        "mimeType": "image/png",
+        "width": 512,
+        "height": 512,
+        "byteSize": 4
+    });
+    assert_eq!(
+        remote_photo_for(json!({
+            "id": "bot-1",
+            "name": "Reviewer",
+            "avatar": { "semantic": { "version": 1, "shape": "hex", "color": "rose" }, "asset": valid }
+        })),
+        Some(RemoteBotPhotoAsset { asset_revision: revision.clone(), byte_size: 4 })
+    );
+    assert_eq!(
+        remote_photo_for(json!({
+            "id": "bot-1",
+            "avatar": { "asset": { "assetRevision": "A._:-1", "mimeType": "image/png", "byteSize": 8_388_608 } }
+        })),
+        Some(RemoteBotPhotoAsset { asset_revision: "A._:-1".to_owned(), byte_size: 8_388_608 })
+    );
+
+    for bad in [
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": revision, "mimeType": "image/jpeg", "byteSize": 4 } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": revision, "mimeType": "image/png", "byteSize": 0 } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": revision, "mimeType": "image/png", "byteSize": 8_388_609 } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": revision, "mimeType": "image/png", "byteSize": 1.5 } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": revision, "mimeType": "image/png", "byteSize": "4" } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": "", "mimeType": "image/png", "byteSize": 4 } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": "a".repeat(129), "mimeType": "image/png", "byteSize": 4 } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": "../avatar", "mimeType": "image/png", "byteSize": 4 } } }),
+        json!({ "id": "bot-1", "avatar": { "asset": { "assetRevision": revision, "mimeType": "image/png" } } }),
+        json!({ "id": "bot-1", "avatar": { "photo": { "assetId": "asset-1", "sha256": "0".repeat(64) } } }),
+        json!({ "id": "bot-1", "avatar": {} }),
+        json!({ "id": "bot-1" }),
+    ] {
+        assert_eq!(remote_photo_for(bad.clone()), None, "{bad:?}");
+    }
 }
 
 /// ts: the new remote chat route keeps only a well-formed project identifier

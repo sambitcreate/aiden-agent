@@ -132,6 +132,10 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
         // Unmounting / leaving Keyboard shortcuts releases recorder suspension.
         crate::shortcuts::release_recording(host);
     }
+    if host.settings_ui().section == SettingsSection::Telegram && section != SettingsSection::Telegram {
+        // Unmounting / leaving Telegram drops a typed bot token.
+        crate::telegram::leave(host);
+    }
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
@@ -144,7 +148,12 @@ pub fn open_section<H: SettingsHost>(host: &mut H, section: SettingsSection, tx:
         crate::limits::sync_disclosure(host);
     }
     host.settings_navigated(location);
-    tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
+    // A page opens at its top. Anchored spots (Bot messaging on Approvals, Links on Appearance)
+    // scroll themselves into view instead once mounted, and in one commit Rune's explicit offset
+    // would win over that jump.
+    if crate::approvals::bots_anchor_key(host).is_none() && crate::appearance::links_anchor_key(host).is_none() {
+        tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
+    }
 }
 
 fn search_access<H: SettingsHost>(host: &mut H) -> &mut rune::TextEdit {
@@ -197,6 +206,7 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root = root.children(crate::approval_rules::overlays(host, look, viewport));
     root = root.children(crate::app_controls::overlays(host, look));
     root = root.children(crate::computer_use::overlays(host, look, viewport));
+    root = root.children(crate::telegram::overlays(host, look, viewport));
     if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {
         root = root.child(sheet);
     }
@@ -273,6 +283,9 @@ pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .on_press_tx(|s: &mut H, tx| {
             if s.settings_ui().section == SettingsSection::Shortcut {
                 crate::shortcuts::release_recording(s);
+            }
+            if s.settings_ui().section == SettingsSection::Telegram {
+                crate::telegram::leave(s);
             }
             s.leave_settings(tx);
         });
@@ -464,6 +477,7 @@ pub fn section_body<H: SettingsHost + 'static>(
         // NOTE G-sched: SettingsSection::OtherApps ("Apps using Aiden") dispatches via page_registry.
         SettingsPageId::Connections => match section {
             SettingsSection::PeerHosts => crate::remote_access::peer_hosts_page(host, look),
+            SettingsSection::Telegram => crate::telegram::page(host, look),
             SettingsSection::OtherApps => host
                 .page_registry()
                 .and_then(|r| r.get(SettingsPageId::Connections))
@@ -488,6 +502,7 @@ pub fn section_body<H: SettingsHost + 'static>(
                 .and_then(|r| r.get(SettingsPageId::Computers))
                 .map_or_else(el, |view| view(host, section, look)),
         },
+        SettingsPageId::BotBubbles => crate::bot_bubbles::page(host, look),
         SettingsPageId::Websearch => crate::web_search::page(host, look),
         SettingsPageId::Simulator => host
             .page_registry()

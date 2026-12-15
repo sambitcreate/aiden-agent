@@ -240,7 +240,9 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .modifier_keys()
         .on_modifiers(on_modifiers)
         .on_focus(on_focus)
-        .on_window(dock_badge::bind_main_window);
+        .on_window(dock_badge::bind_main_window)
+        // NOTE Review-H2B: Live reads Aiden's window from the frame just drawn.
+        .on_frame_drawn(live::app_control::observe);
     let main_handle = app.handle();
     let (qc_app_handle, qc_window_handle) =
         app.window(quick_chat::window::window_spec(std::sync::Arc::clone(&quick_chat_bridge)));

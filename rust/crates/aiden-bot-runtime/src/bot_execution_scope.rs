@@ -1,0 +1,102 @@
+//! The per-run execution scope that policy reads (`main/services/bot-runtime/bot-execution.ts`).
+//!
+//! Wave H2B owns the full execution engine; this module exposes the scope carrier and the
+//! admission wrapper the policy and tools read, so H2B can wire its port to it directly.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::error::BotResult;
+
+tokio::task_local! {
+    static EXECUTION_SCOPE: BotExecutionScope;
+}
+
+/// The minimal execution claim slice the tool policy reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotExecutionClaimScope {
+    /// Claim id.
+    pub id: String,
+    /// Owning Bot id.
+    pub bot_id: String,
+    /// Request id.
+    pub request_id: String,
+    /// Connector server id, when scoped.
+    pub connector_server_id: Option<String>,
+    /// Connector execution restriction JSON, when scoped.
+    pub connector_restriction: Option<Value>,
+}
+
+/// `BotExecutionScope`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BotExecutionScope {
+    /// Owning Bot id.
+    pub bot_id: String,
+    /// The claim.
+    pub claim: BotExecutionClaimScope,
+    /// Task id.
+    pub task_id: String,
+    /// Request ids.
+    pub request_ids: Vec<String>,
+    /// Optional scope id.
+    pub scope_id: Option<String>,
+}
+
+/// The port admission uses (`BotExecutionPort` reduced to `resolve`).
+pub trait BotExecutionPort: Send + Sync {
+    /// Resolve the claimed runtime; the returned closure releases it.
+    fn resolve(
+        &self,
+        bot_id: String,
+        claim: BotExecutionClaimScope,
+    ) -> Pin<Box<dyn Future<Output = BotResult<Box<dyn FnOnce() + Send + Sync>>> + Send>>;
+}
+
+/// `withBotExecutionAdmission`: run `operation` under a live execution scope.
+pub async fn with_bot_execution_admission<T, F>(
+    bot_id: &str,
+    claim: BotExecutionClaimScope,
+    port: &Arc<dyn BotExecutionPort>,
+    operation: F,
+) -> BotResult<T>
+where
+    F: Future<Output = BotResult<T>> + Send,
+{
+    let release = port.resolve(bot_id.to_owned(), claim.clone()).await?;
+    let scope = BotExecutionScope {
+        bot_id: bot_id.to_owned(),
+        claim: claim.clone(),
+        task_id: "admission".to_owned(),
+        request_ids: vec![claim.request_id.clone()],
+        scope_id: None,
+    };
+    struct ReleaseGuard(Option<Box<dyn FnOnce() + Send + Sync>>);
+    impl Drop for ReleaseGuard {
+        fn drop(&mut self) {
+            if let Some(release) = self.0.take() {
+                release();
+            }
+        }
+    }
+    let _release = ReleaseGuard(Some(release));
+    EXECUTION_SCOPE.scope(scope, operation).await
+}
+
+/// Run a non-Result future under a scope.
+pub async fn with_bot_execution_scope<T, F>(scope: BotExecutionScope, future: F) -> T
+where
+    F: Future<Output = T> + Send,
+{
+    EXECUTION_SCOPE.scope(scope, future).await
+}
+
+/// `botExecutionScope(botId?)`: the active scope, or `None` outside one.
+pub fn bot_execution_scope(bot_id: Option<&str>) -> Option<BotExecutionScope> {
+    EXECUTION_SCOPE
+        .try_with(|scope| if bot_id.is_none_or(|id| scope.bot_id == id) { Some(scope.clone()) } else { None })
+        .ok()
+        .flatten()
+}

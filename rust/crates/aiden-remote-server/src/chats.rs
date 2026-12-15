@@ -342,6 +342,11 @@ pub trait TurnRunner: Send + Sync {
     fn is_busy(&self, chat_id: &str) -> bool;
     /// Starts the turn; resolves once it is admitted.
     fn start(&self, start: TurnStart) -> BoxFut<'_, Result<(), TurnRefusal>>;
+    /// Starts a Bot chat's turn under its Bot capability audience (`botAudienceId`). A runner that
+    /// cannot admit that audience must not run the turn as an ordinary chat's.
+    fn start_bot(&self, _start: TurnStart, _bot_audience_id: String) -> BoxFut<'_, Result<(), TurnRefusal>> {
+        Box::pin(async { Err(TurnRefusal::Failed("Bot turns are unavailable on this host.".to_owned())) })
+    }
     /// Stops the run owned by `owner_document_id`.
     fn cancel(&self, stream_id: &str, owner_document_id: &str) -> bool;
     /// Answers a tool approval inside the run.
@@ -431,6 +436,159 @@ pub struct ChatService {
     /// `assigningNoWorkspace`: one phone create or move at a time while No workspace folders are
     /// in play, so two requests aimed at the same empty hidden folder cannot both see it free.
     no_workspace_assignments: Arc<Mutex<()>>,
+    /// The retained Bot chats' authority, pause and turn preflight.
+    bots: ChatBots,
+    /// `options.spendingRefusal`.
+    spending_refusal: Option<SpendingRefusal>,
+    /// `options.visualViewer` (`chat-visual-viewer-v1`, revision 35).
+    visual_viewer: Option<ChatVisualViewer>,
+    /// `options.browserRecordings` (revision 46).
+    browser_recordings: Option<ChatBrowserRecordings>,
+}
+
+/// `AidenRemoteRetainedBotChatAuthorizationRequest.access`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatAccess {
+    /// Reads of the chat, its stream or its files.
+    Read,
+    /// Turns and every other change.
+    Write,
+}
+
+/// `AidenRemoteRetainedBotChatAuthorizationRequest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedBotChatRequest {
+    /// The paired device.
+    pub device_id: String,
+    /// The chat.
+    pub chat_id: String,
+    /// The chat's Bot.
+    pub bot_id: String,
+    /// Read or write.
+    pub access: ChatAccess,
+    /// `audience: "host-owner"`: only for reads by a paired desktop holding `host:events`, which
+    /// sees Bot chats as the person at the host does.
+    pub host_owner: bool,
+}
+
+/// `AidenRemoteRetainedBotChatAuthorizer`.
+pub type RetainedBotChatAuthorizer =
+    Arc<dyn Fn(RetainedBotChatRequest) -> BoxFut<'static, HostResult<bool>> + Send + Sync>;
+
+/// `AidenRemoteBotTurnAuthorityPreflightRequest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotTurnAuthorityRequest {
+    /// The Bot capability audience the turn is admitted under.
+    pub audience_id: String,
+    /// The Bot.
+    pub bot_id: String,
+    /// Its chat.
+    pub chat_id: String,
+    /// The resolved provider.
+    pub provider_id: String,
+    /// The resolved model.
+    pub model: String,
+}
+
+/// `AidenRemoteBotTurnAuthorityPreflight`; resolves to `supportsCompanionImages`.
+pub type BotTurnAuthorityPreflight =
+    Arc<dyn Fn(BotTurnAuthorityRequest) -> BoxFut<'static, HostResult<bool>> + Send + Sync>;
+
+/// `options.botMutations`: held for as long as the returned guard lives. The host wires the gate
+/// its Bot edits, deletes and pauses use.
+pub trait BotMutationLane: Send + Sync {
+    /// Waits for every earlier change of `bot_id`.
+    fn enter(&self, bot_id: &str) -> BoxFut<'static, Box<dyn Send>>;
+}
+
+/// A Bot chat's place in its Bot's mutation lane; empty for an ordinary chat.
+#[must_use = "the change must run while the guard lives"]
+pub struct ChatMutationGuard {
+    _lane: Option<Box<dyn Send>>,
+}
+
+/// One waiting line per Bot, for a host that does not share its own gate.
+#[derive(Default)]
+struct OwnBotMutationLane(Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl BotMutationLane for OwnBotMutationLane {
+    fn enter(&self, bot_id: &str) -> BoxFut<'static, Box<dyn Send>> {
+        let lane = Arc::clone(lock(&self.0).entry(bot_id.to_owned()).or_default());
+        Box::pin(async move { Box::new(lane.lock_owned().await) as Box<dyn Send> })
+    }
+}
+
+/// The retained Bot chats' options on [`ChatService`] (`aiden-remote-chats.ts`). Without
+/// `retained_authorizer`, every read and write of a Bot chat is denied; without `turn_preflight`,
+/// every Bot turn is.
+#[derive(Clone)]
+#[allow(clippy::type_complexity, reason = "one closure per TS option")]
+pub struct ChatBots {
+    /// `bots.get(botId)`: whether the Bot exists. Absent: the chat's own `botId` is trusted.
+    pub exists: Option<Arc<dyn Fn(&str) -> HostResult<bool> + Send + Sync>>,
+    /// `botMutations`.
+    pub mutations: Arc<dyn BotMutationLane>,
+    /// `retainedBotChatAuthorizer`.
+    pub retained_authorizer: Option<RetainedBotChatAuthorizer>,
+    /// `durableBotSessions`: true while this host serves Bots' durable sessions, so a turn sent
+    /// to a Bot's old workspace chat row is refused.
+    pub durable_sessions: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// `botTurnAuthorityPreflight`.
+    pub turn_preflight: Option<BotTurnAuthorityPreflight>,
+    /// `botAudience`: absent, each device is its own audience.
+    pub audience: Option<Arc<dyn Fn(&str) -> String + Send + Sync>>,
+    /// `botPaused`; an unreadable pause record refuses the turn too.
+    pub paused: Option<Arc<dyn Fn(String) -> BoxFut<'static, HostResult<bool>> + Send + Sync>>,
+    /// `botOfChat`: the Bot whose own conversation a lead chat is.
+    pub bot_of_chat: Option<Arc<dyn Fn(String) -> BoxFut<'static, HostResult<Option<String>>> + Send + Sync>>,
+}
+
+impl Default for ChatBots {
+    fn default() -> Self {
+        Self {
+            exists: None,
+            mutations: Arc::new(OwnBotMutationLane::default()),
+            retained_authorizer: None,
+            durable_sessions: None,
+            turn_preflight: None,
+            audience: None,
+            paused: None,
+            bot_of_chat: None,
+        }
+    }
+}
+
+/// `spendingRefusal({ id, botId })`: the refusal text while the chat or its Bot is over its limit.
+pub type SpendingRefusal =
+    Arc<dyn Fn(String, Option<String>) -> BoxFut<'static, HostResult<Option<String>>> + Send + Sync>;
+
+/// `options.visualViewer`.
+#[derive(Clone)]
+#[allow(clippy::type_complexity, reason = "one closure per TS option")]
+pub struct ChatVisualViewer {
+    /// `htmlFor(chatId, mediaId)`: the artifact's saved markup.
+    pub html_for: Arc<dyn Fn(String, String) -> BoxFut<'static, HostResult<Option<String>>> + Send + Sync>,
+    /// `render(source, appearance)`.
+    pub render: crate::workspace_artifacts::WorkspaceArtifactRenderFn,
+}
+
+/// `options.browserRecordings`.
+#[derive(Clone)]
+#[allow(clippy::type_complexity, reason = "one closure per TS option")]
+pub struct ChatBrowserRecordings {
+    /// `read(recordingId)`: its MIME type and bytes, or `None` once it is gone.
+    pub read: Arc<dyn Fn(String) -> BoxFut<'static, HostResult<Option<(String, Vec<u8>)>>> + Send + Sync>,
+    /// `namedByLiveRun(chatId, recordingId)`: a run of this chat that is still going showed it.
+    pub named_by_live_run: Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>,
+}
+
+/// `AIDEN_REMOTE_LEGACY_BOT_TURN_MESSAGE`: what an older Mac sees when it sends to a Bot through
+/// the workspace chat routes.
+pub const LEGACY_BOT_TURN_MESSAGE: &str =
+    "Update Aiden on this device to chat with this Bot. Bots now keep one conversation on the computer that runs them.";
+
+fn endpoint_unavailable() -> HostError {
+    HostError::service(ErrorCode::NotFound, "This endpoint is unavailable.", 404)
 }
 
 /// The Agent Slider (contract revision 70): `deviceSupportsAgentSlider` and `hostHasAgentSlider`.
@@ -1054,7 +1212,172 @@ impl ChatService {
             new_worktrees: None,
             workspace_folder_refusal: None,
             no_workspace_assignments: Arc::default(),
+            bots: ChatBots::default(),
+            spending_refusal: None,
+            visual_viewer: None,
+            browser_recordings: None,
         })
+    }
+
+    /// Wires the retained Bot chats' authority, pause and turn preflight.
+    #[must_use]
+    pub fn with_bots(mut self, bots: ChatBots) -> Self {
+        self.bots = bots;
+        self
+    }
+
+    /// Wires `spendingRefusal`.
+    #[must_use]
+    pub fn with_spending_refusal(mut self, refusal: SpendingRefusal) -> Self {
+        self.spending_refusal = Some(refusal);
+        self
+    }
+
+    /// Wires the phone's visual viewer (`chat-visual-viewer-v1`).
+    #[must_use]
+    pub fn with_visual_viewer(mut self, viewer: ChatVisualViewer) -> Self {
+        self.visual_viewer = Some(viewer);
+        self
+    }
+
+    /// Wires the in-app browser's recordings (revision 46).
+    #[must_use]
+    pub fn with_browser_recordings(mut self, recordings: ChatBrowserRecordings) -> Self {
+        self.browser_recordings = Some(recordings);
+        self
+    }
+
+    /// `supportsVisualViewer`.
+    pub fn supports_visual_viewer(&self) -> bool {
+        self.visual_viewer.is_some()
+    }
+
+    /// `supportsBrowserRecordings`.
+    pub fn supports_browser_recordings(&self) -> bool {
+        self.browser_recordings.is_some()
+    }
+
+    /// `botAudienceFor(deviceId)`.
+    fn bot_audience_for(&self, device_id: &str) -> String {
+        self.bots.audience.as_ref().map_or_else(|| device_id.to_owned(), |audience| audience(device_id))
+    }
+
+    /// `authorizeRetainedBotChat(request)`: a missing, failing or refusing authority is a denial.
+    pub async fn authorize_retained_bot_chat(&self, request: RetainedBotChatRequest) -> bool {
+        let Some(authorizer) = &self.bots.retained_authorizer else { return false };
+        matches!(authorizer(request).await, Ok(true))
+    }
+
+    /// `runMutation(deviceId, chatId, expected, action)` up to the action: a Bot chat's change
+    /// waits its turn with the Bot's own edits, then the chat's owner and the Bot policy are
+    /// checked again right before the effect, which runs while the returned guard lives.
+    pub async fn begin_mutation(
+        &self,
+        device_id: &str,
+        chat_id: &str,
+        expected: &Classification,
+    ) -> HostResult<ChatMutationGuard> {
+        let lane = match &expected.bot_id {
+            Some(bot_id) => Some(self.bots.mutations.enter(bot_id).await),
+            None => None,
+        };
+        let current = self.classify(chat_id)?;
+        if current.bot_id != expected.bot_id {
+            return Err(not_found_chat());
+        }
+        if let Some(bot_id) = current.bot_id {
+            let request = RetainedBotChatRequest {
+                device_id: device_id.to_owned(),
+                chat_id: chat_id.to_owned(),
+                bot_id,
+                access: ChatAccess::Write,
+                host_owner: false,
+            };
+            if !self.authorize_retained_bot_chat(request).await {
+                return Err(not_found_chat());
+            }
+        }
+        Ok(ChatMutationGuard { _lane: lane })
+    }
+
+    /// `refuseIfBotPaused(chat)`: nothing ran, so the same key runs once the Bot is resumed.
+    async fn refuse_if_bot_paused(&self, bot_id: Option<&str>) -> Result<(), ActionError> {
+        let (Some(bot_id), Some(paused)) = (bot_id, &self.bots.paused) else { return Ok(()) };
+        if !paused(bot_id.to_owned()).await.map_err(ActionError::Failed)? {
+            return Ok(());
+        }
+        Err(ActionError::NotExecuted(HostError::service(
+            ErrorCode::OperationStale,
+            "This Bot is paused. Resume it to continue.",
+            409,
+        )))
+    }
+
+    /// `visualDocument(chatId, visualId, appearance)`: the phone viewer document for one visual a
+    /// message projects, with the same images the desktop draws it with.
+    pub async fn visual_document(
+        &self,
+        chat_id: &str,
+        visual_id: &str,
+        appearance: crate::workspace_artifacts::VisualViewerAppearance,
+    ) -> HostResult<String> {
+        use crate::workspace_artifacts::VisualViewerSource;
+        use aiden_remote_host::chats::{MessageVisual, message_visual, message_visual_images};
+        let Some(viewer) = &self.visual_viewer else { return Err(endpoint_unavailable()) };
+        let named = (1..=256).contains(&visual_id.len())
+            && visual_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+        if !named {
+            return Err(HostError::service(ErrorCode::InvalidRequest, "The visual identifier is invalid.", 400));
+        }
+        let chat = self.chat(chat_id)?;
+        let unavailable = || HostError::service(ErrorCode::NotFound, "This visual is unavailable.", 404);
+        let messages = chat.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let found = messages
+            .iter()
+            .filter_map(Value::as_object)
+            .find_map(|message| message_visual(message, visual_id).map(|visual| (message, visual)));
+        let Some((message, visual)) = found else { return Err(unavailable()) };
+        let source = match visual {
+            MessageVisual::Html { title, layout } => {
+                let html = (viewer.html_for)(chat_id.to_owned(), visual_id.to_owned()).await?;
+                let html = html.filter(|html| !html.is_empty()).ok_or_else(unavailable)?;
+                VisualViewerSource::Html { title, html, layout }
+            }
+            MessageVisual::Ui { title, layout, visual } => {
+                let stored = aiden_chats::message_fields::safe_stored_attachments(message.get("attachments"));
+                // Stored images carry no bytes in the chat; read them back first so the same
+                // eligibility rules as the desktop apply.
+                let images = message_visual_images(&visual, &self.with_image_bytes(stored.unwrap_or_default()));
+                VisualViewerSource::Ui { title, visual, attachments: images, layout }
+            }
+        };
+        (viewer.render)(source, appearance).await.map_err(|error| match error {
+            HostError::Service(_) => error,
+            _ => unavailable(),
+        })
+    }
+
+    /// `browserRecording(chatId, recordingId)`: the MIME type and bytes of a video one of this
+    /// chat's own timelines names, saved or still running, so a device that may read one chat
+    /// can't read another chat's recordings.
+    pub async fn browser_recording(&self, chat_id: &str, recording_id: &str) -> HostResult<(String, Vec<u8>)> {
+        let Some(recordings) = &self.browser_recordings else { return Err(endpoint_unavailable()) };
+        if !aiden_generation_core::recaps::is_browser_recording_id(Some(&recording_id.into())) {
+            return Err(HostError::service(ErrorCode::InvalidRequest, "The recording identifier is invalid.", 400));
+        }
+        let chat = self.chat(chat_id)?;
+        let unavailable =
+            || HostError::service(ErrorCode::NotFound, "This recording is no longer on your computer.", 404);
+        let named = chat.get("messages").and_then(Value::as_array).is_some_and(|messages| {
+            messages
+                .iter()
+                .filter_map(Value::as_object)
+                .any(|message| aiden_remote_host::chats::message_names_recording(message, recording_id))
+        });
+        if !named && !recordings.named_by_live_run.as_ref().is_some_and(|live| live(chat_id, recording_id)) {
+            return Err(unavailable());
+        }
+        (recordings.read)(recording_id.to_owned()).await.ok().flatten().ok_or_else(unavailable)
     }
 
     /// Wires the summary rows' live state, read markers and triage (the app's shared stores).
@@ -1165,7 +1488,14 @@ impl ChatService {
         if !matches!(surface, "regular" | "bot" | "assistant") {
             return Err(not_found_chat());
         }
-        Ok(Classification { bot_id: meta.get("botId").and_then(Value::as_str).map(str::to_owned) })
+        let bot_id = meta.get("botId").and_then(Value::as_str).map(str::to_owned);
+        if let Some(bot_id) = &bot_id
+            && let Some(exists) = &self.bots.exists
+            && !exists(bot_id)?
+        {
+            return Err(not_found_chat());
+        }
+        Ok(Classification { bot_id })
     }
 
     /// `isListedChat(chatId)`: true when `listSummaries` would show this chat (an ordinary chat
@@ -1720,14 +2050,30 @@ impl ChatService {
                     Some(lookup) => lookup(device_id).await,
                     None => true,
                 };
-            let started_by = chat_audience_lead(device_id).map(|lead| {
-                aiden_json::json!({
-                    "version": 1,
-                    "kind": "chat",
-                    "chatId": lead,
-                    "at": self.now() as f64,
-                })
-            });
+            // A chat a lead chat (or a Bot's conversation) starts records its lead, once.
+            let started_by = match chat_audience_lead(device_id) {
+                None => None,
+                Some(lead) => {
+                    let lead_bot = match &self.bots.bot_of_chat {
+                        Some(bot_of_chat) => bot_of_chat(lead.to_owned()).await.map_err(ActionError::Failed)?,
+                        None => None,
+                    };
+                    let mut record = Object::new();
+                    record.insert("version", Value::from(1));
+                    match lead_bot.filter(|bot_id| !bot_id.is_empty()) {
+                        Some(bot_id) => {
+                            record.insert("kind", "bot".into());
+                            record.insert("botId", bot_id.into());
+                        }
+                        None => {
+                            record.insert("kind", "chat".into());
+                        }
+                    }
+                    record.insert("chatId", lead.into());
+                    record.insert("at", Value::from(self.now() as f64));
+                    Some(Value::Object(record))
+                }
+            };
             let create_options = ChatCreateOptions { report_analytics, started_by };
             let created = self
                 .assigning_no_workspace(|| {
@@ -1770,6 +2116,11 @@ impl ChatService {
     /// `startTurn(deviceId, chatId, key, input)`.
     pub async fn start_turn(&self, device_id: &str, chat_id: &str, key: &str, input: &Value) -> HostResult<Value> {
         let parsed = parse_turn(input)?;
+        if self.bots.durable_sessions.as_ref().is_some_and(|durable| durable())
+            && str_of(&self.chat(chat_id)?, "botId").is_some()
+        {
+            return Err(HostError::service(ErrorCode::InvalidRequest, LEGACY_BOT_TURN_MESSAGE, 400));
+        }
         // A `skill` turn needs the device's negotiated `skills:invoke` grant before anything runs.
         if parsed.skill.is_some() && !self.device_supports_skill_invocation(device_id).await {
             return Err(crate::devices::capability_denied());
@@ -1779,6 +2130,15 @@ impl ChatService {
         self.execute(scope, parsed.canonical(), async {
             let failed = ActionError::Failed;
             let chat = self.chat(chat_id).map_err(failed)?;
+            let bot_id = str_of(&chat, "botId");
+            self.refuse_if_bot_paused(bot_id.as_deref()).await?;
+            if let Some(refusal) = &self.spending_refusal
+                && let Some(line) = refusal(chat_id.to_owned(), bot_id.clone()).await.map_err(failed)?
+                && !line.is_empty()
+            {
+                // Nothing ran, so the same key runs once more is allowed.
+                return Err(ActionError::NotExecuted(HostError::service(ErrorCode::OperationStale, line, 409)));
+            }
             let requested_provider = parsed.provider_id.clone().or_else(|| str_of(&chat, "providerId"));
             let requested_model = parsed.model_id.clone().or_else(|| str_of(&chat, "model"));
             // A chat already pinned to a Google model keeps running under transcription-only Gemini.
@@ -1792,6 +2152,33 @@ impl ChatService {
                     preserves_pinned_gemini,
                 )
                 .map_err(failed)?;
+            let mut supports_companion_images = false;
+            let mut bot_audience_id = None;
+            if let Some(bot_id) = &bot_id {
+                let saved = |key: &str| str_of(&chat, key).filter(|value| !value.is_empty());
+                if saved("providerId").as_deref() != Some(provider_id.as_str())
+                    || saved("model").as_deref() != Some(model_id.as_str())
+                {
+                    return Err(ActionError::Failed(HostError::service(
+                        ErrorCode::InvalidRequest,
+                        "This Bot uses its saved AI connection and model. Reload it before sending.",
+                        400,
+                    )));
+                }
+                let Some(preflight) = &self.bots.turn_preflight else {
+                    return Err(ActionError::Failed(HostError::msg("Bot turn authority is unavailable.")));
+                };
+                let audience_id = self.bot_audience_for(device_id);
+                let request = BotTurnAuthorityRequest {
+                    audience_id: audience_id.clone(),
+                    bot_id: bot_id.clone(),
+                    chat_id: chat_id.to_owned(),
+                    provider_id: provider_id.clone(),
+                    model: model_id.clone(),
+                };
+                supports_companion_images = preflight(request).await.map_err(failed)?;
+                bot_audience_id = Some(audience_id);
+            }
             // Revision 70: a slider device echoes the chat's saved level, which the desktop may
             // have saved unfitted. It runs at the level the model offers, as on the desktop;
             // other devices keep the strict check.
@@ -1824,6 +2211,7 @@ impl ChatService {
                 .requires_image_input(device_id, chat_id, parsed.attachment_ids.as_ref())
                 .map_err(failed)?
                 && !supports_images
+                && !supports_companion_images
             {
                 let message = if chat.get("botId").is_some() {
                     "This Bot needs an image model before it can read photos. Open Edit Bot, choose Image Understanding, then try again."
@@ -1844,6 +2232,12 @@ impl ChatService {
             if claim.is_none() || self.deps.turns.is_busy(chat_id) {
                 self.deps.streams.mark_start_error(device_id, &stream_id).ok();
                 return Err(ActionError::Failed(busy()));
+            }
+            // Again now that this turn holds the chat. A pause recorded after this check is
+            // enforced on the generation: it checks again once registered.
+            if let Err(error) = self.refuse_if_bot_paused(bot_id.as_deref()).await {
+                self.deps.streams.mark_start_error(device_id, &stream_id).ok();
+                return Err(error);
             }
             // Revision 64: a chat whose workspace folder is gone is refused before anything is
             // stored, so the same send runs once the folder is back.
@@ -1869,6 +2263,7 @@ impl ChatService {
                         Value::Bool(can_continue),
                     );
                 }
+                self.deps.streams.mark_start_error(device_id, &stream_id).ok();
                 return Err(ActionError::NotExecuted(HostError::Service(error)));
             }
             // Held, not spent, until the append runs: a refusal before it gives the uploads back
@@ -1965,7 +2360,8 @@ impl ChatService {
                 Ok(saved) => saved,
                 Err(error) => {
                     if let Some(taken) = &taken {
-                        taken.restore();
+                        // The append was attempted, so the message may hold them.
+                        taken.commit();
                     }
                     self.deps.streams.mark_start_error(device_id, &stream_id).ok();
                     return Err(ActionError::Failed(error));
@@ -2014,7 +2410,11 @@ impl ChatService {
             // status must land before the runner can publish an approval (which would otherwise
             // be overwritten back to running when `start` returns).
             self.deps.streams.mark_running(device_id, &stream_id).ok();
-            let started = match self.deps.turns.start(start).await {
+            let running = match bot_audience_id {
+                Some(audience_id) => self.deps.turns.start_bot(start, audience_id),
+                None => self.deps.turns.start(start),
+            };
+            let started = match running.await {
                 Ok(()) => true,
                 Err(TurnRefusal::Busy | TurnRefusal::Failed(_)) => {
                     // TS: once the message is saved, a generation that could not begin (or a

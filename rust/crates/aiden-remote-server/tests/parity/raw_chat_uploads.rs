@@ -1,7 +1,7 @@
 //! Rust-only: the chat half of TS `attachments:raw is offered with uploads, and a holder uploads a
-//! picture as raw bytes to chats and Bots` (`main/services/aiden-remote-router.test.ts`). That case
-//! stays excluded until Bots land in v0.5; the chat route is served now, as TS `rawUploadsWired`
-//! offers `attachments:raw` whenever chat uploads are (revision 50).
+//! picture as raw bytes to chats and Bots` (`main/services/aiden-remote-router.test.ts`), without
+//! Bots: TS `rawUploadsWired` offers `attachments:raw` whenever chat uploads are (revision 50). The
+//! whole case is in `aiden_remote_router_v05.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly")]
 
@@ -13,7 +13,7 @@ use crate::support::{App, Options};
 /// A real 1x1 PNG, so the store's own checks decide what is accepted.
 const PNG_HEX: &str = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f000502020150a5f5730000000049454e44ae426082";
 
-fn png() -> Vec<u8> {
+pub fn png() -> Vec<u8> {
     (0..PNG_HEX.len()).step_by(2).map(|i| u8::from_str_radix(&PNG_HEX[i..i + 2], 16).unwrap()).collect()
 }
 

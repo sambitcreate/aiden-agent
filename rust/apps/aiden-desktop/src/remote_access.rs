@@ -199,9 +199,11 @@ pub struct DesktopRemoteHost {
     mcp_host: Mutex<Option<Arc<aiden_mcp_server::AidenMcpHost>>>,
     /// NOTE Fix-H1-live: the phone Live voice relay configuration and active relay.
     live_voice_config: Mutex<Option<DesktopLiveVoiceConfig>>,
-    live_voice: Mutex<Option<Arc<AidenRemoteLiveVoiceService>>>,
+    live_voice: Arc<Mutex<Option<Arc<AidenRemoteLiveVoiceService>>>>,
     /// NOTE Review-H1-speech-2: the paired-phone `/speech*` service.
     speech: Mutex<Option<Arc<aiden_remote_server::speech::AidenRemoteSpeechServiceCore>>>,
+    /// NOTE H2B-speech: the paired-phone `/read-aloud*` adapter over the desktop TTS service.
+    read_aloud: Arc<Mutex<Option<Arc<aiden_tts::remote_tts::AidenRemoteTtsService>>>>,
 }
 
 /// NOTE R-sched-B: what the MCP server needs from the Remote runtime (`createRuntime`'s `state`,
@@ -233,8 +235,9 @@ impl DesktopRemoteHost {
             mcp_api: Mutex::new(None),
             mcp_host: Mutex::new(None),
             live_voice_config: Mutex::new(None),
-            live_voice: Mutex::new(None),
+            live_voice: Arc::default(),
             speech: Mutex::new(None),
+            read_aloud: Arc::default(),
         }
     }
 
@@ -254,6 +257,12 @@ impl DesktopRemoteHost {
     /// Remote server starts.
     pub fn configure_speech(&self, speech: Arc<aiden_remote_server::speech::AidenRemoteSpeechServiceCore>) {
         *self.speech.lock().unwrap_or_else(PoisonError::into_inner) = Some(speech);
+    }
+
+    /// NOTE H2B-speech: supplies the paired-phone `/read-aloud*` adapter mounted when the Remote
+    /// server starts. Its Bot authorizer answers at once (a policy that cannot answer denies).
+    pub fn configure_read_aloud(&self, read_aloud: Arc<aiden_tts::remote_tts::AidenRemoteTtsService>) {
+        *self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner) = Some(read_aloud);
     }
 
     /// `recheckPhoneLiveVoiceCalls`: ends calls the computer can no longer hold.
@@ -481,6 +490,9 @@ impl DesktopRemoteHost {
         if let Some(relay) = self.live_voice.lock().unwrap_or_else(PoisonError::into_inner).take() {
             relay.close();
         }
+        if let Some(read_aloud) = self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            read_aloud.close();
+        }
         if let Some(service) = service {
             runtime.block_on(service.stop_and_settle());
         }
@@ -531,7 +543,23 @@ impl DesktopRemoteHost {
         enabled: bool,
     ) -> Result<RemoteSettingsSnapshot, String> {
         let init = self.ensure_initialized(runtime)?;
-        runtime.block_on(init.service.set_enabled(enabled)).map_err(|e| e.to_string())?;
+        let read_aloud = self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if !enabled {
+            // TS `settle`: nothing keeps speaking or calling for phones that can't reach this host.
+            if let Some(read_aloud) = &read_aloud {
+                read_aloud.suspend();
+            }
+            if let Some(relay) = self.live_voice.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+                relay.end_all();
+            }
+        }
+        let applied = runtime.block_on(init.service.set_enabled(enabled)).map_err(|e| e.to_string());
+        if let Some(read_aloud) = &read_aloud
+            && (enabled || applied.is_err())
+        {
+            read_aloud.resume();
+        }
+        applied?;
         Ok(self.refresh_cached(runtime))
     }
 
@@ -606,14 +634,14 @@ impl DesktopRemoteHost {
         // The runtime revocation transaction, not just the state write: the device's live
         // streams stop, its pending approvals and questions are denied and its uploads go.
         let api = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        match api {
-            Some(api) => runtime.block_on(api.revoke_device(&init.registry, device_id)).map(drop)?,
-            None => runtime.block_on(init.registry.revoke_device(device_id)).map(drop).map_err(|e| e.to_string())?,
-        }
-        // NOTE Fix-H1-live: an unpaired phone's Live call ends with its pairing.
-        if let Some(relay) = self.live_voice.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-            relay.revoke_device(device_id);
-        }
+        // Before the state write and after it, as TS: a session admitted in between ends too.
+        end_device_media(&self.read_aloud, &self.live_voice, device_id);
+        let revoked = match api {
+            Some(api) => runtime.block_on(api.revoke_device(&init.registry, device_id)).map(drop),
+            None => runtime.block_on(init.registry.revoke_device(device_id)).map(drop).map_err(|e| e.to_string()),
+        };
+        end_device_media(&self.read_aloud, &self.live_voice, device_id);
+        revoked?;
         Ok(self.refresh_cached(runtime))
     }
 
@@ -846,6 +874,7 @@ impl DesktopRemoteHost {
         let save_settings_store = Arc::clone(&self.pairing_settings);
         let revoke_registry = Arc::clone(&registry);
         let revoke_api = Arc::clone(&self.runtime_cell);
+        let (revoke_read_aloud, revoke_live_voice) = (Arc::clone(&self.read_aloud), Arc::clone(&self.live_voice));
         service.with_pairing_requests(aiden_remote_server::access::PairingRequestSettingsPort {
             load: Arc::new(move || {
                 let store = Arc::clone(&settings_store);
@@ -858,11 +887,15 @@ impl DesktopRemoteHost {
             revoke_device: Arc::new(move |device_id: String| {
                 let registry = Arc::clone(&revoke_registry);
                 let api = revoke_api.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let (read_aloud, live_voice) = (Arc::clone(&revoke_read_aloud), Arc::clone(&revoke_live_voice));
                 Box::pin(async move {
-                    match api {
+                    end_device_media(&read_aloud, &live_voice, &device_id);
+                    let revoked = match api {
                         Some(api) => api.revoke_device(&registry, &device_id).await,
                         None => registry.revoke_device(&device_id).await.map_err(|error| error.to_string()),
-                    }
+                    };
+                    end_device_media(&read_aloud, &live_voice, &device_id);
+                    revoked
                 })
             }),
             notify_changed: Some(Arc::new(move || {
@@ -929,6 +962,21 @@ impl DesktopRemoteHost {
             *self.live_voice.lock().unwrap_or_else(PoisonError::into_inner) = Some(relay);
         }
         extensions.speech = self.speech.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let read_aloud = self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some(read_aloud) = &read_aloud {
+            // TS `idleTimer`: a phone that went quiet stops holding synthesis.
+            let read_aloud = Arc::downgrade(read_aloud);
+            runtime_handle.spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+                loop {
+                    tick.tick().await;
+                    let Some(read_aloud) = read_aloud.upgrade() else { return };
+                    read_aloud.reclaim_idle();
+                }
+            });
+        }
+        extensions.read_aloud =
+            read_aloud.map(|read_aloud| read_aloud as Arc<dyn aiden_remote_server::read_aloud::RemoteReadAloudHost>);
         service.set_router_extensions(extensions);
         // System notifications for connection requests: the same title/body the Electron app
         // shows, delivered through the platform backend.
@@ -951,6 +999,22 @@ impl DesktopRemoteHost {
             tailscale: Arc::clone(&init.tailscale),
         });
         Ok(init)
+    }
+}
+
+/// Ends an unpaired phone's Read Aloud sessions, retained audio and Live call.
+fn end_device_media(
+    read_aloud: &Mutex<Option<Arc<aiden_tts::remote_tts::AidenRemoteTtsService>>>,
+    live_voice: &Mutex<Option<Arc<AidenRemoteLiveVoiceService>>>,
+    device_id: &str,
+) {
+    let read_aloud = read_aloud.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(read_aloud) = read_aloud {
+        read_aloud.revoke_device(device_id);
+    }
+    let live_voice = live_voice.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(live_voice) = live_voice {
+        live_voice.revoke_device(device_id);
     }
 }
 

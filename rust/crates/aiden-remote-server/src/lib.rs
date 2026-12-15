@@ -6,7 +6,9 @@
 #![forbid(unsafe_code)]
 
 pub mod access;
+pub mod approval_settings;
 pub mod bonjour;
+pub mod bots;
 pub mod catalog;
 pub mod chat_deletion;
 pub mod chats;
@@ -18,6 +20,7 @@ pub mod live_voice;
 pub mod loopback_ports;
 pub mod progress_events_sse;
 pub mod providers;
+pub mod read_aloud;
 pub mod router;
 pub mod run_events;
 pub mod run_records;

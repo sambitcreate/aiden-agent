@@ -463,6 +463,29 @@ fn a_customized_workspace_shows_its_mode_and_use_settings_hands_it_back_to_the_g
     );
 }
 
+/// rust-only: `composer.tsx` marks the Approvals chip `data-live-guard="you"` whatever "Let Live use
+/// the open chat" says, so Aiden Live can never loosen approvals.
+#[test]
+fn aiden_live_never_opens_or_picks_approvals() {
+    let mut h = mount_approvals(
+        false,
+        WorkspaceApprovals { permission: Some("ask".to_owned()), approval_mode: Some(ApprovalMode::Ask) },
+        ApprovalMode::Ask,
+        true,
+    );
+    let guard_at = |h: &aiden_rune_test::Harness<FakeComposerHost>, (x, y): (f32, f32)| {
+        h.rt.element_at(x, y).and_then(|picked| aiden_feature_composer::picked_live_guard(&picked))
+    };
+    let input = h.by_key(COMPOSER_INPUT_KEY).expect("message box").center();
+    assert_eq!(guard_at(&h, input), None, "Live may use the open chat");
+    let chip = h.by_key(APPROVALS_TRIGGER_KEY).expect("approvals chip").center();
+    assert_eq!(guard_at(&h, chip), Some("you"));
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
+    h.settle();
+    let never = h.by_role("radio", "Approvals: Never ask").expect("Never ask option").center();
+    assert_eq!(guard_at(&h, never), Some("you"));
+}
+
 /// ts: choosing an approvals option from the keyboard keeps the menu open for the next choice
 #[test]
 fn choosing_an_approvals_option_from_the_keyboard_keeps_the_menu_open_for_the_next_choice() {

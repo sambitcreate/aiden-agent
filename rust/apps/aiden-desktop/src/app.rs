@@ -1461,6 +1461,7 @@ impl App {
         app.services.bot_computers.set_wake(app.services.wake.clone());
         app.services.bot_computers.share_key_store(Arc::clone(&app.services.provider_services.key_store));
         app.services.remote.configure_speech(crate::tts::remote_speech::create(&app));
+        app.services.remote.configure_read_aloud(app.tts.remote_read_aloud());
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
         crate::hosts::approval_rules::refresh_cache(&mut app);

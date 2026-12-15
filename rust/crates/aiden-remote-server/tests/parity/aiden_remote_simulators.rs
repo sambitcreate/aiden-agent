@@ -1607,7 +1607,7 @@ fn recording_ws_hub() -> RecordingHub {
 }
 
 /// Serves `router` over loopback HTTP with a `RunningServer` to stop.
-async fn serve_plain(router: Router) -> aiden_remote_server::server::RunningServer {
+pub async fn serve_plain(router: Router) -> aiden_remote_server::server::RunningServer {
     let dir = tempfile::tempdir().unwrap();
     let hostnames = vec!["localhost".to_owned()];
     let identity = aiden_remote_tls::load_or_create_tls_identity(&aiden_remote_tls::TlsIdentityOptions::new(

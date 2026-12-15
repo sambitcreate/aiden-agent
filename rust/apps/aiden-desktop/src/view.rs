@@ -874,6 +874,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for d in crate::git_review_ui::dialogs(s) {
         root = root.child(layer(d));
     }
+    // The composer's "Retry Gemini transcription?" question (`composer.tsx`).
+    if let Some(d) = crate::dictation::recorded_retry_dialog(s) {
+        root = root.child(layer(d));
+    }
     if let Some(d) = crate::chat_copy_export::fork_picker_dialog(s) {
         root = root.child(layer(d));
     }
@@ -927,7 +931,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(layer(overlay));
     }
     // NOTE Fix-H1-live: floating Live ribbon, setup dialog and Linux screen source picker.
-    for overlay in crate::live::overlays(s, &p, &t) {
+    // Only a showing Live surface follows the composer, so other screens don't redraw as it moves.
+    let composer = crate::live::shows_over_composer(s)
+        .then(|| {
+            cx.window_layout(aiden_feature_composer::COMPOSER_KEY)
+                .or_else(|| cx.window_layout(crate::peers::REMOTE_COMPOSER_KEY))
+        })
+        .flatten();
+    for overlay in crate::live::overlays(s, composer, &p, &t) {
         root = root.child(layer(overlay));
     }
     if let Some(t) = toasts(s) {
@@ -946,7 +957,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(controls);
     }
     // NOTE Review-H1-live-2: the user's own press or key takes the window back from Live.
-    crate::live::hear_user_input(root)
+    crate::live::hear_user_input(s, root)
 }
 
 /// NOTE R-git: Radix portals dialogs (z-50) and the toaster (z-70) to `<body>`, above every in-app

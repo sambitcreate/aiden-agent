@@ -24,115 +24,14 @@
     "kind": "integration",
     "milestone": "v0.2",
     "status": "ported",
-    "reason": "Every v0.3-or-earlier case ported: context pressure, new worktree, folder refusal, Continue in a new chat, the revision-28 inline-visual projection/revision, the inlineVisuals turn option, chat_message_sent (origin/peer/in_workspace; a paired Mac is a peer, a Bot is a Bot, a chat outside a real workspace is not in one), the outside-MCP-app create (`ChatCreateOptions.reportAnalytics` reaches the chat backend through `ChatBackend::create_with`), and a skill turn`s one `skill_used` registry event through `ChatAnalytics.skill`. Exclusions are v0.4/v0.5 only (child chats, Bots, visual viewer documents, recordings, spending limits).",
-    "excludedCases": [
-      {
-        "title": "retained Bot chat authorization is absent-by-default and fails closed",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "Bot policy narrowing between preflight and the lifecycle gate prevents the effect",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "ordinary workspace moves always reject Bot chats and preserve managed-home binding",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "Bot chat classification fails closed when its authoritative Bot is unavailable",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "visual documents open the projected HTML and native visuals with the images they show",
-        "milestone": "v0.5",
-        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
-      },
-      {
-        "title": "visual documents read a stored picture back from its file",
-        "milestone": "v0.5",
-        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
-      },
-      {
-        "title": "visual documents open a visual from a later message, past messages that cannot project it",
-        "milestone": "v0.5",
-        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
-      },
-      {
-        "title": "visual documents only open the visuals a message's capped projection lists",
-        "milestone": "v0.5",
-        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
-      },
-      {
-        "title": "visual documents refuse visuals the chat does not project and hosts without a viewer",
-        "milestone": "v0.5",
-        "reason": "Visual viewer documents are v0.5 (remote.md section 7 v0.5: 'visual viewer documents')."
-      },
-      {
-        "title": "a chat's browser recordings are read only by the id its own timeline names",
-        "milestone": "v0.5",
-        "reason": "Browser recordings and visual viewer documents are v0.5 (plan 5.2)."
-      },
-      {
-        "title": "a recording a still-running turn has shown can be played before the reply is saved",
-        "milestone": "v0.5",
-        "reason": "Browser recordings and visual viewer documents are v0.5 (plan 5.2)."
-      },
-      {
-        "title": "once Bots run in their durable session, a workspace-chat turn to a Bot is refused with an update hint",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "remote Bot turn rejects a provider-model override before durable append",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "remote Bot turn preflights protected runtime authority before reserving or consuming",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "a paused Bot's chat refuses a phone turn before anything is written, and the same request runs once it is resumed",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "a chat over its spending limit refuses a phone turn with the limit's line, and the same request runs once more is allowed",
-        "milestone": "v0.5",
-        "reason": "Remote spending limits are v0.5 (remote.md section 7 v0.5: 'webhooks, spending')."
-      },
-      {
-        "title": "a pause that lands while a phone turn is being admitted refuses it before anything is written",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan section 10 'Bots and Bot computers', 'Remote Bots routes'): Bot pause during admission needs the Bot pause store."
-      },
-      {
-        "title": "a chat a Bot's conversation starts records the Bot, and a lead chat's records the chat",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "a phone's message to a Bot counts as a Bot message, outside any workspace",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan 5.2): the phone loop serves no Bot chat, Bot turn, pause, authority or Bot usage case yet."
-      },
-      {
-        "title": "remote turns reject images for text-only models without consuming the attachment",
-        "milestone": "v0.5",
-        "reason": "Bots are v0.5 (plan section 10 v0.5 \"Bots and Bot computers ..., Remote Bots routes\"): the case runs a retained-authorized Bot chat whose companion image route comes from botTurnAuthorityPreflight. The regular-chat image refusal it shares is implemented in aiden-remote-server ChatService::start_turn (requires_image_input + supportsImages)."
-      }
-    ],
+    "reason": "Every v0.3-or-earlier case ported: context pressure, new worktree, folder refusal, Continue in a new chat, the revision-28 inline-visual projection/revision, the inlineVisuals turn option, chat_message_sent (origin/peer/in_workspace; a paired Mac is a peer, a Bot is a Bot, a chat outside a real workspace is not in one), the outside-MCP-app create (`ChatCreateOptions.reportAnalytics` reaches the chat backend through `ChatBackend::create_with`), and a skill turn`s one `skill_used` registry event through `ChatAnalytics.skill`. The v0.4 and v0.5 cases (child chats, Bots, visual viewer documents, recordings, spending limits) run on the real ChatService, but no app gives it its Bot ports yet (Wave H2B). Where TS also counts notifyChanged calls, the Rust service has no such callback, so those counts are not asserted.",
     "rust": [
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chats.rs",
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_chats_attachments.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_service.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_fork.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_v03.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_v03.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_v05.rs"
     ],
     "portedAgainst": {
       "commit": "fef272760",
@@ -184,33 +83,6 @@
       "commit": "bdb4b26c6",
       "sha256": "8d250aab5a30d03ab4cb41d3e517ebf24aeef344d79856468509b15abca038a5"
     },
-    "excludedCases": [
-      {
-        "title": "Bot fixture parsing tolerates response additions and rejects authority-shaping ambiguity",
-        "reason": "Bot contract fixtures arrive with Bots",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot capability catalogs allow the documented per-provider model bound",
-        "reason": "Bot contract fixtures arrive with Bots",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot policy mutations bind catalog and Bot-policy revisions without hiding drift",
-        "reason": "Bot contract fixtures arrive with Bots",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "canonical Bot operation fixtures preserve exact identities and applied mutations",
-        "reason": "Bot contract fixtures arrive with Bots",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "canonical revision-14 fixtures parse into explicit bounded contract views",
-        "milestone": "v0.5",
-        "reason": "Bot contract fixtures are v0.5: plan section 10 puts \"Remote Bots routes\" in v0.5 and remote.md line 549 lists Bots over Remote as v0.5; aiden-remote-proto covers the chat/server/stream DTOs only (remote.md line 535: \"not Bots, files, git, schedules, speech, simulators yet\")."
-      }
-    ],
     "reason": "31 of 32 cases ported against the real AidenIdempotencyLedger/executeAidenDurableOperation equivalents: scoping, replay, TTL/capacity/restart bounds, snapshot budgets (tight rejection, aggregate overflow), malformed-state restarts, registry bounds, replay-safe receipts and plan_expired pre-effect refusals. The canonical Chat case ports in aiden-remote-proto: parse_chat_projection_labelled now validates attachments (20 items, id grammar, safe names, mime/kind/size), message outcome (failed|cancelled, category/attempts/retryExhausted) and the generation timeline, bounds providerId/modelId, and parse_contract_core agrees the chat with the canonical Bot id. Remaining: canonical Bot and revision-14 fixtures (v0.5)."
   },
   {
@@ -300,23 +172,6 @@
       "commit": "bdb4b26c6",
       "sha256": "f326b3b4b788ea0233dcc1f0fd09653c76415c4ab242508a5ac6f071cc763992"
     },
-    "excludedCases": [
-      {
-        "title": "Bot inbox activity is batched and approval response authority stays device-owned",
-        "reason": "Bot chats, Bot inbox activity and Bot stop routes arrive with Bots",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "image prompts cannot be authorized through a truncated Remote summary",
-        "reason": "image-generation tool summaries (coding-tools summarizeToolCall) arrive with media",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "an older client's stream cancel stops a running Bot chat turn without the Bot stop route",
-        "reason": "Bot chats, Bot inbox activity and Bot stop routes arrive with Bots",
-        "milestone": "v0.5"
-      }
-    ],
     "reason": "34/34 v0.3-and-earlier cases ported: renderer-safe timeline forwarding, legacy timeline migration, the single-file journal split, capacity, run-input admission (7), the SSE drain/timeout/heartbeat/disconnect/retention/revocation/write-failure pump cases, lagging-cursor replay, snapshot reasons and the synthetic gap snapshot, the six-way aggregate-pressure settlement matrix, the host-side approval-details allowlist (`projectApprovalDetails`; subagent and scheduled-task kinds validated, hook proposals never retained), the phone projection (`projectPhoneStreamApproval`: details and reading dropped, canAllow false for a host-only kind), the revision-39 schedule card and revision-61/69 typed card with plain words, lead-chat input attribution, the 30-minute chat-audience prompt lifetime and the deny-only rules. aiden-remote-server/src/router.rs passes schedule:cards / approval:cards / approval:plain-words through `pending_approval_with` and `respond_approval_with`."
   }
 ]

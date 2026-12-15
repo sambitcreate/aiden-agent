@@ -321,7 +321,7 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/onboarding_lmstudio.rs"
     ],
-    "reason": "All three v0.1 cases ported (the keyed-provider case now runs through the real chooser -> Google -> API key dialog; the Gemini API key label comes from the built-in record). The Calendar tour case stays excluded at v0.3.",
+    "reason": "All three v0.1 cases ported (the keyed-provider case now runs through the real chooser -> Google -> API key dialog; the Gemini API key label comes from the built-in record). The Calendar tour case is excluded until the onboarding art is ported.",
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "a7fb985b39bc8a521e00272a4d70030fdee2483223b17b4d3b1451b0bb69e7ef"
@@ -329,8 +329,8 @@
     "excludedCases": [
       {
         "title": "the feature tour explains Calendar watches on supported desktop hosts",
-        "milestone": "v0.5",
-        "reason": "Connected-app watches are configured in a Bot profile (\"Choose the connected source in a Bot's Profile\"); plan §10 v0.5 Bots and media: \"Bots and Bot computers\"."
+        "milestone": "later",
+        "reason": "Review-H2B 2026-12-15: the case checks the tile's drawn art (\"Calendar · Team events\", \"Next 2 hours\"), and the code-drawn onboarding art is not ported (renderer/components/onboarding-feature-gallery.test.tsx). The tile's copy is covered by a Rust-only e2e in onboarding_lmstudio.rs."
       }
     ]
   },
@@ -372,31 +372,16 @@
     "kind": "e2e",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. The v0.2 case 'disabling Skills removes hidden instructions from the next provider request' runs end-to-end through the composer $ Skills picker, Settings > Skills and the desktop skill handoff/disabled-Skills projection. The other excluded cases are (Live audio, Voice & Speech text field, Context & Limits budgets and cache warming, Inline visuals, Bot messaging, Voice & Speech merged tabs, and settings search whose targets are all v0.2). S-final2: 'text fields rest on a fill and deepen it on focus without an accent edge' now runs end-to-end on the Voice & Speech \"Heard as\" field (features/voice dictionary input_shell: focus deepens the fill to control, border unchanged, no ring).",
+    "reason": "All 7 v0.1 cases run and pass end-to-end against the real desktop app in rust/apps/aiden-desktop/tests/e2e/settings_unification.rs (workspace paths with formatWorkspacePath/workspaceSecondaryLabel in aiden-shell, theme tiles, chat width on transcript + composer + jump layer, page fit at 1280/600/390, composer context usage meter, the 3 v0.1 chat-detail selects with M2 Open chat links in omitted, and page opens at top); rust/features/settings/tests/parity/settings_unification.rs retains feature/component checks without duplicate ts: tags. The v0.2 case 'disabling Skills removes hidden instructions from the next provider request' runs end-to-end through the composer $ Skills picker, Settings > Skills and the desktop skill handoff/disabled-Skills projection. Review-H2B 2026-12-15: Live audio, Bot messaging, the merged Voice & Speech tabs and the tab half of 'opens at the top' also run end-to-end. Only the settings-search case is excluded. S-final2: 'text fields rest on a fill and deepen it on focus without an accent edge' now runs end-to-end on the Voice & Speech \"Heard as\" field (features/voice dictionary input_shell: focus deepens the fill to control, border unchanged, no ring).",
     "rust": [
       "rust/features/settings/tests/parity/settings_unification.rs",
       "rust/apps/aiden-desktop/tests/e2e/settings_unification.rs"
     ],
     "excludedCases": [
       {
-        "title": "Live audio selectors keep long labels and chevrons inside their bounds",
-        "milestone": "v0.5",
-        "reason": "Live voice/audio is v0.5 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.5 Bots and media ... speech, Read Aloud, Live voice\")."
-      },
-      {
-        "title": "the Bot messaging switch persists through the real settings handler",
-        "milestone": "v0.5",
-        "reason": "Bots and Bot messaging are v0.5 per docs/plans/rust-rune-port-plan.md section 10 (\"v0.5 Bots and media: Bots and Bot computers\")."
-      },
-      {
         "title": "settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals",
         "milestone": "v0.5",
-        "reason": "Targets Voice & Speech (v0.3) and Bot messaging (v0.5) per docs/plans/rust-rune-port-plan.md section 10 (\"v0.3 capabilities ... voice and dictation\", \"v0.5 Bots and media: Bots and Bot computers\")."
-      },
-      {
-        "title": "a merged Settings page switches tabs in place and Back to app leaves in one step",
-        "milestone": "v0.5",
-        "reason": "Switches between the Voice, Text to Speech, and Aiden Live tabs; Text to Speech and Aiden Live are v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
+        "reason": "Review-H2B 2026-12-15: Appearance has no search anchor for its Links row (features/settings/src/appearance.rs). The Text to Speech tab and Bot messaging halves are covered by a Rust-only e2e, settings_search_opens_tts_tab_and_bot_messaging_on_approvals."
       }
     ],
     "portedAgainst": {

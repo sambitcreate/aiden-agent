@@ -1,137 +1,183 @@
-//! Device stream demuxer (AVCC + SEMU Annex-B), codec/SPS parser, HID keymap, hub URL builder,
-//! touch orientation remap, stream grant cache, foreground SSE parser, and event log / logcat.
-//! Port of `renderer/lib/device-stream.ts`, `device-grant.ts`, `device-foreground.ts`,
-//! `device-event-log.ts`, and `device-stream-mobile-fixture.test.ts`.
+//! The stream's wire formats: AVCC and SEMU video, HID and Android keys, hub URLs, and the touch
+//! remap. From `renderer/lib/device-stream.ts`; the connection itself is in `device_stream`.
 
-use std::collections::BTreeMap;
+use serde_json::json;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use crate::client::fold_duo::DuoPose;
+use crate::client::multitouch::{MultiTouchPhase, TouchPair, TouchPoint};
+use crate::shared::{DeviceOrientationValue, DeviceStreamGrant};
 
-use crate::shared::{DeviceStreamGrant, LOCAL_DEVICE_HOST_ID};
+/// The full screen configuration the helper reports (`DeviceScreenSize` in `device-stream.ts`):
+/// size, orientation and iPhone Duo hinge fields. Invalid optional fields are omitted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceScreen {
+    pub width: f64,
+    pub height: f64,
+    pub orientation: DeviceOrientationValue,
+    pub screen_id: Option<f64>,
+    pub supports_hinge_angle: Option<bool>,
+    pub supports_physical_orientation: Option<bool>,
+    pub hinge_angle: Option<f64>,
+    pub hinge_pose: Option<DuoPose>,
+    pub table_mode: Option<bool>,
+    pub table_mode_available: Option<bool>,
+}
+
+impl DeviceScreen {
+    pub fn new(width: f64, height: f64, orientation: DeviceOrientationValue) -> Self {
+        Self {
+            width,
+            height,
+            orientation,
+            screen_id: None,
+            supports_hinge_angle: None,
+            supports_physical_orientation: None,
+            hinge_angle: None,
+            hinge_pose: None,
+            table_mode: None,
+            table_mode_available: None,
+        }
+    }
+    pub fn supports_hinge_angle(&self) -> bool {
+        self.supports_hinge_angle == Some(true)
+    }
+    pub fn supports_physical_orientation(&self) -> bool {
+        self.supports_physical_orientation == Some(true)
+    }
+    pub fn is_cover(&self) -> bool {
+        self.screen_id == Some(1.0)
+    }
+}
 
 // ---------------------------------------------------------------------------
-// AVCC Demuxer & Codec String
+// AVCC demuxer and codec string (serve-sim)
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvccChunkKind {
+    /// The avcC decoder configuration record.
+    Description,
+    Keyframe,
+    Delta,
+    /// A JPEG shown until the first decoded frame.
+    Seed,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AvccPacket {
-    pub tag: u8,
+pub struct AvccChunk {
+    pub kind: AvccChunkKind,
     pub payload: Vec<u8>,
 }
 
-/// Framed envelope: `[tag: u8][length: u32 BE][payload: length bytes]`.
+/// Turns a fragmented AVCC byte stream into complete envelopes: a big-endian length, then that
+/// many bytes, of which the first is the tag. Unknown tags are skipped.
 #[derive(Debug, Default)]
 pub struct AvccDemuxer {
-    buf: Vec<u8>,
+    buffer: Vec<u8>,
 }
 
 impl AvccDemuxer {
-    pub fn new() -> Self {
-        Self { buf: Vec::new() }
-    }
-
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<AvccPacket> {
-        self.buf.extend_from_slice(chunk);
-        let mut out = Vec::new();
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<AvccChunk> {
+        self.buffer.extend_from_slice(bytes);
+        let mut chunks = Vec::new();
         let mut offset = 0;
-        while self.buf.len() - offset >= 5 {
-            let tag = self.buf[offset];
-            let len = u32::from_be_bytes([
-                self.buf[offset + 1],
-                self.buf[offset + 2],
-                self.buf[offset + 3],
-                self.buf[offset + 4],
-            ]) as usize;
-            if self.buf.len() - offset < 5 + len {
-                break;
+        while let Some((header, rest)) = self.buffer[offset..].split_first_chunk::<4>() {
+            let length = u32::from_be_bytes(*header) as usize;
+            let Some(frame) = rest.get(..length) else { break };
+            if let Some((tag, payload)) = frame.split_first()
+                && let Some(kind) = match tag {
+                    1 => Some(AvccChunkKind::Description),
+                    2 => Some(AvccChunkKind::Keyframe),
+                    3 => Some(AvccChunkKind::Delta),
+                    4 => Some(AvccChunkKind::Seed),
+                    _ => None,
+                }
+            {
+                chunks.push(AvccChunk { kind, payload: payload.to_vec() });
             }
-            let payload = self.buf[offset + 5..offset + 5 + len].to_vec();
-            offset += 5 + len;
-            // Known tags: 1=config/SPS, 2=frame, 3=screen-config, 4=audio
-            if matches!(tag, 1..=4) {
-                out.push(AvccPacket { tag, payload });
-            }
+            offset += 4 + length;
         }
-        if offset > 0 {
-            self.buf.drain(0..offset);
-        }
-        out
+        self.buffer.drain(..offset);
+        chunks
     }
 }
 
-/// Reads H.264 profile, constraints, and level from AVCC decoder configuration record or SPS bytes.
-pub fn avc_codec_string(bytes: &[u8]) -> Option<String> {
-    if bytes.len() < 4 {
-        return None;
+/// The WebCodecs `avc1.PPCCLL` string from an avcC record or an SPS NAL.
+pub fn avc_codec_string(bytes: &[u8]) -> String {
+    match bytes {
+        [_, profile, constraints, level, ..] => format!("avc1.{profile:02x}{constraints:02x}{level:02x}"),
+        _ => "avc1.42E01E".to_owned(),
     }
-    // AVCDecoderConfigurationRecord starts with configurationVersion == 1
-    let (profile, constraints, level) = (bytes[1], bytes[2], bytes[3]);
-    Some(format!("avc1.{profile:02x}{constraints:02x}{level:02x}"))
 }
 
 // ---------------------------------------------------------------------------
-// SEMU (serve-emu) Packet & Annex-B Scanner
+// SEMU packets and Annex-B access units (serve-emu)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SemuPacket {
-    pub pts_us: u64,
-    pub is_keyframe: bool,
-    pub annex_b: Vec<u8>,
+/// One serve-emu video message. The flags are `None` for an unframed one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemuPacket<'a> {
+    pub data: &'a [u8],
+    pub is_key: Option<bool>,
+    /// The presentation time in microseconds.
+    pub timestamp: Option<u64>,
 }
 
-/// Splits a `SEMU` framed payload (`"SEMU"` + 4B header len + JSON metadata + Annex-B)
-/// or passes unframed Annex-B bytes through unchanged.
-pub fn parse_semu_packet(data: &[u8]) -> SemuPacket {
-    if data.len() >= 8 && &data[0..4] == b"SEMU" {
-        let meta_len = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
-        if 8 + meta_len <= data.len() {
-            let meta = serde_json::from_slice::<Value>(&data[8..8 + meta_len]).ok();
-            let pts_us = meta.as_ref().and_then(|m| m.get("pts").and_then(Value::as_u64)).unwrap_or(0);
-            let is_keyframe = meta.as_ref().and_then(|m| m.get("keyframe").and_then(Value::as_bool)).unwrap_or(false);
-            return SemuPacket { pts_us, is_keyframe, annex_b: data[8 + meta_len..].to_vec() };
-        }
-    }
-    SemuPacket { pts_us: 0, is_keyframe: false, annex_b: data.to_vec() }
-}
+const SEMU_HEADER_BYTES: usize = 16;
+const SEMU_FLAG_KEY: u8 = 1;
+/// `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_PTS: u64 = (1 << 53) - 1;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccessUnitScan {
-    pub has_idr: bool,
-    pub codec: Option<String>,
-}
-
-/// Scans an Annex-B access unit for IDR (NAL type 5) and SPS (NAL type 7 -> codec string).
-pub fn scan_annex_b_access_unit(data: &[u8]) -> AccessUnitScan {
-    let mut has_idr = false;
-    let mut codec = None;
-    let mut i = 0;
-    while i + 4 <= data.len() {
-        let start_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            3
-        } else if i + 4 < data.len() && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1 {
-            4
-        } else {
-            i += 1;
-            continue;
+/// Splits a SEMU-framed message (magic, version 1, flags, two reserved bytes, a big-endian time)
+/// into metadata and the Annex-B payload. Unframed messages pass through.
+pub fn parse_semu_packet(bytes: &[u8]) -> SemuPacket<'_> {
+    if let Some((&[b'S', b'E', b'M', b'U', 1, flags, _, _, ref pts @ ..], data)) =
+        bytes.split_first_chunk::<SEMU_HEADER_BYTES>()
+        && !data.is_empty()
+    {
+        let pts = u64::from_be_bytes(*pts);
+        return SemuPacket {
+            data,
+            is_key: Some(flags & SEMU_FLAG_KEY != 0),
+            timestamp: (pts <= MAX_SAFE_PTS).then_some(pts),
         };
-        let nal_start = i + start_len;
-        if nal_start < data.len() {
-            let nal_type = data[nal_start] & 0x1f;
-            if nal_type == 5 {
-                has_idr = true;
-            } else if nal_type == 7 && nal_start + 4 <= data.len() {
-                codec = avc_codec_string(&data[nal_start..nal_start + 4]);
-            }
-        }
-        i = nal_start + 1;
     }
-    AccessUnitScan { has_idr, codec }
+    SemuPacket { data: bytes, is_key: None, timestamp: None }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessUnitScan<'a> {
+    pub is_key: bool,
+    /// From the first SPS to the end of the unit.
+    pub sps: Option<&'a [u8]>,
+}
+
+/// Walks an Annex-B access unit for its keyframe (IDR) flag and SPS bytes.
+pub fn scan_access_unit(unit: &[u8]) -> AccessUnitScan<'_> {
+    let mut scan = AccessUnitScan { is_key: false, sps: None };
+    let mut index = 0;
+    while index + 2 < unit.len() {
+        let code = match unit[index..] {
+            [0, 0, 1, ..] => 3,
+            [0, 0, 0, 1, ..] => 4,
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        let nal = &unit[index + code..];
+        match nal.first().map(|header| header & 0x1f) {
+            Some(7) if scan.sps.is_none() => scan.sps = Some(nal),
+            Some(5) => scan.is_key = true,
+            _ => {}
+        }
+        index += code + 1;
+    }
+    scan
 }
 
 // ---------------------------------------------------------------------------
-// HID Usage & Android Key Mapping
+// HID usages and Android keys
 // ---------------------------------------------------------------------------
 
 pub fn hid_usage_for_code(code: &str) -> Option<u16> {
@@ -188,39 +234,80 @@ pub fn hid_usage_for_code(code: &str) -> Option<u16> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AndroidKeyAction {
-    Text(String),
-    KeyCode(u32),
+/// Android keycodes for the keys that are not text.
+fn android_keycode(key: &str) -> Option<u32> {
+    Some(match key {
+        "ArrowUp" => 19,
+        "ArrowDown" => 20,
+        "ArrowLeft" => 21,
+        "ArrowRight" => 22,
+        "Tab" => 61,
+        "Enter" => 66,
+        "Backspace" => 67,
+        "Delete" => 112,
+        "Home" => 122,
+        "End" => 123,
+        "PageUp" => 92,
+        "PageDown" => 93,
+        _ => return None,
+    })
 }
 
-pub fn map_android_key(key: &str) -> Option<AndroidKeyAction> {
-    match key {
-        "Enter" => Some(AndroidKeyAction::KeyCode(66)),
-        "Backspace" => Some(AndroidKeyAction::KeyCode(67)),
-        "Escape" => Some(AndroidKeyAction::KeyCode(4)), // Back
-        "Tab" => Some(AndroidKeyAction::KeyCode(61)),
-        "ArrowUp" => Some(AndroidKeyAction::KeyCode(19)),
-        "ArrowDown" => Some(AndroidKeyAction::KeyCode(20)),
-        "ArrowLeft" => Some(AndroidKeyAction::KeyCode(21)),
-        "ArrowRight" => Some(AndroidKeyAction::KeyCode(22)),
-        s if s.chars().count() == 1 => Some(AndroidKeyAction::Text(s.to_string())),
-        _ => None,
-    }
+/// The serve-emu gesture for one key press: Escape is Back, editing and navigation keys are
+/// keycodes, printable characters are text. `shortcut` is Cmd or Ctrl held; shortcuts and bare
+/// modifiers send nothing. Releases send nothing either, so this is only for presses.
+pub fn android_key_message(key: &str, shortcut: bool) -> Option<String> {
+    let message = if key == "Escape" {
+        json!({ "type": "back" })
+    } else if let Some(keycode) = android_keycode(key) {
+        json!({ "type": "key", "keycode": keycode })
+    } else if key.chars().count() == 1 && !shortcut {
+        json!({ "type": "text", "text": key })
+    } else {
+        return None;
+    };
+    Some(message.to_string())
+}
+
+/// Two contacts as serve-emu gestures: one `touch` per finger, told apart by `pointerId`. The
+/// second finger lands after the first and lifts before it, as a real pinch does. serve-emu
+/// refuses coordinates outside 0..1, so they are clamped.
+pub fn android_multi_touch_messages(phase: MultiTouchPhase, [first, second]: TouchPair) -> [String; 2] {
+    let action = match phase {
+        MultiTouchPhase::Begin => "down",
+        MultiTouchPhase::Move => "move",
+        MultiTouchPhase::End => "up",
+    };
+    let touch = |(x, y): TouchPoint, pointer: u32| {
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        json!({ "type": "touch", "action": action, "x": x, "y": y, "pointerId": pointer }).to_string()
+    };
+    let (first, second) = (touch(first, 0), touch(second, 1));
+    if phase == MultiTouchPhase::End { [second, first] } else { [first, second] }
 }
 
 // ---------------------------------------------------------------------------
 // Hub URL Builder & Touch Orientation Remap
 // ---------------------------------------------------------------------------
 
+/// `deviceHubUrl`: a proxied hub URL with the grant token and host in its query.
 pub fn device_hub_url(grant: &DeviceStreamGrant, path: &str, host_id: &str, websocket: bool) -> String {
-    let origin = if websocket { grant.origin.replacen("http://", "ws://", 1) } else { grant.origin.clone() };
-    let sep = if path.contains('?') { '&' } else { '?' };
-    let mut url = format!("{origin}{path}{sep}t={}", grant.token);
-    if host_id != LOCAL_DEVICE_HOST_ID {
-        url.push_str(&format!("&host={host_id}"));
+    hub_url(&grant.origin, &grant.token, host_id, path, websocket)
+}
+
+pub(crate) fn hub_url(origin: &str, token: &str, host_id: &str, path: &str, websocket: bool) -> String {
+    let Ok(mut url) = url::Url::parse(origin).and_then(|origin| origin.join(path)) else {
+        return String::new();
+    };
+    if websocket {
+        let _unchanged = url.set_scheme("ws");
     }
-    url
+    let mut pairs: Vec<(String, String)> =
+        url.query_pairs().filter(|(key, _)| key != "t" && key != "host").map(|(k, v)| (k.into(), v.into())).collect();
+    pairs.push(("t".to_owned(), token.to_owned()));
+    pairs.push(("host".to_owned(), host_id.to_owned()));
+    url.query_pairs_mut().clear().extend_pairs(pairs);
+    url.to_string()
 }
 
 /// Remaps normalized display-space `(x, y)` into raw portrait framebuffer coordinates
@@ -232,181 +319,4 @@ pub fn remap_touch_to_raw_portrait(x: f64, y: f64, orientation_deg: i32) -> (f64
         270 => (y, 1.0 - x),
         _ => (x, y),
     }
-}
-
-// ---------------------------------------------------------------------------
-// Stream Grant Cache
-// ---------------------------------------------------------------------------
-
-pub struct DeviceGrantCache {
-    current: Option<DeviceStreamGrant>,
-    renew_margin_ms: i64,
-}
-
-impl DeviceGrantCache {
-    pub fn new(renew_margin_ms: i64) -> Self {
-        Self { current: None, renew_margin_ms }
-    }
-
-    pub fn get_or_mint<F>(&mut self, now_ms: i64, mut mint: F) -> Result<DeviceStreamGrant, String>
-    where
-        F: FnMut() -> Result<DeviceStreamGrant, String>,
-    {
-        if let Some(ref g) = self.current
-            && g.expires_at - now_ms > self.renew_margin_ms
-        {
-            return Ok(g.clone());
-        }
-        let fresh = mint()?;
-        self.current = Some(fresh.clone());
-        Ok(fresh)
-    }
-
-    pub fn invalidate(&mut self) {
-        self.current = None;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Foreground App SSE Parser
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForegroundEvent {
-    pub device_id: String,
-    pub bundle_id: Option<String>,
-}
-
-pub fn parse_foreground_event(data: &str) -> Option<ForegroundEvent> {
-    let val: Value = serde_json::from_str(data).ok()?;
-    let obj = val.as_object()?;
-    let device_id = obj.get("udid").or_else(|| obj.get("deviceId")).and_then(Value::as_str)?.to_string();
-    let bundle_id = obj
-        .get("bundleId")
-        .or_else(|| obj.get("foregroundApp"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    Some(ForegroundEvent { device_id, bundle_id })
-}
-
-#[derive(Debug, Default)]
-pub struct SseParser {
-    buf: String,
-    data_lines: Vec<String>,
-}
-
-impl SseParser {
-    pub fn push(&mut self, chunk: &str) -> Vec<String> {
-        self.buf.push_str(&chunk.replace("\r\n", "\n"));
-        let mut events = Vec::new();
-        while let Some(pos) = self.buf.find('\n') {
-            let line = self.buf[..pos].to_string();
-            self.buf.drain(..=pos);
-            if line.is_empty() {
-                if !self.data_lines.is_empty() {
-                    events.push(self.data_lines.join("\n"));
-                    self.data_lines.clear();
-                }
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                self.data_lines.push(rest.trim_start().to_string());
-            }
-        }
-        events
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Event Log & Android Threadtime Logcat Parser
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceEventEntry {
-    pub id: u64,
-    pub timestamp_ms: i64,
-    pub kind: String,
-    pub summary: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
-}
-
-pub struct DeviceEventLogBuffer {
-    max_entries: usize,
-    entries: BTreeMap<u64, DeviceEventEntry>,
-    cleared_up_to_id: u64,
-}
-
-impl DeviceEventLogBuffer {
-    pub fn new(max_entries: usize) -> Self {
-        Self { max_entries, entries: BTreeMap::new(), cleared_up_to_id: 0 }
-    }
-
-    pub fn ingest(&mut self, incoming: Vec<DeviceEventEntry>) {
-        for entry in incoming {
-            if entry.id <= self.cleared_up_to_id {
-                continue;
-            }
-            self.entries.insert(entry.id, entry);
-        }
-        while self.entries.len() > self.max_entries {
-            if let Some(&first_key) = self.entries.keys().next() {
-                self.entries.remove(&first_key);
-            }
-        }
-    }
-
-    pub fn clear(&mut self) {
-        if let Some(&max_id) = self.entries.keys().next_back() {
-            self.cleared_up_to_id = self.cleared_up_to_id.max(max_id);
-        }
-        self.entries.clear();
-    }
-
-    pub fn list(&self) -> Vec<DeviceEventEntry> {
-        self.entries.values().cloned().collect()
-    }
-
-    pub fn filter(&self, query: &str) -> Vec<DeviceEventEntry> {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return self.list();
-        }
-        self.entries
-            .values()
-            .filter(|e| e.summary.to_ascii_lowercase().contains(&q) || e.kind.to_ascii_lowercase().contains(&q))
-            .cloned()
-            .collect()
-    }
-
-    pub fn format_for_copy(&self) -> String {
-        self.entries.values().map(|e| format!("[{}] {}", e.kind, e.summary)).collect::<Vec<_>>().join("\n")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LogcatLine {
-    pub pid: u32,
-    pub tid: u32,
-    pub level: char,
-    pub tag: String,
-    pub message: String,
-}
-
-/// Parses an Android `logcat -v threadtime` line:
-/// `10-08 14:05:09.123  1234  5678 I ActivityManager: Displayed com.app/.Main`
-pub fn parse_threadtime_logcat_line(line: &str) -> Option<LogcatLine> {
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() < 6 {
-        return None;
-    }
-    let pid = parts[2].parse::<u32>().ok()?;
-    let tid = parts[3].parse::<u32>().ok()?;
-    let level = parts[4].chars().next()?;
-    let rest_idx = line.find(parts[5])?;
-    let rest = &line[rest_idx..];
-    let (tag, message) = rest.split_once(':')?;
-    Some(LogcatLine { pid, tid, level, tag: tag.trim().to_string(), message: message.trim().to_string() })
 }

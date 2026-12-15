@@ -1,0 +1,26 @@
+[package]
+name = "aiden-feature-bots-pages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bots Rune UI pages: Bot chat pane/header/mode/pause/places, activity, approvals, browser/computer tabs, watches, routines, health, interruptions, learning, memory, open work, peers, spending, wake-ups, and remote Bot chat view."
+
+[dependencies]
+rune.workspace = true
+rune-core.workspace = true
+aiden-ui.workspace = true
+aiden-icons.workspace = true
+aiden-theme.workspace = true
+aiden-core.workspace = true
+aiden-json.workspace = true
+aiden-bot-computers.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

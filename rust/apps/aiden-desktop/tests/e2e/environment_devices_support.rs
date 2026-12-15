@@ -91,6 +91,10 @@ pub struct FakeState {
     pub agent_log: Mutex<Option<std::path::PathBuf>>,
     /// The real `node` executable used to run the fake agent script.
     pub node_path: Mutex<Option<String>>,
+    /// The foldable emulator's current posture (`closed` or `opened`).
+    pub fold_posture: Mutex<String>,
+    /// While held, `simctl erase` waits: a real one takes seconds to minutes.
+    pub erase_gate: Mutex<()>,
 }
 
 /// One HTTP request the fake hub saw, as forwarded through the real loopback proxy.
@@ -162,6 +166,7 @@ impl FakeDeviceBackend {
         let hub = start_fake_hub();
         let state = Arc::new(FakeState {
             hub,
+            fold_posture: Mutex::new("opened".to_string()),
             simctl: Mutex::new(simctl_json(&[(IOS_UDID, IOS_NAME, true)])),
             avds: Mutex::new(String::new()),
             android_emulators: Mutex::new(serde_json::json!([])),
@@ -487,6 +492,9 @@ impl LocalDeviceHostPort for FakeHost {
         if args.iter().any(|a| a == "pbcopy") {
             *self.state.pasteboard.lock().unwrap() = options.stdin.clone().unwrap_or_default();
         }
+        if args.iter().any(|a| a == "erase") {
+            drop(self.state.erase_gate.lock().unwrap());
+        }
         self.run(command, args, options.timeout_ms)
     }
 
@@ -530,7 +538,7 @@ impl FakeFetch {
 impl DeviceFetchPort for FakeFetch {
     fn fetch(&self, method: &str, url: &str, body: Option<&[u8]>, _timeout_ms: u64) -> Result<FetchResponse, String> {
         let body_text = body.map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
-        self.state.hub_calls.lock().unwrap().push((method.to_string(), url.to_string(), body_text));
+        self.state.hub_calls.lock().unwrap().push((method.to_string(), url.to_string(), body_text.clone()));
         if url.ends_with("/api/devices") && method == "GET" {
             return Ok(self.json(
                 200,
@@ -568,15 +576,17 @@ impl DeviceFetchPort for FakeFetch {
         if url.contains("/helper/") && url.ends_with("/ax") {
             return Ok(self.json(
                 200,
-                serde_json::json!({
-                    "type": "Application",
-                    "AXLabel": "Settings",
-                    "frame": { "x": 0, "y": 0, "width": 400, "height": 800 },
-                    "children": [
-                        { "type": "Button", "AXLabel": "General", "AXUniqueId": "general", "frame": { "x": 40, "y": 200, "width": 320, "height": 40 } },
-                        { "type": "StaticText", "AXLabel": "Wi-Fi", "AXUniqueId": "wifi", "frame": { "x": 40, "y": 320, "width": 120, "height": 30 } }
-                    ]
-                }),
+                serde_json::json!([
+                    {
+                        "type": "Application",
+                        "AXLabel": "Settings",
+                        "frame": { "x": 0, "y": 0, "width": 400, "height": 800 },
+                        "children": [
+                            { "type": "Button", "AXLabel": "General", "AXUniqueId": "general", "frame": { "x": 40, "y": 200, "width": 320, "height": 40 } },
+                            { "type": "StaticText", "AXLabel": "Wi-Fi", "AXUniqueId": "wifi", "frame": { "x": 40, "y": 320, "width": 120, "height": 30 } }
+                        ]
+                    }
+                ]),
             ));
         }
         if url.contains("/event-log/events") {
@@ -588,11 +598,34 @@ impl DeviceFetchPort for FakeFetch {
             return Ok(self.json(
                 200,
                 serde_json::json!({
-                    "width": 1000,
-                    "height": 2000,
+                    "ok": true,
+                    "screen": { "width": 1000, "height": 2000 },
                     "nodes": [
-                        { "text": "Search", "class": "android.widget.EditText", "bounds": "[0,0][320,48]" }
+                        {
+                            "id": "1",
+                            "text": "Search",
+                            "className": "android.widget.EditText",
+                            "bounds": { "left": 0, "top": 0, "right": 320, "bottom": 48 }
+                        }
                     ]
+                }),
+            ));
+        }
+        if url.contains("/api/fold") {
+            if method == "POST"
+                && let Some(posture) = serde_json::from_str::<serde_json::Value>(&body_text)
+                    .ok()
+                    .and_then(|v| v.get("posture").and_then(serde_json::Value::as_str).map(str::to_owned))
+            {
+                *self.state.fold_posture.lock().unwrap() = posture;
+            }
+            let posture = self.state.fold_posture.lock().unwrap().clone();
+            let angle = if posture == "closed" { 0 } else { 180 };
+            return Ok(self.json(
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "fold": { "supported": true, "posture": posture, "hingeAngle": angle }
                 }),
             ));
         }
@@ -799,6 +832,11 @@ pub fn click_in_view(app: &mut aiden_e2e::AppHarness, key: &str) {
     if app.h.by_key(key).is_some_and(|node| !app.hittable(&node)) {
         let target = key.to_string();
         app.h.update(move |_, tx| tx.scroll_into_view(target));
+        app.pump();
+    }
+    if app.h.by_key(key).is_some_and(|node| !app.hittable(&node)) && key != "device-tools-drawer" {
+        let target = key.to_string();
+        app.h.update(move |_, tx| tx.scroll_into_view_in("device-tools-drawer", target));
         app.pump();
     }
     app.click_key(key);
@@ -1051,6 +1089,45 @@ fn handle_fake_hub_connection(mut stream: TcpStream, shared: &Arc<FakeHubShared>
         drop(stream.write_all(&[0, 0, 0, 5, 1, 1, 0xff, 0xff, 0xff]));
         drop(stream.flush());
         return;
+    }
+    if method == "GET"
+        && (raw_path == "/vendor/serve-sim/api/event-log/events"
+            || raw_path == "/vendor/serve-sim/appstate"
+            || raw_path == "/vendor/serve-emu/api/logcat")
+    {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+        if stream.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        let seed = match raw_path {
+            "/vendor/serve-sim/api/event-log/events" => concat!(
+                ": connected\n\n",
+                "data: {\"events\":[",
+                "{\"id\":1,\"timestamp\":\"2026-10-08T09:41:00.000Z\",\"kind\":\"button\",\"summary\":\"Button home\"},",
+                "{\"id\":2,\"timestamp\":\"2026-10-08T09:41:02.000Z\",\"kind\":\"touch\",\"summary\":\"Touch begin 0.50,0.50\"}",
+                "]}\n\n"
+            ),
+            "/vendor/serve-sim/appstate" => "data: {\"bundleId\":\"com.example.shop\",\"pid\":4321}\n\n",
+            _ => concat!(
+                "event: ready\ndata: {\"serial\":\"emulator-5554\"}\n\n",
+                "event: logs\ndata: {\"lines\":[",
+                "{\"line\":\"10-08 09:41:02.300  4321  4321 E Shop    : Cart failed to load\",",
+                "\"at\":\"2026-10-08T09:41:02.300Z\"}",
+                "],\"dropped\":0,\"totalDropped\":0,\"sourceDropped\":0}\n\n"
+            ),
+        };
+        if stream.write_all(seed.as_bytes()).is_err() || stream.flush().is_err() {
+            return;
+        }
+        loop {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            if stream.write_all(b": keep-alive\n\n").is_err() || stream.flush().is_err() {
+                return;
+            }
+            std::thread::park_timeout(Duration::from_millis(500));
+        }
     }
     drop(stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
 }

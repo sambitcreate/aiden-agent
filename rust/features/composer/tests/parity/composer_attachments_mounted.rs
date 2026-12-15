@@ -670,3 +670,32 @@ fn a_reopened_remote_chats_composer_gets_a_message_back_only_when_the_host_refus
         }
     }
 }
+
+/// ts: with Let Live use the open chat off, the composer and Send are the user's alone
+#[test]
+fn with_let_live_use_the_open_chat_off_the_composer_and_send_are_the_users_alone() {
+    let guard_of = |h: &aiden_rune_test::Harness<FakeComposerHost>, key: &str| -> Option<&'static str> {
+        let node = h.by_key(key).unwrap_or_else(|| panic!("expected element {key:?}"));
+        let (x, y) = node.center();
+        h.rt.element_at(x, y).and_then(|picked| aiden_feature_composer::picked_live_guard(&picked))
+    };
+
+    let mount_with = |chat_access: Option<bool>| {
+        let mut fake = FakeComposerHost::new();
+        fake.snap.chat_id = "live-chat".to_owned();
+        fake.snap.ready = true;
+        fake.snap.has_messages = true;
+        fake.live_chat_access = chat_access;
+        mount(fake)
+    };
+
+    let h = mount_with(Some(false));
+    assert_eq!(guard_of(&h, COMPOSER_INPUT_KEY), Some("you"));
+    assert_eq!(guard_of(&h, "composer-send"), Some("you"));
+
+    for chat_access in [Some(true), None] {
+        let h = mount_with(chat_access);
+        assert_eq!(guard_of(&h, COMPOSER_INPUT_KEY), None, "chat access {chat_access:?}");
+        assert_eq!(guard_of(&h, "composer-send"), None, "chat access {chat_access:?}");
+    }
+}

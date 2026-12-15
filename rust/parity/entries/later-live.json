@@ -5,7 +5,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-live/tests/parity/transcription_core.rs"
     ],
@@ -13,7 +13,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "6a268f8f6a8ec375c81135c328b5dd1638b82ab0f4a171297745868694273d4c"
     },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop's dictation never uses the module: cloud Gemini Live transcription isn't wired."
+    "reason": "Review-H2B 2026-12-15: composer and pill dictation run the real GeminiLiveTranscriptionSession through apps/aiden-desktop/src/live/transcription.rs (socket, startup/finalize/settle timers, owner loss), fed by dictation.rs while recording. Desktop e2e in voice_dictation.rs uses a fake Live socket and a loopback recording server, and covers fallback consent."
   },
   {
     "ts": "main/services/gemini-live/acceptance-evidence.test.ts",
@@ -44,7 +44,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "045152070a40add53f648f46030e53552bc7cbf4c36916f8257597862478f750"
     },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes on the Electron debugger (CDP) port, which Rune has no use for. The desktop's own port is live/app_control.rs; it supports press and text only, so scroll, select, key and toggle answer `unsupported`."
+    "reason": "Wave H2A 2026-12-15: Electron CDP-specific contract (webContents.debugger); Rune desktop has no CDP surface and uses the real Rune element tree for app control instead (Wave H2B). Every case passes on the ported module."
   },
   {
     "ts": "main/services/gemini-live/app-control/provider.test.ts",
@@ -67,7 +67,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-live/tests/parity/app_control_screen.rs"
     ],
@@ -75,7 +75,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "d4662008e7abfe681fc7c5ffe1056595907fd7fbe2925c20746441bee473c040"
     },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop never calls build_aiden_screen: live/app_control.rs lists a fixed set of controls instead of reading the window's accessibility tree."
+    "reason": "Review-H2B 2026-12-15: apps/aiden-desktop/src/live/app_control.rs builds the screen from the elements Rune drew (build_aiden_screen_from_elements) and refuses anything under one of the four Live guards (picked_any_live_guard), again at the moment of the action. Covered by desktop e2e in live_app_control.rs."
   },
   {
     "ts": "main/services/gemini-live/computer-use-bridge.test.ts",
@@ -83,7 +83,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-live/tests/parity/computer_use_bridge.rs"
     ],
@@ -91,7 +91,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "fecc8eaa4ccb84f99538001c494b5f1bc285050391e38af4db1e127d15b23b5c"
     },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop can't reach the bridge: live.rs passes prepare_computer_use: None, so Live has no Computer Use yet."
+    "reason": "Review-H2B 2026-12-15: apps/aiden-desktop/src/live/computer_use.rs gives out and redeems the one-use token, checks that Computer Use is on and ready before the token, the start and each action, and uses the app's own driver factory. Covered by desktop e2e in live_voice.rs (macOS, fake driver)."
   },
   {
     "ts": "main/services/gemini-live/display-capture-acceptance-core.test.ts",
@@ -107,7 +107,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "d19488c9b9efc69388df58274c41c8eed8f8d8cf1a0d45d550b81f1ab42042d7"
     },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the acceptance run that uses it (display-capture-acceptance.ts) has no Rust desktop entry point."
+    "reason": "Wave H2A 2026-12-15: parser/evaluator pass all cases; the runner (display-capture-acceptance.ts) is an Electron BrowserWindow + macOS system-picker harness with no Rune counterpart, so there is no Rust desktop entry point."
   },
   {
     "ts": "main/services/gemini-live/display-media-contract.test.ts",
@@ -123,7 +123,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "e35e39481f07f320b14d64c35a2a8c428c29e768be8ede55c71eaa9fa65a0ff3"
     },
-    "reason": "Review-H1-live-2 2026-12-15: every case passes, but no Rust app code uses the contract. The desktop offers one macOS source (the main display) and none on Linux."
+    "reason": "Wave H2A 2026-12-15: Electron session-handler contract (setDisplayMediaRequestHandler/permission handlers); Rune desktop captures through live/media.rs DisplayMediaStream and has no Electron session seam. Every case passes on the ported module."
   },
   {
     "ts": "main/services/gemini-live/display-source-picker.test.ts",

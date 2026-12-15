@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use aiden_devices::device_actions::DeviceCommandResult;
 use aiden_devices::device_runtime::{
     AgentDeviceReady, DeviceFetchPort, DeviceInputPort, DevicePeerService, DeviceProxyFactory, DeviceProxyHandle,
-    DeviceService, DeviceServicePorts, DeviceSshPort, FetchResponse, HostPortError, HostReady, LocalDeviceHostPort,
-    SharedSimulatorListing, parse_android_devices, parse_simctl_devices,
+    DeviceService, DeviceServicePorts, DeviceSshPort, FetchResponse, HostHealthListener, HostPortError, HostReady,
+    LocalDeviceHostPort, SharedSimulatorListing, parse_android_devices, parse_simctl_devices,
 };
 use aiden_devices::device_service::{classify_boot_failure, write_device_consent};
 use aiden_devices::device_tool_maintenance::{DeviceToolMaintenanceError, ToolMaintenancePolicy, ToolMaintenanceSpec};
@@ -119,6 +119,7 @@ fn land(queued: &mut Vec<(&'static str, MidCall)>, matches: impl Fn(&str) -> boo
 #[derive(Default)]
 struct HostState {
     mid_call: Vec<(&'static str, MidCall)>,
+    health: Option<HostHealthListener>,
     calls: Vec<String>,
     installs: Vec<bool>,
     commands: Vec<Vec<String>>,
@@ -241,6 +242,16 @@ impl LocalDeviceHostPort for FakeHost {
             }
         }
         Ok(DeviceCommandResult { stdout: String::new(), stderr: String::new(), code: 0 })
+    }
+    fn interrupt(&self) {
+        // The job that is running holds the state, as a real start holds the host's start lock; the
+        // interrupt does not wait for it.
+        if let Ok(mut state) = self.state.try_lock() {
+            state.calls.push("interrupt".to_string());
+        }
+    }
+    fn on_health(&self, listener: HostHealthListener) {
+        self.state.lock().unwrap().health = Some(listener);
     }
     fn stop_agent(&self) {
         self.state.lock().unwrap().calls.push("stopAgent".to_string());
@@ -869,19 +880,37 @@ fn revoking_agent_or_sharing_keeps_streaming() {
 /// ts: closing a simulator while it is still opening wins over the open
 #[test]
 fn closing_during_open_wins() {
-    with_service_plain(
-        Options { consent: Some(DeviceConsent { streaming: true, ..Default::default() }), ..Default::default() },
-        |h| {
-            h.service.refresh();
-            h.service.open("chat-1", LOCAL_DEVICE_HOST_ID, IPHONE_OLD, DeviceSessionOpenedBy::User).unwrap();
-            h.service.close("chat-1", LOCAL_DEVICE_HOST_ID, IPHONE_OLD, false).unwrap();
-            assert!(h.service.sessions_for_chat("chat-1").is_empty());
-            let reopened =
-                h.service.open("chat-1", LOCAL_DEVICE_HOST_ID, IPHONE_OLD, DeviceSessionOpenedBy::User).unwrap();
-            assert_eq!(reopened.device_id, IPHONE_OLD);
-            assert_eq!(h.service.sessions_for_chat("chat-1").len(), 1);
-        },
-    );
+    for close_chat in [false, true] {
+        with_service_plain(
+            Options { consent: Some(DeviceConsent { streaming: true, ..Default::default() }), ..Default::default() },
+            |h| {
+                h.service.refresh();
+                // The close lands while `/boot` holds the service job, as it does in the TS race.
+                let view = h.service.view();
+                h.hub.lock().unwrap().mid_call.push((
+                    "/boot",
+                    Box::new(move || {
+                        if close_chat {
+                            view.close_chat("chat-1");
+                        } else {
+                            view.close_session("chat-1", LOCAL_DEVICE_HOST_ID, IPHONE_OLD);
+                        }
+                    }),
+                ));
+                let refused = h
+                    .service
+                    .open("chat-1", LOCAL_DEVICE_HOST_ID, IPHONE_OLD, DeviceSessionOpenedBy::User)
+                    .unwrap_err();
+                assert!(refused.contains("closed while it was opening"), "{refused}");
+                assert!(h.service.sessions_for_chat("chat-1").is_empty());
+                // A fresh open after the close still works.
+                let reopened =
+                    h.service.open("chat-1", LOCAL_DEVICE_HOST_ID, IPHONE_OLD, DeviceSessionOpenedBy::User).unwrap();
+                assert_eq!(reopened.device_id, IPHONE_OLD);
+                assert_eq!(h.service.sessions_for_chat("chat-1").len(), 1);
+            },
+        );
+    }
 }
 
 /// ts: a hub that cannot recycle stream helpers still boots and attaches the simulator
@@ -2158,21 +2187,34 @@ fn paired_mac_avd_rename_validation() {
 /// ts: closing a paired Mac's simulator while it is still opening wins over the open
 #[test]
 fn closing_peer_simulator_during_open_wins() {
-    let mut listings = BTreeMap::new();
-    listings.insert("studio".to_string(), ready_listing());
-    with_service(
-        Options { consent: Some(DeviceConsent { streaming: true, ..Default::default() }), ..Default::default() },
-        Some(listings),
-        false,
-        |h| {
-            h.service.refresh_peers();
-            h.service.open("c", "studio", PEER_PHONE, DeviceSessionOpenedBy::User).unwrap();
-            h.service.close("c", "studio", PEER_PHONE, false).unwrap();
-            assert!(h.service.sessions_for_chat("c").is_empty());
-            h.service.open("c", "studio", PEER_PHONE, DeviceSessionOpenedBy::User).unwrap();
-            assert_eq!(h.service.sessions_for_chat("c").len(), 1);
-        },
-    );
+    for close_chat in [false, true] {
+        let mut listings = BTreeMap::new();
+        listings.insert("studio".to_string(), ready_listing());
+        with_service(
+            Options { consent: Some(DeviceConsent { streaming: true, ..Default::default() }), ..Default::default() },
+            Some(listings),
+            false,
+            |h| {
+                h.service.refresh_peers();
+                let view = h.service.view();
+                h.peer_state.as_ref().unwrap().lock().unwrap().mid_call.push((
+                    "open",
+                    Box::new(move || {
+                        if close_chat {
+                            view.close_chat("c");
+                        } else {
+                            view.close_session("c", "studio", PEER_PHONE);
+                        }
+                    }),
+                ));
+                let refused = h.service.open("c", "studio", PEER_PHONE, DeviceSessionOpenedBy::User).unwrap_err();
+                assert!(refused.contains("closed while it was opening"), "{refused}");
+                assert!(h.service.sessions_for_chat("c").is_empty());
+                h.service.open("c", "studio", PEER_PHONE, DeviceSessionOpenedBy::User).unwrap();
+                assert_eq!(h.service.sessions_for_chat("c").len(), 1);
+            },
+        );
+    }
 }
 
 /// ts: proxied streams to a paired Mac close when it stops being ready or streaming is revoked
@@ -2457,10 +2499,15 @@ fn the_view_turns_a_consent_off_before_the_service_gets_to_it() {
         service.grant_consent(DeviceConsentKind::MobileSharing).unwrap();
         assert!(view.sharing(true), "a later grant turns it back on");
 
+        // The origin of the running hub is readable without the service lock.
+        assert_eq!(view.hub_origin(false), Some("http://127.0.0.1:52000".to_string()));
+        assert!(view.hub_origin(true).is_some());
+
         view.begin_revoke(DeviceConsentKind::Streaming);
         let off = view.state().consent;
         assert_eq!(off, DeviceConsent::default(), "streaming off turns everything off");
         assert!(!view.sharing(false) && view.agent_shim_dir().is_none());
+        assert!(view.hub_origin(false).is_none() && view.hub_origin(true).is_none());
     });
 }
 
@@ -2484,4 +2531,65 @@ fn a_registered_services_view_is_found_while_a_job_holds_it() {
     std::thread::spawn(move || found.send(device_service_view(&reader).sharing(true)));
     assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(2)), Ok(false));
     drop(held);
+}
+
+/// Not in the TS suite, where a close is never behind another job: a session the view closed while the
+/// service works is gone from every state that work publishes.
+#[test]
+fn a_session_closed_while_the_service_works_is_not_published_again() {
+    let consent = DeviceConsent { streaming: true, ..Default::default() };
+    with_service_plain(Options { consent: Some(consent), ..Default::default() }, |h| {
+        h.service.refresh();
+        for chat in ["chat-1", "chat-2"] {
+            h.service.open(chat, LOCAL_DEVICE_HOST_ID, IPHONE, DeviceSessionOpenedBy::User).unwrap();
+        }
+        h.states.lock().unwrap().clear();
+        let view = h.service.view();
+        let close = Arc::clone(&view);
+        h.hub
+            .lock()
+            .unwrap()
+            .mid_call
+            .push(("/boot", Box::new(move || close.close_session("chat-1", LOCAL_DEVICE_HOST_ID, IPHONE))));
+        h.service.open("chat-2", LOCAL_DEVICE_HOST_ID, IPHONE_OLD, DeviceSessionOpenedBy::User).unwrap();
+        let chats = |state: &DeviceServiceState| state.sessions.iter().map(|s| s.chat_id.clone()).collect::<Vec<_>>();
+        let states = h.states.lock().unwrap().clone();
+        let closed = states.iter().position(|state| !chats(state).contains(&"chat-1".to_string()));
+        let closed = closed.expect("the close was announced");
+        assert!(states[closed..].iter().all(|state| !chats(state).contains(&"chat-1".to_string())));
+        assert_eq!(chats(&view.state()), ["chat-2", "chat-2"]);
+        assert!(h.service.sessions_for_chat("chat-1").is_empty());
+    });
+}
+
+/// Not in the TS suite: a hub restart shows without waiting for the service, and a switch turned off
+/// meanwhile wins over it.
+#[test]
+fn a_hub_restart_reaches_the_view_and_the_service() {
+    let consent = DeviceConsent { streaming: true, ..Default::default() };
+    with_service_plain(Options { consent: Some(consent), ..Default::default() }, |h| {
+        h.service.refresh();
+        let mut health = h.host.lock().unwrap().health.take().expect("the service listens");
+        let view = h.service.view();
+
+        health("restarting", None);
+        assert_eq!(view.state().host_status, DeviceHostStatus::Starting);
+        health("failed", Some("The hub would not start."));
+        let failed = view.state();
+        assert_eq!(failed.host_status, DeviceHostStatus::Error);
+        assert_eq!(failed.host_statuses[LOCAL_DEVICE_HOST_ID].detail.as_deref(), Some("The hub would not start."));
+        assert_eq!(h.service.load().host_status, DeviceHostStatus::Error);
+        health("ready", None);
+        assert_eq!(h.service.load().host_status, DeviceHostStatus::Ready);
+
+        let interrupts = h.host_calls("interrupt");
+        view.begin_revoke(DeviceConsentKind::Streaming);
+        assert_eq!(h.host_calls("interrupt"), interrupts + 1, "the hub is ended before the service is free");
+        assert_eq!(h.host_calls("stop"), 0);
+        health("restarting", None);
+        assert_ne!(view.state().host_status, DeviceHostStatus::Starting);
+        h.service.revoke_consent(DeviceConsentKind::Streaming).unwrap();
+        assert_eq!(h.host_calls("stop"), 1);
+        assert!(view.state().sessions.is_empty());
+    });
 }

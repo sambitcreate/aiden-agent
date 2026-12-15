@@ -100,6 +100,15 @@ fn chat_approval_surface_claims_shell_details_before_generic_approval_and_keeps_
     assert_eq!(button_names(&malformed, CARD_KEY), ["Deny"]);
 }
 
+/// rust-only: `approvalStatusText` names the helper, and says a malformed request is blocked.
+#[test]
+fn the_status_line_names_the_helper_and_says_a_malformed_request_is_blocked() {
+    let shell = render_card(shell_details(), Vec::new());
+    assert_eq!(subtree_texts(&shell, "approval-live-status"), ["Approval needed for Run checks"]);
+    let malformed = render_card(with_field(shell_details(), "shell", json!("/bin/bash -c")), Vec::new());
+    assert_eq!(subtree_texts(&malformed, "approval-live-status"), ["Invalid privileged approval blocked"]);
+}
+
 /// ts: run grant card states its whole-run scope and rejects malformed host claims
 #[test]
 fn run_grant_card_states_its_whole_run_scope_and_rejects_malformed_host_claims() {

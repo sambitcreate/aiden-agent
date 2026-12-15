@@ -7,16 +7,20 @@ publish.workspace = true
 description = "Simulators and devices: iOS/Android device actions, features, IPC, recording, SSH hosts, hub proxy, peer devices, stream/control/ax/duo/fold/3d-model cores."
 
 [dependencies]
+aiden-net-trust.workspace = true
+aiden-remote-tls.workspace = true
 base64.workspace = true
 image = { workspace = true, features = ["jpeg"] }
 icu_normalizer.workspace = true
 regex.workspace = true
 rustix.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
 uuid.workspace = true
+x509-parser.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

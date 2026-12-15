@@ -1,0 +1,28 @@
+[package]
+name = "aiden-feature-bots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bots Rune UI feature: Bot cards, avatar, home, sidebar, panel, create/delete flow, model picker, status, and access drafts."
+
+[dependencies]
+rune.workspace = true
+rune-core.workspace = true
+aiden-ui.workspace = true
+aiden-icons.workspace = true
+aiden-theme.workspace = true
+aiden-kernel.workspace = true
+aiden-core.workspace = true
+aiden-shared.workspace = true
+icu_normalizer.workspace = true
+aiden-json.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+aiden-rune-test.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

@@ -72,14 +72,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "e4e0bfe09bac29dfb117597d790aeaeb49fb40d9debebf8c20ddfb7a459a4311"
-    },
-    "excludedCases": [
-      {
-        "title": "the Bot computers tile shows only where a Bot can have its own macOS computer",
-        "reason": "Bot computers and their tour tile arrive with the Bots milestone",
-        "milestone": "v0.5"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/settings/about-settings.test.tsx",
@@ -125,34 +118,7 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "a7aed114fd70e8c11cc20d9e4c79e5f4b83bfadf28ad2211b5e47b6cd40e60b3"
-    },
-    "excludedCases": [
-      {
-        "title": "Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging",
-        "milestone": "v0.5",
-        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
-      },
-      {
-        "title": "a failed Bot messaging save puts the switch back",
-        "milestone": "v0.5",
-        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
-      },
-      {
-        "title": "opening Settings at Bot messaging scrolls its switch into view",
-        "milestone": "v0.5",
-        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
-      },
-      {
-        "title": "a jump to Bot messaging waits for the rules list above it to load before scrolling",
-        "milestone": "v0.5",
-        "reason": "Plan §10: v0.5 Bots and media ships Bots and Bot messaging"
-      },
-      {
-        "title": "the routines switch appears only for someone who had it on, and only turns off",
-        "milestone": "v0.5",
-        "reason": "Plan §10: v0.5 Bots and media ships Bots and legacy Bot routines"
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/components/settings/settings-design.test.tsx",

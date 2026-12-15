@@ -57,8 +57,15 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-handlers/tests/parity/bots_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "7aaa78340",
+      "sha256": "6dd2b062c6c726bbf17365cb5730b9f8c18245a265462493db87b87aec2cb641"
+    }
   },
   {
     "ts": "main/handlers/chat-create-params.test.ts",
@@ -1136,7 +1143,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/live/tests/parity/live_ribbon.rs"
     ],
@@ -1144,7 +1151,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "a95dfc85f6a1000f6dd9748471b228846cc41219f13724d1c9170304c0d59da6"
     },
-    "reason": "Review-H1-live-2 2026-12-15: the pill, captions, approval, confirm, take-over and all voice-ending cases are real. Not ported, with placeholder tests: the ••• menu and voice list (choices, save order, guard), dragging and edge clamping, the corner pill and composer avoidance, the Live shortcut and Esc, accent redraw, LiveRibbonWave and the LiveOutline glow."
+    "reason": "Review-H2B 2026-12-15: the ribbon, its animated wave, captions, saved offset and preferences, the outline while Live acts and the corner pill are mounted from apps/aiden-desktop/src/{live.rs,view.rs}, placed from the composer's measured box. Ribbon preferences, offset, Take over, Confirm and the outline are covered by desktop e2e in live_voice.rs."
   },
   {
     "ts": "renderer/components/assistant/live-screen-source-picker.test.tsx",
@@ -1206,7 +1213,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/devices/tests/parity/device_features.rs"
     ],
@@ -1214,7 +1221,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "fcda00d7c59599ab391beaeabea1b9b8db54291ef8d5f9224de4d598c500d487"
     },
-    "reason": "The desktop panel draws the AX overlay, pinch layer, filtered event log and erase offers; component parity still has 34 of 62 assertions ported."
+    "reason": "All 14 cases pass 1:1 on the real feature controls; aiden-desktop mounts DeviceFeatures in the typed drawer, sets ui.recordings, ui.ax_root, ui.ax_status and the foreground/event-log feeds, and dispatches every feature IPC channel through dispatch_device_feature_ipc."
   },
   {
     "ts": "renderer/components/device-mini-player.test.tsx",
@@ -1222,15 +1229,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/devices/tests/parity/device_mini_player.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "8a7924f82571829079493d899545c51fd5b73e5ddea8b23d6f4027f7e0a493ef"
-    },
-    "reason": "The floating player now shows the live frame and forwards touches with status Live; dragging, resizing, remembered layout and keyboard moving are missing."
+    }
   },
   {
     "ts": "renderer/components/environment-overview.test.tsx",
@@ -1286,7 +1292,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "6799ebafdb271d56a791082eaeac646de0572fb730932a9bb64de507539ffd0e"
     },
-    "reason": "Review-H1-live-2 2026-12-15: Rust has no guard attribute on real elements; the desktop guards a fixed control list (live/app_control.rs) that leaves out every other control. The portal, Bot access card, simulator erase and Confirm-answer cases check guard_attributes() only, not those surfaces."
+    "reason": "Review-H2B 2026-12-15: the guard helpers and the Live ribbon cases run on real views, and the desktop's app control now reads the guards from the real window. Still partial because the last two cases use stand-in markup: the Bot AccessRequestCard is not ported, and the device erase button (features/devices/src/features.rs feat-erase) carries no guard."
   },
   {
     "ts": "renderer/components/quick-view-cards.test.tsx",
@@ -1444,7 +1450,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "c713763400cf37a1cc443001b1e8efb8a59c9600e2fd9c38651656b1551cd86c"
     },
-    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 6 of 12 TS assertions are ported."
+    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
   },
   {
     "ts": "renderer/lib/device-3d/device-3d.test.ts",
@@ -1460,7 +1466,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "54b12e35a84038e68c850b0e00060e6971bcda14298ae2d637c532ddd4e029dd"
     },
-    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 25 of 86 TS assertions are ported."
+    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
   },
   {
     "ts": "renderer/lib/device-3d/duo-viewer.test.ts",
@@ -1469,14 +1475,14 @@
     "kind": "unit",
     "milestone": "v0.5",
     "status": "partial",
+    "reason": "All 19 cases pass 1:1 on the real DuoViewer controller and scenes with the injectable ViewerRuntime; the actual Rune/GPU ViewerRuntime adapter and desktop mounting are still awaited (Wave H2B).",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_duo_viewer.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "174a1d8ecb801eacabd326279b9164920e8a58a5ddac8aea6cc2877432695e82"
-    },
-    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 26 of 82 TS assertions are ported."
+    }
   },
   {
     "ts": "renderer/lib/device-3d/duo.test.ts",
@@ -1492,7 +1498,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "51f9bf15c2627cd24bac2386ae91d4ff4555fc952ec9be6f519af68f83ee666f"
     },
-    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 13 of 42 TS assertions are ported."
+    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
   },
   {
     "ts": "renderer/lib/device-ax.test.ts",
@@ -1500,7 +1506,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_ax.rs"
     ],
@@ -1508,7 +1514,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "0c9d8ffdf4177f109dbd23ad2b3bbd51551946a488dad88ccb62e13178dd6bb2"
     },
-    "reason": "AX frames are drawn over the live screen and hit-tested in the panel; rotation/vertical-screen remapping cases have no caller."
+    "reason": "All 10 cases pass 1:1 on the real parser and hit test; aiden-desktop reads DeviceService::ax_tree into ui.ax_root and ui.ax_status, again 2 s (iOS) or 3 s (Android) after each read on a local device and once per refresh on a paired Mac, and draws frames from displayed_ax_screen."
   },
   {
     "ts": "renderer/lib/device-clipboard.test.ts",
@@ -1516,7 +1522,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_clipboard.rs"
     ],
@@ -1524,7 +1530,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "65dd0068d8893dff062d762f20af5a3b33a3059fd40ec104f1237be4ff2716df"
     },
-    "reason": "The live viewer now opens the input socket, but Paste only sets the pasteboard and shows a hint; the Cmd+V HID sequence is not sent yet. 4 thin parity assertions."
+    "reason": "All 4 cases pass 1:1 on the real functions; aiden-desktop routes Paste/Copy through DeviceFeatures and, after PasteText on iOS, calls paste_host_clipboard_to_device to send the paced Cmd+V key events."
   },
   {
     "ts": "renderer/lib/device-controls.test.ts",
@@ -1532,7 +1538,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_controls.rs"
     ],
@@ -1540,7 +1546,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "857cdcc2757087c060e97799db89102706cc9d0b7fef317992da002989cc05a8"
     },
-    "reason": "The tools drawer never loads or changes device settings, so the control state has no production caller beyond its default."
+    "reason": "All 4 cases pass 1:1 on the real state machine; the connected drawer reads device settings and runs typed actions through the device IPC router, with Reread handled by finish_device_action."
   },
   {
     "ts": "renderer/lib/device-display-rotation.test.ts",
@@ -1548,7 +1554,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_display_rotation.rs"
     ],
@@ -1556,7 +1562,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "3febf42ee24cc034ae919b10b24fcc8bb7fbd4977c112e00ceeaf28ba7b01a45"
     },
-    "reason": "The live MJPEG viewer paints frames but does not rotate/remap input for device orientation."
+    "reason": "All 5 cases pass 1:1 on the real functions; the desktop stream sets ui.screen_orientation from device_display_rotation and the AX screen from displayed_ax_screen."
   },
   {
     "ts": "renderer/lib/device-duo-control.test.ts",
@@ -1572,7 +1578,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "890e55736a6ae1641062ab8cd78b116651e1b7bf5f60e3fac5092358449c97cb"
     },
-    "reason": "No live viewer in the Rust app yet: nothing reads the hub's MJPEG/AVCC stream or opens its input socket, so this module has no production caller. 20 of 34 TS assertions are ported."
+    "reason": "All cases pass 1:1 on the real DuoControl queue and posture rules; aiden-desktop now sends requests on the simulator input socket and applies 0x90 control replies, but ui.duo_screen is never populated (no 3D Duo viewer/screen-config feed), so the Duo controls stay hidden in the app."
   },
   {
     "ts": "renderer/lib/device-duo-stream.test.ts",
@@ -1588,7 +1594,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "9b2236d849b19fa8ae4a4eb6c3f440a3922f3dd1dba1cd7b24338d5a7e75d0f9"
     },
-    "reason": "No live viewer in the Rust app yet: nothing reads the hub's MJPEG/AVCC stream or opens its input socket, so this module has no production caller. 7 of 52 TS assertions are ported."
+    "reason": "All cases pass on the real client code over a real loopback runtime, but aiden-desktop still uses its own stream and never builds this client. Wave H2C: mount it with a decoding StreamRuntime."
   },
   {
     "ts": "renderer/lib/device-event-log.test.ts",
@@ -1596,7 +1602,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_event_log.rs"
     ],
@@ -1604,7 +1610,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "efa4985a03c67e7e280217830d26dcf9d502c0152123a50195d58e434ff3e1e5"
     },
-    "reason": "The panel shows the event snapshot with a text filter; it does not follow the SSE feed or keep a rolling buffer, and 21 of 46 TS assertions are ported."
+    "reason": "All 11 cases pass 1:1 on the real feed, parsers and buffer; aiden-desktop pumps DeviceEventFeed from device_event_feed_url for the iOS event log and Android logcat while the log is open."
   },
   {
     "ts": "renderer/lib/device-fold.test.ts",
@@ -1612,7 +1618,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_fold.rs"
     ],
@@ -1620,7 +1626,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "058798317b85c5962f159714931fec71d5263eae8651c94ae51717d6aa06274e"
     },
-    "reason": "Only the fold reply parser is reached; hinge dragging and stream state have no production caller, and 24 of 39 TS assertions are ported."
+    "reason": "All 8 cases pass 1:1 on the real AndroidFoldController and parser; aiden-desktop drives the controller for Android fold posture and offers the real Fold/Unfold controls."
   },
   {
     "ts": "renderer/lib/device-foreground.test.ts",
@@ -1628,7 +1634,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_foreground.rs"
     ],
@@ -1636,7 +1642,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "303fa606c2d3c970b70aa4d576f4a2906d65e8c1461e0b1689d879aa1d6f4e74"
     },
-    "reason": "The live viewer runs but the foreground-app poller has no caller; 5 of 11 TS assertions are ported."
+    "reason": "All 3 cases pass 1:1 on the real foreground feed; aiden-desktop pumps DeviceForegroundFeed from foreground_feed_url through the loopback proxy and stops it when the device tab is hidden or closed."
   },
   {
     "ts": "renderer/lib/device-grant.test.ts",
@@ -1644,7 +1650,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/lib_device_grant.rs"
     ],
@@ -1652,7 +1658,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "96ce8d84d4f1b6b7623eb2201b9d0c7d34873f95ddb02695cb3def7986d68269"
     },
-    "reason": "The viewer requests a fresh grant per connection from DeviceService; the DeviceGrantCache reuse path is not wired into the viewer."
+    "reason": "The case passes 1:1 on the real DeviceGrantCache; aiden-desktop shares one cache with acquire_viewer_grant for streams and feeds and invalidates it when the worker receives a 401/403 refusal."
   },
   {
     "ts": "renderer/lib/device-multitouch.test.ts",
@@ -1668,7 +1674,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "7ebea51ec887b2cc5c01789984dcf3cee4a692dcfe7fcec3168992d377ec2bb9"
     },
-    "reason": "Option-drag multi-touch now reaches the input socket from the viewer; 12 of 20 TS assertions are ported."
+    "reason": "All 5 cases pass 1:1 on the real gestures; Option-drag and the TrackpadPinch idle deadline are wired in the app (the deadline calls handle_trackpad_input_event and ends the touches), but Android still has no multi-touch transport (android_multi_touch_messages)."
   },
   {
     "ts": "renderer/lib/device-stream.test.ts",
@@ -1684,7 +1690,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "db9a4facb6362b3f99f5a9574a28a7b224eb4a1715bb368d1e19b962b033be9a"
     },
-    "reason": "The live viewer paints MJPEG through the proxy and opens the input socket with reconnect; AVCC/WebCodecs, Duo and screen rotation are not wired, and 58 of 134 TS assertions are ported."
+    "reason": "All cases pass on the real client code over a real loopback runtime, but aiden-desktop still uses its own stream and never builds this client. Wave H2C: mount it with a decoding StreamRuntime."
   },
   {
     "ts": "renderer/lib/dialog-enter.test.ts",
@@ -2294,7 +2300,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "61ec592927bf9aaa1787d9d2aca705089545239c4e24d1dc3281250dbe7000ea"
     },
-    "reason": "The Rust spec covers device tools, PATH pin, screenshot image, Ask approval, revoke and the floating/docked live player, but the UI keeps one generic Device tab instead of a per-device named tab."
+    "reason": "The Rust spec covers device tools, PATH pin, screenshot image, Ask approval, revoke and the floating/docked live player; per-device tabs now exist, but the Rust e2e does not assert the device-named tab selection or that the closed device's tab disappears."
   },
   {
     "ts": "tests/e2e/environment-devices-android.spec.ts",
@@ -2310,7 +2316,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "3c9bc64153aab22ce7f06cd6e4e777b49e13972173f3670629191d1b1e339af0"
     },
-    "reason": "The Devices tab now opens and the iOS stream works; the Android H.264 live stream, touch/key gestures, fold UI, emulator settings and adb logs are not implemented."
+    "reason": "The Rust spec covers the Android picker, Back input, real fold controls, screenshots, AX overlay, logcat SSE, paste and erase; the Android H.264 live video stream, touch/key gestures and emulator settings remain unmodeled."
   },
   {
     "ts": "tests/e2e/environment-devices-features.spec.ts",
@@ -2326,7 +2332,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "f177297ec217d066c4aa5bbe056014ec94b7154d2702597962e6f2ba9f465069"
     },
-    "reason": "The Rust spec covers Live MJPEG, save dialog, Option-drag multi-touch, AX overlay/hover, filtered event log and erase/boot offer; the visibilitychange SSE close/resubscribe and Screenshot options menu checks are not modeled."
+    "reason": "The Rust spec covers Live MJPEG, screenshot options/save dialog, Option-drag multi-touch, AX overlay/hover, filtered event-log SSE, paste/copy and erase confirmation/boot offer; pinch input, recording UI and visibilitychange SSE close/resubscribe are not modeled."
   },
   {
     "ts": "tests/e2e/environment-devices-stream.spec.ts",
@@ -2342,7 +2348,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "a64bf112fe136f05251498b1fd6334efec244a20ee1782bb1daf840ab646c0ce"
     },
-    "reason": "The Rust spec covers MJPEG painting through the proxy, touches, input reconnect, screenshot, drawer, shutdown cancel, floating live touch and dock/Escape; per-device tab rename/context menu, drag-snap remembered layout and the 3D toggle state are missing."
+    "reason": "The Rust spec covers MJPEG through the proxy, touches, input reconnect, screenshot, drawer focus/close, shutdown cancel, floating live touch/dock/Escape and close/delete cleanup; per-device tab rename/context menu, drag-snap remembered layout and the 3D toggle state are missing."
   },
   {
     "ts": "tests/e2e/environment-devices-tab.spec.ts",
@@ -2388,14 +2394,14 @@
         "reason": "Rendered on the onboarding feature gallery tile, which ports with the later row renderer/components/onboarding-feature-gallery.test.tsx."
       },
       {
-        "title": "the feature tour ${botComputers ? \"introduces\" : \"leaves out\"} Bot computers on ${host}",
-        "milestone": "v0.5",
-        "reason": "Bot computers are a v0.5 capability (plan section 10), shown on the later onboarding feature gallery."
-      },
-      {
         "title": "feature tour explains image and classifier disclosure on rendered cards",
         "milestone": "later",
         "reason": "Rendered on the onboarding feature gallery tiles, which port with the later row renderer/components/onboarding-feature-gallery.test.tsx."
+      },
+      {
+        "title": "the feature tour ${botComputers ? \"introduces\" : \"leaves out\"} Bot computers on ${host}",
+        "milestone": "later",
+        "reason": "Review-H2B 2026-12-15: the case checks the tile's drawn art (Take over control, the Bot's pointer), and the code-drawn onboarding art is not ported (renderer/components/onboarding-feature-gallery.test.tsx). Which hosts list the tile, and its copy, are covered by a Rust-only e2e in guided_setup.rs."
       }
     ],
     "rust": [

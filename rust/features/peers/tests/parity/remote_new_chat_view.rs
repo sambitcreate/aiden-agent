@@ -3,6 +3,9 @@
 use std::collections::BTreeSet;
 
 use aiden_feature_peers::peer_project_clone_dialog::remote_folder_list;
+use aiden_feature_peers::remote_bots_section::{
+    RemoteBotLine, RemoteBotLineKind, RemoteBotSeen, remote_bot_groups_matching, remote_bot_line, remote_bots_section,
+};
 use aiden_feature_peers::remote_new_chat_view::{
     RemoteNewChatHandlers, RemoteNewChatViewSnapshot, SCRATCH_PROJECT, remote_new_chat_view,
 };
@@ -11,7 +14,7 @@ use aiden_peer::hosts::host_resources::{
     HostBrowserEntry, HostBrowserLocation, HostBrowserPage, HostBrowserRoot, HostModel, HostModelCatalog,
     HostModelChoice, HostModelDefaults, HostModelProvider,
 };
-use aiden_peer::hosts::new_chat_targets::{NewChatMachine, RemoteProjectChoice};
+use aiden_peer::hosts::new_chat_targets::{NewChatMachine, RemoteBotChoice, RemoteBotGroup, RemoteProjectChoice};
 use aiden_peer::hosts::remote_new_chat::{HostFolderPlace, RemoteNewChatSnapshot, RemoteNewChatUnresolved};
 use aiden_peer::hosts::sidebar_remote_groups::SidebarHost;
 use aiden_rune_test::Harness;
@@ -173,6 +176,7 @@ fn the_model_chip_shows_the_host_providers_logo_as_this_macs_own_model_chip_does
     snap.model = Some(HostModelChoice { provider_id: "zai-coding-cn".into(), model_id: "glm-5.3".into() });
     let h = mount_pane(snap);
     assert!(h.by_role("button", "Model on Studio: GLM 5.3").is_some());
+    assert!(h.by_key("remote-new-model-provider-zai-coding-cn").is_some(), "the chip draws the provider's logo");
 }
 
 /// ts: the new chat's composer sits on the column once, and the header chip names the Mac
@@ -357,4 +361,235 @@ fn the_folder_browser_lists_a_hosts_shared_roots_then_a_folders_subfolders_with_
     );
     h_empty.settle();
     assert!(all_text(&h_empty).contains("Studio hasn't shared any folders with this computer."));
+}
+
+fn remote_bot(id: &str, name: &str, purpose: Option<&str>) -> RemoteBotChoice {
+    RemoteBotChoice {
+        id: id.into(),
+        name: name.into(),
+        purpose: purpose.map(str::to_owned),
+        avatar: None,
+        working: false,
+        needs_you: false,
+        status: None,
+        preview: None,
+        last_reply_at: None,
+        photo: None,
+        summarized: false,
+    }
+}
+
+struct BotsSectionState {
+    groups: Vec<RemoteBotGroup>,
+    opening: Option<String>,
+}
+
+fn bots_section_view(s: &BotsSectionState, _: &mut Cx<BotsSectionState>) -> El {
+    let (p, t, _) = kit();
+    let seen = RemoteBotSeen::default();
+    let face = |_: &NewChatMachine, bot: &RemoteBotChoice| rune::el().key(format!("face-{}", bot.id));
+    remote_bots_section::<BotsSectionState>(
+        &s.groups,
+        s.opening.as_deref(),
+        None,
+        &seen,
+        &face,
+        |_, _, _, _| {},
+        &p,
+        &t,
+    )
+    .unwrap_or_else(|| rune::el().key("empty"))
+}
+
+fn mount_bots_section(groups: Vec<RemoteBotGroup>, opening: Option<&str>) -> Harness<BotsSectionState> {
+    let mut h = Harness::mount(
+        BotsSectionState { groups, opening: opening.map(str::to_owned) },
+        bots_section_view,
+        (600.0, 400.0),
+        false,
+    );
+    h.settle();
+    h
+}
+
+fn is_busy<S: 'static>(h: &Harness<S>, key: &str) -> bool {
+    let suffix = format!("/{key}");
+    let tree = h.rt.accessibility_tree();
+    tree.nodes
+        .iter()
+        .find(|(_, n)| n.author_id().is_some_and(|a| a == key || a.ends_with(&suffix)))
+        .is_some_and(|(_, n)| n.is_busy())
+}
+
+/// `button.textContent`: every text shown inside the button whose accessible name is `label`.
+fn button_text_content<S: 'static>(h: &Harness<S>, label: &str) -> String {
+    let all = h.elements();
+    let Some(root) = all.iter().position(|e| e.role == "button" && e.label.as_deref() == Some(label)) else {
+        return String::new();
+    };
+    (0..all.len())
+        .filter(|&i| {
+            let mut current = i;
+            loop {
+                if current == root {
+                    return true;
+                }
+                match all[current].parent {
+                    Some(parent) => current = parent,
+                    None => return false,
+                }
+            }
+        })
+        .filter_map(|i| all[i].text.clone())
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn bot_groups() -> Vec<RemoteBotGroup> {
+    vec![
+        RemoteBotGroup {
+            host: studio(),
+            bots: vec![
+                remote_bot("bot-1", "Reviewer", Some("Reviews pull requests")),
+                remote_bot("bot-2", "Scribe", None),
+            ],
+        },
+        RemoteBotGroup { host: laptop(), bots: vec![remote_bot("bot-3", "Planner", None)] },
+    ]
+}
+
+/// ts: Bots on paired Macs are grouped by Mac, and a Mac that cannot open them says why
+#[test]
+fn bots_on_paired_macs_are_grouped_by_mac_and_a_mac_that_cannot_open_them_says_why() {
+    let h = mount_bots_section(bot_groups(), None);
+    let txt = all_text(&h);
+    assert!(txt.contains("On Studio"), "got: {txt}");
+    // The description is the Bot's instructions in its own words, not a line to show.
+    assert!(!txt.contains("Reviews pull requests"), "got: {txt}");
+    assert!(txt.contains("On Laptop"), "got: {txt}");
+    assert!(txt.contains("Laptop is offline."), "got: {txt}");
+    let reviewer = h.by_role("button", "Reviewer, on Studio").expect("Reviewer row");
+    assert!(reviewer.info.focusable, "got: {txt}");
+    assert!(h.by_role("button", "Planner, on Laptop").is_some(), "got: {txt}");
+    assert!(states(&h, "button", "Planner, on Laptop").iter().any(|s| s == "disabled"));
+    assert!(!h.by_role("button", "Planner, on Laptop").unwrap().info.focusable);
+
+    let opening = mount_bots_section(bot_groups(), Some("host-b/bot-1"));
+    assert!(is_busy(&opening, "remote-bot-row-host-b/bot-1"));
+    assert!(
+        opening.by_role("button", "Reviewer, on Studio").unwrap().info.focusable,
+        "the opening row keeps its focus"
+    );
+    assert!(opening.by_role("button", "Scribe, on Studio").unwrap().info.focusable, "the other rows stay reachable");
+
+    let empty = mount_bots_section(vec![], None);
+    assert!(all_text(&empty).is_empty());
+    assert!(empty.all_by_role("button").is_empty());
+}
+
+/// ts: a paired Mac's paused, interrupted or model-less Bot says so, never its purpose
+#[test]
+fn a_paired_macs_paused_interrupted_or_model_less_bot_says_so_never_its_purpose() {
+    let mut reviewer = remote_bot("bot-1", "Reviewer", Some("Reviews pull requests"));
+    reviewer.status = Some("paused".into());
+    let mut scribe = remote_bot("bot-2", "Scribe", Some("Takes notes"));
+    scribe.status = Some("interrupted".into());
+    let mut planner = remote_bot("bot-3", "Planner", Some("Plans the week"));
+    planner.working = true;
+    let mut drafter = remote_bot("bot-4", "Drafter", Some("Drafts replies"));
+    drafter.status = Some("needs_model".into());
+    let h = mount_bots_section(
+        vec![RemoteBotGroup { host: studio(), bots: vec![reviewer, scribe, planner, drafter] }],
+        None,
+    );
+    assert!(button_text_content(&h, "Reviewer, on Studio, paused").contains("Paused"));
+    assert!(button_text_content(&h, "Scribe, on Studio, interrupted").contains("Interrupted — tap to resume"));
+    assert!(button_text_content(&h, "Planner, on Studio, working").contains("Thinking…"));
+    assert!(button_text_content(&h, "Drafter, on Studio, needs an AI model").contains("Needs an AI model"));
+    let txt = all_text(&h);
+    for purpose in ["Reviews pull requests", "Takes notes", "Plans the week", "Drafts replies"] {
+        assert!(!txt.contains(purpose), "got: {txt}");
+    }
+    // A paused Bot's chat still opens.
+    assert!(h.by_role("button", "Reviewer, on Studio, paused").unwrap().info.focusable);
+}
+
+/// ts: search in the Bots sidebar narrows paired Macs' Bots too, and hides a Mac with no match
+#[test]
+fn search_in_the_bots_sidebar_narrows_paired_macs_bots_too_and_hides_a_mac_with_no_match() {
+    let groups = bot_groups();
+    let searched = mount_bots_section(remote_bot_groups_matching(&groups, "pull requests"), None);
+    assert!(searched.by_role("button", "Reviewer, on Studio").is_some());
+    assert!(searched.by_role("button", "Scribe, on Studio").is_none());
+    assert!(!all_text(&searched).contains("On Laptop"));
+    let none = mount_bots_section(remote_bot_groups_matching(&groups, "zebra"), None);
+    assert!(all_text(&none).is_empty());
+    assert!(none.all_by_role("button").is_empty());
+}
+
+/// ts: a paired Mac's Bot's last message is its line only when nothing more pressing is
+#[test]
+fn a_paired_macs_bots_last_message_is_its_line_only_when_nothing_more_pressing_is() {
+    let mut bot = remote_bot("b1", "Scout", None);
+    bot.preview = Some("Flights are cheaper on Tuesday".into());
+    assert_eq!(
+        remote_bot_line(&bot),
+        Some(RemoteBotLine {
+            kind: RemoteBotLineKind::Preview,
+            text: "Flights are cheaper on Tuesday".into(),
+            spoken: "Flights are cheaper on Tuesday".into(),
+        })
+    );
+    let mut paused = bot.clone();
+    paused.status = Some("paused".into());
+    assert_eq!(remote_bot_line(&paused).map(|line| line.kind), Some(RemoteBotLineKind::Status));
+    let mut working = bot.clone();
+    working.working = true;
+    assert_eq!(remote_bot_line(&working).map(|line| line.kind), Some(RemoteBotLineKind::Working));
+    let mut needing = working.clone();
+    needing.needs_you = true;
+    assert_eq!(remote_bot_line(&needing).map(|line| line.kind), Some(RemoteBotLineKind::Waiting));
+    let quiet = remote_bot("b2", "Quiet", None);
+    assert_eq!(remote_bot_line(&quiet), None);
+}
+
+/// ts: a paired Mac that lists no Bots for a reason says it under its name, until the person searches
+#[test]
+fn a_paired_mac_that_lists_no_bots_for_a_reason_says_it_under_its_name_until_the_person_searches() {
+    let groups = vec![RemoteBotGroup {
+        host: NewChatMachine {
+            host: SidebarHost {
+                id: "host-c".into(),
+                label: "Laptop".into(),
+                availability: HostAvailability::Offline,
+                blocked_reason: None,
+            },
+            disabled_reason: Some("To use Laptop's Bots here, pair this Mac with it again.".into()),
+        },
+        bots: vec![],
+    }];
+    let shown = |query: &str| mount_bots_section(remote_bot_groups_matching(&groups, query), None);
+    let view = shown("");
+    let txt = all_text(&view);
+    assert!(txt.contains("On Laptop"), "got: {txt}");
+    assert!(txt.contains("pair this Mac with it again"), "got: {txt}");
+    let searched = shown("planner");
+    assert!(all_text(&searched).is_empty());
+    assert!(searched.all_by_role("button").is_empty());
+}
+
+/// rust-only: a row draws the Bot's own face unless its chat is opening, and its last message is
+/// the row's description, not its role.
+#[test]
+fn a_paired_macs_bot_row_draws_its_face_and_describes_its_last_message() {
+    let mut bot = remote_bot("bot-1", "Reviewer", Some("Reviews pull requests"));
+    bot.avatar = Some(aiden_json::json!({ "version": 1, "shape": "orb", "color": "sky" }));
+    bot.preview = Some("Two reviews left".into());
+    let groups = vec![RemoteBotGroup { host: studio(), bots: vec![bot] }];
+    let h = mount_bots_section(groups.clone(), None);
+    assert!(h.by_key("face-bot-1").is_some());
+    let row = h.by_role("button", "Reviewer, on Studio").expect("row");
+    assert_eq!(row.info.description.as_deref(), Some("Two reviews left"));
+    let opening = mount_bots_section(groups, Some("host-b/bot-1"));
+    assert!(opening.by_key("face-bot-1").is_none());
 }

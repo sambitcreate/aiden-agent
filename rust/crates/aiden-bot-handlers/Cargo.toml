@@ -1,0 +1,36 @@
+[package]
+name = "aiden-bot-handlers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Desktop IPC/command handlers for Bots: access, allowed, browser, bubbles, connector watches, event routines, files, handoffs, health, issues, live, memory, open work, params, pause, peers, pending changes, plans, questions, renderer errors, routine models, rules, and platform contracts."
+
+[dependencies]
+aiden-bot-routine-events.workspace = true
+aiden-bot-runtime.workspace = true
+aiden-bots.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-profile.workspace = true
+aiden-remote-host.workspace = true
+aiden-shared.workspace = true
+aiden-telegram.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+aiden-chats.workspace = true
+aiden-composer-core.workspace = true
+pretty_assertions.workspace = true
+tempfile.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

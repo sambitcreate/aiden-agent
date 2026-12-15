@@ -891,6 +891,14 @@ pub fn choose<H: SettingsHost>(host: &mut H, which: OpenSelect, value: &str) {
     }
 }
 
+/// The key of the marker that scrolls to the Links row, while Settings is open at the `links`
+/// anchor and the row is mounted. Each request has its own key, so a new jump scrolls again.
+pub(crate) fn links_anchor_key<H: SettingsHost>(host: &H) -> Option<String> {
+    let ui = host.settings_ui();
+    let request = (ui.section == aiden_settings_core::SettingsSection::Links).then_some(ui.anchor).flatten()?;
+    host.browser_link_opening().is_some().then(|| format!("appearance-links-anchor-{request}"))
+}
+
 fn select_field<H: SettingsHost + 'static>(
     host: &H,
     which: OpenSelect,
@@ -920,6 +928,17 @@ fn select_field<H: SettingsHost + 'static>(
     let trigger =
         if which == OpenSelect::InlineVisuals { trigger.w(176.0).min_w(0.0).shrink() } else { trigger.w_full() };
     let mut control = row().w_full().justify_end().child(trigger);
+    if which == OpenSelect::BrowserLinkOpening {
+        let reduced = look.m.reduced;
+        control = control.children(links_anchor_key(host).map(|anchor_key| {
+            el().key(anchor_key).size(0.0, 0.0).a11y_hidden().on_mount(move |_: &mut H, tx: &mut Tx| {
+                if reduced {
+                    tx.instant();
+                }
+                tx.scroll_center(BROWSER_LINK_OPENING_KEY);
+            })
+        }));
+    }
     if is_open {
         let entries: Vec<MenuEntry> = select_options(which)
             .into_iter()

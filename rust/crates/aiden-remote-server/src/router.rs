@@ -25,7 +25,9 @@ use aiden_remote_proto::{Capability, ErrorCode};
 use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 
-use crate::chats::{self, ChatService};
+use futures_util::FutureExt as _;
+
+use crate::chats::{self, ChatAccess, ChatMutationGuard, ChatService, Classification, RetainedBotChatRequest};
 use crate::devices::{self, Credentials, Device, Devices, HostSupport};
 use crate::http::{
     self, Negotiation, Reply, ReplyBody, endpoint_unavailable, error_reply, idempotency_key, invalid, is_safe_id,
@@ -256,10 +258,14 @@ pub struct RouterExtensions {
     pub workspace_artifacts: Option<Arc<crate::workspace_artifacts::AidenRemoteWorkspaceArtifactService>>,
     /// Remote on-device speech (`/speech*`).
     pub speech: Option<Arc<crate::speech::AidenRemoteSpeechServiceCore>>,
+    /// Remote Read Aloud playback (`/read-aloud`, `/chats/:id/read-aloud*`).
+    pub read_aloud: Option<Arc<dyn crate::read_aloud::RemoteReadAloudHost>>,
     /// Simulator sharing (`/simulators*`, `/simulators/hub/*`).
     pub simulators: Option<Arc<dyn crate::simulators::AidenRemoteSimulatorRelay>>,
     /// Live voice calls from paired phones (`/live*`).
     pub live_voice: Option<Arc<aiden_live::remote_live_voice::AidenRemoteLiveVoiceService>>,
+    /// Remote Bots & Spending ports (`/bots*`, `/bot-presets`, `/spending/bots`, `/chats/:id/spending*`).
+    pub bots: crate::bots::RemoteBotsExtensions,
     /// Optional observer invoked for every incoming request (test telemetry).
     pub on_request: Option<OnRequestFn>,
 }
@@ -308,6 +314,42 @@ pub struct Router {
 
 pub use crate::features::{ServerFeatureSupport, server_features};
 
+/// The opt-in grants in `/server` advertisement order, which is wire-visible
+/// (`OPT_IN_CAPABILITY_GROUPS`).
+const OPT_IN_CAPABILITIES: [Capability; 31] = [
+    Capability::BotCards,
+    Capability::BotActivity,
+    Capability::BotMessaging,
+    Capability::BotAllowed,
+    Capability::BotPlans,
+    Capability::BotAccessRequests,
+    Capability::BotHandoffs,
+    Capability::BotHandoffNotes,
+    Capability::BotHandoffOnMac,
+    Capability::BotImages,
+    Capability::BotRoutineModels,
+    Capability::BotPeers,
+    Capability::BotNeedsYou,
+    Capability::BotLastActive,
+    Capability::BotMemoryText,
+    Capability::BotOpenWork,
+    Capability::BotWatches,
+    Capability::BotIssues,
+    Capability::ScheduleCards,
+    Capability::ApprovalCards,
+    Capability::ApprovalPlainWords,
+    Capability::ApprovalsSettings,
+    Capability::BotSettingsChanges,
+    Capability::BotSuggestions,
+    Capability::BotTemplates,
+    Capability::ChatJobs,
+    Capability::AttachmentsRaw,
+    Capability::ChatNewWorktree,
+    Capability::ChatContinueInNewChat,
+    Capability::StreamSnapshotReasons,
+    Capability::ChatAgentSlider,
+];
+
 /// The feature support this router's own surfaces imply.
 fn support_from_deps(deps: &RouterDeps) -> ServerFeatureSupport {
     let Some(chats) = deps.chats.as_ref() else {
@@ -324,6 +366,8 @@ fn support_from_deps(deps: &RouterDeps) -> ServerFeatureSupport {
         skills: chats.supports_skills(),
         messages_window: true,
         visuals: true,
+        visual_viewer: chats.supports_visual_viewer(),
+        browser_recordings: chats.supports_browser_recordings(),
         fork: chats.supports_forks(),
         fork_summary: chats.supports_fork_summaries(),
         context_pressure: chats.supports_context_pressure(),
@@ -331,19 +375,20 @@ fn support_from_deps(deps: &RouterDeps) -> ServerFeatureSupport {
     }
 }
 
-struct Ctx {
+/// What one request has established so far.
+pub(crate) struct Ctx {
     request_id: String,
-    route: RouteLabel,
+    pub(crate) route: RouteLabel,
     device_suffix: Option<String>,
     authorization: Option<devices::Authorization>,
 }
 
-fn header_value<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+pub(crate) fn header_value<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
     request.headers.get(name)
 }
 
 /// `requiredHeader(request, "if-match" | "idempotency-key")`: one printable value, 1–128 bytes.
-fn required_header(request: &Request, name: &str) -> HostResult<String> {
+pub(crate) fn required_header(request: &Request, name: &str) -> HostResult<String> {
     let label = if name == "if-match" { "If-Match" } else { "Idempotency-Key" };
     match header_value(request, name) {
         Some(value) if (1..=128).contains(&value.len()) && value.bytes().all(|b| (0x21..=0x7e).contains(&b)) => {
@@ -373,7 +418,7 @@ fn parse_mark_read(body: &Value) -> HostResult<Option<String>> {
 }
 
 /// `writeAttachmentContent`: the image, its content security policy, and a hash ETag.
-fn attachment_reply(content: &chats::AttachmentContent, if_none_match: Option<&str>) -> Reply {
+pub(crate) fn attachment_reply(content: &chats::AttachmentContent, if_none_match: Option<&str>) -> Reply {
     let etag = content.sha256.as_ref().map(|sha256| format!("\"{sha256}\""));
     let mut headers = http::response_headers(&content.mime_type);
     headers.push(("content-security-policy".into(), "default-src 'none'; sandbox".into()));
@@ -453,7 +498,7 @@ fn decode_uri_component(value: &str) -> Option<String> {
 /// its name in `Aiden-Attachment-Name`, turned into the same envelope so the upload service
 /// validates both alike. Returns `(body, raw)`; a raw upload needs `attachments:raw`, which the
 /// caller checks once the device is known.
-async fn read_attachment_upload_body(request: &mut Request) -> HostResult<(Value, bool)> {
+pub(crate) async fn read_attachment_upload_body(request: &mut Request) -> HostResult<(Value, bool)> {
     const MAX_IMAGE_BYTES: usize = aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES as usize;
     const MAX_ENCODED_ATTACHMENT_NAME: usize = 2_048;
     let content_type = header_value(request, "content-type").unwrap_or_default().to_ascii_lowercase();
@@ -513,7 +558,7 @@ fn health_detail_query(query: &str) -> HostResult<bool> {
     }
 }
 
-fn strict_query_params(query: &str, allowed: &[&str], message: &str) -> HostResult<Vec<(String, String)>> {
+pub(crate) fn strict_query_params(query: &str, allowed: &[&str], message: &str) -> HostResult<Vec<(String, String)>> {
     let params = url_search_params(query);
     for (key, _) in &params {
         if !allowed.contains(&key.as_str()) || params.iter().filter(|(k, _)| k == key).count() != 1 {
@@ -771,8 +816,6 @@ fn unavailable_resource(resource: &str) -> HostError {
     }
 }
 
-/// `requireChatAccess(chats, device, chatId, access, resource)`. No Bot chat is reachable on a
-/// v0.1 host: retained Bot authority is not wired, so a Bot chat reads as unavailable.
 /// `parseAidenRemoteQuestionRespondRequest`: the structural shape only; answer semantics are
 /// checked against the stored prompt before the questionnaire settles.
 fn question_respond_request(value: &Value) -> HostResult<()> {
@@ -831,19 +874,61 @@ fn question_respond_request(value: &Value) -> HostResult<()> {
     Ok(())
 }
 
-fn require_chat_access(chats: &ChatService, chat_id: &str, resource: &str) -> HostResult<()> {
-    match chats.classify(chat_id) {
-        Ok(classification) if classification.bot_id.is_none() => Ok(()),
-        _ => Err(unavailable_resource(resource)),
+/// `requireChatAccess(chats, device, chatId, access, resource)`: the chat is one this host serves,
+/// and a Bot's chat also needs the device's Bot grants and the main-owned Bot policy. Failures
+/// never say which of these refused.
+pub(crate) async fn require_chat_access(
+    chats: &ChatService,
+    device: &Device,
+    chat_id: &str,
+    access: ChatAccess,
+    resource: &str,
+) -> HostResult<Classification> {
+    let classification = chats.classify(chat_id).map_err(|_| unavailable_resource(resource))?;
+    if let Some(bot_id) = &classification.bot_id {
+        let granted =
+            device.has(Capability::BotRead) && (access == ChatAccess::Read || device.has(Capability::BotWrite));
+        let request = RetainedBotChatRequest {
+            device_id: device.id.clone(),
+            chat_id: chat_id.to_owned(),
+            bot_id: bot_id.clone(),
+            access,
+            // A desktop controller reading host-wide sees Bot chats as the host owner does.
+            // Writes and every other caller keep the device audience.
+            host_owner: access == ChatAccess::Read && device.has(Capability::HostEvents),
+        };
+        if !granted || !chats.authorize_retained_bot_chat(request).await {
+            return Err(unavailable_resource(resource));
+        }
     }
+    Ok(classification)
 }
 
-/// `runChatMutation`'s access check inside a run control: chat classification with write intent.
-fn run_chat_access(chats: Arc<ChatService>, resource: &'static str) -> aiden_remote_host::host_runs::RunChatAccess {
+/// `runChatMutation`'s admission: write access, then (for a Bot's chat) the Bot's mutation lane
+/// and the same checks again inside it. The effect runs while the returned guard lives. Read the
+/// request body before this: a stalled upload must not hold a Bot's lane.
+pub(crate) async fn begin_chat_mutation(
+    chats: &ChatService,
+    device: &Device,
+    chat_id: &str,
+    resource: &str,
+) -> HostResult<ChatMutationGuard> {
+    let expected = require_chat_access(chats, device, chat_id, ChatAccess::Write, resource).await?;
+    chats.begin_mutation(&device.id, chat_id, &expected).await.map_err(|_| unavailable_resource(resource))
+}
+
+/// A run control's chat access check: write intent, on the run's chat.
+fn run_chat_access(
+    chats: Arc<ChatService>,
+    device: &Device,
+    resource: &'static str,
+) -> aiden_remote_host::host_runs::RunChatAccess {
+    let device = device.clone();
     Arc::new(move |chat_id: &str| {
-        let chats = Arc::clone(&chats);
-        let chat_id = chat_id.to_owned();
-        Box::pin(async move { require_chat_access(&chats, &chat_id, resource) })
+        let (chats, device, chat_id) = (Arc::clone(&chats), device.clone(), chat_id.to_owned());
+        Box::pin(async move {
+            require_chat_access(&chats, &device, &chat_id, ChatAccess::Write, resource).await.map(|_| ())
+        })
     })
 }
 
@@ -1036,6 +1121,11 @@ fn label_param_ok(label: RouteLabel, name: &str, value: &str) -> bool {
             } else {
                 is_workspace_id(value)
             }
+        }
+        // Visual ids may be twice as long as every other identifier.
+        RouteLabel::ChatVisualDocument if name == "visualId" => {
+            (1..=256).contains(&value.len())
+                && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
         }
         _ => is_safe_id(value),
     }
@@ -1298,6 +1388,14 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         .map_err(|_| HostError::service(ErrorCode::InternalError, "The simulator request could not be completed.", 500))
 }
 
+/// Node's `upgrade` event: an `Upgrade` header that `Connection` names.
+fn is_upgrade(headers: &http::HeaderPairs) -> bool {
+    headers.get("upgrade").is_some()
+        && headers
+            .get("connection")
+            .is_some_and(|value| value.split(',').any(|token| token.trim().eq_ignore_ascii_case("upgrade")))
+}
+
 impl Router {
     /// A router over `deps`.
     pub fn new(deps: RouterDeps) -> Self {
@@ -1369,6 +1467,11 @@ impl Router {
         &self.deps
     }
 
+    /// The optional surfaces.
+    pub(crate) fn extensions(&self) -> &RouterExtensions {
+        &self.extensions
+    }
+
     fn support(&self) -> HostSupport {
         HostSupport {
             stream_replay: self.deps.streams.is_some() && self.deps.chats.is_some(),
@@ -1393,10 +1496,23 @@ impl Router {
         support.peer_routes |= self.extensions.peer_routes.is_some();
         // TS `speech: Boolean(dependencies.speech)`: gzip speech uploads only where `/speech` is served.
         support.speech |= self.extensions.speech.is_some();
+        // TS `readAloud: Boolean(dependencies.readAloud)`: `tts-v1` only where Read Aloud is served.
+        support.read_aloud |= self.extensions.read_aloud.is_some();
         // TS `mobileSimulators: Boolean(dependencies.simulators?.host("mobile"))`.
         support.mobile_simulators |=
             self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(true));
         support.app_controls_enabled |= self.extensions.app_controls.is_some() && self.extensions.app_controls_enabled;
+        let bots = &self.extensions.bots;
+        support.bot_delete |= bots.bots.as_ref().is_some_and(|b| b.supports_delete());
+        support.bot_presets |= bots.sessions.as_ref().is_some_and(|s| s.supports_presets());
+        support.bot_sessions |= bots.sessions.is_some();
+        support.bot_activity |= self.bot_activity_wired();
+        support.bot_attachments |= bots.sessions.as_ref().is_some_and(|s| s.supports_attachments());
+        support.bot_memory |= bots.sessions.as_ref().is_some_and(|s| s.supports_memory());
+        support.bot_routines |= bots.sessions.as_ref().is_some_and(|s| s.supports_routines());
+        support.bot_proactive |= bots.sessions.as_ref().is_some_and(|s| s.supports_proactive());
+        support.bot_connection_requests |= bots.sessions.as_ref().is_some_and(|s| s.supports_connection_requests());
+        support.spending |= bots.spending.is_some();
         support
     }
 
@@ -1408,27 +1524,20 @@ impl Router {
             .copied()
             .filter(|c| self.extensions.all_legacy_capabilities || support.serves_legacy(*c))
             .collect();
-        if device.accepts_bot && support.bots {
+        let bots = &self.extensions.bots;
+        if device.accepts_bot && (support.bots || bots.bots.is_some() || bots.sessions.is_some()) {
             out.extend_from_slice(aiden_remote_proto::tokens::BOT_CAPABILITIES);
         }
-        out.extend(self.wired_card_opt_ins());
-        out.extend(self.extensions.opt_ins.iter().copied());
-        out.extend(support.opt_ins());
-        if let Some(chats) = self.deps.chats.as_ref() {
-            if chats.supports_continue_in_new_chat() {
-                out.push(Capability::ChatContinueInNewChat);
-            }
-            if chats.supports_agent_slider() {
-                out.push(Capability::ChatAgentSlider);
-            }
-            if chats.supports_new_worktrees() {
-                out.push(Capability::ChatNewWorktree);
-            }
-            if self.extensions.background_jobs.is_some() {
-                out.push(Capability::ChatJobs);
-            }
-            // Revision 50: raw picture uploads, while chat uploads are served (`rawUploadsWired`).
-            out.push(Capability::AttachmentsRaw);
+        out.extend(
+            OPT_IN_CAPABILITIES
+                .iter()
+                .copied()
+                .filter(|capability| !devices::is_bot_opt_in(*capability) || device.accepts_bot)
+                .filter(|capability| self.opt_in_served(*capability)),
+        );
+        // Live voice is a phone's call to this computer; paired computers have their own Live.
+        if self.extensions.live_voice.is_some() && !device.is_desktop() {
+            out.push(Capability::LiveVoice);
         }
         if device.accepts_progress {
             out.extend(support.progress());
@@ -1473,10 +1582,6 @@ impl Router {
         } else if self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(true)) {
             out.push(Capability::SimulatorsMobile);
         }
-        // Live voice is a phone's call to this computer; paired computers have their own Live.
-        if self.extensions.live_voice.is_some() && !device.is_desktop() {
-            out.push(Capability::LiveVoice);
-        }
         // A host may describe the same wired surface through two seams; each grant is offered once.
         let mut seen = std::collections::HashSet::new();
         out.retain(|capability| seen.insert(*capability));
@@ -1518,32 +1623,60 @@ impl Router {
         }
     }
 
-    /// The display opt-ins that ride on approvals, offered while approvals are served (TS
-    /// `scheduleCardsWired` / `approvalCardsWired`: stream approvals or phone run approvals).
-    /// Revision 39 `schedule:cards`, revision 61 `approval:cards`, revision 69
-    /// `approval:plain-words`; none of them ever changes `canAllow`.
-    fn wired_card_opt_ins(&self) -> Vec<Capability> {
-        if self.deps.streams.is_some() || self.extensions.host_runs.is_some() {
-            vec![Capability::ScheduleCards, Capability::ApprovalCards, Capability::ApprovalPlainWords]
-        } else {
-            Vec::new()
+    /// Whether the opt-in's group is `wired` on this host (`OPT_IN_CAPABILITY_GROUPS`).
+    fn opt_in_served(&self, capability: Capability) -> bool {
+        if self.extensions.opt_ins.contains(&capability) || self.support().opt_ins().contains(&capability) {
+            return true;
+        }
+        let bots = &self.extensions.bots;
+        let registry = |wired: fn(&dyn crate::bots::RemoteBotsHost) -> bool| {
+            bots.bots.as_ref().is_some_and(|bots| wired(bots.as_ref()))
+        };
+        let sessions = |wired: fn(&dyn crate::bots::RemoteBotSessionHost) -> bool| {
+            bots.sessions.as_ref().is_some_and(|sessions| wired(sessions.as_ref()))
+        };
+        let chats = |wired: fn(&ChatService) -> bool| self.deps.chats.as_ref().is_some_and(|chats| wired(chats));
+        let approvals = self.deps.streams.is_some() || self.extensions.host_runs.is_some();
+        match capability {
+            Capability::BotCards | Capability::BotMemoryText => bots.sessions.is_some(),
+            Capability::BotActivity => self.bot_activity_wired(),
+            Capability::BotMessaging => registry(|bots| bots.supports_bot_messaging()),
+            Capability::BotAllowed => bots.allowed.is_some(),
+            Capability::BotPlans => sessions(|s| s.supports_plans()),
+            Capability::BotAccessRequests => sessions(|s| s.supports_access_requests()),
+            Capability::BotHandoffs | Capability::BotHandoffNotes | Capability::BotHandoffOnMac => {
+                sessions(|s| s.supports_handoffs())
+            }
+            Capability::BotImages => sessions(|s| s.supports_images()),
+            Capability::BotRoutineModels => bots.routine_models.is_some(),
+            Capability::BotPeers => self.bot_peers_wired(),
+            Capability::BotNeedsYou => bots.needs_you.is_some() && bots.bots.is_some(),
+            Capability::BotLastActive => bots.recency.is_some() && bots.bots.is_some(),
+            Capability::BotOpenWork => bots.open_work.is_some(),
+            Capability::BotWatches => bots.watches.is_some(),
+            Capability::BotIssues => sessions(|s| s.supports_issues()),
+            Capability::BotSettingsChanges => sessions(|s| s.supports_settings_changes()),
+            Capability::BotSuggestions => sessions(|s| s.supports_suggestions()),
+            Capability::BotTemplates => sessions(|s| s.supports_templates()),
+            // Revision 39: a display opt-in for any device type; it never changes `canAllow`.
+            Capability::ScheduleCards => approvals,
+            // Revisions 61 and 69: typed cards also ride on Bot approvals.
+            Capability::ApprovalCards | Capability::ApprovalPlainWords => approvals || bots.sessions.is_some(),
+            Capability::ApprovalsSettings => self.extensions.approval_settings.is_some(),
+            Capability::ChatJobs => self.extensions.background_jobs.is_some(),
+            // Revision 50: raw picture uploads ride the chat and Bot upload routes.
+            Capability::AttachmentsRaw => self.deps.chats.is_some() || sessions(|s| s.supports_attachments()),
+            Capability::ChatNewWorktree => chats(ChatService::supports_new_worktrees),
+            Capability::ChatContinueInNewChat => chats(ChatService::supports_continue_in_new_chat),
+            Capability::ChatAgentSlider => chats(ChatService::supports_agent_slider),
+            _ => false,
         }
     }
 
     /// Whether a capability is served by the v0.3 extensions (or a core verb).
     fn extension_serves(&self, capability: Capability) -> bool {
-        self.wired_card_opt_ins().contains(&capability)
+        self.opt_in_served(capability)
             || self.extensions.progress.contains(&capability)
-            || self.extensions.opt_ins.contains(&capability)
-            || (capability == Capability::ChatContinueInNewChat
-                && self.deps.chats.as_ref().is_some_and(|chats| chats.supports_continue_in_new_chat()))
-            || (capability == Capability::ChatAgentSlider
-                && self.deps.chats.as_ref().is_some_and(|chats| chats.supports_agent_slider()))
-            || (capability == Capability::ChatNewWorktree
-                && self.deps.chats.as_ref().is_some_and(|chats| chats.supports_new_worktrees()))
-            || (capability == Capability::ChatJobs && self.extensions.background_jobs.is_some())
-            // TS `rawUploadsWired`: raw picture uploads ride the chat upload route.
-            || (capability == Capability::AttachmentsRaw && self.deps.chats.is_some())
             || (matches!(capability, Capability::AppControlsRead | Capability::AppControlsRespond)
                 && self.extensions.app_controls.is_some()
                 && self.extensions.app_controls_enabled)
@@ -1591,7 +1724,7 @@ impl Router {
         reply
     }
 
-    async fn authenticate(
+    pub(crate) async fn authenticate(
         &self,
         request: &Request,
         ctx: &mut Ctx,
@@ -1603,7 +1736,14 @@ impl Router {
             authorization: header_value(request, "authorization"),
         };
         let device = devices::authenticate(self.deps.devices.as_ref(), &credentials, required).await?;
-        let tracks = request.method != "GET" && path != "/simulators" && !path.starts_with("/simulators/");
+        // Only mutations join the revocation drain. Simulator controls can wait minutes on a boot,
+        // and a watch source inspection rechecks its own authority.
+        let inspects_sources = path
+            .strip_prefix("/bots/")
+            .and_then(|rest| rest.strip_suffix("/watches/sources"))
+            .is_some_and(|bot| !bot.is_empty() && !bot.contains('/'));
+        let tracks =
+            request.method != "GET" && path != "/simulators" && !path.starts_with("/simulators/") && !inspects_sources;
         ctx.authorization = Some(self.deps.devices.acquire(&device.id, tracks)?);
         let suffix: String = {
             let chars: Vec<char> = device.id.chars().collect();
@@ -1613,7 +1753,7 @@ impl Router {
         Ok(device)
     }
 
-    fn json(&self, request: &Request, status: u16, value: &Value) -> HostResult<Reply> {
+    pub(crate) fn json(&self, request: &Request, status: u16, value: &Value) -> HostResult<Reply> {
         write_json(&negotiation(request), status, value)
     }
 
@@ -1630,6 +1770,12 @@ impl Router {
 
     #[allow(clippy::too_many_lines)]
     async fn route(&self, request: &mut Request, ctx: &mut Ctx, log_path: &mut Option<String>) -> HostResult<Reply> {
+        // Upgrades go to the simulator hub relay alone (`createAidenRemoteUpgradeHandler`): any other
+        // target is refused before its credential is read, and the log names only the hub.
+        let upgrade = is_upgrade(&request.headers);
+        if upgrade {
+            ctx.route = RouteLabel::SimulatorHub;
+        }
         if request.headers.count("origin") > 0 {
             return Err(HostError::service(
                 ErrorCode::InvalidRequest,
@@ -1638,12 +1784,24 @@ impl Router {
             ));
         }
         let (path, query) = http::request_target(&request.target)?;
-        *log_path = Some(path.clone());
+        if upgrade {
+            if request.method != "GET" || !path.starts_with("/simulators/hub/") {
+                return Err(HostError::service(ErrorCode::NotFound, "This Aiden Remote endpoint does not exist.", 404));
+            }
+        } else {
+            *log_path = Some(path.clone());
+        }
         if path == "/simulators" || path.starts_with("/simulators/") {
             return self.simulators_route(request, ctx, &path, &query).await;
         }
         if let Some(route) = crate::live_voice::live_voice_route(&path) {
             return self.live_voice_route(request, ctx, route, &path, &query).await;
+        }
+        if let Some(route) = crate::read_aloud::match_read_aloud_route(&request.method, &path) {
+            return self.read_aloud_route(request, ctx, route, &path, &query).await;
+        }
+        if let Some(reply) = self.bot_routes(request, ctx, &path, &query).await? {
+            return Ok(reply);
         }
         let not_exist = || HostError::service(ErrorCode::NotFound, "This Aiden Remote endpoint does not exist.", 404);
         let method = Method::parse(&request.method);
@@ -1804,7 +1962,14 @@ impl Router {
                     let live_grant = *capability == Capability::LiveVoice
                         && !device.is_desktop()
                         && self.extensions.live_voice.is_some();
-                    if host_grant || live_grant || self.extension_serves(*capability) {
+                    // Computers and phones each hold their own simulator grant, so the other one is
+                    // refused before its device learns whether this Mac has simulators.
+                    let other_audience = match capability {
+                        Capability::SimulatorsControl => !device.is_desktop(),
+                        Capability::SimulatorsMobile => device.is_desktop(),
+                        _ => false,
+                    };
+                    if host_grant || live_grant || (!other_audience && self.extension_serves(*capability)) {
                         // A wired v0.3 surface serves the grant the feature advertises.
                     } else if let Some(refusal) = negotiation_refusal(&device, *capability, support) {
                         return Err(refusal);
@@ -2098,7 +2263,7 @@ impl Router {
                     return Err(devices::capability_denied());
                 }
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 let snapshot = port.task_snapshot(&device.id, &first_param).await?.ok_or_else(endpoint_unavailable)?;
                 self.json(request, 200, &snapshot)
             }
@@ -2111,7 +2276,7 @@ impl Router {
                     return Err(devices::capability_denied());
                 }
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 let roster = port
                     .agent_roster(&device.id, &first_param, turn_id.as_deref())?
                     .ok_or_else(endpoint_unavailable)?;
@@ -2126,7 +2291,7 @@ impl Router {
                     return Err(devices::capability_denied());
                 }
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let agent_id = found.param("agentId").unwrap_or_default();
                 let roster =
                     port.interrupt_agent(&device.id, &first_param, agent_id)?.ok_or_else(endpoint_unavailable)?;
@@ -2154,7 +2319,7 @@ impl Router {
                 if !device.has(Capability::ChatRead) || !device.has(Capability::AppControlsRead) {
                     return Err(devices::capability_denied());
                 }
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 let panel_id = found.param("panelId").unwrap_or_default();
                 let value = if write {
                     let body = read_json_body(request, 2_048).await?;
@@ -2190,13 +2355,13 @@ impl Router {
                     "steer" => {
                         let body = read_json_body(request, 16_384).await?;
                         let instruction = agent_text(&body, "instruction", 4_000)?;
-                        require_chat_access(chats, &chat_id, "chat")?;
+                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
                         port.steer_agent(&device.id, &chat_id, &agent_id, &instruction)?
                             .ok_or_else(endpoint_unavailable)?
                     }
                     "retry" => {
                         optional_empty_body(request).await?;
-                        require_chat_access(chats, &chat_id, "chat")?;
+                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
                         port.retry_agent(&device.id, &chat_id, &agent_id)?.ok_or_else(endpoint_unavailable)?
                     }
                     "detach" => {
@@ -2208,7 +2373,7 @@ impl Router {
                                 403,
                             ));
                         }
-                        require_chat_access(chats, &chat_id, "chat")?;
+                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
                         port.detach_agent(&device.id, &chat_id, &agent_id)?.ok_or_else(endpoint_unavailable)?
                     }
                     _ => {
@@ -2225,7 +2390,7 @@ impl Router {
                                 403,
                             ));
                         }
-                        require_chat_access(chats, &chat_id, "chat")?;
+                        let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
                         port.discard_agent_worktree(&device.id, &chat_id, &agent_id, true)?
                             .ok_or_else(endpoint_unavailable)?
                     }
@@ -2253,7 +2418,7 @@ impl Router {
                 let agent_id = found.param("agentId").unwrap_or_default();
                 let question_id = found.param("questionId").unwrap_or_default();
                 let chats = self.chats()?;
-                require_chat_access(chats, &chat_id, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
                 let value = port
                     .answer_agent_question(&device.id, &chat_id, agent_id, question_id, &Value::from(reply))?
                     .ok_or_else(endpoint_unavailable)?;
@@ -2278,7 +2443,7 @@ impl Router {
                 let chat_id = first_param.clone();
                 let workflow_id = found.param("workflowId").unwrap_or_default();
                 let chats = self.chats()?;
-                require_chat_access(chats, &chat_id, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
                 let value =
                     port.resume_workflow(&device.id, &chat_id, workflow_id)?.ok_or_else(endpoint_unavailable)?;
                 self.json(request, 200, &value)
@@ -2300,7 +2465,8 @@ impl Router {
                     }
                     _ => false,
                 };
-                require_chat_access(chats, &first_param, "chat")?;
+                let chat = require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
+                let can_controls = can_controls && chat.bot_id.is_none();
                 if !can_tasks && !can_agents && !can_controls {
                     return Err(if device.accepts_progress {
                         HostError::service(
@@ -2382,16 +2548,13 @@ impl Router {
                 }
                 let body = body.unwrap_or(Value::Null);
                 let value = match (template, write) {
-                    ("/approvals/mode", false) => port.mode()?,
-                    ("/approvals/mode", true) => port.set_mode(&body)?,
-                    ("/approvals/rules", false) => port.rules()?,
-                    ("/approvals/rules", true) => port.add_rule(&body)?,
-                    ("/approvals/rules/picker", _) => port.picker()?,
-                    ("/approvals/rules/change", _) => port.change(&device.id, "", &body).await?,
-                    ("/approvals/rules/remove", _) => match port.remove(&device.id, "", &body).await? {
-                        aiden_remote_host::ports::ActionOutcome::Body(value) => value,
-                        aiden_remote_host::ports::ActionOutcome::Empty => Value::Null,
-                    },
+                    ("/approvals/mode", false) => port.mode().await?,
+                    ("/approvals/mode", true) => port.set_mode(&body).await?,
+                    ("/approvals/rules", false) => port.rules().await?,
+                    ("/approvals/rules", true) => port.add_rule(&body).await?,
+                    ("/approvals/rules/picker", _) => port.picker().await?,
+                    ("/approvals/rules/change", _) => port.change_rule(&body).await?,
+                    ("/approvals/rules/remove", _) => port.remove_rule(&body).await?,
                     _ => return Err(endpoint_unavailable()),
                 };
                 self.json(request, 200, &value)
@@ -2409,7 +2572,7 @@ impl Router {
                         id: device.id.clone(),
                         bot_visible: device.has(Capability::BotRead),
                         observer: device.has(Capability::RunsObserve),
-                        bot_handoffs: device.has(Capability::BotHandoffs),
+                        bot_handoffs: self.holds_bot_handoffs(&device),
                     };
                     let devices = Arc::clone(&self.deps.devices);
                     let device_id = device.id.clone();
@@ -2424,7 +2587,7 @@ impl Router {
                     .await;
                 }
                 let port = self.extensions.host_feed.as_ref().ok_or_else(endpoint_unavailable)?;
-                let frames = port.open(&device.id, device.has(Capability::BotHandoffs), cursor.as_deref())?;
+                let frames = port.open(&device.id, self.holds_bot_handoffs(&device), cursor.as_deref())?;
                 // The feed re-checks the authorization fence after its opening read: a revocation
                 // that won while the feed was opening refuses the subscription.
                 self.deps.devices.acquire(&device.id, false)?;
@@ -2440,7 +2603,7 @@ impl Router {
                     return Err(invalid("Resume a run through its run ID."));
                 }
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "stream")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "stream").await?;
                 let run_id = port.current_run_id(&first_param)?;
                 let checkpoint = header_value(request, "aiden-run-checkpoint") == Some("1");
                 let cursor = port.open_events(&run_device(&device), &run_id, 0, checkpoint)?;
@@ -2461,7 +2624,7 @@ impl Router {
                 let port = self.extensions.host_runs.as_ref().ok_or_else(endpoint_unavailable)?;
                 let chats = self.chats()?;
                 let chat_id = port.chat_id_for_run(&first_param)?;
-                require_chat_access(chats, &chat_id, "stream")?;
+                require_chat_access(chats, &device, &chat_id, ChatAccess::Read, "stream").await?;
                 let checkpoint = header_value(request, "aiden-run-checkpoint") == Some("1");
                 let cursor = port.open_events(&run_device(&device), &first_param, after, checkpoint)?;
                 self.deps.devices.acquire(&device.id, false)?;
@@ -2494,7 +2657,7 @@ impl Router {
                     RouteLabel::RunQuestionRespond => "question",
                     _ => "stream",
                 };
-                let access = run_chat_access(Arc::clone(&chats), resource);
+                let access = run_chat_access(Arc::clone(&chats), &device, resource);
                 match label {
                     RouteLabel::RunCancel => {
                         require_empty_object(&body)?;
@@ -2616,9 +2779,9 @@ impl Router {
             RouteLabel::Chat if request.method == "GET" => {
                 require_no_query(&query)?;
                 ctx.route = label;
-                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 let chat = chats.get(&first_param)?;
                 self.json(request, 200, &chat)
             }
@@ -2626,20 +2789,20 @@ impl Router {
                 require_no_query(&query)?;
                 ctx.route = label;
                 let body = read_json_body(request, http::MAX_REQUEST_BODY_BYTES).await?;
-                self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
                 let revision = required_header(request, "if-match")?;
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let renamed = chats.rename(&first_param, &revision, &body)?;
                 self.json(request, 200, &renamed)
             }
             RouteLabel::Chat if request.method == "DELETE" => {
                 require_no_query(&query)?;
                 ctx.route = label;
-                self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
                 let revision = required_header(request, "if-match")?;
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 chats.remove(&first_param, &revision)?;
                 Ok(http::empty_reply(204))
             }
@@ -2651,7 +2814,7 @@ impl Router {
                 let chats = self.chats()?;
                 let revision = required_header(request, "if-match")?;
                 let key = idempotency_key(header_value(request, "idempotency-key"))?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let moved = chats.move_chat(&device.id, &first_param, &revision, &key, &body).await?;
                 self.json(request, 200, &moved)
             }
@@ -2660,9 +2823,9 @@ impl Router {
                 ctx.route = label;
                 let body = read_json_body(request, 1_024).await?;
                 let through = parse_mark_read(&body)?;
-                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 chats.mark_read(&first_param, through.as_deref())?;
                 Ok(http::empty_reply(204))
             }
@@ -2676,7 +2839,7 @@ impl Router {
                     return Err(crate::devices::capability_denied());
                 }
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let uploaded = chats.upload_attachment(&device.id, &first_param, &body)?;
                 self.json(request, 201, &uploaded)
             }
@@ -2690,20 +2853,43 @@ impl Router {
                 let chats = self.chats()?;
                 let chat_id = found.param("chatId").unwrap_or_default().to_owned();
                 let attachment_id = found.param("attachmentId").unwrap_or_default().to_owned();
-                require_chat_access(chats, &chat_id, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &chat_id, "chat").await?;
                 chats.remove_attachment(&device.id, &chat_id, &attachment_id)?;
                 Ok(http::empty_reply(204))
             }
             RouteLabel::ChatAttachment if request.method == "GET" => {
                 require_no_query(&query)?;
                 ctx.route = label;
-                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let chats = self.chats()?;
                 let chat_id = found.param("chatId").unwrap_or_default();
                 let attachment_id = found.param("attachmentId").unwrap_or_default();
-                require_chat_access(chats, chat_id, "chat")?;
+                require_chat_access(chats, &device, chat_id, ChatAccess::Read, "chat").await?;
                 let content = chats.attachment_content(chat_id, attachment_id)?;
                 Ok(attachment_reply(&content, header_value(request, "if-none-match")))
+            }
+            RouteLabel::ChatBrowserRecording if request.method == "GET" => {
+                require_no_query(&query)?;
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let chats = self.deps.chats.as_ref().filter(|chats| chats.supports_browser_recordings());
+                let chats = chats.ok_or_else(endpoint_unavailable)?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
+                let recording_id = found.param("recordingId").unwrap_or_default();
+                let (mime_type, bytes) = chats.browser_recording(&first_param, recording_id).await?;
+                Ok(attachment_reply(&chats::AttachmentContent { bytes, mime_type, sha256: None }, None))
+            }
+            RouteLabel::ChatVisualDocument if request.method == "GET" => {
+                ctx.route = label;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let chats = self.deps.chats.as_ref().filter(|chats| chats.supports_visual_viewer());
+                let chats = chats.ok_or_else(endpoint_unavailable)?;
+                let appearance = crate::workspace_artifacts::parse_visual_viewer_query(&query)
+                    .map_err(|message| HostError::service(ErrorCode::InvalidRequest, message, 400))?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
+                let visual_id = found.param("visualId").unwrap_or_default();
+                let document = chats.visual_document(&first_param, visual_id, appearance).await?;
+                http::write_visual_document(&negotiation(request), &document)
             }
             RouteLabel::ChatTriage => {
                 require_no_query(&query)?;
@@ -2715,7 +2901,7 @@ impl Router {
                     return Err(endpoint_unavailable());
                 }
                 let key = idempotency_key(header_value(request, "idempotency-key"))?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let triage = chats.set_triage(&device.id, &first_param, &key, &body).await?;
                 self.json(request, 200, &triage)
             }
@@ -2731,7 +2917,7 @@ impl Router {
                     return Err(endpoint_unavailable());
                 }
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
-                require_chat_access(chats, &chat_id, "stream")?;
+                let _turn = begin_chat_mutation(chats, &device, &chat_id, "stream").await?;
                 let result = streams.submit_input(&device.id, &first_param, &body, &key).await?;
                 self.json(request, 200, &result)
             }
@@ -2742,7 +2928,7 @@ impl Router {
                 let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
                 let chats = self.chats()?;
                 let key = idempotency_key(header_value(request, "idempotency-key"))?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let accepted = chats.start_turn(&device.id, &first_param, &key, &body).await?;
                 self.json(request, 202, &accepted)
             }
@@ -2752,7 +2938,7 @@ impl Router {
                 let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let (streams, chats) = self.streams()?;
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
-                require_chat_access(chats, &chat_id, "stream")?;
+                require_chat_access(chats, &device, &chat_id, ChatAccess::Read, "stream").await?;
                 let status = streams.status(&device.id, &first_param)?;
                 self.json(request, 200, &status.to_value())
             }
@@ -2761,7 +2947,7 @@ impl Router {
                 let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let (streams, chats) = self.streams()?;
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
-                require_chat_access(chats, &chat_id, "stream")?;
+                require_chat_access(chats, &device, &chat_id, ChatAccess::Read, "stream").await?;
                 let after = stream_after(request, &query)?;
                 let cursor = streams.open_events(
                     &device.id,
@@ -2777,7 +2963,7 @@ impl Router {
                 let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let (streams, chats) = self.streams()?;
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
-                require_chat_access(chats, &chat_id, "stream")?;
+                require_chat_access(chats, &device, &chat_id, ChatAccess::Read, "stream").await?;
                 // Revision 39/61/69: the cards a device asked for, never a wider allow.
                 let projection = stream_approval_projection(&device);
                 let pending = streams.pending_approval_with(&device.id, &first_param, projection)?;
@@ -2807,7 +2993,7 @@ impl Router {
                 let key = idempotency_key(header_value(request, "idempotency-key"))?;
                 let (streams, chats) = self.streams()?;
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
-                require_chat_access(chats, &chat_id, "stream")?;
+                let _turn = begin_chat_mutation(chats, &device, &chat_id, "stream").await?;
                 let status = streams.cancel(&device.id, &first_param, &key).await?;
                 self.json(request, 202, &status.to_value())
             }
@@ -2820,7 +3006,7 @@ impl Router {
                     return Err(endpoint_unavailable());
                 }
                 let chat_id = streams.stream_chat_id(&device.id, &first_param)?;
-                require_chat_access(chats, &chat_id, "stream")?;
+                require_chat_access(chats, &device, &chat_id, ChatAccess::Read, "stream").await?;
                 let view = streams.question_view(&device.id, &first_param)?;
                 self.json(request, 200, &view)
             }
@@ -2841,9 +3027,10 @@ impl Router {
                 // As with approvals: chat access is checked while the question is live; once it
                 // is gone, `respond_question` replays this key's outcome or answers
                 // `question_expired` itself.
-                if let Ok(chat_id) = streams.question_chat_id(&device.id, &prompt_id) {
-                    require_chat_access(chats, &chat_id, "stream")?;
-                }
+                let _turn = match streams.question_chat_id(&device.id, &prompt_id) {
+                    Ok(chat_id) => Some(begin_chat_mutation(chats, &device, &chat_id, "question").await?),
+                    Err(_) => None,
+                };
                 let answer = streams.respond_question(&device.id, &prompt_id, &body, &key).await?;
                 self.json(request, 200, &answer)
             }
@@ -2854,15 +3041,41 @@ impl Router {
                 let (decision, scope) = approval_decision(&body)?;
                 let device = self.authenticate(request, ctx, &[Capability::ApprovalRespond], &path).await?;
                 let key = idempotency_key(header_value(request, "idempotency-key"))?;
-                let (streams, chats) = self.streams()?;
                 let approval_id = first_param.clone();
+                // A durable Bot's tool approval: the same route, answered on the Bot's approval
+                // bridge, by a device that may use Bots.
+                if let Some(sessions) =
+                    self.extensions.bots.sessions.as_ref().filter(|sessions| sessions.owns_approval(&approval_id))
+                {
+                    if !device.has(Capability::BotRead) || !device.has(Capability::BotWrite) {
+                        return Err(devices::capability_denied());
+                    }
+                    let allowed = self.holds_bot_allowed(&device);
+                    if scope == Some(ApprovalScope::Always) && !allowed {
+                        return Err(invalid("This Bot approval cannot be remembered by this device."));
+                    }
+                    let decision = match decision {
+                        ApprovalDecision::Allow => "allow",
+                        ApprovalDecision::Deny => "deny",
+                    };
+                    let scope = scope.map(|scope| match scope {
+                        ApprovalScope::Once => "once",
+                        ApprovalScope::Chat => "chat",
+                        ApprovalScope::Always => "always",
+                    });
+                    let answer =
+                        sessions.respond_approval(&device.id, &approval_id, decision, &key, scope, allowed).await?;
+                    return self.json(request, 200, &answer);
+                }
+                let (streams, chats) = self.streams()?;
                 // TS runs chat access and the required-capability check inside the idempotent
                 // action, so a retried key replays its recorded answer even after the approval
                 // was resolved and removed. Run the checks only while the approval is live; once
                 // it is gone, `respond_approval` replays this key's outcome or answers
                 // `approval_expired` itself.
+                let mut _turn = None;
                 if let Ok(chat_id) = streams.approval_chat_id(&device.id, &approval_id) {
-                    require_chat_access(chats, &chat_id, "approval")?;
+                    _turn = Some(begin_chat_mutation(chats, &device, &chat_id, "approval").await?);
                     if decision == ApprovalDecision::Allow
                         && let Ok(Some(required)) = streams.approval_required_capability(&device.id, &approval_id)
                         && !device.has(required)
@@ -2898,7 +3111,7 @@ impl Router {
                 }
                 let revision = required_header(request, "if-match")?;
                 let key = management_key(request)?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let moved = chats.move_to_new_worktree(&device.id, &first_param, &revision, &key, &body).await?;
                 self.json(request, 200, &moved)
             }
@@ -2922,7 +3135,8 @@ impl Router {
                     return Err(devices::capability_denied());
                 }
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, if stop { "write" } else { "read" })?;
+                let access = if stop { ChatAccess::Write } else { ChatAccess::Read };
+                require_chat_access(chats, &device, &first_param, access, "chat").await?;
                 let value = if stop {
                     let job_id = found.param("jobId").unwrap_or_default();
                     if !(job_id.len() == 12
@@ -2946,14 +3160,14 @@ impl Router {
                     self.deps.chats.as_ref().filter(|chats| chats.supports_forks()).ok_or_else(endpoint_unavailable)?;
                 let revision = required_header(request, "if-match")?;
                 let key = idempotency_key(header_value(request, "idempotency-key"))?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let forked = chats.fork(&device.id, &first_param, &revision, &key, &body).await?;
                 self.json(request, 201, &forked)
             }
             RouteLabel::ChatForkSummary if request.method == "POST" => {
                 require_no_query(&query)?;
                 ctx.route = label;
-                self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatWrite], &path).await?;
                 let action = found.params.get(1).map(|(_, value)| value.as_str()).unwrap_or_default();
                 let chats = self
                     .deps
@@ -2961,7 +3175,7 @@ impl Router {
                     .as_ref()
                     .filter(|chats| chats.supports_fork_summaries() && matches!(action, "retry" | "skip" | "cancel"))
                     .ok_or_else(endpoint_unavailable)?;
-                require_chat_access(chats, &first_param, "chat")?;
+                let _turn = begin_chat_mutation(chats, &device, &first_param, "chat").await?;
                 let settled = match action {
                     "retry" => chats.retry_fork_summary(&first_param)?,
                     "skip" => chats.skip_fork_summary(&first_param)?,
@@ -2983,7 +3197,7 @@ impl Router {
                 if !(device.accepts_progress && device.has(Capability::SkillsInvoke)) {
                     return Err(devices::capability_denied());
                 }
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 let catalog =
                     chats.chat_skill_catalog(&device.id, &first_param, device.has(Capability::AppControlsRead)).await?;
                 self.json(request, 200, &catalog)
@@ -2991,14 +3205,14 @@ impl Router {
             RouteLabel::ChatContext if request.method == "GET" => {
                 let selection = chat_context_query(&query)?;
                 ctx.route = label;
-                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let chats = self
                     .deps
                     .chats
                     .as_ref()
                     .filter(|chats| chats.supports_context_pressure())
                     .ok_or_else(endpoint_unavailable)?;
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 let pressure = chats
                     .context_pressure(
                         &first_param,
@@ -3010,9 +3224,9 @@ impl Router {
             RouteLabel::ChatMessages => {
                 ctx.route = label;
                 let (before, limit) = chat_messages_query(&query)?;
-                self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
+                let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let chats = self.chats()?;
-                require_chat_access(chats, &first_param, "chat")?;
+                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
                 let window = chats.messages_window(&first_param, before.as_deref(), limit)?;
                 self.json(request, 200, &window)
             }
@@ -3044,13 +3258,97 @@ impl Router {
                 }
             }
             _ => {
-                // Declared but not served by a v0.1 host.
                 ctx.route = label;
+                // Declared but not served by this host.
                 if found.spec.authenticated {
                     self.authenticate(request, ctx, &[], &path).await?;
                 }
                 Err(endpoint_unavailable())
             }
+        }
+    }
+
+    /// The Read Aloud routes (`/read-aloud`, `/chats/:id/read-aloud*`).
+    async fn read_aloud_route(
+        &self,
+        request: &mut Request,
+        ctx: &mut Ctx,
+        route: crate::read_aloud::ReadAloudRoute<'_>,
+        path: &str,
+        query: &str,
+    ) -> HostResult<Reply> {
+        use crate::read_aloud::{ReadAloudRoute, RouterReadAloudAuthority};
+        require_no_query(query)?;
+        ctx.route = RouteLabel::ReadAloud;
+        let method = request.method.as_str();
+        let cap = if method == "GET" { Capability::ChatRead } else { Capability::ChatWrite };
+        let device = self.authenticate(request, ctx, &[cap], path).await?;
+        let Some(service) = self.extensions.read_aloud.clone() else {
+            return Err(HostError::service(
+                ErrorCode::NotFound,
+                "Read Aloud needs a newer Aiden Agent on your computer.",
+                404,
+            ));
+        };
+        let Some(chats) = self.deps.chats.clone() else {
+            return Err(HostError::service(
+                ErrorCode::NotFound,
+                "Read Aloud needs a newer Aiden Agent on your computer.",
+                404,
+            ));
+        };
+        let chat_id = match route {
+            ReadAloudRoute::GlobalStatus => {
+                let status = service.status(None).await?;
+                return self.json(request, 200, &status);
+            }
+            ReadAloudRoute::Chat { chat_id }
+            | ReadAloudRoute::Stop { chat_id }
+            | ReadAloudRoute::Audio { chat_id, .. } => chat_id,
+        };
+        let access = if method == "GET" { ChatAccess::Read } else { ChatAccess::Write };
+        require_chat_access(&chats, &device, chat_id, access, "chat").await?;
+        let chats_for_auth = Arc::clone(&chats);
+        let device_for_auth = device.clone();
+        let chat_id_owned = chat_id.to_owned();
+        let authority: Arc<dyn aiden_tts::remote_tts::RemoteTtsAuthority> = Arc::new(RouterReadAloudAuthority {
+            device_id: device.id.clone(),
+            chat_id: chat_id_owned.clone(),
+            devices: Arc::clone(&self.deps.devices),
+            authorize_fn: Arc::new(move || {
+                // The playback authority asks synchronously; a Bot policy that cannot answer at
+                // once denies.
+                require_chat_access(&chats_for_auth, &device_for_auth, &chat_id_owned, ChatAccess::Write, "chat")
+                    .now_or_never()
+                    .unwrap_or_else(|| Err(unavailable_resource("chat")))
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }),
+        });
+        match (method, route) {
+            ("GET", ReadAloudRoute::Audio { job_id, segment, offset, .. }) => {
+                let chunk = service.read(authority, job_id.to_owned(), segment, offset).await?;
+                self.json(request, 200, &chunk)
+            }
+            ("GET", ReadAloudRoute::Chat { .. }) => {
+                let status = service.status(Some(authority)).await?;
+                self.json(request, 200, &status)
+            }
+            ("POST", ReadAloudRoute::Chat { .. }) => {
+                let body = read_json_body(request, 4_096).await?;
+                let job = service.start(authority, body).await?;
+                self.json(request, 200, &job)
+            }
+            ("POST", ReadAloudRoute::Stop { .. }) => {
+                let body = read_json_body(request, 4_096).await?;
+                let result = service.stop(authority, body)?;
+                self.json(request, 200, &result)
+            }
+            _ => Err(HostError::service(
+                ErrorCode::NotFound,
+                "Read Aloud is set up in Aiden Agent on your computer.",
+                404,
+            )),
         }
     }
 
@@ -3364,7 +3662,7 @@ impl Router {
                 .chats
                 .as_ref()
                 .ok_or_else(|| HostError::service(ErrorCode::NotFound, "This Aiden chat no longer exists.", 404))?;
-            require_chat_access(chats, chat_id, "chat")?;
+            require_chat_access(chats, &device, chat_id, ChatAccess::Read, "chat").await?;
         }
         if method == "GET" && path == "/simulators" {
             let (listing, versions) =

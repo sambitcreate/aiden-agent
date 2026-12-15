@@ -131,6 +131,12 @@ pub fn compare_rfc3339(left: &str, left_label: &str, right: &str, right_label: &
     Ok(pad(&left.fraction_digits).cmp(&pad(&right.fraction_digits)))
 }
 
+/// Whether `Date.parse(value)` is a number, for the ISO forms a host writes: a strict RFC 3339
+/// date-time or a calendar date. Implementation-defined legacy forms read as invalid.
+pub fn is_js_date(value: &str) -> bool {
+    parse_rfc3339(value, "").is_ok() || (value.len() == 10 && parse_rfc3339(&format!("{value}T00:00:00Z"), "").is_ok())
+}
+
 /// `dateTimeValue`: a bounded (80) strict RFC 3339 string.
 pub fn date_time_value<'a>(value: &'a str, label: &str) -> Result<&'a str, ProtoError> {
     crate::text::bounded_text(value, label, 80, false)?;

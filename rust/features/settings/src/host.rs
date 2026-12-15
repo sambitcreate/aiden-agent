@@ -288,6 +288,8 @@ pub struct SettingsUi {
     pub bot_computers: crate::bot_computers::BotComputersSettingsUi,
     /// Settings → Subagents (Models & Scope, Agents, Watchdog & Verification) UI state.
     pub subagents: crate::subagents::SubagentsSettingsUi,
+    /// Settings → Connections → Telegram UI state.
+    pub telegram: crate::telegram::TelegramSettingsUi,
     /// NOTE(S-final3): the sidebar update banner's local state (`UpdateReadyBanner`).
     pub update_banner: crate::update_banner::UpdateBannerUi,
 }
@@ -332,6 +334,7 @@ impl SettingsUi {
             computer_use: crate::computer_use::ComputerUseSettingsUi::default(),
             bot_computers: crate::bot_computers::BotComputersSettingsUi::default(),
             subagents: crate::subagents::SubagentsSettingsUi::default(),
+            telegram: crate::telegram::TelegramSettingsUi::default(),
             update_banner: crate::update_banner::UpdateBannerUi::default(),
         }
     }
@@ -1341,6 +1344,13 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn bot_computers_retry_base_screen(&mut self) -> Result<(), String> {
         Ok(())
     }
+    /// Current state of the base computer's lent live screen during the permissions step
+    /// (`botComputers:baseViewerGrant`).
+    fn bot_computers_base_screen(&self, _look: &Look) -> crate::bot_computers::BotComputersBaseScreen {
+        crate::bot_computers::BotComputersBaseScreen::Unavailable
+    }
+    /// Retry reading `botComputers:status` after a failed status check.
+    fn bot_computers_retry_status(&mut self) {}
     /// `botComputers:updateSettings`.
     fn bot_computers_update_settings(
         &mut self,
@@ -1351,6 +1361,37 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     /// `botComputers:removeEverything`.
     fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
         Err("Bot computers are unavailable.".to_owned())
+    }
+
+    // ---- Telegram (Settings → Connections → Telegram) ----
+
+    /// Latest `telegram:get` snapshot; `None` until one has loaded. While the page shows, the host
+    /// re-reads it every [`crate::telegram::telegram_status_poll_interval`].
+    fn telegram_status(&self) -> Option<crate::telegram::TelegramSettingsStatus> {
+        None
+    }
+    /// Re-reads `telegram:get`.
+    fn telegram_refresh(&mut self) {}
+    /// Starts one Telegram change. Returns its result when the host finishes it at once, else
+    /// `None`; the host then calls [`crate::telegram::settle`] when it finishes. Errors must
+    /// already be safe to show: they never carry the bot token.
+    fn telegram_run(&mut self, _action: &crate::telegram::TelegramAction) -> Option<Result<(), String>> {
+        Some(Err("Telegram is unavailable.".to_owned()))
+    }
+    /// `workspaces:list`, for the workspace Telegram turns run in.
+    fn telegram_workspaces(&self) -> Vec<aiden_telegram::types::TelegramWorkspaceRef> {
+        Vec::new()
+    }
+    /// `providers:list`, for the model Telegram turns use.
+    fn telegram_providers(&self) -> Vec<crate::telegram::TelegramProviderView> {
+        Vec::new()
+    }
+
+    // ---- Bot Bubbles (Settings → Bots → Bubbles) ----
+
+    /// Whether bot bubble heads can float over other apps on this desktop (`floatOverAppsAvailable`).
+    fn bot_bubbles_float_over_apps_available(&self) -> bool {
+        false
     }
 }
 

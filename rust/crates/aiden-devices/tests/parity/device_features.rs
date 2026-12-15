@@ -274,7 +274,7 @@ fn harness(
 #[test]
 fn erase_stops_recordings_shuts_down_erases_and_refreshes() {
     let (mut f, _) = harness(true, "hello", vec!["text/plain"], false);
-    let rec = f.start_recording("chat-1", &target(), None).unwrap();
+    let rec = f.start_recording("chat-1", &target()).unwrap();
     let (was_booted, dev_id) = f.erase_ios(&target(), |_| {}).unwrap();
     assert!(was_booted);
     assert_eq!(dev_id, UDID);
@@ -287,13 +287,13 @@ fn erase_stops_recordings_shuts_down_erases_and_refreshes() {
 #[test]
 fn mislabelled_android_target_refused() {
     let (mut f, _) = harness(true, "hello", vec!["text/plain"], false);
-    let rec = f.start_recording("chat-1", &target(), None).unwrap();
+    let rec = f.start_recording("chat-1", &target()).unwrap();
     let mut bad = target();
     bad.platform = DevicePlatform::Android;
     assert!(f.erase_ios(&bad, |_| {}).unwrap_err().contains("no longer available"));
     assert!(f.paste_from_host(&bad).unwrap_err().contains("no longer available"));
     assert!(f.copy_to_host(&bad).unwrap_err().contains("no longer available"));
-    assert!(f.start_recording("chat-2", &bad, None).unwrap_err().contains("no longer available"));
+    assert!(f.start_recording("chat-2", &bad).unwrap_err().contains("no longer available"));
     assert_eq!(f.recorder.get(&rec.id).unwrap().status, DeviceRecordingStatus::Recording);
     assert!(f.recorder.deps.children[0].0.borrow().signals.is_empty());
     assert!(f.service.events.borrow().is_empty());
@@ -343,7 +343,7 @@ fn copy_puts_simulator_text_on_host_clipboard() {
 #[test]
 fn stopped_recording_moved_to_chosen_path() {
     let (mut f, files) = harness(true, "hello", vec!["text/plain"], false);
-    let rec = f.start_recording("chat-1", &target(), None).unwrap();
+    let rec = f.start_recording("chat-1", &target()).unwrap();
     assert!(
         f.save_recording(&rec.id, ts_now(), |_| Ok(Some(PathBuf::from("/x.mp4"))))
             .unwrap_err()
@@ -374,7 +374,7 @@ fn stopped_recording_moved_to_chosen_path() {
 #[test]
 fn cancelling_save_deletes_recording() {
     let (mut f, files) = harness(true, "hello", vec!["text/plain"], false);
-    let rec = f.start_recording("chat-1", &target(), None).unwrap();
+    let rec = f.start_recording("chat-1", &target()).unwrap();
     f.stop_recording(&rec.id).unwrap();
     assert_eq!(f.save_recording(&rec.id, ts_now(), |_| Ok(None)).unwrap(), DeviceSaveResult::Cancelled);
     assert!(files.borrow().is_empty());
@@ -385,7 +385,7 @@ fn cancelling_save_deletes_recording() {
 #[test]
 fn shutdown_deleted_chat_and_quit_end_recordings() {
     let (mut f, files) = harness(true, "hello", vec!["text/plain"], false);
-    f.start_recording("chat-1", &target(), None).unwrap();
+    f.start_recording("chat-1", &target()).unwrap();
     let mut off_state = f.service.state();
     off_state.devices[0].booted = false;
     f.on_service_state_changed(&off_state);
@@ -393,13 +393,13 @@ fn shutdown_deleted_chat_and_quit_end_recordings() {
     assert!(f.recorder.list().is_empty());
     assert!(files.borrow().is_empty());
 
-    f.start_recording("chat-2", &target(), None).unwrap();
+    f.start_recording("chat-2", &target()).unwrap();
     f.discard_for_chat("chat-1");
     assert_eq!(f.recorder.list().len(), 1);
     f.discard_for_chat("chat-2");
     assert!(f.recorder.list().is_empty());
 
-    f.start_recording("chat-3", &target(), None).unwrap();
+    f.start_recording("chat-3", &target()).unwrap();
     f.stop_all(false);
     assert!(f.recorder.list().is_empty());
     assert!(files.borrow().is_empty());
@@ -411,14 +411,18 @@ fn resolving_recording_cancelled_on_chat_delete_or_quit() {
     let (mut f, _) = harness(true, "hello", vec!["text/plain"], false);
     f.recorder.begin_pending_start("chat-1", "local", UDID).unwrap();
     f.discard_for_chat("chat-1");
-    assert!(f.start_recording("chat-1", &target(), None).unwrap_err().contains("cancelled"));
-    let kept = f.start_recording("chat-2", &target(), None).unwrap();
+    assert!(f.start_recording("chat-1", &target()).unwrap_err().contains("cancelled"));
+    let kept = f.start_recording("chat-2", &target()).unwrap();
     assert_eq!(kept.chat_id, "chat-2");
+    assert_eq!(f.recorder.deps.children.len(), 1, "another chat's recording still starts");
+    assert_eq!(f.recorder.list().iter().map(|info| info.chat_id.as_str()).collect::<Vec<_>>(), vec!["chat-2"]);
     f.discard_for_chat("chat-2");
+    assert!(f.recorder.list().is_empty());
 
     f.recorder.begin_pending_start("chat-3", "local", UDID).unwrap();
     f.stop_all(false);
-    assert!(f.start_recording("chat-3", &target(), None).unwrap_err().contains("cancelled"));
+    assert!(f.start_recording("chat-3", &target()).unwrap_err().contains("cancelled"));
+    assert_eq!(f.recorder.deps.children.len(), 1, "no recorder starts after quit");
     assert!(f.recorder.list().is_empty());
 }
 
@@ -466,7 +470,7 @@ fn framed_3d_screenshot_saves_under_distinct_name() {
 #[test]
 fn quit_kills_hanging_recorder_on_deadline() {
     let (mut f, files) = harness(true, "hello", vec!["text/plain"], true);
-    let rec = f.start_recording("chat-1", &target(), None).unwrap();
+    let rec = f.start_recording("chat-1", &target()).unwrap();
     let _ = f.stop_recording(&rec.id).unwrap();
     assert_eq!(f.recorder.deps.children[0].0.borrow().signals, vec![RecorderSignal::SigInt]);
     f.stop_all(true);

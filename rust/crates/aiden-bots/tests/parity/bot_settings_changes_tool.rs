@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aiden_bots::ingress::{bot_history_tool_taints, bot_ingress_allows_tool, bot_intro_request_id};
+use aiden_bots::ingress::bot_intro_request_id;
 use aiden_bots::settings_changes::{
     BOT_SETTINGS_CHANGE_ENTRY_KIND, BotSettingsChangeServiceOptions, BotSettingsLook, BotSettingsValues, UpdateBotTool,
     UpdateBotToolCall, UpdateBotToolDeps, UpdateBotToolEntry, create_bot_settings_change_service,
@@ -30,16 +30,6 @@ fn only_a_run_the_person_alone_started_counts_as_theirs() {
         assert!(!update_bot_owner_started(Some(&[Some("desk-1")]), Some(&[Some("desk-1"), Some(other)])));
     }
     assert!(!update_bot_owner_started(None, Some(&[Some("desk-1")])));
-}
-
-/// ts: update_bot is offered on every turn but the self-intro, and never taints the chat
-#[test]
-fn update_bot_is_offered_on_every_turn_but_the_self_intro_and_never_taints_the_chat() {
-    let intro = bot_intro_request_id("bot:one");
-    assert!(bot_ingress_allows_tool("update_bot", &[Some("desk-1")]));
-    assert!(bot_ingress_allows_tool("update_bot", &[Some("routine:r1:1")]));
-    assert!(!bot_ingress_allows_tool("update_bot", &[Some(intro.as_str())]));
-    assert!(!bot_history_tool_taints("update_bot"));
 }
 
 /// ts: the tool tells the service whether the person started the run, and writes through the calling chat

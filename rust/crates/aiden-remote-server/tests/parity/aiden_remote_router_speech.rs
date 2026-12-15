@@ -216,3 +216,121 @@ async fn speech_transcription_authenticates_before_buffering_its_larger_request_
     assert!(!read.load(Ordering::SeqCst));
     assert_eq!(deps.calls.load(Ordering::SeqCst), 0);
 }
+
+struct CountingReadAloudHost {
+    called: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl aiden_remote_server::read_aloud::RemoteReadAloudHost for CountingReadAloudHost {
+    fn status(
+        &self,
+        _authority: Option<Arc<dyn aiden_tts::remote_tts::RemoteTtsAuthority>>,
+    ) -> BoxFut<'_, HostResult<aiden_json::Value>> {
+        self.called.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(aiden_json::json!({
+                "enabled": true,
+                "ready": true,
+                "settingsRevision": "revision",
+                "source": null,
+                "job": null
+            }))
+        })
+    }
+
+    fn start(
+        &self,
+        _authority: Arc<dyn aiden_tts::remote_tts::RemoteTtsAuthority>,
+        _body: aiden_json::Value,
+    ) -> BoxFut<'_, HostResult<aiden_json::Value>> {
+        self.called.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(aiden_remote_host::HostError::service(
+                aiden_remote_proto::ErrorCode::InternalError,
+                "should not reach synthesis",
+                500,
+            ))
+        })
+    }
+
+    fn read(
+        &self,
+        _authority: Arc<dyn aiden_tts::remote_tts::RemoteTtsAuthority>,
+        _job_id: String,
+        _segment: usize,
+        _offset: usize,
+    ) -> BoxFut<'_, HostResult<aiden_json::Value>> {
+        self.called.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Err(aiden_remote_host::HostError::service(
+                aiden_remote_proto::ErrorCode::InternalError,
+                "should not read audio",
+                500,
+            ))
+        })
+    }
+
+    fn stop(
+        &self,
+        _authority: Arc<dyn aiden_tts::remote_tts::RemoteTtsAuthority>,
+        _body: aiden_json::Value,
+    ) -> HostResult<aiden_json::Value> {
+        self.called.fetch_add(1, Ordering::SeqCst);
+        Ok(aiden_json::json!({ "ok": true }))
+    }
+}
+
+/// ts: Read Aloud authenticates before parsing, checks Bot access and never exposes setup writes
+#[tokio::test]
+async fn read_aloud_authenticates_before_parsing_checks_bot_access_and_never_exposes_setup_writes() {
+    let called = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let read_aloud: Arc<dyn aiden_remote_server::read_aloud::RemoteReadAloudHost> =
+        Arc::new(CountingReadAloudHost { called: Arc::clone(&called) });
+
+    let app = App::new(crate::support::Options {
+        capabilities: vec!["server:read", "chat:read", "chat:write"],
+        read_aloud: Some(Arc::clone(&read_aloud)),
+        ..Default::default()
+    })
+    .await;
+
+    let unauthenticated =
+        app.router.handle(App::anon("POST", "/chats/chat-1/read-aloud").raw_body(b"bad-json".to_vec())).await;
+    assert_eq!(unauthenticated.status, 400);
+    assert_eq!(called.load(Ordering::SeqCst), 0);
+
+    let status = app.router.handle(App::authed("GET", "/read-aloud")).await;
+    assert_eq!(status.status, 200);
+    let server = app.router.handle(App::authed("GET", "/server")).await.json().unwrap();
+    let features = server.get("features").and_then(aiden_json::Value::as_array).unwrap();
+    assert!(features.iter().any(|f| f.as_str() == Some("tts-v1")));
+
+    let before = called.load(Ordering::SeqCst);
+    let patch =
+        app.router.handle(App::authed("PATCH", "/read-aloud").json(&aiden_json::json!({ "enabled": true }))).await;
+    assert_eq!(patch.status, 404);
+    let chat_patch = app
+        .router
+        .handle(App::authed("PATCH", "/chats/chat-1/read-aloud").json(&aiden_json::json!({ "enabled": true })))
+        .await;
+    assert_eq!(chat_patch.status, 404);
+    assert_eq!(called.load(Ordering::SeqCst), before);
+
+    let bot_app = App::new(crate::support::Options {
+        capabilities: vec!["chat:read", "chat:write"],
+        read_aloud: Some(read_aloud),
+        ..Default::default()
+    })
+    .await;
+    let bot_chat = bot_app
+        .store
+        .create(aiden_chats::store::NewChat { bot_id: Some("bot-1".to_owned()), ..Default::default() })
+        .unwrap();
+    let bot_chat_id = bot_chat.get("id").and_then(aiden_json::Value::as_str).unwrap().to_owned();
+    let before = called.load(Ordering::SeqCst);
+    for path in [format!("/chats/{bot_chat_id}/read-aloud"), format!("/chats/{bot_chat_id}/read-aloud/audio/job-1/0/0")]
+    {
+        assert_eq!(bot_app.router.handle(App::authed("GET", &path)).await.status, 404);
+    }
+    assert_eq!(called.load(Ordering::SeqCst), before);
+}

@@ -1181,6 +1181,7 @@ fn remote_workspace_snapshot_writes_fail_closed_when_target_or_ancestor_swaps_be
                             })
                     })),
                 }),
+                ..WorkspaceFileWriteOptions::default()
             }),
         )
         .expect_err("refused");

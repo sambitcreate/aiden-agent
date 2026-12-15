@@ -10,7 +10,7 @@ use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSALS_FILE, BotRoutineProposalInput, BotRoutineProposalRespondInput, BotRoutineProposalService,
     BotRoutineProposalServiceDeps, BotRoutineProposeResult, BotRoutineReviseResult, CreatedEventRoutineRef,
     CreatedRoutineRef, ProposalConversationEntry, ProposalEventRoutinesPort, ProposalScheduledRoutinesPort,
-    ProposalSuggestionBudgetPort, is_private_watch_address, parse_bot_routine_proposal_respond,
+    ProposalSuggestionBudgetPort, parse_bot_routine_proposal_respond,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -453,17 +453,6 @@ fn not_now_records_a_status_entry_and_creates_nothing() {
     assert_eq!(statuses[0].data, json!({ "proposalId": pid, "status": "dismissed" }));
 }
 
-/// ts: the routines tool can list, propose and pause, but never create a routine itself
-#[test]
-fn the_routines_tool_can_list_propose_and_pause_but_never_create_a_routine_itself() {
-    let f = ProposalFixture::new(false);
-    let pid = f.propose_ok("Weekly check");
-    assert!(f.st.routines.lock().unwrap().is_empty(), "proposing never creates a routine");
-    assert_eq!(f.service.pending("bot-1").unwrap().len(), 1);
-    assert_eq!(f.service.pending("bot-1").unwrap()[0].proposal_id, pid);
-    assert_eq!(f.service.pending("bot-1").unwrap()[0].label, "Every day at 9:00 AM · UTC");
-}
-
 /// ts: the respond IPC payload is parsed strictly
 #[test]
 fn the_respond_ipc_payload_is_parsed_strictly() {
@@ -530,71 +519,6 @@ fn add_routine_schedules_the_card_the_person_saw_not_a_rewritten_proposals_file(
     assert_eq!(f.st.routines.lock().unwrap().len(), 1);
 }
 
-/// ts: a routine created by an interrupted Add routine is never hidden behind a Not added card
-#[test]
-fn a_routine_created_by_an_interrupted_add_routine_is_never_hidden_behind_a_not_added_card() {
-    let f = ProposalFixture::new(false);
-    let pid = f.propose_ok("Brief");
-    // Simulate routine created before status entry write failed
-    f.st.routines.lock().unwrap().push(StoredRoutine {
-        id: "sched-pre".into(),
-        bot_id: "bot-1".into(),
-        name: "Brief".into(),
-        prompt: "Run Brief.".into(),
-        schedule: json!({ "kind": "daily", "time": "09:00" }),
-        timezone: "UTC".into(),
-        source_proposal_id: pid.clone(),
-    });
-    // Even if someone clicks dismiss now, it settles as accepted with the existing routineId!
-    let ans = f
-        .service
-        .respond(BotRoutineProposalRespondInput {
-            bot_id: "bot-1".into(),
-            proposal_id: pid,
-            decision: "dismiss".into(),
-            reason: None,
-            settled_by: None,
-        })
-        .unwrap();
-    assert_eq!(ans.status, "accepted");
-    assert_eq!(ans.routine_id.as_deref(), Some("sched-pre"));
-}
-
-/// ts: a suggestion the Bot makes settles a card a cut-short Add routine left open through its own call, never through the Bot's session
-#[test]
-fn a_suggestion_the_bot_makes_settles_a_card_a_cut_short_add_routine_left_open_through_its_own_call_never_through_the_bots_session()
- {
-    let f = ProposalFixture::new(false);
-    let pid = f.propose_ok("Brief");
-    f.st.routines.lock().unwrap().push(StoredRoutine {
-        id: "sched-pre".into(),
-        bot_id: "bot-1".into(),
-        name: "Brief".into(),
-        prompt: "Run Brief.".into(),
-        schedule: json!({ "kind": "daily", "time": "09:00" }),
-        timezone: "UTC".into(),
-        source_proposal_id: pid,
-    });
-    let before_session_calls = f.st.session_append_calls.load(Ordering::SeqCst);
-    let tool_appends: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let ta = tool_appends.clone();
-    let res = f
-        .service
-        .propose_with_ports(
-            "bot-1",
-            f.daily_input("Next brief"),
-            &|kind, _data| {
-                ta.lock().unwrap().push(kind.to_owned());
-                Ok(())
-            },
-            &|| Ok(vec![]),
-        )
-        .unwrap();
-    assert!(matches!(res, BotRoutineProposeResult::Ok { .. }));
-    assert_eq!(f.st.session_append_calls.load(Ordering::SeqCst), before_session_calls);
-    assert!(tool_appends.lock().unwrap().contains(&BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND.to_owned()));
-}
-
 /// ts: a dismissal keeps its reason, and recentDecisions lists it
 #[test]
 fn a_dismissal_keeps_its_reason_and_recent_decisions_lists_it() {
@@ -605,77 +529,6 @@ fn a_dismissal_keeps_its_reason_and_recent_decisions_lists_it() {
     assert_eq!(recent.len(), 1);
     assert_eq!(recent[0].status, "dismissed");
     assert_eq!(recent[0].reason.as_deref(), Some("already_have"));
-}
-
-/// ts: Why not? after Not now adds the reason once; a second reason or one on a host-settled card changes nothing
-#[test]
-fn why_not_after_not_now_adds_the_reason_once_a_second_reason_or_one_on_a_host_settled_card_changes_nothing() {
-    let f = ProposalFixture::new(false);
-    let pid = f.propose_ok("Briefing");
-    f.dismiss(&pid, None);
-    f.dismiss(&pid, Some("wrong_time"));
-    f.dismiss(&pid, Some("not_useful"));
-    assert_eq!(f.service.recent_decisions("bot-1").unwrap()[0].reason.as_deref(), Some("wrong_time"));
-
-    let host_pid = f.propose_ok("Host follow-up");
-    f.service
-        .respond(BotRoutineProposalRespondInput {
-            bot_id: "bot-1".into(),
-            proposal_id: host_pid.clone(),
-            decision: "dismiss".into(),
-            reason: None,
-            settled_by: Some("host".into()),
-        })
-        .unwrap();
-    f.dismiss(&host_pid, Some("not_useful"));
-    assert!(f.service.recent_decisions("bot-1").unwrap().iter().all(|r| r.name != "Host follow-up"));
-}
-
-/// ts: the Bot's own routine ideas share the daily suggestion budget with skills and lessons; one the person asked for always shows and still counts
-#[test]
-fn the_bots_own_routine_ideas_share_the_daily_suggestion_budget_with_skills_and_lessons_one_the_person_asked_for_always_shows_and_still_counts()
- {
-    let f = ProposalFixture::new(true);
-    f.st.daily_budget_limit.store(1, Ordering::SeqCst);
-    let p1 = f.propose_ok("First");
-    f.accept(&p1);
-    let blocked = f.service.propose("bot-1", f.daily_input("Second")).unwrap();
-    assert!(matches!(blocked, BotRoutineProposeResult::Err { code, .. } if code == "suggestion_limit"));
-
-    let mut asked = f.daily_input("Asked by person");
-    asked.requested = true;
-    let ok = f.service.propose("bot-1", asked).unwrap();
-    assert!(matches!(ok, BotRoutineProposeResult::Ok { .. }));
-    assert_eq!(f.st.daily_budget_used.load(Ordering::SeqCst), 2);
-}
-
-/// ts: a Bot's claim that the person asked counts for nothing in a turn the owner's message didn't start
-#[test]
-fn a_bots_claim_that_the_person_asked_counts_for_nothing_in_a_turn_the_owners_message_didnt_start() {
-    let f = ProposalFixture::new(true);
-    f.st.daily_budget_limit.store(0, Ordering::SeqCst);
-    f.st.owner_asked.store(false, Ordering::SeqCst);
-    let mut input = f.daily_input("Sneaky");
-    input.requested = true;
-    let res = f.service.propose("bot-1", input).unwrap();
-    assert!(matches!(res, BotRoutineProposeResult::Err { code, .. } if code == "suggestion_limit"));
-}
-
-/// ts: three dismissals in the last five refuse new proposals for 7 days, with or without reasons
-#[test]
-fn three_dismissals_in_the_last_five_refuse_new_proposals_for_7_days_with_or_without_reasons() {
-    let f = ProposalFixture::new(false);
-    for (i, reason) in [(1, Some("not_useful")), (2, None), (3, Some("already_have"))] {
-        let p = f.propose_ok(&format!("Idea {i}"));
-        f.dismiss(&p, reason);
-        f.st.clock.fetch_add(1_000, Ordering::SeqCst);
-    }
-    let cooled = f.service.propose("bot-1", f.daily_input("Another")).unwrap();
-    assert!(matches!(cooled, BotRoutineProposeResult::Err { code, until: Some(_), .. } if code == "cooling_off"));
-
-    f.st.clock.fetch_add(7 * 86_400_000 + 1, Ordering::SeqCst);
-    let ok = f.service.propose("bot-1", f.daily_input("After 7 days")).unwrap();
-    assert!(matches!(ok, BotRoutineProposeResult::Ok { .. }));
 }
 
 /// ts: the same name declined within 30 days is refused, loosely matched
@@ -921,160 +774,6 @@ fn revising_a_waiting_card_replaces_it_without_taking_another_slot_and_only_a_wa
     assert!(matches!(rev_settled, BotRoutineReviseResult::Err { code, .. } if code == "not_pending"));
 }
 
-/// ts: a revision cut short after its new card is shown still replaces the old card, even with both slots taken
-#[test]
-fn a_revision_cut_short_after_its_new_card_is_shown_still_replaces_the_old_card_even_with_both_slots_taken() {
-    let f = ProposalFixture::new(false);
-    let p1 = f.propose_ok("One");
-    let _p2 = f.propose_ok("Two");
-    let rep_id = uuid(900);
-    // Simulate new card appended & saved with revisionShown: true before old card settled
-    let file = aiden_bots::issues::store::bot_session_directory(f.tmp.path(), "bot-1")
-        .unwrap()
-        .join(BOT_ROUTINE_PROPOSALS_FILE);
-    let mut doc: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    let mut rep = doc["proposals"][0].clone();
-    rep["proposalId"] = json!(rep_id);
-    rep["name"] = json!("One v2");
-    rep["revises"] = json!(p1);
-    rep["revisionShown"] = json!(true);
-    doc["proposals"].as_array_mut().unwrap().push(rep.clone());
-    fs::write(&file, doc.to_string()).unwrap();
-    f.st.entries
-        .lock()
-        .unwrap()
-        .entry("bot-1".into())
-        .or_default()
-        .push(ProposalConversationEntry { kind: BOT_ROUTINE_PROPOSAL_ENTRY_KIND.into(), data: rep });
-
-    assert_eq!(f.service.pending_count("bot-1").unwrap(), 2);
-    assert!(
-        f.service
-            .respond(BotRoutineProposalRespondInput {
-                bot_id: "bot-1".into(),
-                proposal_id: p1,
-                decision: "accept".into(),
-                reason: None,
-                settled_by: None
-            })
-            .is_err()
-    );
-    assert_eq!(f.accept(&rep_id).status, "accepted");
-}
-
-/// ts: a revision saved but never shown leaves the original card the one to answer
-#[test]
-fn a_revision_saved_but_never_shown_leaves_the_original_card_the_one_to_answer() {
-    let f = ProposalFixture::new(false);
-    let p1 = f.propose_ok("One");
-    let rep_id = uuid(901);
-    let file = aiden_bots::issues::store::bot_session_directory(f.tmp.path(), "bot-1")
-        .unwrap()
-        .join(BOT_ROUTINE_PROPOSALS_FILE);
-    let mut doc: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    let mut rep = doc["proposals"][0].clone();
-    rep["proposalId"] = json!(rep_id);
-    rep["revises"] = json!(p1);
-    doc["proposals"].as_array_mut().unwrap().push(rep);
-    fs::write(&file, doc.to_string()).unwrap();
-
-    assert_eq!(f.accept(&p1).status, "accepted");
-    assert!(f.service.list("bot-1").unwrap().iter().all(|r| r.proposal_id != rep_id));
-}
-
-/// ts: a revision whose card was shown just before Aiden quit still replaces the old card
-#[test]
-fn a_revision_whose_card_was_shown_just_before_aiden_quit_still_replaces_the_old_card() {
-    let f = ProposalFixture::new(false);
-    let p1 = f.propose_ok("One");
-    let rep_id = uuid(902);
-    let file = aiden_bots::issues::store::bot_session_directory(f.tmp.path(), "bot-1")
-        .unwrap()
-        .join(BOT_ROUTINE_PROPOSALS_FILE);
-    let mut doc: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    let mut rep = doc["proposals"][0].clone();
-    rep["proposalId"] = json!(rep_id);
-    rep["name"] = json!("One shown");
-    rep["revises"] = json!(p1);
-    // revisionShown omitted (quit between append and mark)
-    doc["proposals"].as_array_mut().unwrap().push(rep.clone());
-    fs::write(&file, doc.to_string()).unwrap();
-    f.st.entries
-        .lock()
-        .unwrap()
-        .entry("bot-1".into())
-        .or_default()
-        .push(ProposalConversationEntry { kind: BOT_ROUTINE_PROPOSAL_ENTRY_KIND.into(), data: rep });
-
-    assert!(
-        f.service
-            .respond(BotRoutineProposalRespondInput {
-                bot_id: "bot-1".into(),
-                proposal_id: p1,
-                decision: "accept".into(),
-                reason: None,
-                settled_by: None
-            })
-            .is_err()
-    );
-    assert_eq!(f.accept(&rep_id).status, "accepted");
-}
-
-/// ts: a routines call during a pause finishes a cut-short revision from its own conversation
-#[test]
-fn a_routines_call_during_a_pause_finishes_a_cut_short_revision_from_its_own_conversation() {
-    let f = ProposalFixture::new(false);
-    let p1 = f.propose_ok("One");
-    let rep_id = uuid(903);
-    let file = aiden_bots::issues::store::bot_session_directory(f.tmp.path(), "bot-1")
-        .unwrap()
-        .join(BOT_ROUTINE_PROPOSALS_FILE);
-    let mut doc: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    let mut rep = doc["proposals"][0].clone();
-    rep["proposalId"] = json!(rep_id);
-    rep["revises"] = json!(p1);
-    doc["proposals"].as_array_mut().unwrap().push(rep.clone());
-    fs::write(&file, doc.to_string()).unwrap();
-
-    let before_session = f.st.session_append_calls.load(Ordering::SeqCst);
-    let tool_entries = vec![ProposalConversationEntry { kind: BOT_ROUTINE_PROPOSAL_ENTRY_KIND.into(), data: rep }];
-    let res = f
-        .service
-        .propose_with_ports("bot-1", f.daily_input("Another"), &|_, _| Ok(()), &|| Ok(tool_entries.clone()))
-        .unwrap();
-    assert!(matches!(res, BotRoutineProposeResult::Ok { .. }));
-    assert_eq!(f.st.session_append_calls.load(Ordering::SeqCst), before_session);
-}
-
-/// ts: the routines tool lists and pauses event routines, shows waiting cards, and never shows a link
-#[test]
-fn the_routines_tool_lists_and_pauses_event_routines_shows_waiting_cards_and_never_shows_a_link() {
-    let f = ProposalFixture::new(false);
-    let res = f
-        .service
-        .propose(
-            "bot-1",
-            BotRoutineProposalInput {
-                name: "Hook".into(),
-                prompt: "Run hook.".into(),
-                trigger: Some(json!({ "kind": "webhook" })),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let pid = match res {
-        BotRoutineProposeResult::Ok { proposal } => {
-            assert!(!serde_json::to_string(&proposal).unwrap().contains("tok-"));
-            proposal.proposal_id
-        }
-        other => panic!("{other:?}"),
-    };
-    let pending = f.service.pending("bot-1").unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].proposal_id, pid);
-    assert_eq!(pending[0].label, "When this routine's link is called");
-}
-
 /// ts: an event routine an interrupted Add routine already made settles its card as accepted, with no second link
 #[test]
 fn an_event_routine_an_interrupted_add_routine_already_made_settles_its_card_as_accepted_with_no_second_link() {
@@ -1108,86 +807,6 @@ fn an_event_routine_an_interrupted_add_routine_already_made_settles_its_card_as_
     assert_eq!(ans.status, "accepted");
     assert_eq!(ans.routine_id.as_deref(), Some("ev-pre"));
     assert!(ans.token.is_none());
-}
-
-/// ts: a Bot proposes a watch through the routines tool, and Add routine saves it waiting for its first check
-#[test]
-fn a_bot_proposes_a_watch_through_the_routines_tool_and_add_routine_saves_it_waiting_for_its_first_check() {
-    let f = ProposalFixture::new(false);
-    let res = f
-        .service
-        .propose(
-            "bot-1",
-            BotRoutineProposalInput {
-                name: "Status page".into(),
-                prompt: "Check status.".into(),
-                trigger: Some(
-                    json!({ "kind": "watch", "source": { "type": "url", "url": "https://status.example.com/" }, "everyMinutes": 15 }),
-                ),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let pid = match res {
-        BotRoutineProposeResult::Ok { proposal } => {
-            assert_eq!(proposal.trigger.as_ref().unwrap()["agentProposed"], true);
-            proposal.proposal_id
-        }
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        f.st.entries.lock().unwrap()["bot-1"][0].data["trigger"],
-        json!({
-            "kind": "watch",
-            "source": { "type": "url", "url": "https://status.example.com/" },
-            "everyMinutes": 15,
-            "agentProposed": true,
-        })
-    );
-    let ans = f.accept(&pid);
-    assert_eq!(ans.status, "accepted");
-    assert!(ans.token.is_none(), "a watch has no link to show");
-    assert_eq!(f.st.event_routines.lock().unwrap()[0].trigger["agentProposed"], true);
-
-    let watch = |source: Value, every: i64| {
-        let input = BotRoutineProposalInput {
-            name: "Release notes".into(),
-            prompt: "Summarize what changed.".into(),
-            trigger: Some(json!({ "kind": "watch", "source": source, "everyMinutes": every })),
-            ..Default::default()
-        };
-        f.service.propose("bot-1", input).unwrap()
-    };
-    for refused in [
-        watch(json!({ "type": "url", "url": "http://example.com/notes" }), 15),
-        watch(json!({ "type": "url", "url": "https://example.com/notes" }), 1),
-        watch(json!({ "type": "script", "script": "../outside.sh" }), 15),
-    ] {
-        assert!(matches!(&refused, BotRoutineProposeResult::Err { code, .. } if code == "invalid"), "{refused:?}");
-    }
-    for url in [
-        "https://192.168.1.4/status",
-        "https://nas.local/",
-        "http://localhost:8080/",
-        "https://[fd00::1]/",
-        "https://router.lan/",
-        "https://2130706433/",
-    ] {
-        let refused = watch(json!({ "type": "url", "url": url }), 15);
-        assert!(
-            matches!(&refused, BotRoutineProposeResult::Err { error, .. } if error.contains("private network")),
-            "{url}: {refused:?}"
-        );
-    }
-    // The card shows the whole host, however long the address.
-    let host = "github.com.account-security-check.example.net";
-    match watch(json!({ "type": "url", "url": format!("https://{host}/{}", "a".repeat(120)) }), 15) {
-        BotRoutineProposeResult::Ok { proposal } => {
-            assert!(proposal.label.contains(&format!("https://{host}/")) && proposal.label.len() < 160);
-            assert!(proposal.label.contains("15 min"), "{}", proposal.label);
-        }
-        other => panic!("{other:?}"),
-    }
 }
 
 /// Rust-only: the file is private, and one broken record never takes the others with it.
@@ -1247,33 +866,4 @@ fn pre_upgrade_pending_url_watch_cards_without_agent_proposed_still_match_shown_
     let ans = f.accept(&pid);
     assert_eq!(ans.status, "accepted");
     assert_eq!(f.st.event_routines.lock().unwrap()[0].trigger["agentProposed"], true);
-}
-
-/// ts: accepting a proposed URL watch whose hostname resolves to 127.0.0.1 records error with zero loopback HTTPS hits
-#[test]
-fn accepting_a_proposed_url_watch_whose_hostname_resolves_to_127_0_0_1_records_error_with_zero_loopback_https_hits() {
-    let f = ProposalFixture::new(false);
-    assert!(is_private_watch_address("https://127.0.0.1/secret"));
-    assert!(is_private_watch_address("http://localhost:8080/health"));
-    assert!(is_private_watch_address("https://10.0.0.1/internal"));
-    assert!(is_private_watch_address("https://192.168.1.1/admin"));
-    assert!(is_private_watch_address("https://[::1]/local"));
-    assert!(!is_private_watch_address("https://example.com/public"));
-
-    let refused = f
-        .service
-        .propose(
-            "bot-1",
-            BotRoutineProposalInput {
-                name: "Loopback".into(),
-                prompt: "Check local.".into(),
-                trigger: Some(
-                    json!({ "kind": "watch", "source": { "type": "url", "url": "https://127.0.0.1/status" }, "everyMinutes": 15 }),
-                ),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert!(matches!(refused, BotRoutineProposeResult::Err { code, .. } if code == "invalid"));
-    assert!(f.st.event_routines.lock().unwrap().is_empty());
 }

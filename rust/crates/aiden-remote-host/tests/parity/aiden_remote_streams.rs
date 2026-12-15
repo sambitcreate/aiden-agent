@@ -2894,3 +2894,129 @@ async fn revision_69_a_phones_stream_approval_carries_the_commands_plain_words_o
     );
     assert_eq!(service.pending_approval_for_chat("chat-2").unwrap().reading, None);
 }
+
+/// ts: Bot inbox activity is batched and approval response authority stays device-owned
+#[test]
+fn bot_inbox_activity_is_batched_and_approval_response_authority_stays_device_owned() {
+    let app = fixture();
+    let first = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let second = app.service.create("device-2", "stream-2", "chat-2", "turn-2").unwrap();
+    send(&first, "chat:approval", json!({ "approvalId": "approval-1", "summary": "Review this action" }));
+    send(&second, "chat:delta", json!({ "delta": "Working" }));
+
+    let rows = app.service.project_chat_activities("device-1", &["chat-1", "chat-2", "chat-idle"]).unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            json!({ "chatId": "chat-1", "activityState": "waiting_for_approval", "canRespondToApproval": true }),
+            json!({ "chatId": "chat-2", "activityState": "running", "canRespondToApproval": false }),
+            json!({ "chatId": "chat-idle", "activityState": "idle", "canRespondToApproval": false }),
+        ]
+    );
+    let other = app.service.project_chat_activities("device-2", &["chat-1"]).unwrap();
+    assert_eq!(other[0].get("canRespondToApproval").and_then(Value::as_bool), Some(false));
+
+    let too_many: Vec<String> = (0..201).map(|i| format!("chat-{i}")).collect();
+    let refs: Vec<&str> = too_many.iter().map(String::as_str).collect();
+    assert_eq!(code(app.service.project_chat_activities("device-1", &refs)), ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn bot_inbox_activity_refuses_ids_it_could_not_have_issued() {
+    let app = fixture();
+    for (device, chats) in [
+        ("", vec!["chat-1"]),
+        ("device-1", vec!["chat-1", "chat-1"]),
+        ("device-1", vec!["chat/1"]),
+        ("device-1", vec![""]),
+    ] {
+        assert_eq!(code(app.service.project_chat_activities(device, &chats)), ErrorCode::InvalidRequest);
+    }
+}
+
+#[test]
+fn bot_inbox_activity_names_a_stream_that_has_not_started_yet() {
+    let app = fixture();
+    let _owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let rows = app.service.project_chat_activities("device-1", &["chat-1"]).unwrap();
+    assert_eq!(rows[0].get("activityState").and_then(Value::as_str), Some("queued"));
+}
+
+/// ts: image prompts cannot be authorized through a truncated Remote summary
+#[tokio::test]
+async fn image_prompts_cannot_be_authorized_through_a_truncated_remote_summary() {
+    let app = fixture();
+    let owner = app.service.create("device-1", "stream-1", "chat-1", "turn-1").unwrap();
+    let long_summary = format!("Generate image: {}PRIVATE-LATE-PROMPT", "x".repeat(2400));
+    send(
+        &owner,
+        "chat:approval",
+        json!({
+            "approvalId": "image-approval",
+            "toolName": "generate_image",
+            "summary": long_summary,
+        }),
+    );
+    let pending = app.service.pending_approval("device-1", "stream-1").unwrap().unwrap();
+    assert!(!pending.can_allow);
+    assert!(!pending.summary.contains("PRIVATE-LATE-PROMPT"));
+
+    let err = app
+        .service
+        .respond_approval("device-1", "image-approval", ApprovalDecision::Allow, "image-forged-allow", None)
+        .await;
+    assert_eq!(code(err), ErrorCode::CapabilityDenied);
+    assert!(app.approvals.lock().unwrap().is_empty());
+
+    app.service
+        .respond_approval("device-1", "image-approval", ApprovalDecision::Deny, "image-valid-deny", None)
+        .await
+        .unwrap();
+    let approvals = app.approvals.lock().unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert!(approvals[0].contains(":deny:"));
+}
+
+/// ts: an older client's stream cancel stops a running Bot chat turn without the Bot stop route
+#[tokio::test]
+async fn an_older_clients_stream_cancel_stops_a_running_bot_chat_turn_without_the_bot_stop_route() {
+    let run_stops: Arc<Mutex<Vec<String>>> = Arc::default();
+    let owner_slot: Arc<Mutex<Option<aiden_remote_host::streams::StreamOwner>>> = Arc::default();
+    let stops_clone = Arc::clone(&run_stops);
+    let owner_clone = Arc::clone(&owner_slot);
+    let options = StreamOptions::new(
+        Arc::new(|| 1_000),
+        Arc::new(move |stream_id: &str, _owner: &str| {
+            stops_clone.lock().unwrap().push(stream_id.to_owned());
+            if let Some(o) = owner_clone.lock().unwrap().as_ref() {
+                let _ = o.send("chat:done", &json!({ "streamId": stream_id, "chat": { "messages": [] } }));
+            }
+            true
+        }),
+        Arc::new(|_, _, _, _| false),
+    );
+    let service = StreamService::new(options).unwrap();
+    let run = service.create("device-1", "stream-bot-1", "bot-chat-1", "turn-1").unwrap();
+    *owner_slot.lock().unwrap() = Some(run.clone());
+    send(&run, "chat:delta", json!({ "streamId": "stream-bot-1", "delta": "Working" }));
+
+    let cancelled = service.cancel("device-1", "stream-bot-1", "older-client-stop-0001").await.unwrap();
+    assert_eq!(*run_stops.lock().unwrap(), vec!["stream-bot-1".to_owned()]);
+    assert_eq!(cancelled.state, StreamState::Cancelled);
+    assert_eq!(service.status("device-1", "stream-bot-1").unwrap().state, StreamState::Cancelled);
+
+    let snap = service.snapshot();
+    let events =
+        snap.get("streams").and_then(Value::as_array).unwrap()[0].get("events").and_then(Value::as_array).unwrap();
+    let terminal = events.last().unwrap();
+    assert_eq!(terminal.get("type").and_then(Value::as_str), Some("cancelled"));
+    assert_eq!(terminal.get("payload"), Some(&json!({ "source": "device" })));
+    assert!(run.send("chat:delta", &json!({ "streamId": "stream-bot-1", "delta": " late" })).is_err());
+    assert_eq!(service.status("device-1", "stream-bot-1").unwrap().state, StreamState::Cancelled);
+    let after = service.snapshot().get("streams").and_then(Value::as_array).unwrap()[0]
+        .get("events")
+        .and_then(Value::as_array)
+        .unwrap()
+        .len();
+    assert_eq!(after, events.len());
+}

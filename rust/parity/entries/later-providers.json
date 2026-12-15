@@ -529,7 +529,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "b5c37a02da3f0ec2b3d2b36173ba0fa2b6c52be2217f834579c4bab7a4062555"
     },
-    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 9 of 17 TS assertions are ported."
+    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
   },
   {
     "ts": "renderer/lib/device-3d/device-models.test.ts",
@@ -538,14 +538,14 @@
     "kind": "unit",
     "milestone": "v0.5",
     "status": "partial",
+    "reason": "All 11 cases pass 1:1 on the real DeviceModelSlot, scene and viewer-controller code with the injectable ViewerRuntime; the actual Rune/GPU ViewerRuntime adapter and desktop mounting are still awaited (Wave H2B).",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/d3_device_models.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "2b534b9eeba9d3f9ed83a9fa3c8f0935f522b54e7020f716234f0a655ad6f6a5"
-    },
-    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 15 of 63 TS assertions are ported."
+    }
   },
   {
     "ts": "renderer/lib/device-3d/hardware-models.test.ts",
@@ -561,7 +561,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "0ca6e69078695b0a7af1edd93a959977392f2a5a36606da2491e4174048b2a45"
     },
-    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 12 of 33 TS assertions are ported."
+    "reason": "All cases pass 1:1 on the real device_3d code, but aiden-desktop draws no 3D device. Wave H2C: add the GPU ViewerRuntime adapter and mount the viewers."
   },
   {
     "ts": "renderer/lib/gemini-recorded-retry.test.ts",

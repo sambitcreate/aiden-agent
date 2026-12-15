@@ -1,10 +1,16 @@
 //! port-of: renderer/components/settings/approval-mode-settings.test.tsx
 
+use aiden_approvals::approval_rules::{ApprovalRuleDecision, ApprovalRuleRowRef};
+use aiden_approvals::rules_page::{ApprovalRuleRow, ApprovalRuleRowGroup, ApprovalRuleRowScope};
 use aiden_core::Platform;
-use aiden_feature_settings::approvals::{CHILD_CHATS_KEY, GOT_IT_KEY, MODE_GROUP_KEY, NOTE_KEY};
+use aiden_feature_settings::approvals::{
+    BOT_MESSAGING_KEY, CHILD_CHATS_KEY, GOT_IT_KEY, LEGACY_ROUTINES_KEY, MODE_GROUP_KEY, NOTE_KEY,
+};
 use aiden_feature_settings::fake::FakeSettingsHost;
+use aiden_feature_settings::shell::{CONTENT_KEY, open_section};
 use aiden_rune_test::Harness;
 use aiden_settings_core::SettingsSection;
+use aiden_settings_core::section::settings_location;
 use serde_json::json;
 
 use crate::{a11y_node, checked_in, has_text, mount_approvals, radios_in};
@@ -142,5 +148,149 @@ fn chats_can_start_other_chats_is_on_by_default_under_advanced_saves_child_chats
     let mut other_host = host(json!({ "approvalMode": "ask" }));
     other_host.platform = Platform::Other;
     let h_other = mount_approvals(other_host);
+    assert!(h_other.by_role("switch", "Bot messaging").is_some());
     assert!(h_other.by_role("switch", "Chats can start other chats").is_none());
+}
+
+/// ts: the routines switch appears only for someone who had it on, and only turns off
+#[test]
+fn the_routines_switch_appears_only_for_someone_who_had_it_on_and_only_turns_off() {
+    let h = mount_approvals(host(json!({ "approvalMode": "ask" })));
+    assert!(h.by_role("radiogroup", "Approval mode").is_some());
+    assert!(h.by_role("switch", "Let routines go ahead without asking").is_none());
+
+    let mut h_on = mount_approvals(host(json!({ "approvalMode": "ask", "botRoutinesGoAhead": true })));
+    assert!(h_on.by_role("switch", "Let routines go ahead without asking").is_some());
+    assert!(h_on.click(LEGACY_ROUTINES_KEY));
+    h_on.settle();
+    assert_eq!(saves(&h_on), [json!({ "botRoutinesGoAhead": false })]);
+    assert!(h_on.by_role("switch", "Let routines go ahead without asking").is_none());
+}
+
+/// ts: Bot messaging is one switch under Advanced: on unless turned off, and it saves botMessaging
+#[test]
+fn bot_messaging_is_one_switch_under_advanced_on_unless_turned_off_and_it_saves_bot_messaging() {
+    let mut h = mount_approvals(host(json!({ "approvalMode": "ask" })));
+    assert!(h.by_role("switch", "Bot messaging").is_some());
+    let before = crate::states(&h, BOT_MESSAGING_KEY);
+    assert!(!before.iter().any(|s| s == "disabled"));
+    assert!(before.iter().any(|s| s == "checked"));
+    assert!(h.click(BOT_MESSAGING_KEY));
+    h.settle();
+    assert_eq!(saves(&h), [json!({ "botMessaging": false })]);
+    assert!(!crate::states(&h, BOT_MESSAGING_KEY).iter().any(|s| s == "checked"));
+
+    let h_off = mount_approvals(host(json!({ "approvalMode": "ask", "botMessaging": false })));
+    assert!(h_off.by_role("switch", "Bot messaging").is_some());
+    assert!(!crate::states(&h_off, BOT_MESSAGING_KEY).iter().any(|s| s == "checked"));
+}
+
+/// ts: a failed Bot messaging save puts the switch back
+#[test]
+fn a_failed_bot_messaging_save_puts_the_switch_back() {
+    let mut f = host(json!({ "approvalMode": "ask" }));
+    f.fail_settings_save = true;
+    let mut h = mount_approvals(f);
+    assert!(h.by_role("switch", "Bot messaging").is_some());
+    assert!(!crate::states(&h, BOT_MESSAGING_KEY).iter().any(|s| s == "disabled"));
+    assert!(h.click(BOT_MESSAGING_KEY));
+    h.settle();
+    let attempts: Vec<serde_json::Value> =
+        h.state().settings_save_attempts.iter().map(|v| serde_json::to_value(v).expect("json")).collect();
+    assert_eq!(attempts, [json!({ "botMessaging": false })]);
+    let after = crate::states(&h, BOT_MESSAGING_KEY);
+    assert!(!after.iter().any(|s| s == "disabled"));
+    assert!(after.iter().any(|s| s == "checked"));
+}
+
+/// Settings in a window too short to show Bot messaging without scrolling, opened by `open`.
+fn mount_short_shell(mut f: FakeSettingsHost, section: SettingsSection) -> Harness<FakeSettingsHost> {
+    let loc = settings_location(section, false, 1_000);
+    f.ui.section = loc.section;
+    f.ui.anchor = loc.anchor;
+    let mut h = Harness::mount(f, |s, cx| aiden_feature_settings::view(s, cx), (1280.0, 520.0), false);
+    h.settle();
+    assert!(h.by_role("switch", "Bot messaging").is_some());
+    h
+}
+
+/// Whether the Bot messaging switch is inside the page's scrollport.
+fn bot_messaging_in_view(h: &Harness<FakeSettingsHost>) -> bool {
+    let [_, top, _, height] = h.by_key(CONTENT_KEY).expect("Settings content").info.rect;
+    let (_, y) = h.by_key(BOT_MESSAGING_KEY).expect("Bot messaging switch").center();
+    y > top && y < top + height
+}
+
+/// ts: opening Settings at Bot messaging scrolls its switch into view
+#[test]
+fn opening_settings_at_bot_messaging_scrolls_its_switch_into_view() {
+    let mut h = mount_short_shell(host(json!({ "approvalMode": "ask" })), SettingsSection::Bots);
+    assert!(bot_messaging_in_view(&h));
+
+    // One jump scrolls once: the person can scroll away and stay there.
+    assert!(h.wheel(CONTENT_KEY, 10_000.0));
+    h.settle();
+    let after_wheel = bot_messaging_in_view(&h);
+    assert!(h.wheel(CONTENT_KEY, -10_000.0));
+    h.settle();
+    assert_ne!(bot_messaging_in_view(&h), after_wheel, "nothing pulls the page back to the row");
+
+    // Without the `bots` anchor, opening Approvals issues no scroll.
+    let mut h = mount_short_shell(host(json!({ "approvalMode": "ask" })), SettingsSection::Approvals);
+    assert!(!bot_messaging_in_view(&h));
+
+    // Picking Bot messaging inside Settings (its search result) jumps there too, every time.
+    for now in [2_000, 3_000] {
+        h.update(|s, tx| {
+            s.now = now;
+            open_section(s, SettingsSection::Approvals, tx);
+        });
+        h.settle();
+        assert!(!bot_messaging_in_view(&h));
+        h.update(|s, tx| open_section(s, SettingsSection::Bots, tx));
+        h.settle();
+        assert!(bot_messaging_in_view(&h), "jump at {now}");
+    }
+}
+
+/// ts: a jump to Bot messaging waits for the rules list above it to load before scrolling
+#[test]
+fn a_jump_to_bot_messaging_waits_for_the_rules_list_above_it_to_load_before_scrolling() {
+    let mut f = host(json!({ "approvalMode": "ask" }));
+    f.approval_rules_rows = None;
+    let mut h = mount_short_shell(f, SettingsSection::Bots);
+    assert!(!crate::states(&h, BOT_MESSAGING_KEY).iter().any(|s| s == "disabled"));
+    assert!(!bot_messaging_in_view(&h), "the row would move once the rules load");
+
+    let row = |id: &str, group: ApprovalRuleRowGroup, title: &str| ApprovalRuleRow {
+        row_ref: ApprovalRuleRowRef::Rule { id: id.to_owned() },
+        group,
+        title: title.to_owned(),
+        kind: "Tool".to_owned(),
+        scope: ApprovalRuleRowScope { kind: "mac".to_owned(), label: None },
+        legacy: false,
+        decisions: vec![ApprovalRuleDecision::Allow, ApprovalRuleDecision::Ask, ApprovalRuleDecision::Block],
+        hand_off: None,
+        created_at: None,
+    };
+    h.update(|s, _| {
+        s.approval_rules_rows = Some(vec![
+            row("rule-1", ApprovalRuleRowGroup::Allow, "Always allow · web_fetch"),
+            row("rule-2", ApprovalRuleRowGroup::Block, "Blocked · send_email"),
+        ]);
+    });
+    h.settle();
+    assert!(has_text(&h, "Blocked · send_email"));
+    assert!(bot_messaging_in_view(&h));
+}
+
+/// rust-only: `firstReadSettled` is rows or an error, so a rules list that fails to load still lets
+/// the jump through (`approval-rules-settings.tsx`).
+#[test]
+fn a_jump_to_bot_messaging_goes_through_when_the_rules_list_fails_to_load() {
+    let mut f = host(json!({ "approvalMode": "ask" }));
+    f.approval_rules_rows = None;
+    f.approval_rules_error = Some("Couldn’t read your rules.".to_owned());
+    let h = mount_short_shell(f, SettingsSection::Bots);
+    assert!(bot_messaging_in_view(&h));
 }

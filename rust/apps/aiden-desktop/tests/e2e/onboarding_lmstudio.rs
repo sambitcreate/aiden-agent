@@ -86,9 +86,38 @@ fn onboarding_opens_api_key_setup_for_an_additional_provider() {
     });
 }
 
-// ts: the feature tour explains Calendar watches on supported desktop hosts
-//
-// Excluded: Calendar watches are an integration outside v0.1 (section 10 places it at v0.3).
+/// Rust-only: the tour describes Calendar watches. The TS case (`the feature tour explains Calendar
+/// watches on supported desktop hosts`) also checks the tile's drawn art, which is not ported, so it
+/// stays excluded in the ledger.
+#[test]
+fn the_feature_tour_explains_calendar_watches_on_supported_desktop_hosts() {
+    let mut app = AppHarness::launch(Options::default().empty());
+    app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
+    app.fill("onboarding-name", E2E_PROFILE_NAME);
+    app.click_starting("button", "Next");
+    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
+
+    app.click_button("Set up later");
+    app.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
+    app.click_button("Explore Aiden’s features");
+    app.wait_until("Connected-app watches tile", |a| {
+        a.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Connected-app watches.")))
+    });
+    let tile = app
+        .all("article")
+        .into_iter()
+        .find(|n| n.name().is_some_and(|name| name.starts_with("Connected-app watches.")))
+        .expect("Connected-app watches tile");
+    assert!(
+        tile.name().is_some_and(|n| n.contains("Watch upcoming Calendar events on Mac or Linux")),
+        "tile describes Calendar watches"
+    );
+    if let Some(key) = tile.info.key.as_deref() {
+        app.h.focus(key);
+        app.pump();
+    }
+    assert!(app.has_text_containing("Mail mailbox on Mac"));
+}
 
 /// ts: onboarding creates the canonical LM Studio provider and survives relaunch
 #[test]

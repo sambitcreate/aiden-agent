@@ -246,7 +246,11 @@ impl PeerTestHost {
             ext.pairing_requests = Some(requests.clone());
             let seen_c = seen.clone();
             let recv_c = received.clone();
+            let observer = ext.on_request.take();
             ext.on_request = Some(Arc::new(move |req: &Request| {
+                if let Some(observer) = &observer {
+                    observer(req);
+                }
                 let path_no_query = req.target.split('?').next().unwrap_or(&req.target);
                 seen_c.lock().unwrap_or_else(PoisonError::into_inner).push(format!("{} {path_no_query}", req.method));
                 let mut headers = HashMap::new();

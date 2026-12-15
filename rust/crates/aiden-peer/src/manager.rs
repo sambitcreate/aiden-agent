@@ -11,6 +11,9 @@ use async_trait::async_trait;
 use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::bot_sessions::{
+    PeerBotSessionConnection, PeerBotSessionStreams, PeerBotSessionStreamsOptions, PeerBotSessionSubscription,
+};
 use crate::feed_cache::PeerHostFeedCache;
 use crate::operation::{
     PEER_BINARY_OPERATIONS, PEER_BOT_SESSION_MUTATIONS, PEER_CHAT_MUTATIONS, PEER_RUN_OPERATIONS,
@@ -294,6 +297,11 @@ fn shares(view: &PeerHostView, capability: &str, feature: &str) -> bool {
     view.capabilities.iter().any(|c| c == capability) && view.features.iter().any(|f| f == feature)
 }
 
+/// `sharesBotSessions`: the host's Bots keep durable sessions and this device may read them.
+fn shares_bot_sessions(view: &PeerHostView) -> bool {
+    shares(view, "bot:read", "bot-durable-session-v1") && view.capabilities.iter().any(|c| c == "chat:read")
+}
+
 fn linked_token(parent: &CancellationToken) -> (CancellationToken, Option<tokio::task::JoinHandle<()>>) {
     let child = CancellationToken::new();
     if parent.is_cancelled() {
@@ -403,6 +411,36 @@ impl ManagerState {
     }
 }
 
+struct ManagerBotConnection {
+    mgr: Weak<ManagerInner>,
+    host_id: String,
+    generation: u64,
+    token: CancellationToken,
+}
+
+impl PeerBotSessionConnection for ManagerBotConnection {
+    fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+    fn current(&self) -> bool {
+        self.mgr.upgrade().is_some_and(|m| m.is_current(&self.host_id, self.generation))
+    }
+    fn fail(&self, error: &PeerTransportError) -> bool {
+        let Some(mgr) = self.mgr.upgrade() else {
+            return false;
+        };
+        let reg_err = PeerRegistryError::Transport(error.clone());
+        let is_blocked = {
+            let st = mgr.lock_state();
+            st.supervisors.get(&self.host_id).is_some_and(|sup| blocked_reason(&reg_err, Some(&sup.view)).is_some())
+        };
+        if is_blocked {
+            mgr.fail(&self.host_id, self.generation, &reg_err);
+        }
+        is_blocked
+    }
+}
+
 struct ManagerInner {
     registry: Arc<dyn PeerManagerRegistry>,
     broadcast: PeerBroadcastFn,
@@ -410,6 +448,7 @@ struct ManagerInner {
     random_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
     timers: Arc<dyn PeerRunTimers>,
     runs: Arc<PeerRunSubscriptions>,
+    bot_sessions: Arc<PeerBotSessionStreams>,
     closed: AtomicBool,
     detach_id: Mutex<Option<u64>>,
     ready_notify: Notify,
@@ -450,6 +489,57 @@ impl PeerHostManager {
                 }),
                 None,
             ));
+            let weak_bot_conn = weak.clone();
+            let reg_bot = options.registry.clone();
+            let bcast_bot = options.broadcast.clone();
+            let rand_bot = options.random.clone().unwrap_or_else(|| Arc::new(default_random));
+            let bot_sessions = Arc::new(PeerBotSessionStreams::new(PeerBotSessionStreamsOptions {
+                connection: Arc::new(move |host_id: &str| {
+                    let mgr = weak_bot_conn.upgrade()?;
+                    let st = mgr.lock_state();
+                    let sup = st.supervisors.get(host_id)?;
+                    if !matches!(sup.state, PeerSupervisorState::Connected { .. }) {
+                        return None;
+                    }
+                    if !shares_bot_sessions(&sup.view) {
+                        return None;
+                    }
+                    Some(Arc::new(ManagerBotConnection {
+                        mgr: weak_bot_conn.clone(),
+                        host_id: host_id.to_owned(),
+                        generation: sup.generation,
+                        token: sup.token.clone(),
+                    }) as Arc<dyn PeerBotSessionConnection>)
+                }),
+                request: Arc::new(move |host_id, req, on_frame, partition| {
+                    let reg = reg_bot.clone();
+                    Box::pin(async move {
+                        let cb: Box<dyn for<'a> FnMut(&'a str) + Send + 'static> =
+                            Box::new(move |s: &str| on_frame(s.to_owned()));
+                        reg.request(
+                            &host_id,
+                            req,
+                            Some(cb),
+                            PeerRegistryRequestOptions { partition: Some(partition), ..Default::default() },
+                        )
+                        .await
+                        .map_err(|e| match e {
+                            PeerRegistryError::Transport(t) => t,
+                            _ => PeerTransportError::new(
+                                PeerTransportErrorCode::Unavailable,
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                            ),
+                        })
+                    })
+                }),
+                broadcast: bcast_bot,
+                backoff: Arc::new(move |failures| peer_backoff_delay(failures as u32, || rand_bot())),
+                timers: timers.clone(),
+            }));
             ManagerInner {
                 registry: options.registry.clone(),
                 broadcast: options.broadcast,
@@ -457,6 +547,7 @@ impl PeerHostManager {
                 random_fn: options.random.unwrap_or_else(|| Arc::new(default_random)),
                 timers,
                 runs,
+                bot_sessions,
                 closed: AtomicBool::new(false),
                 detach_id: Mutex::new(None),
                 ready_notify: Notify::new(),
@@ -799,9 +890,39 @@ impl PeerHostManager {
         self.inner.runs.release(subscription_id, owner)
     }
 
+    /// Subscribes `owner` to a paired host's live Bot session stream (`botSessionSubscribe`).
+    pub async fn bot_session_subscribe(
+        &self,
+        host_id: &str,
+        bot_id: &str,
+        owner: &str,
+    ) -> Result<PeerBotSessionSubscription, String> {
+        let host = host_identifier(host_id)?;
+        self.when_ready().await;
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err("Device connections are closed.".to_owned());
+        }
+        {
+            let st = self.inner.lock_state();
+            let Some(sup) = st.supervisors.get(&host) else {
+                return Err("This device is disabled or unavailable.".to_owned());
+            };
+            if !shares_bot_sessions(&sup.view) {
+                return Err("This device does not share its Bots' chats.".to_owned());
+            }
+        }
+        self.inner.bot_sessions.subscribe(&host, bot_id, owner)
+    }
+
+    /// Releases a Bot session subscription (`botSessionUnsubscribe`).
+    pub fn bot_session_unsubscribe(&self, subscription_id: &str, owner: &str) -> bool {
+        self.inner.bot_sessions.unsubscribe(subscription_id, owner)
+    }
+
     /// Releases every subscription held by `owner` (`releaseOwner`).
     pub fn release_owner(&self, owner: &str) {
         self.inner.runs.release_owner(owner);
+        self.inner.bot_sessions.release_owner(owner);
     }
 
     /// Stops all supervisors, timers, and streams (`close`).
@@ -834,6 +955,7 @@ impl PeerHostManager {
                 .collect();
         }
         self.inner.runs.close();
+        self.inner.bot_sessions.close();
         for tx in waiters_to_wake {
             let _ignored = tx.send(());
         }
@@ -1030,6 +1152,7 @@ impl ManagerInner {
             self.set_stream_state(&stream, PeerRunStreamState::Gone);
         }
         self.runs.drop_host(host_id);
+        self.bot_sessions.drop_host(host_id);
         self.emit(PEER_HOST_STATE_CHANNEL, disabled_status);
     }
 
@@ -1695,6 +1818,7 @@ impl ManagerInner {
             let key = stream.lock().unwrap_or_else(PoisonError::into_inner).key.clone();
             self.wake_stream_key(&key);
         }
+        self.bot_sessions.wake_host(host_id);
     }
 
     fn stream_dropped(&self, stream: &Arc<Mutex<PeerRunStream>>) {

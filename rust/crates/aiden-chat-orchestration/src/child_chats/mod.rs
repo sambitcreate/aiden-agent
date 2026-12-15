@@ -1,6 +1,7 @@
 //! Chats that run other chats (`main/services/chat-orchestration/*`).
 
 pub mod audience;
+pub mod bot_lead;
 pub mod completion_delivery;
 pub mod links;
 pub mod result_schema;

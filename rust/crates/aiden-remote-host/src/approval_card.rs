@@ -107,3 +107,15 @@ pub fn parse_phone_stream_approval(value: &Value) -> Result<(), ProtoError> {
     bounded(approval, "expiresAt", "Stream approval", 40, false)?;
     parse_phone_approval_common(approval, "Stream approval")
 }
+
+const RUN_APPROVAL_KEYS: [&str; 8] =
+    ["approvalId", "summary", "toolCallId", "toolName", "canAllow", "scopes", "schedule", "card"];
+
+/// `parseAidenRemotePhoneRunApproval`.
+pub fn parse_phone_run_approval(value: &Value) -> Result<(), ProtoError> {
+    let Some(approval) = value.as_object() else {
+        return fail("Run approval must be an object.");
+    };
+    assert_allowed_keys(approval, &RUN_APPROVAL_KEYS, "Run approval")?;
+    parse_phone_approval_common(approval, "Run approval")
+}

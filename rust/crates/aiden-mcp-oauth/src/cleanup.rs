@@ -40,10 +40,24 @@ pub struct McpCredentialConnectionSnapshot {
     pub preset_id: Option<String>,
 }
 
+static ROOT_COLLATOR: std::sync::LazyLock<Option<icu_collator::CollatorBorrowed<'static>>> =
+    std::sync::LazyLock::new(|| {
+        icu_collator::CollatorBorrowed::try_new(Default::default(), icu_collator::options::CollatorOptions::default())
+            .ok()
+    });
+
+fn locale_compare(left: &str, right: &str) -> std::cmp::Ordering {
+    match ROOT_COLLATOR.as_ref() {
+        Some(collator) => collator.compare(left, right),
+        None => left.cmp(right),
+    }
+}
+
 fn secret_map_hash(values: &BTreeMap<String, String>) -> String {
-    let sorted: BTreeMap<&String, &String> = values.iter().collect();
+    let mut entries: Vec<(&String, &String)> = values.iter().collect();
+    entries.sort_by(|(left, _), (right, _)| locale_compare(left, right));
     let mut object = Object::new();
-    for (key, value) in sorted {
+    for (key, value) in entries {
         object.insert(key.clone(), Value::from(value.as_str()));
     }
     sha256_hex(aiden_json::to_string(&Value::Object(object)).as_bytes())
@@ -446,4 +460,17 @@ pub fn external_mcp_credential_cleanup_kind(
 /// The transport name a journal may hold, for the tests' `sse` compatibility case.
 pub fn journal_transport_name(transport: McpTransport) -> &'static str {
     transport.as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_map_hash_sorts_keys_with_locale_compare_order() {
+        // In ASCII byte order "B" < "a", whereas JS localeCompare orders "a" < "B".
+        let map = BTreeMap::from([("B".to_owned(), "2".to_owned()), ("a".to_owned(), "1".to_owned())]);
+        let expected = sha256_hex(br#"{"a":"1","B":"2"}"#);
+        assert_eq!(secret_map_hash(&map), expected);
+    }
 }

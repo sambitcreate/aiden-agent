@@ -550,3 +550,341 @@ fn dictation_sounds_play_the_pill_cues_only_when_turned_on() {
         assert_eq!(*cues.lock().unwrap(), expected, "dictationSounds: {sounds}");
     }
 }
+
+// NOTE Review-H2B: Gemini voice input uses the Live model unless another is chosen. The socket is
+// stood in for at the connector; everything around it is the app's own path.
+
+/// A Gemini Live endpoint: keeps the setup and what the app sent, and lets the test answer.
+#[derive(Clone, Default)]
+struct FakeGeminiLive(Arc<Mutex<GeminiLiveCalls>>);
+
+#[derive(Default)]
+struct GeminiLiveCalls {
+    refuse: bool,
+    keys: Vec<String>,
+    setups: Vec<Value>,
+    audio_bytes: usize,
+    ended: usize,
+    closed: usize,
+    callbacks: Option<aiden_live::gemini_live::protocol::LiveWireCallbacks>,
+}
+
+impl FakeGeminiLive {
+    fn install(&self, app: &mut AppHarness) {
+        use aiden_live::gemini_live::protocol::{GeminiLiveConnector, LiveConnectError, LiveConnectParams};
+        let fake = self.clone();
+        app.h.update(move |s, _| {
+            s.dictation.gemini_live_transcription.set_connector(Arc::new(move |key| {
+                let fake = fake.clone();
+                let connector: GeminiLiveConnector = Arc::new(move |params: LiveConnectParams| {
+                    let (fake, key) = (fake.clone(), key.clone());
+                    Box::pin(async move {
+                        let mut calls = fake.0.lock().unwrap();
+                        calls.keys.push(key);
+                        calls.setups.push(params.setup_json());
+                        calls.callbacks = Some(params.callbacks);
+                        if calls.refuse {
+                            return Err(LiveConnectError::Other("refused".to_owned()));
+                        }
+                        Ok(Arc::new(FakeGeminiSocket(Arc::clone(&fake.0))) as _)
+                    })
+                });
+                connector
+            }));
+        });
+    }
+
+    fn hears(&self, message: Value) {
+        let callbacks = self.0.lock().unwrap().callbacks.clone().expect("the app connected");
+        (callbacks.on_message)(message);
+    }
+
+    fn hangs_up(&self) {
+        let callbacks = self.0.lock().unwrap().callbacks.clone().expect("the app connected");
+        (callbacks.on_error)(None);
+        (callbacks.on_close)(1011, String::new(), false);
+    }
+
+    fn calls<T>(&self, read: impl FnOnce(&GeminiLiveCalls) -> T) -> T {
+        read(&self.0.lock().unwrap())
+    }
+}
+
+struct FakeGeminiSocket(Arc<Mutex<GeminiLiveCalls>>);
+
+impl aiden_live::gemini_live::protocol::GeminiLiveWireSession for FakeGeminiSocket {
+    fn send_client_content(&self, _value: &Value) -> Result<(), String> {
+        Err("dictation only sends audio".to_owned())
+    }
+    fn send_tool_response(&self, _value: &Value) -> Result<(), String> {
+        Err("dictation only sends audio".to_owned())
+    }
+    fn send_realtime_input(&self, value: &Value) -> Result<(), String> {
+        use base64::Engine as _;
+        let mut calls = self.0.lock().unwrap();
+        if value.get("audioStreamEnd").and_then(Value::as_bool) == Some(true) {
+            calls.ended += 1;
+            return Ok(());
+        }
+        let audio = value.get("audio").expect("audio");
+        assert_eq!(audio.get("mimeType").and_then(Value::as_str), Some("audio/pcm;rate=16000"));
+        let data = audio.get("data").and_then(Value::as_str).expect("base64 audio");
+        calls.audio_bytes += base64::engine::general_purpose::STANDARD.decode(data).expect("valid base64").len();
+        Ok(())
+    }
+    fn close(&self) {
+        self.0.lock().unwrap().closed += 1;
+    }
+}
+
+fn interim(text: &str) -> Value {
+    json!({ "serverContent": { "interimInputTranscription": { "text": text } } })
+}
+
+fn finalized(text: &str) -> Value {
+    json!({ "serverContent": { "inputTranscription": { "text": text } } })
+}
+
+/// Google's whole-recording endpoint on loopback: answers `text` and counts the uploads.
+fn gemini_recording_server(text: &'static str) -> (String, Arc<Mutex<usize>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let endpoint = format!("http://{}/interactions", listener.local_addr().expect("addr"));
+    let uploads = Arc::new(Mutex::new(0usize));
+    let seen = Arc::clone(&uploads);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut length = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            drop(reader.read_exact(&mut body));
+            *seen.lock().unwrap() += 1;
+            let reply = aiden_json::to_string(&json!({
+                "steps": [{ "type": "model_output", "content": [{ "type": "text", "text": text }] }]
+            }));
+            drop(write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            ));
+        }
+    });
+    (endpoint, uploads)
+}
+
+/// The app with Google as the voice provider, a Live endpoint and a recording endpoint.
+fn gemini_voice_app(recording_answer: &'static str) -> (AppHarness, FakeGeminiLive, Arc<Mutex<usize>>) {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let (endpoint, uploads) = gemini_recording_server(recording_answer);
+    let live = FakeGeminiLive::default();
+    live.install(&mut app);
+    app.h.update(move |s, _| {
+        s.services
+            .provider_services
+            .store_pi_api_key(aiden_shared::google_provider::GOOGLE_PROVIDER_ID, "fixture-google-key", false)
+            .expect("key stored");
+        s.dictation.gemini_recording_endpoint = endpoint;
+    });
+    patch_settings(&mut app, json!({ "voiceProvider": "gemini", "voiceLanguage": "en-GB" }));
+    (app, live, uploads)
+}
+
+/// What the OS recorder does while it records: appends a second of speech-level PCM16 to the file
+/// it created, then waits until Gemini Live heard it.
+fn speak(app: &mut AppHarness, live: &FakeGeminiLive, recording: &'static str) {
+    let dir = app.paths().user_data.join("dictation-captures");
+    let find = move || {
+        std::fs::read_dir(&dir).ok()?.flatten().map(|entry| entry.path()).find(|path| {
+            path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(recording) && n.ends_with(".wav"))
+        })
+    };
+    app.wait_until("the recorder created its file", |_| {
+        find().is_some_and(|p| p.metadata().is_ok_and(|m| m.len() >= 44))
+    });
+    let path = find().expect("the recording file");
+    let header = std::fs::read(&path).expect("read the recording header");
+    assert_eq!(u16::from_le_bytes([header[22], header[23]]), 1, "mono");
+    let rate = u32::from_le_bytes([header[24], header[25], header[26], header[27]]);
+    let samples = (0..rate).flat_map(|i| {
+        let phase = f64::from(i) * 220.0 * std::f64::consts::TAU / f64::from(rate);
+        ((phase.sin() * 8_000.0) as i16).to_le_bytes()
+    });
+    let heard = live.calls(|c| c.audio_bytes);
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).expect("open the recording");
+    file.write_all(&samples.collect::<Vec<u8>>()).expect("append audio");
+    app.wait_until("Gemini Live hears the microphone", |_| live.calls(|c| c.audio_bytes > heard));
+}
+
+fn set_draft(app: &mut AppHarness, draft: &'static str) {
+    app.h.update(move |s, _| {
+        s.composer.edit = rune::TextEdit::new(draft);
+        s.composer.edit.set_caret(draft.len());
+    });
+    app.pump();
+}
+
+#[test]
+fn composer_dictation_streams_to_gemini_live_and_shows_its_words_while_the_user_speaks() {
+    let (mut app, live, uploads) = gemini_voice_app("never asked");
+    set_draft(&mut app, "Please ship ");
+    app.click_button("Start voice input");
+    speak(&mut app, &live, "composer-");
+    live.calls(|c| {
+        assert_eq!(c.keys, ["fixture-google-key"]);
+        let setup = &c.setups[0];
+        assert_eq!(setup.get("model").and_then(Value::as_str), Some("models/gemini-3.5-transcribe-live"));
+        assert_eq!(setup.get("generationConfig"), Some(&json!({ "responseModalities": ["TEXT"] })));
+        assert_eq!(setup.get("inputAudioTranscription"), Some(&json!({ "languageCodes": ["en"], "mode": "VERBATIM" })));
+    });
+
+    live.hears(interim("the new"));
+    app.wait_until("live words at the caret", |a| a.state().composer.edit.text == "Please ship the new");
+    live.hears(finalized("the new"));
+    live.hears(interim("bild"));
+    app.wait_until("more live words", |a| a.state().composer.edit.text == "Please ship the new bild");
+
+    app.click_button("Stop recording");
+    app.wait_until("the audio is over", |_| live.calls(|c| c.ended == 1));
+    assert!(app.state().composer_dictation.blocks_send(), "the draft waits for the final words");
+    live.hears(finalized("build"));
+    app.wait_until("the final words", |a| a.state().composer.edit.text == "Please ship the new build");
+    app.wait_until("the mic is idle again", |a| a.button("Start voice input").is_some());
+    assert_eq!(live.calls(|c| c.closed), 1, "the socket closes with the dictation");
+    assert_eq!(app.state().dictation.gemini_live_transcription.active_count(), 0);
+    assert_eq!(*uploads.lock().unwrap(), 0, "the recording itself is not sent");
+}
+
+#[test]
+fn words_gemini_live_finalized_survive_a_lost_connection() {
+    let (mut app, live, uploads) = gemini_voice_app("never asked");
+    app.click_button("Start voice input");
+    speak(&mut app, &live, "composer-");
+    live.hears(finalized("keep this"));
+    app.wait_until("live words", |a| a.state().composer.edit.text == "keep this");
+    live.hangs_up();
+    app.click_button("Stop recording");
+    app.wait_until("the kept words land", |a| a.button("Start voice input").is_some());
+    assert_eq!(app.state().composer.edit.text, "keep this");
+    assert!(!app.has_text("Retry Gemini transcription?"));
+    assert_eq!(*uploads.lock().unwrap(), 0);
+}
+
+#[test]
+fn a_recording_gemini_live_could_not_transcribe_is_only_sent_when_the_user_says_so() {
+    let (mut app, live, uploads) = gemini_voice_app("from the recording");
+    live.0.lock().unwrap().refuse = true;
+    set_draft(&mut app, "Draft ");
+    for (answer, expected, sent) in [("Cancel", "Draft ", 0), ("Retry with recording", "Draft from the recording", 1)] {
+        app.click_button("Start voice input");
+        app.wait_until("the mic records", |a| a.button("Stop recording").is_some());
+        for _ in 0..20 {
+            app.pump();
+        }
+        app.click_button("Stop recording");
+        app.wait_until("the question", |a| a.role("dialog", "Retry Gemini transcription?").is_some());
+        assert!(app.has_text_containing("This makes another Gemini API request and may incur cost."));
+        snap(&mut app, "gemini-recorded-retry");
+        for _ in 0..20 {
+            app.pump();
+        }
+        assert_eq!(*uploads.lock().unwrap(), 0, "nothing is sent before the answer");
+        app.click_button(answer);
+        app.wait_until("the dictation ends", |a| a.button("Start voice input").is_some());
+        assert_eq!(app.state().composer.edit.text, expected);
+        assert_eq!(*uploads.lock().unwrap(), sent);
+        assert!(app.role("dialog", "Retry Gemini transcription?").is_none());
+    }
+}
+
+#[test]
+fn the_pill_streams_to_gemini_live_and_asks_before_it_sends_a_recording() {
+    let (mut app, live, uploads) = gemini_voice_app("from the recording");
+    let field = FocusedField::default();
+    let pasted = Arc::clone(&field.0);
+    app.h.update(move |s, _| s.dictation.set_paster(Box::new(field.clone())));
+
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    speak(&mut app, &live, "dictation-");
+    live.hears(interim("hello there"));
+    app.wait_until(
+        "the pill shows live words",
+        |a| matches!(&a.state().dictation_pill.stage, DictationPillStage::Listening { preview } if preview == "hello there"),
+    );
+    app.advance_clock(1_000);
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    app.wait_until("the audio is over", |_| live.calls(|c| c.ended == 1));
+    live.hears(finalized("hello there"));
+    app.wait_until("the words are pasted", |_| *pasted.lock().unwrap() == ["hello there"]);
+    let index = read_json(&app.paths().user_data.join("dictation-history").join("index.json"));
+    let entry = index.get("entries").and_then(Value::as_array).and_then(|e| e.first().cloned()).expect("History");
+    assert_eq!(entry.get("modelId").and_then(Value::as_str), Some("gemini-3.5-transcribe-live"));
+    app.wait_until("the pill hides", |a| !a.state().dictation.pill_visible());
+
+    // Nothing heard: the pill asks, and only its Retry sends the recording.
+    live.0.lock().unwrap().refuse = true;
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    app.advance_clock(1_000);
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    app.wait_until("the pill asks", |a| {
+        matches!(&a.state().dictation_pill.stage, DictationPillStage::Error { message, retryable: true }
+            if message == "Retry saved audio? May cost more.")
+    });
+    assert_eq!(*uploads.lock().unwrap(), 0);
+    app.h.update(|s, _| aiden_desktop::dictation::retry(s));
+    app.wait_until("the recording's words are pasted", |_| pasted.lock().unwrap().len() == 2);
+    assert_eq!(pasted.lock().unwrap()[1], "from the recording");
+    assert_eq!(*uploads.lock().unwrap(), 1);
+}
+
+#[test]
+fn starting_aiden_live_keeps_the_words_of_a_dictation_in_progress() {
+    let (mut app, live, _uploads) = gemini_voice_app("never asked");
+    let field = FocusedField::default();
+    let pasted = Arc::clone(&field.0);
+    app.h.update(move |s, _| s.dictation.set_paster(Box::new(field.clone())));
+
+    app.click_button("Start voice input");
+    speak(&mut app, &live, "composer-");
+    app.h.update(|s, _| aiden_desktop::dictation::release_for_live(s));
+    assert!(!app.state().dictation.composer_recording(), "the microphone is free");
+    app.wait_until("the audio is over", |_| live.calls(|c| c.ended == 1));
+    live.hears(finalized("composer words"));
+    app.wait_until("the composer keeps its words", |a| a.state().composer.edit.text == "composer words");
+
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    speak(&mut app, &live, "dictation-");
+    app.h.update(|s, _| aiden_desktop::dictation::release_for_live(s));
+    app.wait_until("the pill's audio is over", |_| live.calls(|c| c.ended == 2));
+    // Asking again while it transcribes holds no microphone and changes nothing.
+    app.h.update(|s, _| aiden_desktop::dictation::release_for_live(s));
+    live.hears(finalized("pill words"));
+    app.wait_until("the pill delivers its words", |_| *pasted.lock().unwrap() == ["pill words"]);
+}
+
+#[test]
+fn cancelling_the_pill_or_losing_the_window_ends_its_gemini_live_session() {
+    let (mut app, live, uploads) = gemini_voice_app("never asked");
+    app.h.update(|s, _| aiden_desktop::dictation::toggle(s));
+    speak(&mut app, &live, "dictation-");
+    app.h.update(|s, _| aiden_desktop::dictation::cancel(s));
+    app.wait_until("the socket closes", |_| live.calls(|c| c.closed == 1));
+    assert_eq!(app.state().dictation.gemini_live_transcription.active_count(), 0);
+
+    app.click_button("Start voice input");
+    speak(&mut app, &live, "composer-");
+    assert_eq!(app.state().dictation.gemini_live_transcription.active_count(), 1);
+    app.h.update(|s, _| s.live.owner.invalidate());
+    assert_eq!(app.state().dictation.gemini_live_transcription.active_count(), 0);
+    assert_eq!(*uploads.lock().unwrap(), 0);
+}

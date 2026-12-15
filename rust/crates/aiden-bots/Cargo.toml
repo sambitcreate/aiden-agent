@@ -36,13 +36,13 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
+tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 aiden-agent-runtime.workspace = true
 tempfile.workspace = true
 pretty_assertions.workspace = true
-tokio.workspace = true
 tokio-util.workspace = true
 
 [lints]

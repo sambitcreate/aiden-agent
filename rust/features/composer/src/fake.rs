@@ -178,6 +178,9 @@ pub struct FakeComposerHost {
     pub host_skills: Option<crate::HostSkillCatalog>,
     /// Scopes passed to `read_local_skills` during rendering (`__composerSkillScopes`).
     pub local_skill_scopes: std::cell::RefCell<Vec<Option<String>>>,
+    /// `settings.aidenLiveChatAccess`: `None` or `Some(true)` allows Live; `Some(false)` guards
+    /// the composer and Send as `"you"`.
+    pub live_chat_access: Option<bool>,
 }
 
 impl std::fmt::Debug for FakeComposerHost {
@@ -266,6 +269,7 @@ impl Default for FakeComposerHost {
             surfaces: None,
             host_skills: None,
             local_skill_scopes: std::cell::RefCell::new(Vec::new()),
+            live_chat_access: None,
         }
     }
 }
@@ -645,6 +649,9 @@ impl ComposerHost for FakeComposerHost {
         self.sent.push((draft, mode));
         self.sent_visualize.push(visualize);
         Ok(())
+    }
+    fn live_chat_access(&self) -> bool {
+        self.live_chat_access.unwrap_or(true)
     }
 }
 

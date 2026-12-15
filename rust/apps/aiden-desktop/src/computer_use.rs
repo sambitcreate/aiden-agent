@@ -613,6 +613,18 @@ impl DesktopComputerUse {
         block_on_cu(self.status_service.status(StatusQueryOptions { force, cancel: None })).map_err(|e| e.message)
     }
 
+    // NOTE Review-H2B: Aiden Live (`live/computer_use.rs`) drives the helper this service found,
+    // under the same build checks, instead of looking for one itself.
+    /// What starts the Computer Use helper (`createCuaDriverHost`).
+    pub(crate) fn driver_factory(&self) -> Arc<dyn CuaDriverHostFactory> {
+        Arc::clone(&self.factory) as _
+    }
+
+    /// `computerUseStatus.status()`: the service's own recent answer, or a new check. Blocks.
+    pub(crate) fn current_status(&self) -> Result<ComputerUseStatus, String> {
+        self.probe_status(false)
+    }
+
     /// Forces a fresh `computerUse:status(true)` probe and updates the UI cache.
     pub fn refresh_status(&self) -> Result<ComputerUseStatus, String> {
         let res = self.probe_status(true);

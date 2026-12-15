@@ -22,10 +22,11 @@ use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::{HostError, HostResult};
 use aiden_remote_proto::ErrorCode;
 use aiden_remote_server::chats::{
-    ChatBackend, ChatService, ChatServiceDeps, SummaryMarkers, SummarySources, TurnRefusal, TurnRunner, TurnStart,
+    ChatBackend, ChatBots, ChatService, ChatServiceDeps, SummaryMarkers, SummarySources, TurnRefusal, TurnRunner,
+    TurnStart,
 };
 
-const ONE_PIXEL_PNG: &str =
+pub const ONE_PIXEL_PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
 const ONE_PIXEL_GIF: &str = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
 
@@ -74,6 +75,8 @@ pub struct FakeTurns {
     pub lead_chat_turns: Mutex<Vec<bool>>,
     /// Each started turn's `excludeToolNames`.
     pub excluded_tools: Mutex<Vec<std::collections::BTreeSet<String>>>,
+    /// Each started Bot turn's capability audience (`botAudienceId`).
+    pub bot_audiences: Mutex<Vec<String>>,
 }
 
 impl TurnRunner for FakeTurns {
@@ -107,6 +110,11 @@ impl TurnRunner for FakeTurns {
                 .ok();
             Ok(())
         })
+    }
+
+    fn start_bot(&self, start: TurnStart, bot_audience_id: String) -> BoxFut<'_, Result<(), TurnRefusal>> {
+        self.bot_audiences.lock().unwrap().push(bot_audience_id);
+        self.start(start)
     }
 
     fn cancel(&self, _stream_id: &str, _owner_document_id: &str) -> bool {
@@ -265,7 +273,9 @@ pub fn fixture(options: FixtureOptions) -> Fixture {
         run_times: Arc::new(|_: &str| Option::<RunTimes>::None),
         markers: options.markers,
         triage: options.triage,
-    });
+    })
+    // TS `botTurnAuthorityPreflight ?? (async () => undefined)`.
+    .with_bots(ChatBots { turn_preflight: Some(Arc::new(|_| Box::pin(async { Ok(false) }))), ..ChatBots::default() });
     let service = match options.attachments {
         Some(attachments) => service.with_attachments(attachments),
         None => service,

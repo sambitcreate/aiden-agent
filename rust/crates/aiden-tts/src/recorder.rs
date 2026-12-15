@@ -2,10 +2,10 @@
 
 use aiden_voice::budget::{VoiceProviderResolution, voice_setup_message};
 use aiden_voice::transcription::{GEMINI_LIVE_TRANSCRIPTION_MODEL, GEMINI_TRANSCRIPTION_MODEL};
-use aiden_voice::wav_audio::plan_cloud_chunks;
+use aiden_voice::wav_audio::{is_retryable_cloud_failure, plan_cloud_chunks};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const MICROPHONE_PERMISSION_OFF_MESSAGE: &str =
@@ -47,7 +47,10 @@ pub fn float32_to_pcm16(samples: &[f32]) -> Vec<i16> {
 }
 
 pub fn encode_mono_pcm16_wav(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    let pcm = float32_to_pcm16(samples);
+    encode_pcm16_mono_wav(&float32_to_pcm16(samples), sample_rate)
+}
+
+fn encode_pcm16_mono_wav(pcm: &[i16], sample_rate: u32) -> Vec<u8> {
     let data_bytes = (pcm.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
     out.extend_from_slice(b"RIFF");
@@ -95,7 +98,7 @@ pub struct TranscribeOptions {
 pub enum TranscribeError {
     #[error("AbortError")]
     Aborted,
-    #[error("Voice transcription took too long. Try a shorter recording.")]
+    #[error("Transcription took too long. Try again with a shorter recording.")]
     Timeout,
     #[error("{0}")]
     Other(String),
@@ -124,10 +127,10 @@ pub trait MonotonicClock: Send + Sync {
     fn now_ms(&self) -> f64;
 }
 
-pub fn transcribe_pcm16(
+pub fn transcribe_pcm16<A: VoiceTranscriptionApi + 'static>(
     pcm: &[i16],
     options: &TranscribeOptions,
-    api: &dyn VoiceTranscriptionApi,
+    api: &Arc<A>,
     clock: &dyn MonotonicClock,
 ) -> Result<String, TranscribeError> {
     if options.operation_id.is_empty() {
@@ -142,25 +145,194 @@ pub fn transcribe_pcm16(
         ));
     };
     let start_ms = clock.now_ms();
-    let budget = transcription_budget_ms(VoiceProviderChoice::Local, options.audio_seconds) as f64;
-    if clock.now_ms() - start_ms >= budget {
-        api.cancel_local(&options.operation_id);
+    let budget_ms = transcription_budget_ms(VoiceProviderChoice::Local, options.audio_seconds) as f64;
+    if clock.now_ms() - start_ms >= budget_ms {
+        fire_cancel({
+            let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+            let operation_id = options.operation_id.clone();
+            move || api.cancel_local(&operation_id)
+        });
         return Err(TranscribeError::Timeout);
     }
-    let text = api.transcribe_local(pcm, local_model, &options.operation_id).map_err(TranscribeError::Other)?;
-    if clock.now_ms() - start_ms >= budget {
-        api.cancel_local(&options.operation_id);
-        return Err(TranscribeError::Timeout);
-    }
+    let is_aborted = || options.aborted.as_ref().is_some_and(|flag| flag.load(Ordering::SeqCst));
+    let run = {
+        let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+        let operation_id = options.operation_id.clone();
+        let model = local_model.to_owned();
+        let pcm = pcm.to_vec();
+        move || api.transcribe_local(&pcm, &model, &operation_id)
+    };
+    let cancel = {
+        let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+        let operation_id = options.operation_id.clone();
+        move || api.cancel_local(&operation_id)
+    };
+    let text = call_with_deadline(clock, start_ms, budget_ms, &is_aborted, run, cancel)?;
     Ok(text.trim().to_owned())
 }
 
-pub fn transcribe_blob(
+fn fire_cancel(cancel: impl FnOnce() + Send + 'static) {
+    drop(std::thread::Builder::new().name("aiden-transcribe-cancel".to_owned()).spawn(cancel));
+}
+
+/// Runs one provider call off the caller's thread and cuts it off at the recording's deadline
+/// without waiting for a stuck request or a stuck cancellation (`withTranscriptionDeadline`).
+fn call_with_deadline(
+    clock: &dyn MonotonicClock,
+    start_ms: f64,
+    budget_ms: f64,
+    is_aborted: &dyn Fn() -> bool,
+    run: impl FnOnce() -> Result<String, String> + Send + 'static,
+    cancel: impl FnOnce() + Send + 'static,
+) -> Result<String, TranscribeError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("aiden-voice-transcribe".to_owned()).spawn(move || {
+        let result = run();
+        tx.send(result).ok();
+    });
+    if spawned.is_err() {
+        return Err(TranscribeError::Other("Voice transcription could not start.".to_owned()));
+    }
+    let mut cancel: Option<Box<dyn FnOnce() + Send>> = Some(Box::new(cancel));
+    loop {
+        if is_aborted() {
+            if let Some(cancel) = cancel.take() {
+                fire_cancel(cancel);
+            }
+            return Err(TranscribeError::Aborted);
+        }
+        if clock.now_ms() - start_ms >= budget_ms {
+            if let Some(cancel) = cancel.take() {
+                fire_cancel(cancel);
+            }
+            return Err(TranscribeError::Timeout);
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(5)) {
+            Ok(Ok(text)) => {
+                if clock.now_ms() - start_ms >= budget_ms {
+                    if let Some(cancel) = cancel.take() {
+                        fire_cancel(cancel);
+                    }
+                    return Err(TranscribeError::Timeout);
+                }
+                return Ok(text);
+            }
+            Ok(Err(error)) => return Err(TranscribeError::Other(error)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(TranscribeError::Other("Voice transcription ended unexpectedly.".to_owned()));
+            }
+        }
+    }
+}
+
+struct CloudCall {
+    audio: String,
+    mime_type: String,
+    provider: &'static str,
+    model: Option<String>,
+    operation_id: String,
+}
+
+fn cloud_call<A: VoiceTranscriptionApi + 'static>(
+    api: &Arc<A>,
+    call: CloudCall,
+    clock: &dyn MonotonicClock,
+    start_ms: f64,
+    budget_ms: f64,
+    is_aborted: &dyn Fn() -> bool,
+) -> Result<String, TranscribeError> {
+    if clock.now_ms() - start_ms >= budget_ms {
+        fire_cancel({
+            let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+            let operation_id = call.operation_id.clone();
+            move || api.cancel_cloud(&operation_id)
+        });
+        return Err(TranscribeError::Timeout);
+    }
+    let CloudCall { audio, mime_type, provider, model, operation_id } = call;
+    let run = {
+        let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+        let operation_id = operation_id.clone();
+        move || api.transcribe_cloud(&audio, &mime_type, provider, model.as_deref(), &operation_id)
+    };
+    let cancel = {
+        let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+        move || api.cancel_cloud(&operation_id)
+    };
+    call_with_deadline(clock, start_ms, budget_ms, is_aborted, run, cancel)
+}
+
+/// The most chunk requests in flight at once (`CLOUD_CHUNK_CONCURRENCY`).
+const CLOUD_CHUNK_CONCURRENCY: usize = 3;
+
+/// `transcribeCloudChunks`: every chunk with at most three requests in flight and one retry per
+/// chunk on a rate limit, server error or network failure; the texts join in order. The first
+/// final failure stops the rest and is the one reported.
+fn transcribe_cloud_chunks(
+    count: usize,
+    aborted: Option<&Arc<AtomicBool>>,
+    transcribe_one: impl Fn(usize, usize, &dyn Fn() -> bool) -> Result<String, TranscribeError> + Sync,
+) -> Result<String, TranscribeError> {
+    let next = AtomicUsize::new(0);
+    let failure: Mutex<Option<TranscribeError>> = Mutex::new(None);
+    let texts = Mutex::new(vec![String::new(); count]);
+    let is_aborted = || {
+        aborted.is_some_and(|flag| flag.load(Ordering::SeqCst))
+            || failure.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    };
+    let run_one = |index: usize| {
+        let mut attempt = 0;
+        loop {
+            if is_aborted() {
+                return Err(TranscribeError::Aborted);
+            }
+            match transcribe_one(index, attempt, &is_aborted) {
+                Err(TranscribeError::Other(message))
+                    if attempt == 0 && !is_aborted() && is_retryable_cloud_failure(&message) =>
+                {
+                    attempt += 1;
+                }
+                outcome => return outcome,
+            }
+        }
+    };
+    let worker = || {
+        loop {
+            let index = next.fetch_add(1, Ordering::SeqCst);
+            if index >= count {
+                return;
+            }
+            match run_one(index) {
+                Ok(text) => {
+                    text.trim().clone_into(&mut texts.lock().unwrap_or_else(|e| e.into_inner())[index]);
+                }
+                Err(error) => {
+                    failure.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                    return;
+                }
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..CLOUD_CHUNK_CONCURRENCY.min(count) {
+            scope.spawn(worker);
+        }
+    });
+    if let Some(error) = failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(error);
+    }
+    let mut texts = texts.into_inner().unwrap_or_else(|e| e.into_inner());
+    texts.retain(|text| !text.is_empty());
+    Ok(texts.join(" "))
+}
+
+pub fn transcribe_blob<A: VoiceTranscriptionApi + 'static>(
     blob: &[u8],
     mime_type: &str,
     options: &TranscribeOptions,
     converter: &dyn BlobConverter,
-    api: &dyn VoiceTranscriptionApi,
+    api: &Arc<A>,
     clock: &dyn MonotonicClock,
 ) -> Result<String, TranscribeError> {
     if options.operation_id.is_empty() {
@@ -171,16 +343,23 @@ pub fn transcribe_blob(
         return Err(TranscribeError::Aborted);
     }
     let start_ms = clock.now_ms();
-    let budget = transcription_budget_ms(options.provider, options.audio_seconds) as f64;
+    let budget_ms = transcription_budget_ms(options.provider, options.audio_seconds) as f64;
 
     let check_before_dispatch = || -> Result<(), TranscribeError> {
         if is_aborted() {
             return Err(TranscribeError::Aborted);
         }
-        if clock.now_ms() - start_ms >= budget {
+        if clock.now_ms() - start_ms >= budget_ms {
+            let operation_id = options.operation_id.clone();
             match options.provider {
-                VoiceProviderChoice::Local => api.cancel_local(&options.operation_id),
-                VoiceProviderChoice::OpenAi | VoiceProviderChoice::Gemini => api.cancel_cloud(&options.operation_id),
+                VoiceProviderChoice::Local => fire_cancel({
+                    let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+                    move || api.cancel_local(&operation_id)
+                }),
+                VoiceProviderChoice::OpenAi | VoiceProviderChoice::Gemini => fire_cancel({
+                    let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+                    move || api.cancel_cloud(&operation_id)
+                }),
             }
             return Err(TranscribeError::Timeout);
         }
@@ -197,12 +376,18 @@ pub fn transcribe_blob(
             let samples = converter.blob_to_mono_16k(blob).map_err(TranscribeError::Other)?;
             let pcm = float32_to_pcm16(&samples);
             check_before_dispatch()?;
-            let text =
-                api.transcribe_local(&pcm, local_model, &options.operation_id).map_err(TranscribeError::Other)?;
-            if clock.now_ms() - start_ms >= budget {
-                api.cancel_local(&options.operation_id);
-                return Err(TranscribeError::Timeout);
-            }
+            let run = {
+                let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+                let operation_id = options.operation_id.clone();
+                let model = local_model.to_owned();
+                move || api.transcribe_local(&pcm, &model, &operation_id)
+            };
+            let cancel = {
+                let api = Arc::clone(api) as Arc<dyn VoiceTranscriptionApi>;
+                let operation_id = options.operation_id.clone();
+                move || api.cancel_local(&operation_id)
+            };
+            let text = call_with_deadline(clock, start_ms, budget_ms, &is_aborted, run, cancel)?;
             Ok(text.trim().to_owned())
         }
         VoiceProviderChoice::OpenAi | VoiceProviderChoice::Gemini => {
@@ -220,27 +405,34 @@ pub fn transcribe_blob(
                 if chunks.len() > 1 {
                     check_before_dispatch()?;
                     let model = if options.provider == VoiceProviderChoice::Gemini {
-                        Some(GEMINI_TRANSCRIPTION_MODEL)
+                        Some(GEMINI_TRANSCRIPTION_MODEL.to_owned())
                     } else {
-                        options.model.as_deref()
+                        options.model.clone()
                     };
-                    let mut parts = Vec::with_capacity(chunks.len());
-                    for (idx, span) in chunks.iter().enumerate() {
+                    let aborted = options.aborted.clone();
+                    return transcribe_cloud_chunks(chunks.len(), aborted.as_ref(), |index, attempt, is_aborted| {
+                        let span = &chunks[index];
                         let wav = encode_mono_pcm16_wav(&samples[span.start..span.end], CLOUD_CHUNK_SAMPLE_RATE);
-                        let b64 = BASE64.encode(&wav);
+                        let audio = BASE64.encode(&wav);
                         if is_aborted() {
                             return Err(TranscribeError::Aborted);
                         }
-                        let chunk_id = format!("{}-c{idx}-0", options.operation_id);
-                        let part = api
-                            .transcribe_cloud(&b64, "audio/wav", provider_str, model, &chunk_id)
-                            .map_err(TranscribeError::Other)?;
-                        let trimmed = part.trim();
-                        if !trimmed.is_empty() {
-                            parts.push(trimmed.to_owned());
-                        }
-                    }
-                    return Ok(parts.join(" "));
+                        cloud_call(
+                            api,
+                            CloudCall {
+                                audio,
+                                mime_type: "audio/wav".to_owned(),
+                                provider: provider_str,
+                                model: model.clone(),
+                                // Each request has its own identity, so a cancel reaches every one in flight.
+                                operation_id: format!("{}-c{index}-{attempt}", options.operation_id),
+                            },
+                            clock,
+                            start_ms,
+                            budget_ms,
+                            is_aborted,
+                        )
+                    });
                 }
             }
 
@@ -252,31 +444,39 @@ pub fn transcribe_blob(
                 let wav = encode_mono_pcm16_wav(&samples, CLOUD_CHUNK_SAMPLE_RATE);
                 let b64 = BASE64.encode(&wav);
                 check_before_dispatch()?;
-                let text = api
-                    .transcribe_cloud(
-                        &b64,
-                        "audio/wav",
-                        "gemini",
-                        Some(GEMINI_TRANSCRIPTION_MODEL),
-                        &options.operation_id,
-                    )
-                    .map_err(TranscribeError::Other)?;
-                if clock.now_ms() - start_ms >= budget {
-                    api.cancel_cloud(&options.operation_id);
-                    return Err(TranscribeError::Timeout);
-                }
+                let text = cloud_call(
+                    api,
+                    CloudCall {
+                        audio: b64,
+                        mime_type: "audio/wav".to_owned(),
+                        provider: "gemini",
+                        model: Some(GEMINI_TRANSCRIPTION_MODEL.to_owned()),
+                        operation_id: options.operation_id.clone(),
+                    },
+                    clock,
+                    start_ms,
+                    budget_ms,
+                    &is_aborted,
+                )?;
                 return Ok(text.trim().to_owned());
             }
 
             let b64 = converter.blob_to_base64(blob).map_err(TranscribeError::Other)?;
             check_before_dispatch()?;
-            let text = api
-                .transcribe_cloud(&b64, mime_type, "openai", options.model.as_deref(), &options.operation_id)
-                .map_err(TranscribeError::Other)?;
-            if clock.now_ms() - start_ms >= budget {
-                api.cancel_cloud(&options.operation_id);
-                return Err(TranscribeError::Timeout);
-            }
+            let text = cloud_call(
+                api,
+                CloudCall {
+                    audio: b64,
+                    mime_type: mime_type.to_owned(),
+                    provider: "openai",
+                    model: options.model.clone(),
+                    operation_id: options.operation_id.clone(),
+                },
+                clock,
+                start_ms,
+                budget_ms,
+                &is_aborted,
+            )?;
             Ok(text.trim().to_owned())
         }
     }
@@ -303,6 +503,10 @@ pub trait VoiceRecorderHost: Send + Sync {
     fn local_live_push(&self, session_id: &str, pcm16: &[i16]);
     fn local_live_stop(&self, session_id: &str);
     fn transcribe_local(&self, pcm16: &[i16], model_id: &str) -> Result<String, String>;
+    /// Transcribe a cloud recording encoded as a 16 kHz mono WAV (`transcribeBlob`).
+    fn transcribe_cloud(&self, _wav: &[u8], _provider: VoiceProviderChoice) -> Result<String, String> {
+        Err("Cloud transcription is unavailable.".to_owned())
+    }
     fn release_audio_graph(&self);
     fn stop_mic_tracks(&self);
     /// Ask the capture worklet to flush its final partial chunk (`port.postMessage({ type: "flush" })`)
@@ -324,6 +528,7 @@ pub struct VoiceRecorderController {
     host: Arc<dyn VoiceRecorderHost>,
     max_recording_samples: Option<usize>,
     state: Mutex<VoiceRecorderState>,
+    provider: Mutex<Option<VoiceProviderResolution>>,
     local_model: Mutex<Option<String>>,
     live_session: Mutex<Option<LocalLiveSession>>,
     buffered_pcm: Mutex<Vec<i16>>,
@@ -342,6 +547,7 @@ impl VoiceRecorderController {
             host,
             max_recording_samples,
             state: Mutex::new(VoiceRecorderState::default()),
+            provider: Mutex::new(None),
             local_model: Mutex::new(None),
             live_session: Mutex::new(None),
             buffered_pcm: Mutex::new(Vec::new()),
@@ -367,19 +573,25 @@ impl VoiceRecorderController {
             st.last_error = None;
             st.live_transcript = LiveTranscriptSnapshot::default();
         }
-        match self.host.resolve_provider() {
+        *self.provider.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.local_model.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.live_session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let resolution = self.host.resolve_provider();
+        match &resolution {
             VoiceProviderResolution::NeedsSetup { reason } => {
                 self.state.lock().unwrap_or_else(|e| e.into_inner()).last_error =
-                    Some(voice_setup_message(reason).to_owned());
+                    Some(voice_setup_message(*reason).to_owned());
             }
             VoiceProviderResolution::ReadyLocal { model_id, .. } => {
-                self.host.warm_local_model(&model_id);
-                let live = self.host.local_live_start(&model_id);
+                self.host.warm_local_model(model_id);
+                let live = self.host.local_live_start(model_id);
                 *self.live_session.lock().unwrap_or_else(|e| e.into_inner()) = live;
-                *self.local_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(model_id);
+                *self.local_model.lock().unwrap_or_else(|e| e.into_inner()) = Some(model_id.clone());
+                *self.provider.lock().unwrap_or_else(|e| e.into_inner()) = Some(resolution);
                 self.state.lock().unwrap_or_else(|e| e.into_inner()).recording = true;
             }
             VoiceProviderResolution::ReadyCloud { .. } => {
+                *self.provider.lock().unwrap_or_else(|e| e.into_inner()) = Some(resolution);
                 self.state.lock().unwrap_or_else(|e| e.into_inner()).recording = true;
             }
         }
@@ -475,21 +687,32 @@ impl VoiceRecorderController {
         }
 
         let pcm = std::mem::take(&mut *self.buffered_pcm.lock().unwrap_or_else(|e| e.into_inner()));
-        let model = self.local_model.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(model_id) = model
-            && !pcm.is_empty()
-        {
-            match self.host.transcribe_local(&pcm, &model_id) {
-                Ok(text) => {
-                    let trimmed = text.trim().to_owned();
-                    if !trimmed.is_empty() {
-                        (self.on_transcript)(trimmed);
-                    }
-                }
-                Err(err) => {
-                    self.state.lock().unwrap_or_else(|e| e.into_inner()).last_error = Some(err);
+        let model = self.local_model.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let provider = self.provider.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let outcome = match provider {
+            Some(VoiceProviderResolution::ReadyLocal { model_id, .. }) if !pcm.is_empty() => {
+                let model_id = model.unwrap_or(model_id);
+                Some(self.host.transcribe_local(&pcm, &model_id))
+            }
+            Some(VoiceProviderResolution::ReadyCloud { provider, .. }) if !pcm.is_empty() => {
+                let choice =
+                    if provider == "openai" { VoiceProviderChoice::OpenAi } else { VoiceProviderChoice::Gemini };
+                let wav = encode_pcm16_mono_wav(&pcm, 16_000);
+                Some(self.host.transcribe_cloud(&wav, choice))
+            }
+            _ => None,
+        };
+        match outcome {
+            Some(Ok(text)) => {
+                let trimmed = text.trim().to_owned();
+                if !trimmed.is_empty() {
+                    (self.on_transcript)(trimmed);
                 }
             }
+            Some(Err(err)) => {
+                self.state.lock().unwrap_or_else(|e| e.into_inner()).last_error = Some(err);
+            }
+            None => {}
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.transcribing = false;

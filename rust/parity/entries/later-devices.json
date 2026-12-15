@@ -20,7 +20,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/android_device_features.rs"
     ],
@@ -28,7 +28,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "ca21c347219c355c2173bd5cbd362066d01754ce61a52489bdc7ff619ff64ac9"
     },
-    "reason": "Erase, recording and paste reach the app through DeviceService, but the ported DeviceFeatures object the tests drive has no caller, and 65 of the TS test's 102 assertions are ported."
+    "reason": "All 19 cases pass 1:1 on the real DeviceFeatures and AndroidEraseDeps; aiden-desktop routes Android erase, recording and paste through them, and the Android e2e exercises paste, logcat and erase."
   },
   {
     "ts": "main/services/devices/device-actions.test.ts",
@@ -66,7 +66,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/device_feature_ipc.rs"
     ],
@@ -74,7 +74,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "f34a0bd389cf7f385bb7e4fac9494210570372f39a9840c6fee68dbf394e061d"
     },
-    "reason": "The feature IPC dispatcher has no caller: the desktop calls DeviceService directly."
+    "reason": "All TS cases pass 1:1 in device_feature_ipc.rs; aiden-desktop registers the feature IPC router and dispatches every channel through dispatch_device_feature_ipc."
   },
   {
     "ts": "main/services/devices/device-features.test.ts",
@@ -82,7 +82,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/device_features.rs"
     ],
@@ -90,7 +90,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "bc224e734b9c6f57ba56769c64a5d6876ea628936462760aaec2c2f53aad2a99"
     },
-    "reason": "The ported DeviceFeatures object the tests drive has no production caller; DeviceService carries its own erase, recording and clipboard paths."
+    "reason": "All 12 cases pass 1:1 on the real DeviceFeatures; aiden-desktop mounts it with the production HostFeatureRunner, clipboard, files, hub client, recording deps and AndroidEraseDeps. DeviceFeatures::stop() still has no API deadline, so desktop quit bounds the wait by interrupting the worker and terminating running device commands once the budget runs out."
   },
   {
     "ts": "main/services/devices/device-hub-proxy.test.ts",
@@ -106,7 +106,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "16e45b1bbc7434de171d27e3d3673fbfed0008cad0f13cb2a129c56d0a75d0e4"
     },
-    "reason": "The desktop live viewer now consumes the loopback proxy (MJPEG and WebSocket input), but the paired-Mac relay is not wired over pinned TLS and a still MJPEG frame is not repeated."
+    "reason": "All 21 TS cases pass 1:1: still MJPEG frame repetition is wired into forward_response_body, and pinned-TLS upstream dialing (CA + SPKI pin, ALPN http/1.1, main credential headers, renderer origin stripped) is implemented in DeviceHubProxyServer. Remaining Wave H2B hook: aiden-desktop must resolve paired-Mac host ids to ProxyHubTarget with tls Some(PinnedTls) from the peer registry (the production resolver currently emits only loopback targets)."
   },
   {
     "ts": "main/services/devices/device-ipc.test.ts",
@@ -114,7 +114,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/device_ipc.rs"
     ],
@@ -122,7 +122,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "0bd23bb287d82324c33d325424dbbcb3cd91c7207fa747501b7662efd64803a4"
     },
-    "reason": "The device IPC dispatcher has no caller: the desktop calls DeviceService directly."
+    "reason": "All TS cases pass 1:1 in device_ipc.rs; aiden-desktop registers the devices IPC router in its worker and every device command runs through dispatch_device_ipc_document."
   },
   {
     "ts": "main/services/devices/device-recording.test.ts",
@@ -178,7 +178,7 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/device_service.rs"
     ],
@@ -186,7 +186,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "9b4d11a66e88398c51df661c5c4fdbd27d6a30d4f2ee5f232641687b34524f52"
     },
-    "reason": "Known differences: \"closing a simulator while it is still opening wins over the open\" and \"closing a paired Mac's simulator while it is still opening wins over the open\" run one after the other, because the Rust service runs one job at a time: a close waits for the open and then removes its session, so the open never returns \"closed while it was opening\". Running the pinned agent-device shim is asserted in device_tools.rs instead of here."
+    "reason": "All 53 TS cases pass 1:1 in aiden-devices; aiden-desktop calls DeviceServiceView::close_session/close_chat before queueing close jobs and posts view.state(), and aiden-remote-server's relay uses DeviceServiceView::hub_origin. The aiden_remote_simulators parity cases cover the relay."
   },
   {
     "ts": "main/services/devices/device-tool-maintenance.test.ts",
@@ -257,15 +257,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/local_device_host.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "ad8646f2b96e12bcb3b7c9d36a684e6843af6e39695196f0d704634e834a45b3"
-    },
-    "reason": "About 68 of the TS test's 193 assertions are ported, most of them over LocalDeviceHostState, which production does not use. Hub restart with backoff and quit-time command cancellation are missing from the production host."
+    }
   },
   {
     "ts": "main/services/devices/local-ssh-target.test.ts",
@@ -288,15 +287,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-devices/tests/parity/mjpeg_still_frame.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "daac359918aba46cfbbd2a85ebc555b16ccb25451fac019f2a5b91d457d720f6"
-    },
-    "reason": "The live viewer and proxy stream MJPEG, but the proxy does not yet repeat a still MJPEG frame."
+    }
   },
   {
     "ts": "main/services/devices/ssh-device-host.test.ts",
@@ -360,7 +358,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "5a3d65892c0320e61019557ab769b1d62eef9dd5865525d2b74858a543c4ba2c"
     },
-    "reason": "The viewer opens the stream/input socket and ViewerScroll forwards a scroll packet, but no wheel handler reaches the trackpad-scroll-end tracker yet."
+    "reason": "All TS cases pass 1:1 in trackpad_scroll_end.rs; the desktop pinch idle owner now calls handle_trackpad_input_event with gestureScrollEnd, but there is no native gestureScrollEnd/preload notification bridge in the Rune desktop yet."
   },
   {
     "ts": "renderer/components/devices-panel.test.tsx",
@@ -376,7 +374,7 @@
       "commit": "1fb9dd7cd",
       "sha256": "4f24ed20d8e07ed069780026116224c98a7cf4e0857dea09538161c4b7b8a901"
     },
-    "reason": "The viewer now paints the live MJPEG screen and touch layer; workspace per-device tabs, Duo controls and full parity (41 of 98 assertions) remain."
+    "reason": "All 21 cases pass 1:1 on the real panel; aiden-desktop now supplies persisted per-device tabs, the picker, device_reveal_action, workspace mini-player geometry and live Android input/fold/logcat, but still does not draw the 3D viewer (ui.frame_3d_ready stays false) or decode the Android H.264 live video."
   },
   {
     "ts": "renderer/shared/devices.test.ts",

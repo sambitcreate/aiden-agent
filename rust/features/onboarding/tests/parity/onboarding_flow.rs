@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aiden_core::Platform;
+use aiden_core::{HostCapabilities, Platform};
 use aiden_feature_onboarding::Look;
 use aiden_feature_onboarding::fake::FakeOnboardingHost;
 use aiden_feature_onboarding::gallery::{
@@ -15,6 +15,7 @@ use aiden_feature_onboarding::provider::{
     discovered_default_model, local_provider_draft, visible_onboarding_features,
 };
 use aiden_feature_onboarding::view::{FOOTER_KEY, NEXT_KEY, OTHER_KEY, PANEL_KEY, TTS_PRIVACY_KEY, copy, panel_size};
+use aiden_profile::host_platform_capabilities;
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use aiden_rune_test::Harness;
 use pretty_assertions::assert_eq;
@@ -495,4 +496,30 @@ fn workspace_tour_discloses_agents_instruction_loading_and_refresh() {
 fn feature_tour_introduces_native_folder_browsing_and_source_previews() {
     let presentation = gallery_text(&mount_gallery(onboarding_features(), Platform::MacOs));
     assert!(presentation.contains("On your phone, expand folders on demand and preview source before editing."));
+}
+
+/// ts: the Bot computers tile shows only where a Bot can have its own macOS computer
+#[test]
+fn the_bot_computers_tile_shows_only_where_a_bot_can_have_its_own_macos_computer() {
+    let tiles = |host: HostCapabilities| -> Vec<&'static str> {
+        let caps = FeatureCapabilities::from_host_capabilities(&host);
+        visible_gallery_features(&caps).into_iter().map(|f| f.id).collect()
+    };
+
+    let apple_silicon = tiles(host_platform_capabilities("darwin", "arm64"));
+    assert!(apple_silicon.contains(&"botComputers"));
+    let bots_idx = apple_silicon.iter().position(|&id| id == "bots").expect("bots tile");
+    let bc_idx = apple_silicon.iter().position(|&id| id == "botComputers").expect("botComputers tile");
+    assert_eq!(bc_idx, bots_idx + 1, "it follows Meet your Bots");
+
+    let mac_bots_off = HostCapabilities { bots: false, ..host_platform_capabilities("darwin", "arm64") };
+    for (name, host) in [
+        ("Intel Mac", host_platform_capabilities("darwin", "x64")),
+        ("Linux", host_platform_capabilities("linux", "arm64")),
+        ("a Mac with Bots turned off", mac_bots_off),
+    ] {
+        assert!(!tiles(host).contains(&"botComputers"), "{name}");
+    }
+
+    assert!(tiles(host_platform_capabilities("linux", "x64")).contains(&"bots"), "Linux still meets its Bots");
 }

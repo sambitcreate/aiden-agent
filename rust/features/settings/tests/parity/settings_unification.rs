@@ -505,3 +505,43 @@ fn workspace_paths_default_hidden_and_round_trip_through_host() {
     assert!(round_trip.show_workspace_paths);
     assert_eq!(round_trip.workspace_path_format, WorkspacePathFormat::End);
 }
+
+#[test]
+fn links_search_anchor_scrolls_to_links_row_and_plain_appearance_resets_to_top() {
+    let mut host = FakeSettingsHost::new(SettingsSection::About);
+    host.capabilities.ported = aiden_settings_core::SectionSet::ALL;
+    host.browser_link_opening = Some("ask");
+    let mut h = mount_shell(host);
+    h.settle();
+
+    // Searching "open links" targets `SettingsSection::Links` under Appearance and scrolls the
+    // "Open chat links in" row into the viewport.
+    h.update(|s, _| s.ui.search.text = "open links".to_owned());
+    h.settle();
+    assert!(h.click(&aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::Appearance)));
+    h.settle();
+    assert_eq!(h.state().ui.section, SettingsSection::Links);
+    assert!(h.state().ui.anchor.is_some());
+    let content = h.by_key(aiden_feature_settings::shell::CONTENT_KEY).expect("settings-content");
+    let links = h.by_key(appearance::BROWSER_LINK_OPENING_KEY).expect("Open chat links in combobox");
+    assert!(
+        links.info.rect[1] >= content.info.rect[1]
+            && links.info.rect[1] + links.info.rect[3] <= content.info.rect[1] + content.info.rect[3],
+        "Links row should be scrolled into viewport: links={:?}, content={:?}",
+        links.info.rect,
+        content.info.rect
+    );
+    let scrolled_y = info(&h, "settings-page").rect[1];
+    assert!(scrolled_y < content.info.rect[1], "content scrolled past top: page_y={scrolled_y}");
+
+    // Clearing search and clicking Appearance resets back to the top.
+    h.update(|s, _| s.ui.search.clear());
+    h.settle();
+    h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -600.0);
+    h.settle();
+    assert!(h.click(&aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::Appearance)));
+    h.settle();
+    assert_eq!(h.state().ui.section, SettingsSection::Appearance);
+    let top_y = info(&h, "settings-page").rect[1];
+    assert!(top_y > scrolled_y, "clearing anchor returns page to top: top_y={top_y}, scrolled_y={scrolled_y}");
+}

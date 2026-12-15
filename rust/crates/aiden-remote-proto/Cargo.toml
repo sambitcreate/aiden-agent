@@ -17,6 +17,12 @@ aiden-composer-core.workspace = true
 aiden-shared.workspace = true
 # The shared generation-timeline reader the contract fixture's step recaps project through.
 aiden-generation-core.workspace = true
+# `parseBotRoutineSchedule` on Bot routine bodies, through the scheduler's own parser.
+aiden-schedule.workspace = true
+base64.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 aiden-remote-crypto.workspace = true
@@ -25,7 +31,6 @@ aiden-testkit.workspace = true
 pretty_assertions.workspace = true
 # The published OpenAPI document is validated the way the TS tests validate it with Ajv.
 jsonschema.workspace = true
-serde_json.workspace = true
 # `parseWebExtractRecap`, the recap the shared timeline parser injects for `web_fetch` extraction.
 aiden-tools.workspace = true
 

@@ -24,7 +24,7 @@ use aiden_ui::pal::{Tone, to_shadow};
 use aiden_ui::{FocusExt, Motion, Pal, ShapeExt, Type};
 use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, Tx, col, el, icon, row, text};
 
-use crate::{ApprovalsHost, Decision, PendingApproval};
+use crate::{AlwaysOption, ApprovalLiveGuard, ApprovalsHost, Decision, LiveVoiceApprovalMode, PendingApproval};
 
 /// The card's element key ("Go to approval" focuses it).
 pub const CARD_KEY: &str = "approval-card";
@@ -81,9 +81,57 @@ pub fn remember_scope_hint(scope: ToolApprovalScope, pending: &PendingApproval) 
 
 /// `approvalStatusText`: the live line that announces the card.
 pub fn approval_status_text(pending: &PendingApproval, pending_count: usize, requester: &str) -> String {
+    approval_status_text_with_live(pending, pending_count, requester, None, None)
+}
+
+/// Whether the request claims a privileged kind but fails its guard
+/// (`invalidPendingPrivilegedApproval`); it can never be allowed.
+fn claims_invalid_privilege(pending: &PendingApproval) -> bool {
+    matches!(inspect_classifier(pending), ClassifierApproval::Malformed)
+        || crate::schedule::schedule_approval_malformed(pending)
+        || matches!(
+            crate::hook_proposal::inspect_hook_proposal(pending),
+            crate::hook_proposal::HookProposalApproval::Malformed
+        )
+        || matches!(
+            crate::form_fill::inspect_form_fill_approval(pending),
+            crate::form_fill::FormFillApprovalState::Malformed
+        )
+        || matches!(
+            crate::subagent::inspect_subagent_approval(pending.details.as_ref()),
+            crate::subagent::SubagentApprovalDetails::Malformed
+        )
+}
+
+/// `approvalStatusText` with Aiden Live voice status and optional disabled reason.
+pub fn approval_status_text_with_live(
+    pending: &PendingApproval,
+    pending_count: usize,
+    requester: &str,
+    live_voice: Option<LiveVoiceApprovalMode>,
+    disabled_reason: Option<&str>,
+) -> String {
     let position = if pending_count > 1 { format!(", 1 of {pending_count}") } else { String::new() };
+    if crate::computer_use_access::is_computer_use_access_approval_details(pending.details.as_ref()) {
+        return format!("Approval needed for Computer Use{position}");
+    }
+    if claims_invalid_privilege(pending) {
+        return "Invalid privileged approval blocked".to_owned();
+    }
+    // A helper's write, change or command is announced by the helper's name; its run grant is not.
+    let subject = match crate::subagent::inspect_subagent_approval(pending.details.as_ref()) {
+        crate::subagent::SubagentApprovalDetails::WorkspaceWrite(d) => d.child_label,
+        crate::subagent::SubagentApprovalDetails::McpMutation(d) => d.child_label,
+        crate::subagent::SubagentApprovalDetails::Shell(d) => d.child_label,
+        _ => tool_label(&pending.tool_name),
+    };
     let who = if requester == "Aiden" { "Approval needed".to_owned() } else { format!("{requester} needs approval") };
-    format!("{who} for {}{position}", tool_label(&pending.tool_name))
+    let live_suffix = if live_voice == Some(LiveVoiceApprovalMode::Voice) && disabled_reason.is_none() {
+        ". Live is listening: say allow or deny"
+    } else {
+        ""
+    };
+    format!("{who} for {subject}{position}{live_suffix}")
 }
 
 fn decide<H: ApprovalsHost>(h: &mut H, decision: Decision, scope: Option<ToolApprovalScope>) {
@@ -205,7 +253,8 @@ pub fn view<H: ApprovalsHost + 'static>(host: &H, cx: &Cx<H>) -> El {
 pub fn view_with<H: ApprovalsHost + 'static>(host: &H, p: &Pal, t: &Type) -> El {
     let state = host.approvals();
     match (&state.pending, state.answered) {
-        (Some(pending), _) => card(host, pending, p, t),
+        // Approvals are the user's: Aiden Live can never press Allow, Always allow or their menu.
+        (Some(pending), _) => card(host, pending, p, t).data(ApprovalLiveGuard("you")),
         (None, Some(status)) => status_line(status, p, t),
         (None, None) => el(),
     }
@@ -393,11 +442,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     let schedule = crate::schedule::parse_schedule_approval(pending);
     let subagent = crate::subagent::inspect_subagent_approval(pending.details.as_ref());
     // NOTE R-sched-A2: a schedule approval that fails its boundary is blocked too.
-    let malformed_privileged = matches!(classifier, ClassifierApproval::Malformed)
-        || crate::schedule::schedule_approval_malformed(pending)
-        || matches!(hook_proposal, crate::hook_proposal::HookProposalApproval::Malformed)
-        || matches!(form_fill, crate::form_fill::FormFillApprovalState::Malformed)
-        || matches!(subagent, crate::subagent::SubagentApprovalDetails::Malformed);
+    let malformed_privileged = claims_invalid_privilege(pending);
     let is_hook_proposal = matches!(hook_proposal, crate::hook_proposal::HookProposalApproval::Valid(_));
     let is_form_fill = matches!(form_fill, crate::form_fill::FormFillApprovalState::Valid(_));
     let can_allow = pending.can_allow && !malformed_privileged && pending.allow_elsewhere.is_none();
@@ -534,6 +579,8 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .fill(p.well)
     };
 
+    let live_voice = host.approval_live_voice();
+    let disabled_reason = host.approval_disabled_reason();
     let mut card = col()
         .key(CARD_KEY)
         .role("region")
@@ -550,10 +597,16 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         .fill(fill)
         .child(
             sr_only(
-                row()
-                    .role("status")
-                    .live_region(LiveRegion::Polite)
-                    .child(text(approval_status_text(pending, state.pending_count, &state.requester)).font(t.small)),
+                row().role("status").live_region(LiveRegion::Polite).child(
+                    text(approval_status_text_with_live(
+                        pending,
+                        state.pending_count,
+                        &state.requester,
+                        live_voice,
+                        disabled_reason,
+                    ))
+                    .font(t.small),
+                ),
             )
             .key("approval-live-status"),
         )
@@ -600,6 +653,35 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
                 .mt(6.0),
         );
     }
+    if let Some(reason) = disabled_reason {
+        card = card.child(
+            text(reason.to_owned())
+                .key("approval-disabled-reason")
+                .role("note")
+                .font(t.small)
+                .color(p.text2)
+                .align(Align::Center)
+                .wrap()
+                .mt(6.0),
+        );
+    } else if let Some(mode) = live_voice {
+        let (glyph, copy) = match mode {
+            LiveVoiceApprovalMode::Voice => (&lucide::MIC, "Live is listening. Say “allow” or “deny”."),
+            LiveVoiceApprovalMode::Tap => (&lucide::HAND, "Live can’t answer this one. Tap to choose."),
+        };
+        card = card.child(
+            row()
+                .key("approval-live-voice-hint")
+                .role("note")
+                .label(copy)
+                .items_center()
+                .justify_center()
+                .gap(6.0)
+                .mt(6.0)
+                .child(icon(glyph, 14.0).color(p.text3).a11y_hidden())
+                .child(text(copy).font(t.small).color(p.text2).align(Align::Center).wrap()),
+        );
+    }
     if let Some(error) = state.reply.error_for(&pending.approval_id) {
         card = card.child(
             text(error.to_owned())
@@ -632,8 +714,16 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         card = card.box_shadow(to_shadow(s));
     }
     let mut out = col().key("approval-dock").w_full().child(card);
-    if state.ui.menu_open && !scopes.is_empty() {
-        out = out.child(remember_menu::<H>(pending, &scopes, state.ui.menu_highlight, &m, p, t));
+    if state.ui.menu_open && !scopes.is_empty() && !deciding && disabled_reason.is_none() {
+        out = out.child(remember_menu::<H>(
+            pending,
+            &scopes,
+            state.always_option.as_ref(),
+            state.ui.menu_highlight,
+            &m,
+            p,
+            t,
+        ));
     }
     out
 }
@@ -822,12 +912,13 @@ fn actions<H: ApprovalsHost + 'static>(
     let state = host.approvals();
     let platform = host.platform();
     let keys = state.keyboard_shortcuts;
-    let hints = keys && !deciding && state.ui.actions_wide;
+    let disabled = deciding || host.approval_disabled_reason().is_some();
+    let hints = keys && !disabled && state.ui.actions_wide;
     let deny_label = custom_deny_label.unwrap_or(if held_change { "Dismiss" } else { "Deny" });
     let mut deny = Button::<H>::new("approval-deny", deny_label)
         .variant(Variant::Filled)
         .size(Size::Large)
-        .disabled(deciding)
+        .disabled(disabled)
         .on_press(|h: &mut H, _| decide(h, Decision::Deny, None))
         .build(p, t)
         .grow(1.0)
@@ -864,7 +955,7 @@ fn actions<H: ApprovalsHost + 'static>(
         let mut allow = Button::<H>::new("approval-allow", allow_label)
             .variant(Variant::Accent)
             .size(Size::Large)
-            .disabled(deciding)
+            .disabled(disabled)
             .on_press(|h: &mut H, _| decide(h, Decision::Allow, None))
             .build(p, t)
             .grow(1.0)
@@ -893,7 +984,7 @@ fn actions<H: ApprovalsHost + 'static>(
         for s in control_shadows(p) {
             group = group.box_shadow(s);
         }
-        let open = state.ui.menu_open;
+        let open = state.ui.menu_open && !disabled;
         let divider = p.fill_accent.foreground;
         group = group.child(
             Button::<H>::new("approval-more", "More ways to allow")
@@ -901,7 +992,7 @@ fn actions<H: ApprovalsHost + 'static>(
                 .size(Size::Large)
                 .icon(&lucide::CHEVRON_DOWN)
                 .icon_only()
-                .disabled(deciding)
+                .disabled(disabled)
                 .expanded(open)
                 .on_press(|h: &mut H, _| {
                     let ui = &mut h.approvals_mut().ui;
@@ -922,6 +1013,7 @@ fn actions<H: ApprovalsHost + 'static>(
 fn remember_menu<H: ApprovalsHost + 'static>(
     pending: &PendingApproval,
     scopes: &[ToolApprovalScope],
+    always_option: Option<&AlwaysOption>,
     highlight: Option<usize>,
     m: &Motion,
     p: &Pal,
@@ -955,13 +1047,16 @@ fn remember_menu<H: ApprovalsHost + 'static>(
         } else {
             (aiden_ui::pal::CLEAR, p.text, p.text3)
         };
-        let hint = remember_scope_hint(*scope, pending);
+        let (label, hint) = match (scope, always_option) {
+            (ToolApprovalScope::Always, Some(opt)) => (opt.label.as_str(), opt.hint.clone()),
+            _ => (scope.label(), remember_scope_hint(*scope, pending)),
+        };
         let scope = *scope;
         menu = menu.child(
             col()
                 .key(format!("approval-remember-{}", scope.as_str()))
                 .role("menuitem")
-                .label(scope.label())
+                .label(label)
                 .description(hint.clone())
                 .focusable(true)
                 .no_focus_ring()
@@ -970,7 +1065,7 @@ fn remember_menu<H: ApprovalsHost + 'static>(
                 .py(6.0)
                 .radius(RADII.menu)
                 .fill(fill)
-                .child(text(scope.label()).font(t.regular).color(ink))
+                .child(text(label).font(t.regular).color(ink))
                 .child(text(hint).font(t.small).color(sub).wrap())
                 .on_press_tx(move |h: &mut H, _| decide(h, Decision::Allow, Some(scope)))
                 .on_hover_change(move |h: &mut H, inside: bool, _tx: &mut Tx| {

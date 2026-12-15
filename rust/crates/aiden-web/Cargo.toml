@@ -21,9 +21,12 @@ base64.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+aiden-bots.workspace = true
+aiden-fs.workspace = true
 flate2.workspace = true
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

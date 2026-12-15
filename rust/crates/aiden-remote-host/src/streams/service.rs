@@ -1,6 +1,7 @@
 //! `AidenRemoteStreamService`: per-device run streams, their approvals, replay cursors and the
 //! durable journal.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use aiden_approvals::card_model::{ApprovalCard, approval_card_allows, build_approval_card};
@@ -228,6 +229,14 @@ impl Stream {
             updated_at: iso(self.updated_at),
         }
     }
+}
+
+/// `MAX_ACTIVITY_PROJECTION_CHATS`.
+const MAX_ACTIVITY_PROJECTION_CHATS: usize = 200;
+
+fn is_activity_chat_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
 #[derive(Clone)]
@@ -1092,6 +1101,53 @@ impl StreamService {
             .values()
             .filter(|s| s.chat_id == chat_id && !s.state.is_terminal())
             .find_map(|s| pending_question_for_stream(&state, &s.stream_id))
+    }
+
+    /// `projectChatActivities(deviceId, chatIds)`: one bounded inbox batch over a single scan of
+    /// the streams. It never exposes stream ids, turn ids, event payloads, or another device's
+    /// approval authority.
+    pub fn project_chat_activities(&self, device_id: &str, chat_ids: &[&str]) -> HostResult<Vec<Value>> {
+        Shared::prune(&self.shared);
+        let mut latest: HashMap<&str, Option<&Stream>> = HashMap::new();
+        let valid = (1..=128).contains(&device_id.encode_utf16().count())
+            && chat_ids.len() <= MAX_ACTIVITY_PROJECTION_CHATS
+            && chat_ids.iter().all(|id| is_activity_chat_id(id) && latest.insert(id, None).is_none());
+        if !valid {
+            return Err(HostError::service(
+                ErrorCode::InvalidRequest,
+                "The Bot inbox activity request is invalid.",
+                400,
+            ));
+        }
+        let now = (self.shared.options.now)();
+        let state = lock(&self.shared);
+        for stream in state.streams.values().filter(|stream| !stream.state.is_terminal()) {
+            if let Some(newest) = latest.get_mut(stream.chat_id.as_str())
+                && newest.is_none_or(|newest| {
+                    (stream.updated_at, &stream.stream_id) > (newest.updated_at, &newest.stream_id)
+                })
+            {
+                *newest = Some(stream);
+            }
+        }
+        let rows = chat_ids.iter().map(|&chat_id| {
+            let stream = latest.get(chat_id).copied().flatten();
+            let can_respond = stream.is_some_and(|stream| {
+                stream.state == StreamState::WaitingForApproval
+                    && stream.device_id == device_id
+                    && state
+                        .approvals
+                        .values()
+                        .find(|approval| approval.stream_id == stream.stream_id)
+                        .is_some_and(|approval| approval.expires_at > now)
+            });
+            let mut row = Object::new();
+            row.insert("chatId", chat_id.into());
+            row.insert("activityState", stream.map_or("idle", |stream| stream.state.as_str()).into());
+            row.insert("canRespondToApproval", can_respond.into());
+            Value::Object(row)
+        });
+        Ok(rows.collect())
     }
 
     /// `respondQuestionFromHost(chatId, promptId, value)`: the desktop answers a device's question;

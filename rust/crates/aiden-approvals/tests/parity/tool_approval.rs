@@ -779,3 +779,77 @@ fn cards_a_caller_names_bot_waits_are_never_shared_or_skipped_after_a_deny() {
     approvals.decide_as_host("w3", true, None, true);
     assert_eq!(get(&third), Allowed);
 }
+
+/// ts: re-asking an id from inside its publication leaves the replacement pending and answerable
+#[tokio::test]
+async fn re_asking_an_id_from_inside_its_publication_leaves_the_replacement_pending_and_answerable() {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::OnceLock;
+
+    use aiden_bot_runtime::bot_approval_tallies::{BotApprovalAnswer, BotApprovalDecision};
+    use aiden_bot_runtime::bot_approvals::{
+        BotApprovalRequest, BotApprovals, BotApprovalsOptions, create_bot_approvals,
+    };
+    use aiden_bot_runtime::error::{BotResult, BotSignal};
+
+    type PendingDecision = Pin<Box<dyn Future<Output = BotResult<BotApprovalDecision>> + Send>>;
+
+    let withdrawn: Arc<Mutex<Vec<(String, &'static str)>>> = Arc::new(Mutex::new(Vec::new()));
+    let replacement: Arc<Mutex<Option<PendingDecision>>> = Arc::new(Mutex::new(None));
+    let bridge_cell: Arc<OnceLock<BotApprovals>> = Arc::new(OnceLock::new());
+
+    let make_req = |tool_call_id: &str| BotApprovalRequest {
+        bot_id: "b".to_owned(),
+        wait_id: "same".to_owned(),
+        tool_call_id: tool_call_id.to_owned(),
+        tool_name: "write".to_owned(),
+        summary: "x".to_owned(),
+        authorization_fingerprint: tool_call_id.to_owned(),
+        signal: Some(BotSignal::new()),
+        always: None,
+        auto_would_judge: false,
+        allow_list: None,
+        owner: None,
+        arguments_hash: None,
+        run_hash: None,
+        reading: None,
+        assert_current: None,
+        prepare_allow_list_release: None,
+    };
+
+    let bridge_for_publish = Arc::clone(&bridge_cell);
+    let replacement_for_publish = Arc::clone(&replacement);
+    let withdrawn_for_cb = Arc::clone(&withdrawn);
+    let approvals = create_bot_approvals(
+        BotApprovalsOptions::new(move |prompt| {
+            if prompt.tool_call_id == "first" {
+                let bridge = bridge_for_publish.get().expect("bridge initialized");
+                let fut = Box::pin(bridge.request(make_req("second")));
+                *replacement_for_publish.lock().unwrap() = Some(fut);
+            }
+            Ok(())
+        })
+        .with_withdraw(move |prompt, outcome| {
+            withdrawn_for_cb.lock().unwrap().push((prompt.tool_call_id.clone(), outcome.as_str()));
+        }),
+    );
+    assert!(bridge_cell.set(approvals.clone()).is_ok());
+
+    let first_err = approvals.request(make_req("first")).await.unwrap_err();
+    assert!(
+        first_err.message().to_lowercase().contains("replaced"),
+        "expected replaced error, got: {}",
+        first_err.message()
+    );
+    let pending_ids: Vec<String> = approvals.pending(Some("b")).into_iter().map(|p| p.tool_call_id).collect();
+    assert_eq!(pending_ids, vec!["second"]);
+    assert!(withdrawn.lock().unwrap().is_empty());
+
+    assert!(approvals.decide("same", "allow", None, None));
+    let replacement_fut = replacement.lock().unwrap().take().expect("replacement request started");
+    let decision = replacement_fut.await.unwrap();
+    assert_eq!(decision.answer, BotApprovalAnswer::Allow);
+    assert!(approvals.pending(Some("b")).is_empty());
+    assert_eq!(*withdrawn.lock().unwrap(), vec![("second".to_owned(), "allowed")]);
+}

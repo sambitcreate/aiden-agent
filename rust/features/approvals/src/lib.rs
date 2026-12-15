@@ -30,8 +30,8 @@ use aiden_shared::tool_approval_scope::{ToolApprovalScope, rememberable_approval
 
 pub use aiden_approvals::card_model::ApprovalStatus;
 pub use card::{
-    APPROVAL_ARRIVAL_MS, CARD_KEY, approval_keys, approval_meta, approval_status_text, remember_scope_hint, reveal,
-    status_line, view, view_with,
+    APPROVAL_ARRIVAL_MS, CARD_KEY, approval_keys, approval_meta, approval_status_text, approval_status_text_with_live,
+    remember_scope_hint, reveal, status_line, view, view_with,
 };
 pub use computer_use_access::{
     COMPUTER_USE_ALWAYS_ALLOW_HINT, COMPUTER_USE_RESTART_NOTE, ComputerUseHostKind, ComputerUseReadinessState,
@@ -132,6 +132,35 @@ pub struct CardUi {
     pub form_fill_excluded: BTreeSet<usize>,
 }
 
+/// How the `always` scope reads here; a Bot's always is its own allow list, not the workspace's
+/// (`alwaysOption` prop in `chat-approval-card.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlwaysOption {
+    /// Menu item label (e.g. `"Always allow for Ada"`).
+    pub label: String,
+    /// Quiet hint line under the label (`"Ada won’t ask again for this. Undo in Settings → Approvals."`
+    /// in `bot-approvals.tsx`).
+    pub hint: String,
+}
+
+/// Live app-control guard on the pending approval card and its menu (`data-live-guard`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApprovalLiveGuard(pub &'static str);
+
+/// The nearest `data-live-guard` value on a hit-tested approval element or its ancestors.
+pub fn picked_live_guard(picked: &rune::Picked) -> Option<&'static str> {
+    picked.data::<ApprovalLiveGuard>().map(|g| g.0)
+}
+
+/// How Aiden Live is handling the pending approval (`liveVoice` prop in `chat-approval-card.tsx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveVoiceApprovalMode {
+    /// Live is listening for a spoken `"allow"` or `"deny"`.
+    Voice,
+    /// This approval cannot be answered by voice; the user must tap.
+    Tap,
+}
+
 /// Everything the approvals feature keeps for one chat footer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalsState {
@@ -141,6 +170,10 @@ pub struct ApprovalsState {
     pub pending_count: usize,
     /// Who is waiting ("Aiden", or a Bot's name).
     pub requester: String,
+    /// Custom label and hint for the `always` scope (a Bot's own allow list).
+    pub always_option: Option<AlwaysOption>,
+    /// When Aiden Live is on this approval, whether the user should speak or tap.
+    pub live_voice: Option<LiveVoiceApprovalMode>,
     /// The card takes ⌘↩ / ⌘⌫ (only the card in the focused chat does).
     pub keyboard_shortcuts: bool,
     /// The reply machine.
@@ -157,6 +190,8 @@ impl Default for ApprovalsState {
             pending: None,
             pending_count: 0,
             requester: "Aiden".to_owned(),
+            always_option: None,
+            live_voice: None,
             keyboard_shortcuts: true,
             reply: ReplyMachine::default(),
             answered: None,
@@ -258,6 +293,11 @@ pub trait ApprovalsHost: AppEnv + AppFeedback + AppOverlays {
     /// Optional reason why the approval card cannot currently be answered.
     fn approval_disabled_reason(&self) -> Option<&str> {
         None
+    }
+    /// Whether Aiden Live is currently on this approval (`"voice"` or `"tap"`).
+    /// Defaults to `self.approvals().live_voice`.
+    fn approval_live_voice(&self) -> Option<LiveVoiceApprovalMode> {
+        self.approvals().live_voice
     }
     /// Copies text to the clipboard.
     fn copy_text(&mut self, text: &str, tx: &mut rune::Tx) {

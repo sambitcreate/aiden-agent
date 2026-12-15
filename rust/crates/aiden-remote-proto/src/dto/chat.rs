@@ -668,8 +668,25 @@ pub fn parse_chat_projection_labelled(value: &Value, label: &str) -> Result<Chat
     }
     // Field bounds first (their messages name the field), then the whole-value wire checks.
     assert_json_value(value, label)?;
+    // Revision 60: `inputSource` is display-only, user messages only, and no value but `voice`
+    // reads as anything (an assistant or unknown value is dropped, as TS does).
+    let mut normalized = value.clone();
+    if let Some(messages) =
+        normalized.as_object_mut().and_then(|chat| chat.get_mut("messages")).and_then(Value::as_array_mut)
+    {
+        for entry in messages {
+            if let Some(message) = entry.as_object_mut() {
+                let user_voice = message.get("role").and_then(Value::as_str) == Some("user")
+                    && message.get("inputSource").and_then(Value::as_str) == Some("voice");
+                message.remove("inputSource");
+                if user_voice {
+                    message.insert("inputSource", "voice".into());
+                }
+            }
+        }
+    }
     let mut projection: ChatProjection =
-        super::from_value(value).map_err(|error| ProtoError::new(format!("{label} is invalid: {error}")))?;
+        super::from_value(&normalized).map_err(|error| ProtoError::new(format!("{label} is invalid: {error}")))?;
     for (message, visuals) in projection.messages.iter_mut().zip(projected_visuals) {
         message.visuals = visuals;
     }

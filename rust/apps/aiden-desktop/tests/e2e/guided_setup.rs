@@ -209,3 +209,50 @@ fn computer_control_respects_platform_support_and_explains_access_before_enablin
         "cancelling keeps Computer Use beta disabled"
     );
 }
+
+/// Rust-only: the tour lists Bot computers only where the host can run them. The TS case
+/// (`the feature tour … Bot computers on ${host}`) also checks the tile's drawn art, which is not
+/// ported, so it stays excluded in the ledger.
+#[test]
+fn the_feature_tour_introduces_or_leaves_out_bot_computers_by_host() {
+    install_memory_keyring_for_test();
+
+    // Linux leaves out Bot computers while keeping Meet your Bots.
+    let mut linux = AppHarness::launch(Options::default().empty().with_platform(aiden_core::Platform::Linux));
+    linux.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
+    linux.fill(NAME_KEY, E2E_PROFILE_NAME);
+    linux.click_starting("button", "Next");
+    linux.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
+    linux.click_button("Set up later");
+    linux.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
+    linux.click_button("Explore Aiden’s features");
+    linux.wait_until("Meet your Bots tile", |a| {
+        a.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Meet your Bots.")))
+    });
+    assert!(
+        !linux.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Bot computers."))),
+        "Linux leaves out Bot computers"
+    );
+
+    // On macOS Apple silicon (arm64), Bot computers is introduced; on x64 it is left out.
+    let mut mac = AppHarness::launch(Options::default().empty().with_platform(aiden_core::Platform::MacOs));
+    mac.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
+    mac.fill(NAME_KEY, E2E_PROFILE_NAME);
+    mac.click_starting("button", "Next");
+    mac.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
+    mac.click_button("Set up later");
+    mac.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
+    mac.click_button("Explore Aiden’s features");
+    mac.wait_until("Meet your Bots tile", |a| {
+        a.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Meet your Bots.")))
+    });
+    let expect_bot_computers = std::env::consts::ARCH == "aarch64";
+    let has_bot_computers =
+        mac.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Bot computers.")));
+    assert_eq!(has_bot_computers, expect_bot_computers);
+    if expect_bot_computers {
+        assert!(mac.has_text_containing(
+            "Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up."
+        ));
+    }
+}

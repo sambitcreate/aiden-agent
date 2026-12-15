@@ -395,7 +395,15 @@ fn an_endless_event_feed_is_read_for_a_moment_and_parsed() {
 fn only_the_recorded_agent_daemon_is_ever_signalled() {
     let dir = tempfile::tempdir().unwrap();
     let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
-    let host = ProductionLocalHost::new(dir.path().to_path_buf(), "darwin", env, None, Arc::new(SystemProcessRunner));
+    let deps = Arc::new(crate::local_device_host::SystemLocalDeviceHostDeps {
+        base_dir: dir.path().to_path_buf(),
+        platform: "darwin".to_string(),
+        env,
+        now_ms: Arc::new(|| 0),
+    });
+    let host = crate::local_device_host::LocalDeviceHost::new(
+        Arc::clone(&deps) as Arc<dyn crate::local_device_host::LocalDeviceHostDeps>
+    );
     let daemon = dir.path().join("tools").join(AGENT_DEVICE.name).join("1.0.0/dist/src/internal/daemon.js");
     let stranger = dir.path().join("elsewhere/dist/src/daemon.js");
     for file in [&daemon, &stranger] {
@@ -409,7 +417,9 @@ fn only_the_recorded_agent_daemon_is_ever_signalled() {
     };
     let survives = |script: &Path, started: Option<&str>| {
         let mut child = Command::new("/bin/sh").arg(script).spawn().unwrap();
-        let lstart = host.process_field(child.id(), "lstart").unwrap();
+        let lstart =
+            crate::local_device_host::LocalDeviceHostDeps::read_process_field(deps.as_ref(), child.id(), "lstart")
+                .unwrap();
         record(child.id(), started.or(Some(lstart.as_str())).filter(|s| !s.is_empty()));
         host.terminate_recorded_daemon();
         wait_ms(300);

@@ -24,9 +24,13 @@ thiserror.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+aiden-bot-runtime.workspace = true
+aiden-bots.workspace = true
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true
 aiden-tools.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

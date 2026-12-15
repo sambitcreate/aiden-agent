@@ -19,6 +19,7 @@ pub use panel::{
 };
 pub use recording::{BrowserRecordingRecap, RecordingPlayback, browser_recording_card};
 pub use settings::{
-    BROWSER_SETTINGS_DIALOG_KEY, LINKS_SCROLL_GLIDE_MS, LINKS_SELECT_KEY, LINKS_SELECT_MENU_KEY, LinksAnchorController,
-    SettingsAnchor, browser_settings_dialog, browser_settings_overlay, link_opening_label, links_settings,
+    BROWSER_SETTINGS_DIALOG_KEY, BrowserLiveGuard, LINKS_SCROLL_GLIDE_MS, LINKS_SELECT_KEY, LINKS_SELECT_MENU_KEY,
+    LinksAnchorController, SettingsAnchor, browser_settings_dialog, browser_settings_overlay, link_opening_label,
+    links_settings, picked_live_guard,
 };

@@ -4,10 +4,11 @@
 #![allow(clippy::type_complexity)]
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use aiden_core::IdSource;
+use aiden_fs::durable::{WriteAtomic, write_file_atomic};
 pub use aiden_schedule::bot_routine::{
     BOT_ROUTINE_NAME_LIMIT, BOT_ROUTINE_PROMPT_LIMIT, BOT_ROUTINE_SILENT_INSTRUCTION, BOT_ROUTINE_SILENT_TOKEN,
     bot_routine_message, bot_routine_retry_request_id, bot_wake_up_prompt, is_silent_bot_routine_reply,
@@ -16,14 +17,26 @@ use aiden_schedule::bot_routine::{
     bot_routine_cron, parse_bot_routine_date, parse_bot_routine_schedule, validate_bot_routine_schedule,
 };
 use aiden_schedule::cron::next_scheduled_run;
+use aiden_schedule::service::{
+    NoopScheduleEvents, ScheduleExecutionPort, ScheduleServiceCore as RealScheduleServiceCore,
+    ScheduledRunTrigger as RealScheduledRunTrigger, ServiceMutationOptions,
+};
+use aiden_schedule::store::{RuntimePatch, ScheduleStore as RealScheduleStore};
 pub use aiden_schedule::types::BotRoutineSchedule;
+use aiden_schedule::types::{
+    BotRoutineTiming as RealBotRoutineTiming, BotWakeUpMarker as RealBotWakeUpMarker,
+    PendingRoutineFire as RealPendingRoutineFire, ScheduledRun as RealScheduledRun,
+    ScheduledRunResult as RealScheduledRunResult, ScheduledTask as RealScheduledTask, ScheduledTaskInput,
+    ScheduledTaskMode, ScheduledTaskPermission,
+};
 use aiden_schedule::tz::{from_local_datetime, make_local, validate_timezone, year_in_timezone};
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::capability::abort::BotAbortSignal;
 use crate::health::{BotRoutineFailure, BotRoutineFailureKind};
-use crate::json_file::{read_text, slice_utf16, write_private_json};
+use crate::json_file::slice_utf16;
 use crate::routine_failure::{BotRoutineFailureInput, classify_bot_routine_failure, redact_credential_tokens};
 use crate::routine_label::format_bot_routine_label;
 use crate::routine_models::BotRoutineInputOrigin;
@@ -491,227 +504,301 @@ pub fn bot_routine_execution_input(
 }
 
 // ---------------------------------------------------------------------------
-// ScheduleStore (in-memory or JSON-file backed)
+// ScheduleStore (real `aiden-schedule` store binding)
 // ---------------------------------------------------------------------------
 
-struct StoreInner {
-    tasks: Vec<ScheduledTask>,
-    runs: Vec<ScheduledRun>,
-    tasks_file: Option<PathBuf>,
-    runs_file: Option<PathBuf>,
-    now: Arc<dyn Fn() -> i64 + Send + Sync>,
-}
-
-impl StoreInner {
-    fn persist(&self) -> Result<(), String> {
-        if let Some(file) = &self.tasks_file {
-            write_private_json(file, &self.tasks)?;
-        }
-        if let Some(file) = &self.runs_file {
-            write_private_json(file, &self.runs)?;
-        }
-        Ok(())
+#[allow(clippy::expect_used, reason = "initializing and joining sync-to-async schedule bridge runtime")]
+fn run_schedule_future<F: std::future::Future + Send>(fut: F) -> F::Output
+where
+    F::Output: Send,
+{
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let rt = RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("aiden-bots schedule bridge runtime")
+    });
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::scope(|s| s.spawn(move || rt.block_on(fut)).join().expect("schedule bridge thread"))
+    } else {
+        rt.block_on(fut)
     }
 }
 
-/// A file that exists but can't be read or parsed is an error: treating it as empty would let the
-/// next save erase every routine.
-fn load_rows<T: serde::de::DeserializeOwned>(file: &std::path::Path) -> Result<Vec<T>, String> {
-    match read_text(file).map_err(|error| error.to_string())? {
-        Some(text) => serde_json::from_str(&text).map_err(|error| error.to_string()),
-        None => Ok(Vec::new()),
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotRunMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    routine_timing: Option<BotRoutineTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure: Option<BotRoutineFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim_check: Option<RoutineClaimCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+}
+
+const BOT_RUN_META_FILE: &str = "bot-run-meta.json";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotRunMetaDisk {
+    version: u32,
+    entries: Vec<BotRunMetaDiskEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotRunMetaDiskEntry {
+    task_id: String,
+    run_id: String,
+    meta: BotRunMeta,
+}
+
+fn load_run_meta(path: &Path) -> Result<HashMap<(String, String), BotRunMeta>, String> {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(format!("Could not read routine run metadata: {error}")),
+    };
+    let parsed: BotRunMetaDisk =
+        serde_json::from_slice(&raw).map_err(|error| format!("Routine run metadata is unreadable: {error}"))?;
+    Ok(parsed.entries.into_iter().map(|e| ((e.task_id, e.run_id), e.meta)).collect())
+}
+
+fn save_run_meta(path: &Path, map: &HashMap<(String, String), BotRunMeta>) -> Result<(), String> {
+    let mut entries: Vec<BotRunMetaDiskEntry> = map
+        .iter()
+        .map(|((task_id, run_id), meta)| BotRunMetaDiskEntry {
+            task_id: task_id.clone(),
+            run_id: run_id.clone(),
+            meta: meta.clone(),
+        })
+        .collect();
+    entries.sort_by(|a, b| a.task_id.cmp(&b.task_id).then_with(|| a.run_id.cmp(&b.run_id)));
+    let disk = BotRunMetaDisk { version: 1, entries };
+    let bytes = serde_json::to_vec_pretty(&disk).map_err(|error| error.to_string())?;
+    write_file_atomic(path, &bytes, WriteAtomic::default()).map_err(|error| error.to_string())
+}
+
+fn from_real_timing(t: RealBotRoutineTiming) -> BotRoutineTiming {
+    BotRoutineTiming { scheduled_for: t.scheduled_for, timezone: t.timezone }
+}
+
+fn from_real_pending(p: RealPendingRoutineFire) -> PendingRoutineFire {
+    let (retry, failed_run_id, attempt, verified_tool_free) = match p.retry {
+        Some(r) => (true, Some(r.failed_run_id), Some(r.attempt), r.verified_tool_free.unwrap_or(false)),
+        None => (false, None, None, false),
+    };
+    PendingRoutineFire {
+        request_id: p.request_id,
+        fire_time: p.fire_time,
+        retry,
+        failed_run_id,
+        attempt,
+        verified_tool_free,
+        observe_only: p.observe_only.unwrap_or(false),
+        routine_timing: p.routine_timing.map(from_real_timing),
+        prompt_snapshot: (!p.prompt.is_empty()).then_some(p.prompt),
     }
 }
 
-/// Schedule store the executor and service run against (`createScheduleStore`).
-///
-/// This is a Bot-routine subset, not the app's store: `aiden-schedule` owns the real one, and the
-/// host must bind these types to it rather than open a second `tasks.json`.
+fn from_real_task(t: RealScheduledTask) -> ScheduledTask {
+    ScheduledTask {
+        id: t.id,
+        name: t.name,
+        mode: t.mode.as_str().to_owned(),
+        cron: t.cron,
+        timezone: t.timezone,
+        prompt: t.prompt,
+        permission: t.permission.as_str().to_owned(),
+        bot_id: t.bot_id,
+        chat_id: t.chat_id,
+        routine_schedule: t.routine_schedule,
+        source_proposal_id: t.source_proposal_id,
+        wake_up: t.wake_up.map(|w| ScheduledWakeUp { set_at: w.set_at, generation: w.generation }),
+        enabled: t.enabled,
+        next_run_at: t.next_run_at,
+        last_run_at: t.last_run_at,
+        last_result: t.last_result.map(|r| r.as_str().to_owned()),
+        last_error: t.last_error,
+        pending_routine_fires: t.pending_routine_fires.unwrap_or_default().into_iter().map(from_real_pending).collect(),
+        created_at: t.created_at,
+        updated_at: t.updated_at,
+    }
+}
+
+fn parse_run_result(s: &str) -> RealScheduledRunResult {
+    match s {
+        "success" => RealScheduledRunResult::Success,
+        "silent" => RealScheduledRunResult::Silent,
+        "skipped" => RealScheduledRunResult::Skipped,
+        "blocked" => RealScheduledRunResult::Blocked,
+        _ => RealScheduledRunResult::Error,
+    }
+}
+
+fn from_real_run(r: RealScheduledRun, meta: Option<BotRunMeta>) -> ScheduledRun {
+    let meta = meta.unwrap_or_default();
+    ScheduledRun {
+        id: r.id,
+        task_id: r.task_id,
+        chat_id: r.chat_id,
+        started_at: r.started_at,
+        finished_at: r.finished_at,
+        routine_timing: meta.routine_timing,
+        result: r.result.as_str().to_owned(),
+        reason: r.skip_reason,
+        output: r.output,
+        error: r.error,
+        failure: meta.failure,
+        claim_check: meta.claim_check,
+        fingerprint: meta.fingerprint,
+    }
+}
+
+fn to_real_run(r: &ScheduledRun) -> RealScheduledRun {
+    RealScheduledRun {
+        id: r.id.clone(),
+        task_id: r.task_id.clone(),
+        started_at: r.started_at,
+        finished_at: r.finished_at,
+        result: parse_run_result(&r.result),
+        output: r.output.clone(),
+        error: r.error.clone(),
+        chat_id: r.chat_id.clone(),
+        cancelled: None,
+        skip_reason: r.reason.clone(),
+        by_hand: None,
+    }
+}
+
+fn to_real_save_input(input: &ScheduledTaskSaveInput) -> ScheduledTaskInput {
+    ScheduledTaskInput {
+        id: input.id.clone(),
+        name: input.name.clone(),
+        enabled: input.enabled,
+        mode: ScheduledTaskMode::parse(&input.mode).or(Some(ScheduledTaskMode::Llm)),
+        cron: input.cron.clone(),
+        timezone: input.timezone.clone(),
+        prompt: input.prompt.clone(),
+        permission: input.permission.as_deref().and_then(ScheduledTaskPermission::parse),
+        bot_id: input.bot_id.clone(),
+        routine_schedule: input.routine_schedule.clone(),
+        source_proposal_id: input.source_proposal_id.clone(),
+        wake_up: input
+            .wake_up
+            .as_ref()
+            .map(|w| RealBotWakeUpMarker { set_at: w.set_at, generation: w.generation.clone() }),
+        ..Default::default()
+    }
+}
+
+/// Schedule store bound to the real `aiden-schedule` [`RealScheduleStore`] (`createScheduleStore`).
 #[derive(Clone)]
 pub struct ScheduleStore {
-    inner: Arc<Mutex<StoreInner>>,
+    inner: Arc<RealScheduleStore>,
+    run_meta: Arc<Mutex<HashMap<(String, String), BotRunMeta>>>,
+    meta_path: Option<PathBuf>,
 }
 
 impl ScheduleStore {
-    /// Create an in-memory schedule store.
-    pub fn memory(now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> Self {
-        let clock = now.unwrap_or_else(|| Arc::new(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())));
-        Self {
-            inner: Arc::new(Mutex::new(StoreInner {
-                tasks: Vec::new(),
-                runs: Vec::new(),
-                tasks_file: None,
-                runs_file: None,
-                now: clock,
-            })),
-        }
+    /// Wrap an existing real `aiden-schedule` store.
+    pub fn from_real(store: Arc<RealScheduleStore>) -> Self {
+        Self { inner: store, run_meta: Arc::new(Mutex::new(HashMap::new())), meta_path: None }
     }
 
-    /// Create or reopen a file-backed schedule store (`tasks.json` + `runs.json`).
+    /// Borrow the underlying real `aiden-schedule` store.
+    pub fn inner_store(&self) -> &Arc<RealScheduleStore> {
+        &self.inner
+    }
+
+    /// Create an in-memory schedule store backed by `aiden-schedule`.
+    pub fn memory(now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> Self {
+        Self::from_real(Arc::new(RealScheduleStore::in_memory(now)))
+    }
+
+    /// Create or reopen a file-backed schedule store (`schedules.json`, `schedule-runs.json`, and
+    /// `bot-run-meta.json`) via `aiden-schedule`.
     pub fn at_dir(dir: PathBuf, now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> Result<Self, String> {
-        let tasks_file = dir.join("tasks.json");
-        let runs_file = dir.join("runs.json");
-        let tasks = load_rows(&tasks_file)?;
-        let runs = load_rows(&runs_file)?;
         let clock = now.unwrap_or_else(|| Arc::new(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())));
-        Ok(Self {
-            inner: Arc::new(Mutex::new(StoreInner {
-                tasks,
-                runs,
-                tasks_file: Some(tasks_file),
-                runs_file: Some(runs_file),
-                now: clock,
-            })),
-        })
+        let store = Arc::new(RealScheduleStore::open_with_now(&dir, clock));
+        // Validate readability immediately so corrupt files fail closed on open.
+        let s = store.clone();
+        run_schedule_future(async move { s.list_checked().await })?;
+        let meta_path = dir.join(BOT_RUN_META_FILE);
+        let run_meta = load_run_meta(&meta_path)?;
+        Ok(Self { inner: store, run_meta: Arc::new(Mutex::new(run_meta)), meta_path: Some(meta_path) })
     }
 
     /// List all tasks.
     pub fn list(&self) -> Vec<ScheduledTask> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tasks.clone()
+        let store = self.inner.clone();
+        run_schedule_future(async move { store.list().await }).into_iter().map(from_real_task).collect()
     }
 
     /// Get a task by ID.
     pub fn get(&self, id: &str) -> Option<ScheduledTask> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tasks.iter().find(|t| t.id == id).cloned()
+        let store = self.inner.clone();
+        let id = id.to_owned();
+        run_schedule_future(async move { store.get(&id).await }).map(from_real_task)
     }
 
-    /// Save (create or update) a task.
+    /// Save (create or update) a task via `aiden-schedule`.
     pub fn save(
         &self,
         input: ScheduledTaskSaveInput,
         expected_updated_at: Option<i64>,
     ) -> Result<ScheduledTask, String> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let now = (g.now)();
-        let zone = validate_timezone(input.timezone.as_deref().unwrap_or_default())?;
-        let cron = if let Some(ref sched) = input.routine_schedule {
-            bot_routine_cron(&validate_bot_routine_schedule(sched)?)?
-        } else {
-            input.cron.clone()
-        };
-
-        if let Some(ref id) = input.id
-            && let Some(pos) = g.tasks.iter().position(|t| &t.id == id)
-        {
-            let existing = g.tasks[pos].clone();
-            if existing.bot_id.is_some() && input.bot_id.is_some() && existing.bot_id != input.bot_id {
-                return Err("A routine cannot move to another Bot.".into());
-            }
-            if let Some(exp) = expected_updated_at
-                && existing.updated_at != exp
-            {
-                return Err("This routine changed. Refresh it before trying again.".into());
-            }
-            let enabled = input.enabled.unwrap_or(existing.enabled);
-            let next_run_at = if !enabled {
-                None
-            } else if let Some(ref sched) = input.routine_schedule {
-                let next = next_routine_fire_ms(sched, &zone, now)?;
-                if matches!(sched, BotRoutineSchedule::Once { .. }) && next.is_none() {
-                    return Err("Pick a time in the future for this routine.".into());
-                }
-                next
-            } else {
-                existing.next_run_at
-            };
-            let updated_at = (now).max(existing.updated_at + 1);
-            let updated = ScheduledTask {
-                id: existing.id,
-                name: input.name,
-                mode: input.mode,
-                cron,
-                timezone: zone,
-                prompt: input.prompt.or(existing.prompt),
-                permission: input.permission.unwrap_or(existing.permission),
-                bot_id: existing.bot_id.or(input.bot_id),
-                chat_id: existing.chat_id,
-                routine_schedule: input.routine_schedule.or(existing.routine_schedule),
-                source_proposal_id: existing.source_proposal_id,
-                wake_up: existing.wake_up,
-                enabled,
-                next_run_at,
-                last_run_at: existing.last_run_at,
-                last_result: existing.last_result,
-                last_error: existing.last_error,
-                pending_routine_fires: existing.pending_routine_fires,
-                created_at: existing.created_at,
-                updated_at,
-            };
-            g.tasks[pos] = updated.clone();
-            g.persist()?;
-            return Ok(updated);
-        }
-
-        let enabled = input.enabled.unwrap_or(true);
-        let next_run_at = if !enabled {
-            None
-        } else if let Some(ref sched) = input.routine_schedule {
-            let next = next_routine_fire_ms(sched, &zone, now)?;
-            if matches!(sched, BotRoutineSchedule::Once { .. }) && next.is_none() {
-                return Err("Pick a time in the future for this routine.".into());
-            }
-            next
-        } else {
-            None
-        };
-        let id = input.id.unwrap_or_else(random_uuid_v4);
-        let task = ScheduledTask {
-            id,
-            name: input.name,
-            mode: input.mode,
-            cron,
-            timezone: zone,
-            prompt: input.prompt,
-            permission: input.permission.unwrap_or_else(|| "read-only".into()),
-            bot_id: input.bot_id,
-            chat_id: None,
-            routine_schedule: input.routine_schedule,
-            source_proposal_id: input.source_proposal_id,
-            wake_up: input.wake_up,
-            enabled,
-            next_run_at,
-            last_run_at: None,
-            last_result: None,
-            last_error: None,
-            pending_routine_fires: Vec::new(),
-            created_at: now,
-            updated_at: now,
-        };
-        g.tasks.push(task.clone());
-        g.persist()?;
-        Ok(task)
+        let store = self.inner.clone();
+        let real_input = to_real_save_input(&input);
+        let saved =
+            run_schedule_future(
+                async move { store.save_with_rollback(&real_input, expected_updated_at, &|| true).await },
+            )?;
+        Ok(from_real_task(saved.task))
     }
 
-    /// Remove a task and its run history.
+    /// Remove a task and its run history via `aiden-schedule`.
     pub fn remove(&self, id: &str, expected_updated_at: Option<i64>) -> Result<(), String> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(pos) = g.tasks.iter().position(|t| t.id == id) else {
-            return Err("This routine no longer exists.".into());
-        };
-        if let Some(exp) = expected_updated_at
-            && g.tasks[pos].updated_at != exp
-        {
-            return Err("This routine changed. Refresh it before trying again.".into());
-        }
-        g.tasks.remove(pos);
-        g.runs.retain(|r| r.task_id != id);
-        g.persist()
-    }
-
-    /// Enable or disable a task.
-    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = g.tasks.iter_mut().find(|t| t.id == id) {
-            t.enabled = enabled;
-            if !enabled {
-                t.next_run_at = None;
+        let store = self.inner.clone();
+        let id_owned = id.to_owned();
+        run_schedule_future(async move {
+            let current = store.get_checked(&id_owned).await?;
+            let Some(task) = current else {
+                return Err("This routine no longer exists.".to_owned());
+            };
+            if let Some(exp) = expected_updated_at
+                && task.updated_at != exp
+            {
+                return Err("This routine changed. Refresh it before trying again.".to_owned());
             }
-            g.persist()?;
+            store.remove(&id_owned).await?;
+            Ok::<(), String>(())
+        })?;
+        {
+            let mut guard = self.run_meta.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|(tid, _), _| tid != id);
+            if let Some(meta_path) = &self.meta_path {
+                save_run_meta(meta_path, &guard)?;
+            }
         }
         Ok(())
     }
 
-    /// Update runtime fields (`next_run_at`, `last_run_at`, `last_result`, `last_error`).
+    /// Enable or disable a task via `aiden-schedule`.
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let store = self.inner.clone();
+        let id = id.to_owned();
+        run_schedule_future(async move {
+            let _ = store.set_enabled(&id, enabled).await?;
+            Ok(())
+        })
+    }
+
+    /// Update runtime fields (`next_run_at`, `last_run_at`, `last_result`, `last_error`) via `aiden-schedule`.
     pub fn update_runtime(
         &self,
         id: &str,
@@ -720,113 +807,189 @@ impl ScheduleStore {
         last_result: Option<Option<String>>,
         last_error: Option<Option<String>>,
     ) -> Result<(), String> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = g.tasks.iter_mut().find(|t| t.id == id) {
-            if let Some(v) = next_run_at {
-                t.next_run_at = v;
-            }
-            if let Some(v) = last_run_at {
-                t.last_run_at = v;
-            }
-            if let Some(v) = last_result {
-                t.last_result = v;
-            }
-            if let Some(v) = last_error {
-                t.last_error = v;
-            }
-            g.persist()?;
-        }
-        Ok(())
+        let store = self.inner.clone();
+        let id = id.to_owned();
+        let patch = RuntimePatch {
+            next_run_at,
+            last_run_at,
+            last_result: last_result.flatten().map(|s| parse_run_result(&s)),
+            last_error,
+            ..Default::default()
+        };
+        run_schedule_future(async move {
+            let _ = store.update_runtime(&id, patch).await?;
+            Ok(())
+        })
     }
 
-    /// Durably claim a routine fire (disables `once` tasks, freezes timing + prompt).
+    /// Durably claim a routine fire via `aiden-schedule::store::ScheduleStore::claim_routine_fire_guarded`.
     pub fn claim_routine_fire(
         &self,
         task_id: &str,
         fire_time: i64,
         next_run_at: Option<i64>,
     ) -> Result<ScheduledTask, String> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(t) = g.tasks.iter_mut().find(|t| t.id == task_id) else {
-            return Err("This routine no longer exists.".into());
-        };
-        let request_id = format!("routine:{task_id}:{fire_time}");
-        if !t.pending_routine_fires.iter().any(|f| f.request_id == request_id) {
-            t.pending_routine_fires.push(PendingRoutineFire {
-                request_id,
-                fire_time,
-                retry: false,
-                failed_run_id: None,
-                attempt: None,
-                verified_tool_free: false,
-                observe_only: false,
-                routine_timing: Some(BotRoutineTiming {
-                    scheduled_for: Some(fire_time),
-                    timezone: Some(t.timezone.clone()),
-                }),
-                prompt_snapshot: t.prompt.clone(),
+        self.claim_routine_fire_with_occurrence(task_id, fire_time, next_run_at, fire_time, None)
+    }
+
+    /// Durably claim a routine fire with occurrence coalescing and an optional write-ahead hook.
+    pub fn claim_routine_fire_with_occurrence(
+        &self,
+        task_id: &str,
+        due_time: i64,
+        next_run_at: Option<i64>,
+        occurrence_time: i64,
+        before_publish: Option<Arc<dyn Fn(&ScheduledTask) -> Result<(), String> + Send + Sync>>,
+    ) -> Result<ScheduledTask, String> {
+        let store = self.inner.clone();
+        let task_id = task_id.to_owned();
+        let claimed = run_schedule_future(async move {
+            let hook_fn = before_publish.map(|cb| {
+                move |real_task: &RealScheduledTask| -> Result<(), String> { cb(&from_real_task(real_task.clone())) }
             });
-        }
-        if matches!(t.routine_schedule, Some(BotRoutineSchedule::Once { .. })) {
-            t.enabled = false;
-            t.next_run_at = None;
-        } else {
-            t.next_run_at = next_run_at;
-        }
-        let out = t.clone();
-        g.persist()?;
-        Ok(out)
+            let hook_ref: Option<&(dyn Fn(&RealScheduledTask) -> Result<(), String> + Send + Sync)> =
+                hook_fn.as_ref().map(|f| f as &(dyn Fn(&RealScheduledTask) -> Result<(), String> + Send + Sync));
+            store.claim_routine_fire_guarded(&task_id, due_time, next_run_at, occurrence_time, hook_ref).await
+        })?;
+        Ok(from_real_task(claimed))
     }
 
-    /// Settle (remove) a pending routine fire receipt.
+    /// Queue a delayed retry of a failed Bot routine fire via `aiden-schedule`.
+    pub fn add_routine_retry(&self, task_id: &str, pending: &PendingRoutineFire) -> Result<bool, String> {
+        let store = self.inner.clone();
+        let task_id = task_id.to_owned();
+        let failed_run_id = pending.failed_run_id.clone().unwrap_or_default();
+        let attempt = pending.attempt.unwrap_or(1);
+        let at = pending.fire_time;
+        let verified_tool_free = pending.verified_tool_free.then_some(true);
+        let routine_timing = pending
+            .routine_timing
+            .as_ref()
+            .map(|t| RealBotRoutineTiming { scheduled_for: t.scheduled_for, timezone: t.timezone.clone() });
+        run_schedule_future(async move {
+            store.add_routine_retry(&task_id, &failed_run_id, attempt, at, verified_tool_free, routine_timing).await
+        })
+    }
+
+    /// Settle (remove) a pending routine fire receipt via `aiden-schedule`.
     pub fn settle_routine_fire(&self, task_id: &str, request_id: &str) -> Result<(), String> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = g.tasks.iter_mut().find(|t| t.id == task_id) {
-            t.pending_routine_fires.retain(|f| f.request_id != request_id);
-            g.persist()?;
-        }
-        Ok(())
+        let store = self.inner.clone();
+        let task_id = task_id.to_owned();
+        let request_id = request_id.to_owned();
+        run_schedule_future(async move { store.settle_routine_fire(&task_id, &request_id).await })
     }
 
-    /// Record a run and update the task's summary.
+    /// Record a run and update the task's summary via `aiden-schedule`.
     pub fn record_run(&self, mut run: ScheduledRun) -> Result<ScheduledRun, String> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if run.id.is_empty() {
             run.id = random_uuid_v4();
         }
-        if let Some(existing) = g.runs.iter_mut().find(|r| r.task_id == run.task_id && r.id == run.id) {
-            *existing = run.clone();
-        } else {
-            g.runs.push(run.clone());
-        }
-        if let Some(t) = g.tasks.iter_mut().find(|t| t.id == run.task_id)
-            && t.last_run_at.unwrap_or(0) <= run.finished_at
+        let meta = BotRunMeta {
+            routine_timing: run.routine_timing.clone(),
+            failure: run.failure.clone(),
+            claim_check: run.claim_check.clone(),
+            fingerprint: run.fingerprint.clone(),
+        };
+        let real_run = to_real_run(&run);
+        let store = self.inner.clone();
+        let recorded = run_schedule_future(async move { store.record_run(real_run).await })?;
         {
-            t.last_run_at = Some(run.finished_at);
-            t.last_result = Some(run.result.clone());
-            t.last_error = run.error.clone();
+            let mut guard = self.run_meta.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert((recorded.task_id.clone(), recorded.id.clone()), meta.clone());
+            if let Some(meta_path) = &self.meta_path {
+                save_run_meta(meta_path, &guard)?;
+            }
         }
-        g.persist()?;
-        Ok(run)
+        Ok(from_real_run(recorded, Some(meta)))
     }
 
-    /// List runs for a task, newest first.
+    /// List runs for a task, newest first, via `aiden-schedule`.
     pub fn runs(&self, task_id: &str) -> Vec<ScheduledRun> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut list: Vec<ScheduledRun> = g.runs.iter().filter(|r| r.task_id == task_id).cloned().collect();
-        list.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| b.finished_at.cmp(&a.finished_at)));
-        list
+        let store = self.inner.clone();
+        let task_id_owned = task_id.to_owned();
+        let runs = run_schedule_future(async move { store.runs(&task_id_owned, 500).await });
+        let meta_map = self.run_meta.lock().unwrap_or_else(|e| e.into_inner());
+        runs.into_iter()
+            .map(|r| {
+                let meta = meta_map.get(&(r.task_id.clone(), r.id.clone())).cloned();
+                from_real_run(r, meta)
+            })
+            .collect()
     }
 
-    /// Look up a run by `(task_id, run_id)`.
+    /// Look up a run by `(task_id, run_id)` via `aiden-schedule`.
     pub fn run_by_id(&self, task_id: &str, run_id: &str) -> Option<ScheduledRun> {
-        self.inner
+        let store = self.inner.clone();
+        let tid = task_id.to_owned();
+        let rid = run_id.to_owned();
+        let found = run_schedule_future(async move { store.run_by_id(&tid, &rid).await })?;
+        let meta = self
+            .run_meta
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .runs
-            .iter()
-            .find(|r| r.task_id == task_id && r.id == run_id)
-            .cloned()
+            .get(&(found.task_id.clone(), found.id.clone()))
+            .cloned();
+        Some(from_real_run(found, meta))
+    }
+}
+
+#[cfg(test)]
+mod run_meta_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn routine_run_failure_and_metadata_persist_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ScheduleStore::at_dir(dir.path().to_path_buf(), Some(Arc::new(|| 10_000))).unwrap();
+        let task = store
+            .save(
+                ScheduledTaskSaveInput {
+                    name: "Morning brief".to_owned(),
+                    mode: "llm".to_owned(),
+                    cron: "0 9 * * *".to_owned(),
+                    timezone: Some("UTC".to_owned()),
+                    prompt: Some("Check inbox".to_owned()),
+                    bot_id: Some("bot-1".to_owned()),
+                    routine_schedule: Some(BotRoutineSchedule::Daily { time: "09:00".to_owned() }),
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        let recorded = store
+            .record_run(ScheduledRun {
+                id: "run-1".to_owned(),
+                task_id: task.id.clone(),
+                chat_id: None,
+                started_at: 10_000,
+                finished_at: 10_500,
+                routine_timing: Some(BotRoutineTiming {
+                    scheduled_for: Some(10_000),
+                    timezone: Some("UTC".to_owned()),
+                }),
+                result: "error".to_owned(),
+                reason: Some("provider 503".to_owned()),
+                output: "Model unavailable".to_owned(),
+                error: Some("provider 503".to_owned()),
+                failure: Some(BotRoutineFailure {
+                    kind: BotRoutineFailureKind::ModelSetup,
+                    code: "model_unavailable".to_owned(),
+                    detail: Some("provider 503".to_owned()),
+                    tool_name: None,
+                }),
+                claim_check: None,
+                fingerprint: Some("fp-setup-1".to_owned()),
+            })
+            .unwrap();
+        drop(store);
+
+        let reopened = ScheduleStore::at_dir(dir.path().to_path_buf(), Some(Arc::new(|| 11_000))).unwrap();
+        let found = reopened.run_by_id(&task.id, &recorded.id).expect("run survived restart");
+        assert_eq!(found.failure.as_ref().map(|f| f.kind), Some(BotRoutineFailureKind::ModelSetup));
+        assert_eq!(found.failure.as_ref().map(|f| f.code.as_str()), Some("model_unavailable"));
+        assert_eq!(found.fingerprint.as_deref(), Some("fp-setup-1"));
+        assert_eq!(found.routine_timing.as_ref().and_then(|t| t.scheduled_for), Some(10_000));
     }
 }
 
@@ -1692,7 +1855,7 @@ impl BotRoutineExecutor {
 }
 
 // ---------------------------------------------------------------------------
-// ScheduleServiceCore (scheduler loop + claim + recovery + catch-up)
+// ScheduleServiceCore (bound to real `aiden-schedule::service::ScheduleServiceCore`)
 // ---------------------------------------------------------------------------
 
 /// Dependencies for `ScheduleServiceCore`.
@@ -1717,11 +1880,63 @@ pub struct ScheduleServiceCoreDeps {
     pub now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
 }
 
-struct SchedulerState {
-    started: bool,
-    running_signals: HashMap<String, BotAbortSignal>,
-    defer_catch_up: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    deferred_catch_ups: HashSet<String>,
+struct BotScheduleExecutionAdapter {
+    deps: Arc<ScheduleServiceCoreDeps>,
+    signals: Mutex<HashMap<String, BotAbortSignal>>,
+    completed_runs: Mutex<Vec<ScheduledRun>>,
+}
+
+#[async_trait]
+impl ScheduleExecutionPort for BotScheduleExecutionAdapter {
+    async fn run(
+        &self,
+        task: RealScheduledTask,
+        run_id: Option<String>,
+        trigger: RealScheduledRunTrigger,
+    ) -> Result<RealScheduledRun, String> {
+        let bot_task = from_real_task(task);
+        let bot_trigger = match trigger {
+            RealScheduledRunTrigger::Automatic { fire_time } => ScheduledRunTrigger::Automatic {
+                fire_time,
+                routine_timing: Some(BotRoutineTiming {
+                    scheduled_for: Some(fire_time),
+                    timezone: Some(bot_task.timezone.clone()),
+                }),
+            },
+            RealScheduledRunTrigger::Manual { key } => ScheduledRunTrigger::Manual { key },
+            RealScheduledRunTrigger::Event { event_id, source, payload } => {
+                ScheduledRunTrigger::Event { event_id, source, payload }
+            }
+        };
+        let signal = BotAbortSignal::new();
+        self.signals.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_task.id.clone(), signal.clone());
+        let deps = self.deps.clone();
+        let task_id = bot_task.id.clone();
+        let res = tokio::task::spawn_blocking(move || (deps.run)(&bot_task, run_id, Some(bot_trigger), signal))
+            .await
+            .map_err(|e| e.to_string())?;
+        self.signals.lock().unwrap_or_else(|e| e.into_inner()).remove(&task_id);
+        let run = res?;
+        self.completed_runs.lock().unwrap_or_else(|e| e.into_inner()).push(run.clone());
+        Ok(to_real_run(&run))
+    }
+
+    fn cancel(&self, task_id: &str) -> bool {
+        if let Some(sig) = self.signals.lock().unwrap_or_else(|e| e.into_inner()).get(task_id).cloned() {
+            sig.abort("Routine cancelled.");
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel_all(&self) {
+        let all: Vec<BotAbortSignal> =
+            self.signals.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        for sig in all {
+            sig.abort("Scheduler stopped.");
+        }
+    }
 }
 
 /// The task and trigger a durable receipt replays: the frozen prompt and timing, as the same kind
@@ -1746,108 +1961,138 @@ fn pending_fire(task: &ScheduledTask, pending: &PendingRoutineFire) -> (Schedule
     (task, trigger)
 }
 
-/// Core scheduler managing live runs, startup recovery, DST coalescing, and cancellation.
+/// Core scheduler bound directly to [`RealScheduleServiceCore`] (`aiden-schedule`).
 #[derive(Clone)]
 pub struct ScheduleServiceCore {
     deps: Arc<ScheduleServiceCoreDeps>,
-    st: Arc<Mutex<SchedulerState>>,
-    cv: Arc<Condvar>,
+    adapter: Arc<BotScheduleExecutionAdapter>,
+    inner: Arc<RealScheduleServiceCore>,
+    manual_running: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ScheduleServiceCore {
-    /// Create a new scheduler core.
+    /// Create a new scheduler core backed by `aiden-schedule::service::ScheduleServiceCore`.
     pub fn new(deps: ScheduleServiceCoreDeps) -> Self {
-        Self {
-            deps: Arc::new(deps),
-            st: Arc::new(Mutex::new(SchedulerState {
-                started: false,
-                running_signals: HashMap::new(),
-                defer_catch_up: None,
-                deferred_catch_ups: HashSet::new(),
-            })),
-            cv: Arc::new(Condvar::new()),
-        }
+        let deps = Arc::new(deps);
+        let adapter = Arc::new(BotScheduleExecutionAdapter {
+            deps: deps.clone(),
+            signals: Mutex::new(HashMap::new()),
+            completed_runs: Mutex::new(Vec::new()),
+        });
+        let inner = Arc::new(RealScheduleServiceCore::new(
+            deps.store.inner_store().clone(),
+            adapter.clone(),
+            Arc::new(NoopScheduleEvents),
+        ));
+        Self { deps, adapter, inner, manual_running: Arc::new(Mutex::new(HashSet::new())) }
+    }
+
+    /// Borrow the underlying real `aiden-schedule` service core.
+    pub fn inner_schedule_service(&self) -> &Arc<RealScheduleServiceCore> {
+        &self.inner
     }
 
     fn now(&self) -> i64 {
         match &self.deps.now {
             Some(f) => f(),
-            None => aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
+            None => self.deps.store.inner_store().now_ms(),
         }
     }
 
-    /// Set a catch-up defer policy (e.g., locked profile).
+    fn drain_completed_runs(&self) -> Vec<ScheduledRun> {
+        std::mem::take(&mut *self.adapter.completed_runs.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Set a catch-up defer policy on the real `aiden-schedule` service (e.g., locked profile).
     pub fn set_catch_up_defer_policy(&self, policy: Arc<dyn Fn() -> bool + Send + Sync>) {
-        self.st.lock().unwrap_or_else(|e| e.into_inner()).defer_catch_up = Some(policy);
+        self.inner.set_catch_up_defer_policy(move || policy());
     }
 
-    /// Re-evaluate deferred catch-ups once unlocked.
+    fn wait_for_scheduled_runs(&self, inner: &RealScheduleServiceCore, expect_runs: bool) {
+        let store = self.deps.store.inner_store().clone();
+        let inner_ref = inner;
+        let adapter = self.adapter.clone();
+        run_schedule_future(async move {
+            let mut saw_activity = false;
+            for attempt in 0..80 {
+                let tasks = store.list().await;
+                let any_running = tasks.iter().any(|t| inner_ref.try_is_running(&t.id));
+                let has_completed = !adapter.completed_runs.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                if any_running || has_completed {
+                    saw_activity = true;
+                }
+                if !any_running && (saw_activity || !expect_runs || attempt >= 10) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        });
+    }
+
+    /// Re-evaluate deferred catch-ups once unlocked via `aiden-schedule`.
     pub fn reevaluate_catch_up(&self) -> Vec<ScheduledRun> {
-        let deferred = {
-            let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            if g.defer_catch_up.as_ref().is_some_and(|p| p()) {
-                return Vec::new();
-            }
-            std::mem::take(&mut g.deferred_catch_ups)
-        };
-        let mut out = Vec::new();
-        for task_id in deferred {
-            if let Some(task) = self.deps.store.get(&task_id)
-                && task.enabled
-                && let Some(next_at) = task.next_run_at
-                && next_at <= self.now()
-                && let Ok(run) = self.fire_due(&task, next_at)
-            {
-                out.push(run);
-            }
-        }
-        out
+        let _ = self.drain_completed_runs();
+        let inner = self.inner.clone();
+        let now = self.now();
+        let admitted = run_schedule_future(async move {
+            let a = inner.reevaluate_catch_up();
+            let b = inner.pump_catch_up(now);
+            a + b
+        });
+        self.wait_for_scheduled_runs(&self.inner, admitted > 0);
+        self.drain_completed_runs()
     }
 
-    /// Start scheduler: recover pending fires & coalesce missed due fires.
+    /// Start scheduler: recover durable pending routine fires & start `aiden-schedule` catch-up/jobs.
     pub fn start(&self) -> Vec<ScheduledRun> {
-        self.st.lock().unwrap_or_else(|e| e.into_inner()).started = true;
         let mut out = Vec::new();
+        let _ = self.drain_completed_runs();
         let now = self.now();
+        // 1. Recover all durable pending routine fires first.
         for task in self.deps.store.list() {
-            // 1. Recover all pending routine fires (waiting if task is currently running).
             for pending in task.pending_routine_fires.clone() {
                 let (effective_task, trigger) = pending_fire(&task, &pending);
-                if let Ok(run) = self.run_exclusive(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
-                    out.push(run);
-                }
-            }
-            // 2. Check due next_run_at (coalescing across sleep/DST).
-            if let Some(fresh) = self.deps.store.get(&task.id)
-                && fresh.enabled
-                && let Some(due) = fresh.next_run_at
-                && due <= now
-            {
-                let deferred =
-                    self.st.lock().unwrap_or_else(|e| e.into_inner()).defer_catch_up.as_ref().is_some_and(|p| p());
-                if deferred {
-                    self.st.lock().unwrap_or_else(|e| e.into_inner()).deferred_catch_ups.insert(fresh.id.clone());
-                } else if let Ok(run) = self.fire_due(&fresh, due) {
+                if let Ok(run) = self.run_direct(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
                     out.push(run);
                 }
             }
         }
+        // 2. If a pre-receipt protected claim hook is wired, claim due Bot routines before `aiden-schedule`
+        //    writes `pendingRoutineFires` so the protected claim strictly precedes the scheduler receipt.
+        if self.deps.claim_routine_execution.is_some() {
+            for task in self.deps.store.list() {
+                if task.enabled
+                    && task.bot_id.is_some()
+                    && let Some(due) = task.next_run_at
+                    && due <= now
+                    && let Ok(run) = self.fire_due(&task, due)
+                {
+                    out.push(run);
+                }
+            }
+        }
+        // 3. Start the real `aiden-schedule` service (arms jobs & enqueues missed fires for catch-up).
+        let has_due = self.deps.store.list().iter().any(|t| t.enabled && t.next_run_at.is_some_and(|at| at < now));
+        let inner = self.inner.clone();
+        run_schedule_future(async move {
+            drop(inner.start().await);
+            let _ = inner.pump_catch_up(now);
+        });
+        self.wait_for_scheduled_runs(&self.inner, has_due);
+        out.extend(self.drain_completed_runs());
         out
     }
 
-    /// Stop scheduler and cancel all running tasks.
+    /// Stop scheduler and cancel all running tasks via `aiden-schedule`.
     pub fn stop(&self) {
-        let signals: Vec<BotAbortSignal> = {
-            let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            g.started = false;
-            g.running_signals.values().cloned().collect()
-        };
-        for s in signals {
-            s.abort("Scheduler stopped.");
-        }
+        let inner = self.inner.clone();
+        run_schedule_future(async move {
+            inner.stop().await;
+        });
+        self.adapter.cancel_all();
     }
 
-    /// Fire a due task (coalescing recurring occurrences across sleep/DST, claiming before execution).
+    /// Fire a due task (coalescing recurring occurrences across sleep/DST, claiming via `aiden-schedule`).
     pub fn fire_due(&self, task: &ScheduledTask, due_ms: i64) -> Result<ScheduledRun, String> {
         let now = self.now();
         let fire_time = if let Some(ref sched) = task.routine_schedule {
@@ -1871,11 +2116,10 @@ impl ScheduleServiceCore {
         if let Some(ref claim_fn) = self.deps.claim_routine_execution {
             claim_fn(task, &trigger)?;
         }
-        let claimed = self.deps.store.claim_routine_fire(&task.id, fire_time, next_after)?;
-        // Also clear any deferred catch-up now that cron covered it.
-        self.st.lock().unwrap_or_else(|e| e.into_inner()).deferred_catch_ups.remove(&task.id);
+        let claimed =
+            self.deps.store.claim_routine_fire_with_occurrence(&task.id, due_ms, next_after, fire_time, None)?;
         let req_id = bot_routine_request_id(&claimed.id, &trigger);
-        self.run_exclusive(&claimed, Some(req_id), Some(trigger))
+        self.run_direct(&claimed, Some(req_id), Some(trigger))
     }
 
     /// Trigger an automatic fire at the task's current `next_run_at`.
@@ -1891,7 +2135,7 @@ impl ScheduleServiceCore {
         for task in self.deps.store.list() {
             for pending in task.pending_routine_fires.clone() {
                 let (effective_task, trigger) = pending_fire(&task, &pending);
-                if let Ok(run) = self.run_exclusive(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
+                if let Ok(run) = self.run_direct(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
                     out.push(run);
                 }
             }
@@ -1899,55 +2143,70 @@ impl ScheduleServiceCore {
         out
     }
 
-    /// Save a task via the store.
+    /// Save a task via the real `aiden-schedule` service.
     pub fn save(
         &self,
         input: ScheduledTaskSaveInput,
         expected_updated_at: Option<i64>,
     ) -> Result<ScheduledTask, String> {
-        self.deps.store.save(input, expected_updated_at)
+        let inner = self.inner.clone();
+        let real_input = to_real_save_input(&input);
+        let opts = ServiceMutationOptions { expected_updated_at, ..Default::default() };
+        let saved = run_schedule_future(async move { inner.save(real_input, opts).await })?;
+        Ok(from_real_task(saved))
     }
 
-    /// Cancel any live run for `id` and remove the task.
+    /// Cancel any live run for `id` and remove the task via `aiden-schedule`.
     pub fn remove(&self, id: &str, expected_updated_at: Option<i64>) -> Result<(), String> {
-        if let Some(sig) = self.st.lock().unwrap_or_else(|e| e.into_inner()).running_signals.get(id).cloned() {
-            sig.abort("Routine deleted.");
-        }
-        self.deps.store.remove(id, expected_updated_at)
+        self.adapter.cancel(id);
+        let inner = self.inner.clone();
+        let id = id.to_owned();
+        let opts = ServiceMutationOptions { expected_updated_at, ..Default::default() };
+        run_schedule_future(async move { inner.remove(&id, opts).await })
     }
 
-    /// Run a task manually right now.
+    /// Run a task manually right now via `aiden-schedule`.
     pub fn run_now(
         &self,
         id: &str,
         run_id: Option<String>,
         expected_updated_at: Option<i64>,
     ) -> Result<ScheduledRun, String> {
-        let task = self.deps.store.get(id).ok_or_else(|| "This routine no longer exists.".to_owned())?;
-        if let Some(exp) = expected_updated_at
-            && task.updated_at != exp
-        {
-            return Err("This routine changed. Refresh it before trying again.".into());
+        let _ = self.drain_completed_runs();
+        let inner = self.inner.clone();
+        let id_owned = id.to_owned();
+        let opts = ServiceMutationOptions { expected_updated_at, run_id, ..Default::default() };
+        let real_run = run_schedule_future(async move { inner.run_now(&id_owned, opts).await })?;
+        if let Some(rich) = self.drain_completed_runs().into_iter().rev().find(|r| r.id == real_run.id) {
+            return Ok(rich);
         }
-        let key = run_id.unwrap_or_else(random_uuid_v4);
-        let trigger = ScheduledRunTrigger::Manual { key: key.clone() };
-        self.run_exclusive(&task, Some(key), Some(trigger))
+        Ok(from_real_run(real_run, None))
     }
 
     /// Start a manual run and return at once; refuses when the task is already running.
     pub fn start_now(&self, task: &ScheduledTask, run_id: String) -> Result<(), String> {
+        if self.is_running(&task.id) {
+            return Err("This scheduled task is already running.".into());
+        }
         let signal = BotAbortSignal::new();
         {
-            let mut state = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            if state.running_signals.contains_key(&task.id) {
+            let mut running = self.manual_running.lock().unwrap_or_else(|e| e.into_inner());
+            if !running.insert(task.id.clone()) {
                 return Err("This scheduled task is already running.".into());
             }
-            state.running_signals.insert(task.id.clone(), signal.clone());
         }
+        self.adapter.signals.lock().unwrap_or_else(|e| e.into_inner()).insert(task.id.clone(), signal.clone());
         let (core, task) = (self.clone(), task.clone());
         std::thread::spawn(move || {
-            // The run's own record carries a failure; nothing waits for this result.
-            drop(core.run_claimed(
+            struct Guard(ScheduleServiceCore, String);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.adapter.signals.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+                    self.0.manual_running.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+                }
+            }
+            let _guard = Guard(core.clone(), task.id.clone());
+            drop((core.deps.run)(
                 &task,
                 Some(run_id.clone()),
                 Some(ScheduledRunTrigger::Manual { key: run_id }),
@@ -1967,47 +2226,31 @@ impl ScheduleServiceCore {
     ) -> Option<Result<ScheduledRun, String>> {
         let task = self.deps.store.get(id)?;
         let trigger = ScheduledRunTrigger::CatchUp { missed_run_id, missed_at, routine_timing };
-        Some(self.run_exclusive(&task, None, Some(trigger)))
+        Some(self.run_direct(&task, None, Some(trigger)))
     }
 
     /// Check if a task currently has a live run.
     pub fn is_running(&self, id: &str) -> bool {
-        self.st.lock().unwrap_or_else(|e| e.into_inner()).running_signals.contains_key(id)
+        self.inner.try_is_running(id)
+            || self.manual_running.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
+            || self.adapter.signals.lock().unwrap_or_else(|e| e.into_inner()).contains_key(id)
     }
 
-    fn run_exclusive(
+    fn run_direct(
         &self,
         task: &ScheduledTask,
         run_id: Option<String>,
         trigger: Option<ScheduledRunTrigger>,
     ) -> Result<ScheduledRun, String> {
         let signal = BotAbortSignal::new();
-        {
-            let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            while g.running_signals.contains_key(&task.id) {
-                g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
-            }
-            g.running_signals.insert(task.id.clone(), signal.clone());
-        }
-        self.run_claimed(task, run_id, trigger, signal)
-    }
-
-    /// Run a task whose running slot this call already holds, and free the slot however it ends.
-    fn run_claimed(
-        &self,
-        task: &ScheduledTask,
-        run_id: Option<String>,
-        trigger: Option<ScheduledRunTrigger>,
-        signal: BotAbortSignal,
-    ) -> Result<ScheduledRun, String> {
-        struct Slot<'a>(&'a ScheduleServiceCore, &'a str);
-        impl Drop for Slot<'_> {
+        self.adapter.signals.lock().unwrap_or_else(|e| e.into_inner()).insert(task.id.clone(), signal.clone());
+        struct Guard<'a>(&'a BotScheduleExecutionAdapter, &'a str);
+        impl Drop for Guard<'_> {
             fn drop(&mut self) {
-                self.0.st.lock().unwrap_or_else(|e| e.into_inner()).running_signals.remove(self.1);
-                self.0.cv.notify_all();
+                self.0.signals.lock().unwrap_or_else(|e| e.into_inner()).remove(self.1);
             }
         }
-        let _slot = Slot(self, &task.id);
+        let _guard = Guard(&self.adapter, &task.id);
         (self.deps.run)(task, run_id, trigger, signal)
     }
 }

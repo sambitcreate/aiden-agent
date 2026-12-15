@@ -1379,15 +1379,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-tts/tests/parity/tts_service.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "308ef0ae20f46bb37e312a884cfa809d053ec3a2d84bf1cbc217408581e60d29"
-    },
-    "reason": "Every case passes and the desktop reaches TtsService, but the remote cases cover AidenRemoteTtsService, which no Remote route calls yet."
+    }
   },
   {
     "ts": "main/services/tts/source.test.ts",
@@ -1425,15 +1424,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-tts/tests/parity/voice_provider_resolution.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "697fba3be7cfdba4f93f9c3e0230681bfa8c931f15a09b83c849fd49a0f6994f"
-    },
-    "reason": "aiden_tts::voice_provider_resolution now shares its types and rules with aiden_voice::budget, but apps/aiden-desktop/src/dictation.rs (resolve_voice_now) does not call it: an unusable Metal engine does not fall back to an installed sherpa model."
+    }
   },
   {
     "ts": "renderer/components/browser-panel.test.tsx",
@@ -1814,15 +1812,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-tts/tests/parity/use_voice_recorder.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "028d043e3ce8dbb541020d412e541e63bbc2ffaa220589b5f8097e57ae6d9e9b"
-    },
-    "reason": "Budgets and chunk planning are now the aiden_voice code dictation runs, but nothing in the app uses aiden_tts::VoiceRecorderController: the desktop records through apps/aiden-desktop/src/dictation.rs. The port also drops TS's checks that no decode or MediaRecorder ran."
+    }
   },
   {
     "ts": "renderer/lib/voice-recorder-core.test.ts",
@@ -1830,15 +1827,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-tts/tests/parity/voice_recorder_core.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "0043bb0f98020e92e0c1fa9ccc2d69e9a07a514382c3886fe7d95a42ea1cfe65"
-    },
-    "reason": "Budgets and chunk planning are now the aiden_voice code dictation runs, but nothing in the app calls aiden_tts::recorder itself. The timeout cases only see a budget spent after the transcription returns; unlike TS, a request that never returns is not cut off at its budget."
+    }
   },
   {
     "ts": "renderer/shared/browser-element-grab.test.ts",
@@ -1980,15 +1976,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/features/voice/tests/parity/voice_models.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "482c56f2b106c2422fd8ed722c54a09e2e9bb7065b89c290ef08824c8b231452"
-    },
-    "reason": "The cases pass against the code dictation and Settings use (aiden_voice::transcription, aiden-feature-voice labels), except that the desktop never opens a Gemini Live transcription while recording, so aiden_tts::should_use_gemini_live_transcription has no app caller."
+    }
   },
   {
     "ts": "renderer/shared/voice-preferences.test.ts",
@@ -1996,15 +1991,14 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-tts/tests/parity/voice_preferences.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "bbcee380333f7472b97854a7716a3b6fdb357e992928ec1a2559fdf587175fa8"
-    },
-    "reason": "The cases pass against the parsers and defaults Settings uses, but the composer warm-up in apps/aiden-desktop/src/dictation.rs (schedule_preload) still reads an unset localVoicePreload as off instead of calling aiden_tts::local_voice_preload_enabled."
+    }
   },
   {
     "ts": "renderer/shared/voice-provider.test.ts",

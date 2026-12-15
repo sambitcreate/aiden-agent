@@ -2266,6 +2266,12 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
         return dock(docked, out, 12.0);
     }
 
+    if !host.live_chat_access() {
+        // With "Let Live use the open chat" off, Aiden Live can't type or send here through the
+        // window either. The queue strip and the context bar are inside the guard, as in React.
+        out = out.data(crate::ComposerLiveGuard("you"));
+    }
+
     let placeholder = composer_placeholder(PlaceholderInput {
         ready: snap.ready,
         readiness_message: snap.readiness_message.as_deref(),

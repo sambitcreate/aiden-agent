@@ -68,6 +68,7 @@ pub struct McpError {
     code: Option<String>,
     status: Option<u16>,
     errno: Option<String>,
+    has_data: bool,
     cause: Option<Arc<McpError>>,
 }
 
@@ -81,7 +82,16 @@ impl std::error::Error for McpError {}
 
 impl McpError {
     fn new(message: impl Into<String>, class: &'static str, kind: McpErrorKind) -> Self {
-        Self { message: message.into(), class, kind, code: None, status: None, errno: None, cause: None }
+        Self {
+            message: message.into(),
+            class,
+            kind,
+            code: None,
+            status: None,
+            errno: None,
+            has_data: false,
+            cause: None,
+        }
     }
 
     /// A JSON-RPC error response (`McpError`).
@@ -194,6 +204,12 @@ impl McpError {
         self
     }
 
+    /// Record whether a JSON-RPC error response carried a `data` member.
+    pub fn with_has_data(mut self, has_data: bool) -> Self {
+        self.has_data = has_data;
+        self
+    }
+
     /// The class name (`McpHttpError`, `TypeError`, …).
     pub fn class_name(&self) -> &'static str {
         self.class
@@ -222,6 +238,11 @@ impl McpError {
     /// A machine code when one is known.
     pub fn code(&self) -> Option<&str> {
         self.code.as_deref()
+    }
+
+    /// Whether the underlying JSON-RPC error carried a `data` member (`error.data !== undefined`).
+    pub fn has_data(&self) -> bool {
+        self.has_data
     }
 
     /// The wrapped cause.
@@ -733,7 +754,8 @@ impl McpClient {
         let result = if let Some(error) = message.get("error") {
             let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
             let text = error.get("message").and_then(Value::as_str).unwrap_or("MCP request failed.").to_owned();
-            Err(McpError::protocol(code, text))
+            let has_data = error.get("data").is_some();
+            Err(McpError::protocol(code, text).with_has_data(has_data))
         } else {
             Ok(message.get("result").cloned().unwrap_or(Value::Null))
         };
@@ -1149,5 +1171,44 @@ mod tests {
         }
         assert_eq!(Arc::strong_count(&joined.state), 1, "an input that can no longer fire ends its forwarder");
         assert!(!joined.is_aborted());
+    }
+
+    #[tokio::test]
+    async fn json_rpc_error_records_whether_data_was_present() {
+        use super::Transport as _;
+        let (client, peer, mut outbox) = manual_client().await;
+        // First call: JSON-RPC error with `data` present.
+        let req_with_data = tokio::spawn({
+            let client = client.clone();
+            async move { client.request("tools/list", None, CallOptions::default()).await }
+        });
+        let sent = tokio::time::timeout(Duration::from_secs(5), outbox.recv()).await.unwrap().unwrap();
+        let id = sent.get("id").and_then(Value::as_i64).unwrap();
+        peer.send(aiden_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32000, "message": "boom", "data": { "detail": 1 } }
+        }))
+        .await
+        .unwrap();
+        let err_with_data = req_with_data.await.unwrap().unwrap_err();
+        assert!(err_with_data.has_data());
+
+        // Second call: JSON-RPC error without `data`.
+        let req_without_data = tokio::spawn({
+            let client = client.clone();
+            async move { client.request("tools/list", None, CallOptions::default()).await }
+        });
+        let sent = tokio::time::timeout(Duration::from_secs(5), outbox.recv()).await.unwrap().unwrap();
+        let id = sent.get("id").and_then(Value::as_i64).unwrap();
+        peer.send(aiden_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32000, "message": "boom" }
+        }))
+        .await
+        .unwrap();
+        let err_without_data = req_without_data.await.unwrap().unwrap_err();
+        assert!(!err_without_data.has_data());
     }
 }

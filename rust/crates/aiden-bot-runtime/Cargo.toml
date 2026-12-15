@@ -1,0 +1,61 @@
+[package]
+name = "aiden-bot-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bot runtime execution: session service, tool policy and assembly, approvals, access requests, handoffs, questions, plans, browser/computer tools, watchdog, profile locks, and harness host."
+
+[dependencies]
+aiden-agent-core.workspace = true
+aiden-agent-runtime.workspace = true
+aiden-analytics.workspace = true
+aiden-approvals.workspace = true
+aiden-bot-computers.workspace = true
+aiden-bot-routine-events.workspace = true
+aiden-bots.workspace = true
+aiden-browser.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-composer-core.workspace = true
+aiden-computer-use.workspace = true
+aiden-chats.workspace = true
+aiden-composio.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-limits.workspace = true
+aiden-mcp.workspace = true
+aiden-mcp-oauth.workspace = true
+aiden-pi-ai.workspace = true
+aiden-protocol.workspace = true
+aiden-schedule.workspace = true
+aiden-secrets.workspace = true
+aiden-shared.workspace = true
+aiden-skills.workspace = true
+aiden-subagent-tools.workspace = true
+aiden-subagents.workspace = true
+aiden-tools.workspace = true
+aiden-transcript-core.workspace = true
+aiden-web.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

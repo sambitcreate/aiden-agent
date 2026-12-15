@@ -1,0 +1,42 @@
+[package]
+name = "aiden-bot-routine-events"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bot routine event sources and connector watches: Composio calendar/settings/source inspection, iMCP mail host, connector bindings/service, and routine event watchers."
+
+[dependencies]
+aiden-bots.workspace = true
+aiden-composio.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-mcp.workspace = true
+aiden-net-trust.workspace = true
+aiden-schedule.workspace = true
+aiden-web.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+indexmap.workspace = true
+icu_normalizer.workspace = true
+jsonschema.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tempfile.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

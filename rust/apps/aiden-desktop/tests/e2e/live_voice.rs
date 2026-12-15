@@ -462,6 +462,7 @@ fn desktop_live_settings_composer_and_ribbon_are_mounted_and_work() {
     app.advance_clock(500);
     app.wait_until("the composer Live button", |a| a.h.by_key("composer-live-button").is_some());
     assert!(app.button("Set up Aiden Live").is_some());
+    app.advance_clock(400);
 
     // First use opens setup; Start Live opens the session and shows the ribbon.
     app.click_key("composer-live-button");
@@ -500,6 +501,7 @@ fn desktop_live_screen_picker_mounts_and_shares_the_chosen_source() {
     let (mut app, fake) = setup_app(true);
     app.advance_clock(500);
     app.wait_until("the composer Live button", |a| a.h.by_key("composer-live-button").is_some());
+    app.advance_clock(400);
     app.click_key("composer-live-button");
     app.wait_until("setup dialog", |a| a.role("dialog", "Set up Aiden Live").is_some());
     app.click_button("Choose Screen…");
@@ -531,6 +533,7 @@ fn desktop_live_screen_picker_mounts_and_shares_the_chosen_source() {
 fn start_live(app: &mut AppHarness) {
     app.advance_clock(500);
     app.wait_until("the composer Live button", |a| a.h.by_key("composer-live-button").is_some());
+    app.advance_clock(400);
     app.click_key("composer-live-button");
     app.wait_until("the Live setup dialog", |a| a.role("dialog", "Set up Aiden Live").is_some());
     app.click_button("Start Live");
@@ -584,10 +587,12 @@ fn desktop_live_app_control_answers_in_every_session_and_lets_go_when_the_user_a
     assert_eq!(flag(&answer_to(&mut app, &fake, "admit-1"), "ok"), Some(true));
     app.wait_until("Live shows what it does", |a| a.button("Take over").is_some());
     assert!(app.state().live.app_control.get().acting);
+    assert!(app.h.by_key("live-outline").is_some(), "the window is outlined while Live acts");
 
     // The user presses something of their own.
     app.click_key(aiden_feature_composer::COMPOSER_INPUT_KEY);
     assert!(!app.state().live.app_control.get().acting, "the user's press takes the window back");
+    app.wait_until("the outline goes", |a| a.h.by_key("live-outline").is_none());
     ask(&fake, "admit-2", "aiden_app_control", json!({ "op": "admit", "label": "Opening Settings" }));
     assert_eq!(error_code(&answer_to(&mut app, &fake, "admit-2")), Some("taken_over"));
 
@@ -621,6 +626,7 @@ fn desktop_live_app_control_answers_in_every_session_and_lets_go_when_the_user_a
     app.wait_until("Live ended", |a| !a.state().live.controller.view().active);
     app.advance_clock(500);
     app.wait_until("the composer Live button again", |a| a.button("Start Aiden Live").is_some());
+    app.advance_clock(400);
     app.click_key("composer-live-button");
     app.wait_until("Live active again", |a| a.state().live.controller.view().active);
     ask(&fake, "admit-4", "aiden_app_control", json!({ "op": "admit", "label": "Opening Settings" }));
@@ -714,6 +720,7 @@ fn desktop_live_sessions_end_on_goodbye_when_turned_off_and_on_quit() {
     let start_again = |app: &mut AppHarness| {
         app.advance_clock(500);
         app.wait_until("the composer Live button again", |a| a.button("Start Aiden Live").is_some());
+        app.advance_clock(400);
         app.click_key("composer-live-button");
         app.wait_until("Live active again", |a| a.state().live.controller.view().active);
     };
@@ -730,4 +737,198 @@ fn desktop_live_sessions_end_on_goodbye_when_turned_off_and_on_quit() {
     start_again(&mut app);
     drop(app);
     assert_eq!(fake.stops.load(Ordering::SeqCst), 3, "quitting ends the session");
+}
+
+/// Rust-only e2e: the 350ms accidental-press guard holds right after Send swaps to Live, and
+/// `assistant.open` focuses End on the first press and ends Live on the second.
+#[test]
+fn desktop_live_composer_350ms_press_guard_and_dock_shortcut() {
+    let (mut app, fake) = setup_app(false);
+    app.advance_clock(500);
+    app.wait_until("the composer Live button", |a| a.h.by_key("composer-live-button").is_some());
+
+    // Pressing right after the swap lands inside the 350 ms guard and does not open setup.
+    app.click_key("composer-live-button");
+    app.pump();
+    assert!(app.role("dialog", "Set up Aiden Live").is_none(), "350ms press guard ignored early press");
+
+    // Once 350 ms have passed, the same press opens setup.
+    app.advance_clock(400);
+    app.click_key("composer-live-button");
+    app.wait_until("the Live setup dialog", |a| a.role("dialog", "Set up Aiden Live").is_some());
+    app.click_button("Start Live");
+    app.wait_until("Live active", |a| a.state().live.controller.view().active);
+    app.wait_until("the Live ribbon", |a| a.h.by_key("live-ribbon-end").is_some());
+
+    // First shortcut press focuses End and arms Stop; second press while focused ends Live.
+    app.h.update(aiden_desktop::live::trigger_from_shortcut);
+    app.pump();
+    assert!(app.state().live.dock.stop_arm.is_armed());
+    assert!(app.state().live.controller.view().active);
+
+    app.h.update(aiden_desktop::live::trigger_from_shortcut);
+    app.wait_until("Live stopped by second shortcut", |a| !a.state().live.controller.view().active);
+    assert_eq!(fake.stops.load(Ordering::SeqCst), 1);
+}
+
+/// Rust-only e2e: starting Live hands off composer dictation (finishing an active recording and
+/// cancelling an opening gate), and disables the composer mic while Live runs.
+#[test]
+fn desktop_live_dictation_handoff_and_mic_disabled_while_active() {
+    let (mut app, _fake) = setup_app(false);
+    // Simulate a late mic grant gate in flight before Live starts.
+    let mut token = 0u64;
+    app.h.update(|s, _| {
+        token = s.dictation.gate.begin_start().expect("gate token");
+    });
+    assert!(app.state().dictation.gate.is_current(token));
+
+    start_live(&mut app);
+    // The `on_before_start` handoff cancelled the pending dictation start gate.
+    assert!(!app.state().dictation.gate.is_current(token), "Live handoff cancelled pending dictation gate");
+
+    // While Live is active, `ComposerHost::voice_input` reports `mic_busy = true` and starting
+    // composer dictation is refused.
+    let voice = aiden_feature_composer::ComposerHost::voice_input(app.state()).expect("voice input");
+    assert!(voice.mic_busy, "composer mic is disabled while Live is active");
+    app.h.update(|s, _| aiden_desktop::dictation::toggle_composer(s));
+    app.pump();
+    assert!(!app.state().dictation.composer_recording(), "composer dictation does not start during Live");
+}
+
+/// Rust-only e2e: Live voice approval card shows Voice/Tap hint, composer Live guard reflects
+/// `aidenLiveChatAccess`.
+#[test]
+fn desktop_live_voice_approval_hint_and_composer_guard() {
+    let (mut app, _fake) = setup_app(false);
+    start_live(&mut app);
+
+    // Present a pending approval and verify `ApprovalsHost::approval_live_voice` + rendered hint.
+    app.h.update(|s, _| {
+        let mut approval = aiden_feature_approvals::PendingApproval::new("voice-ap-1", "run_command", "Run ls");
+        approval.can_allow = true;
+        s.approvals.present(approval, 1);
+        s.services.wake.wake();
+    });
+    // A command of no chat Live can see is the user's to answer by hand.
+    app.wait_until("voice approval hint", |a| a.has_text("Live can’t answer this one. Tap to choose."));
+    assert!(!app.has_text("Live is listening. Say “allow” or “deny”."));
+
+    // End Live so the ribbon overlay leaves, then verify `ComposerHost::live_chat_access` guards
+    // the composer region as `"you"` when `aidenLiveChatAccess` is off.
+    app.h.update(|s, _| {
+        s.live.on_ribbon_action(aiden_feature_live::live_ribbon::LiveRibbonAction::End);
+    });
+    app.wait_until("Live ended", |a| !a.state().live.controller.view().active);
+    app.h.update(|s, _| {
+        aiden_desktop::live::persist_setting(s, "aidenLiveChatAccess", Value::from(false)).unwrap();
+    });
+    app.pump();
+    assert!(!aiden_feature_composer::ComposerHost::live_chat_access(app.state()));
+    let composer_node = app.h.by_key(aiden_feature_composer::COMPOSER_INPUT_KEY).expect("composer input");
+    let (cx, cy) = composer_node.center();
+    let picked = app.h.rt.element_at(cx, cy).expect("picked composer");
+    assert_eq!(
+        aiden_desktop::live::app_control::picked_any_live_guard(&picked),
+        Some("you"),
+        "composer is guarded as 'you' when Let Live use the open chat is off"
+    );
+}
+
+/// Rust-only e2e: ribbon `•••` menu preference changes persist through `LivePreferenceSaver`,
+/// and the ribbon offset persists under `live_ribbon_offset_key("main")`. (Gemini Live
+/// transcription is covered through real dictation in `voice_dictation.rs`.)
+#[test]
+fn desktop_live_ribbon_preferences_and_offset_persist() {
+    let (mut app, _fake) = setup_app(false);
+    start_live(&mut app);
+
+    // Ribbon preferences listener persists voice/speed/color changes through `LivePreferenceSaver`.
+    app.h.update(|s, _| {
+        if let Some(listener) = s.live.ribbon.preferences_listener.clone() {
+            listener.call(aiden_feature_live::live_preferences::LivePreferencesPatch::speed(1.25));
+        }
+    });
+    app.wait_until("speed persisted", |a| {
+        a.state().live.saved_settings().get("aidenLiveSpeed").and_then(Value::as_f64) == Some(1.25)
+    });
+    assert_eq!(app.state().live.ribbon.speed, 1.25);
+
+    // Ribbon offset listener persists under `live_ribbon_offset_key("main")`.
+    let offset = aiden_feature_live::live_ribbon::LiveRibbonOffset { x: 42.0, y: -18.0 };
+    app.h.update(move |s, _| {
+        if let Some(listener) = s.live.ribbon.offset_listener.clone() {
+            listener.call(offset);
+        }
+    });
+    app.wait_until("offset persisted", |a| {
+        let key = aiden_feature_live::live_ribbon::live_ribbon_offset_key("main");
+        let saved = aiden_desktop::ui_state::load(a.state());
+        aiden_feature_live::live_ribbon::LiveRibbonOffset::parse(saved.get(&key).and_then(Value::as_str)) == offset
+    });
+}
+
+/// Rust-only e2e: Live's Computer Use token works once, for the window that asked, while Computer
+/// Use is on; turning it off stops the session's next action.
+#[cfg(target_os = "macos")]
+#[test]
+fn live_computer_use_needs_the_users_one_use_token_and_stops_with_the_setting() {
+    use aiden_computer_use::fake_driver::FakeCuaDriver;
+    use aiden_live::gemini_live::live_tools::LiveToolCall;
+    use aiden_live::gemini_live::service::{ComputerUsePrepareInput, ComputerUsePrepared, RendererDocumentOwner};
+    use aiden_live::signal::AbortController;
+
+    let app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
+    let computer_use = Arc::clone(&app.state().services.computer_use);
+    let live = app.state().live.computer_use.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    let window = Arc::new(aiden_desktop::live::DesktopLiveOwner::default());
+    let owner: Arc<dyn RendererDocumentOwner> = Arc::clone(&window) as _;
+    let signal = AbortController::new();
+    let prepare = |token: Option<&str>| -> Option<ComputerUsePrepared> {
+        runtime.block_on(live.prepare_fn()(ComputerUsePrepareInput {
+            authorization: token.map(str::to_owned),
+            thread_id: "thread".to_owned(),
+            owner: Arc::clone(&owner),
+            session_id: "session-1".to_owned(),
+            signal: signal.signal(),
+        }))
+    };
+    let authorize = |token: &str| runtime.block_on(live.authorize(Arc::clone(&owner), token.to_owned()));
+
+    assert_eq!(authorize("while-off"), None, "Computer Use is off");
+    let driver = FakeCuaDriver::default_macos_desktop();
+    computer_use.set_driver_factory_for_tests(Some(driver.factory()));
+    assert!(computer_use.set_enabled(true).expect("enable computer use").ready);
+
+    assert!(prepare(None).is_none(), "no token");
+    assert!(prepare(Some("made-up")).is_none(), "a token nobody gave out");
+    assert_eq!(authorize("first").as_deref(), Some("first"));
+    assert_eq!(authorize("second").as_deref(), Some("second"));
+    assert!(prepare(Some("first")).is_none(), "a newer token replaced it");
+    let session = prepare(Some("second")).expect("the user's token starts Computer Use");
+    assert!(prepare(Some("second")).is_none(), "the token works once");
+
+    let (tx, results) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    (session.bind_send_result)(Arc::new(move |result| drop(tx.lock().unwrap().send(result))));
+    let list_apps = |id: &str| {
+        let _entered = runtime.enter();
+        let args = aiden_json::json!({ "action": "list_apps" });
+        session.bridge.enqueue(LiveToolCall { id: id.to_owned(), name: "computer_use".to_owned(), args });
+        let result: Value = results.recv_timeout(std::time::Duration::from_secs(20)).expect("an answer");
+        result.get("response").cloned().expect("response")
+    };
+    assert_eq!(list_apps("call-1").get("ok").and_then(Value::as_bool), Some(true));
+    computer_use.set_enabled(false).expect("turn Computer Use off");
+    let refused = list_apps("call-2");
+    assert_eq!(refused.get("ok").and_then(Value::as_bool), Some(false), "{refused:?}");
+    assert!(aiden_json::to_string(&refused).contains("no longer enabled"));
+    session.bridge.close();
+
+    computer_use.set_enabled(true).expect("turn Computer Use on again");
+    assert_eq!(authorize("third").as_deref(), Some("third"));
+    window.invalidate();
+    assert!(prepare(Some("third")).is_none(), "the window that asked is gone");
+    assert_eq!(authorize("fourth"), None);
 }

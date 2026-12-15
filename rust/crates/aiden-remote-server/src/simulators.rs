@@ -622,7 +622,7 @@ impl AidenRemoteSimulatorRelay for DeviceServiceSimulatorRelay {
         device_service_view(&self.service).shared_device_ids(mobile)
     }
     fn hub_origin(&self, mobile: bool) -> Option<String> {
-        self.service.lock().ok().and_then(|s| s.share_hub_origin(mobile))
+        device_service_view(&self.service).hub_origin(mobile)
     }
     fn open_hub(&self, mobile: bool, device_id: &str) -> Result<AidenRemoteSimulator, SimulatorRouteError> {
         let mut service = self

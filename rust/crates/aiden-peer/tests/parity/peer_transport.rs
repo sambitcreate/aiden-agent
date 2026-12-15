@@ -16,14 +16,17 @@ use aiden_peer::{
 };
 use aiden_remote_crypto::OsRandom;
 use aiden_remote_host::HostResult;
+use aiden_remote_host::attachments::{AttachmentStore, AttachmentStoreOptions};
 use aiden_remote_host::pairing::{PairingDependencies, PairingService, PairingTransport};
 use aiden_remote_host::state::{AuthenticatedDevice, DeviceProjection, DeviceType, IssueDeviceInput, IssuedCredential};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::Capability;
+use aiden_remote_server::bots::{BotSessionAudience, RemoteBotSessionHost, RemoteBotsExtensions};
+use aiden_remote_server::chats::LEGACY_BOT_TURN_MESSAGE;
 use aiden_remote_server::devices::{Authorization, Devices, HostSupport, pairing_hooks};
 use aiden_remote_server::http::{HeaderPairs, ReplyBody};
 use aiden_remote_server::router::{BytesBody, Request, Router, RouterDeps};
-use aiden_remote_server::sse::SseTiming;
+use aiden_remote_server::sse::{SseCursor, SseTiming};
 use aiden_remote_tls::{TlsIdentityOptions, load_or_create_tls_identity, parse_certificate_pem};
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -34,8 +37,6 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
 
 use crate::support::now_ms;
-
-const LEGACY_BOT_TURN_MESSAGE: &str = "Open this Bot in Aiden on your computer to continue it.";
 
 /// ts: desktop manual pairing consumes the native clients' canonical cryptographic vector
 #[test]
@@ -784,9 +785,77 @@ fn sse_one_byte_trickles_and_heartbeat_floods_have_bounded_work_and_size() {
     assert_eq!(frames, vec!["data: ☃".to_owned()]);
 }
 
+/// `botSessions: { supportsAttachments, uploadAttachment }` over the real attachment store; the
+/// other session routes are not part of the case.
+struct StoredBotUploads(AttachmentStore);
+
+type Answer<'a> = BoxFut<'a, HostResult<Value>>;
+
+fn unused<'a, T>() -> BoxFut<'a, HostResult<T>> {
+    Box::pin(async { Err(aiden_remote_server::http::endpoint_unavailable()) })
+}
+
+impl RemoteBotSessionHost for StoredBotUploads {
+    fn session<'a>(&'a self, _bot: &'a str, _audience: BotSessionAudience) -> Answer<'a> {
+        unused()
+    }
+    fn open_events<'a>(
+        &'a self,
+        _device: &'a str,
+        _bot: &'a str,
+        _audience: BotSessionAudience,
+        _admit: &'a (dyn Fn() -> HostResult<()> + Send + Sync),
+    ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
+        unused()
+    }
+    fn send<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: &'a Value, _: bool) -> Answer<'a> {
+        unused()
+    }
+    fn resume<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: &'a Value, _: bool, _: bool) -> Answer<'a> {
+        unused()
+    }
+    fn dismiss<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: &'a Value, _: bool) -> Answer<'a> {
+        unused()
+    }
+    fn stop<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: &'a Value, _: bool) -> Answer<'a> {
+        unused()
+    }
+    fn answer_question<'a>(
+        &'a self,
+        _device: &'a str,
+        _bot: &'a str,
+        _wait: &'a str,
+        _key: &'a str,
+        _body: &'a Value,
+        _handoffs: bool,
+    ) -> Answer<'a> {
+        unused()
+    }
+    fn owns_approval(&self, _approval_id: &str) -> bool {
+        false
+    }
+    fn respond_approval<'a>(
+        &'a self,
+        _device: &'a str,
+        _approval: &'a str,
+        _decision: &'a str,
+        _key: &'a str,
+        _scope: Option<&'a str>,
+        _allowed: bool,
+    ) -> Answer<'a> {
+        unused()
+    }
+    fn supports_attachments(&self) -> bool {
+        true
+    }
+    fn upload_attachment<'a>(&'a self, device_id: &'a str, bot_id: &'a str, body: &'a Value) -> Answer<'a> {
+        Box::pin(async move { self.0.upload(device_id, &format!("bot:{bot_id}"), body) })
+    }
+}
+
 /// ts: a Mac holding attachments:raw sends a picture to a real host as its own bytes, and anything else as JSON
-#[test]
-fn a_mac_holding_attachments_raw_sends_a_picture_to_a_real_host_as_its_own_bytes_and_anything_else_as_json() {
+#[tokio::test]
+async fn a_mac_holding_attachments_raw_sends_a_picture_to_a_real_host_as_its_own_bytes_and_anything_else_as_json() {
     // 1x1 PNG bytes
     let png: Vec<u8> = [
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
@@ -808,6 +877,70 @@ fn a_mac_holding_attachments_raw_sends_a_picture_to_a_real_host_as_its_own_bytes
     assert_eq!(raw.data, png);
     assert!(raw.encoded_name.contains("Caf%C3%A9"));
     assert!(raw_req.body.is_none());
+
+    // A real host whose Bot uploads go to the real attachment store, so its own checks decide.
+    let received: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let seen = received.clone();
+    let uploads = AttachmentStore::new(AttachmentStoreOptions::default());
+    let host = super::support::PeerTestHost::start(super::support::PeerTestHostOptions {
+        extensions: Some(aiden_remote_server::router::RouterExtensions {
+            bots: RemoteBotsExtensions {
+                sessions: Some(Arc::new(StoredBotUploads(uploads))),
+                ..RemoteBotsExtensions::default()
+            },
+            on_request: Some(Arc::new(move |request| {
+                let header = |name: &str| request.headers.get(name).unwrap_or_default().to_owned();
+                seen.lock().unwrap().push((header("content-type"), header("content-length")));
+            })),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .await;
+    let mut granted = vec![Capability::ServerRead, Capability::BotRead, Capability::BotWrite, Capability::ChatWrite];
+    let mut credentials = Vec::new();
+    for name in ["Plain Mac", "Raw Mac"] {
+        let issued = host
+            .devices
+            .issue_device(IssueDeviceInput {
+                name: name.into(),
+                device_type: Some(DeviceType::Mac),
+                capabilities: Some(granted.clone()),
+                accepts_bot_capabilities: true,
+                accepts_progress_capabilities: false,
+                client_version: "0.60.0".into(),
+                authorize_commit: None,
+            })
+            .await
+            .unwrap();
+        credentials.push(issued.credential);
+        granted.push(Capability::AttachmentsRaw);
+    }
+    let transport = PeerTransport::new(PeerTrust {
+        endpoint: host.lan_endpoint.clone(),
+        server_spki_sha256: host.server_spki_sha256(),
+        ca_certificate_der_base64: Some(host.ca_der_base64.clone()),
+    })
+    .unwrap();
+    let send = async |request: &PeerRequest, credential: &str| {
+        transport.json(PeerRequest { credential: Some(credential.to_owned()), ..request.clone() }).await
+    };
+    let last = || received.lock().unwrap().last().cloned().unwrap();
+
+    // The JSON envelope works for every host.
+    let via_json = send(&base_req, &credentials[0]).await.unwrap();
+    assert_eq!(via_json.get("name"), Some(&json!("it's Café (1).png")));
+    assert_eq!(last().0, "application/json");
+
+    // Raw bytes from a Mac without the grant are refused, never quietly taken.
+    let refused = send(&raw_req, &credentials[0]).await.unwrap_err();
+    assert_eq!(refused.status, Some(403));
+
+    let via_raw = send(&raw_req, &credentials[1]).await.unwrap();
+    assert_eq!(via_raw.get("name"), Some(&json!("it's Café (1).png")), "the name survives percent-encoding");
+    assert_eq!(via_raw.get("size"), Some(&json!(png.len())));
+    assert_eq!(last(), ("image/png".to_owned(), png.len().to_string()), "the picture's own bytes, no base64");
+    assert!(png.len() < aiden_json::to_string(picture.get("body").unwrap()).len());
 
     // Text, GIF, and non-upload operations stay JSON
     let text = json!({

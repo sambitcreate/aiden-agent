@@ -619,7 +619,7 @@ pub const VISUAL_VIEWER_CSP: &str = "default-src 'none'; script-src 'unsafe-inli
 pub const MAX_VISUAL_VIEWER_DOCUMENT_BYTES: usize = 12 * 1024 * 1024;
 
 const KNOWN_THEME_PRESETS: [&str; 10] =
-    ["aiden", "midnight", "dusk", "forest", "ocean", "rose", "amber", "graphite", "monochrome", "monochrome-dark"];
+    ["aiden", "slate", "berry", "moss", "paper", "calm", "graphite", "dusk", "midnight", "monochrome"];
 
 /// `VisualViewerAppearance`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -882,4 +882,23 @@ pub fn visual_viewer_document_etag(document: &str) -> String {
     let digest = Sha256::digest(document.as_bytes());
     let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
     format!("\"{encoded}\"")
+}
+
+#[cfg(test)]
+mod theme_preset_tests {
+    use super::parse_visual_viewer_query;
+
+    #[test]
+    fn visual_viewer_appearance_accepts_real_presets_and_falls_back_for_unknown() {
+        for preset in ["aiden", "slate", "berry", "moss", "paper", "calm", "graphite", "dusk", "midnight", "monochrome"]
+        {
+            let parsed =
+                parse_visual_viewer_query(&[("scheme".into(), "dark".into()), ("theme".into(), preset.into())])
+                    .unwrap();
+            assert_eq!(parsed.preset, preset);
+        }
+        let fallback =
+            parse_visual_viewer_query(&[("scheme".into(), "dark".into()), ("theme".into(), "ocean".into())]).unwrap();
+        assert_eq!(fallback.preset, "aiden");
+    }
 }

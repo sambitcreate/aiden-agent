@@ -4,19 +4,33 @@
 #![forbid(unsafe_code)]
 
 pub mod composer_live_button;
+pub mod live_dock;
 pub mod live_guard;
+pub mod live_preferences;
 pub mod live_ribbon;
 pub mod live_screen_source_picker;
 pub mod settings;
 
 pub use composer_live_button::{
-    LIVE_PRESS_GUARD_MS, LIVE_SWAP_DELAY_MS, composer_live_button, composer_live_label, press_composer_live,
-    should_offer_live,
+    ComposerSlotPress, ComposerSlotView, LIVE_LAUNCH_IDLE, LIVE_PRESS_GUARD_MS, LIVE_SWAP_DELAY_MS, LiveLaunchCallback,
+    LiveLaunchState, LiveLauncher, LiveLauncherState, LiveSlotSwap, SlotAction, composer_live_button,
+    composer_live_label, composer_primary_action, composer_slot_view, press_composer_live,
 };
-pub use live_guard::{
-    LIVE_CONFIRM_ANSWER_ATTRIBUTE, LIVE_GUARD_ATTRIBUTE, LiveGuard, guard_attributes, is_confirm_answer_target,
+pub use live_dock::{
+    LiveCornerPill, LiveDock, LiveDockClickAction, LiveDockEffect, LiveDockInput, LiveStartGate, LiveStopArm,
+    live_corner_pill, live_dock_click_action, live_dock_trigger_label,
 };
-pub use live_ribbon::{LiveRibbonAction, LiveRibbonState, LiveRibbonView, live_ribbon};
+pub use live_guard::LiveGuard;
+pub use live_preferences::{LivePreferenceSaver, LivePreferencesPatch, PendingPreferenceSave};
+pub use live_ribbon::{
+    LIVE_RIBBON_END_KEY, LiveCornerComposer, LiveCornerContainer, LiveCornerDock, LiveCornerPanel, LiveOutlineColors,
+    LivePreferencesListener, LiveRibbonAction, LiveRibbonMark, LiveRibbonMenuPreferences, LiveRibbonMenuState,
+    LiveRibbonMotion, LiveRibbonOffset, LiveRibbonOffsetListener, LiveRibbonPlacementState, LiveRibbonState,
+    LiveRibbonStateKind, LiveRibbonView, LiveRibbonWaveInfo, LiveRibbonWaveProps, LiveRibbonWaveState,
+    apply_live_ribbon_action, live_corner_clearance, live_outline, live_ribbon, live_ribbon_amplitude,
+    live_ribbon_layer, live_ribbon_menu, live_ribbon_menu_items, live_ribbon_offset_key, live_ribbon_state,
+    live_ribbon_wave, measure_live_ribbon_footprint, place_live_ribbon, ribbon_view,
+};
 pub use live_screen_source_picker::{LiveScreenSource, live_screen_source_picker};
 pub use settings::{
     AidenLiveSettings, LiveChatAccessSettings, LiveVoiceApprovalSettings, live_chat_access_settings_view,

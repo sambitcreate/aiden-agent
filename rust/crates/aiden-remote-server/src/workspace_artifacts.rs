@@ -44,11 +44,18 @@ pub struct VisualViewerAppearance {
     pub preset: String,
 }
 
+/// `THEME_PRESETS` ids (`renderer/shared/appearance.ts`).
+const THEME_PRESET_IDS: [&str; 10] =
+    ["aiden", "slate", "berry", "moss", "paper", "calm", "graphite", "dusk", "midnight", "monochrome"];
+
 /// `parseVisualViewerQuery(query)` (`main/services/visual-viewer-document.ts`).
 pub fn parse_visual_viewer_query(query: &str) -> Result<VisualViewerAppearance, String> {
     let params = url_search_params(query);
     let parsed = aiden_browser::ui_state::parse_visual_viewer_query(&params)?;
-    Ok(VisualViewerAppearance { scheme: parsed.scheme, preset: parsed.preset })
+    // The query is valid here; its theme is matched against the app's real presets.
+    let asked = params.iter().find(|(key, _)| key == "theme").map_or("aiden", |(_, theme)| theme.as_str());
+    let preset = if THEME_PRESET_IDS.contains(&asked) { asked } else { "aiden" };
+    Ok(VisualViewerAppearance { scheme: parsed.scheme, preset: preset.to_owned() })
 }
 
 /// `VisualViewerSource` (`main/services/visual-viewer-document.ts`).

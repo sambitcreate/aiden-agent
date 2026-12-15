@@ -22,12 +22,15 @@
     "kind": "contract",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "Every v0.1-v0.3 case ported and green against the real router (aiden_remote_router): capabilities/features budget and negotiation, workspaces/browser, files, Git, schedules+notifications, approvals and schedule/approval cards (offered while stream approvals or host runs are wired, as TS scheduleCardsWired/approvalCardsWired), providers, host feed phone rule and post-open revocation fence (live feed answers the fence error, never a 200), phone run subset (runs:observe/runs:control advertised and negotiable where host runs are wired), /runs/* per-chat grants and automation schedule:write, chat progress/agents/controls, background jobs, new worktree, continue-in-new-chat, context pressure, triage, skills. Remaining exclusions: desktop-to-desktop host routes (v0.4 peers), revision-71 saved pages (v0.4 artifacts), Bot/simulator routes (v0.5).",
+    "reason": "Every v0.4-v0.5 Bot router case is ported and green against the real router, including the four Bot session cases now running the real AidenRemoteBotSessionService over the real router and durable ledger. Only the Electron-source-grep case remains excluded as an n/a electron-source-grep check (covered by contract.rs).",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v04.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_speech.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_live_voice/router_case.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_live_voice/router_case.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v05.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v05_hosts.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v05_bots.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -35,340 +38,10 @@
     },
     "excludedCases": [
       {
-        "title": "Bot capability catalogs strictly route optional authenticated Bot targets",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot chat routes require both device grants and main-owned policy authority",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot inbox and avatar routes preserve device grants, approval ownership, and binary headers",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot list and detail counts project only issues visible to the device",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot messaging fields and settings require negotiation and write authority",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot mutations require every declared device grant before body effects",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot session routes pass their request keys through to the durable session service",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot session routes refuse devices without the grants for transcripts and changes",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot write authority is rechecked inside the mutation gate before effects",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Bot-aware server projection separates supported capabilities from device grants",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "D allowed routes require grants, bind owners, negotiate separately and reject nonempty Remove",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "D shared approval route forwards Always only with the separate wired Bot grant",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Read Aloud authenticates before parsing, checks Bot access and never exposes setup writes",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a Bot opt-in the host does not advertise is neither granted nor projected, so capabilities stay within serverCapabilities",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a Bot routine link needs no device credential, answers with no body, and never opens other routes",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a bubble's submissionId reaches only a device holding bot:activity, on a fetch and on the stream's snapshot",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a chat task's link answers 405, 404, 429, 415 and 413 in order, checks its signature, and never reads a body for an unknown link",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a device opts into Bot session cards with bot:cards, and only then is served them",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a flood of wrong-type and oversized calls to a chat task's link never blocks its signed sender",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a paired desktop's host feed carries paused Bot rows only when it holds bot:handoffs on a host that serves them",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a paused Bot reads paused only to a device holding bot:handoffs, on every route that returns a Bot and on its session",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a phone answers a real hand-off and pauses its Bot over HTTP, while a legacy phone keeps the codes it knows",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a phone holding the viewer grant lists, opens and shuts down under its own consent, and nothing else",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a phone learns of and negotiates the simulator viewer only where this Mac has simulators",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a phone's consent is its own: Share with Aiden On The Go off keeps phones out while Macs stay in",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a phone's hub WebSocket upgrade authenticates with the viewer grant and keeps the phone scope",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a refused link call gives back only its own place, so valid calls never pass 60 in any rolling minute",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a send the paused Bot refused is not recorded: once resumed, the same key sends, and a real failure still replays",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a stalled Bot mutation body is parsed before revocation admission",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "access routes negotiate only when wired and require every grant plus an idempotency key",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "authenticated Bot routes enforce the frozen CRUD, access, chat, and delete contract",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "bot chats still require bot authority on progress reads and events",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "bot-activity-v1 and bot:activity are offered only while activity frames and chatActivity are both wired",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "bot-attachments-v1 is offered only while Bot uploads are wired, and its routes reach the Bot session",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "bot:handoffs and bot:handoff-notes are offered and negotiable only while the hand-off and pause routes are wired, with no new feature token",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "bot:images is offered and negotiable while shared images are served, and only a holder reads an image's bytes",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "bot:issues is offered and negotiable only while the issue route is wired, with no new feature token",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "browser recordings are served to chat readers as no-store video",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "chat controls require both scoped grants and advertise owner-enabled negotiation separately",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
         "title": "every matcher path pattern in the router source is declared as a route template",
         "reason": "greps the Electron router source for matcher patterns; the Rust router dispatches the generated route table, checked by contract.rs every_openapi_operation_dispatches_under_its_generated_label",
         "milestone": "n/a",
         "naCategory": "electron-source-grep"
-      },
-      {
-        "title": "hub WebSocket upgrades authenticate before reaching the relay",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "issue cards reach only a device holding bot:issues, and only its summaries carry issueCount",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "only a device holding bot:activity is served activity frames and a Bot's chatActivity",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "only paired desktops negotiate simulator control, and only where it exists",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "ordinary move-to-workspace rejects authorized Bot chats",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "phones read a chat's and a Bot's spending and allow more once per tap",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "plan routes advertise only when wired, negotiate separately and require every grant plus a key",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 25 Bot feature tokens are announced exactly when their routes are wired",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 27 Bot memory and proactivity tokens are announced only while their routes are wired",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 27 Bot routes enforce their grants, keys and queries",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 61 settings-change and suggestion routes need their opt-ins and reach the Bot's own services",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 61 templates: holders read versions, name the version on create, and create with one field",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 67: a device pages back through a Bot's chat and takes back a queued message, each only with the grants the session needs",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 68: only a device holding bot:needs-you reads needsYou on its Bot list, and only where the host wires it",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 71: Bot recency reaches only bot:last-active holders, and only where the host wires it",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 71: spend by Bot comes from the ledger, lists only Bots the device can see, and needs bot:read",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "revision 71: the session carries memory text only for a device holding both bot:cards and bot:memory-text",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "simulator routes require a desktop holding simulator control",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "the Bot question answer route needs Bot write access",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "the Bot question answer route passes its waitId, request key and answer through",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "the approval route answers a durable Bot's approval by waitId, and only for a device that may use Bots",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "the hand-off and pause routes need bot:write and bot:handoffs, an Idempotency-Key, and a wired host",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "the issue act route runs one action per key, answers not_open, and refuses an action the card never offers",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "the simulator vocabulary is advertised only to paired desktops",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "visual documents are served to chat readers as revalidatable, compressible HTML",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "a negotiated grant the host stopped serving drops out of /server and returns once served again",
-        "milestone": "v0.5",
-        "reason": "Needs background-job routes (v0.3 host parity) and simulator control negotiation, which plan section 10 puts in v0.5 (\"simulators\"); neither grant is served by aiden-remote-server yet."
-      },
-      {
-        "title": "attachments:raw is offered with uploads, and a holder uploads a picture as raw bytes to chats and Bots",
-        "milestone": "v0.5",
-        "reason": "v0.5 Bots and media over Remote: the case needs the Bot session upload route (remote.md section 7, v0.5). Its chat half is served now (attachments:raw offered while chat uploads are wired, raw bytes on POST /chats/{id}/attachments with the same 403/400/411/413/415 checks) and Rust-only tested in rust/crates/aiden-remote-server/tests/parity/raw_chat_uploads.rs (Fix-peers)."
       }
     ]
   },
@@ -379,7 +52,7 @@
     "kind": "integration",
     "milestone": "v0.1",
     "status": "ported",
-    "reason": "Every v0.1-v0.3 case ported and green against the real RemoteAccessService (rust/crates/aiden-remote-server/src/access.rs + server.rs), which the desktop host runs: Tailscale connect/disconnect/takeover/reconcile, endpoint repair and port allocation, guided setup, connection requests with the pinned Serve identity, keep-alive teardown, and approved-pairing withdrawal closing the live host feed (peers get host grants only while hostFeed && hostRuns && chats are wired, as TS). Remaining exclusions are v0.4 peers and v0.5 Bots.",
+    "reason": "Every v0.1-v0.3 case ported and green against the real RemoteAccessService (rust/crates/aiden-remote-server/src/access.rs + server.rs), which the desktop host runs: Tailscale connect/disconnect/takeover/reconcile, endpoint repair and port allocation, guided setup, connection requests with the pinned Serve identity, keep-alive teardown, and approved-pairing withdrawal closing the live host feed (peers get host grants only while hostFeed && hostRuns && chats are wired, as TS). The v0.4 peer and v0.5 Bot cases pass too; the desktop does not mount its Bot hosts yet (Wave H2B).",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_service.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_access_service.rs",
@@ -389,13 +62,6 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "ab61869371b3ecb6e69ebedac6ded4c26a0261b93cbb13921f9e105e40d78ba4"
-    },
-    "excludedCases": [
-      {
-        "title": "Bot-only roots do not contribute to the phone-folder settings count",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      }
-    ]
+    }
   }
 ]

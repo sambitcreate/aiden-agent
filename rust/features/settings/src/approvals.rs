@@ -16,7 +16,7 @@ use aiden_ui::components::controls::{radio_dot, switch};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_trigger, menu};
 use aiden_ui::components::settings::{FieldLayout, FieldSetHead};
 use aiden_ui::{FocusExt, Pal};
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
@@ -43,6 +43,13 @@ pub mod copy {
     pub const CHILD_CHATS: &str = "Chats can start other chats";
     pub const CHILD_CHATS_DESCRIPTION: &str = "A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you.";
     pub const CHILD_CHATS_FAILED: &str = "Couldn't change whether chats can start other chats.";
+    pub const BOT_MESSAGING: &str = "Bot messaging";
+    pub const BOT_MESSAGING_DESCRIPTION: &str = "Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab.";
+    pub const BOT_MESSAGING_FAILED: &str = "Couldn't change Bot messaging.";
+    pub const LEGACY_ROUTINES_LABEL: &str = "Routines go ahead without asking";
+    pub const LEGACY_ROUTINES_ARIA: &str = "Let routines go ahead without asking";
+    pub const LEGACY_ROUTINES_DESCRIPTION: &str = "An older setting you turned on: routines run Ask first steps and connected-app changes without your OK. Once off, it can't be turned back on; use Never ask instead.";
+    pub const LEGACY_ROUTINES_FAILED: &str = "Couldn't change how routines handle these steps.";
     pub const WORKSPACE_APPROVALS: &str = "Approvals";
     pub const WORKSPACE_APPROVALS_LABEL: &str = "Approvals in this workspace";
     pub const WORKSPACE_GRANT_DESCRIPTION: &str = "Allowed in this workspace without asking.";
@@ -67,7 +74,10 @@ pub const MODE_GROUP_KEY: &str = "approval-mode";
 pub const AUTO_NOTE_KEY: &str = "approvals-auto-note";
 pub const ADVANCED_GROUP_KEY: &str = "approvals-advanced";
 pub const APPROVAL_MODEL_KEY: &str = "approvals-model";
+pub const BOT_MESSAGING_ROW_KEY: &str = "approvals-bot-messaging-row";
+pub const BOT_MESSAGING_KEY: &str = "approvals-bot-messaging";
 pub const CHILD_CHATS_KEY: &str = "approvals-child-chats";
+pub const LEGACY_ROUTINES_KEY: &str = "approvals-legacy-routines";
 pub const WORKSPACE_APPROVALS_KEY: &str = "workspace-approvals-mode";
 
 /// The saved settings as the JSON the approval helpers read.
@@ -167,9 +177,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .child(advanced_group(host, look))
 }
 
-/// The `Advanced` group (`approval-mode-settings.tsx`): Approval model (Auto judge, v0.2) and
-/// Chats can start other chats (v0.4). Bot messaging and legacy Bot routines (v0.5) remain hidden
-/// until their milestone per plan §10.
+/// The `Advanced` group (`approval-mode-settings.tsx`): Approval model, Bot messaging, Chats can
+/// start other chats, and the legacy routines switch for people who had it on.
 fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let usable = host.usable_model().unwrap_or(false);
@@ -264,10 +273,41 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     );
     let mut rows = vec![approval_model_row];
+    let loading = host.app_settings().is_none();
+    let bot_messaging_on = bot_messaging_enabled(host);
+    let reduced = look.m.reduced;
+    let mut bot_messaging_toggle = switch(
+        BOT_MESSAGING_KEY,
+        copy::BOT_MESSAGING,
+        bot_messaging_on,
+        move |s: &mut H| set_bot_messaging(s, !bot_messaging_on),
+        p,
+    );
+    if loading {
+        bot_messaging_toggle = bot_messaging_toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+    }
+    rows.push(crate::widgets::field(
+        "approvals-bot-messaging-field",
+        copy::BOT_MESSAGING,
+        Some(copy::BOT_MESSAGING_DESCRIPTION),
+        row()
+            .key(BOT_MESSAGING_ROW_KEY)
+            // `glideIntoView(messagingRow)`: the marker mounts once per jump, when the page settles.
+            .children(bots_anchor_key(host).map(|key| {
+                el().key(key).size(0.0, 0.0).a11y_hidden().on_mount(move |_: &mut H, tx: &mut Tx| {
+                    if reduced {
+                        tx.instant();
+                    }
+                    tx.scroll_center(BOT_MESSAGING_ROW_KEY);
+                })
+            }))
+            .child(bot_messaging_toggle),
+        FieldLayout::Trailing,
+        look,
+    ));
     // Matches `childChats` in host-platform-capabilities: the Mac and Linux desktop.
     if host.platform() != Platform::Other {
         let on = child_chats_enabled(host);
-        let loading = host.app_settings().is_none();
         let mut toggle = switch(CHILD_CHATS_KEY, copy::CHILD_CHATS, on, move |s: &mut H| set_child_chats(s, !on), p);
         if loading {
             toggle = toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
@@ -281,7 +321,58 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             look,
         ));
     }
+    if bot_routines_go_ahead(host) {
+        let toggle =
+            switch(LEGACY_ROUTINES_KEY, copy::LEGACY_ROUTINES_ARIA, true, |s: &mut H| disable_legacy_routines(s), p);
+        rows.push(crate::widgets::field(
+            "approvals-legacy-routines-field",
+            copy::LEGACY_ROUTINES_LABEL,
+            Some(copy::LEGACY_ROUTINES_DESCRIPTION),
+            toggle,
+            FieldLayout::Trailing,
+            look,
+        ));
+    }
     crate::widgets::settings_group(ADVANCED_GROUP_KEY, copy::ADVANCED, None, rows, look)
+}
+
+/// `"Bot messaging"`: on unless the person turned it off (`botMessagingEnabled`).
+pub fn bot_messaging_enabled<H: SettingsHost>(host: &H) -> bool {
+    settings_value(host).as_ref().and_then(|v| v.get("botMessaging")).and_then(Value::as_bool) != Some(false)
+}
+
+/// Saves `{ botMessaging: enabled }`.
+pub fn set_bot_messaging<H: SettingsHost>(host: &mut H, enabled: bool) {
+    save(host, "botMessaging", Value::Bool(enabled), copy::BOT_MESSAGING_FAILED);
+}
+
+/// Legacy `"Routines go ahead without asking"`: true only when explicitly saved as `true`
+/// (`botRoutinesGoAhead`).
+pub fn bot_routines_go_ahead<H: SettingsHost>(host: &H) -> bool {
+    settings_value(host).as_ref().and_then(|v| v.get("botRoutinesGoAhead")).and_then(Value::as_bool) == Some(true)
+}
+
+/// Turns off legacy routines (`{ botRoutinesGoAhead: false }`); once off, it cannot be turned
+/// back on.
+pub fn disable_legacy_routines<H: SettingsHost>(host: &mut H) {
+    save(host, "botRoutinesGoAhead", Value::Bool(false), copy::LEGACY_ROUTINES_FAILED);
+}
+
+/// Whether everything above the Bot messaging row has its height: the What changed note
+/// (settings), Auto's row (providers) and the rules list, whose first read may also fail
+/// (`ApprovalsContentSettledContext`).
+fn approvals_settled<H: SettingsHost>(host: &H) -> bool {
+    host.app_settings().is_some()
+        && host.usable_model().is_some()
+        && (host.approval_rules_rows().is_some() || host.approval_rules_error().is_some())
+}
+
+/// The key of the marker that scrolls to Bot messaging, while Settings is open at the `bots`
+/// anchor and the page has settled. Each request has its own key, so a new jump scrolls again.
+pub(crate) fn bots_anchor_key<H: SettingsHost>(host: &H) -> Option<String> {
+    let ui = host.settings_ui();
+    let request = (ui.section == aiden_settings_core::SettingsSection::Bots).then_some(ui.anchor).flatten()?;
+    approvals_settled(host).then(|| format!("approvals-bots-anchor-{request}"))
 }
 
 /// `"Chats can start other chats"`: on unless the person turned it off (`childChatsEnabled`).

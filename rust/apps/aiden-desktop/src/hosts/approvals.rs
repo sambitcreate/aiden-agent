@@ -1,8 +1,9 @@
 //! `ApprovalsHost`: the approval card's state and the decision it sends to the gate.
 
 use aiden_composer_core::keys::ShortcutTarget;
-use aiden_feature_approvals::{ApprovalReply, ApprovalsHost, ApprovalsState, Decision};
+use aiden_feature_approvals::{ApprovalReply, ApprovalsHost, ApprovalsState, Decision, LiveVoiceApprovalMode};
 use aiden_generation_core::contracts::GenerationOwnerKind;
+use aiden_live::live_chat_approvals::LiveApprovalVoiceHint;
 use aiden_remote_proto::dto::{ApprovalDecision as RemoteApprovalDecision, ApprovalScope as RemoteApprovalScope};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 
@@ -110,5 +111,25 @@ impl ApprovalsHost for App {
     }
     fn computer_use_request_permissions(&mut self) {
         drop(self.services.computer_use.request_permissions());
+    }
+    fn approval_disabled_reason(&self) -> Option<&str> {
+        if crate::peers::active_peer_route(self).is_some()
+            && let Some(pane) = self.peers.remote_ui.pane.as_ref()
+        {
+            if let Some(refusal) = pane.approval_refusal.as_deref() {
+                return Some(refusal);
+            }
+            if pane.run.run_id.is_none() {
+                return Some("Waiting for the run on that computer.");
+            }
+        }
+        None
+    }
+    fn approval_live_voice(&self) -> Option<LiveVoiceApprovalMode> {
+        let approval_id = self.approvals.pending.as_ref().map(|pending| pending.approval_id.as_str());
+        match self.live.voice_approvals.voice_hint(approval_id)? {
+            LiveApprovalVoiceHint::Voice => Some(LiveVoiceApprovalMode::Voice),
+            LiveApprovalVoiceHint::Tap => Some(LiveVoiceApprovalMode::Tap),
+        }
     }
 }

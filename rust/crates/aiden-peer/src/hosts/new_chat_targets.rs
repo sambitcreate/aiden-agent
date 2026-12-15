@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aiden_json::Value;
+use aiden_shared::attachment_contract::MAX_INLINE_IMAGE_BYTES;
 
 use crate::hosts::host_chat_adapter::{HostAvailability, HostChatCapability};
 use crate::hosts::remote_host_adapter::{host_control_refusal, remote_host_capabilities};
@@ -143,18 +144,30 @@ pub fn reduce_created_projects(state: &CreatedProjects, event: CreatedProjectsEv
     }
 }
 
-/// `RemoteBotPhotoAsset`.
+/// `RemoteBotPhotoAsset` (`renderer/lib/hosts/remote-bot-photo-asset.ts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBotPhotoAsset {
-    pub asset_id: String,
-    pub sha256: Option<String>,
+    pub asset_revision: String,
+    pub byte_size: u64,
 }
 
 fn parse_remote_bot_photo_asset(row: &Value) -> Option<RemoteBotPhotoAsset> {
-    let photo = row.get("avatar")?.as_object()?.get("photo")?.as_object()?;
-    let asset_id = photo.get("assetId")?.as_str().filter(|s| !s.is_empty())?.to_owned();
-    let sha256 = photo.get("sha256").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-    Some(RemoteBotPhotoAsset { asset_id, sha256 })
+    let asset = row.get("avatar")?.as_object()?.get("asset")?.as_object()?;
+    let asset_revision = asset.get("assetRevision")?.as_str()?;
+    if asset_revision.is_empty()
+        || asset_revision.len() > 128
+        || !asset_revision.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        return None;
+    }
+    if asset.get("mimeType").and_then(Value::as_str) != Some("image/png") {
+        return None;
+    }
+    let byte_size = asset.get("byteSize")?.as_i64()?;
+    if byte_size <= 0 || byte_size as u64 > MAX_INLINE_IMAGE_BYTES {
+        return None;
+    }
+    Some(RemoteBotPhotoAsset { asset_revision: asset_revision.to_owned(), byte_size: byte_size as u64 })
 }
 
 /// `RemoteBotChoice`.

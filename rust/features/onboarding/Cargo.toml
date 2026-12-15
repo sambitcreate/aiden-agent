@@ -22,6 +22,7 @@ aiden-json.workspace = true
 aiden-rune-test.workspace = true
 image.workspace = true
 aiden-feature-providers.workspace = true
+aiden-profile.workspace = true
 aiden-testkit.workspace = true
 pretty_assertions.workspace = true
 serde_json.workspace = true

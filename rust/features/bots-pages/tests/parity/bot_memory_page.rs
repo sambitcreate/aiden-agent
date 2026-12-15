@@ -1,0 +1,287 @@
+//! port-of: renderer/main/bots/bot-memory-page.test.tsx
+
+use std::rc::Rc;
+
+use aiden_feature_bots_pages::memory_page::{
+    BotMemoryAction, BotMemoryEdit, BotMemoryEntry, BotMemoryPageState, BotMemoryStoreView, BotMemoryTarget,
+    BotMemoryView, MemoryEditDialog, PendingMemoryDelete, bot_memory_page, memory_edit_error_message,
+};
+use rune::{Cx, El};
+
+use super::{all_text, has_role_name, kit, mount_with};
+
+fn make_store(entries: Vec<BotMemoryEntry>, limit_chars: usize) -> BotMemoryStoreView {
+    let used_chars: usize = entries.iter().map(|e| e.text.len()).sum();
+    BotMemoryStoreView { entries, used_chars, limit_chars, over_budget: used_chars > limit_chars }
+}
+
+fn make_view(user: Vec<BotMemoryEntry>, memory: Vec<BotMemoryEntry>, readable: bool) -> BotMemoryView {
+    let ids: Vec<&str> = user.iter().map(|e| e.id.as_str()).collect();
+    BotMemoryView {
+        bot_id: "bot-1".to_owned(),
+        revision: format!("rev-{}-{}-{}", user.len(), memory.len(), ids.join(".")),
+        readable,
+        user: make_store(user, 1_375),
+        memory: make_store(memory, 2_200),
+        updated_at: 1,
+    }
+}
+
+fn short_entry() -> BotMemoryEntry {
+    BotMemoryEntry { id: "u-short".to_owned(), text: "Prefers short answers.".to_owned() }
+}
+fn kids_entry() -> BotMemoryEntry {
+    BotMemoryEntry { id: "u-kids".to_owned(), text: "Has two kids, Mia (8) and Leo (5).".to_owned() }
+}
+fn meals_entry() -> BotMemoryEntry {
+    BotMemoryEntry { id: "m-meals".to_owned(), text: "Weekly meal plan is vegetarian except Fridays.".to_owned() }
+}
+
+struct State {
+    page: BotMemoryPageState,
+    host_view: BotMemoryView,
+    edits: Vec<BotMemoryEdit>,
+    block_password: bool,
+}
+
+fn view(s: &State, _: &mut Cx<State>) -> El {
+    let (p, t, _) = kit();
+    bot_memory_page(
+        &s.page,
+        Rc::new(|st: &mut State, action: BotMemoryAction| match action {
+            BotMemoryAction::OpenEdit { target, entry } => {
+                st.page.edit_dialog =
+                    Some(MemoryEditDialog { target, entry_id: entry.id, draft: entry.text, error: None });
+            }
+            BotMemoryAction::ChangeDraft(text) => {
+                if let Some(d) = st.page.edit_dialog.as_mut() {
+                    d.draft = text;
+                    d.error = None;
+                }
+            }
+            BotMemoryAction::CloseEdit => st.page.edit_dialog = None,
+            BotMemoryAction::SaveEdit => {
+                let Some(d) = st.page.edit_dialog.clone() else { return };
+                let edit =
+                    BotMemoryEdit::Replace { target: d.target, entry_id: d.entry_id.clone(), text: d.draft.clone() };
+                st.edits.push(edit);
+                if st.block_password && d.draft.contains("password") {
+                    if let Some(dlg) = st.page.edit_dialog.as_mut() {
+                        dlg.error = Some(memory_edit_error_message("blocked").to_owned());
+                    }
+                    return;
+                }
+                let list = match d.target {
+                    BotMemoryTarget::User => &st.host_view.user.entries,
+                    BotMemoryTarget::Memory => &st.host_view.memory.entries,
+                };
+                if !list.iter().any(|e| e.id == d.entry_id) {
+                    st.page.view = st.host_view.clone();
+                    if let Some(dlg) = st.page.edit_dialog.as_mut() {
+                        dlg.error = Some(memory_edit_error_message("entry_not_found").to_owned());
+                    }
+                    return;
+                }
+                let next_list: Vec<BotMemoryEntry> = list
+                    .iter()
+                    .map(|e| {
+                        if e.id == d.entry_id {
+                            BotMemoryEntry { id: format!("{}+", e.id), text: d.draft.clone() }
+                        } else {
+                            e.clone()
+                        }
+                    })
+                    .collect();
+                st.host_view = match d.target {
+                    BotMemoryTarget::User => make_view(next_list, st.host_view.memory.entries.clone(), true),
+                    BotMemoryTarget::Memory => make_view(st.host_view.user.entries.clone(), next_list, true),
+                };
+                st.page.view = st.host_view.clone();
+                st.page.edit_dialog = None;
+            }
+            BotMemoryAction::StageDelete { target, entry } => {
+                st.page.pending_delete = Some(PendingMemoryDelete { target, entry });
+            }
+            BotMemoryAction::UndoDelete => {
+                st.page.pending_delete = None;
+            }
+            BotMemoryAction::OpenForgetAll => st.page.confirm_forget_all = true,
+            BotMemoryAction::CancelForgetAll => st.page.confirm_forget_all = false,
+            BotMemoryAction::ConfirmForgetAll => {
+                st.page.confirm_forget_all = false;
+                st.edits.push(BotMemoryEdit::Clear);
+                st.host_view = make_view(vec![], vec![], true);
+                st.page.view = st.host_view.clone();
+            }
+        }),
+        &p,
+        &t,
+    )
+}
+
+fn make_state(v: BotMemoryView) -> State {
+    State {
+        page: BotMemoryPageState {
+            bot_id: "bot-1".to_owned(),
+            bot_name: "Planner".to_owned(),
+            view: v.clone(),
+            ..Default::default()
+        },
+        host_view: v,
+        edits: Vec::new(),
+        block_password: false,
+    }
+}
+
+/// ts: the Bot's settings show how much it remembers, and Memory opens the panel's Memory tab with both groups and their usage
+#[test]
+fn the_bots_settings_show_how_much_it_remembers_and_memory_opens_the_panels_memory_tab_with_both_groups_and_their_usage()
+ {
+    let st = make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true));
+    assert_eq!(st.page.settings_summary(), "3 things");
+    let h = mount_with(st, view);
+    let txt = all_text(&h);
+    assert!(has_role_name(&h, "list", "About you"));
+    assert!(has_role_name(&h, "list", "Planner’s notes"));
+    assert!(txt.contains("56 of 1,375 characters"), "got: {txt}");
+    assert!(txt.contains("46 of 2,200 characters"), "got: {txt}");
+}
+
+/// ts: an empty memory invites the person to share something and offers nothing to erase
+#[test]
+fn an_empty_memory_invites_the_person_to_share_something_and_offers_nothing_to_erase() {
+    let h = mount_with(make_state(make_view(vec![], vec![], true)), view);
+    assert!(all_text(&h).contains("Nothing yet. Tell Planner something to remember, like “I’m vegetarian.”"));
+    assert!(!has_role_name(&h, "button", "Forget all"));
+}
+
+/// ts: an edit main refuses explains why in the dialog; a valid edit saves and shows the new text
+#[test]
+fn an_edit_main_refuses_explains_why_in_the_dialog_a_valid_edit_saves_and_shows_the_new_text() {
+    let mut st = make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true));
+    st.block_password = true;
+    let mut h = mount_with(st, view);
+    h.click("mem-edit-u-short");
+    h.settle();
+    assert!(all_text(&h).contains("22 / 500"));
+
+    h.update(|s, _| s.page.edit_dialog.as_mut().unwrap().draft = "My password is hunter2".to_owned());
+    h.settle();
+    h.click("bot-memory-edit-save");
+    h.settle();
+    assert!(
+        all_text(&h).contains("This can’t be saved because it looks like a password or an instruction to the Bot.")
+    );
+    assert!(h.state().page.edit_dialog.is_some());
+
+    h.update(|s, _| {
+        let dlg = s.page.edit_dialog.as_mut().unwrap();
+        dlg.draft = "Prefers short, friendly answers.".to_owned();
+        dlg.error = None;
+    });
+    h.settle();
+    h.click("bot-memory-edit-save");
+    h.settle();
+    assert!(h.state().page.edit_dialog.is_none());
+    let txt = all_text(&h);
+    assert!(txt.contains("Prefers short, friendly answers."));
+    assert!(!txt.contains("Prefers short answers."));
+    assert_eq!(h.state().edits.len(), 2);
+}
+
+/// ts: an edit to a memory that changed elsewhere says so and shows the fresh list
+#[test]
+fn an_edit_to_a_memory_that_changed_elsewhere_says_so_and_shows_the_fresh_list() {
+    let mut h = mount_with(make_state(make_view(vec![short_entry()], vec![], true)), view);
+    h.click("mem-edit-u-short");
+    h.settle();
+    h.update(|s, _| {
+        s.host_view = make_view(
+            vec![BotMemoryEntry { id: "u-new".to_owned(), text: "Prefers very short answers.".to_owned() }],
+            vec![],
+            true,
+        );
+    });
+    h.update(|s, _| s.page.edit_dialog.as_mut().unwrap().draft = "Likes detail.".to_owned());
+    h.click("bot-memory-edit-save");
+    h.settle();
+    let txt = all_text(&h);
+    assert!(txt.contains("changed since you opened it"));
+    assert!(txt.contains("Prefers very short answers."));
+}
+
+/// ts: Delete hides a memory at once, Undo brings it back untouched, and a kept delete is sent on leaving
+#[test]
+fn delete_hides_a_memory_at_once_undo_brings_it_back_untouched_and_a_kept_delete_is_sent_on_leaving() {
+    let mut h = mount_with(make_state(make_view(vec![short_entry(), kids_entry()], vec![meals_entry()], true)), view);
+    h.click("mem-del-u-kids");
+    h.settle();
+    assert!(!all_text(&h).contains("Has two kids"));
+
+    h.click("bot-memory-undo");
+    h.settle();
+    assert!(all_text(&h).contains("Has two kids"));
+    assert!(h.state().edits.is_empty());
+
+    h.click("mem-del-u-kids");
+    h.settle();
+    assert!(!all_text(&h).contains("Has two kids"));
+    assert!(h.state().edits.is_empty());
+
+    let flushed = super::edit(&mut h, |s| s.page.flush_pending_delete().unwrap());
+    assert_eq!(flushed, BotMemoryEdit::Remove { target: BotMemoryTarget::User, entry_id: "u-kids".to_owned() });
+}
+
+/// ts: Forget all asks first, then clears both groups
+#[test]
+fn forget_all_asks_first_then_clears_both_groups() {
+    let mut h = mount_with(make_state(make_view(vec![short_entry()], vec![meals_entry()], true)), view);
+    h.click("bot-memory-forget-all");
+    h.settle();
+    let txt = all_text(&h);
+    assert!(txt.contains("Forget everything Planner remembers?"));
+    assert!(txt.contains("This can’t be undone."));
+
+    h.click("bot-memory-forget-cancel");
+    h.settle();
+    assert!(h.state().edits.is_empty());
+
+    h.click("bot-memory-forget-all");
+    h.settle();
+    h.click("bot-memory-forget-confirm");
+    h.settle();
+    assert_eq!(h.state().edits, vec![BotMemoryEdit::Clear]);
+    let after = all_text(&h);
+    assert!(after.contains("Nothing yet. Tell Planner something to remember"));
+    assert!(!after.contains("Prefers short answers."));
+}
+
+/// ts: unreadable memory shows a callout whose only action is Forget all
+#[test]
+fn unreadable_memory_shows_a_callout_whose_only_action_is_forget_all() {
+    let st = make_state(make_view(vec![], vec![], false));
+    assert_eq!(st.page.settings_summary(), "Couldn’t be read");
+    let mut h = mount_with(st, view);
+    let txt = all_text(&h);
+    assert!(txt.contains("Memory couldn’t be read"));
+    assert!(!has_role_name(&h, "list", "About you"));
+    assert!(has_role_name(&h, "button", "Forget all"));
+
+    h.click("bot-memory-forget-all");
+    h.settle();
+    h.click("bot-memory-forget-confirm");
+    h.settle();
+    assert_eq!(h.state().edits, vec![BotMemoryEdit::Clear]);
+    assert!(all_text(&h).contains("Nothing yet. Tell Planner something to remember"));
+}
+
+/// ts: a pushed memory change with a new revision refreshes the page; this Bot's same revision or another Bot's does not
+#[test]
+fn a_pushed_memory_change_with_a_new_revision_refreshes_the_page_this_bots_same_revision_or_another_bots_does_not() {
+    let v = make_view(vec![short_entry()], vec![], true);
+    let st = make_state(v.clone());
+    assert!(!st.page.should_reload_on_push("bot-2", "other"));
+    assert!(!st.page.should_reload_on_push("bot-1", &v.revision));
+    let next = make_view(vec![short_entry(), kids_entry()], vec![], true);
+    assert!(st.page.should_reload_on_push("bot-1", &next.revision));
+}

@@ -13,7 +13,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::capability::shared::{BotCapabilityCatalog, BotCustomSelection, BotFileScopeKind, BotNoticeStatus};
+use crate::capability::bindings::{
+    BindBotProviderModelInput, BoundBotCustomSelection, BoundBotProviderModel, bind_bot_provider_model,
+};
+use crate::capability::catalog_core::BotCapabilityCatalogSnapshot;
+use crate::capability::shared::{
+    BOT_FULL_ACCESS_NOTICE_VERSION, BotAccessView, BotCapabilityCatalog, BotChatAccessView, BotCustomSelection,
+    BotFileScopeKind, BotNoticeStatus, CapabilityError,
+};
+use crate::capability::store::{
+    BotCapabilityAdmitInput, BotCapabilityStore, StoreCreateBotPolicyInput, StoreCreateChatPolicyInput,
+    StoreUpdateBotPolicyInput, StoreUpdateChatPolicyInput,
+};
+use crate::capability::store_core::{
+    AssertAuthorityBindingsCurrentInput, MigrateLegacyBotsInput, StoredBotModelAuthority,
+};
 use crate::folder_grant_journal::{BotFolderGrantInput, BotFolderGrantJournal, BotFolderGrantRecord, FolderIdentity};
 use crate::lifecycle_journal::{
     BotLifecycleBeginInput, BotLifecycleKind, BotLifecycleLookup, BotLifecycleOperation, BotLifecycleStage,
@@ -92,8 +106,23 @@ pub enum BotApplicationError {
     FolderGrantReplayStale(String),
     /// `BotRuntimeInventoryLeaseInvalidError`.
     InventoryLeaseInvalid(String),
+    /// `BotIdentityRevisionConflictError` / `BotCapabilityRevisionConflictError`.
+    RevisionConflict {
+        /// The current revision string reported by the underlying store.
+        current_revision: String,
+    },
     /// Generic error.
     Other(String),
+}
+
+impl BotApplicationError {
+    /// Returns the current revision if this error is a revision conflict.
+    pub fn current_revision(&self) -> Option<&str> {
+        match self {
+            Self::RevisionConflict { current_revision } => Some(current_revision.as_str()),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for BotApplicationError {
@@ -103,6 +132,9 @@ impl std::fmt::Display for BotApplicationError {
             Self::HistoricalChatReadOnly => write!(f, "Historical Bot chats are read-only."),
             Self::PersistentChatDeletion => {
                 write!(f, "A Bot's persistent chat cannot be deleted independently. Delete the Bot instead.")
+            }
+            Self::RevisionConflict { .. } => {
+                write!(f, "This Bot changed on another surface. Refresh it and try again.")
             }
             Self::CapabilityUnavailable(m)
             | Self::AccessRequestStale(m)
@@ -329,6 +361,43 @@ pub struct AppBotBinding {
     pub extra: Option<Value>,
 }
 
+impl AppBotBinding {
+    /// Build an `AppBotBinding` from a full `BoundBotCustomSelection`, preserving exact facts in `extra`.
+    pub fn from_bound(bound: &BoundBotCustomSelection) -> Result<Self, BotApplicationError> {
+        let extra = serde_json::to_value(bound).map_err(|e| BotApplicationError::Other(e.to_string()))?;
+        Ok(Self {
+            version: bound.version as u8,
+            source_provider_id: bound.provider.source_provider_id.clone(),
+            source_model_id: bound.provider.source_model_id.clone(),
+            file_scopes: bound
+                .file_scopes
+                .iter()
+                .map(|s| AppBoundFileScope {
+                    source_id: s.source_id.clone(),
+                    option_id: s.option.id.clone(),
+                    kind: s.option.kind.as_str().to_owned(),
+                })
+                .collect(),
+            connections: bound
+                .connections
+                .iter()
+                .map(|c| AppBoundConnection { source_id: c.source_id.clone(), option_id: c.option.id.clone() })
+                .collect(),
+            extra: Some(extra),
+        })
+    }
+
+    /// Recover the full `BoundBotCustomSelection` carried in `extra`, if present.
+    pub fn to_bound(&self) -> Result<Option<BoundBotCustomSelection>, BotApplicationError> {
+        let Some(extra) = &self.extra else {
+            return Ok(None);
+        };
+        serde_json::from_value(extra.clone())
+            .map(Some)
+            .map_err(|e| BotApplicationError::Other(format!("invalid bound custom selection: {e}")))
+    }
+}
+
 /// Catalog snapshot projection used by `BotApplicationService`.
 #[derive(Debug, Clone)]
 pub struct AppCatalogSnapshot {
@@ -342,6 +411,46 @@ pub struct AppCatalogSnapshot {
     pub connections: Vec<(String, String, bool)>,
     /// Other capability resources `(option_id, kind)`.
     pub other_capabilities: Vec<(String, String)>,
+    /// Optional full capability catalog snapshot for real `BotCapabilityStore` bindings.
+    pub full_snapshot: Option<BotCapabilityCatalogSnapshot>,
+}
+
+impl AppCatalogSnapshot {
+    /// Project a real `BotCapabilityCatalogSnapshot` into `AppCatalogSnapshot`, retaining the full snapshot.
+    pub fn from_capability_snapshot(snapshot: BotCapabilityCatalogSnapshot) -> Self {
+        let providers = snapshot
+            .resources
+            .providers
+            .iter()
+            .map(|p| {
+                let models =
+                    p.models.iter().map(|m| (m.option.id.clone(), m.source_id.clone(), m.option.available)).collect();
+                (p.option.id.clone(), p.source_id.clone(), models)
+            })
+            .collect();
+        let file_scopes = snapshot
+            .resources
+            .file_scopes
+            .iter()
+            .map(|f| (f.source_id.clone(), f.option.id.clone(), f.option.kind.as_str().to_owned(), f.option.available))
+            .collect();
+        let connections = snapshot
+            .resources
+            .connections
+            .iter()
+            .map(|c| (c.source_id.clone(), c.option.id.clone(), c.option.available))
+            .collect();
+        let other_capabilities =
+            snapshot.resources.other_capabilities.iter().map(|o| (o.option.id.clone(), o.kind.clone())).collect();
+        Self {
+            catalog: snapshot.catalog.clone(),
+            providers,
+            file_scopes,
+            connections,
+            other_capabilities,
+            full_snapshot: Some(snapshot),
+        }
+    }
 }
 
 /// Inventory audit result (`auditBotInventory`).
@@ -574,6 +683,19 @@ pub trait AppCapabilityStorePort: Send + Sync {
         model_binding: Option<(&str, &str)>,
         assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
     ) -> Result<AppBotAccessView, BotApplicationError>;
+    /// Create Bot policy (snapshot-aware variant for real `BotCapabilityStore` bindings).
+    #[allow(clippy::too_many_arguments)]
+    fn create_bot_policy_with_snapshot(
+        &self,
+        bot_id: &str,
+        snapshot: &AppCatalogSnapshot,
+        access: &AppBotAccessUpdate,
+        binding: Option<&AppBotBinding>,
+        model_binding: Option<(&str, &str)>,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppBotAccessView, BotApplicationError> {
+        self.create_bot_policy(bot_id, &snapshot.catalog, access, binding, model_binding, assert_current)
+    }
     /// Update Bot policy.
     #[allow(clippy::too_many_arguments)]
     fn update_bot_policy(
@@ -587,6 +709,30 @@ pub trait AppCapabilityStorePort: Send + Sync {
         canonical_chat_id: Option<&str>,
         assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
     ) -> Result<AppBotAccessView, BotApplicationError>;
+    /// Update Bot policy (snapshot-aware variant for real `BotCapabilityStore` bindings).
+    #[allow(clippy::too_many_arguments)]
+    fn update_bot_policy_with_snapshot(
+        &self,
+        bot_id: &str,
+        expected_revision: &str,
+        snapshot: &AppCatalogSnapshot,
+        access: &AppBotAccessUpdate,
+        binding: Option<&AppBotBinding>,
+        model_binding: Option<(&str, &str)>,
+        canonical_chat_id: Option<&str>,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppBotAccessView, BotApplicationError> {
+        self.update_bot_policy(
+            bot_id,
+            expected_revision,
+            &snapshot.catalog,
+            access,
+            binding,
+            model_binding,
+            canonical_chat_id,
+            assert_current,
+        )
+    }
     /// Get chat policy.
     fn get_chat_policy(&self, chat_id: &str) -> Result<AppChatAccessView, BotApplicationError>;
     /// Create chat policy.
@@ -934,7 +1080,10 @@ impl BotApplicationService {
     fn mint_operation_id(&self) -> String {
         match &self.deps.mint_operation_id {
             Some(f) => f(),
-            None => format!("op-{}-{}", self.op_counter.fetch_add(1, Ordering::SeqCst) + 1, random_uuid_v4()),
+            None => {
+                let _ = self.op_counter.fetch_add(1, Ordering::SeqCst);
+                random_uuid_v4()
+            }
         }
     }
 
@@ -1685,10 +1834,10 @@ impl BotApplicationService {
                     &snap.catalog.revision,
                     &snap,
                 )?;
-                self.deps.capability_store.update_bot_policy(
+                self.deps.capability_store.update_bot_policy_with_snapshot(
                     &bot.id,
                     &policy.revision,
-                    &snap.catalog,
+                    &snap,
                     &AppBotAccessUpdate {
                         access_mode: "full".into(),
                         catalog_revision: snap.catalog.revision.clone(),
@@ -1989,9 +2138,9 @@ impl BotApplicationService {
                         None
                     };
                     assert_cur()?;
-                    self.deps.capability_store.create_bot_policy(
+                    self.deps.capability_store.create_bot_policy_with_snapshot(
                         &bot_id,
-                        &snap.catalog,
+                        &snap,
                         &access,
                         binding.as_ref(),
                         model_binding_owned.as_ref().map(|(p, m)| (p.as_str(), m.as_str())),
@@ -2152,10 +2301,10 @@ impl BotApplicationService {
                         g_val()?;
                     }
                     assert_cur()?;
-                    self.deps.capability_store.update_bot_policy(
+                    self.deps.capability_store.update_bot_policy_with_snapshot(
                         &input.bot_id,
                         &input.expected_revision,
-                        &snap.catalog,
+                        &snap,
                         &access,
                         binding.as_ref(),
                         model_binding_owned.as_ref().map(|(p, m)| (p.as_str(), m.as_str())),
@@ -3081,5 +3230,541 @@ impl BotApplicationService {
             return Err("This Bot's access changed. Ask for access again.".into());
         }
         Ok(policy.revision)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Real `AppCapabilityStorePort` adapter over `BotCapabilityStore`
+// ---------------------------------------------------------------------------
+
+fn map_capability_error(error: CapabilityError) -> BotApplicationError {
+    match error {
+        CapabilityError::Unavailable(msg) | CapabilityError::CommitUncertain(msg) => {
+            BotApplicationError::CapabilityUnavailable(msg)
+        }
+        CapabilityError::RevisionConflict(current_revision) | CapabilityError::CatalogConflict(current_revision) => {
+            BotApplicationError::RevisionConflict { current_revision }
+        }
+        other => BotApplicationError::Other(other.to_string()),
+    }
+}
+
+fn project_bot_access_view(view: BotAccessView) -> AppBotAccessView {
+    AppBotAccessView {
+        bot_id: view.bot_id,
+        access_mode: view.access_mode,
+        revision: view.revision,
+        policy_epoch: view.policy_epoch,
+        summary: view.summary,
+        custom: view.custom,
+    }
+}
+
+fn project_chat_access_view(view: BotChatAccessView) -> AppChatAccessView {
+    AppChatAccessView {
+        bot_id: view.bot_id,
+        chat_id: view.chat_id,
+        mode: view.mode,
+        revision: view.revision,
+        bot_policy_revision: view.bot_policy_revision,
+        summary: view.summary,
+        custom: view.custom,
+    }
+}
+
+fn project_model_authority(authority: StoredBotModelAuthority) -> AppModelAuthority {
+    AppModelAuthority {
+        selection_provider_id: authority.selection.provider_id,
+        selection_model_id: authority.selection.model_id,
+        source_provider_id: authority.binding.source_provider_id,
+        source_model_id: authority.binding.source_model_id,
+    }
+}
+
+fn serialize_bot_access_update(access: &AppBotAccessUpdate) -> Result<Value, BotApplicationError> {
+    let mut map = serde_json::Map::new();
+    map.insert("accessMode".into(), Value::String(access.access_mode.clone()));
+    map.insert("catalogRevision".into(), Value::String(access.catalog_revision.clone()));
+    if access.access_mode == "full" {
+        if let Some(confirmed) = access.confirmed_foreground {
+            map.insert("confirmedForeground".into(), Value::Bool(confirmed));
+        }
+        if let Some(web_search) = access.web_search_enabled {
+            map.insert("webSearchEnabled".into(), Value::Bool(web_search));
+        }
+        if let Some(provider_id) = &access.provider_id {
+            map.insert("providerId".into(), Value::String(provider_id.clone()));
+        }
+        if let Some(model_id) = &access.model_id {
+            map.insert("modelId".into(), Value::String(model_id.clone()));
+        }
+    } else if let Some(custom) = &access.custom {
+        map.insert(
+            "custom".into(),
+            serde_json::to_value(custom).map_err(|e| BotApplicationError::Other(e.to_string()))?,
+        );
+    }
+    if let Some((provider_id, model_id)) = &access.vision_model {
+        map.insert("visionModel".into(), serde_json::json!({ "providerId": provider_id, "modelId": model_id }));
+    }
+    Ok(Value::Object(map))
+}
+
+fn serialize_chat_access_update(access: &AppChatAccessUpdate) -> Result<Value, BotApplicationError> {
+    let mut map = serde_json::Map::new();
+    map.insert("mode".into(), Value::String(access.mode.clone()));
+    map.insert("catalogRevision".into(), Value::String(access.catalog_revision.clone()));
+    map.insert("expectedBotPolicyRevision".into(), Value::String(access.expected_bot_policy_revision.clone()));
+    if let Some(custom) = &access.custom {
+        map.insert(
+            "custom".into(),
+            serde_json::to_value(custom).map_err(|e| BotApplicationError::Other(e.to_string()))?,
+        );
+    }
+    Ok(Value::Object(map))
+}
+
+fn resolve_provider_model_binding(
+    access: &AppBotAccessUpdate,
+    snapshot: Option<&BotCapabilityCatalogSnapshot>,
+) -> Result<Option<BoundBotProviderModel>, BotApplicationError> {
+    if access.access_mode != "full" {
+        return Ok(None);
+    }
+    let (Some(provider_id), Some(model_id)) = (access.provider_id.as_deref(), access.model_id.as_deref()) else {
+        return Ok(None);
+    };
+    let Some(full_snapshot) = snapshot else {
+        return Err(BotApplicationError::CapabilityUnavailable(
+            "Bot capability catalog snapshot is required to bind a provider model.".into(),
+        ));
+    };
+    bind_bot_provider_model(&BindBotProviderModelInput {
+        provider_id,
+        model_id,
+        catalog_revision: &access.catalog_revision,
+        snapshot: full_snapshot,
+        require_images: None,
+    })
+    .map(Some)
+    .map_err(map_capability_error)
+}
+
+fn resolve_vision_model_binding(
+    access: &AppBotAccessUpdate,
+    snapshot: Option<&BotCapabilityCatalogSnapshot>,
+) -> Result<Option<BoundBotProviderModel>, BotApplicationError> {
+    let Some((provider_id, model_id)) = &access.vision_model else {
+        return Ok(None);
+    };
+    let Some(full_snapshot) = snapshot else {
+        return Err(BotApplicationError::CapabilityUnavailable(
+            "Bot capability catalog snapshot is required to bind a companion vision model.".into(),
+        ));
+    };
+    bind_bot_provider_model(&BindBotProviderModelInput {
+        provider_id,
+        model_id,
+        catalog_revision: &access.catalog_revision,
+        snapshot: full_snapshot,
+        require_images: Some(true),
+    })
+    .map(Some)
+    .map_err(map_capability_error)
+}
+
+/// Real `AppCapabilityStorePort` adapter backed by a durable `BotCapabilityStore`.
+#[derive(Clone)]
+pub struct BotCapabilityStoreAppPort {
+    store: Arc<BotCapabilityStore>,
+}
+
+impl BotCapabilityStoreAppPort {
+    /// Wrap a durable `BotCapabilityStore` as an `AppCapabilityStorePort`.
+    pub fn new(store: Arc<BotCapabilityStore>) -> Self {
+        Self { store }
+    }
+
+    /// Borrow the underlying `BotCapabilityStore`.
+    pub fn store(&self) -> &Arc<BotCapabilityStore> {
+        &self.store
+    }
+}
+
+/// The caller's fence, run inside a store commit. The store only knows its own error type, so the
+/// fence's typed refusal (a lost inventory lease is retried, a stale request is not) is kept here.
+struct TypedFence<'a> {
+    check: &'a dyn Fn() -> Result<(), BotApplicationError>,
+    refused: std::cell::RefCell<Option<BotApplicationError>>,
+}
+
+impl<'a> TypedFence<'a> {
+    fn new(check: &'a dyn Fn() -> Result<(), BotApplicationError>) -> Self {
+        Self { check, refused: std::cell::RefCell::new(None) }
+    }
+
+    fn check(&self) -> Result<(), CapabilityError> {
+        (self.check)().map_err(|error| {
+            let message = error.to_string();
+            self.refused.replace(Some(error));
+            CapabilityError::Message(message)
+        })
+    }
+
+    /// The fence's own refusal when it made the store stop, or the store's error.
+    fn error(&self, error: CapabilityError) -> BotApplicationError {
+        match self.refused.take() {
+            Some(refused) if !matches!(error, CapabilityError::CommitUncertain(_)) => refused,
+            _ => map_capability_error(error),
+        }
+    }
+}
+
+impl AppCapabilityStorePort for BotCapabilityStoreAppPort {
+    fn initialize(&self) -> Result<(), BotApplicationError> {
+        self.store.initialize().map_err(map_capability_error)
+    }
+
+    fn notice_status(&self, audience_id: &str) -> Result<BotNoticeStatus, BotApplicationError> {
+        self.store.notice_status(audience_id).map_err(map_capability_error)
+    }
+
+    fn acknowledge_notice(&self, audience_id: &str, decision: &str) -> Result<BotNoticeStatus, BotApplicationError> {
+        let ack = serde_json::json!({
+            "version": BOT_FULL_ACCESS_NOTICE_VERSION,
+            "decision": decision,
+        });
+        self.store
+            .acknowledge_notice(audience_id, &ack, None, decision == "keep_review_first")
+            .map_err(map_capability_error)
+    }
+
+    fn revoke_notice_audience(&self, audience_id: &str) -> Result<bool, BotApplicationError> {
+        self.store.revoke_notice_audience(audience_id).map_err(map_capability_error)
+    }
+
+    fn audit_bot_inventory(&self, bot_ids: &[String]) -> Result<AppInventoryAudit, BotApplicationError> {
+        let audit = self.store.audit_bot_inventory(bot_ids).map_err(map_capability_error)?;
+        Ok(AppInventoryAudit {
+            complete: audit.complete,
+            missing_bot_ids: audit.missing_bot_ids,
+            orphaned_bot_ids: audit.orphaned_bot_ids,
+        })
+    }
+
+    fn migrate_legacy_bots_to_full(
+        &self,
+        bot_ids: &[String],
+        chats: &[(String, String)],
+        catalog_revision: &str,
+    ) -> Result<(), BotApplicationError> {
+        self.store
+            .migrate_legacy_bots_to_full(&MigrateLegacyBotsInput {
+                bot_ids,
+                archived_bot_ids: None,
+                chats: Some(chats),
+                catalog_revision,
+                confirmed_explicit_full: true,
+            })
+            .map(|_| ())
+            .map_err(map_capability_error)
+    }
+
+    fn get_bot_policy(&self, bot_id: &str) -> Result<AppBotAccessView, BotApplicationError> {
+        self.store.get_bot_policy(bot_id).map(project_bot_access_view).map_err(map_capability_error)
+    }
+
+    fn get_bot_web_search_enabled(&self, bot_id: &str) -> Result<bool, BotApplicationError> {
+        self.store.get_bot_web_search_enabled(bot_id).map_err(map_capability_error)
+    }
+
+    fn assert_bot_authority_matches_identity(&self, bot_id: &str, archived: bool) -> Result<(), BotApplicationError> {
+        self.store.assert_bot_authority_matches_identity(bot_id, archived).map_err(map_capability_error)
+    }
+
+    fn delete_bot_authority(&self, bot_id: &str) -> Result<bool, BotApplicationError> {
+        self.store.delete_bot_authority(bot_id).map_err(map_capability_error)
+    }
+
+    fn get_bot_binding(&self, bot_id: &str) -> Result<Option<AppBotBinding>, BotApplicationError> {
+        match self.store.get_bot_binding(bot_id).map_err(map_capability_error)? {
+            Some(bound) => AppBotBinding::from_bound(&bound).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn get_bot_model_authority(&self, bot_id: &str) -> Result<Option<AppModelAuthority>, BotApplicationError> {
+        self.store
+            .get_bot_model_authority(bot_id)
+            .map(|opt| opt.map(project_model_authority))
+            .map_err(map_capability_error)
+    }
+
+    fn get_bot_vision_model_authority(&self, bot_id: &str) -> Result<Option<AppModelAuthority>, BotApplicationError> {
+        self.store
+            .get_bot_vision_model_authority(bot_id)
+            .map(|opt| opt.map(project_model_authority))
+            .map_err(map_capability_error)
+    }
+
+    fn assert_authority_bindings_current(
+        &self,
+        bot_id: &str,
+        snapshot: &AppCatalogSnapshot,
+    ) -> Result<(), BotApplicationError> {
+        let Some(full_snapshot) = snapshot.full_snapshot.as_ref() else {
+            return Err(BotApplicationError::CapabilityUnavailable(
+                "Bot capability catalog snapshot is required to verify bindings.".into(),
+            ));
+        };
+        self.store
+            .assert_authority_bindings_current(&AssertAuthorityBindingsCurrentInput {
+                bot_id,
+                chat_id: None,
+                snapshot: full_snapshot,
+                skills_enabled: None,
+                routine_model_grant: None,
+            })
+            .map(|_| ())
+            .map_err(map_capability_error)
+    }
+
+    fn admit(
+        &self,
+        audience_id: &str,
+        bot_id: &str,
+        chat_id: Option<&str>,
+        snapshot: &AppCatalogSnapshot,
+    ) -> Result<Box<dyn FnOnce()>, BotApplicationError> {
+        let admission = self
+            .store
+            .admit(&BotCapabilityAdmitInput {
+                audience_id,
+                bot_id,
+                chat_id,
+                snapshot: snapshot.full_snapshot.as_ref(),
+                skills_enabled: None,
+                routine_model_grant: None,
+            })
+            .map_err(map_capability_error)?;
+        Ok(Box::new(move || {
+            admission.lease.release();
+        }))
+    }
+
+    fn create_bot_policy(
+        &self,
+        bot_id: &str,
+        catalog: &BotCapabilityCatalog,
+        access: &AppBotAccessUpdate,
+        binding: Option<&AppBotBinding>,
+        _model_binding: Option<(&str, &str)>,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppBotAccessView, BotApplicationError> {
+        let access_json = serialize_bot_access_update(access)?;
+        let bound = match binding {
+            Some(b) => b.to_bound()?,
+            None => None,
+        };
+        // No snapshot here: a chosen model cannot be bound, so it is refused instead of dropped.
+        let provider_binding = resolve_provider_model_binding(access, None)?;
+        let vision_binding = resolve_vision_model_binding(access, None)?;
+        let typed = TypedFence::new(assert_current);
+        let fence = || typed.check();
+        self.store
+            .create_bot_policy(&StoreCreateBotPolicyInput {
+                bot_id,
+                catalog,
+                access: &access_json,
+                binding: bound.as_ref(),
+                model_binding: provider_binding.as_ref(),
+                vision_model_binding: vision_binding.as_ref(),
+                assert_current: Some(&fence),
+            })
+            .map(project_bot_access_view)
+            .map_err(|e| typed.error(e))
+    }
+
+    fn create_bot_policy_with_snapshot(
+        &self,
+        bot_id: &str,
+        snapshot: &AppCatalogSnapshot,
+        access: &AppBotAccessUpdate,
+        binding: Option<&AppBotBinding>,
+        _model_binding: Option<(&str, &str)>,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppBotAccessView, BotApplicationError> {
+        let access_json = serialize_bot_access_update(access)?;
+        let bound = match binding {
+            Some(b) => b.to_bound()?,
+            None => None,
+        };
+        let provider_binding = resolve_provider_model_binding(access, snapshot.full_snapshot.as_ref())?;
+        let vision_binding = resolve_vision_model_binding(access, snapshot.full_snapshot.as_ref())?;
+        let typed = TypedFence::new(assert_current);
+        let fence = || typed.check();
+        self.store
+            .create_bot_policy(&StoreCreateBotPolicyInput {
+                bot_id,
+                catalog: &snapshot.catalog,
+                access: &access_json,
+                binding: bound.as_ref(),
+                model_binding: provider_binding.as_ref(),
+                vision_model_binding: vision_binding.as_ref(),
+                assert_current: Some(&fence),
+            })
+            .map(project_bot_access_view)
+            .map_err(|e| typed.error(e))
+    }
+
+    fn update_bot_policy(
+        &self,
+        bot_id: &str,
+        expected_revision: &str,
+        catalog: &BotCapabilityCatalog,
+        access: &AppBotAccessUpdate,
+        binding: Option<&AppBotBinding>,
+        _model_binding: Option<(&str, &str)>,
+        canonical_chat_id: Option<&str>,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppBotAccessView, BotApplicationError> {
+        let access_json = serialize_bot_access_update(access)?;
+        let bound = match binding {
+            Some(b) => b.to_bound()?,
+            None => None,
+        };
+        // No snapshot here: a chosen model cannot be bound, so it is refused instead of dropped.
+        let provider_binding = resolve_provider_model_binding(access, None)?;
+        let vision_binding = resolve_vision_model_binding(access, None)?;
+        let typed = TypedFence::new(assert_current);
+        let fence = || typed.check();
+        self.store
+            .update_bot_policy(&StoreUpdateBotPolicyInput {
+                bot_id,
+                expected_revision,
+                catalog,
+                access: &access_json,
+                binding: bound.as_ref(),
+                model_binding: provider_binding.as_ref(),
+                vision_model_binding: vision_binding.as_ref(),
+                canonical_chat_id,
+                assert_current: Some(&fence),
+            })
+            .map(project_bot_access_view)
+            .map_err(|e| typed.error(e))
+    }
+
+    fn update_bot_policy_with_snapshot(
+        &self,
+        bot_id: &str,
+        expected_revision: &str,
+        snapshot: &AppCatalogSnapshot,
+        access: &AppBotAccessUpdate,
+        binding: Option<&AppBotBinding>,
+        _model_binding: Option<(&str, &str)>,
+        canonical_chat_id: Option<&str>,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppBotAccessView, BotApplicationError> {
+        let access_json = serialize_bot_access_update(access)?;
+        let bound = match binding {
+            Some(b) => b.to_bound()?,
+            None => None,
+        };
+        let provider_binding = resolve_provider_model_binding(access, snapshot.full_snapshot.as_ref())?;
+        let vision_binding = resolve_vision_model_binding(access, snapshot.full_snapshot.as_ref())?;
+        let typed = TypedFence::new(assert_current);
+        let fence = || typed.check();
+        self.store
+            .update_bot_policy(&StoreUpdateBotPolicyInput {
+                bot_id,
+                expected_revision,
+                catalog: &snapshot.catalog,
+                access: &access_json,
+                binding: bound.as_ref(),
+                model_binding: provider_binding.as_ref(),
+                vision_model_binding: vision_binding.as_ref(),
+                canonical_chat_id,
+                assert_current: Some(&fence),
+            })
+            .map(project_bot_access_view)
+            .map_err(|e| typed.error(e))
+    }
+
+    fn get_chat_policy(&self, chat_id: &str) -> Result<AppChatAccessView, BotApplicationError> {
+        self.store.get_chat_policy(chat_id).map(project_chat_access_view).map_err(map_capability_error)
+    }
+
+    fn create_chat_policy(
+        &self,
+        chat_id: &str,
+        bot_id: &str,
+        expected_bot_policy_revision: &str,
+        catalog: &BotCapabilityCatalog,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppChatAccessView, BotApplicationError> {
+        let typed = TypedFence::new(assert_current);
+        let fence = || typed.check();
+        self.store
+            .create_chat_policy(&StoreCreateChatPolicyInput {
+                chat_id,
+                bot_id,
+                expected_bot_policy_revision,
+                catalog,
+                custom: None,
+                assert_current: Some(&fence),
+            })
+            .map(project_chat_access_view)
+            .map_err(|e| typed.error(e))
+    }
+
+    fn update_chat_policy(
+        &self,
+        chat_id: &str,
+        expected_revision: &str,
+        catalog: &BotCapabilityCatalog,
+        access: &AppChatAccessUpdate,
+        assert_current: &dyn Fn() -> Result<(), BotApplicationError>,
+    ) -> Result<AppChatAccessView, BotApplicationError> {
+        let access_json = serialize_chat_access_update(access)?;
+        let typed = TypedFence::new(assert_current);
+        let fence = || typed.check();
+        self.store
+            .update_chat_policy(&StoreUpdateChatPolicyInput {
+                chat_id,
+                expected_revision,
+                catalog,
+                access: &access_json,
+                assert_current: Some(&fence),
+            })
+            .map(project_chat_access_view)
+            .map_err(|e| typed.error(e))
+    }
+
+    fn copy_chat_policy(
+        &self,
+        source_chat_id: &str,
+        target_chat_id: &str,
+        bot_id: &str,
+    ) -> Result<AppChatAccessView, BotApplicationError> {
+        self.store
+            .copy_chat_policy(source_chat_id, target_chat_id, bot_id)
+            .map(project_chat_access_view)
+            .map_err(map_capability_error)
+    }
+
+    fn delete_chat_policy(&self, chat_id: &str, bot_id: &str) -> Result<bool, BotApplicationError> {
+        self.store.delete_chat_policy(chat_id, bot_id).map_err(map_capability_error)
+    }
+
+    fn rollback_uncommitted_bot_policy(&self, bot_id: &str) -> Result<bool, BotApplicationError> {
+        self.store.rollback_uncommitted_bot_policy(bot_id, false).map_err(map_capability_error)
+    }
+
+    fn invalidate_bot_authority(&self, bot_id: &str) {
+        drop(self.store.invalidate_bot_authority(bot_id));
+    }
+
+    fn invalidate_chat_authority(&self, bot_id: &str, chat_id: &str) {
+        drop(self.store.invalidate_chat_authority(bot_id, chat_id));
     }
 }

@@ -42,6 +42,24 @@ impl OnboardingHost for App {
     fn onboarding_look(&self) -> aiden_feature_onboarding::Look {
         aiden_feature_onboarding::Look::applied(&self.applied, self.applied.reduce_motion)
     }
+    fn feature_capabilities(&self) -> Option<aiden_feature_onboarding::provider::FeatureCapabilities> {
+        let platform = match self.env.platform {
+            aiden_core::Platform::MacOs => "darwin",
+            aiden_core::Platform::Linux => "linux",
+            aiden_core::Platform::Other => std::env::consts::OS,
+        };
+        let arch = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86_64" => "x64",
+            other => other,
+        };
+        let host_caps = aiden_profile::host_platform_capabilities(platform, arch);
+        Some(aiden_feature_onboarding::provider::FeatureCapabilities {
+            design_mode: Some(false),
+            design_live: Some(false),
+            ..aiden_feature_onboarding::provider::FeatureCapabilities::from_host_capabilities(&host_caps)
+        })
+    }
     fn viewport(&self) -> (f32, f32) {
         App::viewport(self)
     }

@@ -9,6 +9,7 @@ use aiden_generation_core::timeline::parse_generation_timeline_value;
 use aiden_json::{Object, Value};
 
 use crate::agent_slider::{AgentSlider, parse_agent_slider};
+use crate::bot::{LIVE_VOICE_CONTRACT_REVISION, MOBILE_SIMULATORS_CONTRACT_REVISION, VOICE_INPUT_CONTRACT_REVISION};
 use crate::dto::{ChatProjection, parse_chat_projection_labelled};
 use crate::error::{ProtoError, fail};
 use crate::limits::{
@@ -18,8 +19,8 @@ use crate::limits::{
     AGENT_WORKFLOWS_CONTRACT_REVISION, AGENT_WORKTREES_CONTRACT_REVISION, ATTACHMENT_NAME_HEADER,
     BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION, BACKGROUND_JOBS_CONTRACT_REVISION,
     BROWSER_RECORDINGS_CONTRACT_REVISION, CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION, NEW_WORKTREE_CONTRACT_REVISION,
-    PAIRING_REQUESTS_CONTRACT_REVISION, PHONE_RUN_CONTRACT_REVISION, RAW_UPLOADS_CONTRACT_REVISION,
-    STOPPED_BY_USER_CONTRACT_REVISION, STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION,
+    PAIRING_REQUESTS_CONTRACT_REVISION, PHONE_DIRECTION_CONTRACT_REVISION, PHONE_RUN_CONTRACT_REVISION,
+    RAW_UPLOADS_CONTRACT_REVISION, STOPPED_BY_USER_CONTRACT_REVISION, STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION,
 };
 use crate::sse::{StreamEvent, assert_ordered_events, parse_stream_event, safe_integer};
 use crate::time::parse_rfc3339;
@@ -139,6 +140,14 @@ pub struct FixtureSections {
     pub browser_recordings: Option<BrowserRecordingsFixture>,
     /// `agentSlider`.
     pub agent_slider: Option<AgentSliderFixture>,
+    /// `mobileSimulators` (revision 26).
+    pub mobile_simulators: Option<Value>,
+    /// `voiceInput` (revision 60).
+    pub voice_input: Option<Value>,
+    /// `phoneDirection` (revision 71).
+    pub phone_direction: Option<Value>,
+    /// `liveVoice` (revision 72).
+    pub live_voice: Option<Value>,
     /// `chatNewWorktree` (revision 53).
     pub chat_new_worktree: Option<crate::fork::NewWorktreeFixture>,
     /// `continueInNewChat` (revision 64).
@@ -193,42 +202,6 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
     };
     let revision = contract_revision(fixture)?;
     let mut sections = FixtureSections::default();
-    if let Some(value) = section(fixture, "browserRecordings") {
-        if revision < BROWSER_RECORDINGS_CONTRACT_REVISION {
-            return fail(format!(
-                "Browser recording fixtures require contract revision {BROWSER_RECORDINGS_CONTRACT_REVISION}."
-            ));
-        }
-        sections.browser_recordings = Some(parse_browser_recordings_fixture(value)?);
-    }
-    if let Some(value) = section(fixture, "rawUploads") {
-        if revision < RAW_UPLOADS_CONTRACT_REVISION {
-            return fail(format!("Raw upload fixtures require contract revision {RAW_UPLOADS_CONTRACT_REVISION}."));
-        }
-        sections.raw_uploads = Some(parse_raw_uploads_fixture(value)?);
-    }
-    if let Some(value) = section(fixture, "stoppedSteps") {
-        if revision < STOPPED_BY_USER_CONTRACT_REVISION {
-            return fail(format!(
-                "Stopped step fixtures require contract revision {STOPPED_BY_USER_CONTRACT_REVISION}."
-            ));
-        }
-        sections.stopped_steps = Some(parse_stopped_steps_fixture(value)?);
-    }
-    if let Some(value) = section(fixture, "streamRecovery") {
-        if revision < STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION {
-            return fail(format!(
-                "Stream recovery fixtures require contract revision {STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION}."
-            ));
-        }
-        sections.stream_recovery = Some(parse_stream_recovery_fixture(value)?);
-    }
-    if let Some(value) = section(fixture, "agentSlider") {
-        if revision < AGENT_SLIDER_CONTRACT_REVISION {
-            return fail(format!("Agent Slider fixtures require contract revision {AGENT_SLIDER_CONTRACT_REVISION}."));
-        }
-        sections.agent_slider = Some(parse_agent_slider_fixture(value)?);
-    }
     // Revision 19: host health, the host feed, run streams, the messages window and run control
     // share this fixture; below 19 they are simply absent.
     if revision >= 19 {
@@ -258,6 +231,12 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
             crate::contract::parse_error_envelope(Some(value), "Fixture run control error")?;
         }
     }
+    if let Some(value) = section(fixture, "pairingRequests") {
+        if revision < PAIRING_REQUESTS_CONTRACT_REVISION {
+            return fail("Pairing request fixtures require contract revision 20.");
+        }
+        sections.pairing_requests = Some(crate::pairing_requests_fixture::parse_pairing_requests_fixture(value)?);
+    }
     if let Some(value) = section(fixture, "phoneRunEvents") {
         if revision < PHONE_RUN_CONTRACT_REVISION {
             return fail("Phone run fixtures require contract revision 24.");
@@ -269,11 +248,21 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
         )?;
         sections.phone_run_events = Some(value.clone());
     }
-    if let Some(value) = section(fixture, "pairingRequests") {
-        if revision < PAIRING_REQUESTS_CONTRACT_REVISION {
-            return fail("Pairing request fixtures require contract revision 20.");
+    if let Some(value) = section(fixture, "mobileSimulators") {
+        if revision < MOBILE_SIMULATORS_CONTRACT_REVISION {
+            return fail(format!(
+                "Mobile simulator fixtures require contract revision {MOBILE_SIMULATORS_CONTRACT_REVISION}."
+            ));
         }
-        sections.pairing_requests = Some(crate::pairing_requests_fixture::parse_pairing_requests_fixture(value)?);
+        sections.mobile_simulators = Some(crate::mobile_simulators::parse_mobile_simulators_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "browserRecordings") {
+        if revision < BROWSER_RECORDINGS_CONTRACT_REVISION {
+            return fail(format!(
+                "Browser recording fixtures require contract revision {BROWSER_RECORDINGS_CONTRACT_REVISION}."
+            ));
+        }
+        sections.browser_recordings = Some(parse_browser_recordings_fixture(value)?);
     }
     if let Some(value) = section(fixture, "backgroundJobs") {
         if revision < BACKGROUND_JOBS_CONTRACT_REVISION {
@@ -283,14 +272,11 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
         }
         sections.background_jobs = Some(crate::background_jobs::parse_background_jobs_fixture(value)?);
     }
-    if let Some(value) = section(fixture, "backgroundJobsChatSettled") {
-        if revision < BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION {
-            return fail(format!(
-                "Chat-settled background job fixtures require contract revision {BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION}."
-            ));
+    if let Some(value) = section(fixture, "rawUploads") {
+        if revision < RAW_UPLOADS_CONTRACT_REVISION {
+            return fail(format!("Raw upload fixtures require contract revision {RAW_UPLOADS_CONTRACT_REVISION}."));
         }
-        sections.background_jobs_chat_settled =
-            Some(crate::background_jobs::parse_background_jobs_chat_settled_fixture(value)?);
+        sections.raw_uploads = Some(parse_raw_uploads_fixture(value)?);
     }
     if let Some(value) = section(fixture, "chatNewWorktree") {
         if revision < NEW_WORKTREE_CONTRACT_REVISION {
@@ -305,6 +291,34 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
             ));
         }
         sections.continue_in_new_chat = Some(crate::fork::parse_continue_in_new_chat_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "streamRecovery") {
+        if revision < STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION {
+            return fail(format!(
+                "Stream recovery fixtures require contract revision {STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION}."
+            ));
+        }
+        sections.stream_recovery = Some(parse_stream_recovery_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "agentSlider") {
+        if revision < AGENT_SLIDER_CONTRACT_REVISION {
+            return fail(format!("Agent Slider fixtures require contract revision {AGENT_SLIDER_CONTRACT_REVISION}."));
+        }
+        sections.agent_slider = Some(parse_agent_slider_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "phoneDirection") {
+        if revision < PHONE_DIRECTION_CONTRACT_REVISION {
+            return fail(format!(
+                "Phone direction fixtures require contract revision {PHONE_DIRECTION_CONTRACT_REVISION}."
+            ));
+        }
+        sections.phone_direction = Some(crate::phone_direction::parse_phone_direction_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "liveVoice") {
+        if revision < LIVE_VOICE_CONTRACT_REVISION {
+            return fail(format!("Live voice fixtures require contract revision {LIVE_VOICE_CONTRACT_REVISION}."));
+        }
+        sections.live_voice = Some(crate::live_voice::parse_live_voice_fixture(value)?);
     }
     if let Some(value) = section(fixture, "agentRoster") {
         let roster = crate::agent_roster::parse_chat_agent_roster(Some(value), "Fixture chat agent roster")?;
@@ -396,6 +410,29 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
             ));
         }
         sections.agent_workflow_resume = Some(crate::agent_roster::parse_agent_workflow_resume_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "voiceInput") {
+        if revision < VOICE_INPUT_CONTRACT_REVISION {
+            return fail(format!("Voice input fixtures require contract revision {VOICE_INPUT_CONTRACT_REVISION}."));
+        }
+        sections.voice_input = Some(crate::voice_input::parse_voice_input_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "stoppedSteps") {
+        if revision < STOPPED_BY_USER_CONTRACT_REVISION {
+            return fail(format!(
+                "Stopped step fixtures require contract revision {STOPPED_BY_USER_CONTRACT_REVISION}."
+            ));
+        }
+        sections.stopped_steps = Some(parse_stopped_steps_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "backgroundJobsChatSettled") {
+        if revision < BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION {
+            return fail(format!(
+                "Chat-settled background job fixtures require contract revision {BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION}."
+            ));
+        }
+        sections.background_jobs_chat_settled =
+            Some(crate::background_jobs::parse_background_jobs_chat_settled_fixture(value)?);
     }
     Ok(sections)
 }

@@ -1,0 +1,153 @@
+//! The routine executor's [`BotRoutineExecutorPorts`] on the real [`BotSessionService`]
+//! (`createBotRoutineExecutor`'s `runtime` in `main/services/scheduled-bot-routines.ts`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use aiden_bots::capability::abort::BotAbortSignal;
+use aiden_bots::open_work::{BotRoutineInputOrigin as IssuedOrigin, issue_bot_routine_input_origin};
+use aiden_bots::scheduled_routines::{
+    BotRoutineExecutorPorts, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
+    BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState,
+};
+use tokio::runtime::Handle;
+
+use crate::bot_message_sessions::block_on_handle;
+use crate::bot_session_service::{BotReplyOutcome, BotSendInput, BotSessionService, BotSessionState};
+use crate::error::BotSignal;
+
+/// How often a blocked reply wait looks at the routine's own abort signal.
+const ABORT_POLL: Duration = Duration::from_millis(20);
+
+/// What a routine needs that the session service does not own. Each one left out keeps the refusal a
+/// host that can't tell must give.
+#[derive(Clone, Default)]
+#[allow(clippy::type_complexity)]
+pub struct BotRoutineSessionHooks {
+    /// Whether the Bot's wake-up generation still matches (`botStore.wakeUpGeneration`).
+    pub wake_up_allowed: Option<Arc<dyn Fn(&str, Option<&str>, &BotAbortSignal) -> Result<bool, String> + Send + Sync>>,
+    /// The routine's saved notes.
+    pub routine_notes: Option<Arc<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync>>,
+    /// Take the watchdog's stall flag for this Bot.
+    pub consume_stall: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// Why spending ended this request, if it did.
+    pub spending_stop: Option<Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>>,
+}
+
+/// [`BotRoutineExecutorPorts`] over [`BotSessionService`].
+#[derive(Clone)]
+pub struct BotSessionServiceRoutinePorts {
+    service: BotSessionService,
+    handle: Handle,
+    hooks: BotRoutineSessionHooks,
+}
+
+impl BotSessionServiceRoutinePorts {
+    /// Wrap the service and the tokio [`Handle`] its work runs on.
+    pub fn new(service: BotSessionService, handle: Handle, hooks: BotRoutineSessionHooks) -> Self {
+        Self { service, handle, hooks }
+    }
+}
+
+impl BotRoutineExecutorPorts for BotSessionServiceRoutinePorts {
+    fn state(&self, bot_id: &str) -> Result<RoutineSessionState, String> {
+        let (service, bot_id) = (self.service.clone(), bot_id.to_owned());
+        let state = block_on_handle(&self.handle, async move { service.state(&bot_id).await })?;
+        Ok(match state {
+            // A model that cannot be used now is refused by the send, which says why.
+            BotSessionState::Idle | BotSessionState::ModelError { .. } => RoutineSessionState::Idle,
+            BotSessionState::NeedsModel => RoutineSessionState::NeedsModel,
+            BotSessionState::Running { .. } => RoutineSessionState::Running,
+            BotSessionState::Interrupted { submission_id } => RoutineSessionState::Interrupted { submission_id },
+            BotSessionState::Paused { since, by, interrupted } => {
+                RoutineSessionState::Paused { since, by, interrupted }
+            }
+        })
+    }
+
+    fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
+        let (service, bot_id, request_id) = (self.service.clone(), bot_id.to_owned(), request_id.to_owned());
+        block_on_handle(&self.handle, async move { service.submission_for_request(&bot_id, &request_id).await })
+    }
+
+    fn send(&self, bot_id: &str, request: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+        let mut input = BotSendInput::new(request.text);
+        input.request_id = Some(request.request_id);
+        input.if_not_interrupted = request.if_not_interrupted;
+        input.routine_label = request.label;
+        // The executor is the host: it built this origin from the stored routine.
+        input.routine_origin = request.routine_origin.map(|origin| {
+            issue_bot_routine_input_origin(IssuedOrigin {
+                version: u32::from(origin.version),
+                bot_id: origin.bot_id,
+                routine_id: origin.routine_id,
+                run_id: origin.run_id,
+                kind: origin.kind,
+            })
+        });
+        let (service, bot_id) = (self.service.clone(), bot_id.to_owned());
+        let sent = block_on_handle(&self.handle, async move { service.try_send(&bot_id, input).await });
+        sent.map(|sent| BotRoutineSendResult { submission_id: sent.submission_id, deduped: sent.deduped }).map_err(
+            |error| BotRoutineSendError {
+                message: error.message,
+                reason: error.reason.map(|reason| reason.as_str().to_owned()),
+                authority: error.authority,
+            },
+        )
+    }
+
+    fn await_reply(
+        &self,
+        bot_id: &str,
+        submission_id: &str,
+        signal: &BotAbortSignal,
+    ) -> Result<BotRoutineSubmissionOutcome, String> {
+        let (service, bot_id, submission_id) = (self.service.clone(), bot_id.to_owned(), submission_id.to_owned());
+        let routine = signal.clone();
+        let outcome = block_on_handle(&self.handle, async move {
+            let waiting = BotSignal::new();
+            let cancelled = async {
+                while !routine.aborted() {
+                    tokio::time::sleep(ABORT_POLL).await;
+                }
+            };
+            tokio::select! {
+                outcome = service.reply_outcome(&bot_id, &submission_id, waiting) => outcome,
+                () = cancelled => Err("Routine was cancelled.".to_owned()),
+            }
+        })?;
+        Ok(match outcome {
+            BotReplyOutcome::Completed { text } => BotRoutineSubmissionOutcome::Completed { text },
+            BotReplyOutcome::Failed { error, reason, detail } => {
+                BotRoutineSubmissionOutcome::Failed { error, reason, detail }
+            }
+            BotReplyOutcome::Interrupted { settled } => BotRoutineSubmissionOutcome::Interrupted { settled },
+        })
+    }
+
+    fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
+        let (service, bot_id, submission_id) = (self.service.clone(), bot_id.to_owned(), submission_id.to_owned());
+        block_on_handle(&self.handle, async move { service.mark_silent(&bot_id, &submission_id).await })
+    }
+
+    fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
+        let (service, bot_id, request_id) = (self.service.clone(), bot_id.to_owned(), request_id.to_owned());
+        Ok(block_on_handle(&self.handle, async move { service.can_retry_routine_request(&bot_id, &request_id).await }))
+    }
+
+    fn routine_notes(&self, bot_id: &str, routine_id: &str) -> Result<String, String> {
+        self.hooks.routine_notes.as_ref().map_or_else(|| Ok(String::new()), |notes| notes(bot_id, routine_id))
+    }
+
+    fn wake_up_allowed(&self, bot_id: &str, generation: Option<&str>, signal: &BotAbortSignal) -> Result<bool, String> {
+        self.hooks.wake_up_allowed.as_ref().map_or(Ok(false), |allowed| allowed(bot_id, generation, signal))
+    }
+
+    fn consume_stall(&self, bot_id: &str) -> bool {
+        self.hooks.consume_stall.as_ref().is_some_and(|consume| consume(bot_id))
+    }
+
+    fn spending_stop(&self, bot_id: &str, request_id: &str) -> Option<String> {
+        self.hooks.spending_stop.as_ref().and_then(|stop| stop(bot_id, request_id))
+    }
+}

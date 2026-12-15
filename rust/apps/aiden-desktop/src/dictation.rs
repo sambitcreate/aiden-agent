@@ -35,8 +35,8 @@ use aiden_voice::cleanup::{
     DICTATION_CLEANUP_SYSTEM_PROMPT, build_dictation_cleanup_user_prompt, sanitize_dictation_cleanup_output,
 };
 use aiden_voice::coordinator::{
-    CoordinatorTimerKind, DictationCoordinator, DictationCoordinatorDeps, DictationStage, DictationStatePayload,
-    HistoryWriteResult, TimerId,
+    CoordinatorTimerKind, DictationCoordinator, DictationCoordinatorDeps, DictationProgress, DictationStage,
+    DictationStatePayload, HistoryWriteResult, TimerId,
 };
 use aiden_voice::dictionary::{apply_dictation_dictionary, parse_dictation_dictionary};
 use aiden_voice::history::{DictationHistoryAudioPolicy, DictationHistoryPolicy, resolve_dictation_history_policy};
@@ -55,6 +55,9 @@ use aiden_voice::vocabulary::parse_dictation_vocabulary;
 use aiden_voice::voice_check::{PressVoiceCheck, PressVoiceCheckDeps, VoiceResolutionCheck};
 
 use crate::app::App;
+use crate::live::transcription::{
+    GeminiLiveTranscriptionManager, LiveTranscriptionFinished, LiveTranscriptionStart, LiveTranscriptionSurface,
+};
 
 /// Pill width (`PILL_WIDTH`, `main/windows/pill-window.ts:14`).
 pub const PILL_WIDTH: f32 = aiden_feature_voice::pill::PILL_WIDTH;
@@ -1054,6 +1057,74 @@ fn pill_view(w: &PillWindow, _cx: &mut rune::Cx<PillWindow>) -> rune::El {
     )
 }
 
+/// Follows the recording file the OS recorder is writing, as 16 kHz mono samples.
+struct CaptureTail {
+    path: PathBuf,
+    /// The recording, once the recorder has created it.
+    file: Option<std::fs::File>,
+    /// Bytes of `path` already handed to `tail`.
+    read_offset: u64,
+    tail: WavStreamTail,
+}
+
+impl CaptureTail {
+    fn new(path: PathBuf) -> Self {
+        Self { path, file: None, read_offset: 0, tail: WavStreamTail::new() }
+    }
+
+    /// What was written since the last read, at most ten seconds of 16 kHz PCM16.
+    fn read(&mut self) -> Result<Vec<i16>, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        if self.file.is_none() {
+            // The recorder creates the file when it starts; until then there is nothing to read.
+            self.file = std::fs::File::open(&self.path).ok();
+        }
+        let Some(file) = self.file.as_mut() else { return Ok(Vec::new()) };
+        let cap = aiden_voice::local_speech::live::MAX_LIVE_PREVIEW_PUSH_SAMPLES * 2;
+        let mut buf = Vec::with_capacity(cap);
+        let read = file
+            .seek(SeekFrom::Start(self.read_offset))
+            .and_then(|_| file.by_ref().take(cap as u64).read_to_end(&mut buf));
+        if read.is_err() || buf.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read_offset += buf.len() as u64;
+        self.tail.push(&buf)
+    }
+
+    /// The samples of the finished recording `bytes` that [`Self::read`] had not reached.
+    fn rest(mut self, bytes: &[u8]) -> Vec<i16> {
+        let from = usize::try_from(self.read_offset).unwrap_or(usize::MAX);
+        bytes.get(from..).map_or_else(Vec::new, |rest| self.tail.push(rest).unwrap_or_default())
+    }
+}
+
+/// A recording Gemini Live hears while it is made (`GeminiLiveCapture`).
+struct GeminiLiveFeed {
+    id: String,
+    capture: CaptureTail,
+}
+
+/// A finished recording waiting for its Gemini Live transcript, or for the user to say whether
+/// the recording itself may be sent.
+struct HeldCapture {
+    id: String,
+    target: CaptureTarget,
+    voice: Option<VoiceProviderResolution>,
+    policy: Option<DictationHistoryAudioPolicy>,
+    duration_seconds: f64,
+    bytes: Vec<u8>,
+    /// Live heard no words: sending the recording is a second paid request, so the user decides.
+    awaiting_consent: bool,
+}
+
+/// `GEMINI_RECORDED_RETRY_TITLE`.
+pub const GEMINI_RECORDED_RETRY_TITLE: &str = "Retry Gemini transcription?";
+/// `GEMINI_RECORDED_RETRY_DESCRIPTION`.
+pub const GEMINI_RECORDED_RETRY_DESCRIPTION: &str = "Live transcription couldn’t finish. Retry with the saved recording? This makes another Gemini API request and may incur cost.";
+/// The pill's `fallback-consent` line.
+const PILL_RECORDED_RETRY: &str = "Retry saved audio? May cost more.";
+
 /// Live dictation words for on-device models that can keep up (`specFor(modelId).livePreview`):
 /// `renderer/lib/local-live-preview.ts` + `main/services/local-speech-live-core.ts`.
 ///
@@ -1069,12 +1140,7 @@ fn pill_view(w: &PillWindow, _cx: &mut rune::Cx<PillWindow>) -> rune::El {
 /// and make the final decode reload the model.
 struct LivePreviewRunner {
     session_id: String,
-    capture_path: PathBuf,
-    /// The recording, once the recorder has created it.
-    file: Option<std::fs::File>,
-    /// Bytes of `capture_path` already handed to `tail`.
-    read_offset: u64,
-    tail: WavStreamTail,
+    capture: CaptureTail,
     buffer: LivePreviewBuffer,
     host: Arc<NativeSpeechHost>,
     request: LocalTranscribeRequest,
@@ -1095,10 +1161,7 @@ impl LivePreviewRunner {
         let (decode_tx, decode_rx) = channel();
         Self {
             session_id,
-            capture_path,
-            file: None,
-            read_offset: 0,
-            tail: WavStreamTail::new(),
+            capture: CaptureTail::new(capture_path),
             buffer: LivePreviewBuffer::new(),
             host,
             request,
@@ -1109,28 +1172,13 @@ impl LivePreviewRunner {
         }
     }
 
-    /// Reads what the recorder wrote since the last poll (at most ten seconds of 16 kHz PCM16)
-    /// into the preview buffer.
+    /// Reads what the recorder wrote since the last poll into the preview buffer.
     fn tail_capture_file(&mut self) {
-        use std::io::{Read, Seek, SeekFrom};
         if !self.buffer.active() {
             return;
         }
-        if self.file.is_none() {
-            // The recorder creates the file when it starts; until then there is nothing to read.
-            self.file = std::fs::File::open(&self.capture_path).ok();
-        }
-        let Some(file) = self.file.as_mut() else { return };
-        let cap = aiden_voice::local_speech::live::MAX_LIVE_PREVIEW_PUSH_SAMPLES * 2;
-        let mut buf = Vec::with_capacity(cap);
-        let read = file
-            .seek(SeekFrom::Start(self.read_offset))
-            .and_then(|_| file.by_ref().take(cap as u64).read_to_end(&mut buf));
-        if read.is_err() || buf.is_empty() {
-            return;
-        }
-        self.read_offset += buf.len() as u64;
-        match self.tail.push(&buf) {
+        match self.capture.read() {
+            Ok(pcm) if pcm.is_empty() => {}
             Ok(pcm) => {
                 self.buffer.push_pcm(&pcm);
             }
@@ -1156,6 +1204,10 @@ pub struct DictationRuntime {
     capture_voice: Option<VoiceProviderResolution>,
     capture_audio_policy: Option<DictationHistoryAudioPolicy>,
     live_preview: Option<LivePreviewRunner>,
+    gemini_live_feed: Option<GeminiLiveFeed>,
+    held_captures: Vec<HeldCapture>,
+    /// The composer's "Retry Gemini transcription?" dialog.
+    recorded_retry_dialog: aiden_ui::components::overlay::DialogState,
     jobs_tx: Sender<JobDone>,
     jobs_rx: Receiver<JobDone>,
     hold_rx: Receiver<HoldEvent>,
@@ -1185,6 +1237,21 @@ pub struct DictationRuntime {
     pending_history_retries: usize,
     /// `playDictationCue` (the system player; tests record the cues instead).
     pub cue_player: Box<dyn FnMut(aiden_voice::sounds::DictationCue) + Send>,
+    /// Gemini Live transcription sessions (`gemini-live-transcription.ts`).
+    pub gemini_live_transcription: GeminiLiveTranscriptionManager,
+    /// Where Gemini takes a whole recording (tests point it at a loopback server).
+    pub gemini_recording_endpoint: String,
+    /// The composer mic's `VoiceRecorderController` while a recording or its transcription runs.
+    composer_voice: Option<Arc<crate::tts::voice_recorder::ComposerVoiceRecorder>>,
+}
+
+impl aiden_live::gemini_live::transcription_core::InvalidatableOwner for crate::live::DesktopLiveOwner {
+    fn is_destroyed(&self) -> bool {
+        aiden_live::gemini_live::service::RendererDocumentOwner::is_destroyed(self)
+    }
+    fn on_invalidated(&self, listener: Box<dyn FnOnce() + Send>) -> Box<dyn FnOnce() + Send> {
+        aiden_live::gemini_live::service::RendererDocumentOwner::on_invalidated(self, listener)
+    }
 }
 
 impl std::fmt::Debug for DictationRuntime {
@@ -1240,6 +1307,9 @@ impl DictationRuntime {
             capture_voice: None,
             capture_audio_policy: None,
             live_preview: None,
+            gemini_live_feed: None,
+            held_captures: Vec::new(),
+            recorded_retry_dialog: Default::default(),
             jobs_tx,
             jobs_rx,
             hold_rx,
@@ -1262,6 +1332,9 @@ impl DictationRuntime {
                 let dir = user_data.join("dictation-captures");
                 Box::new(move |cue| crate::dictation_sounds::play_cue(&dir, cue))
             },
+            gemini_live_transcription: GeminiLiveTranscriptionManager::default(),
+            gemini_recording_endpoint: GEMINI_INTERACTIONS_ENDPOINT.to_owned(),
+            composer_voice: None,
         }
     }
 
@@ -1310,6 +1383,12 @@ impl DictationRuntime {
         matches!(self.capture, Some(CaptureTarget::Composer { .. })) && self.recorder.is_some()
     }
 
+    /// Whether the composer asks before it sends a recording Gemini Live could not transcribe
+    /// (`awaitingRecordedRetryConsent`).
+    pub fn composer_awaits_recorded_retry(&self) -> bool {
+        self.held_captures.iter().any(|h| h.awaiting_consent && matches!(h.target, CaptureTarget::Composer { .. }))
+    }
+
     /// Whether the global pill is on screen.
     pub fn pill_visible(&self) -> bool {
         self.coordinator.deps().pill_visible
@@ -1322,7 +1401,9 @@ impl DictationRuntime {
 
     fn busy(&self) -> bool {
         self.recorder.is_some()
+            || self.composer_voice.is_some()
             || self.pending_jobs > 0
+            || self.held_captures.iter().any(|held| !held.awaiting_consent)
             || self.pending_history_retries > 0
             || !self.coordinator.deps().timers.is_empty()
             || self.coordinator.current_stage() != DictationStage::Idle
@@ -1399,7 +1480,7 @@ fn route_for(s: &App, voice: &VoiceProviderResolution) -> Route {
     };
     match voice {
         VoiceProviderResolution::ReadyCloud { provider: "gemini", .. } => Route::Gemini {
-            endpoint: GEMINI_INTERACTIONS_ENDPOINT.to_owned(),
+            endpoint: s.dictation.gemini_recording_endpoint.clone(),
             key: provider_key(aiden_shared::google_provider::GOOGLE_PROVIDER_ID),
         },
         VoiceProviderResolution::ReadyCloud { .. } => {
@@ -1621,7 +1702,13 @@ pub fn toggle_composer(s: &mut App) {
         stop_capture(s);
         return;
     }
-    if s.dictation.recorder.is_some() || s.dictation.coordinator.current_stage() != DictationStage::Idle {
+    if !aiden_feature_live::composer_live_button::composer_dictation_enabled(s.live.session_active()) {
+        return;
+    }
+    if s.dictation.recorder.is_some()
+        || s.composer_dictation.is_textbox_readonly()
+        || s.dictation.coordinator.current_stage() != DictationStage::Idle
+    {
         return;
     }
     let settings = settings_object(s);
@@ -1632,8 +1719,78 @@ pub fn toggle_composer(s: &mut App) {
     }
     s.dictation.composer_sequence += 1;
     let session_id = format!("composer-{}", s.dictation.composer_sequence);
+    let capture_path = s.dictation.capture_dir.join(format!("{session_id}.wav"));
+    // Gemini Live streaming keeps its dedicated capture manager; every other provider records
+    // through the shared `VoiceRecorderController`.
+    let model = settings.get("voiceModel").and_then(Value::as_str).map(str::to_owned);
+    let gemini_live = matches!(voice, VoiceProviderResolution::ReadyCloud { provider: "gemini", .. })
+        && aiden_tts::should_use_gemini_live_transcription(Some("gemini"), model.as_deref());
+    if !gemini_live {
+        use crate::tts::voice_recorder::{ComposerVoiceRecorder, ComposerVoiceRecorderOptions, RecorderEngine};
+        let engine = match route_for(s, &voice) {
+            Route::OpenAi { base_url, key } => RecorderEngine::OpenAi { base_url, key },
+            Route::Gemini { endpoint, key } => RecorderEngine::Gemini { endpoint, key },
+            Route::Local { host, request } => RecorderEngine::Local { host, request },
+        };
+        let warm = match &engine {
+            RecorderEngine::Local { host, request: Some(request) } => {
+                let host = Arc::clone(host);
+                let request = (**request).clone();
+                let idle = Arc::clone(&s.dictation.local.idle);
+                Some(Box::new(move |model_id: &str| {
+                    if request.spec.id != model_id {
+                        return;
+                    }
+                    let (host, request, idle) = (Arc::clone(&host), request.clone(), Arc::clone(&idle));
+                    std::thread::spawn(move || {
+                        let _lease = ModelLease::begin(&idle);
+                        drop(host.warm(&request.spec, &request.model_directory, request.language.as_deref()));
+                    });
+                }) as Box<dyn Fn(&str) + Send + Sync>)
+            }
+            _ => None,
+        };
+        let on_device = matches!(engine, RecorderEngine::Local { .. });
+        let idle = Arc::clone(&s.dictation.local.idle);
+        let (language, vocabulary) = crate::tts::voice_recorder::recorder_language_and_vocabulary(&settings);
+        let recorder = ComposerVoiceRecorder::begin(ComposerVoiceRecorderOptions {
+            resolution: voice.clone(),
+            engine,
+            model,
+            language,
+            vocabulary,
+            capture_path,
+            warm,
+            hold_model: on_device.then(|| Box::new(move || ModelLease::begin(&idle)) as _),
+            max_recording_samples: on_device.then_some(16_000 * 60 * 30),
+        });
+        if let Some(error) = recorder.last_error() {
+            s.toast_error_now(&error, None);
+            return;
+        }
+        s.dictation.composer_voice = Some(recorder);
+    }
     crate::hosts::voice::begin_composer_dictation(s, Some(session_id.clone()));
     start_capture(s, CaptureTarget::Composer { session_id }, voice, None);
+    if s.dictation.recorder.is_none() {
+        s.dictation.composer_voice = None;
+    }
+}
+
+/// Releases the microphone before Aiden Live starts (`LiveLauncher::on_before_start` handoff):
+/// - A recording, in the composer or the pill, stops and is transcribed: its words are kept.
+/// - A start still opening (waiting on a late microphone grant) is cancelled, so the late grant
+///   is closed immediately.
+/// - A dictation that is already past its recording holds no microphone and finishes undisturbed.
+pub fn release_for_live(s: &mut App) {
+    if s.dictation.composer_recording() {
+        stop_capture(s);
+    } else if s.dictation.recorder.is_some() {
+        s.dictation.coordinator.stop_recording();
+        apply_effects(s);
+    } else if s.dictation.gate.is_starting() {
+        s.dictation.gate.cancel();
+    }
 }
 
 fn start_capture(
@@ -1670,12 +1827,15 @@ fn start_capture(
         {
             s.dictation.live_preview = Some(LivePreviewRunner::new(
                 session_id.clone(),
-                capture_path,
+                capture_path.clone(),
                 Arc::clone(&s.dictation.local.host),
                 request,
                 Arc::clone(&s.dictation.local.idle),
             ));
         }
+    }
+    if matches!(voice, VoiceProviderResolution::ReadyCloud { provider: "gemini", .. }) {
+        start_gemini_live(s, &target, &voice, capture_path);
     }
     // `dictationSilenceStop`: the pill's VAD ends a global dictation after speech then silence.
     let silence_stop = matches!(target, CaptureTarget::Global { .. })
@@ -1688,7 +1848,190 @@ fn start_capture(
     s.dictation.capture_audio_policy = audio_policy;
 }
 
-/// Stops the recorder and hands the audio to a transcription worker.
+/// `GeminiLiveCapture.start`: the Live model (the default Gemini voice model) hears the recording
+/// while it is made. A session that can't start still counts as tried: the recording is then only
+/// sent when the user says so.
+fn start_gemini_live(s: &mut App, target: &CaptureTarget, voice: &VoiceProviderResolution, capture_path: PathBuf) {
+    let settings = settings_object(s);
+    let model = settings.get("voiceModel").and_then(Value::as_str);
+    if !aiden_tts::should_use_gemini_live_transcription(Some("gemini"), model) {
+        return;
+    }
+    let (id, surface) = match target {
+        CaptureTarget::Global { operation_id } => (operation_id.clone(), LiveTranscriptionSurface::Pill),
+        CaptureTarget::Composer { session_id } => (session_id.clone(), LiveTranscriptionSurface::Composer),
+    };
+    if let Route::Gemini { key: Some(api_key), .. } = route_for(s, voice) {
+        let language = settings.get("voiceLanguage").and_then(Value::as_str);
+        let start = LiveTranscriptionStart {
+            id: id.clone(),
+            surface,
+            api_key,
+            language: aiden_voice::transcription::cloud_language_hint(language),
+        };
+        let now_ms = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+        s.dictation.gemini_live_transcription.start(start, s.live.owner.as_ref(), now_ms);
+    }
+    s.dictation.gemini_live_feed = Some(GeminiLiveFeed { id, capture: CaptureTail::new(capture_path) });
+}
+
+/// Forgets a dictation's Live session and held recording.
+fn drop_gemini_live(s: &mut App, id: &str) {
+    s.dictation.gemini_live_transcription.cancel(id);
+    s.dictation.gemini_live_feed.take_if(|feed| feed.id == id);
+    s.dictation.held_captures.retain(|held| held.id != id);
+}
+
+/// Feeds the recording to Gemini Live, shows the words it hears and settles the dictations it
+/// finished.
+fn poll_gemini_live(s: &mut App) -> bool {
+    if let Some(feed) = s.dictation.gemini_live_feed.as_mut() {
+        match feed.capture.read() {
+            Ok(samples) => s.dictation.gemini_live_transcription.push(&feed.id, &samples),
+            // Live can't follow this file; the finished recording is still there to send.
+            Err(_) => s.dictation.gemini_live_transcription.cancel(&feed.id),
+        }
+    }
+    let now_ms = u64::try_from(s.env.clock.now_ms()).unwrap_or_default();
+    let polled = s.dictation.gemini_live_transcription.poll(now_ms);
+    let mut changed = !polled.finished.is_empty();
+    for (id, words) in polled.snapshots {
+        match &s.dictation.capture {
+            Some(CaptureTarget::Composer { session_id }) if *session_id == id => {
+                changed |= crate::hosts::voice::apply_composer_stream_text(s, &id, &words.committed, &words.tentative);
+            }
+            Some(CaptureTarget::Global { operation_id }) if *operation_id == id => {
+                if let DictationPillStage::Listening { preview } = &mut s.dictation_pill.stage {
+                    *preview = [words.committed.trim(), words.tentative.trim()].join(" ").trim().to_owned();
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    // A pill dictation the coordinator gave up on (cancelled, timed out) is not waited for.
+    let current = s.dictation.coordinator.current_operation_id().map(str::to_owned);
+    let abandoned: Vec<String> = s
+        .dictation
+        .held_captures
+        .iter()
+        .filter(
+            |h| matches!(&h.target, CaptureTarget::Global { operation_id } if Some(operation_id) != current.as_ref()),
+        )
+        .map(|h| h.id.clone())
+        .collect();
+    for id in abandoned {
+        drop_gemini_live(s, &id);
+        changed = true;
+    }
+    for finished in polled.finished {
+        settle_gemini_live(s, finished);
+    }
+    // A session that never started, or went with its window, has nothing more to say.
+    let silent: Vec<String> = s
+        .dictation
+        .held_captures
+        .iter()
+        .filter(|h| !h.awaiting_consent && !s.dictation.gemini_live_transcription.is_open(&h.id))
+        .map(|h| h.id.clone())
+        .collect();
+    for id in silent {
+        let result = Err("Gemini Live transcription is unavailable.".to_owned());
+        settle_gemini_live(s, LiveTranscriptionFinished { id, result, committed: String::new() });
+        changed = true;
+    }
+    changed
+}
+
+fn take_held(s: &mut App, matches: impl Fn(&HeldCapture) -> bool) -> Option<HeldCapture> {
+    let at = s.dictation.held_captures.iter().position(matches)?;
+    Some(s.dictation.held_captures.remove(at))
+}
+
+/// The words Live heard are the transcript; with none, the user decides about the recording.
+fn settle_gemini_live(s: &mut App, finished: LiveTranscriptionFinished) {
+    let Some(mut held) = take_held(s, |h| h.id == finished.id) else { return };
+    let text = aiden_voice::operation_gate::recover_committed_live_transcript(
+        finished.result.ok().as_deref(),
+        Some(&finished.committed),
+    );
+    let has_audio =
+        || aiden_voice::wav_audio::decode_wav_to_pcm16_16k(&held.bytes).is_ok_and(|samples| !samples.is_empty());
+    if !text.is_empty() || !has_audio() {
+        spawn_transcription(s, held.target, held.voice, held.policy, held.duration_seconds, held.bytes, Some(text));
+        return;
+    }
+    held.awaiting_consent = true;
+    match &held.target {
+        CaptureTarget::Global { operation_id } => {
+            s.dictation.coordinator.progress(DictationProgress::FallbackConsent, operation_id, None);
+        }
+        CaptureTarget::Composer { .. } => {
+            s.dictation.recorded_retry_dialog = aiden_ui::components::overlay::DialogState::new();
+            s.dictation.recorded_retry_dialog.open(&mut s.shell.layers, None);
+        }
+    }
+    s.dictation.held_captures.push(held);
+}
+
+/// The composer's answer to "Retry Gemini transcription?": the recording is only sent when the
+/// user approves (`resolveRecordedRetryConsent`).
+pub fn resolve_composer_recorded_retry(s: &mut App, approved: bool) {
+    s.dictation.recorded_retry_dialog.close(&mut s.shell.layers);
+    let Some(held) = take_held(s, |h| h.awaiting_consent && matches!(h.target, CaptureTarget::Composer { .. })) else {
+        return;
+    };
+    if approved {
+        spawn_transcription(s, held.target, held.voice, held.policy, held.duration_seconds, held.bytes, None);
+    } else {
+        s.composer.edit = rune::TextEdit::new(s.composer_dictation.cancel());
+    }
+}
+
+/// `<AlertDialog title={GEMINI_RECORDED_RETRY_TITLE}>` (`composer.tsx`).
+pub fn recorded_retry_dialog(s: &App) -> Option<rune::El> {
+    use aiden_ui::components::overlay::{DialogActions, DialogFrame, DialogLayer, DialogSize, dialog, dialog_footer};
+    if !s.dictation.composer_awaits_recorded_retry() {
+        return None;
+    }
+    let (p, t, m) = crate::hosts::kit(s);
+    let state = &s.dictation.recorded_retry_dialog;
+    let footer = dialog_footer(
+        DialogActions {
+            key: "gemini-recorded-retry",
+            cancel_label: None,
+            confirm_label: Some("Retry with recording"),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: false,
+            on_cancel: Box::new(|s: &mut App, _: &mut rune::Tx| resolve_composer_recorded_retry(s, false)),
+            on_confirm: Box::new(|s: &mut App, _: &mut rune::Tx| resolve_composer_recorded_retry(s, true)),
+        },
+        state,
+        &p,
+        &t,
+    );
+    Some(dialog(
+        DialogFrame {
+            key: "gemini-recorded-retry",
+            title: GEMINI_RECORDED_RETRY_TITLE,
+            description: Some(GEMINI_RECORDED_RETRY_DESCRIPTION),
+            size: DialogSize::Default,
+            layer: DialogLayer::Modal,
+            viewport: s.viewport(),
+        },
+        state,
+        rune::col(),
+        Some(footer),
+        |s: &mut App, _: &mut rune::Tx| resolve_composer_recorded_retry(s, false),
+        &m,
+        &p,
+        &t,
+    ))
+}
+
+/// Stops the recorder and hands the audio to a transcription worker, or waits for the words
+/// Gemini Live heard.
 fn stop_capture(s: &mut App) {
     let (Some(recorder), Some(target)) = (s.dictation.recorder.take(), s.dictation.capture.take()) else { return };
     s.dictation.silence = None;
@@ -1709,9 +2052,52 @@ fn stop_capture(s: &mut App) {
         std::fs::remove_file(&rec.path).ok();
         bytes.map(|b| (rec.duration, b))
     });
-    match recorded {
-        Ok((duration, bytes)) => spawn_transcription(s, target, voice, policy, duration, bytes),
-        Err(error) => {
+    if matches!(&target, CaptureTarget::Composer { .. })
+        && let Some(voice_recorder) = s.dictation.composer_voice.as_ref().map(Arc::clone)
+    {
+        s.dictation.gemini_live_feed.take();
+        match recorded {
+            Ok((_duration, bytes)) => voice_recorder.finish(&bytes),
+            Err(error) => {
+                s.dictation.composer_voice = None;
+                let committed = s.composer_dictation.committed_live.clone();
+                let recovered = aiden_voice::operation_gate::recover_committed_live_transcript(None, Some(&committed));
+                if !recovered.is_empty() {
+                    crate::hosts::voice::apply_composer_dictation_result(s, &recovered);
+                } else {
+                    let restored = s.composer_dictation.cancel();
+                    s.composer.edit = rune::TextEdit::new(restored);
+                    s.toast_error_now(&format!("Couldn't record: {error}"), None);
+                }
+            }
+        }
+        return;
+    }
+    let feed = s.dictation.gemini_live_feed.take();
+    match (recorded, feed) {
+        (Ok((duration_seconds, bytes)), Some(feed)) => {
+            let live = &s.dictation.gemini_live_transcription;
+            live.push(&feed.id, &feed.capture.rest(&bytes));
+            live.finish(&feed.id);
+            if let CaptureTarget::Global { operation_id } = &target {
+                s.dictation.coordinator.progress(DictationProgress::Finalizing, operation_id, None);
+            }
+            let id = feed.id;
+            s.dictation.held_captures.push(HeldCapture {
+                id,
+                target,
+                voice,
+                policy,
+                duration_seconds,
+                bytes,
+                awaiting_consent: false,
+            });
+        }
+        (Ok((duration, bytes)), None) => spawn_transcription(s, target, voice, policy, duration, bytes, None),
+        (Err(error), feed) => {
+            if let Some(feed) = feed {
+                s.dictation.gemini_live_transcription.cancel(&feed.id);
+            }
             s.dictation.pending_jobs += 1;
             // The receiver lives on the app; it is only gone during shutdown.
             s.dictation
@@ -1731,7 +2117,8 @@ fn stop_capture(s: &mut App) {
 }
 
 /// Transcribes `bytes` (16 kHz mono WAV) on a worker thread through the resolved provider,
-/// then runs the cleanup model when it applies.
+/// then runs the cleanup model when it applies. With `heard`, Gemini Live already transcribed the
+/// recording and nothing is sent.
 fn spawn_transcription(
     s: &mut App,
     target: CaptureTarget,
@@ -1739,6 +2126,7 @@ fn spawn_transcription(
     policy: Option<DictationHistoryAudioPolicy>,
     duration_seconds: f64,
     bytes: Vec<u8>,
+    heard: Option<String>,
 ) {
     let settings = settings_object(s);
     let route = voice
@@ -1759,42 +2147,42 @@ fn spawn_transcription(
     // NOTE S-final3: an on-device decode holds a model lease until it finishes.
     let lease =
         matches!(route, Route::Local { request: Some(_), .. }).then(|| ModelLease::begin(&s.dictation.local.idle));
+    use crate::tts::voice_recorder::{RecorderEngine, RecordingTranscription, transcribe_recording_with_core};
+    let engine = match &route {
+        Route::OpenAi { base_url, key } => RecorderEngine::OpenAi { base_url: base_url.clone(), key: key.clone() },
+        Route::Gemini { endpoint, key } => RecorderEngine::Gemini { endpoint: endpoint.clone(), key: key.clone() },
+        Route::Local { host, request } => RecorderEngine::Local { host: Arc::clone(host), request: request.clone() },
+    };
+    let model_id = match &route {
+        _ if heard.is_some() => Some(aiden_voice::transcription::GEMINI_LIVE_TRANSCRIPTION_MODEL.to_owned()),
+        Route::OpenAi { .. } => Some(aiden_voice::transcription::resolve_cloud_voice_model("openai", model.as_deref())),
+        Route::Gemini { .. } => Some(aiden_voice::transcription::GEMINI_TRANSCRIPTION_MODEL.to_owned()),
+        Route::Local { request, .. } => request.as_ref().map(|r| r.spec.id.to_owned()),
+    };
+    let budget_ms = aiden_voice::operation_gate::transcription_budget_ms(
+        if matches!(route, Route::Local { .. }) { "local" } else { "cloud" },
+        Some(duration_seconds),
+    );
     std::thread::spawn(move || {
-        let model_id = match &route {
-            Route::OpenAi { .. } => {
-                Some(aiden_voice::transcription::resolve_cloud_voice_model("openai", model.as_deref()))
-            }
-            Route::Gemini { .. } => Some(aiden_voice::transcription::GEMINI_TRANSCRIPTION_MODEL.to_owned()),
-            Route::Local { request, .. } => request.as_ref().map(|r| r.spec.id.to_owned()),
-        };
-        let budget_ms = aiden_voice::operation_gate::transcription_budget_ms(
-            if matches!(route, Route::Local { .. }) { "local" } else { "cloud" },
-            Some(duration_seconds),
-        );
         let deadline = aiden_voice::operation_gate::DictationDeadline::new(budget_ms, started_ms);
-        let input = CloudTranscriptionInput {
-            bytes: &bytes,
-            mime_type: "audio/wav",
-            model: model.as_deref(),
-            language: language.as_deref(),
-            vocabulary: &vocabulary,
-            budget_ms: Some(budget_ms),
-        };
-        let text = match &route {
-            Route::OpenAi { base_url, key: Some(key) } => transcribe_openai(base_url, key, &input),
-            Route::OpenAi { key: None, .. } => {
-                Err("Set up OpenAI in Settings → Providers to use voice input.".to_owned())
-            }
-            Route::Gemini { endpoint, key: Some(key) } => transcribe_gemini(endpoint, key, &input),
-            Route::Gemini { key: None, .. } => {
-                Err("Set up Google Gemini in Settings → Providers to use voice input.".to_owned())
-            }
-            Route::Local { host, request: Some(request) } => transcribe_local(host, request, &bytes),
-            Route::Local { request: None, .. } => {
-                Err("The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.".to_owned())
-            }
-        };
-        let result = text
+        let result = heard
+            .map_or_else(
+                || {
+                    transcribe_recording_with_core(
+                        &bytes,
+                        &RecordingTranscription {
+                            engine,
+                            model,
+                            language,
+                            vocabulary,
+                            duration_seconds,
+                            aborted: None,
+                            budget_ms: Some(budget_ms),
+                        },
+                    )
+                },
+                Ok,
+            )
             .and_then(|text| {
                 let after_ms = u64::try_from(clock.now_ms()).unwrap_or_default();
                 deadline.check_or_timeout(after_ms, None::<fn()>)?;
@@ -1812,16 +2200,12 @@ fn spawn_transcription(
     });
 }
 
-/// `transcribeLocalPcm16`: the recording as 16 kHz PCM16 through the speech worker.
-fn transcribe_local(host: &NativeSpeechHost, request: &LocalTranscribeRequest, wav: &[u8]) -> Result<String, String> {
-    let pcm = aiden_voice::wav_audio::decode_wav_to_pcm16_16k(wav)?;
-    host.transcribe(request, pcm).map(|t| t.text).map_err(|e| e.to_string())
-}
-
 fn pill_stage(payload: &DictationStatePayload) -> Option<DictationPillStage> {
     Some(match payload.state.as_str() {
         "recording" => DictationPillStage::Listening { preview: payload.message.clone().unwrap_or_default() },
-        "stopping" | "finalizing" | "fallback" | "fallback-consent" => DictationPillStage::Transcribing,
+        "stopping" | "finalizing" | "fallback" => DictationPillStage::Transcribing,
+        // Retry sends the saved recording, the close button cancels.
+        "fallback-consent" => DictationPillStage::Error { message: PILL_RECORDED_RETRY.to_owned(), retryable: true },
         "delivering" => DictationPillStage::Cleaning,
         "pasted" => DictationPillStage::Done { label: "Pasted".to_owned() },
         "copied" => DictationPillStage::Done {
@@ -1874,6 +2258,9 @@ fn apply_effects(s: &mut App) {
                         recorder.cancel();
                         s.dictation.capture = None;
                     }
+                    if let Some(operation_id) = &payload.operation_id {
+                        drop_gemini_live(s, operation_id);
+                    }
                 }
                 _ => {}
             }
@@ -1890,9 +2277,38 @@ fn apply_effects(s: &mut App) {
     s.dictation.pill.publish(&s.dictation_pill, visible);
 }
 
+/// Feeds the composer recorder's capture file into its `VoiceRecorderController` and settles its
+/// finished transcription.
+fn poll_composer_voice(s: &mut App) -> bool {
+    let Some(recorder) = s.dictation.composer_voice.as_ref().map(Arc::clone) else {
+        return false;
+    };
+    if recorder.is_recording() && recorder.feed_file() {
+        stop_capture(s);
+        return true;
+    }
+    let Some(result) = recorder.take_result() else {
+        return false;
+    };
+    s.dictation.composer_voice = None;
+    let done = JobDone {
+        target: CaptureTarget::Composer { session_id: String::new() },
+        result: result.map(|text| Transcribed { text, cleaned: None }),
+        duration_seconds: 0.0,
+        bytes: None,
+        policy: None,
+        voice: None,
+        model_id: None,
+    };
+    finish_job(s, done);
+    true
+}
+
 /// `AppSpec::poll` hook: pill commands, recorder level, finished transcriptions, coordinator timers.
 pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mut changed = poll_gemini_key_setup(s, tx);
+    changed |= poll_gemini_live(s);
+    changed |= poll_composer_voice(s);
     for command in s.dictation.pill.drain() {
         changed = true;
         match command {
@@ -1993,6 +2409,9 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         }
         if let rune::RecorderState::Failed(message) = recorder.state() {
             let message = format!("Couldn't record: {message}");
+            if let Some(feed) = s.dictation.gemini_live_feed.take() {
+                s.dictation.gemini_live_transcription.cancel(&feed.id);
+            }
             match s.dictation.capture.take() {
                 Some(CaptureTarget::Global { operation_id }) => {
                     s.dictation.recorder = None;
@@ -2001,6 +2420,7 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
                 Some(CaptureTarget::Composer { .. }) => {
                     s.dictation.recorder = None;
                     s.dictation.live_preview = None;
+                    s.dictation.composer_voice = None;
                     s.composer_dictation = Default::default();
                     s.toast_error_now(&message, None);
                 }
@@ -2087,8 +2507,15 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
 }
 
 /// The pill's Retry (`retryDictation`): the coordinator opens a new operation and the kept audio
-/// is transcribed again.
+/// is transcribed again. While the pill asks about a recording Gemini Live could not transcribe,
+/// Retry is the user's approval to send it.
 pub fn retry(s: &mut App) {
+    if let Some(held) = take_held(s, |h| h.awaiting_consent && matches!(h.target, CaptureTarget::Global { .. })) {
+        s.dictation.coordinator.progress(DictationProgress::Fallback, &held.id, Some(held.duration_seconds));
+        apply_effects(s);
+        spawn_transcription(s, held.target, held.voice, held.policy, held.duration_seconds, held.bytes, None);
+        return;
+    }
     let Some(failed) = s.dictation.last_failed.take() else { return };
     s.dictation.coordinator.deps_mut().settings = settings_object(s);
     match s.dictation.coordinator.retry(&failed.operation_id) {
@@ -2101,6 +2528,7 @@ pub fn retry(s: &mut App) {
                 failed.policy,
                 failed.duration_seconds,
                 failed.bytes,
+                None,
             );
         }
         None => apply_effects(s),

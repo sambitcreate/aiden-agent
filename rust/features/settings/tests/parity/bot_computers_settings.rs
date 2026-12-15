@@ -5,9 +5,9 @@ use aiden_bot_computers::shared::{
     BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch, BotComputersStatus,
 };
 use aiden_feature_settings::bot_computers::{
-    BASE_SCREEN_RETRY_KEY, CANCEL_KEY, CHECK_PERMISSIONS_KEY, ELEMENT_CONTROL_KEY, MAX_RUNNING_SELECT_KEY,
-    PROGRESS_KEY, REMOVE_CONFIRM_KEY, REMOVE_DIALOG_KEY, REMOVE_EVERYTHING_KEY, RUNNING_LIMIT_HINT_KEY, SET_UP_KEY,
-    SKIP_PERMISSIONS_KEY, UPDATE_BASE_KEY,
+    ANNOUNCEMENT_KEY, BASE_SCREEN_KEY, BASE_SCREEN_RETRY_KEY, CANCEL_KEY, CHECK_PERMISSIONS_KEY, ELEMENT_CONTROL_KEY,
+    MAX_RUNNING_SELECT_KEY, PROGRESS_KEY, REMOVE_CONFIRM_KEY, REMOVE_DIALOG_KEY, REMOVE_EVERYTHING_KEY,
+    RUNNING_LIMIT_HINT_KEY, SET_UP_KEY, SKIP_PERMISSIONS_KEY, STATUS_RETRY_KEY, UPDATE_BASE_KEY,
 };
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_rune_test::Harness;
@@ -196,13 +196,20 @@ fn without_capability_asks_host_for_nothing() {
 /// ts: while setup waits for the grants, the page shows the base computer, what is allowed so far, Check again and Skip
 #[test]
 fn waiting_for_grants_shows_base_screen_permissions_check_and_skip() {
-    let mut h = mount_bc(
-        true,
-        Some(sample_status(BotComputerSetupState::BuildingBase {
-            step: BotComputerBuildStep::Permissions,
-            permissions: Some(BotComputerGuestPermissions { accessibility: true, screen_recording: false }),
-        })),
-    );
+    let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bot_computers = true;
+    host.capabilities.ported = SectionSet::ALL;
+    host.bot_computers_status = Some(Ok(sample_status(BotComputerSetupState::BuildingBase {
+        step: BotComputerBuildStep::Permissions,
+        permissions: Some(BotComputerGuestPermissions { accessibility: true, screen_recording: false }),
+    })));
+    host.bot_computers_base_screen_grant =
+        Some(Ok(("bot-computers".to_owned(), "aiden-bot-computers-base".to_owned())));
+    let mut h = mount_shell(host);
+    h.settle();
+
+    assert!(h.by_role("region", "Base computer screen").is_some(), "live base screen region mounts");
+    assert!(h.by_key(BASE_SCREEN_KEY).is_some());
     assert!(has_text(&h, "Accessibility"));
     assert!(has_text(&h, "Allowed"));
     assert!(has_text(&h, "Screen Recording"));
@@ -213,24 +220,92 @@ fn waiting_for_grants_shows_base_screen_permissions_check_and_skip() {
     h.click(CHECK_PERMISSIONS_KEY);
     h.click(SKIP_PERMISSIONS_KEY);
     assert_eq!(h.state().bot_computers_calls, vec!["check_permissions", "skip_permissions"]);
+
+    // Once both are on and the probe passes, the step goes and the base is ready with element control.
+    h.update(|s, _| {
+        s.bot_computers_status = Some(Ok(sample_status(BotComputerSetupState::Ready {
+            base_version: "26.0".to_owned(),
+            base_build: "linux-v1".to_owned(),
+            update_available: false,
+            element_control: Some(true),
+            element_control_note: None,
+        })));
+    });
+    h.settle();
+    assert!(h.by_key(CHECK_PERMISSIONS_KEY).is_none());
+    let element_control = h.by_role("group", "Element control").expect("Element control row");
+    assert!(crate::text_under(&h, &element_control).contains("On"));
 }
 
 /// ts: a base the lent screen can't reach says so and offers Try again
 #[test]
 fn unreachable_base_screen_says_so_and_offers_try_again() {
-    let mut h = mount_bc(
-        true,
-        Some(sample_status(BotComputerSetupState::BuildingBase {
-            step: BotComputerBuildStep::Permissions,
-            permissions: Some(BotComputerGuestPermissions { accessibility: false, screen_recording: false }),
-        })),
-    );
-    h.update(|s, _| s.ui.bot_computers.base_screen_error = Some("VNC socket refused".to_owned()));
+    let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bot_computers = true;
+    host.capabilities.ported = SectionSet::ALL;
+    host.bot_computers_status = Some(Ok(sample_status(BotComputerSetupState::BuildingBase {
+        step: BotComputerBuildStep::Permissions,
+        permissions: Some(BotComputerGuestPermissions { accessibility: false, screen_recording: false }),
+    })));
+    host.bot_computers_base_screen_grant = Some(Err("The base computer isn't waiting for you.".to_owned()));
+    let mut h = mount_shell(host);
     h.settle();
-    assert!(has_text(&h, "Couldn't reach the base computer's screen"));
+
+    let alert = h.by_role("alert", "").or_else(|| h.by_key(BASE_SCREEN_KEY)).expect("base screen alert");
+    assert!(crate::text_under(&h, &alert).contains("The base computer isn't waiting for you."));
     assert!(h.by_key(BASE_SCREEN_RETRY_KEY).is_some());
     h.click(BASE_SCREEN_RETRY_KEY);
     assert_eq!(h.state().bot_computers_calls, vec!["retry_base_screen"]);
+}
+
+/// A screen that connects after a failed Try again replaces the old error.
+#[test]
+fn connected_base_screen_wins_over_an_earlier_retry_failure() {
+    let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bot_computers = true;
+    host.capabilities.ported = SectionSet::ALL;
+    host.bot_computers_status = Some(Ok(sample_status(BotComputerSetupState::BuildingBase {
+        step: BotComputerBuildStep::Permissions,
+        permissions: None,
+    })));
+    host.bot_computers_base_screen_grant = Some(Err("not yet".to_owned()));
+    host.bot_computers_base_screen_retry_error = Some("still starting".to_owned());
+    let mut h = mount_shell(host);
+    h.settle();
+    h.click(BASE_SCREEN_RETRY_KEY);
+    h.settle();
+    h.update(|s, _| {
+        s.bot_computers_base_screen_grant = Some(Ok(("bot-computers".to_owned(), "base".to_owned())));
+    });
+    h.settle();
+    assert!(h.by_role("region", "Base computer screen").is_some());
+    assert!(h.by_key(BASE_SCREEN_RETRY_KEY).is_none());
+}
+
+/// Setup's progress is announced without repeating every percentage.
+#[test]
+fn setup_announces_the_download_without_its_percentage() {
+    let h = mount_bc(
+        true,
+        Some(sample_status(BotComputerSetupState::Downloading { received_bytes: 4_000, total_bytes: 16_000 })),
+    );
+    let said = h.by_key(ANNOUNCEMENT_KEY).expect("announcement");
+    assert_eq!(said.name(), Some("Downloading macOS"));
+}
+
+#[test]
+fn failed_status_read_offers_try_again() {
+    let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bot_computers = true;
+    host.capabilities.ported = SectionSet::ALL;
+    host.bot_computers_status = Some(Err("Could not inspect local VMs.".to_owned()));
+    let mut h = mount_shell(host);
+    h.settle();
+
+    assert!(has_text(&h, "Could not inspect local VMs."));
+    assert!(h.by_key(STATUS_RETRY_KEY).is_some());
+    h.click(STATUS_RETRY_KEY);
+    assert_eq!(h.state().bot_computers_calls, vec!["retry_status"]);
 }
 
 /// ts: a ready base without element control says why and offers to set it up

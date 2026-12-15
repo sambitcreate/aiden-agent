@@ -3,14 +3,17 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use aiden_desktop::app::App;
+use aiden_desktop::providers::services::install_memory_keyring_for_test;
 
 use aiden_e2e::{AppHarness, Options};
+use aiden_feature_settings::remote_access::{RemoteBeginPairingResult, RemotePairingTransport};
 use aiden_feature_settings::shell::CONTENT_KEY;
 use aiden_feature_transcript::host::ReadAloudPhase;
-use aiden_json::json;
+use aiden_json::{Object, Value, json};
 use aiden_tts::{AudioContextPort, AudioContextState, AudioSourcePort, DecodedAudioBuffer};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -317,4 +320,251 @@ fn read_aloud_is_set_up_in_settings_and_plays_the_latest_reply() {
     let usage = std::fs::read_to_string(app.paths().user_data.join("usage.json")).unwrap();
     assert!(usage.contains("text-to-speech"), "{usage}");
     assert!(!usage.contains("loopback-tts-key"));
+}
+
+// --- Paired-phone Read Aloud through the real Remote Access host (`/read-aloud*`). ----------------
+
+const API: &str = "/api/aiden/v1";
+
+/// One HTTP request to the loopback Remote Access host; returns `(status, body)`.
+fn remote_request(url: &str, method: &str, headers: &[(String, String)], body: Option<&str>) -> (u16, String) {
+    let mut command = Command::new("curl");
+    command.args(["-s", "-k", "--max-time", "30", "-X", method, "-w", "\n%{http_code}"]);
+    for (name, value) in headers {
+        command.arg("-H").arg(format!("{name}: {value}"));
+    }
+    if let Some(body) = body {
+        command.args(["--data-binary", body]);
+    }
+    command.arg(url);
+    let output = command.output().expect("curl runs");
+    assert!(output.status.success(), "curl {method} {url} failed: {}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (body, status) = text.rsplit_once('\n').expect("curl writes the status last");
+    (status.trim().parse().expect("numeric status"), body.to_owned())
+}
+
+fn remote_get(port: u32, path: &str, credential: &str) -> (u16, Value) {
+    let (status, body) = remote_request(
+        &format!("https://127.0.0.1:{port}{API}{path}"),
+        "GET",
+        &[
+            ("authorization".to_owned(), format!("Bearer {credential}")),
+            ("aiden-protocol-version".to_owned(), "1".to_owned()),
+        ],
+        None,
+    );
+    (status, aiden_json::parse(body.trim()).unwrap_or(Value::Null))
+}
+
+fn remote_post(port: u32, path: &str, credential: &str, body: &Value) -> (u16, Value) {
+    let (status, text) = remote_request(
+        &format!("https://127.0.0.1:{port}{API}{path}"),
+        "POST",
+        &[
+            ("authorization".to_owned(), format!("Bearer {credential}")),
+            ("aiden-protocol-version".to_owned(), "1".to_owned()),
+            ("content-type".to_owned(), "application/json".to_owned()),
+        ],
+        Some(&aiden_json::to_string(body)),
+    );
+    (status, aiden_json::parse(text.trim()).unwrap_or(Value::Null))
+}
+
+/// rust-only: a paired phone reads the latest reply aloud through `/read-aloud*` on the desktop host
+#[test]
+fn a_paired_phone_reads_the_latest_reply_aloud_through_the_desktop_remote_host() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    install_memory_keyring_for_test();
+    let (tts_origin, captured) = start_loopback_tts_server();
+    let mut app = AppHarness::launch(
+        Options::default().with_env("AIDEN_ANALYTICS", "0").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"),
+    );
+    app.finish_lm_studio_onboarding();
+
+    // A chat whose reply is ready on the desktop, created through the real chat store.
+    let chat_id = "chat-remote-read-aloud";
+    let reply_text = "Hello from Aiden Read Aloud.";
+    let ws_id = app.state().workspaces[0].id.clone();
+    app.h.update(|state, _| {
+        state
+            .services
+            .chats
+            .create(aiden_chats::NewChat {
+                id: Some(chat_id.to_owned()),
+                title: Some("Remote Read Aloud Test".to_owned()),
+                workspace_id: Some(ws_id),
+                ..aiden_chats::NewChat::default()
+            })
+            .expect("create chat");
+        for message in [
+            json!({ "id": "u1", "role": "user", "content": "Say hello", "createdAt": 1000 }),
+            json!({ "id": "a1", "role": "assistant", "content": reply_text, "createdAt": 2000 }),
+        ] {
+            state
+                .services
+                .chats
+                .append_message(chat_id, &message, aiden_chats::AppendMeta::default())
+                .expect("append message");
+        }
+        state.reload_chats();
+        state.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.to_owned() });
+        state.sync();
+    });
+    app.pump();
+    app.wait_until("the reply is followed for Read Aloud", |a| {
+        a.state().transcript.read_aloud.as_ref().is_some_and(|ra| ra.message_id == "a1")
+    });
+
+    // Text to Speech is set up on the desktop with a dedicated key and loopback synthesis.
+    let mut port = 0u32;
+    let mut secret = String::new();
+    app.h.update(|state, _| {
+        state.tts.set_base_url(&tts_origin);
+        state
+            .services
+            .provider_services
+            .key_store
+            .set_internal_key(aiden_tts::TTS_DEDICATED_SECRET_ID, "loopback-tts-key", aiden_tts::MAX_TTS_KEY_LENGTH)
+            .expect("the dedicated key is saved");
+        let mut tts = aiden_tts::default_tts_settings();
+        tts.enabled = true;
+        tts.credential_source = aiden_tts::TtsCredentialSource::Dedicated;
+        let value = aiden_json::parse(&serde_json::to_string(&tts).expect("tts settings json")).expect("aiden json");
+        state
+            .services
+            .stores
+            .settings
+            .mutate(|document| {
+                let invalid = || aiden_fs::StoreError::other("Invalid settings document.");
+                let root = document.as_object_mut().ok_or_else(invalid)?;
+                if !root.get("settings").is_some_and(Value::is_object) {
+                    root.insert("settings", Value::Object(Object::new()));
+                }
+                let settings = root.get_mut("settings").and_then(Value::as_object_mut).ok_or_else(invalid)?;
+                settings.insert("tts", value);
+                Ok(())
+            })
+            .expect("tts settings saved");
+
+        let runtime = &state.services.background.as_ref().expect("the app started").runtime;
+        let enabled = state.services.remote.set_enabled(runtime, true).expect("Remote Access enables");
+        port = enabled.status.lan_port;
+        let pairing =
+            state.services.remote.begin_pairing(runtime, RemotePairingTransport::Lan).expect("a pairing window opens");
+        let RemoteBeginPairingResult::Bootstrap(bootstrap) = pairing else {
+            panic!("a loopback host always builds a bootstrap");
+        };
+        let payload = aiden_json::parse(&bootstrap.qr_payload).expect("the QR payload is JSON");
+        secret = payload
+            .get("bootstrap")
+            .and_then(|bootstrap| bootstrap.get("secret"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+    });
+
+    let mut exchange = Object::new();
+    exchange.insert("secret", secret.as_str().into());
+    exchange.insert("deviceName", "Test phone".into());
+    exchange.insert("deviceType", "iphone".into());
+    exchange.insert("clientVersion", "1.0".into());
+    let (status, paired) = remote_request(
+        &format!("https://127.0.0.1:{port}{API}/pairing/exchange"),
+        "POST",
+        &[("content-type".to_owned(), "application/json".to_owned())],
+        Some(&aiden_json::to_string(&Value::Object(exchange))),
+    );
+    let paired: Value = aiden_json::parse(paired.trim()).expect("pairing exchange JSON");
+    assert_eq!(status, 200, "pairing exchange: {paired:?}");
+    let credential = paired.get("credential").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let device_id = paired.get("deviceId").and_then(Value::as_str).unwrap_or_default().to_owned();
+    assert!(!credential.is_empty() && !device_id.is_empty(), "pairing issues a device and credential");
+
+    // The host advertises `tts-v1` and serves the global Read Aloud status.
+    let (status, server) = remote_get(port, "/server", &credential);
+    assert_eq!(status, 200, "server: {server:?}");
+    let features = server.get("features").and_then(Value::as_array).cloned().unwrap_or_default();
+    assert!(
+        features.iter().any(|feature| feature.as_str() == Some(aiden_tts::REMOTE_TTS_FEATURE)),
+        "the host advertises Read Aloud: {features:?}"
+    );
+    let (status, global) = remote_get(port, "/read-aloud", &credential);
+    assert_eq!(status, 200, "global status: {global:?}");
+    assert_eq!(global.get("enabled").and_then(Value::as_bool), Some(true));
+    assert_eq!(global.get("ready").and_then(Value::as_bool), Some(true));
+    let settings_revision =
+        global.get("settingsRevision").and_then(Value::as_str).expect("a settings revision").to_owned();
+
+    // Starting Read Aloud for this chat synthesizes the desktop's reply over the loopback provider.
+    let source_revision =
+        aiden_tts::compute_tts_source_revision(chat_id, "a1", reply_text, false, aiden_tts::SOURCE_POLICY_VERSION);
+    let start = json!({
+        "requestId": "remote-read-1",
+        "source": { "chatId": chat_id, "messageId": "a1", "sourceRevision": source_revision },
+        "settingsRevision": settings_revision,
+    });
+    let (status, job) = remote_post(port, &format!("/chats/{chat_id}/read-aloud"), &credential, &start);
+    assert_eq!(status, 200, "start: {job:?}");
+    let job_id = job.get("jobId").and_then(Value::as_str).expect("a job id").to_owned();
+
+    let mut phase = String::new();
+    for _ in 0..300 {
+        app.pump();
+        let (status, status_body) = remote_get(port, &format!("/chats/{chat_id}/read-aloud"), &credential);
+        assert_eq!(status, 200, "chat status: {status_body:?}");
+        phase = status_body
+            .get("job")
+            .and_then(|job| job.get("phase"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if phase == "completed" {
+            break;
+        }
+        aiden_e2e::pause(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(phase, "completed", "the remote job downloads its synthesized segment");
+    assert_eq!(captured.lock().unwrap().len(), 1);
+    assert_eq!(captured.lock().unwrap()[0].api_key, "loopback-tts-key");
+
+    // The phone reads the retained audio, then stops by request id.
+    let (status, chunk) = remote_get(port, &format!("/chats/{chat_id}/read-aloud/audio/{job_id}/0/0"), &credential);
+    assert_eq!(status, 200, "audio: {chunk:?}");
+    let audio = BASE64.decode(chunk.get("bytesBase64").and_then(Value::as_str).expect("audio bytes")).expect("base64");
+    assert!(audio.starts_with(b"RIFF"), "the phone receives the synthesized WAV");
+    assert_eq!(chunk.get("mimeType").and_then(Value::as_str), Some("audio/wav"));
+    let (status, stopped) = remote_post(
+        port,
+        &format!("/chats/{chat_id}/read-aloud/stop"),
+        &credential,
+        &json!({ "requestId": "remote-read-1" }),
+    );
+    assert_eq!(status, 200, "stop: {stopped:?}");
+    assert_eq!(stopped.get("ok").and_then(Value::as_bool), Some(true));
+
+    // Another chat is not this device's to read, and its audio is never synthesized again.
+    let (status, _) = remote_get(port, "/chats/another-chat/read-aloud", &credential);
+    assert_eq!(status, 404);
+    let (status, denied) =
+        remote_get(port, &format!("/chats/{chat_id}/read-aloud/audio/{job_id}/0/0"), "not-a-credential");
+    assert!(matches!(status, 401 | 403), "unauthenticated audio read: {status} {denied:?}");
+    assert_eq!(captured.lock().unwrap().len(), 1, "refused reads synthesize nothing");
+
+    // Turning Remote Access off and on again leaves Read Aloud working for the paired phone.
+    app.h.update(|state, _| {
+        let runtime = &state.services.background.as_ref().expect("the app started").runtime;
+        state.services.remote.set_enabled(runtime, false).expect("Remote Access turns off");
+        port = state.services.remote.set_enabled(runtime, true).expect("and on again").status.lan_port;
+    });
+    let (status, again) = remote_get(port, &format!("/chats/{chat_id}/read-aloud"), &credential);
+    assert_eq!(status, 200, "status after a restart: {again:?}");
+
+    // Unpairing the phone ends its access to the retained audio.
+    app.h.update(|state, _| {
+        let runtime = &state.services.background.as_ref().expect("the app started").runtime;
+        state.services.remote.revoke_device(runtime, &device_id).expect("the phone is unpaired");
+    });
+    let (status, revoked) = remote_get(port, &format!("/chats/{chat_id}/read-aloud/audio/{job_id}/0/0"), &credential);
+    assert!(matches!(status, 401 | 403), "revoked audio read: {status} {revoked:?}");
 }

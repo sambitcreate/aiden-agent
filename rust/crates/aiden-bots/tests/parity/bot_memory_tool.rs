@@ -14,8 +14,8 @@ use aiden_bots::memory::support::{
     open_bot_harness, step_value,
 };
 use aiden_bots::memory::tool::{
-    BOT_MEMORY_TOOL_NAME, BotMemoryToolOptions, bot_ingress_allows_tool, bot_memory_allowed, bot_memory_tool_entry,
-    create_bot_memory_tool, with_bot_memory_ingress,
+    BOT_MEMORY_TOOL_NAME, BotMemoryToolOptions, TurnAllows, bot_ingress_allows_tool, bot_memory_allowed,
+    bot_memory_tool_entry, create_bot_memory_tool, with_bot_memory_ingress, with_bot_memory_ingress_for,
 };
 use aiden_bots::memory::transcript::{CancelSignal, ContentPart, MemoryTool, PI_USER_KIND};
 use serde_json::{Value, json};
@@ -253,6 +253,14 @@ fn recall_defers_to_base_ingress_except_for_unknown_inputs_and_bot_message_prefi
     }
     assert_eq!(bot_memory_allowed(&[None]), true, "one unnamed person input is known provenance");
     assert_eq!(with_bot_memory_ingress(Arc::new(bot_ingress_allows_tool))("bot_recall", &[Some("intro:hello")]), false);
+}
+
+/// rust-only: a peer's turn never writes memory, whatever its request ids look like
+#[test]
+fn a_peers_turn_never_writes_memory_whatever_its_request_ids_look_like() {
+    let allow = || -> TurnAllows { Arc::new(|_, _| true) };
+    assert!(with_bot_memory_ingress_for(allow(), false)("bot_memory", &[Some("desk-1")]));
+    assert!(!with_bot_memory_ingress_for(allow(), true)("bot_memory", &[Some("desk-1")]));
 }
 
 /// ts: a routine can recall person history while memory writes remain withheld

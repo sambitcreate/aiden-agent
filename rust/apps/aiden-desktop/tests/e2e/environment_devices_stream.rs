@@ -91,18 +91,18 @@ fn paints_mjpeg_through_the_proxy_sends_touches_reconnects_input_and_attaches_a_
 
     // The tools drawer opens with focus on Close device tools and closes back to its trigger.
     click_in_view(&mut app, "viewer-tools-toggle");
-    app.wait_until("the tools drawer", |a| a.h.by_key("device-tools-drawer-wrapper").is_some());
+    app.wait_until("the tools drawer", |a| a.h.by_key("device-tools-drawer").is_some());
     assert!(app.h.by_key("close-device-tools").is_some());
     click_in_view(&mut app, "close-device-tools");
-    app.wait_until("the tools drawer to close", |a| a.h.by_key("device-tools-drawer-wrapper").is_none());
+    app.wait_until("the tools drawer to close", |a| a.h.by_key("device-tools-drawer").is_none());
 
     // Shutting down asks first; cancelling keeps the session open.
     click_in_view(&mut app, "viewer-shutdown");
     app.wait_until("the shut down confirmation", |a| {
         a.role("alertdialog", &format!("Shut down {IOS_NAME}?")).is_some()
     });
-    click_in_view(&mut app, "shutdown-cancel");
-    app.wait_until("the confirmation to close", |a| a.h.by_key("device-shutdown-dialog").is_none());
+    click_in_view(&mut app, "device-shutdown-cancel");
+    app.wait_until("the confirmation to close", |a| a.h.by_key("device-shutdown").is_none());
     assert!(app.h.by_key("devices-viewer-screen").is_some());
     assert_eq!(app.h.state().devices.service_state.as_ref().unwrap().sessions.len(), 1);
 

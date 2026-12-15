@@ -15,6 +15,7 @@ use aiden_shell::host::{GitInfo, TopBarToolTab, TopBarTools, WorkspaceChipAction
 use aiden_shell::look::HEADER_BAND;
 use aiden_shell::top_bar::{ENVIRONMENT_TOGGLE_KEY, QUICK_VIEW_TOGGLE_KEY};
 use aiden_shell_core::history::BlockerId;
+use aiden_shell_core::route::Route;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
@@ -1675,8 +1676,19 @@ pub fn inline_tools_surface(s: &App, cw: f32) -> El {
 /// Renders floating Environment / Quick View / branch picker / workspace settings overlays and the
 /// surface-mode marker (when on a chat/home route).
 pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
-    if !matches!(s.route(), aiden_shell_core::route::Route::Home | aiden_shell_core::route::Route::Chat { .. }) {
-        return Vec::new();
+    let on_top = |dialogs: Vec<El>| {
+        dialogs.into_iter().map(|dialog| {
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .paint_order(crate::view::PORTAL_PAINT_ORDER)
+                .child(dialog)
+        })
+    };
+    match s.route() {
+        Route::Home | Route::Chat { .. } => {}
+        Route::Settings { .. } if s.settings_ui.section == aiden_settings_core::SettingsSection::Simulator => {
+            return on_top(crate::devices::ssh_host_dialogs(s)).collect();
+        }
+        _ => return Vec::new(),
     }
     let cw = s.environment_container_width();
     let mode = s.environment_ui.surface_mode(cw);
@@ -1693,6 +1705,9 @@ pub fn environment_surfaces(s: &App, cx: &rune::Cx<App>) -> Vec<El> {
     if s.environment_ui.workspace_settings_open {
         out.push(workspace_settings_dialog(s));
     }
+    if s.environment_ui.tools_open && s.environment_ui.active_tab == EnvironmentTab::Devices {
+        out.extend(on_top(crate::devices::viewer_dialogs(s)));
+    }
     // NOTE R-git: Environment → Review's commit and push dialogs mount in their own top layer
     // in view.rs (Radix portals them above every panel; here the docked tools panel covered them).
     out
@@ -1705,7 +1720,13 @@ fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
             .size(Size::Small)
             .icon(glyph)
             .reduced(reduced)
-            .on_press(move |s: &mut App, tx| s.open_environment_tab(tab, tx))
+            .on_press(move |s: &mut App, tx| {
+                // "+ → Device" opens the device picker; choosing a device there adds its tab.
+                if tab == EnvironmentTab::Devices {
+                    s.devices.open_picker();
+                }
+                s.open_environment_tab(tab, tx);
+            })
             .build(p, t)
     };
     let url_input = text_input(&s.browser.launcher_url, t.small)

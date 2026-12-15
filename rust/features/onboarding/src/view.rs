@@ -5,10 +5,13 @@
 use aiden_settings_core::copy::local_computer_noun;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::switch;
+use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
 use aiden_ui::components::field::{Focus, input};
-use aiden_ui::components::overlay::DialogLayer;
+use aiden_ui::components::overlay::{
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
+};
 use aiden_ui::components::shell::scroll_area;
+use aiden_ui::components::text::BadgeColor;
 use aiden_ui::components::usage_data_sheet::{UsageDataSheetProps, usage_data_sheet};
 use aiden_ui::focus::FocusExt;
 use aiden_ui::pal::to_shadow;
@@ -70,6 +73,25 @@ pub mod copy {
         format!("{label} is ready for chat")
     }
 
+    pub const GOOGLE_ACCESS_BODY: &str =
+        "Choose exactly where Gemini appears, then review what leaves this device. You can change this later.";
+    pub const GOOGLE_TRANSCRIPTION_BODY: &str = "Allow Gemini transcription without changing your current Voice provider. Google models stay out of new model pickers.";
+    pub const GOOGLE_MODELS_BODY: &str =
+        "Allow Gemini transcription and add Google chat models without changing your current Voice provider.";
+    pub const GOOGLE_PRIVACY: &str = "Privacy & device access";
+    pub const GOOGLE_CLOUD_AUDIO: &str = "Aiden streams your recording to Google. If Live transcription fails, Aiden uploads the saved recording only after you approve a retry that may incur another Gemini charge.";
+    pub const GOOGLE_API_KEY: &str =
+        "Stored encrypted on this device and used for Gemini voice plus any existing chat already pinned to Google.";
+    pub const GOOGLE_PASTE_MAC: &str = "Accessibility is optional and used only to paste into another app; without it Aiden copies the transcript. Gemini does not need Screen Recording.";
+    pub const GOOGLE_PASTE_LINUX: &str = "Aiden pastes into another app with a keystroke tool such as xdotool or ydotool, and copies the transcript when none works.";
+    pub const GOOGLE_PASTE_OTHER: &str =
+        "Aiden copies the transcript to the clipboard so you can paste it into another app.";
+
+    /// An existing provider that can't chat yet.
+    pub fn repair_connection(review_access: bool, label: &str) -> String {
+        format!("{}: {label}", if review_access { "Review chat access" } else { "Finish connection" })
+    }
+
     /// An existing provider's button.
     pub fn use_connection(label: &str) -> String {
         format!("Use this connection: {label}")
@@ -87,6 +109,17 @@ pub const USAGE_ROW_KEY: &str = "onboarding-usage";
 pub const USAGE_SWITCH_KEY: &str = "onboarding-usage-switch";
 pub const USAGE_SHEET_LINK_KEY: &str = "onboarding-usage-whats-sent";
 pub const USAGE_SHEET_DIALOG_KEY: &str = "onboarding-usage-whats-sent-dialog";
+pub const GOOGLE_ACCESS_DIALOG_KEY: &str = "onboarding-google-access-dialog";
+/// Google's Finish connection / Review chat access button, the access dialog's opener.
+pub const GOOGLE_REPAIR_KEY: &str = "onboarding-repair-google";
+/// The access choice's radio group; its options are `option_key`s of it.
+pub const GOOGLE_SCOPE_KEY: &str = "onboarding-google-scope";
+pub const GOOGLE_SCOPE_MODELS_KEY: &str = "onboarding-google-scope-models_and_transcription";
+pub const GOOGLE_SCOPE_TRANSCRIPTION_KEY: &str = "onboarding-google-scope-transcription_only";
+/// The dialog's confirm and cancel (`dialog_footer`'s keys).
+pub const GOOGLE_SCOPE_SAVE_KEY: &str = "onboarding-google-access-dialog-confirm";
+pub const GOOGLE_SCOPE_CANCEL_KEY: &str = "onboarding-google-access-dialog-cancel";
+pub const GOOGLE_SCOPE_ERROR_KEY: &str = "onboarding-google-scope-error";
 /// The sheet's Close (`dialog_footer`'s `{key}-cancel`).
 pub const USAGE_SHEET_CLOSE_KEY: &str = "onboarding-usage-whats-sent-dialog-cancel";
 pub const EXPLORE_KEY: &str = "onboarding-explore";
@@ -264,6 +297,8 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
         .child(panel);
     if ui.usage_sheet_open {
         overlay = overlay.child(usage_sheet(host, look, window_controls));
+    } else if ui.google_scope_dialog.is_some() {
+        overlay = overlay.child(google_access_dialog(host, look));
     } else if let Some(controls) = window_controls {
         overlay = overlay.child(controls);
     }
@@ -389,7 +424,7 @@ fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     let back = Button::new(BACK_KEY, copy::BACK)
         .variant(Variant::Transparent)
         .icon(&aiden_icons::lucide::CHEVRON_LEFT)
-        .disabled(!ui.state_ready || ui.index == 0 || ui.saving)
+        .disabled(!ui.state_ready || ui.index == 0 || ui.saving || ui.creating_bot)
         .on_press(|s: &mut H, tx: &mut Tx| machine::back(s, tx))
         .build(p, t);
     let mut actions = row().min_w(0.0).items_center().gap(12.0);
@@ -569,14 +604,32 @@ fn provider_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
                     pr.id != "openai-codex"
                         && (pr.is_builtin != Some(true) || pr.has_key || pr.can_logout == Some(true))
                 });
-                for provider in existing.filter(|pr| host.available_chat_model(pr).is_some()) {
+                for provider in existing {
                     let chosen = provider.clone();
-                    list = list.child(
-                        Button::new(format!("onboarding-use-{}", provider.id), copy::use_connection(&provider.label))
+                    if host.available_chat_model(provider).is_some() {
+                        list = list.child(
+                            Button::new(
+                                format!("onboarding-use-{}", provider.id),
+                                copy::use_connection(&provider.label),
+                            )
                             .disabled(ui.saving)
                             .on_press(move |s: &mut H, _tx: &mut Tx| machine::use_connection(s, &chosen))
                             .build(p, t),
-                    );
+                        );
+                    } else {
+                        list = list.child(
+                            Button::new(
+                                format!("onboarding-repair-{}", provider.id),
+                                copy::repair_connection(
+                                    machine::needs_google_chat_access(host, provider),
+                                    &provider.label,
+                                ),
+                            )
+                            .disabled(ui.saving)
+                            .on_press(move |s: &mut H, tx: &mut Tx| machine::repair_connection(s, &chosen, tx))
+                            .build(p, t),
+                        );
+                    }
                 }
                 if let Some(chooser) = host.provider_chooser() {
                     list = list.child(chooser(host, look));
@@ -724,6 +777,150 @@ fn usage_sheet<H: OnboardingHost + 'static>(host: &H, look: &Look, window_contro
     )
 }
 
+fn close_google_access<H: OnboardingHost>(s: &mut H, tx: &mut Tx) {
+    if s.onboarding_ui().saving {
+        return;
+    }
+    s.onboarding_ui_mut().google_scope_dialog = None;
+    let ring = tx.by_keys();
+    // `returnFocus`: the connection's own button, or Continue setup once the connection is ready.
+    if s.onboarding_ui().connected.is_some() {
+        tx.focus(NEXT_KEY, ring);
+    } else {
+        tx.focus(GOOGLE_REPAIR_KEY, ring);
+    }
+}
+
+/// `GeminiVoiceSetupDialog` with `activatesVoice={false}`: where Gemini may appear, what leaves
+/// the device, and the key's status.
+fn google_access_dialog<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ui = host.onboarding_ui();
+    let scope = ui.google_scope_dialog.as_deref().unwrap_or(machine::TRANSCRIPTION_ONLY);
+    let has_key = match host.onboarding_providers() {
+        ProvidersState::Ready(list) => list.iter().any(|pr| pr.id == "google" && pr.has_key),
+        _ => false,
+    };
+    let cards = [
+        ChoiceCard {
+            value: machine::TRANSCRIPTION_ONLY.to_owned(),
+            title: "Transcription only".to_owned(),
+            description: copy::GOOGLE_TRANSCRIPTION_BODY.to_owned(),
+            badge: Some(("Recommended".to_owned(), BadgeColor::Blue)),
+        },
+        ChoiceCard {
+            value: machine::MODELS_AND_TRANSCRIPTION.to_owned(),
+            title: "Models + transcription".to_owned(),
+            description: copy::GOOGLE_MODELS_BODY.to_owned(),
+            badge: None,
+        },
+    ];
+    let mut body = col().gap(16.0).child(radio_cards(
+        GOOGLE_SCOPE_KEY,
+        "Gemini access",
+        &cards,
+        scope,
+        |s: &mut H, value: &str| s.onboarding_ui_mut().google_scope_dialog = Some(value.to_owned()),
+        p,
+        t,
+    ));
+    if has_key
+        && scope == machine::MODELS_AND_TRANSCRIPTION
+        && let Some(visibility) = host.google_model_visibility()
+    {
+        body = body.child(visibility(host, look));
+    }
+    let item = |glyph: &'static rune::Icon, lead: &'static str, rest: String| {
+        row().items_start().gap(8.0).child(icon(glyph, 14.0).color(p.text2).mt(2.0).a11y_hidden()).child(
+            col()
+                .min_w(0.0)
+                .grow(1.0)
+                .child(text(lead).font(t.small_strong).color(p.text))
+                .child(text(rest).font(t.small).color(p.text2).wrap()),
+        )
+    };
+    let paste = match host.platform() {
+        aiden_core::Platform::MacOs => copy::GOOGLE_PASTE_MAC,
+        aiden_core::Platform::Linux => copy::GOOGLE_PASTE_LINUX,
+        aiden_core::Platform::Other => copy::GOOGLE_PASTE_OTHER,
+    };
+    body = body
+        .child(
+            col()
+                .role("region")
+                .label(copy::GOOGLE_PRIVACY)
+                .radius(RADII.card)
+                .fill(p.well)
+                .padding(12.0)
+                .gap(8.0)
+                .child(text(copy::GOOGLE_PRIVACY).role("heading").level(3).font(t.small_strong).color(p.text))
+                .child(item(&aiden_icons::lucide::MIC_VOCAL, "Cloud audio.", copy::GOOGLE_CLOUD_AUDIO.to_owned()))
+                .child(item(&aiden_icons::lucide::KEY_ROUND, "API key.", copy::GOOGLE_API_KEY.to_owned()))
+                .child(item(
+                    &aiden_icons::lucide::SHIELD_CHECK,
+                    "System permissions.",
+                    format!("Microphone is required to record. {paste}"),
+                )),
+        )
+        .child(
+            text(if has_key { "A Google API key is configured." } else { "A Google API key is required next." })
+                .live_region(rune::LiveRegion::Polite)
+                .font(t.small)
+                .color(if has_key { p.text2 } else { p.text3 }),
+        );
+    if let Some(error) = &ui.provider_error {
+        body = body.child(
+            text(error.clone())
+                .key(GOOGLE_SCOPE_ERROR_KEY)
+                .role("alert")
+                .font(t.small)
+                .color(p.status(aiden_ui::pal::Tone::Red).ink)
+                .wrap(),
+        );
+    }
+    let mut state = DialogState::new();
+    state.open = true;
+    state.busy = ui.saving;
+    state.opener = Some(GOOGLE_REPAIR_KEY.to_owned());
+    let footer = dialog_footer(
+        DialogActions::<H> {
+            key: GOOGLE_ACCESS_DIALOG_KEY,
+            cancel_label: None,
+            confirm_label: Some(if has_key { "Save Gemini access" } else { "Continue to API key" }),
+            confirm_hidden: false,
+            confirm_disabled: false,
+            confirm_destructive: false,
+            on_cancel: Box::new(close_google_access::<H>),
+            on_confirm: Box::new(|s: &mut H, tx: &mut Tx| {
+                machine::save_google_scope(s);
+                if s.onboarding_ui().google_scope_dialog.is_none() {
+                    close_google_access(s, tx);
+                }
+            }),
+        },
+        &state,
+        p,
+        t,
+    );
+    dialog(
+        DialogFrame {
+            key: GOOGLE_ACCESS_DIALOG_KEY,
+            title: "Set up Google Gemini access?",
+            description: Some(copy::GOOGLE_ACCESS_BODY),
+            size: DialogSize::Default,
+            layer: DialogLayer::Onboarding,
+            viewport: host.viewport(),
+        },
+        &state,
+        body,
+        Some(footer),
+        close_google_access::<H>,
+        &look.m,
+        p,
+        t,
+    )
+}
+
 fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.onboarding_ui();
@@ -755,7 +952,7 @@ fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         paragraph(copy::IMAGE_KEYS.to_owned(), None),
     ];
     let features_body = if ui.features_open {
-        let caps = crate::provider::FeatureCapabilities {
+        let caps = host.feature_capabilities().unwrap_or_else(|| crate::provider::FeatureCapabilities {
             computer_use: host.platform() == aiden_core::Platform::MacOs,
             bots: false,
             bot_computers: false,
@@ -764,7 +961,7 @@ fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
             design_live: Some(false),
             mcp_server: Some(true),
             child_chats: Some(false),
-        };
+        });
         let shown = crate::gallery::visible_gallery_features(&caps);
         // The gallery lays out inside the main column: the panel less its 220 pt aside and the
         // content's `px-6` (`main_column`).
@@ -774,8 +971,12 @@ fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     } else {
         Vec::new()
     };
-    step.child(step_heading(Step::Tour, &aiden_icons::lucide::CHECK, copy::TOUR_TITLE, None, look))
-        .child(usage_row(host, look))
-        .child(disclosure(EXPLORE_KEY, copy::EXPLORE, ui.features_open, toggle_features::<H>, features_body, look))
+    let mut step = step
+        .child(step_heading(Step::Tour, &aiden_icons::lucide::CHECK, copy::TOUR_TITLE, None, look))
+        .child(usage_row(host, look));
+    if ui.first_bot_shown {
+        step = step.child(crate::bots_step::view(host, look));
+    }
+    step.child(disclosure(EXPLORE_KEY, copy::EXPLORE, ui.features_open, toggle_features::<H>, features_body, look))
         .child(disclosure(OTHER_KEY, copy::OTHER, ui.privacy_open, toggle_privacy::<H>, privacy, look))
 }

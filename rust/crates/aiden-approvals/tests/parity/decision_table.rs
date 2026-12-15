@@ -514,3 +514,435 @@ fn subagent_implementer_run_grants() {
     let recorded: BTreeSet<String> = EXPECTED_SUBAGENT.iter().map(|(k, _)| (*k).to_owned()).collect();
     assert_eq!(checked, recorded, "every subagent decision-table row must run");
 }
+
+// -----------------------------------------------------------------------------
+// Bots decision table (`EXPECTED.bot`)
+
+const EXPECTED_BOT: [(&str, &str); 65] = [
+    ("purchase click | approval | purchase ask | person", "ask (rule)"),
+    (
+        "purchase click | approval | purchase ask | routine",
+        "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
+    ),
+    (
+        "purchase click | approval | purchase ask | routine | go ahead",
+        "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
+    ),
+    ("purchase click | approval | purchase ask | telegram", "ask (rule)"),
+    ("purchase click | approval | purchase ask | bot message", "ask (rule)"),
+    ("purchase click | approval | purchase hand_off | person", "hand off"),
+    (
+        "purchase click | approval | purchase hand_off | routine",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | approval | purchase hand_off | routine | go ahead",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | approval | purchase hand_off | telegram",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | approval | purchase hand_off | bot message",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    ("purchase click | no approval | purchase ask | person", "ask (rule)"),
+    (
+        "purchase click | no approval | purchase ask | routine",
+        "block: This needs the person's OK (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | no approval | purchase ask | routine | go ahead",
+        "block: This needs the person's OK (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | no approval | purchase ask | telegram",
+        "block: This needs the person's OK (Make a purchase or booking). Tell them in your reply.",
+    ),
+    ("purchase click | no approval | purchase ask | bot message", "ask (rule)"),
+    ("purchase click | no approval | purchase hand_off | person", "hand off"),
+    (
+        "purchase click | no approval | purchase hand_off | routine",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | no approval | purchase hand_off | routine | go ahead",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | no approval | purchase hand_off | telegram",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    (
+        "purchase click | no approval | purchase hand_off | bot message",
+        "block: This needs the person (Make a purchase or booking). Tell them in your reply.",
+    ),
+    ("plain click | approval | purchase ask | person", "ask"),
+    (
+        "plain click | approval | purchase ask | routine",
+        "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
+    ),
+    (
+        "plain click | approval | purchase ask | routine | go ahead",
+        "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
+    ),
+    ("plain click | approval | purchase ask | telegram", "ask"),
+    ("plain click | approval | purchase ask | bot message", "ask"),
+    ("plain click | no approval | purchase ask | person", "allow"),
+    ("plain click | no approval | purchase ask | routine", "allow"),
+    ("plain click | no approval | purchase ask | routine | go ahead", "allow"),
+    ("plain click | no approval | purchase ask | telegram", "allow"),
+    ("plain click | no approval | purchase ask | bot message", "allow"),
+    ("password typing | approval | purchase ask | person", "hand off"),
+    (
+        "password typing | approval | purchase ask | routine",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    (
+        "password typing | approval | purchase ask | routine | go ahead",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    (
+        "password typing | approval | purchase ask | telegram",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    (
+        "password typing | approval | purchase ask | bot message",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    ("password typing | no approval | purchase ask | person", "hand off"),
+    (
+        "password typing | no approval | purchase ask | routine",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    (
+        "password typing | no approval | purchase ask | routine | go ahead",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    (
+        "password typing | no approval | purchase ask | telegram",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    (
+        "password typing | no approval | purchase ask | bot message",
+        "block: This needs the person (Enter a password or 2FA code, or change account security). Tell them in your reply.",
+    ),
+    ("send email | approval | communicate ask | person", "ask (rule)"),
+    (
+        "send email | approval | communicate ask | routine",
+        "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
+    ),
+    ("send email | approval | communicate ask | routine | go ahead", "allow (go ahead)"),
+    ("send email | approval | communicate ask | telegram", "ask (rule)"),
+    ("send email | approval | communicate ask | bot message", "ask (rule)"),
+    ("send email | approval | communicate hand_off | person", "hand off"),
+    (
+        "send email | approval | communicate hand_off | routine",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    (
+        "send email | approval | communicate hand_off | routine | go ahead",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    (
+        "send email | approval | communicate hand_off | telegram",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    (
+        "send email | approval | communicate hand_off | bot message",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    ("send email | no approval | communicate ask | person", "ask (rule)"),
+    (
+        "send email | no approval | communicate ask | routine",
+        "block: This needs the person's OK (Send a message or email to someone). Tell them in your reply.",
+    ),
+    ("send email | no approval | communicate ask | routine | go ahead", "allow (go ahead)"),
+    (
+        "send email | no approval | communicate ask | telegram",
+        "block: This needs the person's OK (Send a message or email to someone). Tell them in your reply.",
+    ),
+    ("send email | no approval | communicate ask | bot message", "ask (rule)"),
+    ("send email | no approval | communicate hand_off | person", "hand off"),
+    (
+        "send email | no approval | communicate hand_off | routine",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    (
+        "send email | no approval | communicate hand_off | routine | go ahead",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    (
+        "send email | no approval | communicate hand_off | telegram",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    (
+        "send email | no approval | communicate hand_off | bot message",
+        "block: This needs the person (Send a message or email to someone). Tell them in your reply.",
+    ),
+    ("share image | approval | person", "ask"),
+    (
+        "share image | approval | routine",
+        "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
+    ),
+    (
+        "share image | approval | routine | go ahead",
+        "block: This step needs the person's OK, and nobody is here to give it during a routine, so it didn't run. Tell them in your reply.",
+    ),
+    ("share image | approval | telegram", "ask"),
+    ("share image | approval | bot message", "ask"),
+];
+
+fn bot_expected(key: &str) -> &'static str {
+    EXPECTED_BOT
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| *v)
+        .unwrap_or_else(|| panic!("no recorded outcome for bot: {key}"))
+}
+
+fn bot_turns() -> Vec<(&'static str, Vec<Option<String>>, bool)> {
+    vec![
+        ("person", vec![Some("req-1".to_owned())], false),
+        ("routine", vec![Some("routine:daily:fire-1".to_owned())], true),
+        ("telegram", vec![Some("tg:chat-1".to_owned())], false),
+        ("bot message", vec![Some("bot:J:1:00112233-4455-4677-8899-aabbccddeeff".to_owned())], false),
+    ]
+}
+
+fn bot_rules_with(
+    purchase: aiden_bots::rules::types::BotRuleBehavior,
+    communicate: Option<aiden_bots::rules::types::BotRuleBehavior>,
+) -> Vec<aiden_bots::rules::types::BotRule> {
+    use aiden_bots::rules::types::{BotActionClass, default_bot_rules};
+    default_bot_rules()
+        .into_iter()
+        .map(|mut rule| {
+            if rule.action_class == Some(BotActionClass::Purchase) {
+                rule.behavior = purchase;
+            } else if rule.action_class == Some(BotActionClass::Communicate)
+                && let Some(comm) = communicate
+            {
+                rule.behavior = comm;
+            }
+            rule
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bot_outcome(
+    tool_name: &str,
+    action: &aiden_bots::rules::classify::BotClassifiableAction,
+    baseline: bool,
+    purchase: aiden_bots::rules::types::BotRuleBehavior,
+    communicate: Option<aiden_bots::rules::types::BotRuleBehavior>,
+    request_ids: &[Option<String>],
+    has_routine_inputs: bool,
+    go_ahead: bool,
+) -> String {
+    use aiden_bot_runtime::bot_call_decision::{BotCallDecision, BotCallFacts, decide_bot_call};
+    use aiden_bots::rules::classify::classify_bot_action;
+    use aiden_bots::rules::decide::decide_bot_rule;
+    use aiden_bots::rules::types::BotBaseline;
+
+    let rules = bot_rules_with(purchase, communicate);
+    let args = serde_json::json!({ "action": "click" });
+    let mut facts = BotCallFacts::new(tool_name, &args, request_ids);
+    facts.approval = baseline.then_some("Click the button");
+    facts.action = Some(action);
+    facts.rules = &rules;
+    facts.routine_go_ahead = go_ahead && has_routine_inputs;
+    facts.bot_name = Some("Ada");
+
+    match decide_bot_call(&facts) {
+        BotCallDecision::Block(reason) => format!("block: {reason}"),
+        BotCallDecision::HandOff { .. } => "hand off".to_owned(),
+        BotCallDecision::Allow => {
+            let ruled = decide_bot_rule(
+                if baseline { BotBaseline::Ask } else { BotBaseline::Allowed },
+                &rules,
+                &classify_bot_action(action, &rules),
+            );
+            if facts.routine_go_ahead && tool_name != "computer_use" && (baseline || ruled.rule.is_some()) {
+                "allow (go ahead)".to_owned()
+            } else {
+                "allow".to_owned()
+            }
+        }
+        BotCallDecision::Ask { rule, .. } => {
+            if rule.is_some() {
+                "ask (rule)".to_owned()
+            } else {
+                "ask".to_owned()
+            }
+        }
+        BotCallDecision::AskPlan => "ask (plan)".to_owned(),
+    }
+}
+
+/// ts: Bot Computer Use call: ${actionName}
+#[test]
+fn bot_computer_use_call() {
+    use aiden_bots::rules::classify::{BotClassifiableAction, BotUiElement};
+    use aiden_bots::rules::types::BotRuleBehavior;
+
+    let actions: [(&str, BotClassifiableAction); 3] = [
+        (
+            "purchase click",
+            BotClassifiableAction::ComputerUse {
+                action: "click".to_owned(),
+                app: Some("Safari".to_owned()),
+                window_title: Some("Checkout".to_owned()),
+                element: Some(BotUiElement {
+                    role: Some("AXButton".to_owned()),
+                    label: Some("Place your order".to_owned()),
+                }),
+                focused_element: None,
+                secure_field_in_capture: None,
+                menu_path: None,
+                keys: None,
+            },
+        ),
+        (
+            "plain click",
+            BotClassifiableAction::ComputerUse {
+                action: "click".to_owned(),
+                app: Some("Notes".to_owned()),
+                window_title: None,
+                element: Some(BotUiElement { role: Some("AXButton".to_owned()), label: Some("Bold".to_owned()) }),
+                focused_element: None,
+                secure_field_in_capture: None,
+                menu_path: None,
+                keys: None,
+            },
+        ),
+        (
+            "password typing",
+            BotClassifiableAction::ComputerUse {
+                action: "type".to_owned(),
+                app: Some("Safari".to_owned()),
+                window_title: None,
+                element: None,
+                focused_element: Some(BotUiElement {
+                    role: Some("AXSecureTextField".to_owned()),
+                    label: Some("Password".to_owned()),
+                }),
+                secure_field_in_capture: None,
+                menu_path: None,
+                keys: None,
+            },
+        ),
+    ];
+
+    for (action_name, action) in &actions {
+        for baseline in [true, false] {
+            for (purchase, purchase_label) in [(BotRuleBehavior::Ask, "ask"), (BotRuleBehavior::HandOff, "hand_off")] {
+                if *action_name != "purchase click" && purchase != BotRuleBehavior::Ask {
+                    continue;
+                }
+                for (turn_name, request_ids, has_routine_inputs) in bot_turns() {
+                    let go_aheads: &[bool] = if turn_name == "routine" { &[false, true] } else { &[false] };
+                    for &go_ahead in go_aheads {
+                        let key = format!(
+                            "{action_name} | {} | purchase {purchase_label} | {turn_name}{}",
+                            if baseline { "approval" } else { "no approval" },
+                            if go_ahead { " | go ahead" } else { "" },
+                        );
+                        let actual = bot_outcome(
+                            "computer_use",
+                            action,
+                            baseline,
+                            purchase,
+                            None,
+                            &request_ids,
+                            has_routine_inputs,
+                            go_ahead,
+                        );
+                        assert_eq!(actual, bot_expected(&key), "bot: {key}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// ts: Bot connection tool (send email)
+#[test]
+fn bot_connection_tool_send_email() {
+    use aiden_bots::rules::classify::{BotClassifiableAction, BotDestructive};
+    use aiden_bots::rules::types::BotRuleBehavior;
+
+    let action = BotClassifiableAction::Mcp {
+        model_name: "mcp__mail__send_email".to_owned(),
+        server_id: "mail".to_owned(),
+        remote_name: "send_email".to_owned(),
+        summary: "Send email".to_owned(),
+        description: None,
+        annotations: None,
+        destructive: BotDestructive::Additive,
+        operations: None,
+        never_remembered: None,
+    };
+    for baseline in [true, false] {
+        for (behavior, behavior_label) in [(BotRuleBehavior::Ask, "ask"), (BotRuleBehavior::HandOff, "hand_off")] {
+            for (turn_name, request_ids, has_routine_inputs) in bot_turns() {
+                let go_aheads: &[bool] = if turn_name == "routine" { &[false, true] } else { &[false] };
+                for &go_ahead in go_aheads {
+                    let key = format!(
+                        "send email | {} | communicate {behavior_label} | {turn_name}{}",
+                        if baseline { "approval" } else { "no approval" },
+                        if go_ahead { " | go ahead" } else { "" },
+                    );
+                    let actual = bot_outcome(
+                        "mcp__mail__send_email",
+                        &action,
+                        baseline,
+                        behavior,
+                        Some(behavior),
+                        &request_ids,
+                        has_routine_inputs,
+                        go_ahead,
+                    );
+                    assert_eq!(actual, bot_expected(&key), "bot: {key}");
+                }
+            }
+        }
+    }
+}
+
+/// ts: Bot disclosure tool (share_image)
+#[test]
+fn bot_disclosure_tool_share_image() {
+    use aiden_bots::rules::classify::{BotClassifiableAction, BotUiElement};
+    use aiden_bots::rules::types::BotRuleBehavior;
+
+    let plain_click = BotClassifiableAction::ComputerUse {
+        action: "click".to_owned(),
+        app: Some("Notes".to_owned()),
+        window_title: None,
+        element: Some(BotUiElement { role: Some("AXButton".to_owned()), label: Some("Bold".to_owned()) }),
+        focused_element: None,
+        secure_field_in_capture: None,
+        menu_path: None,
+        keys: None,
+    };
+    for (turn_name, request_ids, has_routine_inputs) in bot_turns() {
+        let go_aheads: &[bool] = if turn_name == "routine" { &[false, true] } else { &[false] };
+        for &go_ahead in go_aheads {
+            let key = format!("share image | approval | {turn_name}{}", if go_ahead { " | go ahead" } else { "" });
+            let actual = bot_outcome(
+                "share_image",
+                &plain_click,
+                true,
+                BotRuleBehavior::Ask,
+                None,
+                &request_ids,
+                has_routine_inputs,
+                go_ahead,
+            );
+            assert_eq!(actual, bot_expected(&key), "bot: {key}");
+        }
+    }
+}

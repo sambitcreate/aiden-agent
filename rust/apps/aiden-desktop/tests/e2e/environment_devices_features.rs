@@ -31,13 +31,15 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
     });
 
     // Save screenshot… goes through the save dialog; cancelling writes nothing.
-    click_in_view(&mut app, "viewer-tools-toggle");
-    app.wait_until("the tools drawer", |a| a.h.by_key("device-feature-actions").is_some());
-    click_in_view(&mut app, "feat-save-action");
+    click_in_view(&mut app, "viewer-screenshot-options");
+    app.wait_until("the screenshot options", |a| a.role("menuitem", "Save screenshot…").is_some());
+    app.click_role("menuitem", "Save screenshot…");
     app.answer_file_dialog(None);
     let saved = app.h.state().paths.user_data.join("phone.png");
     assert!(!saved.exists());
-    click_in_view(&mut app, "feat-save-action");
+    click_in_view(&mut app, "viewer-screenshot-options");
+    app.wait_until("the screenshot options", |a| a.role("menuitem", "Save screenshot…").is_some());
+    app.click_role("menuitem", "Save screenshot…");
     app.answer_file_dialog(Some(saved.clone()));
     app.wait_until("the saved screenshot", |a| a.state().live_toasts().iter().any(|t| t == "Saved phone.png."));
     assert_eq!(std::fs::read(&saved).unwrap(), *backend.state.png.lock().unwrap());
@@ -73,8 +75,12 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
     let sum = begin.body["x1"].as_f64().unwrap_or(0.0) + begin.body["x2"].as_f64().unwrap_or(0.0);
     assert!((sum - 1.0).abs() < 0.02, "mirrored touches sum to 1: {sum} ({:?})", begin.body);
 
+    // Open the tools drawer: the feature sections live there.
+    click_in_view(&mut app, "viewer-tools-toggle");
+    app.wait_until("the tools drawer", |a| a.h.by_key("device-tools-drawer").is_some());
+
     // The accessibility overlay draws frames on the flat screen and names the hovered element.
-    click_in_view(&mut app, "feat-ax-toggle");
+    click_in_view(&mut app, "feat-ax-overlay");
     app.wait_until("the AX overlay", |a| a.h.state().devices.ax_elements.len() == 2);
     app.wait_until("the AX counts", |a| a.has_text("2 elements"));
     assert!(app.h.by_key("device-ax-frame-general").is_some());
@@ -83,7 +89,7 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
         backend
             .hub_calls()
             .iter()
-            .any(|(_, url, _)| { url.ends_with(&format!("/vendor/serve-sim/helper/{IOS_UDID}/ax")) })
+            .any(|(_, url, _)| { url.contains(&format!("/vendor/serve-sim/helper/{IOS_UDID}/ax")) })
     );
     let rect = app.h.state().devices.ui.screen_rect.expect("screen rect");
     app.h.rt.pointer_move(rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.275);
@@ -92,8 +98,7 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
         a.h.state().devices.ui.ax_hover.as_ref().is_some_and(|(label, role)| label == "General" && role == "Button")
     });
     assert!(app.h.by_key("device-ax-label").is_some());
-    assert!(app.has_text_containing("General (Button)"));
-    click_in_view(&mut app, "feat-ax-toggle");
+    click_in_view(&mut app, "feat-ax-overlay");
     app.wait_until("the overlay to close", |a| {
         !a.h.state().devices.ui.ax_overlay_enabled && a.h.by_key("device-ax-frame-general").is_none()
     });
@@ -101,15 +106,15 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
 
     // The event log subscribes only once it is opened, shows the events and filters them.
     let event_log_path = "/vendor/serve-sim/api/event-log/events";
-    assert!(!backend.hub_calls().iter().any(|(_, url, _)| url.contains(event_log_path)));
-    click_in_view(&mut app, "feat-log-toggle");
+    assert!(!backend.hub_requests().iter().any(|request| request.path.contains(event_log_path)));
+    click_in_view(&mut app, "feat-log");
     app.wait_until("the event log", |a| !a.h.state().devices.event_log.is_empty());
-    assert!(backend.hub_calls().iter().any(|(_, url, _)| url.contains(event_log_path)));
+    assert!(backend.hub_requests().iter().any(|request| request.path.contains(event_log_path)));
     app.wait_until("the event log entries", |a| {
         a.has_text_containing("Button home") && a.has_text_containing("Touch begin 0.50,0.50")
     });
     assert!(app.role("log", "Simulator events").is_some());
-    fill_in_view(&mut app, "device-log-filter", "home");
+    fill_in_view(&mut app, "log-filter", "home");
     app.wait_until("the filtered log", |a| {
         a.has_text_containing("Button home") && !a.has_text_containing("Touch begin 0.50,0.50")
     });
@@ -121,12 +126,12 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
     let clipboard = rune::clipboard::memory();
     clipboard.set_text("hello from host");
     app.h.rt.use_clipboard(&clipboard);
-    click_in_view(&mut app, "feat-paste-action");
+    click_in_view(&mut app, "feat-paste");
     app.wait_until("the paste", |a| a.h.state().devices.pasted_texts.contains(&"hello from host".to_string()));
     assert!(backend.commands().iter().any(|(cmd, args)| cmd == "xcrun" && args.iter().any(|a| a == "pbcopy")));
     assert_eq!(*backend.state.pasteboard.lock().unwrap(), "hello from host");
     *backend.state.pasteboard.lock().unwrap() = "from the simulator".to_string();
-    click_in_view(&mut app, "feat-copy-action");
+    click_in_view(&mut app, "feat-copy");
     app.wait_until("the copy toast", |a| {
         a.state().live_toasts().iter().any(|t| t == "Copied 18 bytes from the simulator.")
     });
@@ -134,13 +139,14 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
 
     // Erase asks first; cancelling runs nothing, confirming shuts down then erases through simctl
     // and offers Boot to bring the simulator back.
-    click_in_view(&mut app, "feat-erase-action");
+    click_in_view(&mut app, "feat-erase");
     app.wait_until("the erase confirmation", |a| a.role("alertdialog", &format!("Erase {IOS_NAME}?")).is_some());
+    assert!(app.has_text_containing("All content and settings"));
     click_in_view(&mut app, "device-erase-cancel");
-    app.wait_until("the confirmation to close", |a| a.h.by_key("device-erase-dialog").is_none());
+    app.wait_until("the confirmation to close", |a| a.h.by_key("device-erase").is_none());
     assert!(app.h.state().devices.erased_devices.is_empty());
     assert!(!backend.commands().iter().any(|(cmd, args)| cmd == "xcrun" && args.iter().any(|a| a == "erase")));
-    click_in_view(&mut app, "feat-erase-action");
+    click_in_view(&mut app, "feat-erase");
     app.wait_until("the erase confirmation", |a| a.h.by_key("device-erase-confirm").is_some());
     click_in_view(&mut app, "device-erase-confirm");
     app.wait_until("the erase", |a| a.h.state().devices.erased_devices == vec![IOS_UDID.to_string()]);
@@ -154,11 +160,64 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
     let erase = verbs.iter().position(|args| args.get(1).map(String::as_str) == Some("erase"));
     assert!(shutdown.is_some() && erase.is_some() && shutdown < erase, "simctl order: {verbs:?}");
     app.wait_until("the erased offer", |a| a.role("dialog", &format!("{IOS_NAME} was erased")).is_some());
-    assert!(app.has_text_containing("was erased. It is shut down."));
-    click_in_view(&mut app, "erase-offer-boot");
+    assert!(app.has_text_containing("It is shut down."));
+    click_in_view(&mut app, "device-erase-offer-confirm");
     app.wait_until("the offer to close", |a| a.h.by_key("device-erase-offer").is_none());
     app.wait_until("the viewer to come back live", |a| {
         a.h.state().devices.ui.frame.is_some()
             && a.h.state().devices.ui.stream_status == aiden_feature_devices::ViewerStreamStatus::Live
     });
+}
+
+/// rust-only: the confirmation is a real modal over the whole window, and a slow erase keeps the
+/// window working while the dialog says it is busy.
+#[test]
+fn a_slow_erase_keeps_the_window_working_behind_a_busy_dialog() {
+    let backend = FakeDeviceBackend::new();
+    let _guard = TestPortsGuard::install(backend.clone());
+    let mut app = AppHarness::launch(
+        Options::default().with_platform(Platform::MacOs).with_env("AIDEN_EXPERIMENTAL_DEVICES", "1"),
+    );
+    app.finish_lm_studio_onboarding();
+    app.click_key(ENVIRONMENT_TOGGLE_KEY);
+    app.wait_until("launcher", |a| a.h.by_key("env-launch-devices").is_some());
+    app.click_key("env-launch-devices");
+    click_in_view(&mut app, "devices-enable-consent");
+    app.wait_until("the simulator row", |a| a.role("button", &format!("Open {IOS_NAME}")).is_some());
+    app.click_role("button", &format!("Open {IOS_NAME}"));
+    app.wait_until("the viewer", |a| a.h.by_key("devices-viewer-screen").is_some());
+    click_in_view(&mut app, "viewer-tools-toggle");
+    app.wait_until("the tools drawer", |a| a.h.by_key("device-tools-drawer").is_some());
+
+    // Element frames are read again on their own, with nothing else waking the window.
+    let reads = || backend.hub_calls().iter().filter(|(_, url, _)| url.ends_with("/ax")).count();
+    click_in_view(&mut app, "feat-ax-overlay");
+    app.wait_until("the first read", |_| reads() == 1);
+    app.wait_until("the first frames", |a| !a.h.state().devices.ax_elements.is_empty());
+    app.advance_clock(2_100);
+    app.wait_until("the second read", |_| reads() >= 2);
+    click_in_view(&mut app, "feat-ax-overlay");
+
+    // The dialog sits in the middle of the window, blocks what is behind it, and Escape cancels.
+    click_in_view(&mut app, "feat-erase");
+    app.wait_until("the erase confirmation", |a| a.h.by_key("device-erase-confirm").is_some());
+    let (width, _) = app.h.state().viewport();
+    let [x, _, w, _] = app.h.by_key("device-erase").expect("the dialog").info.rect;
+    assert!((x + w / 2.0 - width / 2.0).abs() < 1.0, "centred in the window: {x} + {w} of {width}");
+    let behind = app.h.by_key(ENVIRONMENT_TOGGLE_KEY);
+    assert!(behind.is_none_or(|node| !app.hittable(&node)), "the page behind the dialog is blocked");
+    app.press("Escape");
+    app.wait_until("Escape to cancel", |a| a.h.by_key("device-erase").is_none());
+
+    let gate = backend.state.erase_gate.lock().unwrap();
+    click_in_view(&mut app, "feat-erase");
+    app.wait_until("the erase confirmation", |a| a.h.by_key("device-erase-confirm").is_some());
+    click_in_view(&mut app, "device-erase-confirm");
+    app.wait_until("the busy dialog", |a| a.button("Erasing…").is_some());
+    app.press("Escape");
+    assert!(app.h.by_key("device-erase").is_some(), "a running erase keeps its dialog");
+    assert!(app.h.state().devices.erased_devices.is_empty());
+    drop(gate);
+    app.wait_until("the erased offer", |a| a.role("dialog", &format!("{IOS_NAME} was erased")).is_some());
+    assert!(app.h.by_key("device-erase").is_none());
 }

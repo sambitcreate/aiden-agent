@@ -15,6 +15,7 @@ struct FakeHost {
     transcribed: Mutex<Vec<(Vec<i16>, String)>>,
     contexts_closed: AtomicUsize,
     tracks_stopped: AtomicUsize,
+    cloud_transcribed: AtomicUsize,
 }
 
 impl FakeHost {
@@ -28,6 +29,7 @@ impl FakeHost {
             transcribed: Mutex::new(Vec::new()),
             contexts_closed: AtomicUsize::new(0),
             tracks_stopped: AtomicUsize::new(0),
+            cloud_transcribed: AtomicUsize::new(0),
         })
     }
 }
@@ -57,6 +59,10 @@ impl VoiceRecorderHost for FakeHost {
         self.channels.lock().unwrap().push("voice:transcribeLocal".into());
         self.transcribed.lock().unwrap().push((pcm16.to_vec(), model_id.to_owned()));
         Ok(self.transcript_reply.clone())
+    }
+    fn transcribe_cloud(&self, _wav: &[u8], _provider: aiden_tts::VoiceProviderChoice) -> Result<String, String> {
+        self.cloud_transcribed.fetch_add(1, Ordering::SeqCst);
+        Err("on-device capture must not take the cloud blob path".to_owned())
     }
     fn release_audio_graph(&self) {
         self.contexts_closed.fetch_add(1, Ordering::SeqCst);
@@ -91,7 +97,9 @@ fn composer_dictation_on_device_sends_the_raw_recording_to_the_model_and_deliver
     let sent = host.transcribed.lock().unwrap();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0.len() * 2, 3_200);
+    assert_eq!(sent[0].0, vec![8192i16; 1_600], "the raw captured PCM reaches the model without a decode step");
     assert_eq!(sent[0].1, "parakeet-v3");
+    assert_eq!(host.cloud_transcribed.load(Ordering::SeqCst), 0, "no audio blob or MediaRecorder-style path runs");
 }
 
 /// ts: a model that can keep up shows live words while recording, and the final decode replaces them
