@@ -203,7 +203,7 @@ struct AidenServer: Codable, Equatable, Sendable {
     static let chatAgentInterruptFeature = "chat-agent-interrupt-v1"
     static let chatReadStateFeature = "chat-read-state-v1"
     /// `POST /chats/{chatId}/triage` (Pin, Done, Snooze). Announced to phones
-    /// since the host's `AIDEN_REMOTE_INBOX_SIGNALS_CONTRACT_REVISION`.
+    /// since contract revision 52.
     static let chatTriageFeature = "chat-triage-v1"
     static let chatMessagesWindowFeature = "chat-messages-window-v1"
     static let chatMessagesWindowMetadataFeature = "chat-messages-window-metadata-v1"

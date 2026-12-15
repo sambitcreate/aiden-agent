@@ -3,10 +3,17 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import test from "node:test";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import {
+  agent as acpAgent,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from "@agentclientprotocol/sdk";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -14,7 +21,12 @@ import { createDeviceAgentTools } from "../devices/device-tools.js";
 import { createTodoExtensionRuntime } from "../rpiv-todo/extension.js";
 import { aidenLoopbackPorts } from "../loopback-ports.js";
 import { buildChildEnvironment } from "./environment.js";
-import { AcpConnection } from "./connection.js";
+import {
+  type AcpClientCapabilityOptions,
+  type AcpClientHandlers,
+  AcpConnection,
+  agentErrorCode,
+} from "./connection.js";
 import { redactSecrets } from "./errors.js";
 import { AcpMcpBridge, sanitizeSchema } from "./mcp-bridge.js";
 import { AcpPidLedger } from "./pid-ledger.js";
@@ -332,6 +344,219 @@ test("finished requests to a running agent are not kept alive until it exits", a
   const retained = signals.filter((signal) => signal.deref() !== undefined).length;
   assert.equal(agent.alive, true, "the agent is still running");
   assert.ok(retained <= 1, `${retained} finished requests are still retained by the running agent`);
+});
+
+function connectInProcessPair(
+  t: test.TestContext,
+  options: {
+    handlers?: AcpClientHandlers;
+    capabilities?: AcpClientCapabilityOptions;
+  } = {},
+) {
+  const fake = Object.assign(new EventEmitter(), {
+    pid: undefined,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+    kill(signal: NodeJS.Signals = "SIGTERM") {
+      fake.signalCode = signal;
+      fake.stdout.end();
+      setImmediate(() => fake.emit("exit", null, signal));
+      return true;
+    },
+  });
+  const child = new AcpProcess({
+    command: "agent",
+    args: [],
+    cwd: tempDir(),
+    env: {},
+    platform: "linux",
+    spawnImpl: (() => fake) as never,
+  });
+  const agentStream = ndJsonStream(
+    Writable.toWeb(fake.stdout) as WritableStream<Uint8Array>,
+    Readable.toWeb(fake.stdin) as ReadableStream<Uint8Array>,
+  );
+  let advertisedCapabilities:
+    | {
+        fs?: { readTextFile?: boolean; writeTextFile?: boolean };
+        terminal?: boolean;
+      }
+    | undefined;
+  const agentConn = acpAgent()
+    .onRequest(methods.agent.initialize, ({ params }) => {
+      advertisedCapabilities = params.clientCapabilities;
+      return {
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: {},
+        authMethods: [],
+        agentInfo: { name: "test-agent", version: "1" },
+      };
+    })
+    .onRequest(methods.agent.authenticate, () => undefined)
+    .onRequest(methods.agent.session.load, () => undefined)
+    .onRequest(methods.agent.session.setMode, () => undefined)
+    .onRequest(methods.agent.logout, () => undefined)
+    .onRequest(methods.agent.session.resume, () => {
+      throw new RequestError(-32602, "Unknown session");
+    })
+    .onRequest(methods.agent.session.prompt, () => {
+      throw new RequestError(-32603, "Prompt failed");
+    })
+    .connect(agentStream);
+  t.after(async () => {
+    agentConn.close();
+    await child.close();
+  });
+  const connection = new AcpConnection(child, options.handlers, options.capabilities);
+  return { connection, agentConn, advertisedCapabilities: () => advertisedCapabilities };
+}
+
+test("AcpConnection normalizes empty responses, preserves agentErrorCode, and gates capabilities", async (t) => {
+  const { connection, agentConn, advertisedCapabilities } = connectInProcessPair(t, {
+    capabilities: { fileSystem: false },
+  });
+
+  // Initialize binds the advertised capability bits to the registered handlers.
+  const initialized = await connection.initialize();
+  assert.equal(initialized.protocolVersion, PROTOCOL_VERSION);
+  const advertised = advertisedCapabilities();
+  assert.ok(advertised);
+  assert.deepEqual(advertised.fs, { readTextFile: false, writeTextFile: false });
+  assert.equal(advertised.terminal, false);
+
+  // Empty responses from agent handlers normalize to {}.
+  assert.deepEqual(await connection.authenticate("oauth-personal"), {});
+  assert.deepEqual(await connection.loadSession("s-1", "/tmp", []), {});
+  assert.deepEqual(await connection.setMode("s-1", "yolo"), {});
+  assert.deepEqual(await connection.logout(), {});
+
+  // JSON-RPC error codes survive AcpConnection error wrapping, on request() and prompt().
+  await assert.rejects(
+    () => connection.resumeSession("missing", "/tmp", []),
+    (error: unknown) => {
+      assert.equal(agentErrorCode(error), -32602);
+      return true;
+    },
+  );
+  // prompt() waits out its unref'd 500 ms exit race; hold the test loop open for it.
+  const keepAlive = setTimeout(() => {}, 2_000);
+  try {
+    await assert.rejects(
+      () => connection.prompt({ sessionId: "s-1", prompt: [{ type: "text", text: "hi" }] }),
+      (error: unknown) => {
+        assert.equal(agentErrorCode(error), -32603);
+        return true;
+      },
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
+
+  // Unadvertised terminal/* and fs/* requests return JSON-RPC -32601 (Method not found).
+  for (const call of [
+    () =>
+      agentConn.client.request(methods.client.terminal.create, {
+        sessionId: "s-1",
+        command: "echo",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.output, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.release, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.waitForExit, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.terminal.kill, {
+        sessionId: "s-1",
+        terminalId: "term-1",
+      }),
+    () =>
+      agentConn.client.request(methods.client.fs.readTextFile, {
+        sessionId: "s-1",
+        path: "/tmp/x",
+      }),
+    () =>
+      agentConn.client.request(methods.client.fs.writeTextFile, {
+        sessionId: "s-1",
+        path: "/tmp/x",
+        content: "new",
+      }),
+  ]) {
+    await assert.rejects(call, (error: unknown) => {
+      assert.equal((error as { code?: unknown } | undefined)?.code, -32601);
+      return true;
+    });
+  }
+});
+
+test("AcpConnection registers fs/* only when file access is advertised and handled", async (t) => {
+  const calls: string[] = [];
+  const handlers: AcpClientHandlers = {
+    onUpdate() {},
+    async onPermission() {
+      return { outcome: { outcome: "cancelled" } };
+    },
+    async readTextFile(request) {
+      calls.push(`read:${request.path}`);
+      return { content: "hello" };
+    },
+    async writeTextFile(request) {
+      calls.push(`write:${request.path}`);
+      return {};
+    },
+  };
+
+  // Advertised + handled: initialize advertises fs and handlers receive requests.
+  const enabled = connectInProcessPair(t, {
+    handlers,
+    capabilities: { fileSystem: true },
+  });
+  await enabled.connection.initialize();
+  const advertised = enabled.advertisedCapabilities();
+  assert.ok(advertised);
+  assert.deepEqual(advertised.fs, { readTextFile: true, writeTextFile: true });
+  assert.equal(advertised.terminal, false);
+  assert.deepEqual(
+    await enabled.agentConn.client.request(methods.client.fs.readTextFile, {
+      sessionId: "s-1",
+      path: "/tmp/x",
+    }),
+    { content: "hello" },
+  );
+  await enabled.agentConn.client.request(methods.client.fs.writeTextFile, {
+    sessionId: "s-1",
+    path: "/tmp/x",
+    content: "new",
+  });
+  assert.deepEqual(calls, ["read:/tmp/x", "write:/tmp/x"]);
+
+  // Advertised without a handler: still no handler registration, so method-not-found.
+  const unhandled = connectInProcessPair(t, {
+    capabilities: { fileSystem: true },
+  });
+  await assert.rejects(
+    () =>
+      unhandled.agentConn.client.request(methods.client.fs.readTextFile, {
+        sessionId: "s-1",
+        path: "/tmp/x",
+      }),
+    (error: unknown) => {
+      assert.equal((error as { code?: unknown } | undefined)?.code, -32601);
+      return true;
+    },
+  );
 });
 
 test("the pid ledger only stops survivors still running the recorded binary", async () => {
