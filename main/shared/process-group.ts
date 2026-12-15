@@ -1050,7 +1050,8 @@ function extractPreExitProcessGroupMembers(
   const leader = processes.find((proc) => proc.pid === pgid);
   if (
     !leader ||
-    leader.zombie ||
+    // A verified zombie leader still pins this PGID incarnation until it is reaped:
+    // its PID cannot be reused yet, and its startId/parent/group prove identity.
     leader.pgid !== pgid ||
     leader.ppid !== parentPid ||
     leader.startId !== leaderStartId
@@ -1069,9 +1070,9 @@ function extractPreExitProcessGroupMembers(
 }
 
 /**
- * Observes non-zombie same-UID members of `pgid` while our verified live group
+ * Observes non-zombie same-UID members of `pgid` while our verified group
  * leader (`pid === pgid`, `ppid === parentPid`, `startId === leaderStartId`,
- * non-zombie) is still present in the same process snapshot.
+ * live or zombie) is still present in the same process snapshot.
  */
 export function observePreExitProcessGroupMembers(
   pgid: number,
@@ -1094,8 +1095,11 @@ export function observePreExitProcessGroupMembers(
 }
 
 /**
- * Asynchronous counterpart of `observePreExitProcessGroupMembers` using
- * microtask-batched `listObservedProcessesAsync`.
+ * Asynchronous counterpart of `observePreExitProcessGroupMembers`. This probe
+ * runs without microtask batching or queueing behind another scan: it must
+ * snapshot the leader while it is still a verified live/zombie entry, before
+ * the wrapper can exit and be reaped (otherwise a `stdio: "ignore"` grandchild
+ * loses its only proof of group membership).
  */
 export async function observePreExitProcessGroupMembersAsync(
   pgid: number,
@@ -1112,7 +1116,7 @@ export async function observePreExitProcessGroupMembersAsync(
     return [];
   }
   const parentPid = options.parentPid ?? process.pid;
-  const processes = await listObservedProcessesAsync({ exactStartIdForPgids: new Set([pgid]) });
+  const processes = await runSingleObservedProcessesScan(new Set([pgid]));
   if (!processes) return [];
   return extractPreExitProcessGroupMembers(processes, pgid, leaderStartId, parentPid);
 }

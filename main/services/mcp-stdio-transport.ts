@@ -63,7 +63,9 @@ const SURVIVOR_POLL_MS = 1_000;
 const KILL_CONFIRM_MS = 2_000;
 const liveGroups = new Map<number, TrackedMcpGroupRecord>();
 const groupListeners = new Set<(groups: readonly number[]) => void>();
-const groupRecordListeners = new Set<(records: readonly McpProcessGroupRecord[]) => void>();
+const groupRecordListeners = new Set<
+  (records: readonly McpProcessGroupRecord[]) => void | Promise<void>
+>();
 let exitHookInstalled = false;
 
 function snapshotGroupRecords(): McpProcessGroupRecord[] {
@@ -77,13 +79,17 @@ function snapshotGroupRecords(): McpProcessGroupRecord[] {
   }));
 }
 
-function groupsChanged(): void {
+function groupsChanged(): Promise<void> {
   const groups = [...liveGroups.keys()];
   for (const listener of groupListeners) listener(groups);
-  if (groupRecordListeners.size > 0) {
-    const records = snapshotGroupRecords();
-    for (const listener of groupRecordListeners) listener(records);
+  if (groupRecordListeners.size === 0) return Promise.resolve();
+  const records = snapshotGroupRecords();
+  const pending: Promise<void>[] = [];
+  for (const listener of groupRecordListeners) {
+    const result = listener(records);
+    if (result) pending.push(result);
   }
+  return pending.length > 0 ? Promise.all(pending).then(() => undefined) : Promise.resolve();
 }
 
 /**
@@ -105,10 +111,11 @@ export function watchMcpProcessGroups(listener: (groups: readonly number[]) => v
  * leader exited), so a force-stop caller never signals a reused PGID.
  */
 export function watchMcpProcessGroupRecords(
-  listener: (records: readonly McpProcessGroupRecord[]) => void,
+  listener: (records: readonly McpProcessGroupRecord[]) => void | Promise<void>,
 ): () => void {
   groupRecordListeners.add(listener);
-  listener(snapshotGroupRecords());
+  const initial = listener(snapshotGroupRecords());
+  if (initial) void Promise.resolve(initial).catch(() => undefined);
   return () => {
     groupRecordListeners.delete(listener);
   };
@@ -320,40 +327,60 @@ class AidenStdioTransport extends StdioTransport {
     installExitHook();
     const child = (this as unknown as { child?: ChildProcess }).child;
     this.trackedChild = child;
-    const leaderStartId = await readProcessStartIdAsync(pid);
     const record: TrackedMcpGroupRecord = {
       pgid: pid,
-      ...(leaderStartId ? { leaderStartId } : {}),
       leaderExited: false,
       preExitMembers: [],
       survivors: [],
     };
     this.groupRecord = record;
+    // Register synchronously before any await: a SIGKILL during startup must not
+    // leave the group missing from liveGroups (exit hook) or the published file.
     liveGroups.set(pid, record);
+    let resolveStartId!: (value: string | undefined) => void;
+    const startIdReady = new Promise<string | undefined>((resolve) => {
+      resolveStartId = resolve;
+    });
     const captureLeaderExit = (): void => {
       if (liveGroups.get(pid) !== record || record.leaderExited) return;
       record.leaderExited = true;
+      // Snapshot the proof and transport FDs synchronously in the exit handler
+      // before any await; pending pre-exit observations are merged below.
       const transportFds = openTransportStdioFds(child);
+      const preExitProof = record.preExitMembers.map((entry) => ({ ...entry }));
       const capture = (async () => {
-        if (this.preExitObservation) {
-          await this.preExitObservation.catch(() => undefined);
-        }
-        const survivors = await captureProcessGroupSurvivorsAsync(pid, {
-          leaderStartId: record.leaderStartId,
-          preExitMembers: record.preExitMembers,
-          transportFds,
-          isTransportFdStillOpen: (fd) => isTransportStdioFdOpen(child, fd),
-        });
-        if (liveGroups.get(pid) !== record) return;
-        if (survivors.length > 0) {
-          record.survivors = survivors;
-          groupsChanged();
-        } else if (!this.customGroupProbe) {
-          this.removeRecord(pid, record);
+        try {
+          const leaderStartId = await startIdReady;
+          if (this.preExitObservation) {
+            await this.preExitObservation.catch(() => undefined);
+          }
+          for (const entry of record.preExitMembers) {
+            if (!preExitProof.some((p) => p.pid === entry.pid && p.startId === entry.startId)) {
+              preExitProof.push({ ...entry });
+            }
+          }
+          const survivors = await captureProcessGroupSurvivorsAsync(pid, {
+            leaderStartId: leaderStartId ?? record.leaderStartId,
+            preExitMembers: preExitProof,
+            transportFds,
+            isTransportFdStillOpen: (fd) => isTransportStdioFdOpen(child, fd),
+          });
+          if (liveGroups.get(pid) !== record) return;
+          if (survivors.length > 0) {
+            record.survivors = survivors;
+            // Make the survivor proof durable before the exit capture completes,
+            // bounded so a stuck filesystem cannot pin close/reap forever.
+            await this.publishGroups(2_000);
+          } else if (!this.customGroupProbe) {
+            await this.removeRecord(pid, record);
+          }
+        } catch {
+          /* lifecycle probes are best effort */
         }
       })();
       this.exitCapture = capture;
     };
+    // Attach the exit/data observers synchronously too, before awaiting the probes.
     if (child) {
       if (child.exitCode !== null || child.signalCode !== null) {
         captureLeaderExit();
@@ -362,10 +389,28 @@ class AidenStdioTransport extends StdioTransport {
           void this.observePreExitMembersAsync();
         });
         child.once("exit", captureLeaderExit);
-        await this.observePreExitMembersAsync();
       }
     }
-    if (liveGroups.get(pid) === record) groupsChanged();
+    const registrationPublish = groupsChanged();
+    registrationPublish.catch(() => undefined);
+    const preExitObservation =
+      child && child.exitCode === null && child.signalCode === null
+        ? this.observePreExitMembersAsync()
+        : undefined;
+    try {
+      // Await the registration write before the next await so the file is durable
+      // before start() proceeds; coalesced bursts resolve on the same write.
+      await registrationPublish.catch(() => undefined);
+      const leaderStartId = await readProcessStartIdAsync(pid);
+      resolveStartId(leaderStartId);
+      if (leaderStartId) record.leaderStartId = leaderStartId;
+      if (liveGroups.get(pid) === record) {
+        await this.publishGroups();
+      }
+      await preExitObservation;
+    } finally {
+      resolveStartId(record.leaderStartId);
+    }
   }
 
   override async send(message: JsonRpcMessage): Promise<void> {
@@ -458,8 +503,19 @@ class AidenStdioTransport extends StdioTransport {
     );
   }
 
-  private removeRecord(pid: number, record: TrackedMcpGroupRecord): void {
-    if (liveGroups.get(pid) === record && liveGroups.delete(pid)) groupsChanged();
+  private async publishGroups(boundMs?: number): Promise<void> {
+    const publish = groupsChanged();
+    publish.catch(() => undefined);
+    if (boundMs === undefined) {
+      await publish.catch(() => undefined);
+      return;
+    }
+    await settlesWithin(publish, boundMs);
+  }
+
+  private removeRecord(pid: number, record: TrackedMcpGroupRecord): Promise<void> {
+    if (liveGroups.get(pid) !== record || !liveGroups.delete(pid)) return Promise.resolve();
+    return this.publishGroups(2_000);
   }
 
   /**
@@ -475,7 +531,7 @@ class AidenStdioTransport extends StdioTransport {
     this.reaping ??= (async () => {
       await this.exitCapture;
       if (!this.customGroupProbe && !(await this.incarnationStillRuns(pid, record))) {
-        this.removeRecord(pid, record);
+        await this.removeRecord(pid, record);
         return;
       }
       signalGroup(pid, "SIGTERM");
@@ -490,7 +546,7 @@ class AidenStdioTransport extends StdioTransport {
         }
       }
       if (await this.incarnationStillRuns(pid, record)) this.forgetWhenGone(pid, record);
-      else this.removeRecord(pid, record);
+      else await this.removeRecord(pid, record);
     })();
     return this.reaping;
   }
@@ -500,7 +556,7 @@ class AidenStdioTransport extends StdioTransport {
     const timer = setTimeout(() => {
       void this.incarnationStillRuns(pid, record).then((runs) => {
         if (runs) this.forgetWhenGone(pid, record);
-        else this.removeRecord(pid, record);
+        else void this.removeRecord(pid, record);
       });
     }, SURVIVOR_POLL_MS);
     timer.unref?.();

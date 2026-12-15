@@ -59,8 +59,11 @@ export async function serve(
   try {
     await serveOwned(agentDir, signal, options);
   } finally {
-    await stopRecording();
-    release();
+    try {
+      await stopRecording();
+    } finally {
+      release();
+    }
   }
 }
 async function serveOwned(

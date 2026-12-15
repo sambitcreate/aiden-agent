@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
+import childProcess, { type ChildProcess } from "node:child_process";
 import test from "node:test";
-import fs, { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import fsPromises, { mkdtemp, readFile, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { monitorEventLoopDelay } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { McpClient } from "@earendil-works/pi-mcp";
 import {
@@ -504,7 +503,7 @@ test(
 );
 
 test(
-  "5 concurrent wrapper servers run connect, tools/list, and close with zero spawnSync/fsyncSync calls and batched ps -A scans",
+  "5 concurrent wrapper servers run connect, tools/list, and close with zero spawnSync calls and batched ps -A scans",
   {
     skip: process.platform === "win32" ? "POSIX process groups" : false,
     timeout: 20_000,
@@ -539,9 +538,7 @@ process.stdin.on("end", () => process.exit(0));
 
     const origSpawnSync = childProcess.spawnSync;
     const origExecFile = childProcess.execFile;
-    const origFsyncSync = fs.fsyncSync;
     let spawnSyncCalls = 0;
-    let fsyncSyncCalls = 0;
     let psAllCalls = 0;
 
     childProcess.spawnSync = ((...args: Parameters<typeof origSpawnSync>) => {
@@ -554,15 +551,10 @@ process.stdin.on("end", () => process.exit(0));
       }
       return (origExecFile as (...params: unknown[]) => unknown)(file, args, ...rest);
     }) as typeof origExecFile;
-    fs.fsyncSync = ((...args: Parameters<typeof origFsyncSync>) => {
-      fsyncSyncCalls += 1;
-      return origFsyncSync(...args);
-    }) as typeof origFsyncSync;
     syncBuiltinESMExports();
     t.after(() => {
       childProcess.spawnSync = origSpawnSync;
       childProcess.execFile = origExecFile;
-      fs.fsyncSync = origFsyncSync;
       syncBuiltinESMExports();
     });
 
@@ -596,10 +588,6 @@ process.stdin.on("end", () => process.exit(0));
       }
     });
 
-    const eld = monitorEventLoopDelay({ resolution: 10 });
-    eld.enable();
-    t.after(() => eld.disable());
-
     await Promise.all(clients.map((client, i) => client.connect(transports[i]!)));
     const reports = await Promise.all(
       reportFiles.map(
@@ -630,8 +618,6 @@ process.stdin.on("end", () => process.exit(0));
     await Promise.all(clients.map((client) => client.close()));
     const psCallsDuringClose = psAllCalls - psCallsBeforeClose;
 
-    eld.disable();
-
     for (const pid of grandchildren) {
       for (let attempt = 0; attempt < 100 && alive(pid); attempt += 1) await delay(20);
       assert.equal(alive(pid), false, `grandchild ${pid} must be terminated after close`);
@@ -642,11 +628,6 @@ process.stdin.on("end", () => process.exit(0));
       0,
       "AidenStdioTransport lifecycle must execute zero spawnSync calls",
     );
-    assert.equal(
-      fsyncSyncCalls,
-      0,
-      "AidenStdioTransport lifecycle must execute zero fsyncSync calls",
-    );
     assert.ok(
       psAllCalls < 20,
       `expected batched ps -A scans across 5 concurrent wrapper servers (unbatched is ~30), got ${psAllCalls}`,
@@ -655,5 +636,202 @@ process.stdin.on("end", () => process.exit(0));
       psCallsDuringClose <= 10,
       `expected batched ps -A scans during concurrent close of 5 servers, got ${psCallsDuringClose}`,
     );
+  },
+);
+
+test(
+  "pre-exit group proof is not queued behind an in-flight batched scan",
+  {
+    skip: process.platform === "win32" ? "POSIX process groups" : false,
+    timeout: 20_000,
+  },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "aiden-mcp-preexit-race-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const reportFile = join(directory, "report.json");
+    const wrapper = `
+const { spawn } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({ wrapper: process.pid, grandchild: grandchild.pid }));
+process.stdout.write("ready\\n");
+setTimeout(() => process.exit(0), 80);
+`;
+
+    const origExecFile = childProcess.execFile;
+    let releaseFirstScan!: () => void;
+    const firstScanGate = new Promise<void>((resolve) => {
+      releaseFirstScan = resolve;
+    });
+    let firstScanStarted!: () => void;
+    const firstScanStartedPromise = new Promise<void>((resolve) => {
+      firstScanStarted = resolve;
+    });
+    let psAllCalls = 0;
+    childProcess.execFile = ((
+      file: string,
+      args: readonly string[],
+      options: unknown,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (file === "ps" && Array.isArray(args) && args[0] === "-A") {
+        psAllCalls += 1;
+        if (psAllCalls === 1) {
+          firstScanStarted();
+          void firstScanGate.then(() => {
+            origExecFile(
+              file,
+              args as string[],
+              options as Parameters<typeof origExecFile>[2],
+              callback as Parameters<typeof origExecFile>[3],
+            );
+          });
+          return {} as ChildProcess;
+        }
+      }
+      return origExecFile(
+        file,
+        args as string[],
+        options as Parameters<typeof origExecFile>[2],
+        callback as Parameters<typeof origExecFile>[3],
+      );
+    }) as unknown as typeof origExecFile;
+    syncBuiltinESMExports();
+    t.after(() => {
+      releaseFirstScan();
+      childProcess.execFile = origExecFile;
+      syncBuiltinESMExports();
+    });
+
+    const { listObservedProcessesAsync } = await import("../shared/process-group.js");
+    // Occupy the batched scanner with a scan that stays in flight while the
+    // wrapper starts, emits output, and exits.
+    const inFlightBatch = listObservedProcessesAsync();
+    await firstScanStartedPromise;
+    const releaseTimer = setTimeout(releaseFirstScan, 200);
+    t.after(() => clearTimeout(releaseTimer));
+
+    let latest: readonly McpProcessGroupRecord[] = [];
+    const stopWatching = watchMcpProcessGroupRecords((records) => {
+      latest = records;
+    });
+    t.after(stopWatching);
+    const transport = createMcpStdioTransport({
+      command: process.execPath,
+      args: ["-e", wrapper],
+      closeGraceMs: 200,
+      stderr: "pipe",
+    });
+    t.after(() => transport.close().catch(() => undefined));
+    await transport.start();
+    for (let attempt = 0; attempt < 200 && !existsSync(reportFile); attempt += 1) await delay(10);
+    const report = JSON.parse(await readFile(reportFile, "utf8")) as {
+      wrapper: number;
+      grandchild: number;
+    };
+    t.after(() => {
+      try {
+        process.kill(report.grandchild, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    });
+    await inFlightBatch;
+    let captured: McpProcessGroupRecord | undefined;
+    for (let attempt = 0; attempt < 300; attempt += 1) {
+      captured = latest.find((entry) => entry.pgid === report.wrapper);
+      if (captured?.survivors.some((survivor) => survivor.pid === report.grandchild)) break;
+      await delay(10);
+    }
+    assert.ok(captured, "wrapper group record should remain tracked through exit");
+    assert.ok(
+      captured.survivors.some((survivor) => survivor.pid === report.grandchild),
+      `expected stdio-ignore grandchild ${report.grandchild} to be proven, got ${JSON.stringify(captured)}`,
+    );
+  },
+);
+
+test(
+  "registering a transport publishes its group synchronously before start awaits anything",
+  {
+    skip: process.platform === "win32" ? "POSIX process groups" : false,
+    timeout: 15_000,
+  },
+  async (t) => {
+    const origExecFile = childProcess.execFile;
+    const origReadFile = fsPromises.readFile;
+    let releaseStartId!: () => void;
+    const startIdGate = new Promise<void>((resolve) => {
+      releaseStartId = resolve;
+    });
+    let startIdStarted!: () => void;
+    const startIdStartedPromise = new Promise<void>((resolve) => {
+      startIdStarted = resolve;
+    });
+    childProcess.execFile = ((
+      file: string,
+      args: readonly string[],
+      options: unknown,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      if (file === "ps" && Array.isArray(args) && args.includes("lstart=") && args.includes("-p")) {
+        startIdStarted();
+        void startIdGate.then(() => {
+          origExecFile(
+            file,
+            args as string[],
+            options as Parameters<typeof origExecFile>[2],
+            callback as Parameters<typeof origExecFile>[3],
+          );
+        });
+        return {} as ChildProcess;
+      }
+      return origExecFile(
+        file,
+        args as string[],
+        options as Parameters<typeof origExecFile>[2],
+        callback as Parameters<typeof origExecFile>[3],
+      );
+    }) as unknown as typeof origExecFile;
+    fsPromises.readFile = ((path: Parameters<typeof origReadFile>[0], ...rest: unknown[]) => {
+      if (typeof path === "string" && /^\/proc\/\d+\/stat$/u.test(path)) {
+        startIdStarted();
+        return startIdGate.then(() =>
+          (origReadFile as (...args: unknown[]) => unknown)(path, ...rest),
+        );
+      }
+      return (origReadFile as (...args: unknown[]) => unknown)(path, ...rest);
+    }) as unknown as typeof origReadFile;
+    syncBuiltinESMExports();
+    t.after(() => {
+      releaseStartId();
+      childProcess.execFile = origExecFile;
+      fsPromises.readFile = origReadFile;
+      syncBuiltinESMExports();
+    });
+
+    let latest: readonly McpProcessGroupRecord[] = [];
+    const stopWatching = watchMcpProcessGroupRecords((records) => {
+      latest = records;
+    });
+    t.after(stopWatching);
+    const transport = createMcpStdioTransport({
+      command: process.execPath,
+      args: ["-e", "process.stdin.resume(); process.stdin.on('end', () => process.exit(0));"],
+      closeGraceMs: 200,
+      stderr: "pipe",
+    });
+    t.after(() => transport.close().catch(() => undefined));
+    const started = transport.start();
+    await startIdStartedPromise;
+    const pid = (transport as { pid?: number }).pid;
+    assert.ok(pid && pid > 0, "expected spawned transport PID");
+    assert.equal(
+      latest.some((entry) => entry.pgid === pid),
+      true,
+      "the group must be registered with watchers before the startId probe completes",
+    );
+    releaseStartId();
+    await started;
   },
 );

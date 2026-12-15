@@ -101,20 +101,28 @@ async function readServeOwnerAsync(lock: string): Promise<ServeOwner | undefined
  * owner, including kernel start-ID incarnation proof for any survivors captured
  * when a wrapper leader exited. Each server leads its own group, outside the
  * daemon's, and a SIGKILL skips the daemon's own cleanup, so a forced `serve stop`
- * ends them from here. Await the returned stop function before releasing the lease.
+ * ends them from here.
+ *
+ * Changes coalesce into one async fsync+rename of `mcp-groups.json` while a
+ * snapshot is pending, and the listener returns a promise resolving after that
+ * snapshot is durably renamed so transport lifecycle points can await it. The
+ * returned async stop function flushes any pending snapshot, awaits an in-flight
+ * rename, and surfaces write errors; await it before releasing the lease.
  */
 export function recordServeMcpGroups(agentDir: string): () => Promise<void> {
   const lock = join(agentDir, SERVE_LOCK);
   const target = join(lock, MCP_GROUPS);
-  let stopped = false;
+  let accepting = true;
   let scheduled = false;
-  let pendingRecords: readonly McpProcessGroupRecord[] | undefined;
   let activeFlush: Promise<void> | undefined;
+  let pendingRecords: readonly McpProcessGroupRecord[] | undefined;
+  let pendingPromise: Promise<void> | undefined;
+  let pendingWaiters: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
+  let lastError: unknown;
+  let stopped: Promise<void> | undefined;
 
   const writeSnapshot = async (records: readonly McpProcessGroupRecord[]): Promise<void> => {
-    if (stopped) return;
     const owner = await readServeOwnerAsync(lock);
-    if (stopped) return;
     const token =
       owner?.pid === process.pid && typeof owner.token === "string" ? owner.token : undefined;
     const groups = records.map((record) => record.pgid);
@@ -140,7 +148,6 @@ export function recordServeMcpGroups(agentDir: string): () => Promise<void> {
       } finally {
         await handle.close();
       }
-      if (stopped) return;
       await rename(temporary, target);
       createdTemporary = false;
       try {
@@ -153,8 +160,10 @@ export function recordServeMcpGroups(agentDir: string): () => Promise<void> {
       } catch {
         /* best effort directory sync */
       }
-    } catch {
-      /* best effort */
+    } catch (error) {
+      // A released serve.lock directory is not recreated and needs no snapshot.
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw error;
     } finally {
       if (createdTemporary) {
         await rm(temporary, { force: true }).catch(() => undefined);
@@ -162,42 +171,76 @@ export function recordServeMcpGroups(agentDir: string): () => Promise<void> {
     }
   };
 
-  const drain = (): void => {
-    if (activeFlush || stopped || pendingRecords === undefined) return;
+  const drain = (): Promise<void> | undefined => {
+    if (activeFlush) return activeFlush;
+    if (!pendingPromise) return undefined;
     const run = (async () => {
       try {
-        while (!stopped && pendingRecords !== undefined) {
-          const next = pendingRecords;
+        while (pendingPromise) {
+          const records = pendingRecords!;
+          const waiters = pendingWaiters;
           pendingRecords = undefined;
-          await writeSnapshot(next);
+          pendingWaiters = [];
+          pendingPromise = undefined;
+          try {
+            await writeSnapshot(records);
+            lastError = undefined;
+            for (const waiter of waiters) waiter.resolve();
+          } catch (error) {
+            lastError = error;
+            for (const waiter of waiters) waiter.reject(error);
+          }
         }
       } finally {
         activeFlush = undefined;
-        if (!stopped && pendingRecords !== undefined) {
-          drain();
-        }
       }
     })();
     activeFlush = run;
+    return run;
   };
 
   const unsubscribe = watchMcpProcessGroupRecords((records) => {
-    if (stopped) return;
+    if (!accepting) return Promise.resolve();
     pendingRecords = records;
+    if (!pendingPromise) {
+      pendingPromise = new Promise<void>((resolve, reject) => {
+        pendingWaiters.push({ resolve, reject });
+      });
+    }
     if (!activeFlush && !scheduled) {
       scheduled = true;
       queueMicrotask(() => {
         scheduled = false;
-        drain();
+        void drain();
       });
     }
+    return pendingPromise;
   });
 
   return () => {
-    stopped = true;
-    pendingRecords = undefined;
+    if (stopped) return stopped;
+    accepting = false;
     unsubscribe();
-    return activeFlush ?? Promise.resolve();
+    stopped = (async () => {
+      for (;;) {
+        if (activeFlush) {
+          await activeFlush;
+          continue;
+        }
+        const run = drain();
+        if (run) {
+          await run;
+          continue;
+        }
+        break;
+      }
+      if (lastError !== undefined) {
+        const error = lastError;
+        lastError = undefined;
+        throw error;
+      }
+    })();
+    return stopped;
   };
 }
 

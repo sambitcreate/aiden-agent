@@ -1124,7 +1124,7 @@ setInterval(() => {}, 1e9);`,
 );
 
 test(
-  "recordServeMcpGroups coalesces async writes with zero fsyncSync/spawnSync calls and stopRecording fences late writes",
+  "recordServeMcpGroups coalesces a burst during an in-flight flush, fsyncs, shrinks on close, and settles before transport start returns",
   posix,
   async (t) => {
     const box = sandbox(t);
@@ -1133,11 +1133,47 @@ test(
       join(box.lock, "owner.json"),
       JSON.stringify({ pid: process.pid, token: "coalesce-token" }),
     );
+    const mcpGroupsFile = join(box.lock, "mcp-groups.json");
 
+    const origOpen = fsPromises.open;
+    const origRename = fsPromises.rename;
     const origFsyncSync = fs.fsyncSync;
     const origSpawnSync = childProcess.spawnSync;
+    let fileSyncCalls = 0;
+    let dirSyncCalls = 0;
+    let renameCalls = 0;
     let fsyncSyncCalls = 0;
     let spawnSyncCalls = 0;
+    let gateFirstRename = true;
+    let releaseFirstRename;
+    const firstRenameGate = new Promise((resolve) => {
+      releaseFirstRename = resolve;
+    });
+    let firstRenameStarted;
+    const firstRenameStartedPromise = new Promise((resolve) => {
+      firstRenameStarted = resolve;
+    });
+    fsPromises.open = async (path, flags, mode) => {
+      const handle = await origOpen(path, flags, mode);
+      const originalSync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if (String(path).includes("mcp-groups.json")) fileSyncCalls += 1;
+        else dirSyncCalls += 1;
+        return originalSync();
+      };
+      return handle;
+    };
+    fsPromises.rename = async (from, to) => {
+      if (String(to) === mcpGroupsFile) {
+        renameCalls += 1;
+        if (gateFirstRename) {
+          gateFirstRename = false;
+          firstRenameStarted();
+          await firstRenameGate;
+        }
+      }
+      return origRename(from, to);
+    };
     fs.fsyncSync = (...args) => {
       fsyncSyncCalls += 1;
       return origFsyncSync(...args);
@@ -1148,6 +1184,9 @@ test(
     };
     syncBuiltinESMExports();
     t.after(() => {
+      releaseFirstRename();
+      fsPromises.open = origOpen;
+      fsPromises.rename = origRename;
       fs.fsyncSync = origFsyncSync;
       childProcess.spawnSync = origSpawnSync;
       syncBuiltinESMExports();
@@ -1163,38 +1202,49 @@ test(
       }),
     );
     t.after(async () => {
-      await stopRecording();
+      await stopRecording().catch(() => undefined);
       await Promise.all(transports.map((transport) => transport.close().catch(() => undefined)));
     });
 
-    await Promise.all(transports.map((transport) => transport.start()));
-    const expectedPgids = transports.map((transport) => transport.pid).sort((a, b) => a - b);
-
-    const mcpGroupsFile = join(box.lock, "mcp-groups.json");
-    const deadline = Date.now() + 5_000;
-    let recorded;
-    while (Date.now() < deadline) {
-      if (existsSync(mcpGroupsFile)) {
-        try {
-          const parsed = JSON.parse(readFileSync(mcpGroupsFile, "utf8"));
-          if (Array.isArray(parsed.groups) && parsed.groups.length === 5) {
-            recorded = parsed;
-            break;
-          }
-        } catch {
-          /* wait for atomic rename */
-        }
-      }
-      await new Promise((r) => setTimeout(r, 20));
+    // Hold the initial snapshot write mid-flush while all five transports start.
+    await firstRenameStartedPromise;
+    const starts = transports.map((transport) => transport.start());
+    const startDeadline = Date.now() + 5_000;
+    while (transports.some((transport) => !transport.pid) && Date.now() < startDeadline) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 10));
     }
+    assert.equal(
+      transports.every((transport) => Boolean(transport.pid)),
+      true,
+      "all transports should have spawned while the first flush is held",
+    );
+    await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+    assert.equal(renameCalls, 1, "updates arriving during a flush must wait for that flush");
+    releaseFirstRename();
+    await Promise.all(starts);
 
-    assert.ok(recorded, "mcp-groups.json should record all 5 concurrent stdio transports");
+    // The coalesced burst of 5 concurrent starts must not write once per update.
+    assert.ok(
+      renameCalls <= 5,
+      `5 concurrent starts sharing an in-flight flush should coalesce (got ${renameCalls} writes)`,
+    );
+
+    // Durability before return: no polling; start() resolves only after publishing.
+    const recorded = JSON.parse(readFileSync(mcpGroupsFile, "utf8"));
+    const expectedPgids = transports.map((transport) => transport.pid).sort((a, b) => a - b);
     assert.equal(recorded.pid, process.pid);
     assert.equal(recorded.token, "coalesce-token");
     assert.deepEqual(
       [...recorded.groups].sort((a, b) => a - b),
       expectedPgids,
     );
+    assert.equal(
+      recorded.groupRecords.every((record) => typeof record.leaderStartId === "string"),
+      true,
+      "start() must wait for the leader start ID snapshot to be published",
+    );
+    assert.ok(fileSyncCalls >= 1, "snapshot file must be fsynced");
+    assert.ok(dirSyncCalls >= 1, "lease directory must be fsynced after rename");
     assert.equal(fsyncSyncCalls, 0, "recordServeMcpGroups must not call fsyncSync");
     assert.equal(
       spawnSyncCalls,
@@ -1202,22 +1252,122 @@ test(
       "recordServeMcpGroups + transport start must not call spawnSync",
     );
 
-    // Fence flushes on stopRecording(), remove serve.lock, then close transports:
-    // late lifecycle updates must never recreate serve.lock.
-    await stopRecording();
+    // Deleting a group shrinks the published snapshot before close() resolves.
+    await transports[0].close();
+    const shrunk = JSON.parse(readFileSync(mcpGroupsFile, "utf8"));
+    assert.equal(shrunk.groups.includes(transports[0].pid), false);
+    assert.equal(shrunk.groups.length, 4);
+
+    await Promise.all(transports.slice(1).map((transport) => transport.close()));
+    const emptied = JSON.parse(readFileSync(mcpGroupsFile, "utf8"));
+    assert.deepEqual(emptied.groups, []);
+    assert.deepEqual(emptied.groupRecords, []);
+    assert.equal(fsyncSyncCalls, 0);
+    assert.equal(spawnSyncCalls, 0);
+  },
+);
+
+test(
+  "stopRecording flushes pending snapshots, awaits the in-flight rename, surfaces errors, and never recreates a released lease directory",
+  posix,
+  async (t) => {
+    const box = sandbox(t);
+    mkdirSync(box.lock, { mode: 0o700, recursive: true });
+    writeFileSync(
+      join(box.lock, "owner.json"),
+      JSON.stringify({ pid: process.pid, token: "flush-token" }),
+    );
+    const mcpGroupsFile = join(box.lock, "mcp-groups.json");
+    const origRename = fsPromises.rename;
+    let gateFirstRename = true;
+    let releaseFirstRename;
+    const firstRenameGate = new Promise((resolve) => {
+      releaseFirstRename = resolve;
+    });
+    let firstRenameStarted;
+    const firstRenameStartedPromise = new Promise((resolve) => {
+      firstRenameStarted = resolve;
+    });
+    fsPromises.rename = async (from, to) => {
+      if (String(to) === mcpGroupsFile && gateFirstRename) {
+        gateFirstRename = false;
+        firstRenameStarted();
+        await firstRenameGate;
+      }
+      return origRename(from, to);
+    };
+    t.after(() => {
+      releaseFirstRename();
+      fsPromises.rename = origRename;
+      syncBuiltinESMExports();
+    });
+    syncBuiltinESMExports();
+
+    const stopRecording = api.recordServeMcpGroups(box.agentDir);
+    const transport = api.createMcpStdioTransport({
+      command: process.execPath,
+      args: ["-e", "process.stdin.resume(); process.stdin.on('end', () => process.exit(0));"],
+      closeGraceMs: 300,
+      stderr: "pipe",
+    });
+    t.after(() => transport.close().catch(() => undefined));
+
+    await firstRenameStartedPromise;
+    const started = transport.start();
+    const startDeadline = Date.now() + 5_000;
+    while (!transport.pid && Date.now() < startDeadline) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+
+    let settled = false;
+    const stopping = stopRecording().finally(() => {
+      settled = true;
+    });
+    await new Promise((resolveWait) => setTimeout(resolveWait, 30));
+    assert.equal(settled, false, "stopRecording must await the in-flight rename");
+    releaseFirstRename();
+    await stopping;
+
+    const flushed = JSON.parse(readFileSync(mcpGroupsFile, "utf8"));
+    assert.equal(
+      flushed.groups.some((pgid) => pgid === transport.pid),
+      true,
+      "stopRecording must flush the pending snapshot before resolving",
+    );
+    await started;
+
+    // Late lifecycle updates after stopRecording must never recreate serve.lock.
     rmSync(box.lock, { recursive: true, force: true });
-    await Promise.all(transports.map((transport) => transport.close()));
-    await new Promise((r) => setTimeout(r, 50));
+    await transport.close();
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
     assert.equal(
       existsSync(box.lock),
       false,
       "stopRecording must fence writes and never recreate a released serve.lock directory",
     );
-    assert.equal(
-      fsyncSyncCalls,
-      0,
-      "closing transports after stopRecording must not call fsyncSync",
+    await stopRecording();
+
+    // A failed final flush surfaces its error from the stop promise.
+    const errorBox = sandbox(t);
+    mkdirSync(errorBox.lock, { mode: 0o700, recursive: true });
+    writeFileSync(
+      join(errorBox.lock, "owner.json"),
+      JSON.stringify({ pid: process.pid, token: "error-token" }),
     );
-    assert.equal(spawnSyncCalls, 0, "closing transports must not call spawnSync");
+    const origRenameAgain = fsPromises.rename;
+    fsPromises.rename = async () => {
+      const error = new Error("simulated rename failure");
+      error.code = "EIO";
+      throw error;
+    };
+    syncBuiltinESMExports();
+    t.after(() => {
+      fsPromises.rename = origRenameAgain;
+      syncBuiltinESMExports();
+    });
+    const failingStop = api.recordServeMcpGroups(errorBox.agentDir);
+    await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+    await assert.rejects(failingStop(), /simulated rename failure/);
   },
 );
