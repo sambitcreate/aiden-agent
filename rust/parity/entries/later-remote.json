@@ -325,8 +325,15 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_live_voice.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "316872cbcf3c59e5751129a1568ff3e8b094577fad485c87072704bd4fd3cdd9"
+    }
   },
   {
     "ts": "main/services/aiden-remote-memory-settings.test.ts",
@@ -461,16 +468,31 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_simulators.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9e9a139296197e198e133983e9a63a82ab0c1c9557243f2de26517f756d78dd9"
+    }
   },
   {
     "ts": "main/services/aiden-remote-speech.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_speech.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "0d6fe3de3bb671931bc57001e876bb2a6c37c24cb321d4e1091554ada47c8927"
+    },
+    "reason": "The service and its production dependencies (apps/aiden-desktop/src/tts/remote_speech.rs, e2e remote_speech.rs) work, but remote_access.rs does not set RouterExtensions.speech yet, so a paired phone still gets 404; aiden-server does not set it either."
   },
   {
     "ts": "main/services/aiden-remote-tailscale-route.test.ts",
@@ -576,8 +598,15 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/peer_devices.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "77825f60cf1fefa7e9f239cff7da4284b41e98ec81e6ac5aea88d2eb54db08ca"
+    }
   },
   {
     "ts": "main/services/host-run-registry.test.ts",
@@ -1184,16 +1213,32 @@
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/d3_phone_viewer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "4476167ea55827d95d01e76194cd1988d9af0ed9667f47c541a6e0e807bc1a01"
+    },
+    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 22 of 58 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-stream-mobile-fixture.test.ts",
     "area": "remote",
     "spec": "docs/plans/rust-rune-port/remote.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_stream_mobile_fixture.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "8ba0766ff7f4bff0975376a5e7615a42caf0984040574eb028b1b9fa3299806a"
+    },
+    "reason": "No live viewer in the Rust app yet: nothing reads the hub's MJPEG/AVCC stream or opens its input socket, so this module has no production caller."
   },
   {
     "ts": "renderer/lib/hosts/chat-session-control.test.ts",

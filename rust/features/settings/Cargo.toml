@@ -29,6 +29,7 @@ aiden-updater.workspace = true
 aiden-settings-core.workspace = true
 aiden-computer-use.workspace = true
 aiden-peer.workspace = true
+aiden-bot-computers.workspace = true
 qrcode.workspace = true
 
 [dev-dependencies]

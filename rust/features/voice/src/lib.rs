@@ -9,6 +9,7 @@ pub mod history;
 pub mod local_voice;
 pub mod pill;
 pub mod shortcut;
+pub mod tts_settings;
 pub mod vocabulary;
 pub mod voice_settings;
 
@@ -22,6 +23,7 @@ use crate::history::{
 };
 use crate::local_voice::{LocalVoiceAction, LocalVoiceSettingsState, local_voice_settings_view};
 use crate::shortcut::{DictationShortcutPatch, DictationShortcutState, dictation_shortcut_view};
+use crate::tts_settings::{TtsSettingsAction, TtsSettingsState};
 use crate::vocabulary::{DictationVocabularyState, dictation_vocabulary_view};
 use crate::voice_settings::{VoiceInputAction, VoiceInputSettingsState, voice_input_settings_view};
 
@@ -40,6 +42,8 @@ pub struct VoiceSpeechPageState {
     pub dictionary: DictationDictionaryState,
     /// Custom vocabulary bias words.
     pub vocabulary: DictationVocabularyState,
+    /// Text to Speech (Read aloud) settings.
+    pub tts: TtsSettingsState,
 }
 
 /// Unified mutation emitted by the Settings → Voice & Speech page.
@@ -61,6 +65,8 @@ pub enum VoiceSpeechPageAction {
     DictionaryChanged(Vec<aiden_voice::dictionary::DictationDictionaryEntry>),
     /// Custom vocabulary updated.
     VocabularyChanged(Vec<String>),
+    /// Text to Speech (Read aloud) settings action.
+    Tts(TtsSettingsAction),
 }
 
 /// Render the complete Settings → Voice & Speech page (Voice Input, On-device

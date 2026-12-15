@@ -9,6 +9,7 @@ description = "Rune UI for Voice & Speech settings, dictation shortcut/dictionar
 [dependencies]
 aiden-icons.workspace = true
 aiden-theme.workspace = true
+aiden-tts.workspace = true
 aiden-ui.workspace = true
 aiden-voice.workspace = true
 rune.workspace = true

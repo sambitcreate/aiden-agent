@@ -15,7 +15,9 @@ use aiden_schedule::types::{ScheduledTaskInput, ScheduledTaskMode, ScheduledTask
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use pretty_assertions::assert_eq;
 
-use crate::support::{MockView, click_named, has_text_containing, is_disabled, mount_editor, texts};
+use crate::support::{
+    MockView, click_named, has_text, has_text_containing, is_disabled, mount_editor, review_and_save, texts,
+};
 
 // ---- ChatApprovalCard ----
 
@@ -349,4 +351,46 @@ fn link_filters_are_written_one_field_value_per_line_lines_without_a_field_are_i
             ScheduledTaskLinkFilter { path: "pull_request.state".to_owned(), equals: "closed = yes".to_owned() },
         ]
     );
+}
+
+/// rust-only: the link editor fields make a link trigger with its gap, filters, chosen fields,
+/// repeat check and signature header.
+#[test]
+fn the_link_editor_fields_make_and_save_a_link_trigger() {
+    let mut h = mount_editor(llm_task(), |_| {});
+    click_named(&mut h, "combobox", "When the task runs");
+    click_named(&mut h, "menuitemradio", "When its link is called");
+    for text in [
+        "Link",
+        "Made after saving",
+        "At most every",
+        "Only when",
+        "Fields to pass",
+        "Same call when",
+        "Signature header",
+    ] {
+        assert!(has_text_containing(&h, text) || has_text(&h, text), "missing link field: {text}");
+    }
+    click_named(&mut h, "combobox", "Shortest gap between runs");
+    click_named(&mut h, "menuitemradio", "10 min");
+    h.focus("sched-editor-link-filters");
+    h.type_text("action = opened");
+    h.focus("sched-editor-link-fields");
+    h.type_text("pull_request.title, sender.login");
+    h.focus("sched-editor-link-dedupe");
+    h.type_text("delivery.id");
+    h.focus("sched-editor-link-signature");
+    h.type_text("x-signature-256");
+    h.settle();
+    let expected = ScheduledTaskTrigger::Webhook {
+        gap_minutes: 10,
+        signature_header: Some("x-signature-256".to_owned()),
+        filters: Some(vec![ScheduledTaskLinkFilter { path: "action".to_owned(), equals: "opened".to_owned() }]),
+        dedupe_path: Some("delivery.id".to_owned()),
+        include_fields: Some(vec!["pull_request.title".to_owned(), "sender.login".to_owned()]),
+    };
+    assert_eq!(h.state().state.editor.as_ref().unwrap().save_input().trigger, Some(Some(expected.clone())));
+    review_and_save(&mut h);
+    assert_eq!(h.state().saved.len(), 1);
+    assert_eq!(h.state().saved[0].trigger, Some(Some(expected)));
 }

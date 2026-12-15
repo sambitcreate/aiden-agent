@@ -31,8 +31,14 @@
     "spec": "docs/plans/rust-rune-port/storage.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "pending",
-    "reason": "Aiden Live thread store; plan §10 v0.5 Bots and media: \"speech, Read Aloud, Live voice\"."
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_thread_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "8587a7f0551cc7cf75bb38d4bcc9854f96cb418684f0014329f302cd610f2e8b"
+    }
   },
   {
     "ts": "main/services/chat-deletion-gate.test.ts",
@@ -336,19 +342,7 @@
       "commit": "c72afd766",
       "sha256": "235681f15c2f5ba00b2902bd7de0b59d14fcc6ec65fbc47cbd7db0a941b3317a"
     },
-    "excludedCases": [
-      {
-        "title": "Bot routine skip reasons survive a reload, including a person's pause",
-        "milestone": "v0.5",
-        "reason": "Plan §10 v0.5: Bot computers & routines are v0.5; Bot routine skip reasons defer with Bot routines."
-      },
-      {
-        "title": "a Bot fire claim advances the schedule and keeps its original message through an edit",
-        "milestone": "v0.5",
-        "reason": "Plan §10 v0.5: Bot computers & routines are v0.5; Bot fire claims defer with Bot routines."
-      }
-    ],
-    "reason": "DS-sched: all 29 v0.3 cases ported (2 Bot-routine cases remain v0.5). The custom-alias case is real: ScheduleStore takes a resolveProviderId hook (set_provider_id_resolver), list() migrates a stored provider id and persists it as a new revision, saveWithRollback resolves the input id. Reached by the desktop: schedule_runtime::install_provider_alias_resolver wires config.json providerIdAliases + migrateLegacyPiProviderId at launch."
+    "reason": "DS-sched: all 29 v0.3 cases ported. H1-webhooks (v0.5): the 2 Bot-routine cases are ported too (store.claim_routine_fire / settle_routine_fire). The custom-alias case is real: ScheduleStore takes a resolveProviderId hook (set_provider_id_resolver), list() migrates a stored provider id and persists it as a new revision, saveWithRollback resolves the input id. Reached by the desktop: schedule_runtime::install_provider_alias_resolver wires config.json providerIdAliases + migrateLegacyPiProviderId at launch."
   },
   {
     "ts": "main/services/sqlite-reclamation.test.ts",

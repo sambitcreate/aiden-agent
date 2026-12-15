@@ -550,6 +550,225 @@ pub fn browser_key_inserts_text(key: &str, modifiers: &[&str]) -> bool {
     paste || (names.contains("shift") && last == "Insert")
 }
 
+/// In-page helpers run in Aiden's isolated world (`BROWSER_SENSITIVE_FIELD_SOURCE`).
+pub const BROWSER_SENSITIVE_FIELD_SOURCE: &str = r#"const __aidenSensitiveNow=(e)=>{if(!e||e.nodeType!==1)return false;const n=String(e.localName||"").toLowerCase();if(n==="input"&&String(e.getAttribute("type")||"").trim().toLowerCase()==="password")return true;const scope=new Set(["shipping","billing","home","work","mobile","fax","pager","webauthn"]);return String(e.getAttribute("autocomplete")||"").toLowerCase().split(/\s+/).filter(t=>t&&!t.startsWith("section-")&&!scope.has(t)).some(t=>t==="current-password"||t==="new-password"||t==="one-time-code"||t.startsWith("cc-"));};const __aidenSensitive=(e)=>__aidenSensitiveNow(e)||Boolean(e&&globalThis.__aidenRecalledFields?.has(e));const __aidenFocused=()=>{let e=document.activeElement;for(let i=0;i<32&&e;i+=1){if(e.shadowRoot&&e.shadowRoot.activeElement){e=e.shadowRoot.activeElement;continue;}const n=String(e.localName||"").toLowerCase();if(n==="iframe"||n==="frame"||n==="object"||n==="embed"||n==="fencedframe"){let d=null;try{d=e.contentDocument;}catch{d=null;}if(!d)return{element:e,opaque:true};const inner=d.activeElement;if(!inner||inner===d.body||inner===d.documentElement)return{element:e,opaque:false};e=inner;continue;}break;}return{element:e,opaque:false};};"#;
+
+/// Called on a field via `Runtime.callFunctionOn` to remember it as sensitive in-page
+/// (`BROWSER_RECALL_FIELD_FUNCTION`).
+pub const BROWSER_RECALL_FIELD_FUNCTION: &str =
+    "function(){(globalThis.__aidenRecalledFields??=new WeakSet()).add(this);}";
+
+/// Roles Playwright's accessible name never takes from an element's own content
+/// (`BROWSER_BOUNDARY_AUTHOR_NAMED_ROLES`).
+pub const BROWSER_BOUNDARY_AUTHOR_NAMED_ROLES: &[&str] = &[
+    "alert",
+    "alertdialog",
+    "application",
+    "article",
+    "banner",
+    "blockquote",
+    "combobox",
+    "complementary",
+    "contentinfo",
+    "dialog",
+    "document",
+    "feed",
+    "figure",
+    "form",
+    "grid",
+    "group",
+    "img",
+    "list",
+    "listbox",
+    "listitem",
+    "log",
+    "main",
+    "marquee",
+    "math",
+    "menu",
+    "menubar",
+    "meter",
+    "navigation",
+    "note",
+    "progressbar",
+    "radiogroup",
+    "region",
+    "rowgroup",
+    "scrollbar",
+    "search",
+    "searchbox",
+    "separator",
+    "slider",
+    "spinbutton",
+    "status",
+    "table",
+    "tablist",
+    "tabpanel",
+    "textbox",
+    "timer",
+    "toolbar",
+    "tree",
+    "treegrid",
+];
+
+const BOUNDARY_SELECTOR_ENGINES: &[&str] = &[
+    "xpath",
+    "xpath:light",
+    "role",
+    "text",
+    "text:light",
+    "id",
+    "id:light",
+    "data-testid",
+    "data-testid:light",
+    "data-test-id",
+    "data-test-id:light",
+    "data-test",
+    "data-test:light",
+    "css",
+    "nth",
+    "visible",
+    "internal:control",
+    "internal:has",
+    "internal:has-not",
+    "internal:and",
+    "internal:or",
+    "internal:chain",
+    "internal:label",
+    "internal:text",
+    "internal:has-text",
+    "internal:has-not-text",
+    "internal:attr",
+    "internal:testid",
+    "internal:role",
+    "internal:describe",
+    "aria-ref",
+];
+
+const BOUNDARY_CSS_FUNCTIONS: &[&str] = &[
+    "not",
+    "is",
+    "where",
+    "has",
+    "scope",
+    "light",
+    "visible",
+    "text",
+    "text-is",
+    "text-matches",
+    "has-text",
+    "right-of",
+    "left-of",
+    "above",
+    "below",
+    "near",
+    "nth-match",
+];
+
+const BOUNDARY_ATTRIBUTE_TEST_ENGINES: &[&str] = &["css", "internal:attr", "internal:testid"];
+const BOUNDARY_ATTRIBUTE_NAME_ENGINES: &[&str] = &["css", "internal:attr", "internal:testid", "role", "internal:role"];
+
+/// Isolated-world accessible-name reachability helper (`BROWSER_BOUNDARY_NAME_SOURCE`).
+pub fn browser_boundary_name_source() -> String {
+    let authored = serde_json::to_string(BROWSER_BOUNDARY_AUTHOR_NAMED_ROLES).unwrap_or_default();
+    format!(
+        r##"const __aidenNameReadsField=(()=>{{
+const parent=(e)=>e.parentElement||(e.parentNode&&e.parentNode.host)||null;
+const inside=(e)=>{{for(let a=parent(e);a;a=parent(a))if(__aidenSensitive(a))return true;return false;}};
+const children=(e)=>[...e.children,...(e.shadowRoot?e.shadowRoot.children:[]),...(e.localName==="slot"&&typeof e.assignedElements==="function"?e.assignedElements({{flatten:true}}):[])];
+const refs=(e,name)=>{{const value=e.getAttribute(name);const root=e.getRootNode();const found=[];if(!value||!root||typeof root.querySelector!=="function")return found;for(const id of new Set([...value.split(" "),...value.split(/\s+/)])){{if(!id)continue;const target=root.querySelector("#"+CSS.escape(id));if(target)found.push(target);}}return found;}};
+const reaches=(c,from,self)=>{{const seen=new Set(self?[]:[c]);const queue=[...from];let budget=20000;while(queue.length>0){{const e=queue.pop();if(seen.has(e))continue;seen.add(e);if(--budget<0||__aidenSensitive(e))return true;queue.push(...children(e),...refs(e,"aria-owns"),...refs(e,"aria-labelledby"),...(e.labels||[]));}}return false;}};
+const authored=new Set({authored});
+const captions=new Set(["legend","caption","figcaption","title"]);
+const own=(c)=>{{const role=String(globalThis.__aidenPlaywright.utils.getAriaRole(c)||"");const all=children(c);return authored.has(role)&&String(c.localName).toLowerCase()!=="summary"?all.filter((e)=>captions.has(String(e.localName).toLowerCase())):all;}};
+return (c,body)=>{{
+if(inside(c))return true;
+const named=/name|\\/i.test(body),described=/description|\\/i.test(body);
+if(!named&&!described)return false;
+if(__aidenSensitive(c)&&!["input","textarea","select"].includes(String(c.localName).toLowerCase()))return true;
+if(described&&reaches(c,refs(c,"aria-describedby"),true))return true;
+if(!named)return false;
+const label=c.getAttribute("aria-label");
+if(!c.hasAttribute("aria-labelledby")&&label&&label.trim())return false;
+return reaches(c,refs(c,"aria-labelledby"),true)||reaches(c,[...own(c),...refs(c,"aria-owns"),...(c.labels||[])],false);}};
+}})();
+const __aidenBoundaryName=(e)=>__aidenNameReadsField(e,"name")?"":String(globalThis.__aidenPlaywright.utils.getElementAccessibleNameText(e,false)||"");"##
+    )
+}
+
+fn browser_boundary_scope_source() -> String {
+    let engines = serde_json::to_string(BOUNDARY_SELECTOR_ENGINES).unwrap_or_default();
+    let css_fns = serde_json::to_string(BOUNDARY_CSS_FUNCTIONS).unwrap_or_default();
+    let unchecked = serde_json::to_string(BROWSER_LOCATOR_UNCHECKED_REFUSED).unwrap_or_default();
+    format!(
+        r#"const __aidenBoundaryScope=(run)=>{{
+const p=globalThis.__aidenPlaywright;const evaluator=p&&p._evaluator;const cache=evaluator&&evaluator._cacheText;const engines=p&&p._engines;
+const known=(map,names)=>map instanceof Map&&[...map.keys()].every((name)=>names.includes(name));
+const roles=engines instanceof Map?["role","internal:role"].map((name)=>[name,engines.get(name)]):[];
+if(!(cache instanceof Map)||typeof evaluator.begin!=="function"||typeof evaluator.end!=="function"||!known(engines,{engines})||!known(evaluator._engines,{css_fns})||roles.length===0||roles.some(([,engine])=>!engine||typeof engine.queryAll!=="function"))throw new Error({unchecked});
+evaluator.begin();
+try{{
+for(const key of Object.keys(evaluator)){{const value=evaluator[key];if(key.startsWith("_cache")&&value instanceof Map)value.clear();}}
+const blank=(node)=>cache.set(node,{{full:"",normalized:"",immediate:[]}});
+const blankAll=(root)=>{{for(const e of root.querySelectorAll("*")){{blank(e);if(e.shadowRoot){{blank(e.shadowRoot);blankAll(e.shadowRoot);}}}}}};
+let fields=0;
+const hide=(root)=>{{for(const e of root.querySelectorAll("*")){{if(__aidenSensitive(e)){{fields+=1;blank(e);blankAll(e);if(e.shadowRoot){{blank(e.shadowRoot);blankAll(e.shadowRoot);}}}}else if(e.shadowRoot)hide(e.shadowRoot);}}}};
+hide(document);
+if(fields>0)for(const [name,engine] of roles)engines.set(name,{{queryAll:(root,body)=>{{const states=/\[\s*["']?\s*(?:checked|selected)\b/i.test(String(body));return engine.queryAll(root,body).filter((e)=>!__aidenNameReadsField(e,String(body))&&!(states&&__aidenSensitive(e)));}}}});
+return run();
+}}finally{{for(const [name,engine] of roles)engines.set(name,engine);evaluator.end();}}}};"#
+    )
+}
+
+fn browser_boundary_query_source() -> String {
+    let xpath_refused = serde_json::to_string(BROWSER_XPATH_SELECTOR_REFUSED).unwrap_or_default();
+    let test_engines = serde_json::to_string(BOUNDARY_ATTRIBUTE_TEST_ENGINES).unwrap_or_default();
+    let name_engines = serde_json::to_string(BOUNDARY_ATTRIBUTE_NAME_ENGINES).unwrap_or_default();
+    let value_refused = serde_json::to_string(BROWSER_VALUE_SELECTOR_REFUSED).unwrap_or_default();
+    let quoted_refused = serde_json::to_string(BROWSER_QUOTED_ATTRIBUTE_SELECTOR_REFUSED).unwrap_or_default();
+    let state_refused = serde_json::to_string(BROWSER_STATE_SELECTOR_REFUSED).unwrap_or_default();
+    let comment_refused = serde_json::to_string(BROWSER_COMMENT_SELECTOR_REFUSED).unwrap_or_default();
+    format!(
+        r#"const __aidenBoundaryQuery=(selector)=>{{
+const p=globalThis.__aidenPlaywright;const parsed=p.parseSelector(selector);
+const nested=(part,test)=>Boolean(part.body&&typeof part.body==="object"&&part.body.parsed&&test(part.body.parsed));
+const xpath=(s)=>s.parts.some((part)=>part.name==="xpath"||part.name.startsWith("xpath:")||nested(part,xpath));
+if(xpath(parsed))throw new Error({xpath_refused});
+const source=(part,names)=>names.includes(part.name)&&typeof part.source==="string"?part.source:"";
+const anyPart=(test)=>{{const walk=(s)=>s.parts.some((part)=>test(part)||nested(part,walk));return walk(parsed);}};
+const tests=(part)=>source(part,{test_engines}).replace(/\/\*[\s\S]*?(?:\*\/|$)/g,"");
+const named=(part)=>source(part,{name_engines});
+if(anyPart((part)=>named(part).includes("\\")||/\[\s*(?:[\w*-]*\|)?value\b/i.test(tests(part))))throw new Error({value_refused});
+if(anyPart((part)=>/\[\s*["']/.test(named(part))))throw new Error({quoted_refused});
+if(anyPart((part)=>/\[\s*(?:[\w*-]*\|)?(?:selected|checked)(?![\w-])/i.test(tests(part))))throw new Error({state_refused});
+if(anyPart((part)=>named(part).includes("/*")))throw new Error({comment_refused});
+return __aidenBoundaryScope(()=>{{
+const found=p.querySelectorAll(parsed,document);
+if(found.length>1){{const error=new Error("strict mode violation: this locator matches "+found.length+" elements. Use one that matches exactly one.");delete error.stack;throw error;}}
+return found[0];}});}};"#
+    )
+}
+
+/// Isolated-world expression for the one element a Bot's locator names (`browserBoundaryLocatorExpression`).
+pub fn browser_boundary_locator_expression(selector: &str) -> String {
+    let name_src = browser_boundary_name_source();
+    let scope_src = browser_boundary_scope_source();
+    let query_src = browser_boundary_query_source();
+    let sel_json = serde_json::to_string(selector).unwrap_or_default();
+    format!(
+        "(()=>{{{BROWSER_SENSITIVE_FIELD_SOURCE}{name_src}{scope_src}{query_src}return __aidenBoundaryQuery({sel_json});}})()"
+    )
+}
+
+/// Isolated-world expression for generating Bot-safe selectors for `elements` (`browserBoundarySelectorsExpression`).
+pub fn browser_boundary_selectors_expression(elements: &str) -> String {
+    let name_src = browser_boundary_name_source();
+    let scope_src = browser_boundary_scope_source();
+    format!(
+        "(()=>{{{BROWSER_SENSITIVE_FIELD_SOURCE}{name_src}{scope_src}const p=globalThis.__aidenPlaywright;const list=[...{elements}];try{{return __aidenBoundaryScope(()=>list.map((e)=>p.generateSelectorSimple(e,{{}})));}}catch{{return list.map((e)=>p.generateSelectorSimple(e,{{noText:true,omitInternalEngines:true}}));}}}})()"
+    )
+}
+
 /// Isolated-world typing guard JS snippet (`browserTypingGuardSource`).
 pub fn browser_typing_guard_source(element_expr: &str) -> String {
     format!(

@@ -214,6 +214,12 @@ pub struct ScheduledViewState {
     pub live_selection: Option<crate::task_view::ProviderModelSelection>,
     /// The open editor (`editing`), if any.
     pub editor: Option<crate::editor::ScheduledEditorState>,
+    /// The selected link task's link state, shown in the task details' link panel.
+    pub link_state: Option<TaskLinkStateView>,
+    /// The link (and optional signing secret) shown once after Create or Rotate.
+    pub link_revealed: Option<TaskLinkRevealView>,
+    pub link_error: Option<String>,
+    pub link_working: bool,
     pub busy: bool,
 }
 
@@ -248,6 +254,31 @@ impl ScheduledFilterTab {
     }
 }
 
+/// One recent call in a link task's delivery log (`TaskLinkLogEntry`, newest first in the panel).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskLinkLogView {
+    pub at: i64,
+    pub outcome: String,
+    pub preview: String,
+    pub repeats: Option<u32>,
+}
+
+/// A link task's link state (`schedule:trigger-link:state`): never the link itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskLinkStateView {
+    pub has_link: bool,
+    pub needs_new_link: bool,
+    pub listener_on: bool,
+    pub log: Vec<TaskLinkLogView>,
+}
+
+/// A link shown once after Create or Rotate (`rotateTaskTriggerLink`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskLinkRevealView {
+    pub url: String,
+    pub secret: Option<String>,
+}
+
 /// Host trait for the main Scheduled tasks view & editor. The view and editor logic live in
 /// this crate; the host supplies state and the side effects (storage, scripts, navigation).
 pub trait ScheduledViewHost: 'static {
@@ -262,7 +293,52 @@ pub trait ScheduledViewHost: 'static {
         self.scheduled_view_state_mut().search = rune::TextEdit::new(query);
     }
     fn scheduled_select_task(&mut self, task_id: Option<String>) {
-        self.scheduled_view_state_mut().selected_task_id = task_id;
+        {
+            let st = self.scheduled_view_state_mut();
+            st.selected_task_id = task_id.clone();
+            st.link_state = None;
+            st.link_revealed = None;
+            st.link_error = None;
+        }
+        if let Some(id) = task_id.as_deref()
+            && self.scheduled_view_state().tasks.iter().any(|task| {
+                task.id == id
+                    && matches!(task.trigger, Some(aiden_schedule::trigger::ScheduledTaskTrigger::Webhook { .. }))
+            })
+        {
+            self.scheduled_refresh_trigger_link_state(id);
+        }
+    }
+    /// Read a link task's link state (`schedule:trigger-link:state`), never the link itself.
+    fn scheduled_trigger_link_state(&mut self, _task_id: &str) -> Result<TaskLinkStateView, String> {
+        Err("Aiden couldn't read the task's link.".to_owned())
+    }
+    /// Make or rotate a link task's link (`schedule:trigger-link:rotate`): shown once.
+    fn scheduled_rotate_trigger_link(&mut self, _task_id: &str) -> Result<TaskLinkRevealView, String> {
+        Err("Couldn't make a link.".to_owned())
+    }
+    /// Reads and stores the selected link task's link state. A failed read keeps what is shown.
+    fn scheduled_refresh_trigger_link_state(&mut self, task_id: &str) {
+        if let Ok(state) = self.scheduled_trigger_link_state(task_id) {
+            self.scheduled_view_state_mut().link_state = Some(state);
+        }
+    }
+    /// The link panel's Create or Rotate: the new link is shown once, then its state is read again.
+    /// A link shown earlier stays when a new one can't be made.
+    fn scheduled_press_rotate_link(&mut self, task_id: &str) {
+        self.scheduled_view_state_mut().link_error = None;
+        let state = match self.scheduled_rotate_trigger_link(task_id) {
+            Ok(reveal) => {
+                self.scheduled_view_state_mut().link_revealed = Some(reveal);
+                self.scheduled_trigger_link_state(task_id)
+            }
+            Err(error) => Err(error),
+        };
+        let st = self.scheduled_view_state_mut();
+        match state {
+            Ok(state) => st.link_state = Some(state),
+            Err(error) => st.link_error = Some(error),
+        }
     }
     /// "Set up with controls": a new task prefilled from the scheduler defaults.
     fn scheduled_open_new(&mut self) {

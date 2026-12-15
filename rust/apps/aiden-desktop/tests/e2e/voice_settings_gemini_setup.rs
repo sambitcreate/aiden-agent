@@ -37,7 +37,7 @@ fn gemini_without_a_key_collects_one_then_saves_voice_without_needing_a_chat_mod
     let google_id = aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
     assert!(app.state().providers.list.iter().any(|p| p.id == google_id && !p.has_key), "Google starts without a key");
     app.click_button("Settings");
-    app.click_button("Voice");
+    app.click_button("Voice & Speech");
     app.wait_until("Voice & Speech page", |a| a.h.by_key("voice-speech-page").is_some());
 
     reveal(&mut app, "voice-provider-trigger");

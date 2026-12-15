@@ -241,6 +241,9 @@ pub struct TurnsState {
     /// person turn saves on its user message (`options.grabbedElements`); taken once by
     /// `start_turn_inner`.
     pub next_grabbed_elements: Vec<Value>,
+    /// Optional `inputSource` (e.g. `"voice"` for Aiden Live) for the next person send/steer;
+    /// taken once by `start_turn_inner`, `run_input`, or `queue_draft`.
+    pub next_input_source: Option<String>,
     /// The replies streaming now, by chat: each chat generates on its own, as in Electron.
     pub live: BTreeMap<String, LiveTurn>,
     /// Renderer-side `LiveReplyStream` folds keyed by `stream_id`.
@@ -913,6 +916,8 @@ impl App {
         // NOTE O-browser5a: only a person's own send carries grabbed browser elements.
         let grabbed_elements = std::mem::take(&mut self.turns.next_grabbed_elements);
         let grabbed_elements = if notice.is_none() && !from_lead_chat { grabbed_elements } else { Vec::new() };
+        let input_source = std::mem::take(&mut self.turns.next_input_source);
+        let input_source = if notice.is_none() && !from_lead_chat { input_source } else { None };
         if self.services.background.is_none() {
             return Err("Aiden is still starting. Try again in a moment.".to_owned());
         }
@@ -1057,6 +1062,7 @@ impl App {
                     attachments: &attachments,
                     skill: selected_skill.as_ref(),
                     grabbed_elements: &grabbed_elements,
+                    input_source: input_source.as_deref(),
                 })?;
             message_id = saved_id;
             lease = committed_lease.map(LeaseGuard::new);
@@ -1076,6 +1082,9 @@ impl App {
                 && let Some(object) = message.as_object_mut()
             {
                 object.insert("grabbedElements", Value::Array(grabbed_elements.clone()));
+            }
+            if let (Some(source), Some(object)) = (input_source.as_deref(), message.as_object_mut()) {
+                object.insert("inputSource", Value::from(source));
             }
             if let (Some(notice), Some(object)) = (notice.as_ref(), message.as_object_mut()) {
                 object.insert("notice", notice.clone());
@@ -1149,19 +1158,21 @@ impl App {
             if !grabbed_elements.is_empty() {
                 message.insert("grabbedElements", Value::Array(grabbed_elements.clone()));
             }
-            let meta = aiden_json::json!({
-                "providerId": provider_id.clone(),
-                "model": model.clone(),
-                "autoTitle": true,
-                "turnId": turn_id.clone(),
-            });
+            let mut meta = Object::new();
+            meta.insert("providerId", provider_id.clone().into());
+            meta.insert("model", model.clone().into());
+            meta.insert("autoTitle", true.into());
+            meta.insert("turnId", turn_id.clone().into());
+            if let Some(source) = input_source.as_deref() {
+                meta.insert("inputSource", source.into());
+            }
             let mutations = self.renderer_chat_mutations(&chat_id);
             let appended = mutations
                 .begin_append(
                     &self.renderer_owner,
                     Some(&aiden_json::json!(chat_id.as_str())),
                     Some(&Value::Object(message)),
-                    Some(&meta),
+                    Some(&Value::Object(meta)),
                 )
                 .and_then(|pending| pending.commit_leased());
             match appended {
@@ -1661,6 +1672,7 @@ impl App {
         text: &str,
         mode: RunInputMode,
     ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
+        let input_source = std::mem::take(&mut self.turns.next_input_source);
         let Some(background) = &self.services.background else {
             return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
         };
@@ -1680,6 +1692,8 @@ impl App {
         let request = ChatRunInputAdmissionRequest {
             chat_id: Some(chat_id.to_owned()),
             owner_document_id: Some(owner().id),
+            input_source: (input_source.as_deref() == Some("voice"))
+                .then_some(aiden_chat_orchestration::admission::ChatInputSource::Voice),
             ..ChatRunInputAdmissionRequest::new(stream_id, admission_mode, text)
         };
         let result = background.runtime.block_on(background.service.admit_run_input(request))?;

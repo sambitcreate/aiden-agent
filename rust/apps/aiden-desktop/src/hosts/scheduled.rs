@@ -89,6 +89,28 @@ pub(crate) fn to_scheduled_look(look: &aiden_feature_settings::Look) -> Schedule
 /// NOTE R-sched-A2: the Scheduled view's route (`/scheduled`).
 pub(crate) const SCHEDULED_PATH: &str = "/scheduled";
 
+/// Re-reads the selected link task's link state and recent calls (`schedule:updated`).
+pub(crate) fn refresh_selected_link_state(app: &mut App) {
+    let Some(task_id) = app.scheduled.view_state.selected_task_id.clone() else { return };
+    let is_webhook = app.scheduled.view_state.tasks.iter().any(|task| {
+        task.id == task_id
+            && matches!(task.trigger, Some(aiden_schedule::trigger::ScheduledTaskTrigger::Webhook { .. }))
+    });
+    if !is_webhook {
+        return;
+    }
+    if let Ok(state) = crate::scheduled::task_trigger_link_state(app, &task_id) {
+        app.scheduled.view_state.link_state = Some(state);
+    }
+}
+
+/// Leaving the Scheduled view ends the one showing of a new link and its signing secret.
+pub(crate) fn forget_revealed_link(app: &mut App) {
+    let st = &mut app.scheduled.view_state;
+    st.link_revealed = None;
+    st.link_error = None;
+}
+
 /// NOTE R-sched-A2: open the Scheduled view (sidebar, Go → Scheduled, `scheduled.open`, Settings).
 pub(crate) fn open_scheduled_view(app: &mut App) {
     sync_scheduled_view_inputs(app);
@@ -556,6 +578,23 @@ impl ScheduledViewHost for App {
     ) -> Result<aiden_feature_scheduled::editor::PreparedScript, String> {
         let prepared = crate::scheduled_handlers::schedule_prepare_script(self, script, workspace_id)?;
         Ok(aiden_feature_scheduled::editor::PreparedScript { selection: prepared.selection, label: prepared.label })
+    }
+
+    /// `schedule:trigger-link:state`: whether a link task has a link, whether it needs a new one,
+    /// and its recent calls (never the link).
+    fn scheduled_trigger_link_state(
+        &mut self,
+        task_id: &str,
+    ) -> Result<aiden_feature_scheduled::host::TaskLinkStateView, String> {
+        crate::scheduled::task_trigger_link_state(self, task_id)
+    }
+
+    /// `schedule:trigger-link:rotate`: a new link (and signing secret) shown once.
+    fn scheduled_rotate_trigger_link(
+        &mut self,
+        task_id: &str,
+    ) -> Result<aiden_feature_scheduled::host::TaskLinkRevealView, String> {
+        crate::scheduled::rotate_task_trigger_link(self, task_id)
     }
 
     /// `schedule:trigger-connector:find-sources`: the foreground Find sources step over the open

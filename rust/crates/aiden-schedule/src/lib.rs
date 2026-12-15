@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 
 pub mod application;
+pub mod bot_delivery;
+pub mod bot_routine;
 pub mod chat_creation;
 pub mod chat_delivery;
 pub mod connector_trigger;
@@ -14,6 +16,8 @@ pub mod cron;
 pub mod execution;
 pub mod execution_policy;
 pub mod guard;
+pub mod link_listener;
+pub mod link_trigger;
 pub mod notification;
 pub mod parse;
 pub mod presentation;

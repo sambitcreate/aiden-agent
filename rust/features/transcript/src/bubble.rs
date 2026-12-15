@@ -13,7 +13,7 @@ use aiden_transcript_core::rich_link::{WebLinkSegment, tokenize_web_links};
 use aiden_ui::components::button::{Button, Size, Variant};
 use rune::{El, LiveRegion, col, icon, row, text};
 
-use crate::host::TranscriptHost;
+use crate::host::{ReadAloudPhase, ReadAloudUiState, TranscriptHost};
 use crate::strings::{
     BY_VOICE, COPIED, COPIED_ANNOUNCEMENT, COPY_MESSAGE, EDIT_IN_FORK, FORK_FROM_HERE, SHOW_FULL_MESSAGE, SHOW_LESS,
     response_details, skill_chip,
@@ -224,7 +224,133 @@ pub fn turn_footer_with_find(
     Some(line)
 }
 
-/// `MessageActions`: copy, fork and the footer on one row after the reply's last row. A
+/// `ReadAloudButton`: the speaker in the assistant response footer. The first button follows the
+/// phase; playing adds Pause and paused adds Stop, so a click never cycles through hidden modes.
+pub fn read_aloud_controls<H: TranscriptHost + 'static>(
+    host: &H,
+    key: &str,
+    ra: &ReadAloudUiState,
+    theme: &MarkdownTheme,
+) -> El {
+    use aiden_markdown::code_block::inline_action_button;
+    use aiden_ui::FocusExt as _;
+    let active = matches!(ra.phase, ReadAloudPhase::Busy | ReadAloudPhase::Playing | ReadAloudPhase::Paused);
+    let (name, label, glyph) = match ra.phase {
+        ReadAloudPhase::Playing => ("stop", "Stop reading aloud", &aiden_icons::lucide::SQUARE),
+        ReadAloudPhase::Busy => ("stop", "Cancel speech generation", &aiden_icons::lucide::SQUARE),
+        ReadAloudPhase::Paused => ("resume", "Resume reading aloud", &aiden_icons::lucide::PLAY),
+        ReadAloudPhase::Error => ("play", "Retry reading aloud", &aiden_icons::lucide::VOLUME_2),
+        ReadAloudPhase::NotConfigured => ("play", "Set up read aloud", &aiden_icons::lucide::VOLUME_2),
+        ReadAloudPhase::Idle => ("play", "Read response aloud", &aiden_icons::lucide::VOLUME_2),
+    };
+    let (phase, message_id) = (ra.phase, ra.message_id.clone());
+    let mut primary = if phase == ReadAloudPhase::Busy {
+        // `AidenActivityMark mark="quad-shuffle" size={14}` in place of the glyph.
+        let mark = aiden_ui::activity_mark::view(
+            aiden_ui::activity_mark::MarkProps {
+                mark: aiden_ui::activity_mark::ActivityMark::QuadShuffle,
+                size: 14.0,
+                active: true,
+                level: None,
+            },
+            theme.pal.text3,
+            theme.reduced_motion,
+            host.now_ms() / 1000.0,
+        );
+        rune::el()
+            .key(format!("{key}-read-aloud-{name}"))
+            .role("button")
+            .label(label)
+            .help(label)
+            .focusable(true)
+            .items_center()
+            .justify_center()
+            .px(6.0)
+            .py(4.0)
+            .radius(aiden_theme::generated::RADII.pill)
+            .hover_fill(theme.pal.list_hover)
+            .press_fill(theme.pal.list_selection)
+            .focus_fill(theme.pal.list_selection)
+            .focus_default(&theme.pal)
+            .child(mark)
+            .press_on_return()
+            .on_press_tx(|h: &mut H, tx| h.read_aloud_stop(tx))
+    } else {
+        inline_action_button::<H>(
+            format!("{key}-read-aloud-{name}"),
+            label,
+            glyph,
+            None,
+            Some(label),
+            move |h, tx| match phase {
+                ReadAloudPhase::Playing | ReadAloudPhase::Busy => h.read_aloud_stop(tx),
+                ReadAloudPhase::Paused => h.read_aloud_resume(tx),
+                ReadAloudPhase::Idle | ReadAloudPhase::Error | ReadAloudPhase::NotConfigured => {
+                    h.read_aloud_play(&message_id, tx);
+                }
+            },
+            theme,
+        )
+    };
+    // `opacity-0 group-hover/reply:opacity-100 data-[active=true]:opacity-100`.
+    if !active {
+        primary = primary.group_opacity(0.0, 1.0);
+    }
+    let mut group = row().key(format!("{key}-read-aloud")).items_center().gap(2.0).child(primary);
+    if ra.phase == ReadAloudPhase::Playing {
+        group = group.child(inline_action_button::<H>(
+            format!("{key}-read-aloud-pause"),
+            "Pause reading aloud",
+            &aiden_icons::lucide::PAUSE,
+            None,
+            Some("Pause reading aloud"),
+            move |h, tx| h.read_aloud_pause(tx),
+            theme,
+        ));
+    }
+    if ra.phase == ReadAloudPhase::Paused {
+        group = group.child(inline_action_button::<H>(
+            format!("{key}-read-aloud-stop"),
+            "Stop reading aloud",
+            &aiden_icons::lucide::SQUARE,
+            None,
+            Some("Stop reading aloud"),
+            move |h, tx| h.read_aloud_stop(tx),
+            theme,
+        ));
+    }
+    if !ra.omissions.is_empty() {
+        group = group.child(
+            text(ra.omissions.join(", "))
+                .key(format!("{key}-read-aloud-omissions"))
+                .font(theme.ty.mini)
+                .color(theme.pal.text3),
+        );
+    }
+    if let Some(err) = &ra.error {
+        group = group.child(
+            text(err.clone())
+                .key(format!("{key}-read-aloud-error"))
+                .role("alert")
+                .font(theme.ty.mini)
+                .color(theme.pal.status(aiden_ui::pal::Tone::Red).ink),
+        );
+    }
+    if active {
+        // The sr-only `role="status" aria-live="polite"` region.
+        group = group.child(
+            rune::el()
+                .key(format!("{key}-read-aloud-status"))
+                .size(0.0, 0.0)
+                .role("status")
+                .label(label)
+                .live_region(rune::LiveRegion::Polite),
+        );
+    }
+    group
+}
+
+/// `MessageActions`: copy, fork, read aloud and the footer on one row after the reply's last row. A
 /// streaming reply keeps it laid out but invisible, so a new paragraph never moves it.
 ///
 /// The footer is built after the actions are painted, so its searchable `sr-only` copy takes
@@ -242,6 +368,23 @@ pub fn message_actions<H: TranscriptHost + 'static>(
     theme: &MarkdownTheme,
     find: Option<&crate::chat_find_bar::FindPaint<'_>>,
 ) -> El {
+    message_actions_with_read_aloud::<H>(host, key, copy_text, hidden, footer, fork, copied, None, theme, find)
+}
+
+/// [`message_actions`] with optional Read Aloud controls placed after Copy and Fork.
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
+pub fn message_actions_with_read_aloud<H: TranscriptHost + 'static>(
+    host: &H,
+    key: &str,
+    copy_text: &str,
+    hidden: bool,
+    footer: Option<(&str, &ChatMessage)>,
+    fork: Option<&ForkOffer>,
+    copied: bool,
+    read_aloud: Option<&ReadAloudUiState>,
+    theme: &MarkdownTheme,
+    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+) -> El {
     let mut actions = row().key(key.to_owned()).w_full().items_center().gap(2.0);
     if !copy_text.is_empty() {
         actions = actions.child(
@@ -251,6 +394,9 @@ pub fn message_actions<H: TranscriptHost + 'static>(
     }
     if let Some(offer) = fork {
         actions = actions.child(fork_button::<H>(&format!("{key}-fork"), offer, theme).group_opacity(0.0, 1.0));
+    }
+    if let Some(ra) = read_aloud {
+        actions = actions.child(read_aloud_controls::<H>(host, key, ra, theme));
     }
     actions = crate::chat_find_bar::painted(find, actions);
     if let Some(footer) = footer.and_then(|(footer_key, m)| turn_footer_with_find(footer_key, m, theme, find)) {

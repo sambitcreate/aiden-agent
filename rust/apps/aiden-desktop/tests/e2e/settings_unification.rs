@@ -181,9 +181,10 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
         vec!["Providers", "Agent Slider", "Context & Limits", "Subagents", "Skills", "Connectors", "Hooks"];
     expected.extend(["Web Search", "Memory", "Approvals", "Scheduled tasks"]);
     if cfg!(target_os = "macos") {
-        expected.push("Computer Use");
+        expected.push("Computers & VMs");
     }
-    expected.push("Voice");
+    expected.push("Simulator");
+    expected.push("Voice & Speech");
     // NOTE R-sched-B: Connections has both tabs now (Apps using Aiden landed), so TS
     // `availableSettingsPages` keeps the page title (settings-section.ts:518-520).
     expected.extend(["Connections", "Appearance", "Keyboard shortcuts", "Storage", "About"]);
@@ -865,7 +866,7 @@ fn inline_visuals_preference_is_chosen_in_appearance_and_survives_relaunch() {
 fn text_fields_rest_on_a_fill_and_deepen_it_on_focus_without_an_accent_edge() {
     let mut app = launched();
     app.click_button("Settings");
-    app.click_button("Voice");
+    app.click_button("Voice & Speech");
     app.wait_until("the Heard as field", |a| a.role("textbox", "Heard as").is_some());
     let shell = |app: &AppHarness| {
         app.h

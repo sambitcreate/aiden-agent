@@ -166,10 +166,15 @@ pub(crate) fn schedule_find_connector_sources(
 /// `schedule:remove`.
 pub(crate) fn schedule_remove(app: &App, id: &str, updated_at: Option<i64>) -> Result<(), String> {
     let id = id.to_owned();
-    with_service(app, move |scheduler| async move {
-        let revision = id_with_revision(&scheduler.app, &id, updated_at).await?;
-        scheduler.app.remove(&id, Some(&revision)).await
-    })
+    let remove_id = id.clone();
+    let result = with_service(app, move |scheduler| async move {
+        let revision = id_with_revision(&scheduler.app, &remove_id, updated_at).await?;
+        scheduler.app.remove(&remove_id, Some(&revision)).await
+    });
+    if result.is_ok() {
+        crate::scheduled::forget_task_link_secret(app, id.as_str());
+    }
+    result
 }
 
 /// `schedule:pause`.

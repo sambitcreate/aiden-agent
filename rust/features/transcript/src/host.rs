@@ -84,6 +84,30 @@ pub struct HtmlVisualDraft {
     pub wide: bool,
 }
 
+/// Read Aloud playback phase for the selected latest assistant response.
+/// (`ReadAloudActionProps.phase`; `Idle` is React's `ready`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadAloudPhase {
+    /// Read aloud is off or has no key: the speaker opens its settings.
+    NotConfigured,
+    #[default]
+    Idle,
+    Busy,
+    Playing,
+    Paused,
+    Error,
+}
+
+/// Read Aloud footer state projected onto the single eligible latest assistant response.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadAloudUiState {
+    /// Assistant message id eligible for Read Aloud.
+    pub message_id: String,
+    pub phase: ReadAloudPhase,
+    pub omissions: Vec<String>,
+    pub error: Option<String>,
+}
+
 /// Everything the transcript shows, as the chat store has it.
 #[derive(Clone, Debug, Default)]
 pub struct TranscriptSnapshot {
@@ -152,6 +176,8 @@ pub struct TranscriptSnapshot {
     /// NOTE O-peers3: `forkBeforeFirstPrompt={false}`: the chat's first prompt offers no fork
     /// (a remote chat whose whole history is loaded; its host refuses to fork before it).
     pub unforkable_first_prompt: bool,
+    /// Read Aloud speaker/playback controls for the selected latest assistant response.
+    pub read_aloud: Option<ReadAloudUiState>,
 }
 
 /// What the transcript reads.
@@ -188,6 +214,14 @@ pub trait TranscriptActions {
     fn copy_visual_text(&mut self, text: &str, tx: &mut Tx) {
         self.transcript_effect(TranscriptEffect::CopyText(text.to_owned()), tx);
     }
+    /// Start Read Aloud on the eligible latest assistant response.
+    fn read_aloud_play(&mut self, _message_id: &str, _tx: &mut Tx) {}
+    /// Pause active Read Aloud playback.
+    fn read_aloud_pause(&mut self, _tx: &mut Tx) {}
+    /// Resume paused Read Aloud playback.
+    fn read_aloud_resume(&mut self, _tx: &mut Tx) {}
+    /// Stop active or paused Read Aloud playback.
+    fn read_aloud_stop(&mut self, _tx: &mut Tx) {}
     /// Export an HTML visual (`Export <title>`).
     fn export_html_visual(&mut self, _media_id: &str, _title: &str, _tx: &mut Tx) {}
     /// Handle an artifact page's `run()` or `compose()` action button (`onAction`).

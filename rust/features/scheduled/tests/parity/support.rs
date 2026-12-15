@@ -2,7 +2,9 @@
 //! React tests' `onSave` and IPC fakes do, and small tree queries.
 
 use aiden_feature_scheduled::editor::{ConnectorSourceList, PreparedScript, ScheduledEditorState};
-use aiden_feature_scheduled::host::{ScheduledLook, ScheduledViewHost, ScheduledViewState};
+use aiden_feature_scheduled::host::{
+    ScheduledLook, ScheduledViewHost, ScheduledViewState, TaskLinkRevealView, TaskLinkStateView,
+};
 use aiden_feature_scheduled::task_view::render_scheduled_tasks_view_with_overlays;
 use aiden_rune_test::Harness;
 use aiden_schedule::types::ScheduledTaskInput;
@@ -36,6 +38,14 @@ pub struct MockView {
     pub paused: Vec<String>,
     pub resumed: Vec<String>,
     pub deleted: Vec<String>,
+    /// `schedule:trigger-link:state` answers.
+    pub link_state: Option<TaskLinkStateView>,
+    /// `schedule:trigger-link:rotate` answer.
+    pub link_reveal: Option<TaskLinkRevealView>,
+    /// `schedule:trigger-link:rotate` fails with this.
+    pub link_reveal_error: Option<String>,
+    pub link_state_calls: usize,
+    pub rotated: Vec<String>,
 }
 
 impl ScheduledViewHost for MockView {
@@ -94,6 +104,20 @@ impl ScheduledViewHost for MockView {
     fn scheduled_find_connector_sources(&mut self) -> Result<ConnectorSourceList, String> {
         self.sources_calls += 1;
         self.sources.clone().unwrap_or_else(|| Err("Aiden couldn't list sources.".to_owned()))
+    }
+    fn scheduled_trigger_link_state(&mut self, _task_id: &str) -> Result<TaskLinkStateView, String> {
+        self.link_state_calls += 1;
+        Ok(self.link_state.clone().unwrap_or_default())
+    }
+    fn scheduled_rotate_trigger_link(&mut self, task_id: &str) -> Result<TaskLinkRevealView, String> {
+        self.rotated.push(task_id.to_owned());
+        if let Some(error) = &self.link_reveal_error {
+            return Err(error.clone());
+        }
+        Ok(self.link_reveal.clone().unwrap_or_else(|| TaskLinkRevealView {
+            url: "http://127.0.0.1:49220/hooks/tasks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            secret: None,
+        }))
     }
     fn scheduled_now_ms(&self) -> i64 {
         self.now

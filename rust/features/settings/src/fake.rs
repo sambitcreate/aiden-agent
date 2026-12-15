@@ -180,6 +180,13 @@ pub struct FakeSettingsHost {
     pub subagent_watchdog_approvals: Vec<crate::subagents::ApproveWatchdogRequest>,
     /// Recorded `subagents:watchdog:revoke` requests.
     pub subagent_watchdog_revocations: Vec<crate::subagents::RevokeWatchdogRequest>,
+    /// Bot computers capability & status for Settings → Bot computers tests.
+    pub bot_computers_status: Option<Result<aiden_bot_computers::shared::BotComputersStatus, String>>,
+    pub bot_computers_status_reads: std::cell::Cell<usize>,
+    pub bot_computers_calls: Vec<String>,
+    pub bot_computers_settings_patches: Vec<aiden_bot_computers::shared::BotComputersSettingsPatch>,
+    pub bot_computers_settings_error: Option<String>,
+    pub bot_computers_base_screen_retry_error: Option<String>,
 }
 
 impl FakeSettingsHost {
@@ -283,6 +290,12 @@ impl FakeSettingsHost {
             subagent_watchdog_guidance: crate::subagents::WatchdogGuidanceListView::default(),
             subagent_watchdog_approvals: Vec::new(),
             subagent_watchdog_revocations: Vec::new(),
+            bot_computers_status: None,
+            bot_computers_status_reads: std::cell::Cell::new(0),
+            bot_computers_calls: Vec::new(),
+            bot_computers_settings_patches: Vec::new(),
+            bot_computers_settings_error: None,
+            bot_computers_base_screen_retry_error: None,
         };
         host.set_stored(Object::new());
         host
@@ -1100,6 +1113,115 @@ impl SettingsHost for FakeSettingsHost {
             }
         }
         self.subagent_watchdog_revocations.push(req);
+        Ok(())
+    }
+
+    fn bot_computers_supported(&self) -> bool {
+        self.capabilities.bot_computers
+    }
+
+    fn bot_computers_status(&self) -> Option<Result<aiden_bot_computers::shared::BotComputersStatus, String>> {
+        self.bot_computers_status_reads.set(self.bot_computers_status_reads.get() + 1);
+        self.bot_computers_status.clone()
+    }
+
+    fn bot_computers_set_up(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("set_up".to_owned());
+        if let Some(Ok(st)) = &mut self.bot_computers_status {
+            st.setup = aiden_bot_computers::shared::BotComputerSetupState::Downloading {
+                received_bytes: 0,
+                total_bytes: st.requirements.download_bytes,
+            };
+        }
+        Ok(())
+    }
+
+    fn bot_computers_cancel_set_up(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("cancel_set_up".to_owned());
+        if let Some(Ok(st)) = &mut self.bot_computers_status {
+            st.setup = aiden_bot_computers::shared::BotComputerSetupState::NotSetUp;
+        }
+        Ok(())
+    }
+
+    fn bot_computers_update_base(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("update_base".to_owned());
+        if let Some(Ok(st)) = &mut self.bot_computers_status {
+            st.setup = aiden_bot_computers::shared::BotComputerSetupState::BuildingBase {
+                step: aiden_bot_computers::shared::BotComputerBuildStep::Create,
+                permissions: None,
+            };
+        }
+        Ok(())
+    }
+
+    fn bot_computers_set_up_element_control(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("set_up_element_control".to_owned());
+        if let Some(Ok(st)) = &mut self.bot_computers_status {
+            st.setup = aiden_bot_computers::shared::BotComputerSetupState::BuildingBase {
+                step: aiden_bot_computers::shared::BotComputerBuildStep::Permissions,
+                permissions: Some(aiden_bot_computers::shared::BotComputerGuestPermissions {
+                    accessibility: false,
+                    screen_recording: false,
+                }),
+            };
+        }
+        Ok(())
+    }
+
+    fn bot_computers_check_permissions(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("check_permissions".to_owned());
+        Ok(())
+    }
+
+    fn bot_computers_skip_permissions(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("skip_permissions".to_owned());
+        if let Some(Ok(st)) = &mut self.bot_computers_status {
+            st.setup = aiden_bot_computers::shared::BotComputerSetupState::Ready {
+                base_version: st.requirements.base_version.clone(),
+                base_build: "linux-v1".to_owned(),
+                update_available: false,
+                element_control: Some(false),
+                element_control_note: None,
+            };
+        }
+        Ok(())
+    }
+
+    fn bot_computers_retry_base_screen(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("retry_base_screen".to_owned());
+        if let Some(err) = &self.bot_computers_base_screen_retry_error {
+            return Err(err.clone());
+        }
+        Ok(())
+    }
+
+    fn bot_computers_update_settings(
+        &mut self,
+        patch: aiden_bot_computers::shared::BotComputersSettingsPatch,
+    ) -> Result<(), String> {
+        self.bot_computers_settings_patches.push(patch);
+        if let Some(err) = &self.bot_computers_settings_error {
+            return Err(err.clone());
+        }
+        if let Some(Ok(st)) = &mut self.bot_computers_status {
+            if let Some(mr) = patch.max_running {
+                st.settings.max_running = mr;
+            }
+            if let Some(idle) = patch.idle_stop_minutes {
+                st.settings.idle_stop_minutes = idle;
+            }
+        }
+        Ok(())
+    }
+
+    fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
+        self.bot_computers_calls.push("remove_everything".to_owned());
+        if let Some(Ok(st)) = &mut self.bot_computers_status {
+            st.setup = aiden_bot_computers::shared::BotComputerSetupState::NotSetUp;
+            st.disk_used_bytes = 0;
+            st.computers.clear();
+        }
         Ok(())
     }
 }

@@ -931,3 +931,193 @@ fn in_flight_render_artifact_call_stays_at_its_tool_row() {
         "must not render as a reasoning surface"
     );
 }
+
+/// ts: read aloud is a response footer action after copy, never a user or code-copy action
+#[test]
+fn read_aloud_is_a_response_footer_action_after_copy_never_a_user_or_code_copy_action() {
+    use aiden_feature_transcript::host::{ReadAloudPhase, ReadAloudUiState};
+
+    let mut fake = FakeHost::new(
+        "chat-1",
+        messages(json!([
+            { "id": "a1", "role": "assistant", "content": "Answer", "createdAt": 1 }
+        ])),
+    );
+    fake.snapshot.read_aloud = Some(ReadAloudUiState {
+        message_id: "a1".into(),
+        phase: ReadAloudPhase::Playing,
+        omissions: vec!["Code blocks skipped".into()],
+        error: None,
+    });
+    let h = mount(fake);
+    let copy_pos =
+        h.elements().iter().position(|e| e.label.as_deref() == Some("Copy message")).expect("Copy message button");
+    let stop_pos = h
+        .elements()
+        .iter()
+        .position(|e| e.label.as_deref() == Some("Stop reading aloud"))
+        .expect("Stop reading aloud button");
+    let pause_pos = h
+        .elements()
+        .iter()
+        .position(|e| e.label.as_deref() == Some("Pause reading aloud"))
+        .expect("Pause reading aloud button");
+    assert!(copy_pos < stop_pos && stop_pos < pause_pos, "Copy, Stop, then Pause");
+    assert!(h.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Code blocks skipped"))));
+    assert!(!h.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("1 section skipped"))));
+
+    // Never on a user message.
+    let mut user_fake = FakeHost::new(
+        "chat-1",
+        messages(json!([
+            { "id": "u1", "role": "user", "content": "Question", "createdAt": 1 }
+        ])),
+    );
+    user_fake.snapshot.read_aloud = Some(ReadAloudUiState {
+        message_id: "u1".into(),
+        phase: ReadAloudPhase::Playing,
+        omissions: vec!["Code blocks skipped".into()],
+        error: None,
+    });
+    let h_user = mount(user_fake);
+    assert!(!h_user.elements().iter().any(|e| e.label.as_deref().is_some_and(|l| l.contains("reading aloud"))));
+
+    // Never on a code-only block without readAloud.
+    let code_fake = FakeHost::new(
+        "chat-1",
+        messages(json!([
+            { "id": "a2", "role": "assistant", "content": "```ts\nconst a = 1;\n```", "createdAt": 1 }
+        ])),
+    );
+    let h_code = mount(code_fake);
+    assert!(!h_code.elements().iter().any(|e| e.label.as_deref().is_some_and(|l| l.contains("reading aloud"))));
+}
+
+/// ts: only the selected latest response tail has a speaker, with or without a timeline
+#[test]
+fn only_the_selected_latest_response_tail_has_a_speaker_with_or_without_a_timeline() {
+    use aiden_feature_transcript::host::{ReadAloudPhase, ReadAloudUiState};
+
+    for with_timeline in [false, true] {
+        let mut latest = json!({
+            "id": "latest",
+            "role": "assistant",
+            "content": "Before.After.",
+            "createdAt": 3
+        });
+        if with_timeline {
+            latest["timeline"] = json!({
+                "version": 3,
+                "generationId": "g",
+                "status": "completed",
+                "startedAt": 1,
+                "finishedAt": 3,
+                "steps": [{
+                    "id": "tool",
+                    "order": 0,
+                    "kind": "tool",
+                    "toolCallId": "call",
+                    "toolName": "read_file",
+                    "label": "Read file",
+                    "status": "completed",
+                    "startedAt": 1,
+                    "updatedAt": 2,
+                    "finishedAt": 2,
+                    "contentOffset": 7
+                }]
+            });
+        }
+        let mut fake = FakeHost::new(
+            "chat-1",
+            messages(json!([
+                { "id": "old", "role": "assistant", "content": "Historical", "createdAt": 1 },
+                { "id": "user", "role": "user", "content": "Question", "createdAt": 2 },
+                latest
+            ])),
+        );
+        fake.snapshot.read_aloud = Some(ReadAloudUiState {
+            message_id: "latest".into(),
+            phase: ReadAloudPhase::Playing,
+            omissions: Vec::new(),
+            error: None,
+        });
+        let h = mount(fake);
+        let elems = h.elements();
+        let stop_buttons: Vec<_> = elems
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.role == "button" && e.label.as_deref() == Some("Stop reading aloud"))
+            .collect();
+        assert_eq!(stop_buttons.len(), 1, "with_timeline={with_timeline}");
+        let after_y = top_of(&h, "After.");
+        let stop_y = stop_buttons[0].1.rect[1];
+        assert!(stop_y >= after_y, "with_timeline={with_timeline} stop_y={stop_y} after_y={after_y}");
+    }
+}
+
+/// ts: paused speech keeps both Resume and Stop available
+#[test]
+fn paused_speech_keeps_both_resume_and_stop_available() {
+    use aiden_feature_transcript::host::{ReadAloudPhase, ReadAloudUiState};
+
+    let mut fake = FakeHost::new(
+        "chat-1",
+        messages(json!([
+            { "id": "a1", "role": "assistant", "content": "Answer", "createdAt": 1 }
+        ])),
+    );
+    fake.snapshot.read_aloud = Some(ReadAloudUiState {
+        message_id: "a1".into(),
+        phase: ReadAloudPhase::Paused,
+        omissions: Vec::new(),
+        error: None,
+    });
+    let h = mount(fake);
+    assert!(h.elements().iter().any(|e| e.label.as_deref() == Some("Resume reading aloud")));
+    assert!(h.elements().iter().any(|e| e.label.as_deref() == Some("Stop reading aloud")));
+}
+
+/// `ReadAloudButton`'s labels and actions for every phase (not a ported case).
+#[test]
+fn each_read_aloud_phase_names_and_runs_its_own_action() {
+    use aiden_feature_transcript::host::{ReadAloudPhase, ReadAloudUiState};
+
+    let cases = [
+        (ReadAloudPhase::NotConfigured, vec![("Set up read aloud", "play:a1")]),
+        (ReadAloudPhase::Idle, vec![("Read response aloud", "play:a1")]),
+        (ReadAloudPhase::Error, vec![("Retry reading aloud", "play:a1")]),
+        (ReadAloudPhase::Busy, vec![("Cancel speech generation", "stop")]),
+        (ReadAloudPhase::Playing, vec![("Stop reading aloud", "stop"), ("Pause reading aloud", "pause")]),
+        (ReadAloudPhase::Paused, vec![("Resume reading aloud", "resume"), ("Stop reading aloud", "stop")]),
+    ];
+    for (phase, buttons) in cases {
+        let mut fake = FakeHost::new(
+            "chat-1",
+            messages(json!([{ "id": "a1", "role": "assistant", "content": "Answer", "createdAt": 1 }])),
+        );
+        fake.snapshot.read_aloud = Some(ReadAloudUiState {
+            message_id: "a1".into(),
+            phase,
+            omissions: Vec::new(),
+            error: (phase == ReadAloudPhase::Error).then(|| "Speech failed.".to_owned()),
+        });
+        let mut h = mount(fake);
+        let shown: Vec<(String, String)> = h
+            .elements()
+            .iter()
+            .filter(|e| e.role == "button" && e.key.as_deref().is_some_and(|k| k.contains("read-aloud")))
+            .map(|e| (e.label.clone().unwrap_or_default(), e.key.clone().unwrap_or_default()))
+            .collect();
+        let labels: Vec<&str> = shown.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, buttons.iter().map(|(label, _)| *label).collect::<Vec<_>>(), "{phase:?}");
+        assert_eq!(
+            h.elements().iter().any(|e| e.role == "alert" && e.text.as_deref() == Some("Speech failed.")),
+            phase == ReadAloudPhase::Error,
+            "{phase:?}"
+        );
+        for ((_, key), (_, action)) in shown.iter().zip(&buttons) {
+            assert!(h.click(key), "{phase:?} {key}");
+            assert_eq!(h.state().read_aloud_presses.last().map(String::as_str), Some(*action), "{phase:?}");
+        }
+    }
+}

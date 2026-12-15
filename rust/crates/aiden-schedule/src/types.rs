@@ -86,6 +86,62 @@ pub struct ScheduledScriptBinding {
     pub workspace: Option<ScheduledScriptIdentity>,
 }
 
+/// Frequency-first schedule a Bot routine was created from (`BotRoutineSchedule`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum BotRoutineSchedule {
+    Once { date: String, time: String },
+    Daily { time: String },
+    Weekdays { time: String },
+    Weekly { days: Vec<u8>, time: String },
+    Monthly { day: u8, time: String },
+}
+
+/// A Bot's own wake-up marker (`BotWakeUpMarker`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotWakeUpMarker {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
+    pub set_at: i64,
+}
+
+/// Private host occurrence facts captured when a routine fire was claimed (`BotRoutineTiming`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRoutineTiming {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+}
+
+/// A delayed retry of a failed routine fire (`pendingRoutineFires[].retry`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineRetry {
+    pub failed_run_id: String,
+    pub attempt: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_tool_free: Option<bool>,
+}
+
+/// A claimed Bot fire awaiting a durable run receipt and delivery handoff.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRoutineFire {
+    pub fire_time: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_timing: Option<BotRoutineTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe_only: Option<bool>,
+    pub request_id: String,
+    pub prompt: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RoutineRetry>,
+}
+
 /// Result of a single scheduled task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -160,6 +216,21 @@ pub struct ScheduledTask {
     pub trigger: Option<ScheduledTaskTrigger>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
+    /// Frequency-first schedule a Bot routine was created from; `cron` is derived from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_schedule: Option<BotRoutineSchedule>,
+    /// A claimed Bot fire awaiting a durable run receipt and delivery handoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_routine_fires: Option<Vec<PendingRoutineFire>>,
+    /// When a Bot routine was last turned back on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled_at: Option<i64>,
+    /// The Bot proposal an accepted routine came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_proposal_id: Option<String>,
+    /// Main-owned: a one-time routine the Bot set for itself with `wake_up`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_up: Option<BotWakeUpMarker>,
     /// TS `notify: task.notify !== false`: a stored task without the flag keeps notifications on.
     #[serde(default = "default_true")]
     pub notify: bool,
@@ -202,6 +273,11 @@ impl Default for ScheduledTask {
             origin_chat_id: None,
             trigger: None,
             bot_id: None,
+            routine_schedule: None,
+            pending_routine_fires: None,
+            enabled_at: None,
+            source_proposal_id: None,
+            wake_up: None,
             notify: true,
             last_result: None,
             last_error: None,
@@ -256,6 +332,18 @@ pub struct ScheduledTaskInput {
     /// `None` = keep existing, `Some(None)` = clear trigger, `Some(Some(t))` = set trigger.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Option<ScheduledTaskTrigger>>,
+    /// Main-owned Bot routine owner. Renderer mutations cannot set this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    /// Main-owned Bot routine schedule; when set, `cron` is derived from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine_schedule: Option<BotRoutineSchedule>,
+    /// Main-owned: the Bot proposal this routine was accepted from. Set once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_proposal_id: Option<String>,
+    /// Main-owned: the Bot set this one-time routine for itself. Set once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_up: Option<BotWakeUpMarker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
 }

@@ -399,6 +399,8 @@ pub struct Services {
     pub background_jobs: Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>,
     /// Computer Use & Form Fill service (macOS desktop control + form fill artifact store).
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
+    /// NOTE H1-bot-computers: Bot computers host/control/sessions/viewer service (manual-only).
+    pub bot_computers: Arc<crate::bot_computers::DesktopBotComputers>,
     /// NOTE G-agent: workspace artifacts store, runner, handlers, tool, and remote saved pages.
     pub artifacts: Arc<crate::artifacts_ui::DesktopArtifacts>,
     /// NOTE G-subtools2: pending approval card bridge for ACP harness permission requests.
@@ -473,6 +475,12 @@ pub struct App {
     pub dictation: crate::dictation::DictationRuntime,
     /// Manual on-device model downloads in flight (R-voice).
     pub voice_downloads: Vec<(String, std::sync::mpsc::Receiver<crate::hosts::voice::ModelDownloadDone>)>,
+    /// Text-to-Speech / Read Aloud runtime (`aiden-tts`).
+    pub tts: crate::tts::DesktopTtsState,
+    /// NOTE Fix-H1-live: Aiden Live voice runtime, views and app-control window port.
+    pub live: crate::live::LiveDesktop,
+    /// Simulators & Devices runtime (`aiden-devices` + `aiden-feature-devices`).
+    pub devices: crate::devices::DesktopDevicesState,
     pub onboarding_ui: OnboardingUi,
     pub models_ui: ModelsUi,
     /// Settings → Agent Slider (`agent-slider-settings.tsx`).
@@ -1107,6 +1115,10 @@ impl Services {
                 )
                 .with_base_env(&env.env_snapshot),
             ),
+            bot_computers: Arc::new(crate::bot_computers::DesktopBotComputers::new(
+                paths.user_data.join("bot-computers"),
+                env.platform == aiden_core::Platform::MacOs,
+            )),
             artifacts: Arc::new(crate::artifacts_ui::DesktopArtifacts::new(
                 paths.user_data.clone(),
                 Arc::clone(&stores),
@@ -1125,6 +1137,45 @@ impl App {
     /// background until [`App::start`].
     pub fn new(paths: AppPaths, env: LaunchEnv) -> Self {
         let services = Services::new(&paths, &env);
+        // NOTE Fix-H1-live: the phone relay reads saved settings and the Google credential.
+        {
+            let stores = Arc::clone(&services.stores);
+            let settings_reader: Arc<
+                dyn Fn() -> aiden_live::live_session_bus::BoxFuture<Option<Object>> + Send + Sync,
+            > = Arc::new(move || {
+                let stores = Arc::clone(&stores);
+                Box::pin(async move {
+                    stores
+                        .settings
+                        .load()
+                        .ok()
+                        .and_then(|document| document.get("settings").and_then(Value::as_object).cloned())
+                })
+            });
+            let credentials = services.provider_services.pi_credentials.clone();
+            let credential_reader: Arc<
+                dyn Fn() -> aiden_live::live_session_bus::BoxFuture<
+                        aiden_live::remote_live_voice_desktop::SavedGoogleCredential,
+                    > + Send
+                    + Sync,
+            > = Arc::new(move || {
+                let credentials = credentials.clone();
+                Box::pin(async move {
+                    match credentials.read("google", None) {
+                        Ok(None) => Ok(None),
+                        Ok(Some(credential)) => {
+                            let kind = credential.get("type").and_then(Value::as_str).unwrap_or_default().to_owned();
+                            let key = credential.get("key").and_then(Value::as_str).map(str::to_owned);
+                            Ok(Some((kind, key)))
+                        }
+                        Err(error) => Err(error.to_string()),
+                    }
+                })
+            });
+            let environment: HashMap<String, String> =
+                env.env_snapshot.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+            services.remote.configure_live_voice(environment, settings_reader, credential_reader);
+        }
         // NOTE Gate-sub-b: background helper notifications reach the system outside tests.
         if env.redirect.is_none() {
             services.subagents.notifications.enable_system_notifications();
@@ -1287,6 +1338,10 @@ impl App {
                 env.platform,
             ),
             voice_downloads: Vec::new(),
+            tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
+            // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).
+            live: crate::live::LiveDesktop::new(&paths.user_data, &services, &env),
+            devices: crate::devices::DesktopDevicesState::new(&paths, env.platform, &env.env_snapshot),
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
@@ -1401,6 +1456,11 @@ impl App {
             services,
         };
         app.shell_cores.readiness.reset();
+        app.devices.attach_peers(Arc::clone(&app.peers.registry));
+        app.devices.set_wake(app.services.wake.clone());
+        app.services.bot_computers.set_wake(app.services.wake.clone());
+        app.services.bot_computers.share_key_store(Arc::clone(&app.services.provider_services.key_store));
+        app.services.remote.configure_speech(crate::tts::remote_speech::create(&app));
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
         crate::hosts::approval_rules::refresh_cache(&mut app);
@@ -1510,6 +1570,8 @@ impl App {
         let s = &self.services;
         let mut workspace_tools = crate::turns::tools::workspace_tools(s, &self.env);
         workspace_tools.ui = Some(s.ui.clone());
+        // NOTE Fix-H1-devices-3: agent device tools and the agent-device PATH shim use this app's service.
+        workspace_tools.devices = Some(Arc::clone(&self.devices.service));
         let skills = workspace_tools.skills.clone();
         let tools: Arc<WorkspaceTools> = Arc::new(workspace_tools);
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
@@ -1763,6 +1825,9 @@ impl App {
         }
         self.reload_keybindings();
         self.apply_appearance();
+        // NOTE Fix-H1-live: mirror saved Live preferences into the Live UI and phone relay.
+        crate::live::sync_settings(self);
+        self.services.remote.recheck_live_voice();
     }
 
     /// `effectiveBindings(migrateLegacyKeybindings(settings.keybindings, settings))`: the
@@ -2033,6 +2098,8 @@ impl App {
         self.keep_awake.refresh();
         self.key_composer_to_chat();
         self.key_approvals_to_chat();
+        // NOTE Fix-H1-devices: the Devices tab follows the open chat.
+        self.devices.ui.active_chat_id = Some(self.composer_chat_id());
         // NOTE S-final2: `chats:goal:view`: the window reports which chat it shows.
         self.goals.engine.report_view(self.route());
         self.goals.engine.links.set_live(self.turns.live.keys());
@@ -2122,6 +2189,7 @@ impl App {
             self.reload_transcript();
             crate::workspace_folder::refresh_for_open_chat(self);
         }
+        crate::tts::sync_transcript(self);
         crate::workspace_folder::refresh_composer_branch(self);
         let image_recovery = crate::turns::recovery::image_recovery_state(self, &chat_id);
         let reconciliation_required = crate::turns::recovery::is_append_reconciliation_required(self, &chat_id);
@@ -2462,10 +2530,8 @@ impl App {
             self.withdraw_pending_questions_on_unmount();
             self.adopt_chat_sidebar();
             if let Some(requested) = section.as_deref().and_then(aiden_settings_core::section::parse_settings_section) {
-                let resolved = aiden_settings_core::section::resolve_settings_section(
-                    Some(requested),
-                    &crate::hosts::settings_capabilities_for(self.env.platform),
-                );
+                let capabilities = aiden_feature_settings::SettingsHost::settings_capabilities(self);
+                let resolved = aiden_settings_core::section::resolve_settings_section(Some(requested), &capabilities);
                 let location = aiden_settings_core::section::settings_location(resolved, true, self.now());
                 self.settings_ui.section = resolved;
                 self.settings_ui.anchor = location.anchor;
@@ -2482,6 +2548,9 @@ impl App {
         // NOTE R-sched-A2: the Scheduled view reads the workspaces, connectors and providers.
         if matches!(self.route(), Route::NotFound { pathname } if pathname == crate::hosts::scheduled::SCHEDULED_PATH) {
             crate::hosts::scheduled::sync_scheduled_view_inputs(self);
+            crate::hosts::scheduled::refresh_selected_link_state(self);
+        } else {
+            crate::hosts::scheduled::forget_revealed_link(self);
         }
         self.sync();
     }
@@ -3182,6 +3251,12 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE R-voice: global dictation / composer voice (recorder, transcription jobs, pill, timers).
     changed |= crate::dictation::poll(s, tx);
     changed |= crate::hosts::voice::poll_model_downloads(s);
+    changed |= crate::tts::poll(s, tx);
+    // NOTE Fix-H1-live: Live window port commands, composer Live slot, ribbon and deferred opens.
+    changed |= crate::live::poll(s, tx);
+    // NOTE Review-H1-devices-2: finished simulator work and device state changes.
+    changed |= crate::devices::poll(s, tx);
+    changed |= s.services.bot_computers.poll();
     // NOTE G-browser2: pump live CEF BGRA frames into per-tab Rune NativeSurfaces.
     // NOTE O-browser3: plus engine tab_update events and a ~30 fps wake while the sidecar runs.
     changed |= s.browser_live_tick(tx);
@@ -3405,6 +3480,8 @@ impl Drop for App {
         // A clean quit flushes what analytics queued, then clears the run marker so the next
         // launch is not reported as a crash (`markCleanExit` is the last synchronous step).
         self.keep_awake.stop();
+        // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
+        self.live.shutdown();
         // `browserService.shutdown()` on quit: its file previews stop too.
         self.services.browser_files.shutdown();
         self.services.github.shutdown();

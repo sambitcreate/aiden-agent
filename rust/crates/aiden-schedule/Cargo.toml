@@ -11,6 +11,7 @@ aiden-core.workspace = true
 aiden-fs.workspace = true
 aiden-json.workspace = true
 async-trait.workspace = true
+fancy-regex.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 regex.workspace = true

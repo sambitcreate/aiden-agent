@@ -42,8 +42,16 @@
     "area": "design",
     "spec": "docs/plans/rust-rune-port/design.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/d3_device_motion.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "3a4bc1a7ddaa0e4f86d1912bcd08fe0b3f42c9ac039bafae0a0f5a06309845d3"
+    },
+    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 33 of 52 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/pill-appearance.test.ts",

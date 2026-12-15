@@ -961,9 +961,15 @@ fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
     // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
     let grabbed_elements = (!draft.grabbed_elements.is_empty())
         .then(|| draft.grabbed_elements.iter().map(|e| e.to_aiden_value()).collect());
+    let options =
+        app.turns.next_input_source.take().map(|input_source| aiden_composer_core::queue::QueuedMessageOptions {
+            input_source: Some(input_source),
+            ..aiden_composer_core::queue::QueuedMessageOptions::default()
+        });
     let row = QueuedChatMessage {
         attachments: draft.attachments,
         grabbed_elements,
+        options,
         ..QueuedChatMessage::text(app.env.ids.uuid(), draft.text)
     };
     queue::queue_row(app, &chat_id, row).map_err(queue_error_message)

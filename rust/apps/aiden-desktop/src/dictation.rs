@@ -30,7 +30,7 @@ use std::time::Duration;
 use aiden_core::Clock;
 use aiden_feature_voice::pill::{DictationPillStage, DictationPillState};
 use aiden_json::{Object, Value};
-use aiden_voice::budget::{VoiceProviderInputs, VoiceProviderResolution, resolve_voice_provider};
+use aiden_voice::budget::VoiceProviderResolution;
 use aiden_voice::cleanup::{
     DICTATION_CLEANUP_SYSTEM_PROMPT, build_dictation_cleanup_user_prompt, sanitize_dictation_cleanup_output,
 };
@@ -1345,25 +1345,47 @@ fn has_key(s: &App, provider_id: &str) -> bool {
 /// `resolveVoiceProviderNow`: local-first resolution over the saved settings, the installed
 /// models, the engine, and key presence.
 pub fn resolve_voice_now(s: &App, settings: &Object) -> VoiceProviderResolution {
-    let installed: Vec<String> =
-        s.dictation.local.models().list_models().into_iter().filter(|m| m.installed).map(|m| m.id).collect();
-    let local_model_id =
-        settings.get("localVoiceModel").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned);
-    // `engineStatus(modelId)`: only asked when a model could run, so a profile without models
-    // never starts the worker.
-    let engine_ready = aiden_voice::budget::effective_local_model_id(local_model_id.as_deref(), &installed)
-        .and_then(aiden_voice::local_speech::catalog::speech_model)
-        .is_some_and(|spec| s.dictation.local.engine_status(spec.family).ready);
-    let scope = settings.get("geminiUsageScope").and_then(Value::as_str);
-    resolve_voice_provider(&VoiceProviderInputs {
-        explicit: settings.get("voiceProvider").and_then(Value::as_str).map(str::to_owned),
-        local_model_id,
-        installed_local_models: installed,
-        engine_ready,
-        has_openai_key: has_key(s, "openai"),
-        has_gemini_voice: has_key(s, aiden_shared::google_provider::GOOGLE_PROVIDER_ID)
-            && matches!(scope, Some("transcription_only" | "models_and_transcription")),
-    })
+    struct DesktopVoiceResolverDeps<'a> {
+        app: &'a App,
+        settings: &'a Object,
+    }
+    impl aiden_tts::VoiceProviderResolverDeps for DesktopVoiceResolverDeps<'_> {
+        fn settings(&self) -> aiden_tts::VoiceProviderSettings {
+            aiden_tts::VoiceProviderSettings {
+                voice_provider: self.settings.get("voiceProvider").and_then(Value::as_str).map(str::to_owned),
+                local_voice_model: self
+                    .settings
+                    .get("localVoiceModel")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned),
+                gemini_usage_scope: self.settings.get("geminiUsageScope").and_then(Value::as_str).map(str::to_owned),
+            }
+        }
+        fn installed_models(&self) -> Result<Vec<String>, String> {
+            Ok(self
+                .app
+                .dictation
+                .local
+                .models()
+                .list_models()
+                .into_iter()
+                .filter(|m| m.installed)
+                .map(|m| m.id)
+                .collect())
+        }
+        fn engine_ready(&self, model_id: &str) -> Result<bool, String> {
+            Ok(aiden_voice::local_speech::catalog::speech_model(model_id)
+                .is_some_and(|spec| self.app.dictation.local.engine_status(spec.family).ready))
+        }
+        fn has_openai_key(&self) -> Result<bool, String> {
+            Ok(has_key(self.app, "openai"))
+        }
+        fn has_google_key(&self) -> Result<bool, String> {
+            Ok(has_key(self.app, aiden_shared::google_provider::GOOGLE_PROVIDER_ID))
+        }
+    }
+    aiden_tts::resolve_voice_provider_with_deps(&DesktopVoiceResolverDeps { app: s, settings })
 }
 
 fn route_for(s: &App, voice: &VoiceProviderResolution) -> Route {
@@ -1489,7 +1511,8 @@ pub fn toggle(s: &mut App) {
     if s.dictation.coordinator.current_stage() == DictationStage::Idle {
         let voice = resolve_voice_now(s, &settings);
         // `localVoicePreload` (default on) lets the press warm the model it resolved to.
-        let preload = settings.get("localVoicePreload").and_then(Value::as_bool) != Some(false);
+        let preload =
+            aiden_tts::local_voice_preload_enabled(settings.get("localVoicePreload").and_then(Value::as_bool));
         let warm = match &voice {
             VoiceProviderResolution::ReadyLocal { model_id, .. } if preload => {
                 local_request(&s.dictation.local, &settings, model_id)
@@ -1526,7 +1549,7 @@ pub fn schedule_preload(s: &App) {
         return;
     }
     let settings = settings_object(s);
-    let enabled = settings.get("localVoicePreload").and_then(Value::as_bool) == Some(true);
+    let enabled = aiden_tts::local_voice_preload_enabled(settings.get("localVoicePreload").and_then(Value::as_bool));
     let mgr = s.dictation.local.models();
     let has_local_model = mgr.list_models().iter().any(|m| m.installed);
     if !enabled || !has_local_model {

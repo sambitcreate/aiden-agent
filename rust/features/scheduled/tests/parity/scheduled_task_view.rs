@@ -1,6 +1,9 @@
 //! port-of: renderer/lib/scheduled-task-view.test.ts
 
-use aiden_feature_scheduled::host::ScheduledFilterTab;
+use crate::support::{MockView, click_named, has_text_containing, mount, texts};
+use aiden_feature_scheduled::host::{
+    ScheduledFilterTab, ScheduledViewHost, TaskLinkLogView, TaskLinkRevealView, TaskLinkStateView,
+};
 use aiden_feature_scheduled::task_view::{
     EditorProvider, ProviderModelOptions, ProviderModelSelection, ScheduleCadenceKind, ScheduleDraft,
     ScheduledTaskStatus, cron_from_schedule_draft, filter_scheduled_tasks, format_next_run, format_schedule,
@@ -320,4 +323,144 @@ fn a_task_that_runs_when_something_changes_reads_and_searches_by_what_it_watches
     assert_eq!(format_task_when(&task("cron", "Daily")), format_schedule("0 9 * * 1-5", "UTC"));
     let both = vec![watched, script];
     assert_eq!(ids(filter_scheduled_tasks(&both, "status.example", ScheduledFilterTab::All)), ["watch"]);
+}
+
+/// rust-only: the task details' link panel shows the link state and recent calls, and Rotate
+/// reveals the new link (and secret) once.
+#[test]
+fn the_task_details_link_panel_shows_state_calls_and_reveals_a_rotated_link_once() {
+    let mut webhook = task("task-1", "New PRs");
+    webhook.trigger = Some(ScheduledTaskTrigger::Webhook {
+        gap_minutes: 10,
+        signature_header: Some("x-signature-256".to_owned()),
+        filters: None,
+        dedupe_path: None,
+        include_fields: None,
+    });
+    let host = MockView {
+        state: aiden_feature_scheduled::host::ScheduledViewState { tasks: vec![webhook], ..Default::default() },
+        link_state: Some(TaskLinkStateView {
+            has_link: true,
+            needs_new_link: false,
+            listener_on: true,
+            log: vec![
+                TaskLinkLogView {
+                    at: 1_800_000_000_000,
+                    outcome: "ran".to_owned(),
+                    preview: "{\n  \"action\": \"opened\"\n}".to_owned(),
+                    repeats: None,
+                },
+                TaskLinkLogView {
+                    at: 1_800_000_000_000,
+                    outcome: "invalid".to_owned(),
+                    preview: "{not json".to_owned(),
+                    repeats: Some(1),
+                },
+            ],
+        }),
+        link_reveal: Some(TaskLinkRevealView {
+            url: "http://127.0.0.1:49220/hooks/tasks/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+            secret: Some("s".repeat(64)),
+        }),
+        ..MockView::default()
+    };
+    let mut h = mount(host);
+    h.update(|view, _| view.scheduled_select_task(Some("task-1".to_owned())));
+    h.settle();
+    assert_eq!(h.state().link_state_calls, 1, "selecting a link task reads its link state");
+    let shown = texts(&h).join("\n");
+    assert!(shown.contains("Link"), "{shown}");
+    assert!(shown.contains("Rotate link"), "{shown}");
+    assert!(shown.contains("Calls run this task. The link stays private to you."), "{shown}");
+    assert!(shown.contains("Recent calls"), "{shown}");
+    assert!(shown.contains("Ran the task"), "{shown}");
+    assert!(shown.contains("Not valid JSON, refused"), "{shown}");
+    assert!(shown.contains(" · 2 calls"), "{shown}");
+    assert!(shown.contains("{ \"action\": \"opened\" }"), "a call's preview is one line: {shown}");
+
+    click_named(&mut h, "button", "Rotate link");
+    assert_eq!(h.state().rotated, vec!["task-1".to_owned()]);
+    let shown = texts(&h).join("\n");
+    assert!(shown.contains("Copy it now: Aiden won't show it again. Rotate to get a new one."), "{shown}");
+    assert!(
+        shown.contains("http://127.0.0.1:49220/hooks/tasks/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        "{shown}"
+    );
+    assert!(shown.contains(&"s".repeat(64)), "the signing secret is shown once with the rotated link: {shown}");
+    assert!(h.by_role("button", "Copy link").is_some());
+    assert!(h.by_role("button", "Copy signing secret").is_some());
+}
+
+/// rust-only: a failed Rotate says why, keeps the link shown before, and a later background read
+/// of the link's calls doesn't hide the reason. Choosing the task again forgets both.
+#[test]
+fn a_failed_rotate_keeps_its_reason_until_the_next_try() {
+    let mut webhook = task("task-1", "New PRs");
+    webhook.trigger = Some(ScheduledTaskTrigger::Webhook {
+        gap_minutes: 10,
+        signature_header: None,
+        filters: None,
+        dedupe_path: None,
+        include_fields: None,
+    });
+    let host = MockView {
+        state: aiden_feature_scheduled::host::ScheduledViewState { tasks: vec![webhook], ..Default::default() },
+        link_state: Some(TaskLinkStateView { has_link: true, listener_on: true, ..Default::default() }),
+        ..MockView::default()
+    };
+    let mut h = mount(host);
+    h.update(|view, _| view.scheduled_select_task(Some("task-1".to_owned())));
+    h.settle();
+    click_named(&mut h, "button", "Rotate link");
+    let link = "http://127.0.0.1:49220/hooks/tasks/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    assert!(texts(&h).join("\n").contains(link));
+
+    h.update(|view, _| view.link_reveal_error = Some("Aiden couldn't save the new link.".to_owned()));
+    click_named(&mut h, "button", "Rotate link");
+    h.update(|view, _| view.scheduled_refresh_trigger_link_state("task-1"));
+    h.settle();
+    let shown = texts(&h).join("\n");
+    assert!(shown.contains("Aiden couldn't save the new link."), "{shown}");
+    assert!(shown.contains(link), "the link shown before still works, so it stays: {shown}");
+
+    h.update(|view, _| view.scheduled_select_task(Some("task-1".to_owned())));
+    h.settle();
+    let shown = texts(&h).join("\n");
+    assert!(!shown.contains("Aiden couldn't save the new link."), "{shown}");
+    assert!(!shown.contains(link), "a link is shown once: {shown}");
+}
+
+/// rust-only: a link task whose signature header changed asks for a new link, and a link with
+/// no listener says to turn Aiden On The Go on.
+#[test]
+fn the_link_panel_explains_a_changed_signature_header_and_an_off_listener() {
+    let mut webhook = task("task-1", "New PRs");
+    webhook.trigger = Some(ScheduledTaskTrigger::Webhook {
+        gap_minutes: 5,
+        signature_header: Some("x-signature-256".to_owned()),
+        filters: None,
+        dedupe_path: None,
+        include_fields: None,
+    });
+    for (needs_new_link, listener_on, expected) in [
+        (
+            true,
+            true,
+            "The signature header changed. Rotate the link to get its new signing secret; until then signed calls are refused.",
+        ),
+        (false, false, "Turn on Aiden On The Go so calls can reach this computer."),
+    ] {
+        let host = MockView {
+            state: aiden_feature_scheduled::host::ScheduledViewState {
+                tasks: vec![webhook.clone()],
+                selected_task_id: Some("task-1".to_owned()),
+                link_state: Some(TaskLinkStateView { has_link: true, needs_new_link, listener_on, log: Vec::new() }),
+                ..Default::default()
+            },
+            ..MockView::default()
+        };
+        let h = mount(host);
+        assert!(has_text_containing(&h, expected), "{}", texts(&h).join("\n"));
+        assert!(h.by_role("button", "Rotate link").is_some());
+    }
 }

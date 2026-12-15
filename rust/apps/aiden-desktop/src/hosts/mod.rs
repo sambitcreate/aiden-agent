@@ -29,7 +29,7 @@ use aiden_ui::{Motion, Pal, Type};
 
 use crate::app::{App, ToastKind};
 
-pub(crate) use settings::{settings_capabilities, settings_capabilities_for};
+pub(crate) use settings::settings_capabilities;
 
 /// The palette, type and motion of the applied appearance.
 pub fn kit(s: &App) -> (Pal, Type, Motion) {

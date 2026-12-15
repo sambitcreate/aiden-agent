@@ -44,8 +44,16 @@
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: all 10 cases ported and passing, but nothing in the app constructs BotComputerHandlers; Settings calls the host directly. The botComputers:* dispatcher needs registration (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/handlers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "7e72e140f0e5ff558bf63864435d1f999ab5257c89962633ad38ff5db3ec415f"
+    }
   },
   {
     "ts": "main/handlers/bot-connector-watches.test.ts",
@@ -212,16 +220,31 @@
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_application_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9b30ac49ef2fdee889bf22dab8bcc076e7c2b160a0a437c13691a1e87d60db70"
+    },
+    "reason": "AppCapabilityStorePort has no binding to the saved BotCapabilityStore yet, so the 'uncertain folder publication' test sets the paused and published states by hand instead of failing the real checkpoint's anchor write. Wave H2 must write that binding (rebuilding provider and image-model bindings from the access update) and rerun this case on it. The other tests use fakes as the TS does."
   },
   {
     "ts": "main/services/bot-avatar-store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_avatar_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "96f789a40ed1c5eb32c4e7815219a2c6b23e5fa6e0fa570ca80469ff19d6db4a"
+    }
   },
   {
     "ts": "main/services/bot-bubbles/bot-bubbles-core.test.ts",
@@ -244,675 +267,1288 @@
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_bindings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ad6e3c807436f1431e1048077e1a8fbf7254ccf7e72987cc33ba37ed06560f83"
+    }
   },
   {
     "ts": "main/services/bot-capability-catalog-core.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_catalog_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "69db37bd0a6073202f336e502a2378482871e98c4bc1ae45575a8962aacff6f9"
+    }
   },
   {
     "ts": "main/services/bot-capability-incarnation-store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_incarnation_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "215b2756144f11b3d2342b82199ac81d5418fc842a22b01ea9d8fb0982b5097e"
+    }
   },
   {
     "ts": "main/services/bot-capability-inventory-ports.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_inventory_ports.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e37df4b648ad4b831046e0044cf87e6ad94dbdafcfb8995bbbe026ff91dd362a"
+    }
   },
   {
     "ts": "main/services/bot-capability-key-store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_key_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f389142db76ea614ea3df89aa4c73b0f0b0775a458ef877952d5021f84df4703"
+    }
   },
   {
     "ts": "main/services/bot-capability-keychain-anchor.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_keychain_anchor.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "eeb93444326471f2fbbcde6a54da06ef80a927fc360a7cd71356faa35ac13896"
+    }
   },
   {
     "ts": "main/services/bot-capability-lease.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_lease.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "8416fc83d5011c016fd15c2986471c59f6c0dbe4a63b5e32b2e5ff8b81636904"
+    }
   },
   {
     "ts": "main/services/bot-capability-migration-seal.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_migration_seal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f9ac569fac21bef06ce1144fef4e81ab6eb81ee0b2a06e381cfa084093b95c12"
+    }
   },
   {
     "ts": "main/services/bot-capability-production-shape.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_production_shape.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "8d6c2b3f74dc76b490e383f57e5b8c4727fd4490a71a1cf12e795ffc600f7243"
+    }
   },
   {
     "ts": "main/services/bot-capability-secret-service-anchor.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_secret_service_anchor.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "6f38aa60efe2ac6d4fc09a02b9c719cfa93bf11cd1eb1fb07f57fc403130f1c6"
+    }
   },
   {
     "ts": "main/services/bot-capability-state-checkpoint.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_state_checkpoint.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "cf078ab575e0e81fd6c08c1f4291a4c56eab77bb006db9103d35e5aee3a1fb1d"
+    }
   },
   {
     "ts": "main/services/bot-capability-store-core.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_store_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "b91f7522b1514b42f1c81b9f4d7bc9de5b0523685d3498e439ed6382eb072427"
+    }
   },
   {
     "ts": "main/services/bot-capability-store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_capability_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "74b833a0d4b0ffb65b7dd061c20cab31cca2b58653f63c74c43a02e109e4e27e"
+    }
   },
   {
     "ts": "main/services/bot-chat-store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_chat_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ba4c7f18bb02dbd61e965e3d2ffa54880560ed39f6ac4b6b92d5bfed4412432b"
+    }
   },
   {
     "ts": "main/services/bot-commitments/proposer.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_commitments_proposer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "0ce42d25e86b9844b5ac7d45ea5c90bd60e5db1415f85d3f00ab5e06bf272ce3"
+    }
   },
   {
     "ts": "main/services/bot-computers/computer-shell-tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: all 7 cases ported and passing, but no Bot turn offers the tool: BotComputerShellTool has no production ShellHostPort or registration (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/computer_shell_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a371495de94d8678b16dd3cbf5a7176fd89b6ccd2759b0cb269cd6d04f4dfa08"
+    }
   },
   {
     "ts": "main/services/bot-computers/computer-tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: all 20 cases ported and passing, but no Bot turn offers the tool: BotComputerTool has no production ComputerToolHostPort or registration (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/computer_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "025bcbc9a7050e1fcd5f1c8e59593bdd2e981b4ac95a7c5d74029093e188f0df"
+    }
   },
   {
     "ts": "main/services/bot-computers/control.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/control.rs"
+    ],
+    "reason": "Partial: cases ported 1:1 and the registry is shared by the desktop host, sessions and viewer, but no app code takes over or gives back yet (Computer tab and Bot tools) (Wave H2, H2-bot-runtime).",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "1c7b34503a6ead7da4d7aae1a6263c049dfa78a9e76dee83cc1932e4e0a3734c"
+    }
   },
   {
     "ts": "main/services/bot-computers/guest-driver-install.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "reason": "Cases ported (40 vs 59 assertions). Now reached through the wired desktop host (SshGuestDriverHostFactory, permissions wait, skip/restart/probe) instead of the removed ManualOnlyVmBackend.",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/guest_driver_install.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "fd00e299d0a87ae446d0ff709983c9ef871d3198397534a7a144806711ae915b"
+    }
   },
   {
     "ts": "main/services/bot-computers/guest-driver.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "reason": "Cases ported (22 vs 33 assertions). Now reached through host.guest_driver and SshGuestDriverHostFactory wired in DesktopBotComputers.",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/guest_driver.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9b12b70aafd853bda9e769d4f7a82e7beb068d43efbe06e033a65f6a1d2eda94"
+    }
   },
   {
     "ts": "main/services/bot-computers/host.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "reason": "Ported 1:1 (all 43 TS cases, 300+ assertions) against fake Lume/fetch/SSH/guest driver: Set up downloads/verifies/provisions/deletes the pinned image, resources, update-base, idle/slots/queues/quit budgets, reconcile. DesktopBotComputers now wires the real Lume/restore/SSH/guest-driver/VNC-exposure dependencies behind this host.",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/host.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ecf6041635d1af74d1e8c998e43865fe15bce6bf71aa4968fb848f11d077829c"
+    }
   },
   {
     "ts": "main/services/bot-computers/integration.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: the host, control, sessions, viewer, handlers and tools run end to end on fakes. The TS case also drives a Bot session with a scripted model; that half is not ported (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/integration.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "691cbc26bb4576b87f2723def7dd6aa917b8dac3168935f3e039d3523f0c777c"
+    }
   },
   {
     "ts": "main/services/bot-computers/keysyms.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/keysyms.rs"
+    ],
+    "reason": "Partial: cases ported 1:1; reached only through the computer tool and the viewer hub, which no app code uses yet (Wave H2, H2-bot-runtime).",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "eb8c84f603bb7b1f4c1ce100db030222db1f4b9b7d8b242a3cbd9d579247aba0"
+    }
   },
   {
     "ts": "main/services/bot-computers/lume-binary.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/lume_binary.rs"
+    ],
+    "reason": "Cases ported; reached via SystemLumeResolver wired in DesktopBotComputers production dependencies.",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e7b3ea7342a1996f426495db1030c3758e9e7d4437cc28f26f6cea6092d85d82"
+    }
   },
   {
     "ts": "main/services/bot-computers/lume-cli.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/lume_cli.rs"
+    ],
+    "reason": "Cases ported; reached via SystemLumeRunner wired in DesktopBotComputers production dependencies (Lume isolation env, storage, bounded runs).",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "899b1eee657fdfb8b00d514fe4abfabf774b809dbc0313092efb800096f0e33e"
+    }
   },
   {
     "ts": "main/services/bot-computers/lume-output.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/lume_output.rs"
+    ],
+    "reason": "Cases ported 1:1; now parsed by the wired host backend in the desktop.",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2c8ac4f898fc08335dc022d23bfa67de3ed3ff37feb1b1f3d69e1f40f4663bde"
+    }
   },
   {
     "ts": "main/services/bot-computers/packaged-acceptance-tools.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/packaged_acceptance_tools.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "fb0177e3cc69d149e9036d232ceded9454738713402534072383a0aa082486ff"
+    }
   },
   {
     "ts": "main/services/bot-computers/provision.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/provision.rs"
+    ],
+    "reason": "Cases ported; reached during Set up through the wired desktop host provisioning pipeline.",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ef262510acbdd3b4a58c15c5cb44ee0a31f86ab4b26850dda76b4b4b55ded585"
+    }
   },
   {
     "ts": "main/services/bot-computers/release.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/release.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "3628850f7eb3a1d9b82712db69c102eff04b3770b2dc7d9c8e326ae19139e78a"
+    }
   },
   {
     "ts": "main/services/bot-computers/resources.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/resources.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "476b8ba119adcfd1fbc2080e57c47b20fd9fb8abe5ded05764dcd7c13a4452e9"
+    }
   },
   {
     "ts": "main/services/bot-computers/restore-image-download.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/restore_image_download.rs"
+    ],
+    "reason": "Cases ported 1:1; review F2/F10 fixed (per-read stall timeout and cancel polling); injectable fetcher seam added for host tests; UreqRestoreImageFetcher is wired by DesktopBotComputers Set up.",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9eb73fa48eb3075a139e9c9da2ce1d8ffbc712743d8528e3b4fa5890cba1aaf7"
+    }
   },
   {
     "ts": "main/services/bot-computers/rfb-client.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: cases ported (42 of 58 assertions); reached only by opening a Bot or base screen, which no app code does yet (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/rfb_client.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "049472fb88f0d7988c22d5de6b95306aca8ea27e4d72328427de60519ef81af5"
+    }
   },
   {
     "ts": "main/services/bot-computers/rfb-screen-main.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: cases ported (9 of 15 assertions); DesktopRfbScreenFactory is installed, but no app code opens a screen yet (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/rfb_screen_main.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d3a896764ac7acd1ae95ea64e346cb7bf54a7ecd2c8717bd732d914d6077c0e6"
+    }
   },
   {
     "ts": "main/services/bot-computers/rfb-screen.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: cases ported (27 of 44 assertions); reached only by opening a Bot or base screen, which no app code does yet (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/rfb_screen.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "03a8ae57a299eee8169bcb0234704ceb10fbed387707c7662b07b4f82a33e4ac"
+    }
   },
   {
     "ts": "main/services/bot-computers/ssh.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/ssh.rs"
+    ],
+    "reason": "Cases ported; reached via SystemProcessRunner and the wired host provisioning/guest commands in the desktop.",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "bfff6386f4152d957095ce64165540356e51e44d17c762571e909a88c8ea1964"
+    }
   },
   {
     "ts": "main/services/bot-computers/store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d65fc7e675a0016234aa955e7f8c39f9c8310b0605178d112b46a16509735b2b"
+    }
   },
   {
     "ts": "main/services/bot-computers/viewer-hub.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: all 15 cases ported and passing against a real loopback server, but the hub starts only with a viewer grant, which no app code asks for yet (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/viewer_hub.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9025d9e3be239afa43eebcee2cbe489c0bae3b263000f4ca514936080578cfa6"
+    }
   },
   {
     "ts": "main/services/bot-computers/viewer-main.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "reason": "Partial: all 8 cases ported and passing against the real loopback proxy and hub, but no app code asks DesktopBotComputers for a viewer grant yet (Computer tab, and the base screen in Settings) (Wave H2, H2-bot-runtime).",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/viewer_main.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "47a4be878e9ad4dc52bc485d8659a94eac8e2e0f3a20bf4f30585774289039a8"
+    }
   },
   {
     "ts": "main/services/bot-computers/vnc-des.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/vnc_des.rs"
+    ],
+    "reason": "Partial: cases ported 1:1; reached only by opening a Bot or base screen, which no app code does yet (Wave H2, H2-bot-runtime).",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e67310387624030af649f653fa9b50b04c165dae7532fc284a6dfca0d3043ddc"
+    }
   },
   {
     "ts": "main/services/bot-computers/vnc-exposure.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/vnc_exposure.rs"
+    ],
+    "reason": "Cases ported 1:1; host now calls vnc_reachable_beyond_loopback through SystemVncExposureProbe wired in DesktopBotComputers.",
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "4bae950f9d0e5c5ea16321a5401ef614d563d76d2b21458f715651446b626db2"
+    }
   },
   {
     "ts": "main/services/bot-connection-dismissals.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_connection_dismissals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e5926a0cd9a7fc4375b7d9e4339115ce8becf6220a49d30dc04ae55afe550637"
+    }
   },
   {
     "ts": "main/services/bot-connection-setup-core.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_connection_setup_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "bfc6ca52d65f7decb84c5130257d2ddfaaaae6fac057f66ef1c175da69a73c44"
+    }
   },
   {
     "ts": "main/services/bot-delivery/funnel.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_delivery_funnel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "b7f097f74b45a562fdcaa9f81e2ca15e3393a08da50d621fb771d2ff69d8add8"
+    }
   },
   {
     "ts": "main/services/bot-delivery/gate.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_delivery_gate.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "dd72d6f74f403f639ce551edef97090e78f9a19af3b38569eb73112c1b06d909"
+    }
   },
   {
     "ts": "main/services/bot-file-tool-router.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_file_tool_router.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "18914f356155a9b581d0d8eabbbc9ad1fb98ff320dc20eb5c5d8689de7eba1bf"
+    }
   },
   {
     "ts": "main/services/bot-generation-preparation.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_generation_preparation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "c02a2a3705ef56748644c5c8b971bc83ac132d4d5fe88c8bf1ab796f21159d9f"
+    }
   },
   {
     "ts": "main/services/bot-health/checks.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_health_checks.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "519331b97553464e9ab7e132dddec7936e2009759d0861ec0014e319174b932e"
+    }
   },
   {
     "ts": "main/services/bot-health/preflight.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_health_preflight.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "521833c6ac3612b54c5f096b4484043ef6c81246504b682999688583b870a9bc"
+    }
   },
   {
     "ts": "main/services/bot-inbound-attachment-home.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_inbound_attachment_home.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "121bb5824a005020fc169ca52be05dcb5cb01519cefc14c1977f990695417989"
+    }
   },
   {
     "ts": "main/services/bot-inbound-attachment-inbox.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.5",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_inbound_attachment_inbox.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "82fa5e83c5d752b7d36f8cc2d75fb96c845f5a5c5737b53becbcc3a92d560024"
+    }
   },
   {
     "ts": "main/services/bot-inbox-projection.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_inbox_projection.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a27d58676a76a0e7fd21db95b0d020e85fcab5d72be03a36708c46aeee846e29"
+    }
   },
   {
     "ts": "main/services/bot-issues/service.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_issues_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2dca486ff7fbd478003efc4dd5b384b935ee3a475e22380139ce04fd44749c1c"
+    }
   },
   {
     "ts": "main/services/bot-learning/learning.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_learning.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "b31a0ed06483805673b9f9f6a4ce2cbe2998c05d8e4d67bcdd0bdea0ab75617f"
+    }
   },
   {
     "ts": "main/services/bot-lifecycle-journal-core.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_lifecycle_journal_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f6d8516752c55fc136a016ded55fe4c8fd661960fd7b77a1367fe05746fb2454"
+    }
   },
   {
     "ts": "main/services/bot-managed-workspace-core.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_managed_workspace_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d972f26a204a4dbfbe4fe2d1e8116545f69e1aa7c390579fb3b142ba8b8122b4"
+    }
   },
   {
     "ts": "main/services/bot-mcp-inventory.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_mcp_inventory.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2f6360eef9395faf55c23128cec103cae1ee0cc5d2842a68345559c3dcc2f7a9"
+    }
   },
   {
     "ts": "main/services/bot-memory/compaction.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_memory_compaction.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d02d2a675d6f90f9dcefeae21f3e36a67176010ec0c1b70404044131649afa1d"
+    },
+    "reason": "The flush, steering, labels and summary prompts are the real Rust code, but the turns and the compaction itself run on TestConversation in memory/support.rs, which imitates Pi Durable's thresholds, fallback summary and manual compaction. Rerun on the ported Bot harness and session service (wave H2)."
   },
   {
     "ts": "main/services/bot-memory/recall.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_memory_recall.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "bee02745a1152af2562d9b404af1ec9c4fd2edf06fbdb71e746bfbae05cff000"
+    }
   },
   {
     "ts": "main/services/bot-memory/review.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_memory_review.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "04042c851984d0838c142e5e26e3b2c0d56e1acc81822a17b48efffc13c265f4"
+    }
   },
   {
     "ts": "main/services/bot-memory/scan.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_memory_scan.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "58d71ccbbd24d8232cd554d54318e7657772bb229f43420a5eef15f127ce8793"
+    }
   },
   {
     "ts": "main/services/bot-memory/store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_memory_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "bebe1418a3eab5f26182dc6dffa71224e19e74e450a280823a8698a4a22dabf6"
+    }
   },
   {
     "ts": "main/services/bot-memory/tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_memory_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9d38b90af7deab84e2c52ed6e37a03d90ffc4ce3589465c111f5ad44b8ff86aa"
+    }
   },
   {
     "ts": "main/services/bot-messages/courier.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_messages_courier.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "7be651278a8e430065d0ff75730123e77d7a5ed68280e6b9b1e67a3768576161"
+    }
   },
   {
     "ts": "main/services/bot-messages/framing.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_messages_framing.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f2d968287310a39999d648e1ba65c40a37b9dbf06beed047282e5c0c9d43ab06"
+    }
   },
   {
     "ts": "main/services/bot-messages/ledger.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_messages_ledger.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "7f047249c17121e79201934123e1bc493268593a922c395cab3a1dc61876f3d9"
+    }
   },
   {
     "ts": "main/services/bot-messages/lifecycle.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_messages_lifecycle.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "08a9506c6792457fe4219f6da8d8d83e6576641254f946ef02deaf98abd19755"
+    }
   },
   {
     "ts": "main/services/bot-messages/real-courier.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_messages_real_courier.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ef36dc13e64e4b76c3bef67d114d0eebc63f5bc2da33d0d0b6974e7bef2c30b6"
+    },
+    "reason": "The courier, ledger, approvals and tool are the real Rust code, but messages/real_courier.rs scripts the Bot session service, timers and task settlement, and slow_ledger_reads does nothing. The TS tests run the real createBotSessionService over Pi Durable. Rerun them on the ported session service (wave H2)."
   },
   {
     "ts": "main/services/bot-messages/roster.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_messages_roster.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "4a3b8f517701b39115dcdd2ca0a1cd4cd74a21295bf07fcfcb5bca47a5c779fb"
+    }
   },
   {
     "ts": "main/services/bot-messages/tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_messages_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "23cbb75ca9a925fbaa45e9f02c1f692d615e2f87213f4d44ff5c52fd8349b33f"
+    }
   },
   {
     "ts": "main/services/bot-mutation-gate.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_mutation_gate.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f741aff84505d1e4c76780b0053453b7fcf703adf431fcdbbca5fc70a659214d"
+    }
   },
   {
     "ts": "main/services/bot-open-work-host-origin.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_open_work_host_origin.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "8cb1d3a1a247a45f42af7dff01fc7aadcf73477d506b85581718f1288384705a"
+    },
+    "reason": "The routine origin, sender and open_work tool are the real Rust code, but the test calls the tool directly. The TS test proves the saved aiden.routine-input entry and the forged request id through createBotSessionService and createBotRoutineExecutor with a model turn, which needs the wave H2 session service."
   },
   {
     "ts": "main/services/bot-open-work/provenance.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_open_work_provenance.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "afe5ef90f185420cd9a5e000cc777754e0838a47d9d95fbea202a1ef408137bc"
+    }
   },
   {
     "ts": "main/services/bot-open-work/service.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_open_work_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "3d70444b65ff1517dd29af4e736ebc8cd75715780c51553fa03b1d243bf8ba43"
+    }
   },
   {
     "ts": "main/services/bot-open-work/stop.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_open_work_stop.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "91abeae653c2419a8a94ed6282ddf65a35b6ac446c8ee39afaad38d4e70b0265"
+    },
+    "reason": "open_work/stop.rs holds the stop and inspect rules, but every test drives LinkedWorkHarness, an in-crate stand-in for durable submissions. The six TS tests use a real Pi Durable harness. Wave H2 (bot-runtime) must bind BotLinkedWorkExecutionPort to the ported harness and rerun them there."
   },
   {
     "ts": "main/services/bot-open-work/store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_open_work_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "aee905794175d4907d93c27cef3c940d0bf6ae2471d3d95d6ff264345430c2e9"
+    }
   },
   {
     "ts": "main/services/bot-open-work/tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_open_work_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d58a99252c2cdd9feb8c185150c583693e9bf55f57240c0429465b35985e40ac"
+    }
   },
   {
     "ts": "main/services/bot-pause-store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_pause_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "04c34b0a3132dff2a9d39f8003856f080f80c2eab47d8e03c953374c7267b242"
+    }
   },
   {
     "ts": "main/services/bot-peers/actor.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_peers_actor.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ad1aee8040da97ce8323af10a3f252f2e8077c18df7c12823d03c2339a31dc77"
+    }
   },
   {
     "ts": "main/services/bot-peers/runtime.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_peers_runtime.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "678d47cb89d3211d9b2e260c9eee5f10badddc42b34167dceccb66f4ccddcf5a"
+    }
   },
   {
     "ts": "main/services/bot-peers/service.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_peers_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "39a6c831567522666dd6f632a64cea4ea311b9ae828ecaf2c701e7339e218cb4"
+    }
   },
   {
     "ts": "main/services/bot-plans/authority.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_plans_authority.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "386b1f80b30d007df16fbc1654a86b893e502c61bc24fde2bc1449c3e99c26a1"
+    }
   },
   {
     "ts": "main/services/bot-plans/lifecycle.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_plans_lifecycle.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "4c488a0a821631efb3389989cc9be014b0ab0228be81f37c7992519cabfee4d1"
+    }
   },
   {
     "ts": "main/services/bot-plans/plans.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_plans_plans.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "57048823188206d82a0a9f82617d415725ae9bface052de1e53344d03dd975a2"
+    }
   },
   {
     "ts": "main/services/bot-plans/validate.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_plans_validate.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d46fbcdb65d9818dcf535d3f54cfd6ab9a6720c68c5eccc739243fb7c96044c5"
+    }
   },
   {
     "ts": "main/services/bot-routine-events/composio-calendar-contract.test.ts",
@@ -1047,112 +1683,212 @@
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_routine_models.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2d0af651112c2fad0badce10b8a60361a248f908f0d8b86c19e2a59fe7a01fd4"
+    },
+    "reason": "Choices, claims, grants, evidence and cost approvals run on the real capability store and runtime authority. Three things do not: the spending checks use SimpleSpending, a test ledger, instead of aiden-limits SpendingService with the bot-runtime cost-receipt functions; the refused-submission and full-capacity tests skip the real session service, so provider stream and poll counts are unproven; and the dismissed-delegate test skips its resume flow. Wave H2 (bot-runtime) supplies those."
   },
   {
     "ts": "main/services/bot-routine-notes.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_routine_notes.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "640b7798d68d618f4953e9db0d82ae19b13cf57c6c5e18d35a2a2b785dc93eba"
+    }
   },
   {
     "ts": "main/services/bot-routine-notifications.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_routine_notifications.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "5a5b1b4290d22c9fc14304216af24a85be2b4b5c1f9bd8cbcf53e1540c5e1de0"
+    }
   },
   {
     "ts": "main/services/bot-routine-proposals.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_routine_proposals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "b2a0137cc98a74cf458798c1737ad4fae3ed171d2a1e2c8f98a99b7da87f65f4"
+    },
+    "reason": "The proposal service is ported. The tests that drive the routines tool (list, propose, pause, links, watches) call the service instead because that tool is wave H2, routines are saved to in-test vectors instead of the schedule and routine-event stores, and the 127.0.0.1 URL-watch test checks a literal loopback address only, with no hostname lookup, watch check or HTTPS listener."
   },
   {
     "ts": "main/services/bot-routine-recovery.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_routine_recovery.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ac373901442f171392e0bd0ce0515ead429da0fa9e2d5ae292e807fe78bead67"
+    }
   },
   {
     "ts": "main/services/bot-rules/classify.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_rules_classify.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d7cc429c84519af95055ef991991e0ed435cb5cbdc0fcac4a496f6482b16d4b6"
+    }
   },
   {
     "ts": "main/services/bot-rules/decide.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_rules_decide.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f99e1a38066d4826c5c5be333b28826ad525df16edc1101465fc577d37e0a3dc"
+    }
   },
   {
     "ts": "main/services/bot-rules/mcp-action.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_rules_mcp_action.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "b241c7f69b6eb44a24c435f15cd4d7819e74abe42daf0eac36873fc34ee7dcfb"
+    }
   },
   {
     "ts": "main/services/bot-rules/prompt.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_rules_prompt.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "1d50d5f8630c0102196252e9cff8c4c355a9cf41453ec5e57cc5baddf2f1e324"
+    }
   },
   {
     "ts": "main/services/bot-rules/store.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_rules_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9ea1694022a3bb1a229610648e8baa86c4cb356d2690f3e11a520c8e28a2e3cf"
+    }
   },
   {
     "ts": "main/services/bot-runtime-authority.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_runtime_authority.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "1e8e539719de4691fbbbf8ed50c53be916a1dfbdfb3f3dd0681f6dc2730e09c9"
+    }
   },
   {
     "ts": "main/services/bot-runtime-inventory-lease.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_runtime_inventory_lease.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "cf53e175d4ac1d4b73ada21889caeaec539506154b7894024b1752d66ff0b7a2"
+    }
   },
   {
     "ts": "main/services/bot-runtime-inventory-publication.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_runtime_inventory_publication.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "41a8eb755b5f562c806f8cf55022dd47480f0942eca9f2156dcf3e0790d124eb"
+    }
   },
   {
     "ts": "main/services/bot-runtime-tools/suggest-connection.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_runtime_tools_suggest_connection.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "5db74895a4e6faf6209a13130e1df30dd98e949b4579ea6bc2660c2273d4dbf6"
+    }
   },
   {
     "ts": "main/services/bot-runtime/active-transcript-watch.test.ts",
@@ -1511,128 +2247,244 @@
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_settings_changes_ports.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "36a49afc25e27a33cb7001d1a19401ece61bd1eb1e705d92108c63063f4d6620"
+    }
   },
   {
     "ts": "main/services/bot-settings-changes/service.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_settings_changes_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e0d1b4d325a06e042929dc0f63509994317ed7898b2f679836fb80f111593f58"
+    }
   },
   {
     "ts": "main/services/bot-settings-changes/tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_settings_changes_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "300d1121789bb0ec42827c78916b5fd6fa2c455b307145a9ede72ef12fb4cb0d"
+    },
+    "reason": "The TS test also asserts botToolVerdict(\"update_bot\") from bot-runtime/bot-tool-policy, which wave H2 (bot-runtime) ports. The settings tool, parser, ports and ingress rules are covered."
   },
   {
     "ts": "main/services/bot-share-image-tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_share_image_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "39a6e530e3719734e6b48867d3f8f66745f1ad924f76641745e76476f66c25c2"
+    }
   },
   {
     "ts": "main/services/bot-skill-content-watcher.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_skill_content_watcher.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9e67f42cb584a96db114c2ab1f2e0836f825c8fc216d64d4168675892de8758c"
+    }
   },
   {
     "ts": "main/services/bot-skill-inventory.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_skill_inventory.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f6c89e00135b450a1fc268420a7dfd9a867e8649e2b2b177779a687eb09edf57"
+    }
   },
   {
     "ts": "main/services/bot-skills/skills.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_skills.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "71414cd576b211af6f0261dc6c2747742a98430af4269c27b4af10999eef925d"
+    }
   },
   {
     "ts": "main/services/bot-store-core.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_store_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "62d828593bd0a4c86350424eab3257ccb450c79a5f38321015173296962877c3"
+    }
   },
   {
     "ts": "main/services/bot-system-prompt.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_system_prompt.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a73ba0b510c32586ba7b0a14b4114f81a5d8c326fe69267a3b4082e836f0f5c8"
+    }
   },
   {
     "ts": "main/services/bot-tool-authority.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_tool_authority.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "91c549870da9abffcf41b7bc5fc51b1852f76b6b831ea400779d17a3a44afad7"
+    }
   },
   {
     "ts": "main/services/bot-wake-ups/wake-ups.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_wake_ups.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "0081eab1d2c1b4d80e31194e597bb8d143e1e85d1dc3f4bf341a8468cacdd9a6"
+    },
+    "reason": "Wake-up times, the cap, the switch and the tool are ported, but the cancel, pause and catch-up tests run on the ScheduleStore and ScheduleServiceCore copies in aiden-bots/scheduled_routines.rs, not on aiden-schedule. Rerun them on the real scheduler when wave H2 binds it."
   },
   {
     "ts": "main/services/bot-workspace-chats/places.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_workspace_chats_places.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "5820883098b5492b69c4b4d101bde63365f1bca8b67540ccf98117c550ec6f94"
+    }
   },
   {
     "ts": "main/services/bot-workspace-chats/tool.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/bot_workspace_chats_tool.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2d8654841dd88973a3227447da8472b277b9c5cdff92c105b51f9b914fa2257a"
+    }
   },
   {
     "ts": "main/services/browser/bot-profile.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/browser_bot_profile.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ab54d7bc992ace6ecb327192302d2e3d0f0c90a3608a95c7891ebe30b73cddc2"
+    }
   },
   {
     "ts": "main/services/scheduled-bot-routines.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/scheduled_bot_routines.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ba28ea14d04868646df740b822cd82007df2b2d34b3c8c672172e930b6642706"
+    },
+    "reason": "The Bot executor, catch-up and management service are ported, but the tests run on ScheduleStore and ScheduleServiceCore copies inside aiden-bots instead of the real ones in aiden-schedule, with a fake Bot session. Wave H2 must bind the executor to aiden-schedule, delete the copies and rerun the recovery, DST and SIGKILL cases on them."
   },
   {
     "ts": "main/services/subagents/subagent-bot-runtime.test.ts",
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-bots/tests/parity/subagent_bot_runtime.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "89ae82a164b0756bbe8263f94926176748a2a5f3b47a978544715caa6a7e51dd"
+    },
+    "reason": "subagent_bot_runtime.rs is a test-only model with no TS module behind it. The TS tests drive the real subagent inference isolation, process owner, provider authority, supervisor and SpendingService. They need porting against aiden-subagents and aiden-limits with the Bot runtime (wave H2)."
   },
   {
     "ts": "main/services/telegram/bot-reply-outbox.test.ts",
@@ -2279,8 +3131,15 @@
     "area": "bots",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/shared_bot_computers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d92e4240808d3e1e8fb466b3afb98f9b3f6c96fdfb0e1cd39179661b2af83e70"
+    }
   },
   {
     "ts": "renderer/shared/bot-connections.test.ts",
@@ -2367,8 +3226,15 @@
     "area": "bots",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-bot-computers/tests/parity/packaged_acceptance_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "49952426d7a2a81a75e818ecba0528129844d1c1d0bdf3ef3f6dc720a2676b93"
+    }
   },
   {
     "ts": "scripts/bot-inbox-writer.test.mjs",

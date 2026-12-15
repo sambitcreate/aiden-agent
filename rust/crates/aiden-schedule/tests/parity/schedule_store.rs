@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use aiden_schedule::store::RuntimePatch;
-use aiden_schedule::types::ScheduledTask;
+use aiden_schedule::types::{BotRoutineSchedule, BotRoutineTiming, PendingRoutineFire, ScheduledTask};
 use aiden_schedule::{
     ConnectorWatchCondition, ScheduleStore, ScheduledMcpServerBinding, ScheduledRun, ScheduledRunResult,
     ScheduledScriptBinding, ScheduledScriptIdentity, ScheduledTaskConnectorSourceLabels, ScheduledTaskInput,
@@ -1060,4 +1060,135 @@ async fn task_trigger_only_asks_aiden() {
         .await
         .unwrap_err();
     assert!(err.contains("asks Aiden"));
+}
+
+/// ts: Bot routine skip reasons survive a reload, including a person's pause
+#[tokio::test]
+async fn bot_routine_skip_reasons_survive_a_reload_including_a_persons_pause() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| NOW);
+    let store = ScheduleStore::open_with_now(tmp.path(), Arc::clone(&now));
+    let task = store
+        .save(&ScheduledTaskInput {
+            name: "Script".into(),
+            mode: Some(ScheduledTaskMode::Script),
+            script_binding: Some(script_binding("report.sh")),
+            cron: "0 * * * *".into(),
+            timezone: Some("UTC".into()),
+            script: Some("report.sh".into()),
+            permission: Some(ScheduledTaskPermission::Full),
+            ..ScheduledTaskInput::default()
+        })
+        .await
+        .unwrap();
+    let reasons = ["bot_paused", "paused_by_person", "duplicate"];
+    for (index, reason) in reasons.iter().enumerate() {
+        store
+            .record_run(ScheduledRun {
+                id: format!("run-{index}"),
+                task_id: task.id.clone(),
+                started_at: index as i64,
+                finished_at: index as i64 + 1,
+                result: ScheduledRunResult::Skipped,
+                output: String::new(),
+                error: None,
+                chat_id: None,
+                cancelled: None,
+                skip_reason: Some((*reason).to_owned()),
+                by_hand: None,
+            })
+            .await
+            .unwrap();
+    }
+    let reloaded = ScheduleStore::open_with_now(tmp.path(), now);
+    let runs = reloaded.runs(&task.id, 100).await;
+    let reasons: Vec<Option<String>> = runs.iter().map(|run| run.skip_reason.clone()).collect();
+    assert_eq!(reasons, vec![Some("duplicate".into()), Some("paused_by_person".into()), Some("bot_paused".into())]);
+}
+
+/// ts: a Bot fire claim advances the schedule and keeps its original message through an edit
+#[tokio::test]
+async fn a_bot_fire_claim_advances_the_schedule_and_keeps_its_original_message_through_an_edit() {
+    let store = ScheduleStore::in_memory(Some(Arc::new(|| NOW)));
+    let task = store
+        .save(&ScheduledTaskInput {
+            bot_id: Some("bot-chef".into()),
+            name: "Daily check".into(),
+            mode: Some(ScheduledTaskMode::Llm),
+            cron: "0 9 * * *".into(),
+            timezone: Some("UTC".into()),
+            routine_schedule: Some(BotRoutineSchedule::Daily { time: "09:00".into() }),
+            prompt: Some("Check the inbox.".into()),
+            ..ScheduledTaskInput::default()
+        })
+        .await
+        .unwrap();
+    let due = task.next_run_at.expect("a next run");
+    let day = 24 * 60 * 60_000;
+    let failing = store
+        .claim_routine_fire_guarded(
+            &task.id,
+            due,
+            Some(due + day),
+            due,
+            Some(&|_| Err("Protected choice could not be saved".to_owned())),
+        )
+        .await
+        .unwrap_err();
+    assert!(failing.contains("Protected choice could not be saved"), "{failing}");
+    let unchanged = store.get(&task.id).await.unwrap();
+    assert_eq!(unchanged.next_run_at, Some(due), "failed write-ahead model admission cannot advance or own the fire");
+    assert_eq!(unchanged.pending_routine_fires.as_ref().map_or(0, Vec::len), 0);
+
+    let claimed = store.claim_routine_fire(&task.id, due, Some(due + day)).await.unwrap();
+    assert_eq!(claimed.next_run_at, Some(due + day));
+    assert_eq!(
+        claimed.pending_routine_fires,
+        Some(vec![PendingRoutineFire {
+            fire_time: due,
+            routine_timing: Some(BotRoutineTiming { scheduled_for: Some(due), timezone: Some("UTC".into()) }),
+            observe_only: None,
+            request_id: format!("routine:{}:{}", task.id, due),
+            prompt: "Check the inbox.".into(),
+            name: "Daily check".into(),
+            retry: None,
+        }])
+    );
+    let again = store.claim_routine_fire(&task.id, due, Some(due + day)).await.unwrap_err();
+    assert!(again.contains("no longer due"), "{again}");
+
+    let edited = store
+        .save(&ScheduledTaskInput {
+            id: Some(task.id.clone()),
+            bot_id: Some("bot-chef".into()),
+            name: "Renamed check".into(),
+            mode: Some(ScheduledTaskMode::Llm),
+            cron: "0 9 * * *".into(),
+            timezone: Some("UTC".into()),
+            routine_schedule: Some(BotRoutineSchedule::Daily { time: "09:00".into() }),
+            prompt: Some("Check calendar instead.".into()),
+            ..ScheduledTaskInput::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(edited.pending_routine_fires.as_ref().unwrap()[0].prompt, "Check the inbox.");
+    assert_eq!(store.get(&task.id).await.unwrap().pending_routine_fires.as_ref().unwrap()[0].name, "Daily check");
+    let failed_run_id = format!("routine:{}:{}", task.id, due);
+    assert!(store.add_routine_retry(&task.id, &failed_run_id, 1, due + 300_000, None, None).await.unwrap());
+    let with_retry = store.get(&task.id).await.unwrap();
+    let retry = with_retry
+        .pending_routine_fires
+        .as_ref()
+        .unwrap()
+        .iter()
+        .find(|fire| fire.retry.is_some())
+        .expect("the queued retry");
+    assert_eq!(
+        retry.routine_timing,
+        Some(BotRoutineTiming { scheduled_for: Some(due), timezone: Some("UTC".into()) }),
+        "retry due time never replaces the occurrence it retries"
+    );
+    store.settle_routine_fire(&task.id, &failed_run_id).await.unwrap();
+    store.clear_routine_retries(&task.id).await.unwrap();
+    assert_eq!(store.get(&task.id).await.unwrap().pending_routine_fires.as_ref().map_or(0, Vec::len), 0);
 }

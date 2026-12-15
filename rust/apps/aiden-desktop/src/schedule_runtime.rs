@@ -276,6 +276,8 @@ pub(crate) struct ScheduleRuntime {
     watch_driver: Option<tokio::task::JoinHandle<()>>,
     /// NOTE DS-trig: the runtime whose held timers and replayed receipts stop with the app.
     triggers: Option<Arc<aiden_schedule::triggers_runtime::ScheduledTaskTriggers>>,
+    /// NOTE H1-webhooks: the loopback link listener and its link secret/state ports.
+    pub(crate) hooks: Option<Arc<crate::scheduled::TaskHookService>>,
     pending: HashMap<String, PendingTurn>,
     model_override: Option<(String, aiden_feature_models::ModelSelection)>,
     /// Notifications shown for finished runs (`title`, `body`), newest last.
@@ -295,6 +297,10 @@ impl ScheduleRuntime {
         }
         if let Some(triggers) = self.triggers.take() {
             triggers.stop();
+        }
+        // The port is free and no link answers after quit.
+        if let Some(hooks) = self.hooks.take() {
+            hooks.listener.stop();
         }
         if let Some(scheduler) = self.scheduler.take() {
             let core = Arc::clone(&scheduler.core);
@@ -404,8 +410,13 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         Arc::new(move || u64::try_from(clock.now_ms()).unwrap_or(0))
     };
     let watch_rearm = Arc::new(Notify::new());
-    let book_tasks: Arc<dyn aiden_schedule::trigger_book::TriggerBookTasks> =
-        Arc::new(DesktopBookTasks { store: Arc::clone(&store), ui: ui.clone(), state_dir: state_dir.clone() });
+    let key_store = Arc::clone(&app.services.provider_services.key_store);
+    let book_tasks: Arc<dyn aiden_schedule::trigger_book::TriggerBookTasks> = Arc::new(DesktopBookTasks {
+        store: Arc::clone(&store),
+        ui: ui.clone(),
+        state_dir: state_dir.clone(),
+        key_store: Arc::clone(&key_store),
+    });
     let trigger_store =
         aiden_schedule::triggers_runtime::file_trigger_store(&app.paths.user_data, book_tasks, trigger_now);
     // Find sources and the saved sources' checks (`createTaskConnectorTriggers` over the open
@@ -415,6 +426,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
             mcp: Arc::clone(&app.services.mcp),
             clock: clock.clone(),
         })));
+    let link_dir = state_dir.clone();
     let triggers_deps = Arc::new(DesktopTriggerDeps {
         core: Arc::clone(&core),
         store: Arc::clone(&store),
@@ -423,11 +435,14 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         ui: ui.clone(),
         state_dir,
         connectors: Arc::clone(&connectors),
+        key_store: Arc::clone(&key_store),
     });
     let triggers = {
         let deps: Arc<dyn aiden_schedule::triggers_runtime::TriggerRuntimeDeps> = triggers_deps.clone();
         Arc::new(aiden_schedule::triggers_runtime::ScheduledTaskTriggers::with_store(deps, trigger_store))
     };
+    let hooks =
+        crate::scheduled::start_hook_service(&handle, &link_dir, Arc::clone(&triggers), key_store, Arc::clone(&store));
     let scheduler = Arc::new(SchedulerHandle {
         core: Arc::clone(&core),
         store,
@@ -454,6 +469,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
     runtime.driver = Some(driver);
     runtime.watch_driver = Some(watch_driver);
     runtime.triggers = Some(triggers);
+    runtime.hooks = hooks;
     refresh_tasks(app);
 }
 
@@ -470,6 +486,8 @@ struct DesktopTriggerDeps {
     state_dir: PathBuf,
     /// The connected-app Find sources/check module (`taskConnectorTriggers`).
     connectors: Arc<aiden_schedule::connector_trigger::TaskConnectorTriggers>,
+    /// Encrypted key store holding each link's signing secret.
+    key_store: Arc<aiden_secrets::provider_keys::ProviderKeyStore>,
 }
 
 #[async_trait]
@@ -583,10 +601,26 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
         self.connectors.check(task, source, baseline).await
     }
 
-    /// TS `released`: a task that stopped being a script watch leaves no private check state.
+    /// TS `released`: a task that stopped being a script watch leaves no private check state;
+    /// a task that stopped being a link leaves no signing secret.
     fn released(&self, task_id: &str) {
         let file = self.state_dir.join(aiden_schedule::triggers_runtime::task_check_state_file_name(task_id));
         drop(std::fs::remove_file(file));
+        drop(self.key_store.delete_key(&crate::scheduled::link_secret_key(task_id)));
+    }
+
+    /// A link's signing secret (`aiden-internal:task-hook:<taskId>`).
+    async fn link_secret(&self, task_id: &str) -> Option<String> {
+        self.key_store.get_key(&crate::scheduled::link_secret_key(task_id)).map(|value| value.to_string())
+    }
+
+    /// A link's log line or a drop changed: refresh the Scheduled view (`schedule:updated`).
+    fn changed(&self, _task_id: &str) {
+        send(&self.ui, ScheduleUiEvent::Changed);
+    }
+
+    fn on_error(&self, message: &str) {
+        eprintln!("schedule: {message}");
     }
 
     /// TS `markTaskNeedsSource`: a connected-app task that is on without a bound source says so.
@@ -648,6 +682,11 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
         let path = PathBuf::from(&binding.file.path);
         let cwd = folder.unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
         Ok(aiden_schedule::triggers_runtime::ResolvedWatchScript { path, cwd, binding: Some(binding) })
+    }
+
+    /// Off (the switch or a quit) closes every link and stops every check.
+    fn is_active(&self) -> bool {
+        self.core.try_is_active()
     }
 
     async fn check_state_dir(&self) -> PathBuf {
@@ -734,6 +773,7 @@ struct DesktopBookTasks {
     store: Arc<ScheduleStore>,
     ui: UiSender,
     state_dir: PathBuf,
+    key_store: Arc<aiden_secrets::provider_keys::ProviderKeyStore>,
 }
 
 #[async_trait]
@@ -756,10 +796,12 @@ impl aiden_schedule::trigger_book::TriggerBookTasks for DesktopBookTasks {
         Ok(())
     }
 
-    /// TS `released`: a task that stopped being a link or script task leaves no check state.
+    /// TS `released`: a task that stopped being a link or script task leaves no check state and
+    /// no link signing secret.
     fn released(&self, task_id: &str) {
         let file = self.state_dir.join(aiden_schedule::triggers_runtime::task_check_state_file_name(task_id));
         drop(std::fs::remove_file(file));
+        drop(self.key_store.delete_key(&crate::scheduled::link_secret_key(task_id)));
     }
 }
 
@@ -1119,6 +1161,7 @@ pub(crate) fn apply_ui_event(app: &mut App, event: ScheduleUiEvent) {
             // NOTE D-remote-d: `schedule:updated` also re-reads the settings the page shows (a
             // phone's keep-awake or settings change lands here).
             crate::hosts::scheduled::load_scheduled_settings(app);
+            crate::hosts::scheduled::refresh_selected_link_state(app);
             crate::keep_awake::refresh_view(app);
             app.sync();
         }
@@ -1483,6 +1526,10 @@ impl ScheduleExecutionPort for DesktopScheduleExecution {
     fn cancel_all(&self) {
         DesktopScheduleExecution::cancel_all(self);
     }
+
+    fn runs_bot_routines(&self) -> bool {
+        self.execution.has_bot_routine_host()
+    }
 }
 
 impl DesktopScheduleExecution {
@@ -1572,6 +1619,12 @@ impl aiden_schedule::execution::ScheduleExecutionSink for DesktopExecutionSink {
 
     fn warn(&self, message: &str) {
         eprintln!("schedule: {message}");
+    }
+
+    async fn settle_routine_fire(&self, task_id: &str, request_id: &str) {
+        if let Err(error) = self.store.settle_routine_fire(task_id, request_id).await {
+            self.warn(&format!("Could not settle a routine's fire: {error}"));
+        }
     }
 
     fn report_scheduled_task_ran(&self, trigger: &str, result: &str) {

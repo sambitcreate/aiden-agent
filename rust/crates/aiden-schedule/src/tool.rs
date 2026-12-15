@@ -875,6 +875,10 @@ fn input_from_task(task: &ScheduledTask) -> ScheduledTaskInput {
         web_search_enabled: Some(task.web_search_enabled),
         origin_chat_id: task.origin_chat_id.clone(),
         trigger: task.trigger.clone().map(Some),
+        bot_id: task.bot_id.clone(),
+        routine_schedule: task.routine_schedule.clone(),
+        source_proposal_id: task.source_proposal_id.clone(),
+        wake_up: task.wake_up.clone(),
         notify: Some(task.notify),
     }
 }
@@ -1222,6 +1226,10 @@ async fn resolve_standard_schedule_approval(
             web_search_enabled: existing.as_ref().map(|t| t.web_search_enabled),
             origin_chat_id: None,
             trigger: trigger.clone().map(Some),
+            bot_id: existing.as_ref().and_then(|t| t.bot_id.clone()),
+            routine_schedule: existing.as_ref().and_then(|t| t.routine_schedule.clone()),
+            source_proposal_id: existing.as_ref().and_then(|t| t.source_proposal_id.clone()),
+            wake_up: existing.as_ref().and_then(|t| t.wake_up.clone()),
             notify: bool_param(args, "notify").or(existing.as_ref().map(|t| t.notify)),
         };
         if action == "create" {
@@ -1459,6 +1467,44 @@ fn task_summary(task: &ScheduledTask) -> Value {
         optional("trigger", json!(format_scheduled_task_trigger_label(trigger)));
     }
     Value::Object(map)
+}
+
+/// `assistantTaskSummary`: what `list_scheduled_tasks` hands the Aiden Assistant.
+fn assistant_task_summary(task: &ScheduledTask) -> Value {
+    let mut map = Map::new();
+    map.insert("id".into(), json!(task.id));
+    map.insert("name".into(), json!(task.name));
+    map.insert("enabled".into(), json!(task.enabled));
+    map.insert("mode".into(), json!(task.mode));
+    map.insert("cron".into(), json!(task.cron));
+    map.insert("timezone".into(), json!(task.timezone));
+    map.insert("workspaceId".into(), json!(task.workspace_id));
+    map.insert("permission".into(), json!(task.permission));
+    map.insert("mcpServerIds".into(), json!(task.mcp_server_ids.clone().unwrap_or_default()));
+    map.insert("notify".into(), json!(task.notify));
+    map.insert("updatedAt".into(), json!(task.updated_at));
+    map.insert(
+        "editable".into(),
+        json!(
+            task.mode == ScheduledTaskMode::Llm
+                && task.execution_profile.as_deref() == Some(ASSISTANT_SCHEDULE_EXECUTION_PROFILE)
+        ),
+    );
+    if let Some(trigger) = &task.trigger {
+        map.insert("trigger".into(), json!(format_scheduled_task_trigger_label(trigger)));
+    }
+    map.insert("nextRunAt".into(), json!(task.next_run_at));
+    map.insert("lastRunAt".into(), json!(task.last_run_at));
+    map.insert("lastResult".into(), json!(task.last_result));
+    Value::Object(map)
+}
+
+/// `createAssistantScheduleListTool(...).execute({})`: saved automations of the person's own
+/// (never a Bot routine), with the scheduler's enabled state.
+pub async fn list_scheduled_tasks_for_assistant(deps: &dyn ScheduleToolDependencies) -> Result<Value, String> {
+    let tasks: Vec<Value> =
+        deps.list().await?.iter().filter(|task| task.bot_id.is_none()).map(assistant_task_summary).collect();
+    Ok(json!({ "tasks": tasks, "schedulerEnabled": deps.is_scheduling_enabled().await }))
 }
 
 /// Whether the call that runs the tool was cancelled (`signal.aborted`).

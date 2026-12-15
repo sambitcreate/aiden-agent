@@ -32,6 +32,7 @@ use crate::http::{
     is_workspace_id, require_no_query, single_raw_query_value, url_search_params, write_json,
 };
 use crate::sse::{SseTiming, open_cursor_sse};
+use aiden_devices::shared::{DEVICE_ID_PATTERN, DeviceSettings, LOCAL_DEVICE_HOST_ID};
 
 /// A request body read up to a limit.
 pub trait BodySource: Send + Sync {
@@ -253,6 +254,12 @@ pub struct RouterExtensions {
     /// Contract revision 71: a workspace's saved pages (`GET /workspaces/{id}/artifacts` and
     /// `GET /workspaces/{id}/artifacts/{artifactId}/document`).
     pub workspace_artifacts: Option<Arc<crate::workspace_artifacts::AidenRemoteWorkspaceArtifactService>>,
+    /// Remote on-device speech (`/speech*`).
+    pub speech: Option<Arc<crate::speech::AidenRemoteSpeechServiceCore>>,
+    /// Simulator sharing (`/simulators*`, `/simulators/hub/*`).
+    pub simulators: Option<Arc<dyn crate::simulators::AidenRemoteSimulatorRelay>>,
+    /// Live voice calls from paired phones (`/live*`).
+    pub live_voice: Option<Arc<aiden_live::remote_live_voice::AidenRemoteLiveVoiceService>>,
     /// Optional observer invoked for every incoming request (test telemetry).
     pub on_request: Option<OnRequestFn>,
 }
@@ -296,6 +303,7 @@ impl RouterExtensions {
 pub struct Router {
     deps: RouterDeps,
     extensions: RouterExtensions,
+    simulator_relays: Arc<crate::simulators::SimulatorRelayRegistry>,
 }
 
 pub use crate::features::{ServerFeatureSupport, server_features};
@@ -391,6 +399,12 @@ fn negotiation(request: &Request) -> Negotiation {
 
 /// `readJsonBody(request, maximumBytes)`.
 pub async fn read_json_body(request: &mut Request, maximum: usize) -> HostResult<Value> {
+    read_json_body_encoded(request, maximum, false).await
+}
+
+/// `readJsonBody(request, maximumBytes, encoding)`: `gzip` decodes exactly one bounded member
+/// (`decodeAidenRemoteSpeechGzip`) before the UTF-8 and strict JSON checks.
+async fn read_json_body_encoded(request: &mut Request, maximum: usize, gzip: bool) -> HostResult<Value> {
     let content_type = header_value(request, "content-type").map(str::to_ascii_lowercase);
     let media = content_type.as_deref().and_then(|value| value.split(';').next()).map(str::trim);
     if media != Some("application/json") {
@@ -411,6 +425,7 @@ pub async fn read_json_body(request: &mut Request, maximum: usize) -> HostResult
     if bytes.is_empty() {
         return Err(invalid("The request body is required."));
     }
+    let bytes = if gzip { crate::speech::decode_aiden_remote_speech_gzip(&bytes)? } else { bytes };
     let text = String::from_utf8(bytes).map_err(|_| invalid("The request body must be valid UTF-8 JSON."))?;
     aiden_remote_proto::strict_json::parse_remote_json(&text, "request JSON data")
         .map_err(|_| invalid("The request body must be valid JSON with unique safe fields."))
@@ -1276,15 +1291,75 @@ fn scheduled_notifications_query(query: &str) -> HostResult<String> {
     Ok(since)
 }
 
+/// Runs synchronous device-service work off the server's async threads.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> HostResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| HostError::service(ErrorCode::InternalError, "The simulator request could not be completed.", 500))
+}
+
 impl Router {
     /// A router over `deps`.
     pub fn new(deps: RouterDeps) -> Self {
-        Self { deps, extensions: RouterExtensions::default() }
+        Self {
+            deps,
+            extensions: RouterExtensions::default(),
+            simulator_relays: Arc::new(crate::simulators::SimulatorRelayRegistry::default()),
+        }
+    }
+
+    /// The router's live simulator relay registry (limits and cancellation).
+    pub fn simulator_relays(&self) -> &Arc<crate::simulators::SimulatorRelayRegistry> {
+        &self.simulator_relays
+    }
+
+    /// Closes every simulator relay a revoked device holds (`revokeDevice`).
+    pub fn revoke_simulator_relays(&self, device_id: &str) -> usize {
+        self.simulator_relays.close_for_client(device_id)
+    }
+
+    /// Closes every simulator relay one audience holds when its sharing turns off.
+    pub fn close_simulator_relays_for_audience(&self, mobile: bool) -> usize {
+        let audience = if mobile {
+            crate::simulators::AidenRemoteSimulatorAudience::Mobile
+        } else {
+            crate::simulators::AidenRemoteSimulatorAudience::Desktop
+        };
+        self.simulator_relays.close_for_audience(audience)
+    }
+
+    /// Takes one of `client_id`'s relay slots. The relay ends by itself when the device is revoked,
+    /// its audience's sharing turns off or the server stops, whoever asked for that.
+    fn open_simulator_relay(
+        &self,
+        client_id: &str,
+        audience: crate::simulators::AidenRemoteSimulatorAudience,
+        relay: &Arc<dyn crate::simulators::AidenRemoteSimulatorRelay>,
+    ) -> Result<(crate::simulators::RelayPermit, CancellationToken), crate::simulators::SimulatorRouteError> {
+        let (permit, cancel) = self.simulator_relays.open(client_id, audience)?;
+        let (devices, relay) = (Arc::clone(&self.deps.devices), Arc::clone(relay));
+        let client_id = client_id.to_owned();
+        let mobile = audience == crate::simulators::AidenRemoteSimulatorAudience::Mobile;
+        crate::simulators::watch_relay(
+            Arc::clone(&self.simulator_relays),
+            permit.id(),
+            cancel.clone(),
+            self.deps.shutdown.clone(),
+            move || devices.acquire(&client_id, false).is_ok() && relay.sharing(mobile),
+        );
+        Ok((permit, cancel))
     }
 
     /// Adds the v0.3 host surfaces.
     #[must_use]
-    pub fn with_extensions(mut self, extensions: RouterExtensions) -> Self {
+    pub fn with_extensions(mut self, mut extensions: RouterExtensions) -> Self {
+        // The desktop registers its real DeviceService when it starts; hosts that build their
+        // RouterExtensions without naming the simulator relay still serve `/simulators*`.
+        if extensions.simulators.is_none()
+            && let Some(service) = aiden_devices::device_runtime::shared_device_service()
+        {
+            extensions.simulators = Some(Arc::new(crate::simulators::DeviceServiceSimulatorRelay { service }));
+        }
         self.extensions = extensions;
         self
     }
@@ -1316,6 +1391,11 @@ impl Router {
         // TS `workspaceClone: dependencies.workspaces?.supportsClone === true`.
         support.workspace_clone |= self.extensions.workspaces.as_ref().is_some_and(|port| port.supports_clone());
         support.peer_routes |= self.extensions.peer_routes.is_some();
+        // TS `speech: Boolean(dependencies.speech)`: gzip speech uploads only where `/speech` is served.
+        support.speech |= self.extensions.speech.is_some();
+        // TS `mobileSimulators: Boolean(dependencies.simulators?.host("mobile"))`.
+        support.mobile_simulators |=
+            self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(true));
         support.app_controls_enabled |= self.extensions.app_controls.is_some() && self.extensions.app_controls_enabled;
         support
     }
@@ -1384,6 +1464,18 @@ impl Router {
                 !aiden_remote_proto::tokens::HOST_CAPABILITIES.contains(capability)
                     || aiden_remote_host::state::document::is_phone_run(*capability)
             });
+        }
+        // Simulator sharing: `simulators:control` for paired desktops, `simulators:mobile` for phones.
+        if device.is_desktop() {
+            if self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(false)) {
+                out.push(Capability::SimulatorsControl);
+            }
+        } else if self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(true)) {
+            out.push(Capability::SimulatorsMobile);
+        }
+        // Live voice is a phone's call to this computer; paired computers have their own Live.
+        if self.extensions.live_voice.is_some() && !device.is_desktop() {
+            out.push(Capability::LiveVoice);
         }
         // A host may describe the same wired surface through two seams; each grant is offered once.
         let mut seen = std::collections::HashSet::new();
@@ -1455,6 +1547,10 @@ impl Router {
             || (matches!(capability, Capability::AppControlsRead | Capability::AppControlsRespond)
                 && self.extensions.app_controls.is_some()
                 && self.extensions.app_controls_enabled)
+            || (capability == Capability::SimulatorsControl
+                && self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(false)))
+            || (capability == Capability::SimulatorsMobile
+                && self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(true)))
     }
 
     fn request_id(&self) -> String {
@@ -1543,6 +1639,12 @@ impl Router {
         }
         let (path, query) = http::request_target(&request.target)?;
         *log_path = Some(path.clone());
+        if path == "/simulators" || path.starts_with("/simulators/") {
+            return self.simulators_route(request, ctx, &path, &query).await;
+        }
+        if let Some(route) = crate::live_voice::live_voice_route(&path) {
+            return self.live_voice_route(request, ctx, route, &path, &query).await;
+        }
         let not_exist = || HostError::service(ErrorCode::NotFound, "This Aiden Remote endpoint does not exist.", 404);
         let method = Method::parse(&request.method);
         let matched = method
@@ -1699,7 +1801,10 @@ impl Router {
                     let host_grant = aiden_remote_proto::tokens::HOST_CAPABILITIES.contains(capability)
                         && (device.is_desktop() || aiden_remote_host::state::document::is_phone_run(*capability))
                         && self.host_capability_supported(*capability);
-                    if host_grant || self.extension_serves(*capability) {
+                    let live_grant = *capability == Capability::LiveVoice
+                        && !device.is_desktop()
+                        && self.extensions.live_voice.is_some();
+                    if host_grant || live_grant || self.extension_serves(*capability) {
                         // A wired v0.3 surface serves the grant the feature advertises.
                     } else if let Some(refusal) = negotiation_refusal(&device, *capability, support) {
                         return Err(refusal);
@@ -1983,6 +2088,7 @@ impl Router {
                 self.json(request, 200, &value)
             }
             RouteLabel::ScheduledTasks => self.scheduled_tasks(request, ctx, &query, &path, &found).await,
+            RouteLabel::Speech => self.speech(request, ctx, &query, &path, &found).await,
             RouteLabel::ChatTasks => {
                 require_no_query(&query)?;
                 ctx.route = label;
@@ -2948,6 +3054,411 @@ impl Router {
         }
     }
 
+    /// The Live voice routes (`/live*`): a paired phone's call to this computer's Live.
+    async fn live_voice_route(
+        &self,
+        request: &mut Request,
+        ctx: &mut Ctx,
+        route: crate::live_voice::LiveVoiceRoute<'_>,
+        path: &str,
+        query: &str,
+    ) -> HostResult<Reply> {
+        use crate::live_voice::{LiveVoiceRoute, LiveVoiceUpload, host_error};
+        require_no_query(query)?;
+        ctx.route = RouteLabel::LiveVoice;
+        let Some(service) = self.extensions.live_voice.clone() else {
+            // An unwired host has no Live routes at all, whatever the device holds.
+            self.authenticate(request, ctx, &[Capability::ServerRead], path).await?;
+            return Err(HostError::service(
+                ErrorCode::NotFound,
+                "Live voice is unavailable on this Aiden installation.",
+                404,
+            ));
+        };
+        let device = self.authenticate(request, ctx, &[Capability::LiveVoice], path).await?;
+        if device.is_desktop() {
+            return Err(HostError::service(
+                ErrorCode::CapabilityDenied,
+                "Live voice calls are made from a paired phone.",
+                403,
+            ));
+        }
+        let authority: Arc<dyn aiden_live::remote_live_voice::AidenRemoteLiveVoiceAuthority> =
+            Arc::new(crate::live_voice::DeviceAuthority {
+                devices: Arc::clone(&self.deps.devices),
+                device_id: device.id.clone(),
+            });
+        let method = request.method.clone();
+        match (method.as_str(), route) {
+            ("GET", LiveVoiceRoute::Status) => {
+                self.json(request, 200, &crate::live_voice::status_json(&service.status().await))
+            }
+            ("POST", LiveVoiceRoute::Sessions) => {
+                let body = read_json_body(request, 256).await?;
+                let started = service.start(authority, &body).await.map_err(host_error)?;
+                self.json(request, 201, &started.to_value())
+            }
+            ("DELETE", LiveVoiceRoute::Session { id, part: None }) => {
+                service.stop(&authority, id).map_err(host_error)?;
+                Ok(http::empty_reply(204))
+            }
+            ("GET", LiveVoiceRoute::Session { id, part: Some("events") }) => crate::live_voice::open_live_voice_sse(
+                &service,
+                authority,
+                id,
+                self.deps.sse,
+                self.deps.shutdown.child_token(),
+            ),
+            ("POST", LiveVoiceRoute::Session { id, part: Some(part @ ("audio" | "frames")) }) => {
+                let upload = if part == "audio" { LiveVoiceUpload::Audio } else { LiveVoiceUpload::Frame };
+                upload.require_type(header_value(request, "content-type"))?;
+                let body = request.body.read(upload.limit()).await.map_err(|error| upload.body_error(error))?;
+                match upload {
+                    LiveVoiceUpload::Audio => service.send_audio(&authority, id, &body),
+                    LiveVoiceUpload::Frame => service.send_frame(&authority, id, &body),
+                }
+                .map_err(host_error)?;
+                Ok(http::empty_reply(204))
+            }
+            _ => Err(endpoint_unavailable()),
+        }
+    }
+
+    /// The simulator-sharing routes (`/simulators*` and `/simulators/hub/*`).
+    #[allow(clippy::too_many_lines)]
+    async fn simulators_route(
+        &self,
+        request: &mut Request,
+        ctx: &mut Ctx,
+        path: &str,
+        query: &str,
+    ) -> HostResult<Reply> {
+        ctx.route =
+            if path.starts_with("/simulators/hub/") { RouteLabel::SimulatorHub } else { RouteLabel::Simulators };
+        let method = request.method.clone();
+        let device = self
+            .authenticate(request, ctx, &[Capability::SimulatorsControl, Capability::SimulatorsMobile], path)
+            .await?;
+        let not_exist = || HostError::service(ErrorCode::NotFound, "This Aiden Remote endpoint does not exist.", 404);
+        let Some(relay) = self.extensions.simulators.as_ref() else {
+            return Err(HostError::service(
+                ErrorCode::NotFound,
+                "Simulators are unavailable on this Aiden installation.",
+                404,
+            ));
+        };
+        let mobile = !device.is_desktop();
+        let relay_client_id = device.id.clone();
+        let audience = if mobile {
+            crate::simulators::AidenRemoteSimulatorAudience::Mobile
+        } else {
+            crate::simulators::AidenRemoteSimulatorAudience::Desktop
+        };
+        let route_error = |error: crate::simulators::SimulatorRouteError| -> HostError {
+            let code = match error.status {
+                400 => ErrorCode::InvalidRequest,
+                403 => ErrorCode::CapabilityDenied,
+                404 => ErrorCode::NotFound,
+                429 => ErrorCode::HandleCapacity,
+                502 => ErrorCode::InternalError,
+                _ => ErrorCode::InternalError,
+            };
+            HostError::service(code, error.message, error.status)
+        };
+
+        let method_refused =
+            || HostError::service(ErrorCode::InvalidRequest, "This method is not allowed on this route.", 405);
+        let hub_silent = || HostError::service(ErrorCode::InternalError, "The simulator hub did not respond.", 502);
+        // The device service is synchronous, and a desktop job (an install, a boot) can hold it for
+        // minutes: waiting for it must not stop the server's other requests.
+        let relay = Arc::clone(relay);
+        let (known, sharing) = {
+            let relay = Arc::clone(&relay);
+            blocking(move || (relay.listed_device_ids(mobile), relay.sharing(mobile))).await?
+        };
+        if !sharing {
+            self.simulator_relays.close_for_audience(audience);
+        }
+
+        // `/simulators/hub/*`: pipe the validated hub reply (including streams) or relay an upgrade.
+        if path.starts_with("/simulators/hub/") {
+            if !sharing {
+                return Err(HostError::service(ErrorCode::NotFound, "Simulator sharing is off on this Mac.", 404));
+            }
+            let hub_path = path.strip_prefix("/simulators/hub").unwrap_or_default();
+            if hub_path == "/vendor/serve-emu/api/stream-mode" || hub_path == "/vendor/serve-emu/api/stream-settings" {
+                return Err(not_exist());
+            }
+            let params = url_search_params(query);
+            let is_upgrade =
+                request.headers.get("upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+                    && request
+                        .headers
+                        .get("connection")
+                        .is_some_and(|value| value.to_ascii_lowercase().contains("upgrade"));
+            if is_upgrade {
+                if method != "GET" {
+                    return Err(method_refused());
+                }
+                let decision = aiden_devices::device_hub_proxy::decide_device_hub_route("GET", hub_path, &params, true);
+                let upstream_path = match decision {
+                    aiden_devices::device_hub_proxy::DeviceHubRoute::Allowed {
+                        upstream_path,
+                        mutable,
+                        device_ids,
+                        ..
+                    } => {
+                        if mobile && hub_path != "/vendor/serve-sim/helper/ws" {
+                            return Err(HostError::service(
+                                ErrorCode::CapabilityDenied,
+                                crate::simulators::MOBILE_SIMULATOR_REFUSAL,
+                                403,
+                            ));
+                        }
+                        let _ = mutable;
+                        for id in &device_ids {
+                            if !known.contains(id) {
+                                return Err(HostError::service(
+                                    ErrorCode::NotFound,
+                                    "That simulator is no longer available.",
+                                    404,
+                                ));
+                            }
+                        }
+                        upstream_path
+                    }
+                    aiden_devices::device_hub_proxy::DeviceHubRoute::Denied { status, .. } => {
+                        return if status == 405 { Err(method_refused()) } else { Err(not_exist()) };
+                    }
+                };
+                let origin_relay = Arc::clone(&relay);
+                let Some(hub_origin) = blocking(move || origin_relay.hub_origin(mobile)).await? else {
+                    return Err(HostError::service(
+                        ErrorCode::NotFound,
+                        "The simulator hub is not running on this Mac.",
+                        404,
+                    ));
+                };
+                let header = |name: &str| request.headers.get(name).map(str::to_string);
+                let (Some(key), Some(version)) = (header("sec-websocket-key"), header("sec-websocket-version")) else {
+                    return Err(invalid("The simulator request is invalid."));
+                };
+                let handshake =
+                    crate::simulators::HubHandshake { key, version, protocol: header("sec-websocket-protocol") };
+                let permit = self.open_simulator_relay(&relay_client_id, audience, &relay).map_err(route_error)?;
+                let (headers, plan) =
+                    crate::simulators::open_hub_upgrade(&hub_origin, &upstream_path, &handshake, mobile, permit)
+                        .await
+                        .map_err(|_| hub_silent())?;
+                return Ok(Reply { status: 101, headers, body: ReplyBody::SimulatorUpgrade(plan) });
+            }
+            let decision = aiden_devices::device_hub_proxy::decide_device_hub_route(&method, hub_path, &params, false);
+            let allowed = match decision {
+                aiden_devices::device_hub_proxy::DeviceHubRoute::Allowed {
+                    upstream_path, mutable, device_ids, ..
+                } => {
+                    if mobile
+                        && (mutable
+                            || !(hub_path.starts_with("/vendor/serve-sim/helper/")
+                                && matches!(
+                                    hub_path.rsplit('/').next().unwrap_or_default(),
+                                    "stream.mjpeg" | "config" | "health"
+                                )
+                                && hub_path.rsplit('/').nth(1).is_some_and(|s| {
+                                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                                })))
+                    {
+                        return Err(HostError::service(
+                            ErrorCode::CapabilityDenied,
+                            crate::simulators::MOBILE_SIMULATOR_REFUSAL,
+                            403,
+                        ));
+                    }
+                    for id in &device_ids {
+                        if !known.contains(id) {
+                            return Err(HostError::service(
+                                ErrorCode::NotFound,
+                                "That simulator is no longer available.",
+                                404,
+                            ));
+                        }
+                    }
+                    (upstream_path, mutable)
+                }
+                aiden_devices::device_hub_proxy::DeviceHubRoute::Denied { status, .. } => {
+                    return if status == 405 { Err(method_refused()) } else { Err(not_exist()) };
+                }
+            };
+            let (upstream_path, mutable) = allowed;
+            if !matches!(method.as_str(), "GET" | "HEAD" | "POST") {
+                return Err(method_refused());
+            }
+            let body: Option<Vec<u8>> = if method != "POST" {
+                None
+            } else {
+                if hub_path == "/vendor/serve-emu/api/screenshot" {
+                    None
+                } else if hub_path == "/vendor/serve-emu/api/fold" {
+                    let parsed = read_json_body(request, 1_024).await?;
+                    let posture = parsed.get("posture").and_then(Value::as_str);
+                    if !matches!(posture, Some("closed" | "opened")) {
+                        return Err(invalid("The simulator request is invalid."));
+                    }
+                    Some(serde_json::to_vec(&serde_json::json!({ "posture": posture })).unwrap_or_default())
+                } else {
+                    let parsed = read_json_body(request, 1_024).await?;
+                    let udid = parsed.get("udid").and_then(Value::as_str);
+                    if !udid.is_some_and(|v| DEVICE_ID_PATTERN.is_match(v)) {
+                        return Err(invalid("The screenshot request is invalid."));
+                    }
+                    if !known.contains(udid.unwrap_or_default()) {
+                        return Err(HostError::service(
+                            ErrorCode::NotFound,
+                            "That simulator is no longer available.",
+                            404,
+                        ));
+                    }
+                    Some(serde_json::to_vec(&serde_json::json!({ "udid": udid })).unwrap_or_default())
+                }
+            };
+            let _ = mutable;
+            let origin_relay = Arc::clone(&relay);
+            let Some(hub_origin) = blocking(move || origin_relay.hub_origin(mobile)).await? else {
+                return Err(HostError::service(
+                    ErrorCode::NotFound,
+                    "The simulator hub is not running on this Mac.",
+                    404,
+                ));
+            };
+            let permit = self.open_simulator_relay(&relay_client_id, audience, &relay).map_err(route_error)?;
+            let reply =
+                crate::simulators::relay_hub_streamed(&method, &hub_origin, &upstream_path, body.as_deref(), permit)
+                    .await
+                    .map_err(|_| hub_silent())?;
+            return Ok(reply);
+        }
+
+        let chat_id = if method == "GET" && path == "/simulators" {
+            if query.is_empty() {
+                None
+            } else if let Some(rest) = query.strip_prefix("chatId=")
+                && is_safe_id(rest)
+                && !rest.contains('&')
+            {
+                Some(rest.to_string())
+            } else {
+                return Err(invalid("The simulator list query is invalid."));
+            }
+        } else {
+            None
+        };
+        if chat_id.is_none() && !query.is_empty() {
+            return Err(invalid("This endpoint does not accept query parameters."));
+        }
+        if let Some(chat_id) = &chat_id {
+            if !device.has(Capability::ChatRead) {
+                return Err(devices::capability_denied());
+            }
+            let chats = self
+                .deps
+                .chats
+                .as_ref()
+                .ok_or_else(|| HostError::service(ErrorCode::NotFound, "This Aiden chat no longer exists.", 404))?;
+            require_chat_access(chats, chat_id, "chat")?;
+        }
+        if method == "GET" && path == "/simulators" {
+            let (listing, versions) =
+                blocking(move || (relay.list(mobile, chat_id.as_deref()), relay.tool_versions())).await?;
+            let listing = listing.map_err(route_error)?;
+            let value = if listing.sharing {
+                let mut value =
+                    serde_json::to_value(&listing).map_err(|_| HostError::msg("simulator listing failed"))?;
+                // Phones show the helper versions in the viewer's options.
+                if let (true, Some((hub, agent)), Some(fields)) = (mobile, versions, value.as_object_mut()) {
+                    fields.insert("toolVersions".to_owned(), serde_json::json!({ "hub": hub, "agent": agent }));
+                }
+                value
+            } else {
+                serde_json::json!({ "sharing": false, "status": listing.status, "devices": [] })
+            };
+            let value =
+                aiden_json::parse(&value.to_string()).map_err(|_| HostError::msg("simulator listing failed"))?;
+            return self.json(request, 200, &value);
+        }
+        if chat_id.is_some() {
+            return Err(invalid("This endpoint does not accept query parameters."));
+        }
+        if method != "POST" {
+            return Err(not_exist());
+        }
+        if mobile && (path == "/simulators/settings" || path == "/simulators/action") {
+            return Err(HostError::service(
+                ErrorCode::CapabilityDenied,
+                crate::simulators::MOBILE_SIMULATOR_REFUSAL,
+                403,
+            ));
+        }
+        let body = read_json_body(request, 4_096).await?;
+        if !sharing {
+            return Err(HostError::service(ErrorCode::NotFound, "Simulator sharing is off on this Mac.", 404));
+        }
+        let require_device = || -> HostResult<String> {
+            let record = body.as_object().ok_or_else(|| invalid("The simulator request is invalid."))?;
+            if record.len() != 1 {
+                return Err(invalid("The simulator request is invalid."));
+            }
+            let device_id = record.get("deviceId").and_then(Value::as_str);
+            if !device_id.is_some_and(|id| DEVICE_ID_PATTERN.is_match(id)) {
+                return Err(invalid("The simulator request is invalid."));
+            }
+            let device_id = device_id.unwrap_or_default().to_string();
+            if !known.contains(&device_id) {
+                return Err(HostError::service(ErrorCode::NotFound, "That simulator is no longer available.", 404));
+            }
+            Ok(device_id)
+        };
+        let to_wire = |settings: DeviceSettings| -> HostResult<Value> {
+            let text = serde_json::to_string(&settings).map_err(|_| HostError::msg("simulator settings failed"))?;
+            aiden_json::parse(&text).map_err(|_| HostError::msg("simulator settings failed"))
+        };
+        match path {
+            "/simulators/open" => {
+                let device_id = require_device()?;
+                let opened = blocking(move || relay.open_hub(mobile, &device_id)).await?.map_err(route_error)?;
+                let text = serde_json::to_string(&serde_json::json!({ "device": opened }))
+                    .map_err(|_| HostError::msg("simulator open failed"))?;
+                let value = aiden_json::parse(&text).map_err(|_| HostError::msg("simulator open failed"))?;
+                self.json(request, 200, &value)
+            }
+            "/simulators/shutdown" => {
+                let device_id = require_device()?;
+                blocking(move || relay.shutdown_hub(mobile, &device_id)).await?.map_err(route_error)?;
+                let value = aiden_json::json!({ "ok": true });
+                self.json(request, 200, &value)
+            }
+            "/simulators/settings" => {
+                let device_id = require_device()?;
+                let settings = blocking(move || relay.settings_of(&device_id)).await?.map_err(route_error)?;
+                self.json(request, 200, &to_wire(settings)?)
+            }
+            "/simulators/action" => {
+                let serde_body: serde_json::Value = serde_json::from_str(&aiden_json::to_string(&body))
+                    .map_err(|_| invalid("The simulator action is invalid."))?;
+                let mut obj =
+                    serde_body.as_object().cloned().ok_or_else(|| invalid("The simulator action is invalid."))?;
+                obj.insert("hostId".to_string(), serde_json::Value::String(LOCAL_DEVICE_HOST_ID.to_string()));
+                let input = aiden_devices::shared::parse_device_action_input(&serde_json::Value::Object(obj))
+                    .ok_or_else(|| invalid("The simulator action is invalid."))?;
+                if !known.contains(&input.device_id) {
+                    return Err(HostError::service(ErrorCode::NotFound, "That simulator is no longer available.", 404));
+                }
+                let settings = blocking(move || relay.action_of(mobile, input)).await?.map_err(route_error)?;
+                self.json(request, 200, &to_wire(settings)?)
+            }
+            _ => Err(not_exist()),
+        }
+    }
+
     /// The scheduled-task routes (`/scheduled-tasks*`).
     async fn scheduled_tasks(
         &self,
@@ -3082,6 +3593,91 @@ impl Router {
             }
             _ => {
                 ctx.route = RouteLabel::ScheduledTasks;
+                self.authenticate(request, ctx, &[], path).await?;
+                Err(endpoint_unavailable())
+            }
+        }
+    }
+
+    /// The on-device speech routes (`/speech*`).
+    async fn speech(
+        &self,
+        request: &mut Request,
+        ctx: &mut Ctx,
+        query: &str,
+        path: &str,
+        found: &RouteMatch,
+    ) -> HostResult<Reply> {
+        let template = found.spec.template;
+        let method = request.method.clone();
+        let port = || self.extensions.speech.as_ref().ok_or_else(endpoint_unavailable);
+        fn wire<T: serde::Serialize>(val: &T) -> HostResult<Value> {
+            let text = serde_json::to_string(val).map_err(|e| HostError::msg(e.to_string()))?;
+            aiden_json::parse(&text).map_err(|e| HostError::msg(e.to_string()))
+        }
+        let to_serde = |val: &Value| -> serde_json::Value {
+            serde_json::from_str(&aiden_json::to_string(val)).unwrap_or(serde_json::Value::Null)
+        };
+        match (method.as_str(), template) {
+            ("GET", "/speech") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::Speech;
+                self.authenticate(request, ctx, &[Capability::ServerRead], path).await?;
+                let status = port()?.status().await?;
+                self.json(request, 200, &wire(&status)?)
+            }
+            ("PATCH", "/speech") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::Speech;
+                let body = read_json_body(request, crate::speech::AIDEN_REMOTE_SPEECH_SELECT_MAX_BYTES).await?;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], path).await?;
+                let status = port()?.select(&to_serde(&body)).await?;
+                self.json(request, 200, &wire(&status)?)
+            }
+            ("POST", "/speech/models/{modelId}/download") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::Speech;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], path).await?;
+                let model_id = found.param("modelId").unwrap_or_default();
+                let status = port()?.start_download(model_id).await?;
+                self.json(request, 202, &wire(&status)?)
+            }
+            ("DELETE", "/speech/models/{modelId}/download") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::Speech;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], path).await?;
+                let model_id = found.param("modelId").unwrap_or_default();
+                let status = port()?.cancel_download(model_id).await?;
+                self.json(request, 200, &wire(&status)?)
+            }
+            ("DELETE", "/speech/models/{modelId}") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::Speech;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], path).await?;
+                let model_id = found.param("modelId").unwrap_or_default();
+                let status = port()?.delete_model(model_id).await?;
+                self.json(request, 200, &wire(&status)?)
+            }
+            ("POST", "/speech/transcriptions") => {
+                require_no_query(query)?;
+                ctx.route = RouteLabel::Speech;
+                // Reject unpaired peers before buffering the larger bounded speech body, then
+                // re-authenticate through the mutation fence after parsing so a revocation that
+                // races the upload still prevents admission (TS `authenticateCredential` + `authenticate`).
+                let credentials = Credentials {
+                    protocol_version: header_value(request, "aiden-protocol-version"),
+                    authorization: header_value(request, "authorization"),
+                };
+                devices::authenticate(self.deps.devices.as_ref(), &credentials, &[Capability::ChatWrite]).await?;
+                let gzip = crate::speech::speech_request_gzip(header_value(request, "content-encoding"))?;
+                let body =
+                    read_json_body_encoded(request, crate::speech::AIDEN_REMOTE_MAX_SPEECH_REQUEST_BYTES, gzip).await?;
+                self.authenticate(request, ctx, &[Capability::ChatWrite], path).await?;
+                let transcript = port()?.transcribe(&to_serde(&body)).await?;
+                self.json(request, 200, &wire(&transcript)?)
+            }
+            _ => {
+                ctx.route = RouteLabel::Speech;
                 self.authenticate(request, ctx, &[], path).await?;
                 Err(endpoint_unavailable())
             }

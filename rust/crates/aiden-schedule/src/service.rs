@@ -57,6 +57,11 @@ pub trait ScheduleExecutionPort: Send + Sync {
     ) -> Result<ScheduledRun, String>;
     fn cancel(&self, task_id: &str) -> bool;
     fn cancel_all(&self);
+    /// Whether Bot routines can run here. While they can't, the service never arms them: claiming a
+    /// fire nothing can run would spend it (and turn a one-time routine off) for good.
+    fn runs_bot_routines(&self) -> bool {
+        true
+    }
 }
 
 pub trait ScheduleServiceEvents: Send + Sync {
@@ -88,6 +93,31 @@ pub enum IneligibleReason {
     Missing,
     Paused,
     NoTrigger,
+}
+
+/// TS `latestBotOccurrence`: structured Bot recurrences coalesce sleep into their newest due occurrence.
+pub fn latest_bot_occurrence(task: &ScheduledTask, due: i64, now: i64) -> Result<i64, String> {
+    let Some(schedule) = task.routine_schedule.as_ref() else { return Ok(due) };
+    if task.bot_id.is_none() || matches!(schedule, crate::types::BotRoutineSchedule::Once { .. }) || due > now {
+        return Ok(due);
+    }
+    let window_start = due.max(now - 8 * 24 * 60 * 60_000) - 1;
+    let mut next = crate::cron::next_scheduled_run(&task.cron, &task.timezone, window_start)?;
+    let mut latest = due;
+    let mut count = 0;
+    while next <= now && count < 32 {
+        latest = next;
+        let following = crate::cron::next_scheduled_run(&task.cron, &task.timezone, next + 1)?;
+        if following <= next {
+            return Err("This routine's occurrences could not be determined safely.".to_owned());
+        }
+        next = following;
+        count += 1;
+    }
+    if next <= now {
+        return Err("This routine has too many due occurrences.".to_owned());
+    }
+    Ok(latest)
 }
 
 /// A dispatch that did not produce a run.
@@ -523,6 +553,11 @@ impl ScheduleServiceCore {
 
     /// TS `isActive()`: started and switched on.
     pub async fn is_active(&self) -> bool {
+        self.try_is_active()
+    }
+
+    /// TS `isActive()` (synchronous, as TS): what a link or a check asks before it does anything.
+    pub fn try_is_active(&self) -> bool {
         let st = self.st();
         st.started && st.globally_enabled
     }
@@ -812,9 +847,8 @@ impl ScheduleServiceCore {
                 return Ok(());
             }
         }
-        // A trigger task has no cron: its watch or link starts it (`runEvent`). Bot routines are
-        // v0.5 and have no runtime here.
-        if task.trigger.is_some() || task.bot_id.is_some() {
+        // A trigger task has no cron: its watch or link starts it (`runEvent`).
+        if task.trigger.is_some() || (task.bot_id.is_some() && !self.execution.runs_bot_routines()) {
             return Ok(());
         }
         let now = self.store.now_ms();
@@ -1303,7 +1337,7 @@ impl ScheduleServiceCore {
         if let Some(fire) = fire_time
             && chat_fire_too_late(&task, fire, now)
         {
-            let claimed = self.advance_before_run(&task, &current).await?;
+            let claimed = self.advance_before_run(&task, fire, &current, fire).await?;
             if !current() {
                 return Err(DispatchError::Failed(CANCELLED.to_string()));
             }
@@ -1328,7 +1362,13 @@ impl ScheduleServiceCore {
             self.events.broadcast(serde_json::json!({ "taskId": task.id }));
             return Ok(skipped);
         }
-        let claimed = if automatic { self.advance_before_run(&task, &current).await? } else { task.clone() };
+        let occurrence_time =
+            if automatic { latest_bot_occurrence(&task, fire_time.unwrap_or(now), now)? } else { now };
+        let claimed = if automatic {
+            self.advance_before_run(&task, fire_time.unwrap_or(now), &current, occurrence_time).await?
+        } else {
+            task.clone()
+        };
         if !current() {
             return Err(DispatchError::Failed(CANCELLED.to_string()));
         }
@@ -1338,7 +1378,8 @@ impl ScheduleServiceCore {
         }
         slot.execution_started.store(true, Ordering::SeqCst);
         let trigger = match (&options.kind, fire_time) {
-            (DispatchKind::Automatic { .. }, Some(fire_time)) => ScheduledRunTrigger::Automatic { fire_time },
+            // The occurrence the claim recorded, so the run settles that exact pending fire.
+            (DispatchKind::Automatic { .. }, Some(_)) => ScheduledRunTrigger::Automatic { fire_time: occurrence_time },
             (DispatchKind::Event(event), _) => event.clone(),
             _ => ScheduledRunTrigger::Manual {
                 key: options.run_id.clone().unwrap_or_else(|| {
@@ -1355,13 +1396,26 @@ impl ScheduleServiceCore {
         Ok(run)
     }
 
-    /// TS `advanceBeforeRun` for a chat task: the claim moves the task on to its next time
-    /// before it runs, published only while the dispatch is current.
+    /// TS `advanceBeforeRun`: a chat task's claim moves the task on to its next time; a Bot
+    /// routine's claim records the fire and advances the schedule in the same durable write.
     async fn advance_before_run(
         &self,
         task: &ScheduledTask,
+        fire_time: i64,
         is_current: &(dyn Fn() -> bool + Sync),
+        occurrence_time: i64,
     ) -> Result<ScheduledTask, String> {
+        if task.bot_id.is_some() {
+            let next_run_at = if matches!(task.routine_schedule, Some(crate::types::BotRoutineSchedule::Once { .. })) {
+                None
+            } else {
+                Some(crate::cron::next_scheduled_run(&task.cron, &task.timezone, self.store.now_ms() + 1)?)
+            };
+            return self
+                .store
+                .claim_routine_fire_if(&task.id, fire_time, next_run_at, occurrence_time, None, is_current)
+                .await;
+        }
         let next = if task.enabled {
             crate::cron::next_scheduled_run(&task.cron, &task.timezone, self.store.now_ms() + 1).ok()
         } else {

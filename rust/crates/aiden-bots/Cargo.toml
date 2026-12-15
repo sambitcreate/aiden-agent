@@ -1,0 +1,49 @@
+[package]
+name = "aiden-bots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bots core stores and domain services: application/chat/avatar/capability stores, rules, memory, plans, open work, messages, commitments, issues, learning, skills, wake-ups, health, pause, and delivery."
+
+[dependencies]
+aiden-agent-core.workspace = true
+aiden-approvals.workspace = true
+aiden-chat-orchestration.workspace = true
+aiden-chats.workspace = true
+aiden-composio.workspace = true
+aiden-core.workspace = true
+aiden-fs.workspace = true
+aiden-json.workspace = true
+aiden-mcp.workspace = true
+aiden-mcp-oauth.workspace = true
+aiden-pi-ai.workspace = true
+aiden-schedule.workspace = true
+aiden-secrets.workspace = true
+aiden-shared.workspace = true
+aiden-skills.workspace = true
+aiden-subagent-tools.workspace = true
+aiden-subagents.workspace = true
+aiden-tools.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+icu_normalizer.workspace = true
+regex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+aiden-agent-runtime.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

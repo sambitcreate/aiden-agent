@@ -111,6 +111,8 @@ pub struct DraftFirstSend<'a> {
     pub skill: Option<&'a aiden_slash::core::SelectedSkillInvocation>,
     /// NOTE O-browser5a: the draft's grabbed browser elements (`grabbedElements`).
     pub grabbed_elements: &'a [Value],
+    /// Optional message input source (`"voice"` when sent by Aiden Live).
+    pub input_source: Option<&'a str>,
 }
 
 /// The `chats:createWithFirstMessage` envelope the composer sends (`chat-pane.tsx`
@@ -140,6 +142,9 @@ pub fn first_message_envelope(send: &DraftFirstSend<'_>) -> Value {
     envelope.insert("message", Value::Object(message));
     if let Some(skill) = send.skill {
         envelope.insert("skillInvocation", skill.invocation.to_value());
+    }
+    if let Some(input_source) = send.input_source {
+        envelope.insert("inputSource", input_source.into());
     }
     Value::Object(envelope)
 }

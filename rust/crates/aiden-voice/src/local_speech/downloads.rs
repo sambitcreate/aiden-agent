@@ -551,7 +551,8 @@ impl SpeechModelManager {
         self.emit_progress(&spec.id, DownloadPhase::Download, resume_from, spec.bytes);
 
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_recv_body(Some(self.stall_timeout))
+            .timeout_connect(Some(self.stall_timeout))
+            .timeout_recv_response(Some(self.stall_timeout))
             .http_status_as_error(false)
             .build()
             .into();
@@ -595,28 +596,55 @@ impl SpeechModelManager {
         }
 
         let mut reader = resp.into_body().into_reader();
-        let mut buf = [0u8; 32 * 1024];
+        let (chunk_tx, chunk_rx) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(4);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 32 * 1024];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => {
+                        drop(chunk_tx.send(Ok(Vec::new())));
+                        break;
+                    }
+                    Ok(n) => {
+                        if chunk_tx.send(Ok(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        drop(chunk_tx.send(Err(err)));
+                        break;
+                    }
+                }
+            }
+        });
+
+        let mut left = self.stall_timeout;
         loop {
             if cancel_flag.load(Ordering::SeqCst) {
                 return Err("Download cancelled.".to_string());
             }
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let next = offset.saturating_add(n as u64);
+            if left.is_zero() {
+                return Err("Download stalled. Please try again.".to_string());
+            }
+            let step = left.min(Duration::from_millis(50));
+            match chunk_rx.recv_timeout(step) {
+                Ok(Ok(chunk)) if chunk.is_empty() => break,
+                Ok(Ok(chunk)) => {
+                    left = self.stall_timeout;
+                    let next = offset.saturating_add(chunk.len() as u64);
                     if next > spec.bytes {
                         drop(file);
                         drop(fs::remove_file(&part_path));
                         return Err("Downloaded voice model exceeded expected size and may be corrupted.".to_string());
                     }
-                    file.write_all(&buf[..n]).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
+                    file.write_all(&chunk).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
                     offset = next;
                     self.emit_progress(&spec.id, DownloadPhase::Download, offset, spec.bytes);
                     if cancel_flag.load(Ordering::SeqCst) {
                         return Err("Download cancelled.".to_string());
                     }
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     if cancel_flag.load(Ordering::SeqCst) {
                         return Err("Download cancelled.".to_string());
                     }
@@ -627,6 +655,13 @@ impl SpeechModelManager {
                     }
                     return Err(format!("Download interrupted: {err}"));
                 }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    left = left.saturating_sub(step);
+                    if left.is_zero() {
+                        return Err("Download stalled. Please try again.".to_string());
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         file.flush().map_err(|err| disk_failure_message(errno_code_name(&err)))?;
@@ -783,5 +818,83 @@ fn classify_ureq_error(err: &ureq::Error) -> String {
     match err {
         ureq::Error::Timeout(_) => "Download stalled. Please try again.".to_string(),
         other => format!("Download interrupted: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn slow_dripping_download_exceeding_stall_timeout_succeeds() {
+        let chunks: Vec<&[u8]> = vec![b"chunk-01-", b"chunk-02-", b"chunk-03-", b"chunk-04-", b"chunk-05!"];
+        let payload: Vec<u8> = chunks.iter().flat_map(|c| c.iter().copied()).collect();
+        let sha256 = {
+            let mut hasher = Sha256::new();
+            hasher.update(&payload);
+            hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server_chunks: Vec<Vec<u8>> = chunks.into_iter().map(|c| c.to_vec()).collect();
+        let total_len = payload.len();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                drop(stream.read(&mut req_buf));
+                let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n");
+                drop(stream.write_all(header.as_bytes()));
+                drop(stream.flush());
+                let (_pause_tx, pause_rx) = std::sync::mpsc::channel::<()>();
+                for chunk in server_chunks {
+                    let _ = pause_rx.recv_timeout(Duration::from_millis(60)).ok();
+                    drop(stream.write_all(&chunk));
+                    drop(stream.flush());
+                }
+            }
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("aiden-voice-drip-test-{}", ASIDE_SEQ.fetch_add(1, Ordering::Relaxed)));
+        drop(fs::remove_dir_all(&root));
+        let spec = DownloadModelSpec {
+            id: "drip-model".to_string(),
+            name: "Drip Model".to_string(),
+            description: "Test dripping model".to_string(),
+            family: SpeechModelFamily::NemoTransducer,
+            url: format!("http://{addr}/model.bin"),
+            sha256,
+            bytes: payload.len() as u64,
+            format: ArchiveFormat::File,
+            files: vec![("model".to_string(), "model.bin".to_string())],
+            languages: vec!["en".to_string()],
+            capabilities: SpeechCapabilities {
+                auto_detect: false,
+                language_hint: false,
+                translate_to_english: false,
+                max_window_seconds: None,
+            },
+            accuracy: 0.5,
+            speed: 0.5,
+            recommended: false,
+            quant: None,
+            has_host_restriction: false,
+        };
+        let mut opts = SpeechModelManagerOptions::new(root.clone());
+        opts.catalog = Some(vec![spec]);
+        // 5 chunks * 60ms = 300ms total > 150ms stall_timeout, but each gap is < 150ms.
+        opts.stall_timeout = Duration::from_millis(150);
+        let mgr = SpeechModelManager::new(opts);
+
+        mgr.download_model("drip-model").expect("dripping download should succeed past whole-body stall_timeout");
+        let installed = fs::read(root.join("drip-model").join("model.bin")).expect("installed model file");
+        assert_eq!(installed, payload);
+        drop(server.join());
+        drop(fs::remove_dir_all(&root));
     }
 }

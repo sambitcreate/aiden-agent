@@ -60,6 +60,10 @@ pub enum ReplyBody {
     Sse(SseBody),
     /// The host feed's event stream.
     HostFeed(crate::sse::HostFeedBody),
+    /// A piped simulator hub reply (a stream such as MJPEG/AVCC/SSE, or a whole body).
+    SimulatorStream(crate::simulators::SimulatorStreamBody),
+    /// A simulator hub WebSocket upgrade: 101 headers plus the upstream connection to relay.
+    SimulatorUpgrade(crate::simulators::SimulatorUpgrade),
 }
 
 impl std::fmt::Debug for ReplyBody {
@@ -70,6 +74,8 @@ impl std::fmt::Debug for ReplyBody {
             Self::Gzip(bytes) => write!(f, "Gzip({} bytes)", bytes.len()),
             Self::Sse(_) => f.write_str("Sse"),
             Self::HostFeed(_) => f.write_str("HostFeed"),
+            Self::SimulatorStream(_) => f.write_str("SimulatorStream"),
+            Self::SimulatorUpgrade(_) => f.write_str("SimulatorUpgrade"),
         }
     }
 }
@@ -96,7 +102,11 @@ impl Reply {
         match &self.body {
             ReplyBody::Full(bytes) => bytes.clone(),
             ReplyBody::Gzip(bytes) => gunzip(bytes).unwrap_or_default(),
-            ReplyBody::Empty | ReplyBody::Sse(_) | ReplyBody::HostFeed(_) => Vec::new(),
+            ReplyBody::Empty
+            | ReplyBody::Sse(_)
+            | ReplyBody::HostFeed(_)
+            | ReplyBody::SimulatorStream(_)
+            | ReplyBody::SimulatorUpgrade(_) => Vec::new(),
         }
     }
 

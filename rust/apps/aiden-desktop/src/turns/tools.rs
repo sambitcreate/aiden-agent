@@ -167,6 +167,8 @@ pub struct WorkspaceTools {
     pub browser: Option<Arc<aiden_browser::engine::BrowserService>>,
     /// Local workspace HTML/PDF preview file server for browser tools.
     pub browser_files: Option<Arc<aiden_browser::files::BrowserFileService>>,
+    /// The app's Simulators & Devices runtime (agent device tools and the PATH shim).
+    pub devices: Option<Arc<Mutex<aiden_devices::device_runtime::DeviceService>>>,
 }
 
 /// Builds [`WorkspaceTools`] from the desktop [`Services`](crate::app::Services) and [`LaunchEnv`](crate::app::LaunchEnv).
@@ -202,6 +204,7 @@ pub fn workspace_tools(services: &crate::app::Services, env: &crate::app::Launch
             Some(Arc::clone(&services.browser))
         },
         browser_files: Some(Arc::clone(&services.browser_files)),
+        devices: None,
     }
 }
 
@@ -486,6 +489,30 @@ impl WorkspaceTools {
         .unwrap_or_else(|_| closed())
     }
 
+    /// The simulator gate (`canUseDeviceTools`): AIDEN_EXPERIMENTAL_DEVICES, agent access consent,
+    /// an attended desktop owner and workspace access must all hold. Reads the published state, so
+    /// a running simulator install never holds a turn's start.
+    fn device_gate(
+        &self,
+        chat_id: &str,
+        turn: Option<&TurnToolContext<'_>>,
+        permission: Option<&str>,
+    ) -> Option<Arc<aiden_devices::device_runtime::DeviceServiceView>> {
+        let view = aiden_devices::device_runtime::device_service_view(self.devices.as_ref()?);
+        let state = view.state();
+        let meta = self.chats.get_meta(chat_id).ok().flatten();
+        let bot = meta.as_ref().and_then(|m| m.get("botId")).and_then(Value::as_str).is_some();
+        aiden_devices::device_tools::can_use_device_tools(
+            state.host_status != aiden_devices::shared::DeviceHostStatus::Disabled,
+            state.consent.agent_access,
+            permission.unwrap_or("ask"),
+            turn.is_none_or(|t| t.renderer_attended()),
+            false,
+            bot,
+        )
+        .then_some(view)
+    }
+
     fn turn_tools(&self, chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> Vec<Arc<dyn AgentTool>> {
         let folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
         let workspace_id =
@@ -506,6 +533,8 @@ impl WorkspaceTools {
 
         let subagent_workspace_root = (permission.as_deref() != Some("none")).then(|| folder.clone()).flatten();
         let artifact_folder = folder.clone();
+        let save_folder = folder.clone();
+        let device_gate = self.device_gate(chat_id, turn, permission.as_deref());
         let has_folder = folder.is_some();
         let mut specs: Vec<Arc<ToolSpec>> = Vec::new();
         let mut retention: Option<ToolOutputRetention> = None;
@@ -513,6 +542,12 @@ impl WorkspaceTools {
             && permission.as_deref() != Some("none")
         {
             let mut options = CodingToolsOptions::new(self.env.clone(), self.clock.clone());
+            // PATH gets the pinned `agent-device` only when the device gate held as this turn
+            // started, and loses it on the next command once agent access is revoked. The view is
+            // read without the service lock: a simulator install never stalls a command.
+            let shim_view = device_gate.clone();
+            options.path_prefix =
+                Arc::new(move || shim_view.as_ref()?.agent_shim_dir().map(|dir| dir.to_string_lossy().into_owned()));
             // `attachWorkspaceToolOutputs`: ordinary workspace generations with access only.
             retention = workspace_id
                 .as_deref()
@@ -893,6 +928,38 @@ impl WorkspaceTools {
                 }
             }
         }
+        // Simulator agent tools (`createDeviceAgentTools`). The service runs in-process; the tools
+        // run off the async runtime.
+        if let (Some(view), Some(service)) = (device_gate, self.devices.clone()) {
+            let excluded = self.turn_audiences.of(chat_id).excluded_tool_names;
+            let stores = Arc::clone(&self.stores);
+            let workspace_id = workspace_id.clone();
+            let started = workspace_id.as_deref().map(|id| device_workspace_access(local_doc.as_ref(), id));
+            let context = DeviceToolTurn {
+                chat_id: chat_id.to_owned(),
+                supports_images: turn.and_then(|t| t.supports_images).unwrap_or(true),
+                service,
+                view,
+                save_roots: device_save_roots(
+                    save_folder.as_deref(),
+                    permission.as_deref().unwrap_or("ask"),
+                    &self.env,
+                ),
+                clock: Arc::clone(&self.clock),
+                revalidate: Arc::new(move || {
+                    let Some(id) = workspace_id.as_deref() else { return Ok(()) };
+                    let now = device_workspace_access(stores.local.load().ok().as_ref(), id);
+                    if now.is_none()
+                        || now.as_ref().is_some_and(|(permission, _)| permission.as_deref() == Some("none"))
+                        || Some(&now) != started.as_ref()
+                    {
+                        return Err("Workspace access changed. Start a new response to use simulators.".to_owned());
+                    }
+                    Ok(())
+                }),
+            };
+            tools.extend(device_agent_tools(&context).into_iter().filter(|tool| !excluded.contains(tool.name())));
+        }
         if let Some(retention) = retention {
             // `toolNames`: the generation's tools; the reader is appended last and never shadowed.
             retention.allow_tools(tools.iter().map(|tool| tool.name()));
@@ -901,6 +968,315 @@ impl WorkspaceTools {
         }
         tools
     }
+}
+
+/// A workspace's permission and folder: what must not change while a turn uses simulators.
+fn device_workspace_access(local_doc: Option<&Value>, id: &str) -> Option<(Option<String>, Option<String>)> {
+    let workspace = find_workspace_record(local_doc, id)?;
+    let field = |name: &str| workspace.get(name).and_then(Value::as_str).map(str::to_owned);
+    Some((field("permission"), field("folderPath")))
+}
+
+/// Where `device_screenshot` may save: this chat's workspace (when it has access) and Downloads.
+fn device_save_roots(
+    folder: Option<&std::path::Path>,
+    permission: &str,
+    env: &[(String, String)],
+) -> aiden_devices::device_save_path::DeviceSaveRoots {
+    let workspace = (permission != "none").then(|| folder.map(std::path::Path::to_path_buf)).flatten();
+    let home = env.iter().find(|(key, _)| key == "HOME").map(|(_, value)| PathBuf::from(value));
+    let downloads = home.map(|h| h.join("Downloads"));
+    aiden_devices::device_save_path::DeviceSaveRoots { workspace, downloads }
+}
+
+/// The service-backed [`DeviceToolPort`] (`main/handlers/devices.ts` `deviceServiceForAgents`).
+struct DesktopDeviceToolPort {
+    service: Arc<Mutex<aiden_devices::device_runtime::DeviceService>>,
+    view: Arc<aiden_devices::device_runtime::DeviceServiceView>,
+    cancel: aiden_agent_core::CancelSignal,
+}
+
+impl DesktopDeviceToolPort {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, aiden_devices::device_runtime::DeviceService>, String> {
+        self.service.lock().map_err(|_| "The device service is unavailable.".to_string())
+    }
+
+    /// The service, unless this generation was stopped while another device job held it.
+    fn lock_live(&self) -> Result<std::sync::MutexGuard<'_, aiden_devices::device_runtime::DeviceService>, String> {
+        let service = self.lock()?;
+        if self.cancel.is_cancelled() {
+            return Err(aiden_devices::device_tools::DEVICE_TOOL_CANCELLED.to_string());
+        }
+        Ok(service)
+    }
+}
+
+impl aiden_devices::device_tools::DeviceToolPort for DesktopDeviceToolPort {
+    fn refresh_local(&mut self) -> Result<aiden_devices::shared::DeviceServiceState, String> {
+        Ok(self.lock_live()?.refresh_local())
+    }
+
+    fn state(&self) -> aiden_devices::shared::DeviceServiceState {
+        self.view.state()
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    fn open(
+        &mut self,
+        chat_id: &str,
+        host_id: &str,
+        device_id: &str,
+        opened_by: aiden_devices::shared::DeviceSessionOpenedBy,
+    ) -> Result<aiden_devices::shared::DeviceSession, String> {
+        self.lock_live()?.open(chat_id, host_id, device_id, opened_by)
+    }
+
+    fn close(&mut self, chat_id: &str, host_id: &str, device_id: &str, shutdown: bool) -> Result<(), String> {
+        let mut service = self.lock()?;
+        let result = service.close(chat_id, host_id, device_id, shutdown);
+        if result.is_ok() && service.sessions_for_chat(chat_id).is_empty() {
+            service.reveal(chat_id, None);
+        }
+        result
+    }
+
+    fn screenshot(&mut self, host_id: &str, device_id: &str) -> Result<Vec<u8>, String> {
+        self.lock_live()?.screenshot(host_id, device_id)
+    }
+
+    fn agent_target(&mut self, chat_id: &str, host_id: &str, device_id: &str) -> Result<(String, Vec<String>), String> {
+        self.lock_live()?.agent_target(chat_id, host_id, device_id)
+    }
+
+    fn reveal(&mut self, chat_id: &str, host_id: &str, device_id: &str) {
+        if let Ok(mut service) = self.lock() {
+            let target = aiden_devices::device_runtime::DeviceRevealTarget {
+                host_id: host_id.to_string(),
+                device_id: device_id.to_string(),
+            };
+            service.reveal(chat_id, Some(&target));
+        }
+    }
+}
+
+const DEVICE_LIST_DESCRIPTION: &str = "List iOS Simulators and Android Emulators on this Mac and on SSH hosts the user connected, which platforms this Mac can run (with the reason when one cannot), whether each device is booted, and which are already open in this chat's Simulator tab. Call this before device_open when you do not know a device id.";
+const DEVICE_OPEN_DESCRIPTION: &str = "Open an iOS Simulator or Android Emulator for this chat: boots it if needed, starts its live stream, and shows it in the user's Simulator tab so they can watch. Returns the agent-device CLI invocation pinned to the device; drive the device with that CLI afterwards. A booted Android emulator's id becomes its serial.";
+const DEVICE_SCREENSHOT_DESCRIPTION: &str = "Capture the current screen of an open simulator or emulator as a PNG. Use it to see what the user sees; for taps and text use the agent-device CLI. Pass saveTo only when the user wants the screenshot kept as a file.";
+const DEVICE_CLOSE_DESCRIPTION: &str =
+    "Remove a simulator or emulator from this chat's Simulator tab. Pass shutdown=true to also power it off.";
+
+fn device_tool_parameters(name: &str) -> Value {
+    let id_prop = |description: &str| {
+        aiden_json::json!({
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "description": description,
+        })
+    };
+    match name {
+        "device_list" | "device_open" => {
+            let mut props = Object::new();
+            props.insert(
+                "hostId".to_string(),
+                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
+            );
+            if name == "device_open" {
+                props.insert(
+                    "deviceId".to_string(),
+                    id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
+                );
+                props.insert(
+                    "platform".to_string(),
+                    aiden_json::json!({
+                        "type": "string",
+                        "enum": ["ios", "android"],
+                        "description": "ios or android. Needed when deviceId is omitted and both platforms are available.",
+                    }),
+                );
+            }
+            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
+        }
+        "device_screenshot" => {
+            let mut props = Object::new();
+            props.insert(
+                "hostId".to_string(),
+                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
+            );
+            props.insert(
+                "deviceId".to_string(),
+                id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
+            );
+            props.insert(
+                "saveTo".to_string(),
+                aiden_json::json!({
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "Also save the PNG to this path: inside this chat's workspace (a relative path is relative to it) or the user's Downloads folder. A folder gets a dated file name.",
+                }),
+            );
+            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
+        }
+        _ => {
+            let mut props = Object::new();
+            props.insert(
+                "hostId".to_string(),
+                id_prop("Device host from device_list. Defaults to this Mac (\"local\")."),
+            );
+            props.insert(
+                "deviceId".to_string(),
+                id_prop("Simulator UDID or emulator serial (or AVD name while it is off) from device_list."),
+            );
+            props.insert("shutdown".to_string(), aiden_json::json!({ "type": "boolean" }));
+            aiden_json::json!({ "type": "object", "properties": Value::Object(props), "additionalProperties": false })
+        }
+    }
+}
+
+/// What one turn's device tools share (`DeviceToolContext`).
+#[derive(Clone)]
+struct DeviceToolTurn {
+    chat_id: String,
+    supports_images: bool,
+    service: Arc<Mutex<aiden_devices::device_runtime::DeviceService>>,
+    view: Arc<aiden_devices::device_runtime::DeviceServiceView>,
+    save_roots: aiden_devices::device_save_path::DeviceSaveRoots,
+    clock: Arc<dyn Clock>,
+    /// Refuses a call once the workspace this turn started with changed.
+    revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+}
+
+impl DeviceToolTurn {
+    /// One call, on a blocking thread: the device service is synchronous.
+    fn run(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+        cancel: aiden_agent_core::CancelSignal,
+    ) -> Result<aiden_devices::device_tools::DeviceToolOutput, String> {
+        (self.revalidate)()?;
+        let consent = self.view.state().consent;
+        if !consent.streaming {
+            return Err(aiden_devices::device_tools::DEVICE_SUPPORT_OFF.to_string());
+        }
+        if !consent.agent_access {
+            return Err(aiden_devices::device_tools::DEVICE_ACCESS_OFF.to_string());
+        }
+        let mut port =
+            DesktopDeviceToolPort { service: Arc::clone(&self.service), view: Arc::clone(&self.view), cancel };
+        // Only a screenshot for a model without vision needs the chat's private folder.
+        let fallback_dir = if name == "device_screenshot" && !self.supports_images {
+            Some(port.lock_live()?.screenshot_dir(&self.chat_id)?)
+        } else {
+            None
+        };
+        aiden_devices::device_tools::execute_device_tool(
+            &mut port,
+            &self.chat_id,
+            self.supports_images,
+            Some(&self.save_roots),
+            fallback_dir.as_deref(),
+            local_timestamp(self.clock.now_ms()),
+            name,
+            arguments,
+        )
+    }
+}
+
+/// `new Date(ms)` in the person's time zone, for a dated screenshot name.
+pub(crate) fn local_timestamp(now_ms: i64) -> aiden_devices::shared::LocalTimestamp {
+    let zone = aiden_schedule::tz::system_timezone();
+    let offset = aiden_schedule::tz::utc_offset_secs(&zone, now_ms.div_euclid(1000)).unwrap_or(0);
+    aiden_devices::shared::LocalTimestamp::from_epoch_ms(now_ms, i64::from(offset) * 1000)
+}
+
+struct DesktopDeviceAgentTool {
+    name: &'static str,
+    label: &'static str,
+    description: &'static str,
+    parameters: Value,
+    turn: DeviceToolTurn,
+}
+
+#[async_trait::async_trait]
+impl AgentTool for DesktopDeviceAgentTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn label(&self) -> &str {
+        self.label
+    }
+    fn description(&self) -> &str {
+        self.description
+    }
+    fn parameters(&self) -> &Value {
+        &self.parameters
+    }
+
+    async fn execute(
+        &self,
+        _tool_call_id: &str,
+        arguments: Object,
+        cancel: aiden_agent_core::CancelSignal,
+        _updates: aiden_agent_core::ToolUpdates,
+    ) -> Result<aiden_agent_core::AgentToolResult, aiden_agent_core::ToolFailure> {
+        let cancelled = || aiden_agent_core::ToolFailure(aiden_devices::device_tools::DEVICE_TOOL_CANCELLED.to_owned());
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let name = self.name;
+        let turn = self.turn.clone();
+        let call_cancel = cancel.clone();
+        let arguments = serde_json::from_str::<serde_json::Value>(&aiden_json::to_string(&Value::Object(arguments)))
+            .unwrap_or(serde_json::Value::Null);
+        let call = tokio::task::spawn_blocking(move || turn.run(name, &arguments, call_cancel));
+        // Stop answers at once even while another device job holds the service; the call itself
+        // sees the stop between its steps and closes what it opened.
+        let outcome = tokio::select! {
+            outcome = call => outcome,
+            () = cancel.cancelled() => return Err(cancelled()),
+        };
+        match outcome {
+            Ok(Ok(output)) => {
+                let mut content = vec![aiden_pi_ai::Content::text(output.text)];
+                if let Some(data) = output.image_base64 {
+                    content.push(aiden_pi_ai::Content::Image(aiden_pi_ai::ImageContent {
+                        data,
+                        mime_type: "image/png".to_string(),
+                    }));
+                }
+                Ok(aiden_agent_core::AgentToolResult { content, ..aiden_agent_core::AgentToolResult::default() })
+            }
+            Ok(Err(message)) => Err(aiden_agent_core::ToolFailure(message)),
+            Err(error) => Err(aiden_agent_core::ToolFailure(error.to_string())),
+        }
+    }
+}
+
+fn device_agent_tools(turn: &DeviceToolTurn) -> Vec<Arc<dyn AgentTool>> {
+    let definitions: [(&'static str, &'static str, &'static str); 4] = [
+        ("device_list", "List devices", DEVICE_LIST_DESCRIPTION),
+        ("device_open", "Open device", DEVICE_OPEN_DESCRIPTION),
+        ("device_screenshot", "Screenshot device", DEVICE_SCREENSHOT_DESCRIPTION),
+        ("device_close", "Close device", DEVICE_CLOSE_DESCRIPTION),
+    ];
+    definitions
+        .into_iter()
+        .map(|(name, label, description)| {
+            Arc::new(DesktopDeviceAgentTool {
+                name,
+                label,
+                description,
+                parameters: device_tool_parameters(name),
+                turn: turn.clone(),
+            }) as Arc<dyn AgentTool>
+        })
+        .collect()
 }
 
 /// `createAssistantMcpServerTool` (`list_mcp_servers`): the enabled MCP servers' names and exact
@@ -1419,6 +1795,10 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
                 }
             } else if aiden_browser::tools::is_browser_tool_name(tool_name) {
                 browser_approval_summary(workspaces, chat_id, tool_name, args)
+            } else if aiden_devices::device_tools::is_device_tool_name(tool_name) {
+                let device_args = serde_json::from_str::<serde_json::Value>(&aiden_json::to_string(&args_value))
+                    .unwrap_or(serde_json::Value::Null);
+                aiden_devices::device_tools::device_tool_approval_summary(tool_name, &device_args)
             } else {
                 summarize_tool_call(tool_name, &args_value)
             };
@@ -1756,6 +2136,7 @@ mod tests {
             computer_use: None,
             browser: None,
             browser_files: None,
+            devices: None,
         };
 
         let tools = catalog.tools("c1");
@@ -1865,6 +2246,7 @@ mod tests {
             computer_use: None,
             browser: None,
             browser_files: None,
+            devices: None,
         };
         let names = |tools: &[Arc<dyn AgentTool>]| -> Vec<String> {
             tools
@@ -1948,6 +2330,7 @@ mod tests {
             computer_use: None,
             browser: None,
             browser_files: None,
+            devices: None,
         };
 
         let tools = catalog.tools("c1");
@@ -2532,6 +2915,7 @@ mod tests {
             computer_use: None,
             browser: None,
             browser_files: None,
+            devices: None,
         };
         let names = |chat_id: &str| -> Vec<String> {
             catalog.tools(chat_id).iter().map(|tool| tool.name().to_owned()).collect()

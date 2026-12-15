@@ -274,6 +274,8 @@ struct Reply<'a> {
     live: Option<Live<'a>>,
     /// Subagent chips for this reply (reference + live/background snapshots), when enabled.
     subagents: Option<ReplySubagents<'a>>,
+    /// Read Aloud controls for the selected latest assistant response tail.
+    read_aloud: Option<&'a crate::host::ReadAloudUiState>,
 }
 
 struct ReplySubagents<'a> {
@@ -623,7 +625,7 @@ fn reply_view<H: TranscriptHost + 'static>(
     let fork = if streaming { None } else { reply.fork.as_ref() };
     let footer = reply.footer.map(|m| (format!("{row_key}-footer"), m));
     if !reply.content.is_empty() {
-        out.push(bubble::message_actions::<H>(
+        out.push(bubble::message_actions_with_read_aloud::<H>(
             host,
             &actions_key,
             reply.content,
@@ -631,12 +633,24 @@ fn reply_view<H: TranscriptHost + 'static>(
             footer.as_ref().map(|(k, m)| (k.as_str(), *m)),
             fork,
             copied,
+            if running { None } else { reply.read_aloud },
             theme,
             find,
         ));
     } else if fork.is_some() {
         let footer = footer.as_ref().map(|(k, m)| (k.as_str(), *m));
-        out.push(bubble::message_actions::<H>(host, &actions_key, "", false, footer, fork, false, theme, find));
+        out.push(bubble::message_actions_with_read_aloud::<H>(
+            host,
+            &actions_key,
+            "",
+            false,
+            footer,
+            fork,
+            false,
+            None,
+            theme,
+            find,
+        ));
     } else if let Some(footer) = footer.and_then(|(k, m)| bubble::turn_footer_with_find(&k, m, theme, find)) {
         out.push(footer);
     }
@@ -732,6 +746,7 @@ fn settled_row<H: TranscriptHost + 'static>(
                 retain: snap.retain_latest_work_details && index >= plan.latest_exchange_start,
                 live: None,
                 subagents,
+                read_aloud: snap.read_aloud.as_ref().filter(|ra| ra.message_id == message.id),
             };
             row_el = row_el.hover_group().children(reply_view(host, reply, theme, find));
             if let Some(failure) = parse_provider_failure_v1(message.provider_failure.as_ref()) {
@@ -829,6 +844,7 @@ fn live_row<H: TranscriptHost + 'static>(
         live: Some(Live { complete: snap.stream_complete, reduced: host.reduced_motion(), ui: host.transcript_ui() }),
         subagents: (snap.subagents_enabled && !snap.live_subagents.is_empty())
             .then_some(ReplySubagents { reference: None, runs: &snap.live_subagents }),
+        read_aloud: None,
     };
     col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0).hover_group().children(reply_view(host, reply, theme, find))
 }

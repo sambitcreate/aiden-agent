@@ -11,6 +11,10 @@ use aiden_core::{Clock, SystemClock};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::bot_routine::{
+    bot_routine_cron, bot_routine_retry_request_id, is_path_safe_bot_capability_id, parse_bot_routine_date,
+    validate_bot_routine_schedule,
+};
 use crate::cron::{assert_chat_task_cadence, next_scheduled_run};
 use crate::guard::{
     ASSISTANT_SCHEDULE_EXECUTION_PROFILE, ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary,
@@ -20,13 +24,17 @@ use crate::trigger::{
     ScheduledTaskTrigger, ScheduledTaskWatchSource, TASK_CONNECTOR_NEEDS_SOURCE, validate_script_name,
 };
 use crate::types::{
-    ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
+    BotRoutineSchedule, BotRoutineTiming, BotWakeUpMarker, PendingRoutineFire, RoutineRetry, ScheduledRun,
+    ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
 };
-use crate::tz::{system_timezone, validate_timezone};
+use crate::tz::{system_timezone, validate_timezone, year_in_timezone};
 
 const RUNS_PER_TASK: usize = 50;
 const STORED_OUTPUT_LIMIT: usize = 64 * 1024;
 const STORED_ERROR_LIMIT: usize = 4 * 1024;
+
+/// A write-ahead hook run before a Bot routine fire claim is published (`beforePublish`).
+pub type RoutineClaimHook<'a> = &'a (dyn Fn(&ScheduledTask) -> Result<(), String> + Send + Sync);
 
 pub const SCRIPT_REVIEW_REQUIRED: &str = "Review and save this script before enabling the scheduled task.";
 
@@ -76,6 +84,47 @@ fn assert_trigger_shape(
     Ok(())
 }
 
+fn assert_bot_routine_shape(task: &ScheduledTask, schedule: &BotRoutineSchedule) -> Result<(), String> {
+    let bot_id = task.bot_id.as_deref().unwrap_or_default();
+    if !is_path_safe_bot_capability_id(bot_id, 160) {
+        return Err("Invalid routine Bot.".to_owned());
+    }
+    if task.mode != ScheduledTaskMode::Llm
+        || task.workspace_id.is_some()
+        || task.script.is_some()
+        || task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty())
+        || task.mcp_server_bindings.as_ref().is_some_and(|bindings| !bindings.is_empty())
+        || task.execution_profile.is_some()
+        || task.provider_id.is_some()
+        || task.model.is_some()
+        || task.provider_fingerprint.is_some()
+    {
+        return Err("A Bot routine only carries a message for its Bot.".to_owned());
+    }
+    if task.cron != bot_routine_cron(schedule)? {
+        return Err("The routine schedule does not match its timing.".to_owned());
+    }
+    Ok(())
+}
+
+fn is_wake_up_marker(marker: &BotWakeUpMarker) -> bool {
+    marker.set_at >= 0
+}
+
+fn observe_queued_retries(fires: Option<Vec<PendingRoutineFire>>) -> Option<Vec<PendingRoutineFire>> {
+    fires.map(|fires| {
+        fires
+            .into_iter()
+            .map(|mut fire| {
+                if fire.retry.is_some() {
+                    fire.observe_only = Some(true);
+                }
+                fire
+            })
+            .collect()
+    })
+}
+
 fn normalize_input(
     input: &ScheduledTaskInput,
     existing: Option<&ScheduledTask>,
@@ -89,13 +138,36 @@ fn normalize_input(
     let tz_input = input.timezone.as_deref().or_else(|| existing.map(|e| e.timezone.as_str())).unwrap_or("");
     let sys_tz = system_timezone();
     let timezone = validate_timezone(if tz_input.is_empty() { &sys_tz } else { tz_input })?;
+    if let Some(input_bot) = input.bot_id.as_deref()
+        && let Some(existing) = existing
+        && existing.bot_id.as_deref() != Some(input_bot)
+    {
+        return Err("A routine cannot move to another Bot.".to_owned());
+    }
+    let bot_id = existing.and_then(|e| e.bot_id.clone()).or_else(|| input.bot_id.clone());
+    if bot_id.is_none() && input.routine_schedule.is_some() {
+        return Err("Only Bot routines use a routine schedule.".to_owned());
+    }
+    let routine_schedule = if bot_id.is_some() {
+        let raw = input.routine_schedule.clone().or_else(|| existing.and_then(|e| e.routine_schedule.clone()));
+        let Some(raw) = raw else { return Err("Invalid routine schedule.".to_owned()) };
+        Some(validate_bot_routine_schedule(&raw)?)
+    } else {
+        None
+    };
 
     let trigger = match &input.trigger {
         Some(None) => None,
         Some(Some(t)) => Some(stored_trigger(t.clone())),
         None => existing.and_then(|e| e.trigger.clone()),
     };
-    let cron = if trigger.is_some() { String::new() } else { input.cron.trim().to_owned() };
+    let cron = if trigger.is_some() {
+        String::new()
+    } else if let Some(schedule) = &routine_schedule {
+        bot_routine_cron(schedule)?
+    } else {
+        input.cron.trim().to_owned()
+    };
     let enabled = input.enabled.or_else(|| existing.map(|e| e.enabled)).unwrap_or(true);
     let prompt = if mode == ScheduledTaskMode::Llm { clean_optional(input.prompt.as_deref(), 32 * 1024) } else { None };
     let script = if mode == ScheduledTaskMode::Script {
@@ -179,7 +251,7 @@ fn normalize_input(
 
     let perm_for_trigger = if mode == ScheduledTaskMode::Script { ScheduledTaskPermission::Full } else { permission };
     if let Some(t) = &trigger {
-        assert_trigger_shape(t, existing.and_then(|e| e.bot_id.as_deref()), mode, perm_for_trigger)?;
+        assert_trigger_shape(t, bot_id.as_deref(), mode, perm_for_trigger)?;
     }
 
     let trigger_script = match &trigger {
@@ -201,8 +273,16 @@ fn normalize_input(
 
     let next_run_at =
         if enabled && trigger.is_none() { Some(next_scheduled_run(&cron, &timezone, now_ms)?) } else { None };
+    if let Some(BotRoutineSchedule::Once { date, .. }) = &routine_schedule
+        && let Some(next_run_at) = next_run_at
+    {
+        let (year, ..) = parse_bot_routine_date(date)?;
+        if year_in_timezone(next_run_at, &timezone) != Some(year) {
+            return Err("Pick a time in the future for this routine.".to_owned());
+        }
+    }
 
-    let origin_chat_id = if existing.and_then(|e| e.bot_id.as_deref()).is_some() {
+    let origin_chat_id = if bot_id.is_some() {
         None
     } else if let Some(ex) = existing {
         if workspace_id == ex.workspace_id { ex.origin_chat_id.clone() } else { None }
@@ -214,6 +294,40 @@ fn normalize_input(
     }
 
     let chat_id = existing.filter(|ex| workspace_id == ex.workspace_id).and_then(|ex| ex.chat_id.clone());
+    let retired_retries = existing
+        .is_some_and(|ex| !enabled || !ex.enabled || ex.prompt != prompt || ex.cron != cron || ex.timezone != timezone);
+    let pending_routine_fires = if bot_id.is_some() {
+        if retired_retries {
+            observe_queued_retries(existing.and_then(|ex| ex.pending_routine_fires.clone()))
+        } else {
+            existing.and_then(|ex| ex.pending_routine_fires.clone())
+        }
+    } else {
+        None
+    };
+    let enabled_at = if bot_id.is_some() {
+        if existing.is_some_and(|ex| !ex.enabled) && enabled {
+            Some(now_ms)
+        } else {
+            existing.and_then(|ex| ex.enabled_at)
+        }
+    } else {
+        None
+    };
+    let source_proposal_id = if bot_id.is_some() {
+        existing.and_then(|ex| ex.source_proposal_id.clone()).or_else(|| input.source_proposal_id.clone())
+    } else {
+        None
+    };
+    let wake_up = if bot_id.is_some() {
+        let marker = match existing {
+            Some(ex) => ex.wake_up.clone(),
+            None => input.wake_up.clone(),
+        };
+        marker.filter(is_wake_up_marker)
+    } else {
+        None
+    };
     let last_error = existing.and_then(|ex| {
         if (ex.last_error.as_deref() == Some(TASK_CONNECTOR_NEEDS_SOURCE)
             && !matches!(trigger, Some(ScheduledTaskTrigger::Connector { .. })))
@@ -252,12 +366,17 @@ fn normalize_input(
         chat_id,
         origin_chat_id,
         trigger,
-        bot_id: existing.and_then(|e| e.bot_id.clone()),
+        bot_id: bot_id.clone(),
+        routine_schedule: routine_schedule.clone(),
+        pending_routine_fires,
+        enabled_at,
+        source_proposal_id,
+        wake_up,
         notify: input.notify.or_else(|| existing.map(|e| e.notify)).unwrap_or(true),
         last_result: existing.and_then(|e| e.last_result),
         last_error,
         // Turning a chat task back on starts a new count of failed runs.
-        failure_paused_at: if existing.and_then(|e| e.bot_id.as_deref()).is_some() {
+        failure_paused_at: if bot_id.is_some() {
             None
         } else if existing.is_some_and(|e| !e.enabled) && enabled {
             Some(now_ms)
@@ -266,6 +385,12 @@ fn normalize_input(
         },
         created_at: existing.map_or(now_ms, |e| e.created_at),
         updated_at: next_task_revision(now_ms, existing.map(|e| e.updated_at)),
+    })
+    .and_then(|task| {
+        if let Some(schedule) = &routine_schedule {
+            assert_bot_routine_shape(&task, schedule)?;
+        }
+        Ok(task)
     })
 }
 
@@ -949,6 +1074,206 @@ impl ScheduleStore {
         create(claimed).await
     }
 
+    /// `claimRoutineFire`: claim and advance one Bot fire in the same durable task-file write.
+    pub async fn claim_routine_fire(
+        &self,
+        id: &str,
+        fire_time: i64,
+        next_run_at: Option<i64>,
+    ) -> Result<ScheduledTask, String> {
+        self.claim_routine_fire_guarded(id, fire_time, next_run_at, fire_time, None).await
+    }
+
+    /// `claimRoutineFire` with an occurrence time and a write-ahead hook that can refuse the
+    /// claim before publication (`Protected choice could not be saved`).
+    pub async fn claim_routine_fire_guarded(
+        &self,
+        id: &str,
+        fire_time: i64,
+        next_run_at: Option<i64>,
+        occurrence_time: i64,
+        before_publish: Option<RoutineClaimHook<'_>>,
+    ) -> Result<ScheduledTask, String> {
+        self.claim_routine_fire_if(id, fire_time, next_run_at, occurrence_time, before_publish, &always_current).await
+    }
+
+    /// [`Self::claim_routine_fire_guarded`] while `is_current` holds: a pause or an edit that
+    /// lands first keeps the fire unclaimed.
+    pub async fn claim_routine_fire_if(
+        &self,
+        id: &str,
+        fire_time: i64,
+        next_run_at: Option<i64>,
+        occurrence_time: i64,
+        before_publish: Option<RoutineClaimHook<'_>>,
+        is_current: &(dyn Fn() -> bool + Sync),
+    ) -> Result<ScheduledTask, String> {
+        self.update_tasks(
+            |draft, now_ms| {
+                let Some(index) = draft.iter().position(|task| task.id == id) else {
+                    return Err("This routine fire is no longer due.".to_owned());
+                };
+                let existing = draft[index].clone();
+                if existing.bot_id.is_none() || !existing.enabled || existing.next_run_at != Some(fire_time) {
+                    return Err("This routine fire is no longer due.".to_owned());
+                }
+                if occurrence_time < fire_time || occurrence_time < 0 {
+                    return Err("This routine occurrence is invalid.".to_owned());
+                }
+                let mut pending = existing.pending_routine_fires.clone().unwrap_or_default();
+                if pending.len() >= RUNS_PER_TASK {
+                    return Err("This routine has too many unsettled fires.".to_owned());
+                }
+                if let Some(before) = before_publish {
+                    before(&existing)?;
+                }
+                if !is_current() {
+                    return Err("This routine fire is no longer current.".to_owned());
+                }
+                let once = matches!(existing.routine_schedule, Some(BotRoutineSchedule::Once { .. }));
+                pending.push(PendingRoutineFire {
+                    fire_time: occurrence_time,
+                    routine_timing: Some(BotRoutineTiming {
+                        scheduled_for: Some(occurrence_time),
+                        timezone: Some(existing.timezone.clone()),
+                    }),
+                    observe_only: None,
+                    request_id: format!("routine:{id}:{occurrence_time}"),
+                    prompt: existing.prompt.clone().unwrap_or_default(),
+                    name: existing.name.clone(),
+                    retry: None,
+                });
+                let claimed = ScheduledTask {
+                    enabled: if once { false } else { existing.enabled },
+                    next_run_at: if once { None } else { next_run_at },
+                    pending_routine_fires: Some(pending),
+                    updated_at: next_task_revision(now_ms, Some(existing.updated_at)),
+                    ..existing
+                };
+                draft[index] = claimed.clone();
+                Ok(Mutation::Commit(claimed))
+            },
+            is_current,
+        )
+        .await
+    }
+
+    /// `addRoutineRetry`: queue a delayed retry of a failed Bot routine fire as a pending fire
+    /// due at `at`. Returns false when the routine is gone, it is already queued, or the queue is
+    /// full.
+    pub async fn add_routine_retry(
+        &self,
+        id: &str,
+        failed_run_id: &str,
+        attempt: u8,
+        at: i64,
+        verified_tool_free: Option<bool>,
+        routine_timing: Option<BotRoutineTiming>,
+    ) -> Result<bool, String> {
+        self.update_tasks(
+            |draft, now_ms| {
+                let Some(index) = draft.iter().position(|task| task.id == id) else {
+                    return Ok(Mutation::Skip(false));
+                };
+                let existing = draft[index].clone();
+                if existing.bot_id.is_none() {
+                    return Ok(Mutation::Skip(false));
+                }
+                let request_id = bot_routine_retry_request_id(failed_run_id, attempt);
+                let pending = existing.pending_routine_fires.clone().unwrap_or_default();
+                if pending.iter().any(|fire| fire.request_id == request_id) {
+                    return Ok(Mutation::Skip(false));
+                }
+                if pending.len() >= RUNS_PER_TASK {
+                    return Ok(Mutation::Skip(false));
+                }
+                let timing = routine_timing.clone().or_else(|| {
+                    pending
+                        .iter()
+                        .find(|fire| fire.request_id == failed_run_id)
+                        .and_then(|fire| fire.routine_timing.clone())
+                });
+                let mut next = pending;
+                next.push(PendingRoutineFire {
+                    fire_time: at,
+                    routine_timing: timing,
+                    observe_only: None,
+                    request_id,
+                    prompt: existing.prompt.clone().unwrap_or_default(),
+                    name: existing.name.clone(),
+                    retry: Some(RoutineRetry {
+                        failed_run_id: failed_run_id.to_owned(),
+                        attempt,
+                        verified_tool_free: verified_tool_free.filter(|value| *value),
+                    }),
+                });
+                let updated = ScheduledTask {
+                    pending_routine_fires: Some(next),
+                    updated_at: next_task_revision(now_ms, Some(existing.updated_at)),
+                    ..existing
+                };
+                draft[index] = updated;
+                Ok(Mutation::Commit(true))
+            },
+            &always_current,
+        )
+        .await
+    }
+
+    /// `clearRoutineRetries`: drop every queued retry of a routine.
+    pub async fn clear_routine_retries(&self, id: &str) -> Result<(), String> {
+        self.update_tasks(
+            |draft, now_ms| {
+                let Some(task) = draft.iter_mut().find(|task| task.id == id) else {
+                    return Ok(Mutation::Skip(()));
+                };
+                let Some(pending) = task.pending_routine_fires.clone() else {
+                    return Ok(Mutation::Skip(()));
+                };
+                if !pending.iter().any(|fire| fire.retry.is_some()) {
+                    return Ok(Mutation::Skip(()));
+                }
+                let remaining: Vec<PendingRoutineFire> =
+                    pending.into_iter().filter(|fire| fire.retry.is_none()).collect();
+                task.pending_routine_fires = if remaining.is_empty() { None } else { Some(remaining) };
+                task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
+                Ok(Mutation::Commit(()))
+            },
+            &always_current,
+        )
+        .await
+    }
+
+    /// `settleRoutineFire`: drop one settled fire from the pending list.
+    pub async fn settle_routine_fire(&self, id: &str, request_id: &str) -> Result<(), String> {
+        self.update_tasks(
+            |draft, now_ms| {
+                let Some(task) = draft.iter_mut().find(|task| task.id == id) else {
+                    return Ok(Mutation::Skip(()));
+                };
+                let Some(pending) = task.pending_routine_fires.clone() else {
+                    return Ok(Mutation::Skip(()));
+                };
+                if !pending.iter().any(|fire| fire.request_id == request_id) {
+                    return Ok(Mutation::Skip(()));
+                }
+                let remaining: Vec<PendingRoutineFire> =
+                    pending.into_iter().filter(|fire| fire.request_id != request_id).collect();
+                task.pending_routine_fires = if remaining.is_empty() { None } else { Some(remaining) };
+                task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
+                Ok(Mutation::Commit(()))
+            },
+            &always_current,
+        )
+        .await
+    }
+
+    /// `runById`: one recorded run by task and run id.
+    pub async fn run_by_id(&self, task_id: &str, run_id: &str) -> Option<ScheduledRun> {
+        let guard = self.inner.lock().await;
+        guard.runs.iter().rev().find(|run| run.task_id == task_id && run.id == run_id).cloned()
+    }
+
     /// Record a finished run (replacing an earlier record with the same id), trim history to 50
     /// per task, and update `lastRunAt`/`lastResult`/`lastError` (TS `recordRun`).
     pub async fn record_run(&self, run: ScheduledRun) -> Result<ScheduledRun, String> {
@@ -965,6 +1290,19 @@ impl ScheduleStore {
         run.output = run.output.chars().take(STORED_OUTPUT_LIMIT).collect();
         if let Some(err) = &mut run.error {
             *err = err.chars().take(STORED_ERROR_LIMIT).collect();
+        }
+        let valid_reason = run.result == ScheduledRunResult::Skipped
+            && run.skip_reason.as_deref().is_some_and(|reason| {
+                matches!(
+                    reason,
+                    "bot_paused" | "duplicate" | "paused_by_person" | "chat_busy" | "chat_budget" | "too_late"
+                )
+            });
+        if !valid_reason {
+            run.skip_reason = None;
+        }
+        if run.result != ScheduledRunResult::Blocked {
+            run.cancelled = None;
         }
         let stored = run.clone();
         self.update_runs(

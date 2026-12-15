@@ -10,6 +10,8 @@ mod dictation_vocabulary_settings;
 pub mod local_voice_settings;
 mod model_manager_view;
 mod pill_error_notice;
+mod tts_settings;
+mod voice_models;
 mod voice_settings;
 
 use aiden_rune_test::Harness;

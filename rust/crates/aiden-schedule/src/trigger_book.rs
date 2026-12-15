@@ -10,7 +10,7 @@
 //! (`updatedAt` for the core) moves only when the trigger, the prompt or the on/off state changes,
 //! so a run being recorded never retires a change a watch already saw.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -319,12 +319,55 @@ pub struct ScheduledTaskTriggerStore {
     now: NowFn,
     /// One change at a time across the file; every routine shares it.
     queue: tokio::sync::Mutex<()>,
+    /// Link token hashes to task ids, kept from the saved bookkeeping so an unknown token is
+    /// answered without reading the tasks or writing the file.
+    token_index: Mutex<Option<HashMap<String, String>>>,
 }
 
 impl ScheduledTaskTriggerStore {
     /// Build the store over its persistence and the saved tasks.
     pub fn new(persistence: Arc<dyn TriggerBookPersistence>, tasks: Tasks, now: NowFn) -> Self {
-        Self { persistence, tasks, now, queue: tokio::sync::Mutex::new(()) }
+        Self { persistence, tasks, now, queue: tokio::sync::Mutex::new(()), token_index: Mutex::new(None) }
+    }
+
+    /// The task id a link token belongs to, from the in-memory index only (the file is read once,
+    /// read-only, to build it); compared by hash in constant time. Never reads the tasks, never
+    /// writes.
+    pub async fn token_task(&self, token: &str) -> Option<String> {
+        let valid = (20..=100).contains(&token.len())
+            && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        if !valid {
+            return None;
+        }
+        let hash = hash_task_link_token(token);
+        let mut slot = self.token_index.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(index_from(&book_document(&self.persistence.load())));
+        }
+        let mut found = None;
+        if let Some(index) = slot.as_ref() {
+            for (known, task_id) in index {
+                if same_hash(known, &hash) {
+                    found = Some(task_id.clone());
+                }
+            }
+        }
+        found
+    }
+
+    /// The link task a token opens, disabled tasks too. Read-only: the routine is built from the
+    /// saved task and its book as `load()` would reconcile it, without writing.
+    pub async fn find_by_token(&self, token: &str) -> Option<TaskTriggerRoutine> {
+        let id = self.token_task(token).await?;
+        let hash = hash_task_link_token(token);
+        let task = self.tasks.list().await.into_iter().find(|candidate| candidate.id == id)?;
+        if !is_trigger_task(&task) || !matches!(task.trigger, Some(ScheduledTaskTrigger::Webhook { .. })) {
+            return None;
+        }
+        let stored = book_document(&self.persistence.load());
+        let book = reconcile_task_trigger_book(stored.get(&id), &task, self.now_ms());
+        let token_hash = book.token_hash.clone()?;
+        same_hash(&token_hash, &hash).then(|| routine_of(task, &book))
     }
 
     fn now_ms(&self) -> u64 {
@@ -335,6 +378,13 @@ impl ScheduledTaskTriggerStore {
     pub async fn all(&self) -> Vec<TaskTriggerRoutine> {
         let _guard = self.queue.lock().await;
         self.load_locked().await.unwrap_or_default()
+    }
+
+    /// [`Self::all`] with a failed read reported instead of read as "no routines" (a failed read
+    /// is retried later, never taken to mean the event is settled).
+    pub async fn try_all(&self) -> Result<Vec<TaskTriggerRoutine>, String> {
+        let _guard = self.queue.lock().await;
+        self.load_locked().await
     }
 
     /// The routine for one task (`list`).
@@ -384,7 +434,12 @@ impl ScheduledTaskTriggerStore {
         book.token_hash = token_hash;
         book.needs_new_link = false;
         document.insert(task_id.to_owned(), book);
-        self.save_document(&document).is_ok()
+        if self.save_document(&document).is_err() {
+            return false;
+        }
+        let mut slot = self.token_index.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(index_from(&book_document(&self.persistence.load())));
+        true
     }
 
     /// The link's recent calls, newest first, whether it has a link at all and whether it needs a
@@ -413,7 +468,6 @@ impl ScheduledTaskTriggerStore {
         options: AppendLogOptions,
     ) -> Result<(), String> {
         let _guard = self.queue.lock().await;
-        let _routines = self.load_locked().await?;
         let mut document = book_document(&self.persistence.load());
         let Some(mut book) = document.get(task_id).cloned() else { return Ok(()) };
         let keys = book.applied_log_keys.clone();
@@ -468,7 +522,6 @@ impl ScheduledTaskTriggerStore {
     /// One more finished script check, for `AIDEN_CHECK_RUNS` (`countCheckRun`).
     pub async fn count_check_run(&self, task_id: &str) {
         let _guard = self.queue.lock().await;
-        let Ok(_routines) = self.load_locked().await else { return };
         let mut document = book_document(&self.persistence.load());
         let Some(mut book) = document.get(task_id).cloned() else { return };
         book.check_runs = book.check_runs.saturating_add(1);
@@ -520,6 +573,7 @@ impl ScheduledTaskTriggerStore {
                 }
             }
         }
+        *self.token_index.lock().unwrap_or_else(PoisonError::into_inner) = Some(index_from(&next));
         self.save_document(&next).map_err(|error| error.to_string())?;
         for id in released {
             self.tasks.released(&id);
@@ -1077,4 +1131,40 @@ fn parse_book(value: &serde_json::Value) -> Option<TriggerBook> {
 /// `hashTaskLinkToken`: SHA-256 hex (`main/services/scheduled-task-triggers-store.ts`).
 pub fn hash_task_link_token(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn index_from(books: &BookDocument) -> HashMap<String, String> {
+    let mut index = HashMap::new();
+    for (id, book) in books {
+        if let Some(hash) = &book.token_hash {
+            index.insert(hash.clone(), id.clone());
+        }
+    }
+    index
+}
+
+/// `sameHash`: equal SHA-256 hex strings compared in constant time over their bytes.
+fn same_hash(left: &str, right: &str) -> bool {
+    let decode = |text: &str| -> Option<Vec<u8>> {
+        if !valid_hex64(text) {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(32);
+        for pair in bytes.as_chunks::<2>().0 {
+            let high = (pair[0] as char).to_digit(16)?;
+            let low = (pair[1] as char).to_digit(16)?;
+            out.push(u8::try_from(high * 16 + low).ok()?);
+        }
+        Some(out)
+    };
+    let (Some(left), Some(right)) = (decode(left), decode(right)) else { return false };
+    if left.is_empty() || left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(&right) {
+        diff |= a ^ b;
+    }
+    diff == 0
 }

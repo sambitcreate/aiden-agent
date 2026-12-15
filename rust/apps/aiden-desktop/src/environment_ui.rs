@@ -67,6 +67,7 @@ pub const TAB_CONTEXT_KEY: &str = "environment-tab-context";
 pub const TAB_TERMINAL_KEY: &str = "environment-tab-terminal";
 pub const TAB_SUBAGENTS_KEY: &str = "environment-tab-subagents";
 pub const TAB_ARTIFACTS_KEY: &str = "environment-tab-artifacts";
+pub const TAB_DEVICES_KEY: &str = "environment-tab-devices";
 pub const CLOSE_ENV_KEY: &str = "environment-close-btn";
 pub const QV_CARD_ENV_KEY: &str = "qv-card-environment";
 pub const QV_CARD_CHANGES_KEY: &str = "qv-card-changes";
@@ -104,6 +105,7 @@ pub enum EnvironmentTab {
     Terminal,
     Subagents,
     Artifacts,
+    Devices,
 }
 
 impl EnvironmentTab {
@@ -117,6 +119,7 @@ impl EnvironmentTab {
             Self::Terminal => "terminal",
             Self::Subagents => "subagents",
             Self::Artifacts => "artifacts",
+            Self::Devices => "devices",
         }
     }
 
@@ -130,6 +133,8 @@ impl EnvironmentTab {
             Self::Terminal => "Terminal",
             Self::Subagents => "Subagents",
             Self::Artifacts => "Artifacts",
+            // `DEVICE_PICKER_LABEL` / the launcher entry in `workspace-tool-launcher.tsx`.
+            Self::Devices => "Device",
         }
     }
 
@@ -143,6 +148,7 @@ impl EnvironmentTab {
             Self::Terminal => TAB_TERMINAL_KEY,
             Self::Subagents => TAB_SUBAGENTS_KEY,
             Self::Artifacts => TAB_ARTIFACTS_KEY,
+            Self::Devices => TAB_DEVICES_KEY,
         }
     }
 
@@ -156,6 +162,7 @@ impl EnvironmentTab {
             "terminal" => Some(Self::Terminal),
             "subagents" => Some(Self::Subagents),
             "artifacts" => Some(Self::Artifacts),
+            "devices" => Some(Self::Devices),
             _ => None,
         }
     }
@@ -172,7 +179,7 @@ impl EnvironmentTab {
 
     pub const fn to_top_bar(self) -> Option<TopBarToolTab> {
         match self {
-            Self::NewTab | Self::Terminal | Self::Artifacts => None,
+            Self::NewTab | Self::Terminal | Self::Artifacts | Self::Devices => None,
             Self::Files => Some(TopBarToolTab::Files),
             Self::Review => Some(TopBarToolTab::Review),
             Self::Browser => Some(TopBarToolTab::Browser),
@@ -1207,24 +1214,27 @@ impl App {
         if self.environment_ui.git_busy {
             return;
         }
+        if tab == EnvironmentTab::Devices && !environment_tab_available(self, tab) {
+            return;
+        }
         if tab == EnvironmentTab::Terminal {
             self.open_environment_terminal_tab(tx);
             crate::terminal::reveal_in_side_panel(self, tx);
             return;
         }
-        if tab == EnvironmentTab::Artifacts {
+        if matches!(tab, EnvironmentTab::Artifacts | EnvironmentTab::Devices) {
             self.bump_browser_nav_intent();
             self.browser_hide_native_pages();
             self.environment_ui.tools_open = true;
             self.environment_ui.open_tabs.retain(|t| *t != EnvironmentTab::NewTab);
-            if !self.environment_ui.open_tabs.contains(&EnvironmentTab::Artifacts) {
-                self.environment_ui.open_tabs.push(EnvironmentTab::Artifacts);
+            if !self.environment_ui.open_tabs.contains(&tab) {
+                self.environment_ui.open_tabs.push(tab);
             }
-            self.environment_ui.active_tab = EnvironmentTab::Artifacts;
+            self.environment_ui.active_tab = tab;
             self.environment_ui.front_surface = FrontSurface::Tools;
             self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
             self.persist_environment_state();
-            tx.focus(EnvironmentTab::Artifacts.tab_key(), true);
+            tx.focus(tab.tab_key(), true);
             return;
         }
         match tab.to_top_bar() {
@@ -1236,12 +1246,13 @@ impl App {
                 self.browser.launcher_error = None;
                 self.environment_ui.tools_open = true;
                 self.environment_ui.active_tab = EnvironmentTab::NewTab;
-                if self.environment_ui.open_tabs.is_empty() && self.visible_browser_state().tabs.is_empty() {
+                if !self.environment_ui.open_tabs.contains(&EnvironmentTab::NewTab) {
                     self.environment_ui.open_tabs.push(EnvironmentTab::NewTab);
                 }
                 self.environment_ui.front_surface = FrontSurface::Tools;
                 self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
                 self.persist_environment_state();
+                tx.focus(EnvironmentTab::NewTab.tab_key(), true);
             }
         }
     }
@@ -1731,6 +1742,7 @@ fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
     }
     let mut tool_row = row()
         .w_full()
+        .flex_wrap()
         .gap(8.0)
         .child(tool_btn("env-launch-files", "Files", &lucide::FOLDER, EnvironmentTab::Files))
         .child(tool_btn("env-launch-browser", "Browser", &lucide::GLOBE, EnvironmentTab::Browser))
@@ -1739,6 +1751,10 @@ fn launcher_view(s: &App, p: &Pal, t: &Type, reduced: bool) -> El {
     if s.artifacts_tab.launcher_offers_artifacts() {
         tool_row =
             tool_row.child(tool_btn("env-launch-artifacts", "Artifacts", &lucide::LAYERS, EnvironmentTab::Artifacts));
+    }
+    if s.devices.devices_enabled() {
+        tool_row =
+            tool_row.child(tool_btn("env-launch-devices", "Device", &lucide::SMARTPHONE, EnvironmentTab::Devices));
     }
     panel.child(text("Open a tool").font(t.small_strong).color(p.text2)).child(tool_row)
 }
@@ -1759,8 +1775,12 @@ fn environment_tab_available(s: &App, tab: EnvironmentTab) -> bool {
         EnvironmentPanelTab, normalize_environment_panel_tab, parse_environment_panel_tab,
     };
     parse_environment_panel_tab(Some(tab.id())).is_none_or(|panel_tab| {
-        normalize_environment_panel_tab(panel_tab, s.subagents_enabled(), false, EnvironmentPanelTab::Review)
-            == panel_tab
+        normalize_environment_panel_tab(
+            panel_tab,
+            s.subagents_enabled(),
+            s.devices.devices_enabled(),
+            EnvironmentPanelTab::Review,
+        ) == panel_tab
     })
 }
 
@@ -1821,6 +1841,7 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
         strip_keys.push((tab.tab_key().to_owned(), None, Some(tab)));
     }
 
+    let strip_nav = strip_keys.clone();
     for (strip_idx, btab) in visible_browser.tabs.iter().enumerate() {
         let selected =
             active == EnvironmentTab::Browser && visible_browser.active_tab_id.as_deref() == Some(btab.id.as_str());
@@ -1887,6 +1908,8 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
             continue;
         }
         let selected = active == tab;
+        let strip_idx = strip_nav.iter().position(|(_, bid, etab)| bid.is_none() && *etab == Some(tab)).unwrap_or(0);
+        let nav_keys = strip_nav.clone();
         let mut tab_item = row()
             .key(format!("env-tab-wrap-{}", tab.id()))
             .items_center()
@@ -1902,6 +1925,26 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
                     .focus_selected(selected)
                     .focusable(true)
                     .on_press_tx(move |s: &mut App, tx| s.open_environment_tab(tab, tx))
+                    .on_key(move |s: &mut App, ev, tx| {
+                        let target_idx = match ev.key {
+                            Key::Right => Some((strip_idx + 1) % nav_keys.len()),
+                            Key::Left => Some((strip_idx + nav_keys.len() - 1) % nav_keys.len()),
+                            Key::Home => Some(0),
+                            Key::End => Some(nav_keys.len() - 1),
+                            _ => None,
+                        };
+                        let Some(next_i) = target_idx else { return false };
+                        if let Some((key, bid, etab)) = nav_keys.get(next_i) {
+                            if let Some(btid) = bid {
+                                s.browser_select_strip_tab(btid, true, tx);
+                            } else if let Some(et) = etab {
+                                s.open_environment_tab(*et, tx);
+                                tx.focus(key, false);
+                            }
+                            return true;
+                        }
+                        false
+                    })
                     .child(text(tab.label()).font(t.small).color(p.text)),
             );
         if tab != EnvironmentTab::NewTab {
@@ -1998,6 +2041,7 @@ fn tools_surface(s: &App, vw: f32, docked: bool) -> El {
             .children(crate::terminal::side_drawer(s).into_iter().collect::<Vec<_>>()),
         EnvironmentTab::Subagents => crate::subagents_ui::subagents_panel(s),
         EnvironmentTab::Artifacts => crate::artifacts_ui::artifacts_panel(s),
+        EnvironmentTab::Devices => crate::devices::devices_tab_view(s),
     };
 
     let mut content = col()

@@ -322,9 +322,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending",
-    "reason": "Device hosts / Simulator SSH hosts are a v0.5 feature (plan section 10: Bots and media, simulators); the Devices panel does not exist in the Rust app. Not part of the v0.2 memory/diagnostics work."
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/devices/tests/parity/device_host_diagnostics.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "db3dfa8c1f06ba12b83419f19d07745ccec8431b62be6331d0c2b4c359be681d"
+    },
+    "reason": "The component tests assert less than the TS test does: 11 of 22 assertions."
   },
   {
     "ts": "renderer/components/onboarding-bots-step.test.tsx",
@@ -403,8 +410,16 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/settings/tests/parity/bot_computers_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "cd2ef68a9a00548f1cca450fbeff5ad39d1005e4e2536e093f4e97dbabc11251"
+    },
+    "reason": "Partial: 10 of 12 cases hold in the real app. The two base-screen cases (the lent live screen during the permissions step, and its error with Try again) are exercised only by setting UI state in the test: the desktop neither calls base_viewer_grant nor draws the stream, so a person can't allow cua-driver in the app and can only Skip. Also missing: Try again on a failed status read."
   },
   {
     "ts": "renderer/components/settings/chat-check-backs-settings.test.tsx",
@@ -617,16 +632,30 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/features/live/tests/parity/live_chat_access_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "30dd89d2c2a3122b818c5dc12a104f510068ff6a1f11a9a8c9d9dde6260e4cf9"
+    }
   },
   {
     "ts": "renderer/components/settings/live-voice-approval-settings.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/features/live/tests/parity/live_voice_approval_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "aee51d9a6323f15d01dfd725b2a3eb6c0a71560c463e1b33e321e1ef09e386d5"
+    }
   },
   {
     "ts": "renderer/components/settings/local-voice-settings.test.tsx",
@@ -736,16 +765,32 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/devices/tests/parity/simulator_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "65813dc1d224d4240e6d81e3e093d4e107384edb1c28c694031592f75c28fda8"
+    },
+    "reason": "The component tests assert less than the TS test does: 30 of 58 assertions."
   },
   {
     "ts": "renderer/components/settings/simulator-ssh-hosts.test.tsx",
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/devices/tests/parity/simulator_ssh_hosts.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ed309ce8c2047412276cd3ccf7ef15e2d9c7f7bb08c606034f87f1acc69203a2"
+    },
+    "reason": "The component tests assert less than the TS test does: 21 of 40 assertions."
   },
   {
     "ts": "renderer/components/settings/skills-settings.test.tsx",
@@ -866,8 +911,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/features/voice/tests/parity/tts_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "46ac4b576ee4b4adab41c7a132dd7e4208b36953f584f5d515b7fe33b6d04bcb"
+    }
   },
   {
     "ts": "renderer/components/settings/voice-settings.test.tsx",
@@ -1002,8 +1054,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/aiden_live_settings.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "97adeb59e4c66e4fc8c74fd9ae291b1836762332bdebb9479d064b6c59208632"
+    }
   },
   {
     "ts": "renderer/shared/hooks-settings.test.ts",
@@ -1180,8 +1239,15 @@
     "area": "settings",
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/settings_simulator_ssh_hosts.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d0a173fbc41bef4d2b5f200492936cf949341784da5db3ef25328dc72b432f78"
+    }
   },
   {
     "ts": "tests/e2e/workspace-settings.spec.ts",

@@ -4,24 +4,45 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/assistant_live_parse.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "cb3180fe1956323dce9dc3698e92a3d42a6e8778bf118f8962de23473b57f254"
+    }
   },
   {
     "ts": "main/handlers/assistant-live-start.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/assistant_live_handlers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "75f932853193fa0a0b1ba7c63df90e9fb48add245be05d24ec9ab1b50eed73fd"
+    }
   },
   {
     "ts": "main/handlers/assistant-live-status.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/assistant_live_status.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "7b44bbbe3a3e6efafdde816215c9a8f2adb8f67104f44c78aebaa857814de55b"
+    }
   },
   {
     "ts": "main/handlers/assistant-parse.test.ts",
@@ -715,19 +736,7 @@
       "commit": "c72afd766",
       "sha256": "01e59a75d860482dcbe0a8dccb4bd046a33ade9f921fd2f3829ecca2ba022af6"
     },
-    "excludedCases": [
-      {
-        "title": "clicking a Bot routine's notification opens that Bot's chat",
-        "milestone": "v0.5",
-        "reason": "Plan §10 v0.5: Bot computers & routines are v0.5; Bot-specific notification routing defers with Bot routines."
-      },
-      {
-        "title": "a peer-owned routine final preserves run completion without an initial notification or delivery-log read",
-        "milestone": "v0.5",
-        "reason": "Plan §10 v0.5: Bot/peer-owned routine finals defer with Bot computers & routines."
-      }
-    ],
-    "reason": "DS-sched: 8/10 v0.3 cases ported; the 4 real-execution cases now run the real ScheduledTaskExecution (aiden-schedule/src/execution.rs, TS createScheduleExecution): per-task controller, run record, scheduled_task_ran count, notification with its contained delivery warning, schedule:updated broadcast. Reached by the desktop: schedule_runtime::DesktopScheduleExecution delegates every run to it (DesktopRunDelivery over TaskRunChatDelivery, DesktopExecutionSink over ScheduleStore + aiden_analytics + the Notify/Finished UI events)."
+    "reason": "DS-sched + H1-webhooks: all 12 cases ported (the 2 Bot-routine delivery cases in v0.5, over bot_routine.rs); the 4 real-execution cases now run the real ScheduledTaskExecution (aiden-schedule/src/execution.rs, TS createScheduleExecution): per-task controller, run record, scheduled_task_ran count, notification with its contained delivery warning, schedule:updated broadcast. Reached by the desktop: schedule_runtime::DesktopScheduleExecution delegates every run to it (DesktopRunDelivery over TaskRunChatDelivery, DesktopExecutionSink over ScheduleStore + aiden_analytics + the Notify/Finished UI events)."
   },
   {
     "ts": "main/services/schedule-script.test.ts",
@@ -761,14 +770,7 @@
       "commit": "c72afd766",
       "sha256": "c87ee4408880da5ea8f8b9309ec9c9360ae0942a459f2bdb89eb908c3683e3c6"
     },
-    "excludedCases": [
-      {
-        "title": "a Bot routine still catches up a fire days late at startup",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": Bot routines catch-up defers with Bot routines."
-      }
-    ],
-    "reason": "R-sched2 (wave F): all 52 v0.3 cases ported 1:1 (the Bot-routine catch-up case stays v0.5). ScheduleServiceCore was rebuilt on the TS shape: one ScheduledJob per enabled task (ownsJob = isCurrent && started && globallyEnabled && jobs[id] is this job), dispatch reserving the running slot before the task read, the Cron catch (catch_job_error -> recordUnexpectedFailure with the TS messages), the full start() lifecycle (per-task gated read, read-failure quarantine \"Needs attention: …\" refused at publication by isCurrent, catch-up claiming exactly the missed nextRunAt, cancelled-predecessor settle) and ScheduleStore async gates (ScheduleStoreGate after_get/before_list/before_update_runtime/before_tasks_commit/after_tasks_commit/before_runs_commit; a write whose gate held while another write landed re-applies its mutation). The execution records its own runs (TS), so the core no longer double-records. The desktop timer (schedule_runtime.rs drive_timers) fires the core jobs and pumps the catch-up queue; watch events go through core.run_event."
+    "reason": "R-sched2 (wave F): all 52 v0.3 cases ported 1:1 (the Bot-routine catch-up case followed in v0.5, H1-webhooks). ScheduleServiceCore was rebuilt on the TS shape: one ScheduledJob per enabled task (ownsJob = isCurrent && started && globallyEnabled && jobs[id] is this job), dispatch reserving the running slot before the task read, the Cron catch (catch_job_error -> recordUnexpectedFailure with the TS messages), the full start() lifecycle (per-task gated read, read-failure quarantine \"Needs attention: …\" refused at publication by isCurrent, catch-up claiming exactly the missed nextRunAt, cancelled-predecessor settle) and ScheduleStore async gates (ScheduleStoreGate after_get/before_list/before_update_runtime/before_tasks_commit/after_tasks_commit/before_runs_commit; a write whose gate held while another write landed re-applies its mutation). The execution records its own runs (TS), so the core no longer double-records. The desktop timer (schedule_runtime.rs drive_timers) fires the core jobs and pumps the catch-up queue; watch events go through core.run_event."
   },
   {
     "ts": "main/services/schedule-tool.test.ts",
@@ -804,11 +806,6 @@
         "title": "Assistant automation proposals cannot combine project and MCP capabilities",
         "milestone": "later",
         "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
-      },
-      {
-        "title": "a trigger Aiden proposes survives approval unchanged, shows its label on the card and keeps the link from the agent",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": the case proposes a webhook (link) trigger."
       },
       {
         "title": "a watch Aiden proposes can't point at this computer or a private network, and its card shows the whole host",
@@ -876,11 +873,6 @@
         "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
       },
       {
-        "title": "generic automation tools never list or change a Bot's routines",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": Bot routines (also uses the Assistant list tool)."
-      },
-      {
         "title": "schedule_task cannot choose a server switched off for the model",
         "milestone": "later",
         "reason": "Aiden Assistant attended automations (assistant-attended schedule_task / list_scheduled_tasks / edit_automation) are not in plan §10 (integrations.md: \"Not assigned to any planner ... Assistant automations\"; renderer/lib/assistant-dock.test.ts is later). Standard-tool halves of mixed cases are rust-only tests in schedule_tool.rs."
@@ -933,144 +925,7 @@
       "commit": "c72afd766",
       "sha256": "e020f69eb60c67813c6e342eb328cb33072c955a1dc77457434469068f3acd6d"
     },
-    "excludedCases": [
-      {
-        "title": "a busy run's calls are held again in the same write that settles its receipt, so a restart can't deliver them twice",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a drop after the last retry whose write lands and then fails still shows its card once",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a drop card or log line that fails to show is tried again and shown once",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a drop's log line is written once even when new calls push it out of the recent calls before the retry",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a drop's log line whose write lands and then fails is written once when the notice is tried again",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a hold-again write reported failed still runs the call once, without a restart",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a hold-again write that lands and then reports failure leaves exactly one copy of the call",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a hold-again write that never landed still runs the call when another call was held meanwhile",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a link call nested too deeply to read is refused as invalid instead of failing the request",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a link call whose run was skipped for a busy chat runs with the calls that came after it",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a link withholds credentials, passes only the chosen fields, drops repeats and keeps 50 log entries",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a long link batch reaches the run with its heading and every call, inside one bound",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a properly signed sender keeps getting through while bad signatures flood the link, and the flood stops being logged",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a run that fails before it is recorded keeps its call and runs it again later under the same event",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a run that keeps failing before it is recorded backs off and is dropped with a card after 6 retries",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a skipped link batch stays bounded to 20 calls and says how many were dropped",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a skipped run doesn't count toward the day's runs, and held calls dropped at 48 leave a card and a log line",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "a task's link stops at once when it is rotated, and a stopped or paused task's link is unknown",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "an event for a task that was paused or lost its trigger is dropped, not tried again",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "an unknown link token is refused without reading the tasks or writing the file, and a flood of them never blocks a real link",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "bad calls don't use a link's 60 a minute and share one log entry",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "calls held again after every busy run are dropped with a card after 6 retries",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "calls to a known link over its 60 a minute, or to a link whose task is off, never write the file",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "changing a link task to a schedule or removing it releases its secret, and a new signature header asks for a new link",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "link calls inside the gap run once together, 20 at most, saying how many were dropped",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "link webhook 415, 413, 400, and 401 refusals release only their own slot, while disabled 404 retains and 429 stays pre-slot",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      },
-      {
-        "title": "with every remembered log key still pending, a new keyed line is refused rather than forgetting one",
-        "milestone": "v0.5",
-        "reason": "Plan §10 \"| v0.5 Bots and media | Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks. |\": task links (webhooks); the case runs on the link harness."
-      }
-    ],
-    "reason": "DS-trig (wave F): all 11 v0.3 cases ported 1:1 over real production code. New aiden-schedule `trigger_book` = scheduled-task-triggers-store.ts (scheduled-task-triggers.json in the profile: fingerprint/revision with reconcileTaskTriggerBook, seen ids, lastRunAt + the day count, one held event, running receipts replayed at start via findRun, drop notices, applied log keys, watch state incl. connector baseline; file published atomically and allowlisted in aiden-profile) and `connector_trigger` = scheduled-task-connector-trigger.ts (Find sources with 15-minute expiry and single use, takeChoice/forgetChoice, connectorTriggerForSave, saveConnectorTask, taskConnectorAuthority drift/revocation pause, compareImcpWatch). `triggers_runtime` now runs every check and admission over that book (5-minute gap, 48/day, held merge, busy-chat requeue, failure backoff, 3-failure pause) and the desktop drive_watches arms watches and connected-app tasks from the persisted nextCheckAt with the schedule_runtime DesktopBookTasks/DesktopConnectorPorts (iMCP Mail through an already-open connection only; Find sources wired in hosts/scheduled.rs; connector saves in scheduled_handlers.rs). Tests: crates/aiden-schedule/tests/parity/scheduled_task_triggers.rs (21 tests, one /// ts: per case) + desktop e2e apps/aiden-desktop/tests/e2e/scheduled_trigger_book.rs (gap+held change survive relaunch). The 27 link/webhook cases remain excluded to v0.5 with the plan quote."
+    "reason": "DS-trig (wave F): all 11 v0.3 cases ported 1:1 over real production code. New aiden-schedule `trigger_book` = scheduled-task-triggers-store.ts (scheduled-task-triggers.json in the profile: fingerprint/revision with reconcileTaskTriggerBook, seen ids, lastRunAt + the day count, one held event, running receipts replayed at start via findRun, drop notices, applied log keys, watch state incl. connector baseline; file published atomically and allowlisted in aiden-profile) and `connector_trigger` = scheduled-task-connector-trigger.ts (Find sources with 15-minute expiry and single use, takeChoice/forgetChoice, connectorTriggerForSave, saveConnectorTask, taskConnectorAuthority drift/revocation pause, compareImcpWatch). `triggers_runtime` now runs every check and admission over that book (5-minute gap, 48/day, held merge, busy-chat requeue, failure backoff, 3-failure pause) and the desktop drive_watches arms watches and connected-app tasks from the persisted nextCheckAt with the schedule_runtime DesktopBookTasks/DesktopConnectorPorts (iMCP Mail through an already-open connection only; Find sources wired in hosts/scheduled.rs; connector saves in scheduled_handlers.rs). Tests: crates/aiden-schedule/tests/parity/scheduled_task_triggers.rs (21 tests, one /// ts: per case) + desktop e2e apps/aiden-desktop/tests/e2e/scheduled_trigger_book.rs (gap+held change survive relaunch). H1-webhooks (v0.5): the 27 link/webhook cases are ported over link_trigger.rs (admit/deliver, signatures, filters, redaction, batching, drop notices, the call log) and link_listener.rs (the loopback POST /hooks/tasks/<token> listener; the desktop has its own rather than Aiden On The Go's), with desktop e2e apps/aiden-desktop/tests/e2e/scheduled_webhooks.rs through the task details' link panel."
   },
   {
     "ts": "main/services/screenshot-trimming.test.ts",
@@ -1280,24 +1135,46 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/live/tests/parity/live_ribbon.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a95dfc85f6a1000f6dd9748471b228846cc41219f13724d1c9170304c0d59da6"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: the pill, captions, approval, confirm, take-over and all voice-ending cases are real. Not ported, with placeholder tests: the ••• menu and voice list (choices, save order, guard), dragging and edge clamping, the corner pill and composer avoidance, the Live shortcut and Esc, accent redraw, LiveRibbonWave and the LiveOutline glow."
   },
   {
     "ts": "renderer/components/assistant/live-screen-source-picker.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/features/live/tests/parity/live_screen_source_picker.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e61e2847be0d8038e135267a3babdf5a2425c8e69b10c17ab0990af494cc2248"
+    }
   },
   {
     "ts": "renderer/components/assistant/use-assistant-live.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/use_assistant_live.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "48385aaa1ec8aae03aa4ad9bdcbec159cc931c891b1ae36a4439361eec6bdddf"
+    }
   },
   {
     "ts": "renderer/components/chat-find-bar.test.tsx",
@@ -1328,16 +1205,32 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/devices/tests/parity/device_features.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "fcda00d7c59599ab391beaeabea1b9b8db54291ef8d5f9224de4d598c500d487"
+    },
+    "reason": "The desktop panel draws the AX overlay, pinch layer, filtered event log and erase offers; component parity still has 34 of 62 assertions ported."
   },
   {
     "ts": "renderer/components/device-mini-player.test.tsx",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/devices/tests/parity/device_mini_player.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "8a7924f82571829079493d899545c51fd5b73e5ddea8b23d6f4027f7e0a493ef"
+    },
+    "reason": "The floating player now shows the live frame and forwards touches with status Live; dragging, resizing, remembered layout and keyboard moving are missing."
   },
   {
     "ts": "renderer/components/environment-overview.test.tsx",
@@ -1384,8 +1277,16 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/live/tests/parity/live_guard.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "6799ebafdb271d56a791082eaeac646de0572fb730932a9bb64de507539ffd0e"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: Rust has no guard attribute on real elements; the desktop guards a fixed control list (live/app_control.rs) that leaves out every other control. The portal, Bot access card, simulator erase and Confirm-answer cases check guard_attributes() only, not those surfaces."
   },
   {
     "ts": "renderer/components/quick-view-cards.test.tsx",
@@ -1534,128 +1435,256 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/d3_android_fold_scene.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "c713763400cf37a1cc443001b1e8efb8a59c9600e2fd9c38651656b1551cd86c"
+    },
+    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 6 of 12 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-3d/device-3d.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/d3_device_3d.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "54b12e35a84038e68c850b0e00060e6971bcda14298ae2d637c532ddd4e029dd"
+    },
+    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 25 of 86 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-3d/duo-viewer.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/d3_duo_viewer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "174a1d8ecb801eacabd326279b9164920e8a58a5ddac8aea6cc2877432695e82"
+    },
+    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 26 of 82 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-3d/duo.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/d3_duo.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "51f9bf15c2627cd24bac2386ae91d4ff4555fc952ec9be6f519af68f83ee666f"
+    },
+    "reason": "No 3D device view in the Rust app yet (the viewer has no stream to texture), so this module has no production caller. 13 of 42 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-ax.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_ax.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "0c9d8ffdf4177f109dbd23ad2b3bbd51551946a488dad88ccb62e13178dd6bb2"
+    },
+    "reason": "AX frames are drawn over the live screen and hit-tested in the panel; rotation/vertical-screen remapping cases have no caller."
   },
   {
     "ts": "renderer/lib/device-clipboard.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_clipboard.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "65dd0068d8893dff062d762f20af5a3b33a3059fd40ec104f1237be4ff2716df"
+    },
+    "reason": "The live viewer now opens the input socket, but Paste only sets the pasteboard and shows a hint; the Cmd+V HID sequence is not sent yet. 4 thin parity assertions."
   },
   {
     "ts": "renderer/lib/device-controls.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_controls.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "857cdcc2757087c060e97799db89102706cc9d0b7fef317992da002989cc05a8"
+    },
+    "reason": "The tools drawer never loads or changes device settings, so the control state has no production caller beyond its default."
   },
   {
     "ts": "renderer/lib/device-display-rotation.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_display_rotation.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "3febf42ee24cc034ae919b10b24fcc8bb7fbd4977c112e00ceeaf28ba7b01a45"
+    },
+    "reason": "The live MJPEG viewer paints frames but does not rotate/remap input for device orientation."
   },
   {
     "ts": "renderer/lib/device-duo-control.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_duo_control.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "890e55736a6ae1641062ab8cd78b116651e1b7bf5f60e3fac5092358449c97cb"
+    },
+    "reason": "No live viewer in the Rust app yet: nothing reads the hub's MJPEG/AVCC stream or opens its input socket, so this module has no production caller. 20 of 34 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-duo-stream.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_duo_stream.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9b2236d849b19fa8ae4a4eb6c3f440a3922f3dd1dba1cd7b24338d5a7e75d0f9"
+    },
+    "reason": "No live viewer in the Rust app yet: nothing reads the hub's MJPEG/AVCC stream or opens its input socket, so this module has no production caller. 7 of 52 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-event-log.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_event_log.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "efa4985a03c67e7e280217830d26dcf9d502c0152123a50195d58e434ff3e1e5"
+    },
+    "reason": "The panel shows the event snapshot with a text filter; it does not follow the SSE feed or keep a rolling buffer, and 21 of 46 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-fold.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_fold.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "058798317b85c5962f159714931fec71d5263eae8651c94ae51717d6aa06274e"
+    },
+    "reason": "Only the fold reply parser is reached; hinge dragging and stream state have no production caller, and 24 of 39 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-foreground.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_foreground.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "303fa606c2d3c970b70aa4d576f4a2906d65e8c1461e0b1689d879aa1d6f4e74"
+    },
+    "reason": "The live viewer runs but the foreground-app poller has no caller; 5 of 11 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-grant.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_grant.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "96ce8d84d4f1b6b7623eb2201b9d0c7d34873f95ddb02695cb3def7986d68269"
+    },
+    "reason": "The viewer requests a fresh grant per connection from DeviceService; the DeviceGrantCache reuse path is not wired into the viewer."
   },
   {
     "ts": "renderer/lib/device-multitouch.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_multitouch.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "7ebea51ec887b2cc5c01789984dcf3cee4a692dcfe7fcec3168992d377ec2bb9"
+    },
+    "reason": "Option-drag multi-touch now reaches the input socket from the viewer; 12 of 20 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/device-stream.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_stream.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "db9a4facb6362b3f99f5a9574a28a7b224eb4a1715bb368d1e19b962b033be9a"
+    },
+    "reason": "The live viewer paints MJPEG through the proxy and opens the input socket with reconnect; AVCC/WebCodecs, Duo and screen rotation are not wired, and 58 of 134 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/dialog-enter.test.ts",
@@ -1710,64 +1739,123 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_app_control.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "c40fae2e58aa9fbd6979825f744aba2c6ced7673cb409db77a5bb37305db6a6d"
+    }
   },
   {
     "ts": "renderer/lib/live-chat-notes.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_chat_notes.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9943cc945fa7d23961bf923cb254681021eb73d8b5cb112bd2eee9b0cd02fc53"
+    }
   },
   {
     "ts": "renderer/lib/live-open-chat.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_open_chat.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d36e2e0ecb1124c0d169b699ffebcc78be245813b564b0cdbb620bd8ceaa5f17"
+    }
   },
   {
     "ts": "renderer/lib/live-pcm-capture.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_pcm_capture.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2606c24d78aa1338bd1d215ed93b74b7a4429643d55deb8eb42221d0ef68d67e"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop never uses live_pcm_capture: dictation and Live record with rune::Recorder."
   },
   {
     "ts": "renderer/lib/live-session-bus.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_session_bus.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "81c9ac8e13234ebe731908640685abd8226f852635024de636bfb9229d859b20"
+    }
   },
   {
     "ts": "renderer/lib/live-time-stretch.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_time_stretch.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2fd91a673d948c03f7904ff47acd50fff26757a45d60f80dc95c7b070e046bcf"
+    }
   },
   {
     "ts": "renderer/lib/media-recorder-stop.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/media_recorder_stop.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "61b532ea5a10d2da2d8b235ef81c326d4b0b7b2308b839023bb8042f6032aafc"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but only the unused live_pcm_capture calls it; the desktop records with rune::Recorder."
   },
   {
     "ts": "renderer/lib/pcm-recorder.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/pcm_recorder.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "629aa9cefc2417f96b319f316f53d5811a8e7617cb96138eec2e2b1c33bd42d9"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop never uses PcmRecorder: dictation and Live record with rune::Recorder."
   },
   {
     "ts": "renderer/lib/query-client.test.ts",
@@ -1877,16 +1965,30 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/wav_audio.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "5c01c1b735b62d90a6bf96f8536af9b84daefcaa87684ee82e2a00745da3a2ef"
+    }
   },
   {
     "ts": "renderer/main/live-chat-controller.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_chat_controller.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2f48e7b9882aff474707b35d557169659823b3fc70f0c13a0a603e9de7fa9a90"
+    }
   },
   {
     "ts": "renderer/shared/agents-instructions-notice.test.ts",
@@ -1989,16 +2091,30 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/shared_device_features.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "556385cacb56ec7b3b59e77d03797fbfc5f24bc475c3990f9dc56fe7727b8f20"
+    }
   },
   {
     "ts": "renderer/shared/device-ssh-hosts.test.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/shared_device_ssh_hosts.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d4210f82ac0bde00c6e80d29db2e9d04a7cb4d4148da20fc6179cccaaa2d4243"
+    }
   },
   {
     "ts": "renderer/shared/image-dimensions.test.ts",
@@ -2169,40 +2285,79 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/environment_devices_agent.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "61ec592927bf9aaa1787d9d2aca705089545239c4e24d1dc3281250dbe7000ea"
+    },
+    "reason": "The Rust spec covers device tools, PATH pin, screenshot image, Ask approval, revoke and the floating/docked live player, but the UI keeps one generic Device tab instead of a per-device named tab."
   },
   {
     "ts": "tests/e2e/environment-devices-android.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/environment_devices_android.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "3c9bc64153aab22ce7f06cd6e4e777b49e13972173f3670629191d1b1e339af0"
+    },
+    "reason": "The Devices tab now opens and the iOS stream works; the Android H.264 live stream, touch/key gestures, fold UI, emulator settings and adb logs are not implemented."
   },
   {
     "ts": "tests/e2e/environment-devices-features.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/environment_devices_features.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f177297ec217d066c4aa5bbe056014ec94b7154d2702597962e6f2ba9f465069"
+    },
+    "reason": "The Rust spec covers Live MJPEG, save dialog, Option-drag multi-touch, AX overlay/hover, filtered event log and erase/boot offer; the visibilitychange SSE close/resubscribe and Screenshot options menu checks are not modeled."
   },
   {
     "ts": "tests/e2e/environment-devices-stream.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/environment_devices_stream.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a64bf112fe136f05251498b1fd6334efec244a20ee1782bb1daf840ab646c0ce"
+    },
+    "reason": "The Rust spec covers MJPEG painting through the proxy, touches, input reconnect, screenshot, drawer, shutdown cancel, floating live touch and dock/Escape; per-device tab rename/context menu, drag-snap remembered layout and the 3D toggle state are missing."
   },
   {
     "ts": "tests/e2e/environment-devices-tab.spec.ts",
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/environment_devices_tab.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f549bd19cebdc0521c29c381b9d8f8ef87d1e35335ca03032f47757e58023f41"
+    }
   },
   {
     "ts": "tests/e2e/guided-setup.spec.ts",
@@ -2273,8 +2428,15 @@
     "area": "unassigned",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "e2e",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/apps/aiden-desktop/tests/e2e/live_app_control.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e8700e7597ee225de4edba913733720e1e12deadc386a591221903433822cfe3"
+    }
   },
   {
     "ts": "tests/e2e/memory-list.spec.ts",

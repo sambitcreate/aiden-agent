@@ -4,208 +4,393 @@
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/android_device_actions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "35c707843f9f5fea702aa63e27133bb2c814e09903a4ad53f28c316b0e32636b"
+    }
   },
   {
     "ts": "main/services/devices/android-device-features.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/android_device_features.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ca21c347219c355c2173bd5cbd362066d01754ce61a52489bdc7ff619ff64ac9"
+    },
+    "reason": "Erase, recording and paste reach the app through DeviceService, but the ported DeviceFeatures object the tests drive has no caller, and 65 of the TS test's 102 assertions are ported."
   },
   {
     "ts": "main/services/devices/device-actions.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_actions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "25071bf8406bb0bb432de19f0b29e0f074220be40535e48de68359599266f73f"
+    }
   },
   {
     "ts": "main/services/devices/device-feature-actions.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_feature_actions.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "6cc3817e8d71e5e726532b5e59f3c894d2fd524a445efe6e25367102fe1b0559"
+    }
   },
   {
     "ts": "main/services/devices/device-feature-ipc.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_feature_ipc.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f34a0bd389cf7f385bb7e4fac9494210570372f39a9840c6fee68dbf394e061d"
+    },
+    "reason": "The feature IPC dispatcher has no caller: the desktop calls DeviceService directly."
   },
   {
     "ts": "main/services/devices/device-features.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_features.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "bc224e734b9c6f57ba56769c64a5d6876ea628936462760aaec2c2f53aad2a99"
+    },
+    "reason": "The ported DeviceFeatures object the tests drive has no production caller; DeviceService carries its own erase, recording and clipboard paths."
   },
   {
     "ts": "main/services/devices/device-hub-proxy.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_hub_proxy.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "16e45b1bbc7434de171d27e3d3673fbfed0008cad0f13cb2a129c56d0a75d0e4"
+    },
+    "reason": "The desktop live viewer now consumes the loopback proxy (MJPEG and WebSocket input), but the paired-Mac relay is not wired over pinned TLS and a still MJPEG frame is not repeated."
   },
   {
     "ts": "main/services/devices/device-ipc.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_ipc.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "0bd23bb287d82324c33d325424dbbcb3cd91c7207fa747501b7662efd64803a4"
+    },
+    "reason": "The device IPC dispatcher has no caller: the desktop calls DeviceService directly."
   },
   {
     "ts": "main/services/devices/device-recording.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_recording.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "7ea7707363600f6c8b9f3e4f94b72f8b33bfb20d3d2429cd3ca3024880faa21e"
+    }
   },
   {
     "ts": "main/services/devices/device-save-path.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.5",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_save_path.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "3dc161e5e216743d174063f3e33cb205067a0a7ae10931d56a2264fdbcf12e60"
+    }
   },
   {
     "ts": "main/services/devices/device-service-ssh.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_service_ssh.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "4c1deb896470baf48de0eabb99c13f296d537a2d2e39cf6ca9a0981deb4c4e48"
+    }
   },
   {
     "ts": "main/services/devices/device-service.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9b4d11a66e88398c51df661c5c4fdbd27d6a30d4f2ee5f232641687b34524f52"
+    },
+    "reason": "Known differences: \"closing a simulator while it is still opening wins over the open\" and \"closing a paired Mac's simulator while it is still opening wins over the open\" run one after the other, because the Rust service runs one job at a time: a close waits for the open and then removes its session, so the open never returns \"closed while it was opening\". Running the pinned agent-device shim is asserted in device_tools.rs instead of here."
   },
   {
     "ts": "main/services/devices/device-tool-maintenance.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_tool_maintenance.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "8c7cfcdf73c58aee94bee2bae99e24158497869a3510dbb51824fcde21cf1b2d"
+    }
   },
   {
     "ts": "main/services/devices/device-toolchain.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_toolchain.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "1d3d3fb43f463d4de83f8b8967efa26c7976ee72e3c6c29b47ac5f2ef3e452e9"
+    }
   },
   {
     "ts": "main/services/devices/device-tools.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.5",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/device_tools.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a7fb7306537c26227bcd69e832de8bdce2f20a73790f993f500348add65f5b84"
+    }
   },
   {
     "ts": "main/services/devices/feature-flag.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/feature_flag.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "b58a788539325f368786afa8b26239d4836bc513638ebd1904fa748d4bc8f0ae"
+    }
   },
   {
     "ts": "main/services/devices/local-device-host.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/local_device_host.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ad8646f2b96e12bcb3b7c9d36a684e6843af6e39695196f0d704634e834a45b3"
+    },
+    "reason": "About 68 of the TS test's 193 assertions are ported, most of them over LocalDeviceHostState, which production does not use. Hub restart with backoff and quit-time command cancellation are missing from the production host."
   },
   {
     "ts": "main/services/devices/local-ssh-target.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/local_ssh_target.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e93ae32a6b15b4f5e51e29f383f176095cadd7866cac02006a691bea2de7345d"
+    }
   },
   {
     "ts": "main/services/devices/mjpeg-still-frame.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/mjpeg_still_frame.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "daac359918aba46cfbbd2a85ebc555b16ccb25451fac019f2a5b91d457d720f6"
+    },
+    "reason": "The live viewer and proxy stream MJPEG, but the proxy does not yet repeat a still MJPEG frame."
   },
   {
     "ts": "main/services/devices/ssh-device-host.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/ssh_device_host.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "0f5c39d364c3d13af8c769c461873c3c9f33c9f20820c12d85291e32a7b4f654"
+    }
   },
   {
     "ts": "main/services/devices/ssh-device-script.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending",
+    "milestone": "v0.5",
+    "status": "ported",
     "platforms": [
       "macos"
-    ]
+    ],
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/ssh_device_script.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "75e933c6e5d1f7c810a7f40676febb6de90e453eb052bd716f5fcdbf518861bf"
+    }
   },
   {
     "ts": "main/services/devices/ssh-host-store.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/ssh_host_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "76e4e0e8b95b114264d80a263df0b0cb5fd168e771379c7d8849f27a1fe5f1fb"
+    }
   },
   {
     "ts": "main/services/devices/trackpad-scroll-end.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/trackpad_scroll_end.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "5a3d65892c0320e61019557ab769b1d62eef9dd5865525d2b74858a543c4ba2c"
+    },
+    "reason": "The viewer opens the stream/input socket and ViewerScroll forwards a scroll packet, but no wheel handler reaches the trackpad-scroll-end tracker yet."
   },
   {
     "ts": "renderer/components/devices-panel.test.tsx",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/devices/tests/parity/devices_panel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "4f24ed20d8e07ed069780026116224c98a7cf4e0857dea09538161c4b7b8a901"
+    },
+    "reason": "The viewer now paints the live MJPEG screen and touch layer; workspace per-device tabs, Duo controls and full parity (41 of 98 assertions) remain."
   },
   {
     "ts": "renderer/shared/devices.test.ts",
     "area": "devices",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/shared_devices.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "fa1648a1884e52e5333ba2255f846876188e102146f782ab6bbadc6b603b085a"
+    }
   }
 ]

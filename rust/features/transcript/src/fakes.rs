@@ -37,6 +37,8 @@ pub struct FakeHost {
     pub failure_actions: Vec<(String, ProviderFailureAction)>,
     pub switched: usize,
     pub retried: usize,
+    /// Read Aloud presses, in order (`play:<message>`, `pause`, `resume`, `stop`).
+    pub read_aloud_presses: Vec<String>,
     /// Decoded attachment images by id (absent: still decoding).
     pub images: BTreeMap<String, Option<rune::Image>>,
     /// Every attachment the view asked to decode, in order (what the picture loads from).
@@ -155,6 +157,18 @@ impl TranscriptActions for FakeHost {
     }
     fn retry_usage_limit(&mut self, _tx: &mut Tx) {
         self.retried += 1;
+    }
+    fn read_aloud_play(&mut self, message_id: &str, _tx: &mut Tx) {
+        self.read_aloud_presses.push(format!("play:{message_id}"));
+    }
+    fn read_aloud_pause(&mut self, _tx: &mut Tx) {
+        self.read_aloud_presses.push("pause".to_owned());
+    }
+    fn read_aloud_resume(&mut self, _tx: &mut Tx) {
+        self.read_aloud_presses.push("resume".to_owned());
+    }
+    fn read_aloud_stop(&mut self, _tx: &mut Tx) {
+        self.read_aloud_presses.push("stop".to_owned());
     }
     fn send_visual_prompt(&mut self, text: &str, _tx: &mut Tx) {
         self.visual_prompts.push(text.to_owned());

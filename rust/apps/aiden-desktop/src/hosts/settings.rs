@@ -21,13 +21,16 @@ thread_local! {
         registry.register(SettingsPageId::AgentSlider, super::models::agent_slider_page);
         registry.register(SettingsPageId::Limits, limits_page);
         registry.register(SettingsPageId::Memory, memory_page);
-        registry.register(SettingsPageId::VoiceSpeech, super::voice::voice_speech_page);
+        // NOTE Fix-H1-live: Voice & Speech routes the Aiden Live tab to the desktop Live settings page.
+        registry.register(SettingsPageId::VoiceSpeech, crate::live::voice_speech_page_with_live);
         // NOTE R-github: G-sched's page is the real Settings → Scheduled tasks (its "While you're
         // away" switch saves `chatCheckBacks` through `github_pr::chat_check_backs_switched`).
         registry.register(SettingsPageId::ScheduledTasks, super::scheduled::scheduled_tasks_settings_page);
         // NOTE G-sched: register Storage and Connections → Apps using Aiden pages.
         registry.register(SettingsPageId::Storage, super::scheduled::storage_settings_page);
         registry.register(SettingsPageId::Connections, super::scheduled::connections_other_apps_page);
+        // NOTE Fix-H1-devices: Settings -> Simulator page (devices runtime).
+        registry.register(SettingsPageId::Simulator, crate::devices::simulator_settings_page);
         Box::leak(Box::new(registry))
     };
 }
@@ -43,7 +46,9 @@ impl SettingsHost for App {
         aiden_feature_settings::Look::applied(&self.applied, self.applied.reduce_motion)
     }
     fn settings_capabilities(&self) -> SettingsCapabilities {
-        settings_capabilities_for(self.env.platform)
+        let mut caps = settings_capabilities_for(self.env.platform);
+        caps.devices = self.devices.devices_enabled();
+        caps
     }
     fn effective_binding(&self, id: aiden_keymap::CommandId) -> Option<String> {
         self.bindings().get(id).map(str::to_owned)
@@ -294,6 +299,7 @@ impl SettingsHost for App {
         if location.section == aiden_settings_core::SettingsSection::Voice {
             self.voice_ui = super::voice::hydrate_voice_ui(self);
         }
+        crate::tts::track_settings(self);
     }
     fn settings_viewport_height(&self) -> f32 {
         App::viewport(self).1
@@ -1167,6 +1173,49 @@ impl SettingsHost for App {
         self.services.computer_use.form_fill_remove_model()
     }
 
+    fn bot_computers_supported(&self) -> bool {
+        self.services.bot_computers.supported()
+    }
+
+    fn bot_computers_status(&self) -> Option<Result<aiden_bot_computers::shared::BotComputersStatus, String>> {
+        self.services.bot_computers.status_snapshot()
+    }
+
+    fn bot_computers_set_up(&mut self) -> Result<(), String> {
+        self.services.bot_computers.set_up()
+    }
+
+    fn bot_computers_cancel_set_up(&mut self) -> Result<(), String> {
+        self.services.bot_computers.cancel_set_up()
+    }
+
+    fn bot_computers_update_base(&mut self) -> Result<(), String> {
+        self.services.bot_computers.update_base()
+    }
+
+    fn bot_computers_set_up_element_control(&mut self) -> Result<(), String> {
+        self.services.bot_computers.set_up_element_control()
+    }
+
+    fn bot_computers_check_permissions(&mut self) -> Result<(), String> {
+        self.services.bot_computers.check_permissions()
+    }
+
+    fn bot_computers_skip_permissions(&mut self) -> Result<(), String> {
+        self.services.bot_computers.skip_permissions()
+    }
+
+    fn bot_computers_update_settings(
+        &mut self,
+        patch: aiden_bot_computers::shared::BotComputersSettingsPatch,
+    ) -> Result<(), String> {
+        self.services.bot_computers.update_settings(patch)
+    }
+
+    fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
+        self.services.bot_computers.remove_everything()
+    }
+
     fn browser_link_opening(&self) -> Option<&'static str> {
         Some(self.services.browser.defaults().link_opening.as_str())
     }
@@ -1579,8 +1628,13 @@ pub fn settings_capabilities_for(platform: aiden_core::Platform) -> SettingsCapa
             aiden_settings_core::SettingsSection::About,
             aiden_settings_core::SettingsSection::Memory,
             aiden_settings_core::SettingsSection::Voice,
+            aiden_settings_core::SettingsSection::Tts,
+            // NOTE Fix-H1-live: Settings -> Voice & Speech -> Aiden Live.
+            aiden_settings_core::SettingsSection::GeminiLive,
             aiden_settings_core::SettingsSection::ScheduledTasks,
             aiden_settings_core::SettingsSection::ComputerUse,
+            aiden_settings_core::SettingsSection::BotComputers,
+            aiden_settings_core::SettingsSection::Simulator,
             aiden_settings_core::SettingsSection::Storage,
             aiden_settings_core::SettingsSection::OtherApps,
         ]),
@@ -1590,6 +1644,9 @@ pub fn settings_capabilities_for(platform: aiden_core::Platform) -> SettingsCapa
         // ported but its nav stayed hidden.
         hooks: hooks_supported(),
         computer_use: platform == aiden_core::Platform::MacOs,
+        bot_computers: platform == aiden_core::Platform::MacOs,
+        // NOTE Fix-H1-live: Aiden Live ships on macOS and Linux; the kill switch hides it in the controller.
+        gemini_live: Some(true),
         ..SettingsCapabilities::v0_1()
     }
 }

@@ -15,6 +15,12 @@ use aiden_feature_settings::remote_access::{
     RemotePairingBootstrapView, RemotePairingStatusState, RemotePairingStatusView, RemotePairingTransport,
     RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview,
 };
+use aiden_json::Object;
+use aiden_live::live_session_bus::BoxFuture;
+use aiden_live::remote_live_voice::AidenRemoteLiveVoiceService;
+use aiden_live::remote_live_voice_desktop::{
+    DesktopLiveVoiceDeps, SavedGoogleCredential, create_desktop_live_voice_service,
+};
 use aiden_profile::{HostProbe, RealHost, RuntimeProfileId};
 use aiden_remote_crypto::{OsRandom, RandomSource};
 use aiden_remote_host::approved_roots::{AddFolderOptions, ApprovedRootService, ApprovedRootStore};
@@ -165,6 +171,14 @@ pub fn record_remote_request(diagnostics: &RemoteDiagnostics, entry: &RequestLog
     diagnostics.journal.write_event(input.fields(fields));
 }
 
+/// NOTE Fix-H1-live: what the desktop's Live voice relay reads when the Remote server starts.
+#[derive(Clone)]
+struct DesktopLiveVoiceConfig {
+    environment: std::collections::HashMap<String, String>,
+    settings: Arc<dyn Fn() -> BoxFuture<Option<Object>> + Send + Sync>,
+    credential: Arc<dyn Fn() -> BoxFuture<SavedGoogleCredential> + Send + Sync>,
+}
+
 /// Lazily initialized desktop Remote Access host.
 pub struct DesktopRemoteHost {
     config: DesktopRemoteConfig,
@@ -183,6 +197,11 @@ pub struct DesktopRemoteHost {
     /// MCP server's tools (TS `remoteWorkspaceApi`), and the MCP host stopped on quit.
     mcp_api: Mutex<Option<aiden_remote_server::access::WorkspaceApiBuilder>>,
     mcp_host: Mutex<Option<Arc<aiden_mcp_server::AidenMcpHost>>>,
+    /// NOTE Fix-H1-live: the phone Live voice relay configuration and active relay.
+    live_voice_config: Mutex<Option<DesktopLiveVoiceConfig>>,
+    live_voice: Mutex<Option<Arc<AidenRemoteLiveVoiceService>>>,
+    /// NOTE Review-H1-speech-2: the paired-phone `/speech*` service.
+    speech: Mutex<Option<Arc<aiden_remote_server::speech::AidenRemoteSpeechServiceCore>>>,
 }
 
 /// NOTE R-sched-B: what the MCP server needs from the Remote runtime (`createRuntime`'s `state`,
@@ -213,7 +232,40 @@ impl DesktopRemoteHost {
             runtime_cell: Arc::new(Mutex::new(None)),
             mcp_api: Mutex::new(None),
             mcp_host: Mutex::new(None),
+            live_voice_config: Mutex::new(None),
+            live_voice: Mutex::new(None),
+            speech: Mutex::new(None),
         }
+    }
+
+    /// NOTE Fix-H1-live: supplies the settings/credential readers and launch environment the
+    /// phone Live voice relay (`/live*`, revision 72) uses when the Remote server starts.
+    pub fn configure_live_voice(
+        &self,
+        environment: std::collections::HashMap<String, String>,
+        settings: Arc<dyn Fn() -> BoxFuture<Option<Object>> + Send + Sync>,
+        credential: Arc<dyn Fn() -> BoxFuture<SavedGoogleCredential> + Send + Sync>,
+    ) {
+        *self.live_voice_config.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(DesktopLiveVoiceConfig { environment, settings, credential });
+    }
+
+    /// NOTE Review-H1-speech-2: supplies the paired-phone `/speech*` service mounted when the
+    /// Remote server starts.
+    pub fn configure_speech(&self, speech: Arc<aiden_remote_server::speech::AidenRemoteSpeechServiceCore>) {
+        *self.speech.lock().unwrap_or_else(PoisonError::into_inner) = Some(speech);
+    }
+
+    /// `recheckPhoneLiveVoiceCalls`: ends calls the computer can no longer hold.
+    pub fn recheck_live_voice(&self) {
+        let relay = self.live_voice.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let Some(relay) = relay else { return };
+        let spawned = std::thread::Builder::new().name("aiden-live-recheck".to_owned()).spawn(move || {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                runtime.block_on(relay.recheck_availability());
+            }
+        });
+        drop(spawned);
     }
 
     /// NOTE R-sched-B: the state registry, workspace API and runtime the MCP server shares with
@@ -426,6 +478,9 @@ impl DesktopRemoteHost {
             let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             guard.as_ref().map(|init| Arc::clone(&init.service))
         };
+        if let Some(relay) = self.live_voice.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            relay.close();
+        }
         if let Some(service) = service {
             runtime.block_on(service.stop_and_settle());
         }
@@ -554,6 +609,10 @@ impl DesktopRemoteHost {
         match api {
             Some(api) => runtime.block_on(api.revoke_device(&init.registry, device_id)).map(drop)?,
             None => runtime.block_on(init.registry.revoke_device(device_id)).map(drop).map_err(|e| e.to_string())?,
+        }
+        // NOTE Fix-H1-live: an unpaired phone's Live call ends with its pairing.
+        if let Some(relay) = self.live_voice.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            relay.revoke_device(device_id);
         }
         Ok(self.refresh_cached(runtime))
     }
@@ -856,6 +915,20 @@ impl DesktopRemoteHost {
                 )),
                 None,
             )));
+        // NOTE Fix-H1-live: Revision 72 phone Live voice calls over the computer's own key.
+        if let Some(config) = self.live_voice_config.lock().unwrap_or_else(PoisonError::into_inner).clone()
+            && let Some(relay) = create_desktop_live_voice_service(DesktopLiveVoiceDeps {
+                environment: config.environment,
+                settings: config.settings,
+                credential: config.credential,
+                connector: None,
+            })
+        {
+            let relay = Arc::new(relay);
+            extensions.live_voice = Some(Arc::clone(&relay));
+            *self.live_voice.lock().unwrap_or_else(PoisonError::into_inner) = Some(relay);
+        }
+        extensions.speech = self.speech.lock().unwrap_or_else(PoisonError::into_inner).clone();
         service.set_router_extensions(extensions);
         // System notifications for connection requests: the same title/body the Electron app
         // shows, delivered through the platform backend.

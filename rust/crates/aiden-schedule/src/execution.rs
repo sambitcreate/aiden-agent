@@ -41,6 +41,8 @@ pub trait ScheduleExecutionSink: Send + Sync {
     fn notify(&self, task: &ScheduledTask, body: &str, chat_id: Option<&str>);
     /// TS `logger.warn("schedule", ...)`.
     fn warn(&self, message: &str);
+    /// `settleRoutineFire`: drop a settled Bot routine fire receipt (no-op for chat tasks).
+    async fn settle_routine_fire(&self, _task_id: &str, _request_id: &str) {}
     /// TS `reportScheduledTaskRan`: one `scheduled_task_ran` per counted run.
     fn report_scheduled_task_ran(&self, trigger: &str, result: &str);
     fn now_ms(&self) -> i64;
@@ -72,6 +74,8 @@ pub struct ScheduledTaskExecution {
     delivery: Arc<dyn ScheduleRunDelivery>,
     sink: Arc<dyn ScheduleExecutionSink>,
     run_id_source: Arc<dyn Fn() -> String + Send + Sync>,
+    /// The Bot session and delivery ports Bot routine runs use (`createBotRoutineExecutor`).
+    bot_host: std::sync::Mutex<Option<Arc<dyn crate::bot_routine::BotRoutineHost>>>,
 }
 
 impl ScheduledTaskExecution {
@@ -80,7 +84,24 @@ impl ScheduledTaskExecution {
         sink: Arc<dyn ScheduleExecutionSink>,
         run_id_source: Arc<dyn Fn() -> String + Send + Sync>,
     ) -> Self {
-        Self { cancels: std::sync::Mutex::new(HashMap::new()), delivery, sink, run_id_source }
+        Self {
+            cancels: std::sync::Mutex::new(HashMap::new()),
+            delivery,
+            sink,
+            run_id_source,
+            bot_host: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Installs the Bot session and delivery ports Bot routine runs use (the Bot surfaces wire
+    /// this once the Bot runtime is open).
+    pub fn set_bot_routine_host(&self, host: Arc<dyn crate::bot_routine::BotRoutineHost>) {
+        *Self::lock(&self.bot_host) = Some(host);
+    }
+
+    /// Whether a Bot host is installed, so Bot routines can run.
+    pub fn has_bot_routine_host(&self) -> bool {
+        Self::lock(&self.bot_host).is_some()
     }
 
     fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -118,6 +139,28 @@ impl ScheduledTaskExecution {
         }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         Self::lock(&self.cancels).insert(task.id.clone(), cancel_tx);
+        if task.bot_id.is_some() {
+            let host = Self::lock(&self.bot_host).clone();
+            let outcome = match host {
+                Some(host) => {
+                    crate::bot_routine::run_bot_routine(
+                        host,
+                        self.sink.as_ref(),
+                        task.clone(),
+                        crate::bot_routine::BotRoutineRunOptions {
+                            run_id: options.run_id.clone(),
+                            fallback_run_id: (self.run_id_source)(),
+                            trigger: options.trigger.clone(),
+                            cancel: Some(cancel_rx),
+                        },
+                    )
+                    .await
+                }
+                None => Err("Bot routines are not available here.".to_owned()),
+            };
+            Self::lock(&self.cancels).remove(&task.id);
+            return outcome;
+        }
         let started_at = self.sink.now_ms();
         let run_id = options.run_id.clone().unwrap_or_else(|| (self.run_id_source)());
         let trigger = options.trigger.clone();

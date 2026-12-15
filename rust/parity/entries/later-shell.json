@@ -350,16 +350,32 @@
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_mini_player_layout.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "6a70f499b2aa33627898417ca527904a47f0e695768a7cad468fb631fdf1319e"
+    },
+    "reason": "The mini-player is not draggable or resizable yet, so this layout module has no production caller."
   },
   {
     "ts": "renderer/lib/device-tabs.test.ts",
     "area": "shell",
     "spec": "docs/plans/rust-rune-port/shell.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-devices/tests/parity/lib_device_tabs.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "fcd6e8898931d0ddec1e725989740874432018cba7a8ea02be4f928269e8d444"
+    },
+    "reason": "The Devices tab has no per-device tabs, so this module has no production caller; 16 of 49 TS assertions are ported."
   },
   {
     "ts": "renderer/lib/environment-panel-layout.test.ts",

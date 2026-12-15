@@ -8,6 +8,8 @@ pub mod app;
 pub mod app_controls;
 // NOTE G-agent: workspace artifacts store/runner/handlers/tool and Environment panel Artifacts tab.
 pub mod artifacts_ui;
+// NOTE H1-bot-computers: desktop Bot computers host/control/sessions/viewer wiring (Plan §10).
+pub mod bot_computers;
 pub mod browser;
 pub mod browser_annotate;
 pub mod browser_favicons;
@@ -28,6 +30,7 @@ pub mod commands;
 pub mod computer_use;
 pub mod core;
 pub mod credential_snapshot;
+pub mod devices;
 pub mod diagnostics;
 pub mod dictation;
 // NOTE R-voice2: Linux dictation paste's OS boundary (`dictation-paste-linux.ts`).
@@ -48,6 +51,8 @@ pub mod keep_awake;
 pub mod launch;
 pub mod limits_settings;
 pub mod links;
+// NOTE H1-live: Live voice desktop wiring (plan §10 v0.5).
+pub mod live;
 pub mod menu;
 pub mod notice_delivery;
 pub mod notifications;
@@ -70,6 +75,7 @@ pub mod remote_schedules;
 pub mod remote_workspaces;
 pub mod scenes;
 pub mod schedule_runtime;
+pub mod scheduled;
 pub mod scheduled_handlers;
 pub mod shell_wiring;
 pub mod startup_artifacts;
@@ -88,6 +94,7 @@ pub mod subagent_tools;
 pub mod subagent_transcript_reads;
 pub mod subagents_ui;
 pub mod terminal;
+pub mod tts;
 pub mod turn_audience;
 pub mod turns;
 pub use turns::generation;
@@ -116,6 +123,9 @@ fn setup(s: &mut App, waker: rune::Waker) {
 
 /// `AppSpec::on_key`: modifier holds reveal chat shortcuts, then keymap and type-to-focus.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if tx.focused().is_none() {
+        crate::live::user_key(s, ev, false);
+    }
     if matches!(ev.key, rune::Key::Modifier { .. }) {
         aiden_shell::sidebar::modifiers_changed(s, ev.mods, tx);
         return false;

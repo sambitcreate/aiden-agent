@@ -8,7 +8,7 @@
 //! when one arrives inside the gap. A connected-app check goes through
 //! [`crate::connector_trigger`]; it never connects, signs in or reconnects anything.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,15 +18,19 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::connector_trigger::{ConnectorCheckOutcome, ConnectorWatchBaseline, TaskConnectorSource};
+use crate::link_trigger::{
+    LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, merge_link_batches,
+    signature_matches,
+};
 use crate::script::{BoundScriptRunOptions, run_bound_scheduled_script, run_scheduled_script};
 use crate::trigger::{
     ScheduledTaskLinkFilter, ScheduledTaskTrigger, ScheduledTaskWatchSource, TRIGGER_MIN_GAP_MS, TRIGGER_PER_DAY_LIMIT,
     is_private_watch_address,
 };
 use crate::trigger_book::{
-    DayCount, EventReceipt, Mutation, SCHEDULED_TASK_TRIGGERS_FILE, ScheduledTaskTriggerStore,
-    TASK_TRIGGER_PAYLOAD_CHARS, TriggerBookPersistence, TriggerBookTasks, WATCH_SNAPSHOT_CHARS, WatchState,
-    is_trigger_task,
+    AppendLogOptions, DayCount, EventReceipt, Mutation, SCHEDULED_TASK_TRIGGERS_FILE, ScheduledTaskTriggerStore,
+    TASK_TRIGGER_PAYLOAD_CHARS, TaskLinkLogEntry, TriggerBookPersistence, TriggerBookTasks, WATCH_SNAPSHOT_CHARS,
+    WatchState, is_trigger_task,
 };
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledTask};
 
@@ -35,8 +39,7 @@ pub use crate::trigger_book::{MemoryTriggerBookPersistence, hash_task_link_token
 pub const MAX_CONCURRENT_TRIGGER_RUNS: usize = 4;
 pub const WATCH_FAILURES_BEFORE_PAUSE: u32 = 3;
 pub const WATCH_STATE_MAX_BYTES: usize = 8 * 1024;
-pub const REFUSED_LINK_CALLS_PER_MINUTE: usize = 30;
-pub const UNKNOWN_LINK_CALLS_PER_MINUTE: usize = 60;
+pub use crate::link_trigger::{REFUSED_LINK_CALLS_PER_MINUTE, UNKNOWN_LINK_CALLS_PER_MINUTE};
 /// Times a run that delivered nothing is held again before its payload is dropped.
 pub const TASK_TRIGGER_RETRIES: u32 = 6;
 /// The first wait before a failed run is tried again; it doubles with each retry.
@@ -48,74 +51,19 @@ pub const CHAT_BUDGET_RETRY_MS: u64 = 60 * 60_000;
 const DIFF_CHARS: usize = 2_400;
 /// Lines of context each diff hunk keeps.
 const DIFF_CONTEXT_LINES: usize = 2;
+/// A link's log changes at most this often reach the task list.
+const LOG_BROADCAST_MS: u64 = 2_000;
 /// Above this many old×new lines in the changed middle, list removed then added lines.
 const DIFF_CELLS: usize = 250_000;
 
 /// Pure-Rust HMAC-SHA256 for webhook signature verification (`sha256=<hex>`).
 pub fn verify_webhook_hmac_sha256(secret: &str, body: &[u8], header: &str) -> bool {
-    let provided_hex = header.strip_prefix("sha256=").unwrap_or(header).trim();
-    let expected = hmac_sha256(secret.as_bytes(), body);
-    let expected_hex: String = expected.iter().map(|b| format!("{b:02x}")).collect();
-    if provided_hex.len() != expected_hex.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (a, b) in provided_hex.bytes().zip(expected_hex.bytes()) {
-        diff |= a ^ b;
-    }
-    diff == 0
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK: usize = 64;
-    let mut k_pad = [0u8; BLOCK];
-    if key.len() > BLOCK {
-        let digest = Sha256::digest(key);
-        k_pad[..32].copy_from_slice(&digest);
-    } else {
-        k_pad[..key.len()].copy_from_slice(key);
-    }
-    let mut i_key_pad = [0x36u8; BLOCK];
-    let mut o_key_pad = [0x5cu8; BLOCK];
-    for i in 0..BLOCK {
-        i_key_pad[i] ^= k_pad[i];
-        o_key_pad[i] ^= k_pad[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(i_key_pad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(o_key_pad);
-    outer.update(inner_hash);
-    let out = outer.finalize();
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&out);
-    arr
+    signature_matches(secret, body, Some(header))
 }
 
 /// Evaluate whether a JSON webhook payload matches all configured link filters.
 pub fn webhook_matches_filters(payload: &serde_json::Value, filters: &[ScheduledTaskLinkFilter]) -> bool {
-    for filter in filters {
-        let mut cursor = payload;
-        for segment in filter.path.split('.') {
-            match cursor.get(segment) {
-                Some(next) => cursor = next,
-                None => return false,
-            }
-        }
-        let actual = match cursor {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Number(n) => n.to_string(),
-            serde_json::Value::Bool(b) => b.to_string(),
-            _ => return false,
-        };
-        if actual != filter.equals {
-            return false;
-        }
-    }
-    true
+    crate::link_trigger::link_filters_match(payload, filters)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +150,20 @@ pub trait TriggerRuntimeDeps: Send + Sync {
     fn time_zone(&self) -> String {
         crate::tz::system_timezone()
     }
+    /// A link's signing secret (`aiden-internal:task-hook:<taskId>`), when it has one.
+    async fn link_secret(&self, task_id: &str) -> Option<String> {
+        let _ = task_id;
+        None
+    }
+    /// A check's result or a call's log changed, so the task's row may show something new
+    /// (`changed(taskId)`).
+    fn changed(&self, task_id: &str) {
+        let _ = task_id;
+    }
+    /// A trigger step did not finish (`onError(error)`).
+    fn on_error(&self, message: &str) {
+        let _ = message;
+    }
     /// `setTimer(fn, ms)`: runs `run` once after `ms`.
     fn set_timer(&self, run: Box<dyn FnOnce() + Send>, ms: u64) {
         tokio::spawn(async move {
@@ -234,10 +196,12 @@ fn base36(mut value: u64) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// `combineHeld` for a watch: the newest change first, then the earlier one not yet delivered,
-/// cut at the payload bound.
-fn combine_held(older: &str, newer: Option<&str>) -> String {
+/// `combineHeld`: two undelivered payloads as one. A link's calls join one batch (20 at most,
+/// saying how many were dropped); a watch's newest change comes first, then the earlier one, and
+/// the end is cut at the payload bound.
+fn combine_held(link: bool, older: &str, newer: Option<&str>) -> String {
     let combined = match newer {
+        Some(newer) if link => merge_link_batches(older, newer, TASK_TRIGGER_PAYLOAD_CHARS),
         Some(newer) => format!("{newer}\n\nAn earlier change that wasn't delivered yet:\n{older}"),
         None => older.to_owned(),
     };
@@ -392,6 +356,23 @@ struct Inner {
     /// Receipts whose run is under way in this process (`dispatcher.ts` `active`): a replay or a
     /// second hand-off of the same event never starts it twice.
     active: Arc<Mutex<HashSet<String>>>,
+    /// Drop notices being shown right now, so two passes never show one card twice.
+    showing_notices: Arc<Mutex<HashSet<String>>>,
+    /// What this process already showed of each notice, whatever became of the write saying so.
+    shown_parts: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    /// When each link's log last reached the task list, and whether a later broadcast is armed.
+    log_broadcasts: Arc<Mutex<HashMap<String, LogBroadcast>>>,
+}
+
+/// One link's place in the 2-second log broadcast window.
+#[derive(Clone, Copy)]
+struct LogBroadcast {
+    at: u64,
+    pending: bool,
+}
+
+fn guard<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Inner {
@@ -403,13 +384,95 @@ impl Inner {
             concurrency: Arc::clone(&self.concurrency),
             life: Arc::clone(&self.life),
             active: Arc::clone(&self.active),
+            showing_notices: Arc::clone(&self.showing_notices),
+            shown_parts: Arc::clone(&self.shown_parts),
+            log_broadcasts: Arc::clone(&self.log_broadcasts),
         })
+    }
+
+    /// `broadcastLog`: a busy link tells the task list at most once every 2 seconds, and always
+    /// about its latest call.
+    fn broadcast_log(&self, task_id: &str) {
+        let now = self.deps.now_ms();
+        let wait = {
+            let mut broadcasts = guard(&self.log_broadcasts);
+            match broadcasts.get_mut(task_id) {
+                Some(state) if state.pending => return,
+                Some(state) if now.saturating_sub(state.at) < LOG_BROADCAST_MS => {
+                    state.pending = true;
+                    Some((state.at + LOG_BROADCAST_MS).saturating_sub(now))
+                }
+                _ => {
+                    broadcasts.insert(task_id.to_owned(), LogBroadcast { at: now, pending: false });
+                    None
+                }
+            }
+        };
+        let Some(wait) = wait else {
+            self.deps.changed(task_id);
+            return;
+        };
+        let id = task_id.to_owned();
+        schedule_later(&self.shared(), wait, move |inner| async move {
+            let at = inner.deps.now_ms();
+            guard(&inner.log_broadcasts).insert(id.clone(), LogBroadcast { at, pending: false });
+            inner.deps.changed(&id);
+        });
+    }
+
+    async fn emit_link_event(&self, task_id: &str, event_id: &str, payload: &str) -> Result<LinkEmitOutcome, String> {
+        Ok(match self.emit_event(task_id, event_id.to_owned(), payload.to_owned(), None).await? {
+            Admission::Queued => LinkEmitOutcome::Queued,
+            Admission::Held { .. } => LinkEmitOutcome::Held,
+            Admission::Duplicate => LinkEmitOutcome::Duplicate,
+            Admission::DailyLimit => LinkEmitOutcome::DailyLimit,
+            Admission::Disabled => LinkEmitOutcome::Disabled,
+        })
+    }
+}
+
+/// The webhook's dependencies over one runtime (`createTaskLinkWebhook`).
+struct RuntimeWebhookDeps {
+    inner: Arc<Inner>,
+}
+
+#[async_trait]
+impl TaskLinkWebhookDeps for RuntimeWebhookDeps {
+    fn active(&self) -> bool {
+        !self.inner.life.stopped.load(Ordering::SeqCst) && self.inner.deps.is_active()
+    }
+    async fn token_task(&self, token: &str) -> Option<String> {
+        self.inner.store.token_task(token).await
+    }
+    async fn find_by_token(&self, token: &str) -> Option<crate::trigger_book::TaskTriggerRoutine> {
+        self.inner.store.find_by_token(token).await
+    }
+    async fn secret(&self, task_id: &str) -> Option<String> {
+        self.inner.deps.link_secret(task_id).await
+    }
+    async fn emit(&self, task_id: &str, event_id: &str, payload: &str) -> Result<LinkEmitOutcome, String> {
+        self.inner.emit_link_event(task_id, event_id, payload).await
+    }
+    async fn log(&self, task_id: &str, entry: TaskLinkLogEntry, options: LinkLogOptions) -> Result<(), String> {
+        let result = self
+            .inner
+            .store
+            .append_log(task_id, entry, AppendLogOptions { coalesce: options.coalesce, key: None })
+            .await;
+        if result.is_ok() {
+            self.inner.broadcast_log(task_id);
+        }
+        result
+    }
+    fn now_ms(&self) -> u64 {
+        self.inner.deps.now_ms()
     }
 }
 
 /// The trigger runtime (`createScheduledTaskTriggers`).
 pub struct ScheduledTaskTriggers {
     inner: Arc<Inner>,
+    webhook: TaskLinkWebhook<RuntimeWebhookDeps>,
 }
 
 impl ScheduledTaskTriggers {
@@ -425,19 +488,22 @@ impl ScheduledTaskTriggers {
 
     /// Build over a store the host opened (the desktop's `scheduled-task-triggers.json`).
     pub fn with_store(deps: Arc<dyn TriggerRuntimeDeps>, store: Arc<ScheduledTaskTriggerStore>) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                deps,
-                store,
-                concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_TRIGGER_RUNS)),
-                life: Arc::new(Lifecycle {
-                    stopped: AtomicBool::new(false),
-                    generation: AtomicU64::new(0),
-                    pending: AtomicUsize::new(0),
-                }),
-                active: Arc::default(),
+        let inner = Arc::new(Inner {
+            deps,
+            store,
+            concurrency: Arc::new(Semaphore::new(MAX_CONCURRENT_TRIGGER_RUNS)),
+            life: Arc::new(Lifecycle {
+                stopped: AtomicBool::new(false),
+                generation: AtomicU64::new(0),
+                pending: AtomicUsize::new(0),
             }),
-        }
+            active: Arc::default(),
+            showing_notices: Arc::default(),
+            shown_parts: Arc::default(),
+            log_broadcasts: Arc::default(),
+        });
+        let webhook = TaskLinkWebhook::new(Arc::new(RuntimeWebhookDeps { inner: Arc::clone(&inner) }));
+        Self { inner, webhook }
     }
 
     /// The persisted book's routine for one task (the whole object the watches read).
@@ -448,6 +514,28 @@ impl ScheduledTaskTriggers {
     /// The book store (tests seed a held event or a receipt through it; hosts read link state).
     pub fn store(&self) -> Arc<ScheduledTaskTriggerStore> {
         Arc::clone(&self.inner.store)
+    }
+
+    /// `POST /hooks/tasks/<token>` before the body is read (`admit`).
+    pub async fn admit(&self, token: &str, content_type: Option<&str>) -> LinkAdmission {
+        self.webhook.admit(token, content_type).await
+    }
+
+    /// `POST /hooks/tasks/<token>` with a body over 256 KB (`tooLarge`).
+    pub async fn too_large(&self, token: &str, admission: Option<&str>) -> u16 {
+        self.webhook.too_large(token, admission).await
+    }
+
+    /// `POST /hooks/tasks/<token>` with the body and optional signature (`deliver`).
+    pub async fn deliver(
+        &self,
+        token: &str,
+        admission: Option<&str>,
+        content_type: Option<&str>,
+        signature: Option<&str>,
+        body: &[u8],
+    ) -> u16 {
+        self.webhook.deliver(token, admission, content_type, signature, body).await
     }
 
     /// Arms every enabled watch and replays accepted events after a restart (`start`).
@@ -482,17 +570,16 @@ impl ScheduledTaskTriggers {
             // TS `track(claimAndStart(...))`: each replay runs on its own, so a long chat run never
             // holds up the caller (a save's re-arm, or the watch timer's start).
             for receipt in routine.running.clone() {
-                let (inner, routine) = (Arc::clone(&self.inner), routine.clone());
-                inner.life.pending.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(async move {
-                    let source = source_of(&routine.task);
-                    run_once(&inner, &routine, receipt, source).await;
-                    inner.life.pending.fetch_sub(1, Ordering::SeqCst);
+                let inner = Arc::clone(&self.inner);
+                let task_id = routine.id.clone();
+                let event_id = receipt.event_id.clone();
+                spawn_tracked(inner.clone(), async move {
+                    claim_and_start(inner, task_id, event_id).await;
                 });
             }
             // Drops saved before a stop whose cards weren't shown yet.
             if !routine.drop_notices.is_empty() {
-                self.inner.show_drops(&routine.id).await;
+                show_drops_task(Arc::clone(&self.inner), routine.id.clone(), 0).await;
             }
             if routine.held.is_some() {
                 let at = routine.last_run_at.unwrap_or(0).saturating_add(gap_ms(&routine.task));
@@ -512,6 +599,7 @@ impl ScheduledTaskTriggers {
     pub fn stop(&self) {
         self.inner.life.stopped.store(true, Ordering::SeqCst);
         self.inner.life.generation.fetch_add(1, Ordering::SeqCst);
+        guard(&self.inner.log_broadcasts).clear();
     }
 
     /// One check now (tests and the timer).
@@ -542,6 +630,46 @@ impl ScheduledTaskTriggers {
     }
 }
 
+/// Spawns work tracked by `idle()`; the count rises before the task can run so `idle()` never
+/// sees a gap between the timer going off and the work starting.
+fn spawn_tracked(inner: Arc<Inner>, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+    inner.life.pending.fetch_add(1, Ordering::SeqCst);
+    tokio::spawn(async move {
+        fut.await;
+        inner.life.pending.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+/// Schedules `run(inner)` after `ms`, unless the runtime stopped or was restarted meanwhile.
+fn schedule_later<F, Fut>(inner: &Arc<Inner>, ms: u64, make: F)
+where
+    F: FnOnce(Arc<Inner>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let generation = inner.life.generation.load(Ordering::SeqCst);
+    if inner.life.stopped.load(Ordering::SeqCst) {
+        return;
+    }
+    let timer_inner = Arc::clone(inner);
+    let deps = Arc::clone(&inner.deps);
+    deps.set_timer(
+        Box::new(move || {
+            if timer_inner.life.stopped.load(Ordering::SeqCst)
+                || generation != timer_inner.life.generation.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            if tokio::runtime::Handle::try_current().is_err() {
+                return;
+            }
+            let task_inner = Arc::clone(&timer_inner);
+            let fut = make(task_inner);
+            spawn_tracked(Arc::clone(&timer_inner), fut);
+        }),
+        ms,
+    );
+}
+
 fn now_arc(deps: &Arc<dyn TriggerRuntimeDeps>) -> Arc<dyn Fn() -> u64 + Send + Sync> {
     let deps = Arc::clone(deps);
     Arc::new(move || deps.now_ms())
@@ -552,13 +680,6 @@ fn gap_ms(task: &ScheduledTask) -> u64 {
     match &task.trigger {
         Some(ScheduledTaskTrigger::Webhook { gap_minutes, .. }) => u64::from(*gap_minutes) * 60_000,
         _ => TRIGGER_MIN_GAP_MS as u64,
-    }
-}
-
-fn source_of(task: &ScheduledTask) -> &'static str {
-    match &task.trigger {
-        Some(ScheduledTaskTrigger::Webhook { .. }) => "webhook",
-        _ => "watch",
     }
 }
 
@@ -601,38 +722,191 @@ impl Admission {
     }
 }
 
-/// `armHeld`: when the gap ends, the held change runs (or is dropped when the day is full).
-fn arm_held(inner: &Arc<Inner>, task_id: &str, ms: u64) {
-    let generation = inner.life.generation.load(Ordering::SeqCst);
-    if inner.life.stopped.load(Ordering::SeqCst) {
-        return;
-    }
-    let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-    let inner = Arc::clone(inner);
-    let task_id = task_id.to_owned();
-    let deps = Arc::clone(&inner.deps);
-    deps.set_timer(
-        Box::new(move || {
-            if inner.life.stopped.load(Ordering::SeqCst) || generation != inner.life.generation.load(Ordering::SeqCst) {
-                return;
-            }
-            let inner = Arc::clone(&inner);
-            handle.spawn(async move {
-                run_held(inner, task_id).await;
-            });
-        }),
-        ms,
-    );
+/// The first wait before a failed requeue reconcile is tried again; it doubles each time.
+const REQUEUE_RECONCILE_MS: u64 = 5_000;
+/// The longest wait between requeue reconcile tries.
+const REQUEUE_RECONCILE_MAX_MS: u64 = 5 * 60_000;
+/// Showing a drop notice is given up after this many failures (`BOT_EVENT_DROP_NOTICE_TRIES`).
+const DROP_NOTICE_TRIES: u32 = 6;
+
+fn retry_wait(attempt: u32) -> u64 {
+    REQUEUE_RECONCILE_MAX_MS.min(REQUEUE_RECONCILE_MS.saturating_mul(1u64 << attempt.min(20)))
 }
 
-async fn run_held(inner: Arc<Inner>, task_id: String) {
-    inner.life.pending.fetch_add(1, Ordering::SeqCst);
-    let Some(routine) = inner.store.list(&task_id).await else {
-        inner.life.pending.fetch_sub(1, Ordering::SeqCst);
+/// `showDrops`: each saved drop notice's card (and a link's log line) is shown once, then the
+/// notice is cleared once every part is shown. A notice whose showing fails is kept with its
+/// progress and tried again later, waiting longer each time; after
+/// `BOT_EVENT_DROP_NOTICE_TRIES` failures it is given up and logged.
+fn show_drops_task(
+    inner: Arc<Inner>,
+    task_id: String,
+    attempt: u32,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        if inner.life.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let routines = match inner.store.try_all().await {
+            Ok(routines) => routines,
+            Err(error) => {
+                inner.deps.on_error(&error);
+                let id = task_id.clone();
+                schedule_later(&inner, retry_wait(attempt), move |inner| show_drops_task(inner, id, attempt + 1));
+                return;
+            }
+        };
+        let Some(routine) = routines.into_iter().find(|routine| routine.id == task_id) else { return };
+        if routine.drop_notices.is_empty() {
+            return;
+        }
+        let mut outcomes: HashMap<String, (Vec<String>, bool)> = HashMap::new();
+        for notice in &routine.drop_notices {
+            let key = notice_key(&task_id, &notice.id);
+            if !guard(&inner.showing_notices).insert(key.clone()) {
+                continue;
+            }
+            let showing = Showing { notices: Arc::clone(&inner.showing_notices), key: key.clone() };
+            let reason = if notice.reason == "retries" { DropReason::Retries } else { DropReason::DailyLimit };
+            let already = guard(&inner.shown_parts).get(&key).cloned().unwrap_or_else(|| notice.done.clone());
+            let outcome = inner.held_dropped(&routine, &notice.held, reason, already).await;
+            guard(&inner.shown_parts).insert(key, outcome.done.clone());
+            drop(showing);
+            if let Some(error) = &outcome.failed {
+                inner.deps.on_error(error);
+            }
+            outcomes.insert(notice.id.clone(), (outcome.done, outcome.failed.is_some()));
+        }
+        if outcomes.is_empty() {
+            return;
+        }
+        let mut retry = false;
+        let mut given_up: Vec<String> = Vec::new();
+        let result = {
+            let outcomes = &outcomes;
+            let retry = &mut retry;
+            let given_up = &mut given_up;
+            inner
+                .store
+                .mutate(&task_id, |current| {
+                    let mut kept = Vec::new();
+                    for notice in std::mem::take(&mut current.drop_notices) {
+                        let Some((done, failed)) = outcomes.get(&notice.id) else {
+                            kept.push(notice);
+                            continue;
+                        };
+                        if !failed {
+                            continue;
+                        }
+                        let failures = notice.failures.unwrap_or(0) + 1;
+                        if failures >= DROP_NOTICE_TRIES {
+                            given_up.push(notice.id.clone());
+                            continue;
+                        }
+                        *retry = true;
+                        kept.push(crate::trigger_book::DropNotice {
+                            done: done.clone(),
+                            failures: Some(failures),
+                            ..notice
+                        });
+                    }
+                    current.drop_notices = kept;
+                    Mutation::persist(())
+                })
+                .await
+        };
+        for id in &given_up {
+            inner.deps.on_error(&format!(
+                "A dropped event's notice couldn't be shown after {DROP_NOTICE_TRIES} tries; it is given up. ({id})"
+            ));
+        }
+        if let Err(error) = result {
+            inner.deps.on_error(&error);
+            retry = true;
+        }
+        {
+            let mut shown = guard(&inner.shown_parts);
+            for (id, (_, failed)) in &outcomes {
+                if !failed {
+                    shown.remove(&notice_key(&task_id, id));
+                }
+            }
+        }
+        if retry {
+            let id = task_id.clone();
+            schedule_later(&inner, retry_wait(attempt), move |inner| show_drops_task(inner, id, attempt + 1));
+        }
+    })
+}
+
+fn notice_key(task_id: &str, notice_id: &str) -> String {
+    format!("{task_id}\u{0}{notice_id}")
+}
+
+/// Leaves the showing set when a notice's pass ends, however it ends.
+struct Showing {
+    notices: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        guard(&self.notices).remove(&self.key);
+    }
+}
+
+fn utf16_prefix(value: &str, units: usize) -> String {
+    let mut used = 0usize;
+    let mut out = String::new();
+    for character in value.chars() {
+        let width = character.len_utf16();
+        if used + width > units {
+            break;
+        }
+        out.push(character);
+        used += width;
+    }
+    out
+}
+
+/// `armHeld`: when the gap ends, the held change runs (or is dropped when the day is full).
+fn arm_held(inner: &Arc<Inner>, task_id: &str, ms: u64) {
+    let task_id = task_id.to_owned();
+    schedule_later(inner, ms, move |inner| async move {
+        run_held(inner, task_id).await;
+    });
+}
+
+/// `claimAndStart`: reads the routine again, checks the run is still owed, and starts it.
+async fn claim_and_start(inner: Arc<Inner>, task_id: String, event_id: String) {
+    if inner.life.stopped.load(Ordering::SeqCst) || !inner.deps.is_active() {
+        return;
+    }
+    let Ok(routines) = inner.store.try_all().await else { return };
+    let Some(routine) = routines.into_iter().find(|routine| routine.id == task_id) else { return };
+    let Some(receipt) = routine.running.iter().find(|receipt| receipt.event_id == event_id).cloned() else {
         return;
     };
     if !routine.enabled {
-        inner.life.pending.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    if receipt.watch_revision.is_some_and(|revision| revision != routine.revision) {
+        inner.settle_receipt(&task_id, &event_id).await;
+        return;
+    }
+    if inner.life.stopped.load(Ordering::SeqCst) || !inner.deps.is_active() {
+        return;
+    }
+    run_once(&inner, &routine, receipt).await;
+}
+
+/// `releaseHeld`: when the gap ends, the held payload runs once, or is dropped when the day's
+/// runs are used up.
+async fn run_held(inner: Arc<Inner>, task_id: String) {
+    if inner.life.stopped.load(Ordering::SeqCst) || !inner.deps.is_active() {
+        return;
+    }
+    let Some(routine) = inner.store.list(&task_id).await else { return };
+    if !routine.enabled || routine.held.is_none() {
         return;
     }
     let now = inner.deps.now_ms();
@@ -643,48 +917,109 @@ async fn run_held(inner: Arc<Inner>, task_id: String) {
     if full || now < gap_ends {
         let at = gap_ends.max(if full { now.saturating_add(gap) } else { now });
         arm_held(&inner, &task_id, at.saturating_sub(now));
-        inner.life.pending.fetch_sub(1, Ordering::SeqCst);
         return;
     }
     let count = routine.day.as_ref().map_or(0, |day| day.count_for(&today));
     if count >= TRIGGER_PER_DAY_LIMIT {
-        let dropped = inner
+        let held = inner
             .store
             .mutate(&task_id, |fresh| {
-                if fresh.held.take().is_none() {
-                    return Mutation::quiet(false);
+                if !fresh.enabled {
+                    return Mutation::quiet(None);
                 }
-                Mutation::persist(true)
+                match fresh.held.take() {
+                    Some(held) => Mutation::persist(Some(held)),
+                    None => Mutation::quiet(None),
+                }
             })
-            .await;
-        if matches!(dropped, Ok(Some(true))) {
-            // TS `heldDropped(routine, held, "daily_limit")`: one card, shown once.
-            let (summary, text) = drop_card(&routine.task, DropReason::DailyLimit);
-            drop(inner.deps.dropped(&routine.task, &summary, &text).await);
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+        if let Some(held) = held {
+            let outcome = inner.held_dropped(&routine, &held, DropReason::DailyLimit, Vec::new()).await;
+            if let Some(error) = &outcome.failed {
+                inner.deps.on_error(error);
+            }
         }
-        inner.life.pending.fetch_sub(1, Ordering::SeqCst);
         return;
     }
     let claimed = inner
         .store
         .mutate(&task_id, |fresh| {
+            if !fresh.enabled {
+                return Mutation::quiet(None);
+            }
             let Some(held) = fresh.held.take() else { return Mutation::quiet(None) };
-            fresh.running.push(EventReceipt { ..held.clone() });
+            let receipt = EventReceipt {
+                event_id: held.event_id.clone(),
+                payload: held.payload.clone(),
+                at: now,
+                watch_revision: held.watch_revision,
+                retries: held.retries,
+            };
+            fresh.running.push(receipt.clone());
             fresh.last_run_at = Some(now);
             fresh.day = Some(DayCount { key: today.clone(), count: count + 1 });
-            Mutation::persist(Some(held))
+            Mutation::persist(Some(receipt))
         })
         .await
         .ok()
         .flatten()
         .flatten();
-    let Some(held) = claimed else {
-        inner.life.pending.fetch_sub(1, Ordering::SeqCst);
-        return;
-    };
-    let source = source_of(&routine.task);
-    run_once(&inner, &routine, held, source).await;
-    inner.life.pending.fetch_sub(1, Ordering::SeqCst);
+    let Some(receipt) = claimed else { return };
+    claim_and_start(inner, task_id, receipt.event_id).await;
+}
+
+/// `reconcileRequeue`: a requeue write reported failed, so whether it landed is unknown. Reads
+/// the routine again and carries on from what is there: a held event is armed, a still-running
+/// receipt replays once the wait is over, and a drop the write saved is shown. A failed read is
+/// tried again later, waiting longer each time.
+fn reconcile_requeue(
+    inner: Arc<Inner>,
+    task_id: String,
+    settles: Option<String>,
+    not_before: Option<u64>,
+    attempt: u32,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        if inner.life.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let routines = match inner.store.try_all().await {
+            Ok(routines) => routines,
+            Err(error) => {
+                inner.deps.on_error(&error);
+                schedule_later(&inner, retry_wait(attempt), move |inner| {
+                    reconcile_requeue(inner, task_id, settles, not_before, attempt + 1)
+                });
+                return;
+            }
+        };
+        let Some(routine) = routines.into_iter().find(|routine| routine.id == task_id) else { return };
+        if inner.life.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = inner.deps.now_ms();
+        let gap_ends = routine.last_run_at.unwrap_or(0).saturating_add(gap_ms(&routine.task));
+        if routine.held.is_some() {
+            arm_held(&inner, &task_id, gap_ends.saturating_sub(now));
+        }
+        if let Some(settles) = settles
+            && let Some(receipt) = routine.running.iter().find(|entry| entry.event_id == settles).cloned()
+            && routine.enabled
+        {
+            let due = not_before.unwrap_or(gap_ends).max(now.saturating_add(1));
+            let event_id = receipt.event_id;
+            let id = task_id.clone();
+            schedule_later(&inner, due.saturating_sub(now), move |inner| async move {
+                claim_and_start(inner, id, event_id).await;
+            });
+        }
+        if !routine.drop_notices.is_empty() {
+            show_drops_task(Arc::clone(&inner), task_id.clone(), 0).await;
+        }
+    })
 }
 
 impl Inner {
@@ -1037,15 +1372,16 @@ impl Inner {
         pending: crate::trigger_book::PendingChange,
     ) -> bool {
         let admission = self
-            .emit_event(
-                &routine.id,
-                pending.event_id.clone(),
-                pending.payload.clone(),
-                Some(pending.revision),
-                source_of(&routine.task),
-            )
+            .emit_event(&routine.id, pending.event_id.clone(), pending.payload.clone(), Some(pending.revision))
             .await;
-        let accepted = admission.accepted();
+        // A hand-off the book couldn't save is retried like a refused one.
+        let accepted = match &admission {
+            Ok(admission) => admission.accepted(),
+            Err(error) => {
+                self.deps.on_error(error);
+                false
+            }
+        };
         let health_unchanged = routine.watch.as_ref().is_some_and(|watch| watch.failures == 0);
         let decision = self
             .store
@@ -1082,10 +1418,9 @@ impl Inner {
         event_id: String,
         payload: String,
         watch_revision: Option<u64>,
-        source: &str,
-    ) -> Admission {
-        if self.life.stopped.load(Ordering::SeqCst) {
-            return Admission::Disabled;
+    ) -> Result<Admission, String> {
+        if self.life.stopped.load(Ordering::SeqCst) || !self.deps.is_active() {
+            return Ok(Admission::Disabled);
         }
         let payload: String = payload.chars().take(TASK_TRIGGER_PAYLOAD_CHARS).collect();
         let now = self.deps.now_ms();
@@ -1117,20 +1452,17 @@ impl Inner {
                 let next_allowed = if full { gap_ends.max(now.saturating_add(gap)) } else { gap_ends };
                 if now < next_allowed {
                     let already_held = routine.held.is_some();
+                    let link = matches!(routine.task.trigger, Some(ScheduledTaskTrigger::Webhook { .. }));
                     let merged = match routine.held.as_ref() {
-                        Some(held) => combine_held(&held.payload, Some(&payload)),
+                        Some(held) => combine_held(link, &held.payload, Some(&payload)),
                         None => payload.clone(),
                     };
-                    let (kept_id, kept_at, kept_revision, retries) = match routine.held.take() {
-                        Some(held) => (held.event_id, held.at, held.watch_revision, held.retries.unwrap_or(0)),
-                        None => (event_id.clone(), now, watch_revision, 0),
-                    };
                     routine.held = Some(EventReceipt {
-                        event_id: kept_id,
+                        event_id: event_id.clone(),
                         payload: merged,
-                        at: kept_at,
-                        watch_revision: watch_revision.or(kept_revision),
-                        retries: (retries > 0).then_some(retries),
+                        at: now,
+                        watch_revision,
+                        retries: None,
                     });
                     return Mutation::persist(Admission::Held { at: next_allowed, arm: !already_held });
                 }
@@ -1145,45 +1477,69 @@ impl Inner {
                 routine.day = Some(DayCount { key: today, count: count + 1 });
                 Mutation::persist(Admission::Queued)
             })
-            .await
-            .ok()
-            .flatten()
+            .await?
             .unwrap_or(Admission::Disabled);
         if let Admission::Held { at, arm } = &decision
             && *arm
         {
             arm_held(&self.shared(), task_id, at.saturating_sub(now));
         }
-        if matches!(&decision, Admission::Queued)
-            && let Some(routine) = self.store.list(task_id).await
-            && let Some(receipt) = routine.running.iter().find(|receipt| receipt.event_id == event_id).cloned()
-        {
-            run_once(self, &routine, receipt, source).await;
+        if matches!(&decision, Admission::Queued) {
+            // TS `track(start(...))`: the run goes on by itself, so a link's caller gets its 202 (and
+            // a check its result) as soon as the receipt is saved, never after the model is done.
+            let shared = self.shared();
+            spawn_tracked(Arc::clone(&shared), claim_and_start(shared, task_id.to_owned(), event_id));
         }
-        decision
+        Ok(decision)
     }
 
-    /// `showDrops`: each saved drop notice's card is shown once, then the notice is cleared; a card
-    /// that couldn't be shown keeps its notice for the next pass (a task's link log line is v0.5).
-    async fn show_drops(&self, task_id: &str) {
-        let Some(routine) = self.store.list(task_id).await else { return };
-        for notice in routine.drop_notices {
-            if !notice.done.iter().any(|part| part == "card") {
-                let (summary, text) = drop_card(&routine.task, DropReason::Retries);
-                if self.deps.dropped(&routine.task, &summary, &text).await.is_err() {
-                    continue;
-                }
+    /// `heldDropped`: shows the drop card and, for a link, its log line; each part shown once.
+    async fn held_dropped(
+        &self,
+        routine: &crate::trigger_book::TaskTriggerRoutine,
+        held: &EventReceipt,
+        reason: DropReason,
+        already: Vec<String>,
+    ) -> HeldDropOutcome {
+        let link = matches!(routine.task.trigger, Some(ScheduledTaskTrigger::Webhook { .. }));
+        let mut done = already;
+        let attempt: Result<(), String> = async {
+            if !done.iter().any(|part| part == "card") {
+                let (summary, text) = drop_card(&routine.task, reason);
+                self.deps.dropped(&routine.task, &summary, &text).await?;
+                done.push("card".to_owned());
             }
-            drop(
-                self.store
-                    .mutate(task_id, |fresh| {
-                        let before = fresh.drop_notices.len();
-                        fresh.drop_notices.retain(|kept| kept.id != notice.id);
-                        if before == fresh.drop_notices.len() { Mutation::quiet(()) } else { Mutation::persist(()) }
-                    })
-                    .await,
-            );
+            if link && !done.iter().any(|part| part == "log") {
+                let (entry, options) = match reason {
+                    DropReason::DailyLimit => (
+                        TaskLinkLogEntry {
+                            at: self.deps.now_ms(),
+                            outcome: "daily_limit".to_owned(),
+                            preview: "Held calls dropped: today's runs were used up.".to_owned(),
+                            repeats: None,
+                        },
+                        AppendLogOptions::default(),
+                    ),
+                    DropReason::Retries => (
+                        TaskLinkLogEntry {
+                            at: self.deps.now_ms(),
+                            outcome: "dropped".to_owned(),
+                            preview: "Held calls dropped: they couldn't be delivered.".to_owned(),
+                            repeats: None,
+                        },
+                        AppendLogOptions { coalesce: false, key: Some(format!("{}:retries:log", held.event_id)) },
+                    ),
+                };
+                self.store.append_log(&routine.id, entry, options).await?;
+            }
+            if !done.iter().any(|part| part == "log") {
+                done.push("log".to_owned());
+            }
+            Ok(())
         }
+        .await;
+        self.deps.changed(&routine.id);
+        HeldDropOutcome { done, failed: attempt.err() }
     }
 
     /// `settleReceipt`: drop the run's receipt once its run is recorded.
@@ -1200,26 +1556,22 @@ impl Inner {
     }
 
     /// `requeue`: hold a payload again for the next allowed run, in the write that settles this
-    /// run's receipt; refund its place in the day's count, and keep `not_before` waiting.
+    /// run's receipt; refund its place in the day's count, and keep `not_before` waiting. Past
+    /// `TASK_TRIGGER_RETRIES` the payload is dropped instead, with a saved drop notice shown once.
     async fn hold_again(
         &self,
         routine: &crate::trigger_book::TaskTriggerRoutine,
         event: EventReceipt,
-        requeue_new_id: bool,
+        settles: &str,
         refund: bool,
         not_before: Option<u64>,
-    ) -> Option<u64> {
+    ) -> Result<Option<u64>, String> {
         let now = self.deps.now_ms();
         let retries = event.retries.unwrap_or(0) + 1;
-        let new_event_id = if requeue_new_id {
-            let head: String = event.event_id.chars().take(120).collect();
-            format!("{head}~{}", base36(now))
-        } else {
-            event.event_id.clone()
-        };
-        let gap = gap_ms(&routine.task);
-        let settles = event.event_id.clone();
-        self.store
+        let link = matches!(routine.task.trigger, Some(ScheduledTaskTrigger::Webhook { .. }));
+        let mut dropped = false;
+        let saved = self
+            .store
             .mutate(&routine.id, |fresh| {
                 if fresh.held.as_ref().is_some_and(|held| held.event_id == event.event_id) {
                     return Mutation::quiet(None);
@@ -1238,44 +1590,65 @@ impl Inner {
                     return Mutation::persist(None);
                 }
                 if retries > TASK_TRIGGER_RETRIES {
-                    fresh.drop_notices.push(crate::trigger_book::DropNotice {
+                    dropped = true;
+                    let notice = crate::trigger_book::DropNotice {
                         id: format!("{}:retries", event.event_id),
                         reason: "retries".into(),
-                        held: EventReceipt { retries: Some(retries - 1), ..event.clone() },
+                        held: EventReceipt {
+                            event_id: event.event_id.clone(),
+                            payload: event.payload.clone(),
+                            at: now,
+                            watch_revision: event.watch_revision,
+                            retries: Some(retries - 1),
+                        },
                         done: Vec::new(),
                         failures: None,
-                    });
+                    };
+                    fresh.drop_notices.retain(|existing| existing.id != notice.id);
+                    fresh.drop_notices.push(notice);
                     return Mutation::persist(None);
                 }
+                let combined =
+                    combine_held(link, &event.payload, fresh.held.as_ref().map(|held| held.payload.as_str()));
                 let held = match fresh.held.take() {
                     Some(existing) => EventReceipt {
-                        payload: combine_held(&event.payload, Some(&existing.payload)),
+                        payload: combined,
                         retries: Some(existing.retries.unwrap_or(0).max(retries)),
                         ..existing
                     },
                     None => EventReceipt {
-                        event_id: new_event_id.clone(),
-                        payload: event.payload.clone(),
+                        event_id: event.event_id.clone(),
+                        payload: combined,
                         at: now,
                         watch_revision: event.watch_revision,
                         retries: Some(retries),
                     },
                 };
                 fresh.held = Some(held);
+                let gap = gap_ms(&fresh.task);
                 if let Some(not_before) = not_before {
                     fresh.last_run_at = Some(fresh.last_run_at.unwrap_or(0).max(not_before.saturating_sub(gap)));
                 }
                 Mutation::persist(Some(fresh.last_run_at.unwrap_or(0).saturating_add(gap)))
             })
-            .await
-            .ok()
-            .flatten()
-            .flatten()
+            .await?;
+        let at = saved.flatten();
+        if dropped {
+            show_drops_task(self.shared(), routine.id.clone(), 0).await;
+        }
+        Ok(at)
     }
 }
 
+/// What showing a drop notice achieved so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HeldDropOutcome {
+    done: Vec<String>,
+    failed: Option<String>,
+}
+
 /// `runOnce`: one run per event id, held again when its chat was busy, backed off on failure.
-async fn run_once(inner: &Inner, routine: &crate::trigger_book::TaskTriggerRoutine, event: EventReceipt, source: &str) {
+async fn run_once(inner: &Inner, routine: &crate::trigger_book::TaskTriggerRoutine, event: EventReceipt) {
     let key = format!("{}\u{0}{}", routine.id, event.event_id);
     if !inner.active.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone()) {
         return;
@@ -1293,12 +1666,15 @@ async fn run_once(inner: &Inner, routine: &crate::trigger_book::TaskTriggerRouti
         inner.settle_receipt(&routine.id, &event.event_id).await;
         return;
     }
-    let task = match inner.store.list(&routine.id).await {
-        Some(fresh) => fresh,
-        None => return,
+    let Some(task) = inner.store.list(&routine.id).await else { return };
+    let link = matches!(routine.task.trigger, Some(ScheduledTaskTrigger::Webhook { .. }));
+    let source = if link { "webhook" } else { "watch" };
+    let payload = if link {
+        crate::link_trigger::link_event_text(&event.payload, TASK_TRIGGER_PAYLOAD_CHARS)
+    } else {
+        event.payload.clone()
     };
-    let trigger_event =
-        TriggerEvent { event_id: event.event_id.clone(), source: source.to_owned(), payload: event.payload.clone() };
+    let trigger_event = TriggerEvent { event_id: event.event_id.clone(), source: source.to_owned(), payload };
     match inner.deps.run_event(&routine.id, trigger_event, &run_id).await {
         Ok(run) => {
             if inner.life.stopped.load(Ordering::SeqCst) {
@@ -1306,13 +1682,34 @@ async fn run_once(inner: &Inner, routine: &crate::trigger_book::TaskTriggerRouti
             }
             if undelivered(&run) {
                 let budget = run.skip_reason.as_deref() == Some("chat_budget");
-                let at = inner
-                    .hold_again(&task, event, true, true, budget.then(|| inner.deps.now_ms() + CHAT_BUDGET_RETRY_MS))
-                    .await;
-                if let Some(at) = at {
-                    arm_held(&inner.shared(), &task.id, at.saturating_sub(inner.deps.now_ms()));
+                let now = inner.deps.now_ms();
+                let new_id = format!("{}~{}", utf16_prefix(&event.event_id, 120), base36(now));
+                let requeue_event = EventReceipt {
+                    event_id: new_id,
+                    payload: event.payload.clone(),
+                    at: event.at,
+                    watch_revision: event.watch_revision,
+                    retries: event.retries,
+                };
+                let not_before = budget.then(|| now.saturating_add(CHAT_BUDGET_RETRY_MS));
+                match inner.hold_again(&task, requeue_event, &event.event_id, true, not_before).await {
+                    Ok(Some(at)) => {
+                        arm_held(&inner.shared(), &task.id, at.saturating_sub(inner.deps.now_ms()));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        inner.deps.on_error(&error);
+                        let shared = inner.shared();
+                        reconcile_requeue(
+                            Arc::clone(&shared),
+                            task.id.clone(),
+                            Some(event.event_id.clone()),
+                            not_before,
+                            0,
+                        )
+                        .await;
+                    }
                 }
-                inner.show_drops(&task.id).await;
             } else {
                 inner.settle_receipt(&routine.id, &event.event_id).await;
             }
@@ -1321,23 +1718,47 @@ async fn run_once(inner: &Inner, routine: &crate::trigger_book::TaskTriggerRouti
             if inner.life.stopped.load(Ordering::SeqCst) {
                 return;
             }
+            inner.deps.on_error(&error);
             if inner.deps.is_ineligible_error(&error) {
                 inner.settle_receipt(&routine.id, &event.event_id).await;
                 return;
             }
             let retries = event.retries.unwrap_or(0);
-            let wait = TASK_TRIGGER_FAILURE_RETRY_MS.saturating_mul(1u64 << retries.min(6));
-            let wait = wait.min(TASK_TRIGGER_FAILURE_RETRY_MAX_MS);
-            let at = inner.hold_again(&task, event, false, true, Some(inner.deps.now_ms() + wait)).await;
-            if let Some(at) = at {
-                arm_held(&inner.shared(), &task.id, at.saturating_sub(inner.deps.now_ms()));
+            let wait = TASK_TRIGGER_FAILURE_RETRY_MS
+                .saturating_mul(1u64 << retries.min(20))
+                .min(TASK_TRIGGER_FAILURE_RETRY_MAX_MS);
+            let not_before = Some(inner.deps.now_ms().saturating_add(wait));
+            let requeue_event = EventReceipt {
+                event_id: event.event_id.clone(),
+                payload: event.payload.clone(),
+                at: event.at,
+                watch_revision: event.watch_revision,
+                retries: event.retries,
+            };
+            match inner.hold_again(&task, requeue_event, &event.event_id, true, not_before).await {
+                Ok(Some(at)) => {
+                    arm_held(&inner.shared(), &task.id, at.saturating_sub(inner.deps.now_ms()));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    inner.deps.on_error(&error);
+                    let shared = inner.shared();
+                    reconcile_requeue(
+                        Arc::clone(&shared),
+                        task.id.clone(),
+                        Some(event.event_id.clone()),
+                        not_before,
+                        0,
+                    )
+                    .await;
+                }
             }
-            inner.show_drops(&task.id).await;
         }
     }
 }
 
 /// Why a held change was dropped (`heldDropped`'s reason).
+#[derive(Clone, Copy)]
 enum DropReason {
     DailyLimit,
     Retries,

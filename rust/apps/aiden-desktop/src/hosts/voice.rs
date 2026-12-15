@@ -42,7 +42,8 @@ pub fn hydrate_voice_ui(app: &App) -> VoiceSpeechPageState {
             }
         }
     }
-    ui.local_voice.downloading = app.voice_downloads.iter().map(|(id, _)| id.clone()).collect();
+    // Every running download, including one a paired phone started.
+    ui.local_voice.downloading = app.dictation.local.download_progress().into_keys().collect();
     ui.local_voice.deleting = app.dictation.local.deleting();
     ui.local_voice.models = listed
         .iter()
@@ -94,6 +95,8 @@ pub fn hydrate_voice_ui(app: &App) -> VoiceSpeechPageState {
 
     ui.voice_input.installed_local_models = listed.iter().filter(|m| m.installed).map(|m| m.id.clone()).collect();
     refresh_voice_input(app, &mut ui, &raw);
+    // Text to Speech is its own tab (`crate::tts`), which keeps its drafts.
+    ui.tts = app.voice_ui.tts.clone();
     ui
 }
 
@@ -189,12 +192,10 @@ fn apply_raw_voice_settings(ui: &mut VoiceSpeechPageState, raw: &Value) {
     ui.voice_input.translate_to_english = raw.get("voiceTranslateToEnglish").and_then(Value::as_bool) == Some(true);
     ui.local_voice.selected_model_id = raw.get("localVoiceModel").and_then(Value::as_str).map(str::to_string);
     ui.voice_input.local_voice_model = ui.local_voice.selected_model_id.clone();
-    if let Some(trim) = raw.get("voiceTrimSilence").and_then(Value::as_bool) {
-        ui.local_voice.trim_silence = trim;
-    }
-    if let Some(pre) = raw.get("localVoicePreload").and_then(Value::as_bool) {
-        ui.local_voice.preload = pre;
-    }
+    ui.local_voice.trim_silence =
+        aiden_tts::voice_trim_silence_enabled(raw.get("voiceTrimSilence").and_then(Value::as_bool));
+    ui.local_voice.preload =
+        aiden_tts::local_voice_preload_enabled(raw.get("localVoicePreload").and_then(Value::as_bool));
     if let Some(mins) = raw.get("localVoiceIdleUnloadMinutes").and_then(Value::as_f64) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
@@ -233,11 +234,32 @@ fn apply_raw_voice_settings(ui: &mut VoiceSpeechPageState, raw: &Value) {
 
 fn persist_voice_patch(app: &mut App, patch: &Value) -> Result<(), String> {
     app.services.settings.set(patch).map_err(|e| e.to_string())?;
+    voice_settings_saved(app, patch);
+    Ok(())
+}
+
+/// What every saved voice patch does to the window.
+fn voice_settings_saved(app: &mut App, patch: &Value) {
     app.reload_settings();
     app.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, patch);
     app.sync();
     crate::dictation::maybe_preload_after_settings_patch(app, patch);
-    Ok(())
+}
+
+/// A paired phone saved `patch` (its dictation model): the window follows.
+pub fn follow_remote_voice_patch(app: &mut App, patch: &Value) {
+    voice_settings_saved(app, patch);
+    reload_voice_models(app);
+}
+
+/// Re-reads the voice page after the installed models changed, keeping the manager and its
+/// search open.
+pub fn reload_voice_models(app: &mut App) {
+    let manager_open = app.voice_ui.local_voice.manager_open;
+    let query = std::mem::take(&mut app.voice_ui.local_voice.query);
+    app.voice_ui = hydrate_voice_ui(app);
+    app.voice_ui.local_voice.manager_open = manager_open;
+    app.voice_ui.local_voice.query = query;
 }
 
 /// `savePreference`: one voice preference, telling the user when it didn't stick.
@@ -319,6 +341,7 @@ pub fn confirm_gemini_voice_setup(app: &mut App, scope: &str) {
     let mut ui = std::mem::take(&mut app.voice_ui);
     refresh_voice_input(app, &mut ui, &raw);
     app.voice_ui = ui;
+    crate::tts::sync_voice_ui(app);
     app.sync();
 }
 
@@ -395,6 +418,7 @@ fn handle_voice_action(app: &mut App, action: VoiceSpeechPageAction) {
                 app.toast_error_now(aiden_feature_voice::vocabulary::VOCABULARY_SAVE_FAILED, None);
             }
         }
+        VoiceSpeechPageAction::Tts(tts_action) => crate::tts::handle_settings_action(app, tts_action),
     }
 }
 
@@ -648,7 +672,16 @@ fn handle_shortcut_patch(app: &mut App, patch: DictationShortcutPatch) {
 }
 
 /// Settings → Voice & Speech page body registered in `PageRegistry`.
-pub fn voice_speech_page(s: &App, _section: SettingsSection, look: &aiden_feature_settings::Look) -> rune::El {
+pub fn voice_speech_page(s: &App, section: SettingsSection, look: &aiden_feature_settings::Look) -> rune::El {
+    if section == SettingsSection::Tts {
+        return aiden_feature_voice::tts_settings::tts_settings_view(
+            &s.voice_ui.tts,
+            |app: &mut App| &mut app.voice_ui.tts,
+            crate::tts::handle_settings_action,
+            &look.p,
+            &look.t,
+        );
+    }
     voice_speech_page_view(&s.voice_ui, |app: &mut App| &mut app.voice_ui, handle_voice_action, &look.p, &look.t)
 }
 
@@ -694,9 +727,13 @@ fn start_model_download(app: &mut App, model_id: String, select_after: bool) {
     }
     let (tx, rx) = std::sync::mpsc::channel::<ModelDownloadDone>();
     let id = model_id.clone();
-    // The page may have closed the receiver; the download itself is done either way.
-    let started =
-        app.dictation.local.start_download(&model_id, move |result| drop(tx.send((id, select_after, result))));
+    // A paired phone lists this download too, and keeps showing one that failed.
+    let downloads = app.tts.speech_downloads.clone();
+    let started = app.dictation.local.start_download(&model_id, move |result| {
+        downloads.finish(&id, &result);
+        // The page may have closed the receiver; the download itself is done either way.
+        drop(tx.send((id, select_after, result)));
+    });
     if !started {
         return;
     }
@@ -719,11 +756,7 @@ pub fn settle_model_deletes(app: &mut App) -> bool {
             app.toast_error_now(e, None);
         }
     }
-    let manager_open = app.voice_ui.local_voice.manager_open;
-    let query = std::mem::take(&mut app.voice_ui.local_voice.query);
-    app.voice_ui = hydrate_voice_ui(app);
-    app.voice_ui.local_voice.manager_open = manager_open;
-    app.voice_ui.local_voice.query = query;
+    reload_voice_models(app);
     true
 }
 
@@ -749,10 +782,7 @@ pub fn poll_model_downloads(app: &mut App) -> bool {
                     app.toast_error_now("Aiden couldn’t switch the on-device model.", None);
                 }
                 let manager_open = app.voice_ui.local_voice.manager_open;
-                let query = std::mem::take(&mut app.voice_ui.local_voice.query);
-                app.voice_ui = hydrate_voice_ui(app);
-                app.voice_ui.local_voice.manager_open = manager_open;
-                app.voice_ui.local_voice.query = query;
+                reload_voice_models(app);
                 let message = match (manager_open, name, replaced) {
                     (false, Some(name), Some(old)) => {
                         format!("{name} is ready. You can remove {old} in Manage Models.")

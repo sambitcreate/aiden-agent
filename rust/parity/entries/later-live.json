@@ -4,144 +4,277 @@
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/transcription_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "6a268f8f6a8ec375c81135c328b5dd1638b82ab0f4a171297745868694273d4c"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop's dictation never uses the module: cloud Gemini Live transcription isn't wired."
   },
   {
     "ts": "main/services/gemini-live/acceptance-evidence.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/acceptance_evidence.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "6be2151c27a3ced01495c6cf97b461ad26d7fc474d1bf083941d4396def56f46"
+    }
   },
   {
     "ts": "main/services/gemini-live/app-control/debugger-port.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/debugger_port.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "045152070a40add53f648f46030e53552bc7cbf4c36916f8257597862478f750"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes on the Electron debugger (CDP) port, which Rune has no use for. The desktop's own port is live/app_control.rs; it supports press and text only, so scroll, select, key and toggle answer `unsupported`."
   },
   {
     "ts": "main/services/gemini-live/app-control/provider.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/app_control_provider.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "24af60739e8266ac777746e3a7046a383cd88705a7067e6a9507e8fa7e4e332f"
+    }
   },
   {
     "ts": "main/services/gemini-live/app-control/screen.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/app_control_screen.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d4662008e7abfe681fc7c5ffe1056595907fd7fbe2925c20746441bee473c040"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop never calls build_aiden_screen: live/app_control.rs lists a fixed set of controls instead of reading the window's accessibility tree."
   },
   {
     "ts": "main/services/gemini-live/computer-use-bridge.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/computer_use_bridge.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "fecc8eaa4ccb84f99538001c494b5f1bc285050391e38af4db1e127d15b23b5c"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the desktop can't reach the bridge: live.rs passes prepare_computer_use: None, so Live has no Computer Use yet."
   },
   {
     "ts": "main/services/gemini-live/display-capture-acceptance-core.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/display_capture_acceptance_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d19488c9b9efc69388df58274c41c8eed8f8d8cf1a0d45d550b81f1ab42042d7"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but the acceptance run that uses it (display-capture-acceptance.ts) has no Rust desktop entry point."
   },
   {
     "ts": "main/services/gemini-live/display-media-contract.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/display_media_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e35e39481f07f320b14d64c35a2a8c428c29e768be8ede55c71eaa9fa65a0ff3"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes, but no Rust app code uses the contract. The desktop offers one macOS source (the main display) and none on Linux."
   },
   {
     "ts": "main/services/gemini-live/display-source-picker.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/display_source_picker.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "f41712512853fc3468057f432a9010010c7bb4438c82d2b9997de92d1bca8a41"
+    }
   },
   {
     "ts": "main/services/gemini-live/feature-flag.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/feature_flag.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "cce9d7675524172d81f0b7dab79910f887deda23387073ab7a12caa2ea317522"
+    }
   },
   {
     "ts": "main/services/gemini-live/live-chat-tools.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_chat_tools_main.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "99f7bbcf07fb3079420313c9ac35276b8eca999952fa974ead250734abc431d4"
+    }
   },
   {
     "ts": "main/services/gemini-live/live-tool-providers.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_tool_providers.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d1efeb321275c792a3248425ddd77b390aee7d0f7f05ff0882f93511ebf0b934"
+    }
   },
   {
     "ts": "main/services/gemini-live/live-tools.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_tools.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "c3ba8431598e207315eb0bc95dc068b8e0688c2f528e967292bf08b8bd579985"
+    }
   },
   {
     "ts": "main/services/gemini-live/protocol.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/protocol.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "6b1ce3c51959fd0b4ab980e4fa94987462652eef44fc1aaeb7dec69a54e6d89d"
+    }
   },
   {
     "ts": "main/services/gemini-live/sdk-contract.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/sdk_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "715cbe118592016d0264843a944f952a2471532fc0c32c4164bfcdd069fa98ef"
+    }
   },
   {
     "ts": "main/services/gemini-live/service.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2f02b1d9590c51563846db13501dbc6a38e57e1f3e30037ec97f3ce9167b28cb"
+    }
   },
   {
     "ts": "main/services/local-speech-live-core.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/local_speech_live_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d480735863d09889f4ffc924ae6983a785a1d76ee52d19412ce5aedbd8bac9e0"
+    },
+    "reason": "Review-H1-live-2 2026-12-15: every case passes on aiden-live's speech_live_core, which nothing uses. The desktop's live dictation runs aiden-voice's local_speech::live, so these cases don't cover it."
   },
   {
     "ts": "renderer/components/assistant/use-live-chat-voice-approvals.test.tsx",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/use_live_chat_voice_approvals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "19d5afb680c47570e204e33e84ef3a93250e9f7ac8187d6fabd32043c3de63c8"
+    }
   },
   {
     "ts": "renderer/lib/browser-annotation-delivery.test.ts",
@@ -179,39 +312,64 @@
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/gemini_live_media_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "1bffbb5adbc1f7189fccf6c297a4ce1dc604f6512388bb5e8ef1115671ae1fba"
+    }
   },
   {
     "ts": "renderer/lib/live-speech-onsets.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_speech_onsets.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a50f07b0aa16775b4aea7a18ba4cf26ab1176074a43522a853ae9cbc3e218c9f"
+    }
   },
   {
     "ts": "renderer/shared/live-voice-phrases.test.ts",
     "area": "live",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_voice_phrases.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "148fb63ef7eec4035cc9acfe6070104d585859709e12c7c5104c6e9626932e6d"
+    }
   },
   {
     "ts": "scripts/gemini-live-electron-spike-core.test.mjs",
     "area": "live",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "not-applicable",
+    "reason": "Electron 43 display-media spike script helper (Node .mjs script only, not part of Rust desktop runtime).",
+    "naCategory": "electron-only"
   },
   {
     "ts": "scripts/gemini-live-google-acceptance.test.mjs",
     "area": "live",
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "not-applicable",
+    "reason": "Manual real-Google Electron/Node acceptance harness script (Node .mjs script verifying Electron/Node/real-Google receipts, not part of Rust desktop runtime).",
+    "naCategory": "build-tooling"
   }
 ]

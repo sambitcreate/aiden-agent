@@ -28,6 +28,7 @@ aiden-keep-awake.workspace = true
 aiden-protocol.workspace = true
 aiden-shared.workspace = true
 aiden-subagents.workspace = true
+aiden-bot-computers.workspace = true
 aiden-fs.workspace = true
 aiden-git = { path = "../../crates/aiden-git" }
 aiden-github.workspace = true
@@ -91,8 +92,11 @@ aiden-terminal.workspace = true
 aiden-feature-terminal.workspace = true
 aiden-browser.workspace = true
 aiden-feature-browser.workspace = true
+aiden-devices.workspace = true
+aiden-feature-devices.workspace = true
 aiden-voice.workspace = true
 aiden-voice-native.workspace = true
+aiden-tts.workspace = true
 aiden-feature-voice.workspace = true
 aiden-storage-usage.workspace = true
 aiden-schedule.workspace = true
@@ -115,6 +119,8 @@ async-trait.workspace = true
 thiserror.workspace = true
 # The Computer Use bridge spawner places its caller channel and readiness pipe at fd 3 and 4.
 rustix.workspace = true
+aiden-live.workspace = true
+aiden-feature-live.workspace = true
 
 [dev-dependencies]
 aiden-rune-test.workspace = true
@@ -126,6 +132,7 @@ tempfile.workspace = true
 pretty_assertions.workspace = true
 # A loopback-only `_aiden-agent._tcp` responder for the LAN discovery e2e (never the real LAN).
 mdns-sd.workspace = true
+
 
 [lints]
 workspace = true

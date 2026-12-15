@@ -442,7 +442,10 @@ impl LocalSpeechMessageHandler {
                     }
                 };
 
-                let task = if translate && spec.capabilities.translate_to_english && language.as_deref() != Some("en") {
+                let task = if translate
+                    && spec.capabilities.translate_to_english
+                    && language.as_deref().is_some_and(|lang| !lang.is_empty() && lang != "en")
+                {
                     SpeechTask::Translate
                 } else {
                     SpeechTask::Transcribe

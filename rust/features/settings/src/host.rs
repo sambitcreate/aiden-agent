@@ -284,6 +284,8 @@ pub struct SettingsUi {
     pub hooks: crate::hooks::HooksSettingsUi,
     /// Settings → Computers & VMs → Computer Use UI state.
     pub computer_use: crate::computer_use::ComputerUseSettingsUi,
+    /// Settings → Computers & VMs → Bot computers UI state.
+    pub bot_computers: crate::bot_computers::BotComputersSettingsUi,
     /// Settings → Subagents (Models & Scope, Agents, Watchdog & Verification) UI state.
     pub subagents: crate::subagents::SubagentsSettingsUi,
     /// NOTE(S-final3): the sidebar update banner's local state (`UpdateReadyBanner`).
@@ -328,6 +330,7 @@ impl SettingsUi {
             web_search: crate::web_search::WebSearchUi::default(),
             hooks: crate::hooks::HooksSettingsUi::default(),
             computer_use: crate::computer_use::ComputerUseSettingsUi::default(),
+            bot_computers: crate::bot_computers::BotComputersSettingsUi::default(),
             subagents: crate::subagents::SubagentsSettingsUi::default(),
             update_banner: crate::update_banner::UpdateBannerUi::default(),
         }
@@ -1297,6 +1300,57 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     /// `browser:set-link-preference`.
     fn set_browser_link_opening(&mut self, _value: &str) -> Result<(), String> {
         Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Bot computers (`bot-computers-settings.tsx`, v0.5)
+
+    /// Whether the host offers the Bot computers capability.
+    fn bot_computers_supported(&self) -> bool {
+        false
+    }
+    /// Latest `botComputers:status` snapshot (`None` while loading). Never called when unsupported.
+    fn bot_computers_status(&self) -> Option<Result<aiden_bot_computers::shared::BotComputersStatus, String>> {
+        None
+    }
+    /// `botComputers:setUp`.
+    fn bot_computers_set_up(&mut self) -> Result<(), String> {
+        Err("Bot computers are unavailable.".to_owned())
+    }
+    /// `botComputers:cancelSetUp`.
+    fn bot_computers_cancel_set_up(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// `botComputers:updateBase`.
+    fn bot_computers_update_base(&mut self) -> Result<(), String> {
+        Err("Bot computers are unavailable.".to_owned())
+    }
+    /// `botComputers:setUpElementControl`.
+    fn bot_computers_set_up_element_control(&mut self) -> Result<(), String> {
+        Err("Bot computers are unavailable.".to_owned())
+    }
+    /// `botComputers:checkPermissions`.
+    fn bot_computers_check_permissions(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// `botComputers:skipPermissions`.
+    fn bot_computers_skip_permissions(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Retry connecting to the base computer's lent screen during permissions setup.
+    fn bot_computers_retry_base_screen(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// `botComputers:updateSettings`.
+    fn bot_computers_update_settings(
+        &mut self,
+        _patch: aiden_bot_computers::shared::BotComputersSettingsPatch,
+    ) -> Result<(), String> {
+        Err("Bot computers are unavailable.".to_owned())
+    }
+    /// `botComputers:removeEverything`.
+    fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
+        Err("Bot computers are unavailable.".to_owned())
     }
 }
 

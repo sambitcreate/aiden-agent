@@ -186,14 +186,14 @@
     "kind": "unit",
     "milestone": "v0.5",
     "status": "partial",
-    "reason": "O-browser5b: all 12 cases ported 1:1 over the TS fake page and pass against aiden_browser::credential_boundary. The only TS consumer is BrowserService's credentialBoundary context (service.ts snapshot/act paths), which is set for a Bot's browser alone; plan section 10 puts Bots at v0.5 (V4.md: 'NOT v0.4: Bots, Bot routines, Bot computers'). Partial until the Bot browser lands.",
     "rust": [
       "rust/crates/aiden-browser/tests/parity/browser_credential_boundary.rs"
     ],
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "3ccf5c6b899b45826fd84367935a403994161c75ba4cfdce3b9629fd9eb779a4"
-    }
+    },
+    "reason": "Partial: all 12 cases ported and passing. The app uses only the image areas (the element-grab thumbnail). Masked capture, snapshot scrubbing, the key check and the Bot selector rules guard the Bot's browser tools, which don't exist in the app yet (Wave H2, H2-bot-runtime); DesktopBotComputers' bot_credential_boundary_script has no app caller."
   },
   {
     "ts": "main/services/browser/credential-fields.test.ts",
@@ -202,7 +202,6 @@
     "kind": "integration",
     "milestone": "v0.5",
     "status": "partial",
-    "reason": "O-browser5b: the 4 node cases are ported 1:1 and pass against aiden_browser::credential_fields. The 8 'Chromium:' cases drive Playwright's injected runtime in an isolated CDP world of a live Chromium page (boundary locators, typing guard, snapshot scrub); the CEF engine has no CDP isolated-world bridge yet and the only consumer is the Bot browser's credentialBoundary (Bots are v0.5 in plan section 10). Partial until the Bot browser lands.",
     "rust": [
       "rust/crates/aiden-browser/tests/parity/browser_credential_fields.rs"
     ],
@@ -210,48 +209,7 @@
       "commit": "bc5766395",
       "sha256": "5786ad641864e3a5f3558ad3c906f834a82ba33e5a4b6d521c7a39b7992533f0"
     },
-    "excludedCases": [
-      {
-        "title": "Chromium: a Bot can't tell which option a page marked selected or which box it marked checked; role states still work",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Chromium: a Bot's locator can't tell what a password, card or code field holds; ordinary locators find the same element",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Chromium: a Bot's role locators leave out only names that could read a field",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Chromium: a Bot's snapshot names no element with what a field holds; names from elsewhere stay",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Chromium: a password field the page turns into plain text stays sensitive once seen, and the typing guard still refuses it",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Chromium: boxes match where fields are drawn, hidden ones are skipped, and a cross-site frame is unreadable",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Chromium: every selector that can tell a field's value or state apart is refused; ordinary locators still work",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "Chromium: the in-page typing guard follows focus through shadow roots and frames",
-        "reason": "drives Playwright's injected runtime in a CDP isolated world of a live Chromium page for a Bot's credential boundary; the CEF engine has no isolated-world bridge and the only consumer is the Bot browser, which is v0.5",
-        "milestone": "v0.5"
-      }
-    ]
+    "reason": "Partial: all 12 cases ported. Field detection is reached through the element-grab thumbnail. The typing guard, remembered fields and Bot locator rules have no app caller until the Bot's browser tools exist (Wave H2, H2-bot-runtime)."
   },
   {
     "ts": "main/services/browser/credential-mask.test.ts",
@@ -499,11 +457,10 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "partial",
+    "status": "ported",
     "rust": [
       "rust/crates/aiden-browser/tests/parity/browser_sign_in_origin.rs"
     ],
-    "reason": "O-browser4b: both cases pass against aiden_browser::policies::normalize_sign_in_origin, but the only TS consumer is main/services/bot-runtime/bot-sign-in-tool.ts (Bots); plan v0.4 row note: NOT v0.4 — Bots, Bot routines, Bot computers (v0.5).",
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "d53a8d839a10c2a5befa94595b1f6a9e1235e341e33172a764bd335ad2c8154c"
@@ -1361,64 +1318,122 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_audio_store.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "eee15cafe1eeced28562b582ebe235ab3c8c3c442e016cf828b2b4ac7a79a5c8"
+    }
   },
   {
     "ts": "main/services/tts/authority-contract.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_authority_contract.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ce5a8c08a867fddde39df1db5d4377c02168622b3ec987270b9025cf80fe16fc"
+    }
   },
   {
     "ts": "main/services/tts/gemini-provider.loopback.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_gemini_provider_loopback.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "7bcd4d0d8cdf66d04a6b0c2f728baa56db35ad55222ab839e263f93186393192"
+    }
   },
   {
     "ts": "main/services/tts/gemini-wire.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_gemini_wire.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "b8ea3dc13054c4a41bed7a9bb1b6b8078303c01b1c27159156f65d2da070f50c"
+    }
   },
   {
     "ts": "main/services/tts/service.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "308ef0ae20f46bb37e312a884cfa809d053ec3a2d84bf1cbc217408581e60d29"
+    },
+    "reason": "Every case passes and the desktop reaches TtsService, but the remote cases cover AidenRemoteTtsService, which no Remote route calls yet."
   },
   {
     "ts": "main/services/tts/source.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_source.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "af2f54ddbf031dcb17e94208488d642306cccb3a3ad354c0e75a9eb7582ce444"
+    }
   },
   {
     "ts": "main/services/tts/speech-text.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_speech_text.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "32626d9c8d4c35dc931be8e21cf98a884a61a237b1437178ac0c66953c35fce1"
+    }
   },
   {
     "ts": "main/services/voice-provider-resolution.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/voice_provider_resolution.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "697fba3be7cfdba4f93f9c3e0230681bfa8c931f15a09b83c849fd49a0f6994f"
+    },
+    "reason": "aiden_tts::voice_provider_resolution now shares its types and rules with aiden_voice::budget, but apps/aiden-desktop/src/dictation.rs (resolve_voice_now) does not call it: an unusable Metal engine does not fall back to an installed sherpa model."
   },
   {
     "ts": "renderer/components/browser-panel.test.tsx",
@@ -1705,29 +1720,7 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "7d62aca32ea0259161146e4d598d5f0cd3fda95fe76fc10d5bcca2d984f5b7a2"
-    },
-    "excludedCases": [
-      {
-        "title": "Live device preferences persist locally and tolerate invalid storage",
-        "milestone": "v0.5",
-        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
-      },
-      {
-        "title": "Live microphone capture uses exact selected input, not silent fallback",
-        "milestone": "v0.5",
-        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
-      },
-      {
-        "title": "Live output routes explicitly and rejects unavailable or unsupported sinks",
-        "milestone": "v0.5",
-        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
-      },
-      {
-        "title": "Live connection cues are distinct and more audible than dictation ticks",
-        "milestone": "v0.5",
-        "reason": "Live voice audio (live-audio-devices.ts, Live connection cues) has no v0.3 surface. Plan §10 row \"v0.5 Bots and media\": \"Bots and Bot computers (Linux VMs only), Remote Bots routes, speech, Read Aloud, Live voice, simulators, webhooks.\" The helpers exist in aiden-voice::sounds with library tests, but no app code reaches them until Live voice lands."
-      }
-    ]
+    }
   },
   {
     "ts": "renderer/lib/dictation-vad.test.ts",
@@ -1790,32 +1783,62 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_client.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "d0894714f99fca03b557919fe1d5cceb3faec754b0c545811c57396f7fbb936e"
+    }
   },
   {
     "ts": "renderer/lib/tts-player.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_player.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "9423084a6fa7e737a7650186d889e7edd6981554a92cccb49012ae20ab17c26b"
+    }
   },
   {
     "ts": "renderer/lib/use-voice-recorder.test.tsx",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/use_voice_recorder.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "028d043e3ce8dbb541020d412e541e63bbc2ffaa220589b5f8097e57ae6d9e9b"
+    },
+    "reason": "Budgets and chunk planning are now the aiden_voice code dictation runs, but nothing in the app uses aiden_tts::VoiceRecorderController: the desktop records through apps/aiden-desktop/src/dictation.rs. The port also drops TS's checks that no decode or MediaRecorder ran."
   },
   {
     "ts": "renderer/lib/voice-recorder-core.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/voice_recorder_core.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "0043bb0f98020e92e0c1fa9ccc2d69e9a07a514382c3886fe7d95a42ea1cfe65"
+    },
+    "reason": "Budgets and chunk planning are now the aiden_voice code dictation runs, but nothing in the app calls aiden_tts::recorder itself. The timeout cases only see a budget spent after the transcription returns; unlike TS, a request that never returns is not cut off at its budget."
   },
   {
     "ts": "renderer/shared/browser-element-grab.test.ts",
@@ -1926,40 +1949,77 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/tts_shared.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "e98a1307a5dddf9545540a7807d6e3c81edc24ad1158c7259873edf56577b81e"
+    }
   },
   {
     "ts": "renderer/shared/voice-language.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/voice_language.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "2d3127fb121cff91b546aed4ad687dadedd5e31ad5334a92c3c3162c2d7ec7c5"
+    }
   },
   {
     "ts": "renderer/shared/voice-models.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/voice/tests/parity/voice_models.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "482c56f2b106c2422fd8ed722c54a09e2e9bb7065b89c290ef08824c8b231452"
+    },
+    "reason": "The cases pass against the code dictation and Settings use (aiden_voice::transcription, aiden-feature-voice labels), except that the desktop never opens a Gemini Live transcription while recording, so aiden_tts::should_use_gemini_live_transcription has no app caller."
   },
   {
     "ts": "renderer/shared/voice-preferences.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/voice_preferences.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "bbcee380333f7472b97854a7716a3b6fdb357e992928ec1a2559fdf587175fa8"
+    },
+    "reason": "The cases pass against the parsers and defaults Settings uses, but the composer warm-up in apps/aiden-desktop/src/dictation.rs (schedule_preload) still reads an unset localVoicePreload as off instead of calling aiden_tts::local_voice_preload_enabled."
   },
   {
     "ts": "renderer/shared/voice-provider.test.ts",
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-tts/tests/parity/voice_provider.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "a3b943ed39ed1f5a7b542862db618b9374c77cfd3b38d75f69ce3a0782aeb617"
+    }
   },
   {
     "ts": "scripts/computer-use-packaged-acceptance.test.mjs",

@@ -16,6 +16,7 @@ pub mod app_controls;
 pub mod appearance;
 pub mod approval_rules;
 pub mod approvals;
+pub mod bot_computers;
 pub mod computer_use;
 pub mod fake;
 pub mod hooks;

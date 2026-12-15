@@ -953,6 +953,196 @@ fn detail_row(key: &str, glyph: &'static rune::Icon, term: &str, value: String, 
         )
 }
 
+/// `OUTCOME_LABELS` from `scheduled-task-link-panel.tsx`.
+fn link_outcome_label(outcome: &str) -> &str {
+    match outcome {
+        "ran" => "Ran the task",
+        "batched" => "Waiting to run",
+        "duplicate" => "Repeat, ignored",
+        "daily_limit" => "Over today's 48 runs",
+        "dropped" => "Chat stayed busy, dropped",
+        "filtered" => "Didn't match, ignored",
+        "bad_signature" => "Bad signature, refused",
+        "invalid" => "Not valid JSON, refused",
+        "off" => "Task was off",
+        other => other,
+    }
+}
+
+/// `new Date(at).toLocaleString()` in the computer's timezone (en-US shape).
+fn format_link_call_time(at_ms: i64) -> String {
+    let zone = aiden_schedule::tz::system_timezone();
+    let Some(at) = aiden_schedule::tz::to_local_datetime(&zone, at_ms.div_euclid(1_000)) else {
+        return String::new();
+    };
+    let hour = at.hour();
+    format!(
+        "{}/{}/{}, {}:{:02}:{:02} {}",
+        u8::from(at.month()),
+        at.day(),
+        at.year(),
+        if hour % 12 == 0 { 12 } else { hour % 12 },
+        at.minute(),
+        at.second(),
+        if hour < 12 { "AM" } else { "PM" }
+    )
+}
+
+/// `ScheduledTaskLinkPanel`: a link task's link and recent calls. The link (and a signed link's
+/// secret) appears only right after Create or Rotate, once; main never hands it out again.
+fn task_link_panel<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &ScheduledLook) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let st = host.scheduled_view_state();
+    let busy = st.busy || st.link_working;
+    let has_link = st.link_state.as_ref().is_some_and(|state| state.has_link);
+    let task_id = task.id.clone();
+    let rotate_label = if has_link { "Rotate link" } else { "Create link" };
+    let mut section = col()
+        .key("sched-link-panel")
+        .role("region")
+        .label("Task link")
+        .mt(16.0)
+        .radius(RADII.control)
+        .fill(p.background)
+        .px(12.0)
+        .py(10.0)
+        .child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(icon(&aiden_icons::lucide::LINK_2, 16.0).color(p.text2).a11y_hidden())
+                .child(text("Link").font(t.small_strong).color(p.text).grow(1.0).min_w(0.0))
+                .child(
+                    Button::<H>::new("sched-link-rotate", rotate_label)
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .disabled(busy)
+                        .on_press(move |h, _| h.scheduled_press_rotate_link(&task_id))
+                        .build(p, t),
+                ),
+        );
+    if let Some(reveal) = &st.link_revealed {
+        let mut status = col().key("sched-link-revealed").role("status").mt(8.0).gap(8.0).w_full().child(
+            text("Copy it now: Aiden won't show it again. Rotate to get a new one.")
+                .font(t.small)
+                .color(p.text2)
+                .wrap(),
+        );
+        let url = reveal.url.clone();
+        let link_font = t.small.family(t.code.family);
+        status = status.child(
+            row()
+                .gap(8.0)
+                .w_full()
+                .min_w(0.0)
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .radius(RADII.control)
+                        .fill(p.well)
+                        .px(8.0)
+                        .py(4.0)
+                        .child(text(reveal.url.clone()).font(link_font).color(p.text).truncate().min_w(0.0)),
+                )
+                .child(
+                    Button::<H>::new("sched-link-copy", "Copy link")
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&aiden_icons::lucide::COPY)
+                        .icon_only()
+                        .on_press(move |_h, tx| tx.copy(url.clone()))
+                        .build(p, t),
+                ),
+        );
+        if let Some(secret) = reveal.secret.clone() {
+            let copy_secret = secret.clone();
+            status = status.child(
+                row()
+                    .gap(8.0)
+                    .w_full()
+                    .min_w(0.0)
+                    .child(
+                        row()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .radius(RADII.control)
+                            .fill(p.well)
+                            .px(8.0)
+                            .py(4.0)
+                            .child(text(secret).font(link_font).color(p.text).truncate().min_w(0.0)),
+                    )
+                    .child(
+                        Button::<H>::new("sched-link-copy-secret", "Copy signing secret")
+                            .variant(Variant::Transparent)
+                            .size(Size::Small)
+                            .icon(&aiden_icons::lucide::COPY)
+                            .icon_only()
+                            .on_press(move |_h, tx| tx.copy(copy_secret.clone()))
+                            .build(p, t),
+                    ),
+            );
+        }
+        section = section.child(status);
+    } else {
+        let description = match &st.link_state {
+            Some(state) if state.has_link => {
+                if state.needs_new_link {
+                    "The signature header changed. Rotate the link to get its new signing secret; until then signed calls are refused."
+                } else if state.listener_on {
+                    "Calls run this task. The link stays private to you."
+                } else {
+                    "Turn on Aiden On The Go so calls can reach this computer."
+                }
+            }
+            _ => "Make a private link that runs this task when something calls it.",
+        };
+        section = section.child(text(description).font(t.small).color(p.text2).mt(4.0).wrap());
+    }
+    if let Some(error) = &st.link_error {
+        section = section.child(
+            col()
+                .mt(8.0)
+                .radius(RADII.card)
+                .fill(p.status(Tone::Red).surface)
+                .padding(8.0)
+                .child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap()),
+        );
+    }
+    let log: Vec<crate::host::TaskLinkLogView> =
+        st.link_state.as_ref().map(|state| state.log.iter().take(10).cloned().collect()).unwrap_or_default();
+    if !log.is_empty() {
+        let mut list = col()
+            .key("sched-link-log")
+            .role("list")
+            .mt(12.0)
+            .gap(4.0)
+            .w_full()
+            .child(text("Recent calls").font(t.small).color(p.text3));
+        for (index, entry) in log.iter().enumerate() {
+            let mut row_text = row()
+                .key(format!("sched-link-call-{index}"))
+                .role("listitem")
+                .gap(0.0)
+                .child(text(link_outcome_label(&entry.outcome)).font(t.small).color(p.text));
+            if let Some(repeats) = entry.repeats.filter(|repeats| *repeats > 0) {
+                row_text = row_text.child(text(format!(" · {} calls", repeats + 1)).font(t.small).color(p.text3));
+            }
+            row_text =
+                row_text.child(text(format!(" · {}", format_link_call_time(entry.at))).font(t.small).color(p.text3));
+            let mut item = col().w_full().min_w(0.0).child(row_text);
+            if !entry.preview.is_empty() {
+                // One line, its whitespace collapsed (`truncate`).
+                let preview = entry.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+                item = item.child(text(preview).font(t.small).color(p.text3).truncate().min_w(0.0));
+            }
+            list = list.child(item);
+        }
+        section = section.child(list);
+    }
+    section
+}
+
 /// `ScheduledTaskDetail`.
 fn task_detail<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &ScheduledLook) -> El {
     let (p, t) = (&look.p, &look.t);
@@ -1005,6 +1195,8 @@ fn task_detail<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &Sche
             }
             b.build(p, t).grow(1.0).w(0.0)
         };
+    let link_panel =
+        matches!(task.trigger, Some(ScheduledTaskTrigger::Webhook { .. })).then(|| task_link_panel(host, task, look));
     let mut body = col()
         .px(16.0)
         .pb(16.0)
@@ -1055,6 +1247,9 @@ fn task_detail<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &Sche
                     look,
                 )),
         );
+    if let Some(panel) = link_panel {
+        body = body.child(panel);
+    }
     if let Some(err) = &task.last_error {
         body = body.child(
             col()

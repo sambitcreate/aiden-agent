@@ -44,6 +44,12 @@ pub fn cue_player(macos: bool, has: impl Fn(&str) -> bool) -> Option<&'static st
     ["pw-play", "paplay", "aplay"].into_iter().find(|p| has(p))
 }
 
+/// This computer's audio player, when it has one.
+#[must_use]
+pub fn system_player() -> Option<&'static str> {
+    cue_player(cfg!(target_os = "macos"), on_path)
+}
+
 /// `playDictationCue(kind)` when `dictationSounds` is on: writes the cue under `dir` once and
 /// plays it without waiting. A missing player is silent, as a failed `AudioContext` is.
 pub fn play_cue(dir: &std::path::Path, kind: DictationCue) {
@@ -57,7 +63,7 @@ pub fn play_cue(dir: &std::path::Path, kind: DictationCue) {
     if !path.exists() && (std::fs::create_dir_all(dir).is_err() || std::fs::write(&path, cue_wav(kind)).is_err()) {
         return;
     }
-    let Some(player) = cue_player(cfg!(target_os = "macos"), on_path) else { return };
+    let Some(player) = system_player() else { return };
     if let Ok(mut child) = std::process::Command::new(player)
         .arg(&path)
         .stdin(std::process::Stdio::null())

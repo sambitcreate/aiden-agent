@@ -456,6 +456,7 @@ pub fn tick(app: &mut App) -> bool {
         {
             // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
             app.turns.next_grabbed_elements = row.grabbed_elements.clone().unwrap_or_default();
+            app.turns.next_input_source = row.options.as_ref().and_then(|o| o.input_source.clone());
             match app.start_turn_with(&chat_id, &row.text, row.attachments.clone()) {
                 Ok(()) => {
                     app.queue.queue(&chat_id).settle(&row.id, SettleOutcome::Sent);

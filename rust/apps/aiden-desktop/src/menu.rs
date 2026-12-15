@@ -605,8 +605,10 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
             // NOTE R-voice: `dictation.toggle` (off by default; on once the user binds it) runs
             // `toggleDictation` like Quick Chat's toggle.
             let accelerator = if globals_enabled
-                && matches!(definition.id, CommandId::QuickChatToggle | CommandId::DictationToggle)
-            {
+                && matches!(
+                    definition.id,
+                    CommandId::QuickChatToggle | CommandId::DictationToggle | CommandId::AssistantOpen
+                ) {
                 bindings.get(definition.id).and_then(normalize_accelerator)
             } else {
                 None
@@ -652,10 +654,14 @@ impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
         };
         let Ok(shortcut) = accelerator.parse::<Shortcut>() else { return false };
         let command = *handler;
-        match handle.register_shortcut(shortcut, move |s: &mut App, _tx: &mut Tx| {
+        match handle.register_shortcut(shortcut, move |s: &mut App, tx: &mut Tx| {
             if command == CommandId::DictationToggle {
                 // `toggleDictation`: the pill records without activating Aiden.
                 crate::dictation::toggle(s);
+                return;
+            }
+            if command == CommandId::AssistantOpen {
+                crate::live::trigger_from_shortcut(s, tx);
                 return;
             }
             // Quick Chat runs in its own `launcher_panel()` secondary window: toggling it

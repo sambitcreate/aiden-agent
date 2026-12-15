@@ -1,12 +1,18 @@
 //! port-of: main/services/schedule-notification.test.ts
 
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
 
+use aiden_schedule::bot_delivery::{
+    BotDeliveryDeps, BotDeliveryFunnel, BotDeliveryInput, BotDeliveryOutcome, bot_chat_path, telegram_routine_delivery,
+};
+use aiden_schedule::bot_routine::{BotRoutineHost, BotRoutineReply, BotRoutineSendInput, BotRoutineSubmission};
 use aiden_schedule::{
     ScheduledNotificationDependencies, ScheduledNotificationErrorStage, ScheduledNotificationHandle, ScheduledTask,
     ScheduledTaskMode, ScheduledTaskPermission, show_scheduled_notification,
     show_scheduled_notification_with_navigation,
 };
+use serde_json::{Value, json};
 
 fn sample_task(notify: bool) -> ScheduledTask {
     ScheduledTask {
@@ -34,6 +40,11 @@ fn sample_task(notify: bool) -> ScheduledTask {
         origin_chat_id: None,
         trigger: None,
         bot_id: None,
+        routine_schedule: None,
+        pending_routine_fires: None,
+        enabled_at: None,
+        source_proposal_id: None,
+        wake_up: None,
         notify,
         last_result: None,
         last_error: None,
@@ -44,6 +55,7 @@ fn sample_task(notify: bool) -> ScheduledTask {
 }
 
 type ClickList = Arc<Mutex<Vec<Box<dyn Fn() + Send + Sync>>>>;
+type TelegramDelivery = (String, String, String, String);
 
 type CallLog = Arc<Mutex<Vec<&'static str>>>;
 
@@ -564,4 +576,399 @@ async fn cancelled_run_is_not_counted() {
     cancelled.await.unwrap();
     assert_eq!(run.result, ScheduledRunResult::Blocked);
     assert!(sink.counted.lock().unwrap().is_empty(), "a stop is neither a success nor a failure");
+}
+
+// ── Bot routine notification + delivery harness (`executionHarness`) ────────────────────────
+
+struct BotExecutionHarness {
+    execution: ScheduledTaskExecution,
+    records: Arc<Mutex<Vec<ScheduledRun>>>,
+    clicks: ClickList,
+    navigations: Arc<Mutex<Vec<String>>>,
+    broadcasts: Arc<Mutex<Vec<(String, Value)>>>,
+    telegram_deliveries: Arc<Mutex<Vec<TelegramDelivery>>>,
+    peer_ownership_checks: Arc<Mutex<Vec<(String, String)>>>,
+    profile: Arc<Mutex<Option<std::path::PathBuf>>>,
+}
+
+impl BotExecutionHarness {
+    fn cleanup(&self) {
+        if let Some(path) = self.profile.lock().unwrap().take() {
+            drop(std::fs::remove_dir_all(path));
+        }
+    }
+}
+
+struct NotificationDeps {
+    clicks: ClickList,
+    navigations: Arc<Mutex<Vec<String>>>,
+}
+
+struct NotificationHandle {
+    clicks: ClickList,
+}
+
+impl ScheduledNotificationHandle for NotificationHandle {
+    fn on_click(&mut self, listener: Box<dyn Fn() + Send + Sync>) -> Result<(), String> {
+        self.clicks.lock().unwrap().push(listener);
+        Ok(())
+    }
+    fn show(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl ScheduledNotificationDependencies for NotificationDeps {
+    fn is_supported(&self) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn create(&self, _title: &str, _body: &str) -> Result<Box<dyn ScheduledNotificationHandle>, String> {
+        Ok(Box::new(NotificationHandle { clicks: Arc::clone(&self.clicks) }))
+    }
+    fn open_chat(&self, chat_id: &str) -> Result<(), String> {
+        self.navigations.lock().unwrap().push(bot_chat_path(chat_id));
+        Ok(())
+    }
+}
+
+struct FunnelDeps {
+    clicks: ClickList,
+    navigations: Arc<Mutex<Vec<String>>>,
+    telegram_deliveries: Arc<Mutex<Vec<TelegramDelivery>>>,
+    peer_ownership_checks: Arc<Mutex<Vec<(String, String)>>>,
+    profile: Arc<Mutex<Option<std::path::PathBuf>>>,
+    peer_owns_final: bool,
+    clock: AtomicI64,
+    next_dir: AtomicUsize,
+}
+
+#[async_trait]
+impl BotDeliveryDeps for FunnelDeps {
+    fn profile_dir(&self) -> std::path::PathBuf {
+        let mut slot = self.profile.lock().unwrap();
+        if let Some(path) = slot.as_ref() {
+            return path.clone();
+        }
+        let sequence = self.next_dir.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("aiden-schedule-notification-{}-{sequence}", std::process::id()));
+        drop(std::fs::create_dir_all(&path));
+        *slot = Some(path.clone());
+        path
+    }
+    async fn owns_peer_final(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
+        self.peer_ownership_checks.lock().unwrap().push((bot_id.to_owned(), request_id.to_owned()));
+        Ok(self.peer_owns_final)
+    }
+    async fn mac(&self, input: &BotDeliveryInput) -> Result<(), String> {
+        // funnel-main.ts: a routine result keeps the routine's own banner; clicking opens the
+        // Bot's chat, not its Profile.
+        let Some(task) = input.routine_task.as_ref() else { return Ok(()) };
+        let deps =
+            Arc::new(NotificationDeps { clicks: Arc::clone(&self.clicks), navigations: Arc::clone(&self.navigations) });
+        let _ = show_scheduled_notification_with_navigation(task, &input.body, Some(input.bot_id.as_str()), deps);
+        Ok(())
+    }
+    async fn telegram(&self, input: &BotDeliveryInput) -> Result<(), String> {
+        self.telegram_deliveries.lock().unwrap().push(telegram_routine_delivery(input));
+        Ok(())
+    }
+    fn now_ms(&self) -> i64 {
+        self.clock.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+struct SyntheticBotHost {
+    funnel: Arc<BotDeliveryFunnel<FunnelDeps>>,
+    broadcasts: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+#[async_trait]
+impl BotRoutineHost for SyntheticBotHost {
+    async fn state(&self, _bot_id: &str) -> Result<String, String> {
+        Ok("idle".to_owned())
+    }
+    async fn send(&self, _bot_id: &str, _input: BotRoutineSendInput) -> Result<BotRoutineSubmission, String> {
+        Ok(BotRoutineSubmission { submission_id: "7".to_owned(), deduped: false })
+    }
+    async fn await_reply(&self, _bot_id: &str, _submission_id: &str) -> Result<BotRoutineReply, String> {
+        Ok(BotRoutineReply::Completed { text: "Your week looks calm.".to_owned() })
+    }
+    async fn mark_silent(&self, _bot_id: &str, _submission_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn deliver(&self, input: BotDeliveryInput) -> Result<BotDeliveryOutcome, String> {
+        self.funnel.deliver(input).await
+    }
+    fn broadcast(&self, payload: Value) {
+        self.broadcasts.lock().unwrap().push(("bots:changed".to_owned(), payload));
+    }
+}
+
+struct NoChatDelivery;
+
+#[async_trait]
+impl ScheduleRunDelivery for NoChatDelivery {
+    async fn deliver(&self, _task: ScheduledTask, _options: TaskRunDeliveryOptions) -> Result<TaskRunOutcome, String> {
+        Err("a Bot routine must not use chat delivery".to_owned())
+    }
+}
+
+struct BotExecutionSink {
+    records: Arc<Mutex<Vec<ScheduledRun>>>,
+    warnings: Arc<Mutex<Vec<String>>>,
+    clock: AtomicI64,
+}
+
+#[async_trait]
+impl ScheduleExecutionSink for BotExecutionSink {
+    async fn record_run(&self, run: ScheduledRun) -> Result<ScheduledRun, String> {
+        self.records.lock().unwrap().push(run.clone());
+        Ok(run)
+    }
+    fn broadcast_run(&self, _task_id: &str, _run: &ScheduledRun) {}
+    fn notify(&self, _task: &ScheduledTask, _body: &str, _chat_id: Option<&str>) {}
+    fn warn(&self, message: &str) {
+        self.warnings.lock().unwrap().push(message.to_owned());
+    }
+    fn report_scheduled_task_ran(&self, _trigger: &str, _result: &str) {}
+    fn now_ms(&self) -> i64 {
+        self.clock.fetch_add(1, Ordering::SeqCst)
+    }
+}
+
+fn execution_harness(peer_owns_final: bool) -> BotExecutionHarness {
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let clicks = Arc::new(Mutex::new(Vec::new()));
+    let navigations = Arc::new(Mutex::new(Vec::new()));
+    let broadcasts = Arc::new(Mutex::new(Vec::new()));
+    let warnings = Arc::new(Mutex::new(Vec::new()));
+    let telegram_deliveries = Arc::new(Mutex::new(Vec::new()));
+    let peer_ownership_checks = Arc::new(Mutex::new(Vec::new()));
+    let profile = Arc::new(Mutex::new(None));
+    let funnel_deps = Arc::new(FunnelDeps {
+        clicks: Arc::clone(&clicks),
+        navigations: Arc::clone(&navigations),
+        telegram_deliveries: Arc::clone(&telegram_deliveries),
+        peer_ownership_checks: Arc::clone(&peer_ownership_checks),
+        profile: Arc::clone(&profile),
+        peer_owns_final,
+        clock: AtomicI64::new(1_800_000_000_000),
+        next_dir: AtomicUsize::new(0),
+    });
+    let funnel = Arc::new(BotDeliveryFunnel::new(funnel_deps));
+    let host = Arc::new(SyntheticBotHost { funnel, broadcasts: Arc::clone(&broadcasts) });
+    let sink = Arc::new(BotExecutionSink {
+        records: Arc::clone(&records),
+        warnings: Arc::clone(&warnings),
+        clock: AtomicI64::new(1_000),
+    });
+    let run_ids = Arc::new(AtomicUsize::new(0));
+    let execution = ScheduledTaskExecution::new(
+        Arc::new(NoChatDelivery),
+        Arc::clone(&sink) as Arc<dyn ScheduleExecutionSink>,
+        Arc::new(move || {
+            let next = run_ids.fetch_add(1, Ordering::SeqCst) + 1;
+            format!("run-{next}")
+        }),
+    );
+    execution.set_bot_routine_host(host);
+    BotExecutionHarness {
+        execution,
+        records,
+        clicks,
+        navigations,
+        broadcasts,
+        telegram_deliveries,
+        peer_ownership_checks,
+        profile,
+    }
+}
+
+fn bot_task() -> ScheduledTask {
+    ScheduledTask {
+        id: "task-1".into(),
+        name: "Daily brief".into(),
+        enabled: true,
+        mode: ScheduledTaskMode::Llm,
+        cron: "0 9 * * *".into(),
+        timezone: "UTC".into(),
+        prompt: Some("Check my week.".into()),
+        permission: ScheduledTaskPermission::ReadOnly,
+        bot_id: Some("bot:planner".into()),
+        notify: true,
+        created_at: 1,
+        updated_at: 1,
+        ..ScheduledTask::default()
+    }
+}
+
+/// ts: clicking a Bot routine's notification opens that Bot's chat
+#[tokio::test]
+async fn clicking_a_bot_routines_notification_opens_that_bots_chat() {
+    let h = execution_harness(false);
+    let run = h.execution.run(bot_task(), ScheduledExecutionOptions::default()).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Success, "{:?}", run.error);
+    assert_eq!(h.clicks.lock().unwrap().len(), 1, "the notification opens something when clicked");
+    let telegram = h.telegram_deliveries.lock().unwrap().clone();
+    let telegram = telegram.first().expect("one Telegram delivery");
+    assert_eq!(telegram.0, "bot:planner");
+    assert_eq!(telegram.2, "Daily brief");
+    assert!(telegram.1.starts_with("routine:task-1:manual-"), "Telegram dedupes by the routine fire: {}", telegram.1);
+    assert_eq!(telegram.3, "Your week looks calm.");
+    assert_eq!(*h.peer_ownership_checks.lock().unwrap(), vec![("bot:planner".to_owned(), telegram.1.clone())]);
+    let click = h.clicks.lock().unwrap().remove(0);
+    click();
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*h.navigations.lock().unwrap(), vec!["/bots/bot%3Aplanner/chat".to_owned()]);
+    h.cleanup();
+}
+
+/// ts: a peer-owned routine final preserves run completion without an initial notification or delivery-log read
+#[tokio::test]
+async fn a_peer_owned_routine_final_preserves_run_completion_without_notification_or_log_read() {
+    let h = execution_harness(true);
+    assert!(h.profile.lock().unwrap().is_none(), "constructing the scheduler does not open a profile");
+    assert!(h.peer_ownership_checks.lock().unwrap().is_empty());
+    let run = h.execution.run(bot_task(), ScheduledExecutionOptions::default()).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Success, "{:?}", run.error);
+    assert_eq!(run.output, "Your week looks calm.");
+    assert_eq!(h.records.lock().unwrap().len(), 1);
+    let broadcasts: Vec<Value> = h
+        .broadcasts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(channel, _)| channel == "bots:changed")
+        .map(|(_, payload)| payload.clone())
+        .collect();
+    assert_eq!(
+        broadcasts,
+        vec![json!({"taskId": "task-1", "botId": "bot:planner", "run": serde_json::to_value(&run).unwrap()})]
+    );
+    let checks = h.peer_ownership_checks.lock().unwrap().clone();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].0, "bot:planner");
+    assert!(checks[0].1.starts_with("routine:task-1:manual-"), "{}", checks[0].1);
+    assert!(h.telegram_deliveries.lock().unwrap().is_empty());
+    assert!(h.clicks.lock().unwrap().is_empty());
+    assert!(h.profile.lock().unwrap().is_none(), "the reserved peer final suppresses delivery before reading its log");
+    h.cleanup();
+}
+
+/// What the rust-only routine cases script: a Bot that never answers, or a hand-off that fails.
+struct ScriptedBotHost {
+    answers: bool,
+    delivers: bool,
+    reply: BotRoutineReply,
+}
+
+#[async_trait]
+impl BotRoutineHost for ScriptedBotHost {
+    async fn state(&self, _bot_id: &str) -> Result<String, String> {
+        Ok("idle".to_owned())
+    }
+    async fn send(&self, _bot_id: &str, _input: BotRoutineSendInput) -> Result<BotRoutineSubmission, String> {
+        Ok(BotRoutineSubmission { submission_id: "7".to_owned(), deduped: false })
+    }
+    async fn await_reply(&self, _bot_id: &str, _submission_id: &str) -> Result<BotRoutineReply, String> {
+        if !self.answers {
+            std::future::pending::<()>().await;
+        }
+        Ok(self.reply.clone())
+    }
+    async fn mark_silent(&self, _bot_id: &str, _submission_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    async fn deliver(&self, _input: BotDeliveryInput) -> Result<BotDeliveryOutcome, String> {
+        if self.delivers { Ok(BotDeliveryOutcome::Sent) } else { Err("EIO".to_owned()) }
+    }
+    fn broadcast(&self, _payload: Value) {}
+}
+
+#[derive(Default)]
+struct SettlingSink {
+    settled: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ScheduleExecutionSink for SettlingSink {
+    async fn record_run(&self, run: ScheduledRun) -> Result<ScheduledRun, String> {
+        Ok(run)
+    }
+    fn broadcast_run(&self, _task_id: &str, _run: &ScheduledRun) {}
+    fn notify(&self, _task: &ScheduledTask, _body: &str, _chat_id: Option<&str>) {}
+    fn warn(&self, _message: &str) {}
+    async fn settle_routine_fire(&self, _task_id: &str, request_id: &str) {
+        self.settled.lock().unwrap().push(request_id.to_owned());
+    }
+    fn report_scheduled_task_ran(&self, _trigger: &str, _result: &str) {}
+    fn now_ms(&self) -> i64 {
+        1_000
+    }
+}
+
+fn scripted_bot_execution(host: ScriptedBotHost) -> (Arc<ScheduledTaskExecution>, Arc<SettlingSink>) {
+    let sink = Arc::new(SettlingSink::default());
+    let execution = Arc::new(ScheduledTaskExecution::new(
+        Arc::new(NoChatDelivery),
+        Arc::clone(&sink) as Arc<dyn ScheduleExecutionSink>,
+        Arc::new(|| "fallback-run".to_owned()),
+    ));
+    execution.set_bot_routine_host(Arc::new(host));
+    (execution, sink)
+}
+
+fn scheduled_fire() -> ScheduledExecutionOptions {
+    ScheduledExecutionOptions {
+        trigger: Some(ScheduledRunTrigger::Automatic { fire_time: 900 }),
+        ..ScheduledExecutionOptions::default()
+    }
+}
+
+/// rust-only: pausing a routine (or quitting) ends its run at once and keeps the fire's receipt
+#[tokio::test]
+async fn a_cancelled_bot_routine_settles_without_waiting_for_the_bot() {
+    let reply = BotRoutineReply::Completed { text: "never".to_owned() };
+    let (execution, sink) = scripted_bot_execution(ScriptedBotHost { answers: false, delivers: true, reply });
+    let runner = Arc::clone(&execution);
+    let running = tokio::spawn(async move { runner.run(bot_task(), scheduled_fire()).await });
+    while !execution.is_running("task-1") {
+        tokio::task::yield_now().await;
+    }
+    assert!(execution.cancel("task-1"));
+    let run = tokio::time::timeout(std::time::Duration::from_secs(5), running).await.unwrap().unwrap().unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Blocked);
+    assert_eq!(run.error.as_deref(), Some("Routine was cancelled."));
+    assert_eq!(run.id, "fallback-run", "the fire's own run id stays free for what the Bot answers");
+    assert!(sink.settled.lock().unwrap().is_empty());
+    assert!(!execution.is_running("task-1"));
+}
+
+/// rust-only: a finished routine gives up its receipt only once its result was handed over
+#[tokio::test]
+async fn a_bot_routine_keeps_its_receipt_until_its_result_is_delivered() {
+    for delivers in [false, true] {
+        let reply = BotRoutineReply::Completed { text: "Calm week.".to_owned() };
+        let (execution, sink) = scripted_bot_execution(ScriptedBotHost { answers: true, delivers, reply });
+        let run = execution.run(bot_task(), scheduled_fire()).await.unwrap();
+        assert_eq!(run.result, ScheduledRunResult::Success);
+        assert_eq!(run.id, "routine:task-1:900");
+        let expected: Vec<String> = if delivers { vec!["routine:task-1:900".to_owned()] } else { Vec::new() };
+        assert_eq!(*sink.settled.lock().unwrap(), expected, "delivers: {delivers}");
+    }
+}
+
+/// rust-only: a provider error never carries a credential into the run or the notification
+#[tokio::test]
+async fn a_failed_bot_routine_withholds_credentials_in_its_error() {
+    let reply = BotRoutineReply::Failed {
+        error: "model_error".to_owned(),
+        detail: Some("Incorrect API key provided: sk-abcdefghijklmnop".to_owned()),
+    };
+    let (execution, _sink) = scripted_bot_execution(ScriptedBotHost { answers: true, delivers: true, reply });
+    let run = execution.run(bot_task(), scheduled_fire()).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Error);
+    assert_eq!(run.error.as_deref(), Some("Incorrect API key provided: [redacted]"));
 }

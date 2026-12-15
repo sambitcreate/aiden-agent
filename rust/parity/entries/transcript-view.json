@@ -134,23 +134,6 @@
     "rust": [
       "rust/features/transcript/tests/parity/message_bubble.rs"
     ],
-    "excludedCases": [
-      {
-        "title": "read aloud is a response footer action after copy, never a user or code-copy action",
-        "milestone": "v0.5",
-        "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
-      },
-      {
-        "title": "only the selected latest response tail has a speaker, with or without a timeline",
-        "milestone": "v0.5",
-        "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
-      },
-      {
-        "title": "paused speech keeps both Resume and Stop available",
-        "milestone": "v0.5",
-        "reason": "Read Aloud is v0.5 per plan §10 (\"v0.5 Bots and media: ... speech, Read Aloud, Live voice\")."
-      }
-    ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "2c132379328f4f59233d503da20186042016396aad9e88acb59ceaea0e983bf1"

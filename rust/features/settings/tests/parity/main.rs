@@ -8,6 +8,7 @@ mod app_control_settings;
 mod appearance_settings;
 mod approval_mode_settings;
 mod approval_rules_settings;
+mod bot_computers_settings;
 mod chat_sidebar_settings;
 mod compaction_budget_settings;
 mod computer_use_settings;

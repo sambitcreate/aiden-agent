@@ -29,7 +29,7 @@ fn reveal(app: &mut AppHarness, key: &str) {
 
 /// The Settings sidebar lists the Voice section by name.
 fn open_voice_section(app: &mut AppHarness) {
-    app.click_button("Voice");
+    app.click_button("Voice & Speech");
 }
 
 fn open_voice_settings(app: &mut AppHarness) {

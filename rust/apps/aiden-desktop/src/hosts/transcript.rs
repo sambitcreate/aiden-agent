@@ -182,6 +182,22 @@ impl TranscriptActions for App {
         }
         aiden_feature_models::popover::open_model_popover(self, tx);
     }
+
+    fn read_aloud_play(&mut self, message_id: &str, _tx: &mut Tx) {
+        crate::tts::handle_play(self, message_id);
+    }
+
+    fn read_aloud_pause(&mut self, _tx: &mut Tx) {
+        crate::tts::handle_pause(self);
+    }
+
+    fn read_aloud_resume(&mut self, _tx: &mut Tx) {
+        crate::tts::handle_resume(self);
+    }
+
+    fn read_aloud_stop(&mut self, _tx: &mut Tx) {
+        crate::tts::handle_stop(self);
+    }
     fn retry_usage_limit(&mut self, _tx: &mut Tx) {
         let Some(chat_id) = self.open_chat_id().map(str::to_owned) else { return };
         let owner = aiden_generation_core::contracts::UsageOwner::Chat(chat_id);

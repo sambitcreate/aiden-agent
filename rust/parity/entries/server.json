@@ -25,7 +25,9 @@
     "reason": "Every v0.1-v0.3 case ported and green against the real router (aiden_remote_router): capabilities/features budget and negotiation, workspaces/browser, files, Git, schedules+notifications, approvals and schedule/approval cards (offered while stream approvals or host runs are wired, as TS scheduleCardsWired/approvalCardsWired), providers, host feed phone rule and post-open revocation fence (live feed answers the fence error, never a 200), phone run subset (runs:observe/runs:control advertised and negotiable where host runs are wired), /runs/* per-chat grants and automation schedule:write, chat progress/agents/controls, background jobs, new worktree, continue-in-new-chat, context pressure, triage, skills. Remaining exclusions: desktop-to-desktop host routes (v0.4 peers), revision-71 saved pages (v0.4 artifacts), Bot/simulator routes (v0.5).",
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v04.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v04.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_speech.rs",
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_live_voice/router_case.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
@@ -234,22 +236,12 @@
         "naCategory": "electron-source-grep"
       },
       {
-        "title": "hosts without speech do not advertise gzip speech requests",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
         "title": "hub WebSocket upgrades authenticate before reaching the relay",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
       },
       {
         "title": "issue cards reach only a device holding bot:issues, and only its summaries carry issueCount",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "live:voice is offered to phones while Live is wired, and a holder relays a call's audio, stills and events",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
       },
@@ -265,11 +257,6 @@
       },
       {
         "title": "ordinary move-to-workspace rejects authorized Bot chats",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "paired clients can inspect and use bounded Mac transcription without exposing it to read-only devices",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
       },
@@ -335,16 +322,6 @@
       },
       {
         "title": "simulator routes require a desktop holding simulator control",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "speech request gzip is advertised and accepts only one bounded member",
-        "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
-        "milestone": "v0.5"
-      },
-      {
-        "title": "speech transcription authenticates before buffering its larger request body",
         "reason": "v0.5 Bots and media over Remote: Bot routes and opt-ins, speech, Read Aloud, Live, simulators, webhooks, spending, visual and recording viewers, app controls (remote.md section 7, v0.5)",
         "milestone": "v0.5"
       },

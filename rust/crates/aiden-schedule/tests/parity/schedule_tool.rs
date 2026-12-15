@@ -13,14 +13,14 @@ use aiden_schedule::script::{ScriptLookupInput, assert_scheduled_script_binding,
 use aiden_schedule::tool::{
     SCHEDULE_TOOL_NAME, ScheduleTaskTool, ScheduleToolAccess, ScheduleToolContext, ScheduleToolDependencies,
     ToolAppSettings, ToolMcpServer, ToolMcpServerAuthority, ToolMcpServerDetails, ToolModelSelection,
-    ToolSelectionProvider, ToolWorkspace, assert_scheduled_mcp_server_bindings_for, prepare_standard_schedule_approval,
-    prepare_standard_schedule_approval_in, schedule_task_tools_for_context, schedule_tool_requires_approval,
-    scheduled_mcp_server_binding, summarize_schedule_tool_call,
+    ToolSelectionProvider, ToolWorkspace, assert_scheduled_mcp_server_bindings_for, list_scheduled_tasks_for_assistant,
+    prepare_standard_schedule_approval, prepare_standard_schedule_approval_in, schedule_task_tools_for_context,
+    schedule_tool_requires_approval, scheduled_mcp_server_binding, summarize_schedule_tool_call,
 };
-use aiden_schedule::trigger::{ScheduledTaskTrigger, ScheduledTaskWatchSource};
+use aiden_schedule::trigger::{ScheduledTaskLinkFilter, ScheduledTaskTrigger, ScheduledTaskWatchSource};
 use aiden_schedule::types::{
-    ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledScriptIdentity, ScheduledTask,
-    ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
+    BotRoutineSchedule, ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledScriptIdentity,
+    ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
 };
 use async_trait::async_trait;
 use regex::Regex;
@@ -1189,4 +1189,138 @@ async fn standard_tool_refuses_a_private_watch_and_marks_a_public_one_as_propose
     let label = prepared.details.when_label.unwrap_or_default();
     assert!(label.contains(host), "{label}");
     assert!(label.encode_utf16().count() < 160, "{label}");
+}
+
+/// ts: a trigger Aiden proposes survives approval unchanged, shows its label on the card and keeps the link from the agent
+#[tokio::test]
+async fn a_trigger_aiden_proposes_survives_approval_unchanged_shows_label_and_keeps_the_link_from_the_agent() {
+    let deps = Arc::new(FakeToolDeps::new());
+    let trigger = json!({"kind": "webhook", "gapMinutes": 10, "filters": [{"path": "action", "equals": "opened"}]});
+    let mut args = json!({
+        "action": "create",
+        "name": "New PRs",
+        "prompt": "Review the new pull request.",
+        "trigger": trigger
+    });
+    assert_eq!(
+        summarize_schedule_tool_call(&args),
+        "Create scheduled task \"New PRs\" (When its link is called, when it matches (at most every 10 min)) with read-only access"
+    );
+    let approval =
+        prepare_standard_schedule_approval(&mut args, Some(&assistant_model()), deps.as_ref()).await.unwrap();
+    let card = serde_json::to_value(&approval.details).unwrap();
+    assert!(
+        aiden_schedule::remote_approval::approval_schedule_card(&card).is_some(),
+        "the card accepts a trigger task's details: {card}"
+    );
+    assert_eq!(
+        approval.details.when_label.as_deref(),
+        Some("When its link is called, when it matches (at most every 10 min)")
+    );
+    assert_eq!(approval.details.next_run_at, 0);
+    assert!(approval.summary.contains("When its link is called"), "{}", approval.summary);
+
+    let tool = with_model(&deps, None);
+    let created = tool.execute(&args).await.unwrap();
+    assert_eq!(
+        deps.tasks()[0].trigger,
+        Some(ScheduledTaskTrigger::Webhook {
+            gap_minutes: 10,
+            signature_header: None,
+            filters: Some(vec![ScheduledTaskLinkFilter { path: "action".into(), equals: "opened".into() }]),
+            dedupe_path: None,
+            include_fields: None,
+        }),
+        "exactly what was approved is saved"
+    );
+    assert_eq!(deps.tasks()[0].cron, "");
+    assert_eq!(created.get("link").and_then(serde_json::Value::as_str), Some("person_creates_in_task_details"));
+    assert_eq!(
+        created.get("task").and_then(|task| task.get("trigger")),
+        Some(&json!(approval.details.when_label.clone().unwrap()))
+    );
+    assert!(!created.to_string().contains("hooks/tasks"), "no link reaches the agent");
+
+    let error = tool
+        .execute(&json!({
+            "action": "update",
+            "id": deps.tasks()[0].id,
+            "taskName": "New PRs",
+            "expectedUpdatedAt": 1,
+            "trigger": trigger
+        }))
+        .await
+        .unwrap_err();
+    assert_matches(&error, "only when creating");
+    assert!(
+        summarize_schedule_tool_call(&json!({
+            "action": "create",
+            "name": "New PRs",
+            "prompt": "Review the new pull request.",
+            "trigger": {"kind": "webhook", "gapMinutes": 0}
+        }))
+        .contains("an invalid trigger")
+    );
+}
+
+fn bot_routine_task(id: &str, bot_id: &str) -> ScheduledTask {
+    ScheduledTask {
+        id: id.into(),
+        name: format!("Routine {id}"),
+        enabled: true,
+        mode: ScheduledTaskMode::Llm,
+        cron: "41 8 * * 0".into(),
+        timezone: "UTC".into(),
+        prompt: Some("Plan this week's dinners.".into()),
+        permission: ScheduledTaskPermission::ReadOnly,
+        bot_id: Some(bot_id.into()),
+        routine_schedule: Some(BotRoutineSchedule::Weekly { days: vec![0], time: "08:41".into() }),
+        notify: true,
+        created_at: 1,
+        updated_at: 7,
+        ..ScheduledTask::default()
+    }
+}
+
+/// ts: generic automation tools never list or change a Bot's routines
+#[tokio::test]
+async fn generic_automation_tools_never_list_or_change_a_bots_routines() {
+    let deps = Arc::new(FakeToolDeps::new());
+    deps.push(llm_task("task-1", "Daily brief", 4));
+    deps.push(bot_routine_task("routine-1", "bot-chef"));
+    let standard = standard(&deps);
+    let listed = standard.execute(&json!({"action": "list"})).await.unwrap();
+    let ids: Vec<&str> = listed
+        .get("tasks")
+        .and_then(serde_json::Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|task| task.get("id").and_then(serde_json::Value::as_str))
+        .collect();
+    assert_eq!(ids, vec!["task-1"]);
+    let pause_error = standard
+        .execute(
+            &json!({"action": "pause", "id": "routine-1", "taskName": "Routine routine-1", "expectedUpdatedAt": 7}),
+        )
+        .await
+        .unwrap_err();
+    assert_matches(&pause_error, "(?i)not found");
+    let remove_error = standard
+        .execute(
+            &json!({"action": "remove", "id": "routine-1", "taskName": "Routine routine-1", "expectedUpdatedAt": 7}),
+        )
+        .await
+        .unwrap_err();
+    assert_matches(&remove_error, "(?i)not found");
+    assert!(deps.tasks().iter().find(|task| task.id == "routine-1").unwrap().enabled);
+
+    let assistant_listed = list_scheduled_tasks_for_assistant(deps.as_ref()).await.unwrap();
+    let assistant_ids: Vec<&str> = assistant_listed
+        .get("tasks")
+        .and_then(serde_json::Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|task| task.get("id").and_then(serde_json::Value::as_str))
+        .collect();
+    assert_eq!(assistant_ids, vec!["task-1"]);
 }

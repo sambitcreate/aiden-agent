@@ -55,6 +55,13 @@ aiden-chat-orchestration.workspace = true
 aiden-remote-tls.workspace = true
 # `schedules`: the Remote `/scheduled-tasks*` port over `AidenRemoteScheduleService`.
 aiden-schedule.workspace = true
+# `simulators`: the Remote `/simulators*` port over `aiden-devices`.
+aiden-devices.workspace = true
+# `speech`: the Remote `/speech*` port over `aiden-voice` and `aiden-tts`.
+aiden-tts.workspace = true
+# `live_voice`: the Remote `/live*` port over `aiden-live`.
+aiden-live.workspace = true
+aiden-analytics.workspace = true
 
 # In-process mDNS: the Linux Bonjour backend publishes `_aiden-agent._tcp` itself.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -62,10 +69,12 @@ mdns-sd.workspace = true
 
 [dev-dependencies]
 aiden-extensions.workspace = true
+aiden-voice.workspace = true
 async-trait.workspace = true
 aiden-testkit.workspace = true
 aiden-config.workspace = true
 tempfile.workspace = true
+jsonschema.workspace = true
 pretty_assertions.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

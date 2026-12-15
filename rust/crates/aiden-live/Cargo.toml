@@ -1,0 +1,34 @@
+[package]
+name = "aiden-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Live voice runtime: Gemini Live protocol, SDK contract, service, live tools, app control, display capture, local speech live, live thread store, and audio/session cores."
+
+[dependencies]
+aiden-core.workspace = true
+aiden-json.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+icu_normalizer.workspace = true
+aiden-computer-use.workspace = true
+tokio-util.workspace = true
+# The Gemini Live socket: TLS with the app's roots, RFC 6455 accept keys, and random ids and masks.
+aiden-net-trust.workspace = true
+getrandom.workspace = true
+rustls-pki-types.workspace = true
+sha1.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

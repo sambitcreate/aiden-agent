@@ -203,6 +203,9 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             s.open_subagents_panel(None, None, tx);
         })
         .enabled_when(|s| s.subagents_enabled() && !matches!(s.route(), Route::Settings { .. })),
+        CommandHandler::new(CommandId::AssistantOpen, |s: &mut App, tx| {
+            crate::live::trigger_from_shortcut(s, tx);
+        }),
     ];
     out.extend(jumps![
         ChatJump1 => 1, ChatJump2 => 2, ChatJump3 => 3, ChatJump4 => 4, ChatJump5 => 5,
@@ -269,9 +272,21 @@ pub fn is_text_field(focused: Option<&str>) -> bool {
 
 /// Runs the command a key press names. True when one ran.
 pub fn dispatch_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(id) = command_for_key(s, ev, tx) else { return false };
-    let kernel = s.kernel.clone();
-    kernel.commands.dispatch(id, s, tx)
+    if let Some(id) = command_for_key(s, ev, tx) {
+        let kernel = s.kernel.clone();
+        return kernel.commands.dispatch(id, s, tx);
+    }
+    let dom = aiden_kernel::rune_input::from_tx(ev, tx, s.env.platform);
+    let editable = is_text_field(tx.focused());
+    let terminal = tx.focus_within(crate::terminal::TERMINAL_DRAWER_KEY);
+    let flags =
+        DispatchFlags { editable, terminal, modal: s.modal_open(), repeat: dom.repeat, ..DispatchFlags::default() };
+    let platform = KeyboardPlatform::from_host(s.env.platform);
+    if resolve_command_for_key_event(&dom.event, s.bindings(), &flags, platform) == Some(CommandId::AssistantOpen) {
+        crate::live::trigger_from_shortcut(s, tx);
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]

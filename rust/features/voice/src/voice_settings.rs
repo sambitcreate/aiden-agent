@@ -1,6 +1,7 @@
 //! Voice Input settings (`renderer/components/settings/voice-settings.tsx`)
 //! and full Settings → Voice & Speech page composition.
 
+use aiden_tts::{VoiceTask, effective_language, effective_task, normalize_language_intent};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::controls::{ChoiceCard, radio_cards};
@@ -87,49 +88,6 @@ pub fn language_display_name(code: &str) -> String {
         _ => return code.to_owned(),
     };
     name.to_owned()
-}
-
-/// `normalizeLanguageIntent`: `"auto"`, or a lowercase `ll[-region]` code.
-fn normalize_language_intent(value: Option<&str>) -> Option<String> {
-    let lower = value?.trim().to_lowercase();
-    if lower == "auto" {
-        return Some(lower);
-    }
-    let (base, region) = lower.split_once('-').map_or((lower.as_str(), None), |(b, r)| (b, Some(r)));
-    let base_ok = (2..=3).contains(&base.len()) && base.chars().all(|c| c.is_ascii_lowercase());
-    let region_ok = region
-        .is_none_or(|r| (2..=8).contains(&r.len()) && r.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
-    (base_ok && region_ok).then_some(lower)
-}
-
-fn auto_choice(spec: &SpeechModelSpec) -> Option<&'static str> {
-    if spec.capabilities.auto_detect {
-        return None;
-    }
-    Some(if spec.languages.contains(&"en") { "en" } else { spec.languages.first().copied().unwrap_or("en") })
-}
-
-/// `effectiveLanguage`: (language the model hears, fallback when the intent isn't one it can).
-fn effective_language(spec: &SpeechModelSpec, intent: &str) -> (Option<String>, Option<String>) {
-    let normalized = normalize_language_intent(Some(intent)).unwrap_or_else(|| AUTO_LANGUAGE.to_owned());
-    if normalized == AUTO_LANGUAGE {
-        return (auto_choice(spec).map(str::to_owned), None);
-    }
-    let base = normalized.split('-').next().unwrap_or_default().to_owned();
-    let alias = match base.as_str() {
-        "nb" => Some("no"),
-        "fil" => Some("tl"),
-        "iw" => Some("he"),
-        "in" => Some("id"),
-        _ => None,
-    };
-    for candidate in [Some(normalized.as_str()), Some(base.as_str()), alias].into_iter().flatten() {
-        if spec.languages.contains(&candidate) {
-            return (Some(candidate.to_owned()), None);
-        }
-    }
-    let chosen = auto_choice(spec);
-    (chosen.map(str::to_owned), Some(chosen.unwrap_or(AUTO_LANGUAGE).to_owned()))
 }
 
 const AUTO_LANGUAGE: &str = "auto";
@@ -568,12 +526,11 @@ pub fn voice_input_settings_view<S: 'static>(
         Some(spec) => format!(
             "{} can't detect the language, so Automatic uses {}. Choose the language you speak.",
             spec.name,
-            language_display_name(&effective_language(spec, AUTO_LANGUAGE).0.unwrap_or_else(|| "en".to_owned()))
+            language_display_name(&effective_language(&spec.into(), None).language.unwrap_or_else(|| "en".to_owned()))
         ),
     };
     let language_caption = active.filter(|_| language != AUTO_LANGUAGE).and_then(|spec| {
-        let (_, fallback) = effective_language(spec, &language);
-        fallback.map(|f| {
+        effective_language(&spec.into(), Some(&language)).fallback.map(|f| {
             let using = if f == AUTO_LANGUAGE { "automatic detection".to_owned() } else { language_display_name(&f) };
             format!("{} doesn't support {}. Using {using}.", spec.name, language_display_name(&language))
         })
@@ -629,8 +586,8 @@ pub fn voice_input_settings_view<S: 'static>(
     // Translate to English: only a model that can translate; on only from a known
     // non-English source (`effectiveTask`).
     if let Some(spec) = active.filter(|s| s.capabilities.translate_to_english) {
-        let source = effective_language(spec, &language).0;
-        let applies = source.as_deref().is_some_and(|l| l != "en");
+        let source = effective_language(&spec.into(), Some(&language)).language;
+        let applies = effective_task(&spec.into(), true, source.as_deref()) == VoiceTask::Translate;
         let cb = on_action.clone();
         let checked = state.translate_to_english;
         let mut toggle = switch(

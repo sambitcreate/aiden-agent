@@ -99,6 +99,10 @@ pub fn parse_scheduled_task_input(value: &Value) -> Result<ScheduledTaskInput, S
         web_search_enabled: input.get("webSearchEnabled").and_then(Value::as_bool),
         origin_chat_id: None,
         trigger,
+        bot_id: None,
+        routine_schedule: None,
+        source_proposal_id: None,
+        wake_up: None,
         notify: input.get("notify").and_then(Value::as_bool),
     })
 }

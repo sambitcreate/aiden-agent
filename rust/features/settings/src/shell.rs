@@ -482,12 +482,17 @@ pub fn section_body<H: SettingsHost + 'static>(
         SettingsPageId::Hooks => crate::hooks::page(host, look),
         SettingsPageId::Computers => match section {
             SettingsSection::ComputerUse => crate::computer_use::page(host, look),
+            SettingsSection::BotComputers => crate::bot_computers::page(host, look),
             _ => host
                 .page_registry()
                 .and_then(|r| r.get(SettingsPageId::Computers))
                 .map_or_else(el, |view| view(host, section, look)),
         },
         SettingsPageId::Websearch => crate::web_search::page(host, look),
+        SettingsPageId::Simulator => host
+            .page_registry()
+            .and_then(|r| r.get(SettingsPageId::Simulator))
+            .map_or_else(el, |view| view(host, section, look)),
         SettingsPageId::About => crate::about::page(host, look),
         other => host.page_registry().and_then(|r| r.get(other)).map_or_else(el, |view| view(host, section, look)),
     }

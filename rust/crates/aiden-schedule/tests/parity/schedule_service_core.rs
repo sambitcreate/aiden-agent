@@ -21,8 +21,8 @@ use aiden_schedule::service::{
 use aiden_schedule::store::{ScheduleStore, ScheduleStoreGate, scheduled_task_script_name};
 use aiden_schedule::trigger::{ScheduledTaskTrigger, ScheduledTaskWatchSource};
 use aiden_schedule::types::{
-    ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledScriptIdentity, ScheduledTask,
-    ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
+    BotRoutineSchedule, ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledScriptIdentity,
+    ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
 };
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -83,6 +83,8 @@ struct FakeExec {
     cancel_all_calls: AtomicUsize,
     planned: Mutex<Vec<Planned>>,
     ran: Mutex<Vec<ScheduledRunTrigger>>,
+    /// No Bot host is installed, so Bot routines can't run.
+    no_bots: AtomicBool,
 }
 
 impl FakeExec {
@@ -182,6 +184,10 @@ impl ScheduleExecutionPort for FakeExec {
             }
             None => false,
         }
+    }
+
+    fn runs_bot_routines(&self) -> bool {
+        !self.no_bots.load(Ordering::SeqCst)
     }
 
     fn cancel_all(&self) {
@@ -412,6 +418,7 @@ fn harness_at(now: i64, mode: Mode) -> Harness {
         cancel_all_calls: AtomicUsize::new(0),
         planned: Mutex::default(),
         ran: Mutex::default(),
+        no_bots: AtomicBool::new(false),
     });
     let events = Arc::new(FakeEvents::default());
     let core = Arc::new(ScheduleServiceCore::new(store.clone(), exec.clone(), events.clone()));
@@ -1172,6 +1179,89 @@ use Planned::{Cancelled as STOPPED, Result as R};
 const ERROR: ScheduledRunResult = ScheduledRunResult::Error;
 const SUCCESS: ScheduledRunResult = ScheduledRunResult::Success;
 const BLOCKED: ScheduledRunResult = ScheduledRunResult::Blocked;
+
+/// ts: a Bot routine still catches up a fire days late at startup
+#[tokio::test]
+async fn a_bot_routine_still_catches_up_a_fire_days_late_at_startup() {
+    let h = late_harness(JAN_5_9AM + 14 * HOUR, &[]);
+    let task = h
+        .store
+        .save(&ScheduledTaskInput {
+            bot_id: Some("bot-chef".into()),
+            name: "Daily check".into(),
+            mode: Some(ScheduledTaskMode::Llm),
+            cron: "0 9 * * *".into(),
+            timezone: Some("UTC".into()),
+            routine_schedule: Some(BotRoutineSchedule::Daily { time: "09:00".into() }),
+            prompt: Some("Check the inbox.".into()),
+            ..ScheduledTaskInput::default()
+        })
+        .await
+        .unwrap();
+    set_next_run_at(&h, &task.id, JAN_5_9AM - 3 * 24 * HOUR).await;
+    h.core.start().await.unwrap();
+    settle().await;
+
+    assert_eq!(h.exec.ran.lock().unwrap().len(), 1, "the routine runs once instead of skipping");
+    assert!(
+        matches!(h.exec.ran.lock().unwrap().first(), Some(ScheduledRunTrigger::Automatic { .. })),
+        "the routine catches up as an automatic run"
+    );
+    assert!(!h.store.runs(&task.id, 100).await.iter().any(|run| run.skip_reason.as_deref() == Some("too_late")));
+    h.core.stop().await;
+}
+
+async fn add_daily_routine(h: &Harness) -> ScheduledTask {
+    h.store
+        .save(&ScheduledTaskInput {
+            bot_id: Some("bot-chef".into()),
+            name: "Daily check".into(),
+            mode: Some(ScheduledTaskMode::Llm),
+            cron: "0 9 * * *".into(),
+            timezone: Some("UTC".into()),
+            routine_schedule: Some(BotRoutineSchedule::Daily { time: "09:00".into() }),
+            prompt: Some("Check the inbox.".into()),
+            ..ScheduledTaskInput::default()
+        })
+        .await
+        .unwrap()
+}
+
+/// rust-only: a routine that slept through several fires runs its newest one, under the claim it saved
+#[tokio::test]
+async fn a_late_bot_routine_runs_the_occurrence_its_claim_saved() {
+    let h = late_harness(JAN_5_9AM + 14 * HOUR, &[]);
+    let task = add_daily_routine(&h).await;
+    set_next_run_at(&h, &task.id, JAN_5_9AM - 3 * 24 * HOUR).await;
+    h.core.start().await.unwrap();
+    settle().await;
+    let pending = h.store.get(&task.id).await.unwrap().pending_routine_fires.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].fire_time, JAN_5_9AM, "four missed mornings are one run, for the newest");
+    assert_eq!(pending[0].request_id, format!("routine:{}:{JAN_5_9AM}", task.id));
+    assert_eq!(
+        *h.exec.ran.lock().unwrap(),
+        vec![ScheduledRunTrigger::Automatic { fire_time: JAN_5_9AM }],
+        "the run carries the same occurrence, so it settles that receipt"
+    );
+    h.core.stop().await;
+}
+
+/// rust-only: while Bots can't run here, a routine's fires are never claimed and nothing turns off
+#[tokio::test]
+async fn a_bot_routine_is_not_armed_while_bots_cannot_run_here() {
+    let h = late_harness(JAN_5_9AM + 14 * HOUR, &[]);
+    h.exec.no_bots.store(true, Ordering::SeqCst);
+    let task = add_daily_routine(&h).await;
+    set_next_run_at(&h, &task.id, JAN_5_9AM).await;
+    let before = h.store.get(&task.id).await.unwrap();
+    h.core.start().await.unwrap();
+    settle().await;
+    assert!(h.exec.ran.lock().unwrap().is_empty());
+    assert!(h.core.job(&task.id).is_none());
+    assert_eq!(h.store.get(&task.id).await.unwrap(), before, "its fire still waits for a build that has Bots");
+    h.core.stop().await;
+}
 
 /// ts: three failed scheduled runs in a row pause a chat task with one card; turning it back on starts a new count
 #[tokio::test]

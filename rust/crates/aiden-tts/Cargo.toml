@@ -1,0 +1,33 @@
+[package]
+name = "aiden-tts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Text-to-speech, Read Aloud audio store, authority contract, Gemini TTS wire/provider, speech text, voice provider resolution, and TTS client/player state."
+
+[dependencies]
+aiden-core.workspace = true
+# One home for voice provider/budget/model rules: the code dictation runs.
+aiden-voice.workspace = true
+base64.workspace = true
+# The chat renderer's Markdown parser, so what is spoken is what the response shows.
+pulldown-cmark = { version = "0.13", default-features = false }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# `voice-preferences.test.ts` runs against the parsers `settings:set` uses.
+aiden-json.workspace = true
+aiden-settings-core.workspace = true
+aiden-testkit.workspace = true
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

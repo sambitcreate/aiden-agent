@@ -172,9 +172,10 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     }
     // `useApprovalShortcuts`: ⌘↩ allows the waiting approval once and ⌘⌫ denies it while the
     // message box is empty (the card and the message box share this footer).
-    column = column.child(aiden_feature_approvals::approval_keys::<crate::app::App>(aiden_feature_composer::composer(
-        s, &m, &p, &t,
-    )));
+    column = column.child(aiden_feature_approvals::approval_keys::<crate::app::App>(
+        // NOTE Fix-H1-live: the composer's Send slot swaps to Aiden Live when the draft is empty.
+        crate::live::composer_with_primary(s, aiden_feature_composer::composer(s, &m, &p, &t), &p, &t),
+    ));
     let avail_w = (pane_width - qv_inset).max(0.0);
     let mut main = col().key("chat-footer-main").min_w(0.0).items_center().child(chat_column(s, column, avail_w));
     if qv_inset > 0.0 {
@@ -440,6 +441,7 @@ fn toasts(s: &App) -> Option<El> {
                 && !crate::hosts::models::slider_toast_action(s, action)
                 && !aiden_feature_settings::subagents::toast_action(s, action)
                 && !crate::browser_recording_ui::toast_action(s, action)
+                && !crate::live::toast_action(s, action)
             {
                 crate::image_actions::toast_action(s, action);
             }
@@ -812,6 +814,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(frame) = crate::browser_floating::overlay(s, cx) {
         root = root.child(frame);
     }
+    if let Some(mini) = crate::devices::mini_player_overlay(s) {
+        root = root.child(mini);
+    }
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
         root = root.child(surface);
     }
@@ -921,6 +926,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for overlay in crate::remote_chat::overlays(s) {
         root = root.child(layer(overlay));
     }
+    // NOTE Fix-H1-live: floating Live ribbon, setup dialog and Linux screen source picker.
+    for overlay in crate::live::overlays(s, &p, &t) {
+        root = root.child(layer(overlay));
+    }
     if let Some(t) = toasts(s) {
         root = root.child(t);
     }
@@ -936,7 +945,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(controls) = win_controls {
         root = root.child(controls);
     }
-    root
+    // NOTE Review-H1-live-2: the user's own press or key takes the window back from Live.
+    crate::live::hear_user_input(root)
 }
 
 /// NOTE R-git: Radix portals dialogs (z-50) and the toaster (z-70) to `<body>`, above every in-app

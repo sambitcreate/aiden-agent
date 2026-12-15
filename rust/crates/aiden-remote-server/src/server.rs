@@ -295,6 +295,11 @@ pub fn into_response(reply: Reply) -> hyper::Response<ResponseBody> {
         }
         ReplyBody::Sse(sse) => sse.map_err(boxed_error).boxed(),
         ReplyBody::HostFeed(feed) => feed.map_err(boxed_error).boxed(),
+        ReplyBody::SimulatorStream(stream) => stream.map_err(boxed_error).boxed(),
+        ReplyBody::SimulatorUpgrade(_) => {
+            // Handled before into_response: Hyper owns the upgraded IO.
+            http_body_util::Empty::<Bytes>::new().map_err(|never| match never {}).boxed()
+        }
     };
     builder.body(body).unwrap_or_else(|_| {
         let mut fallback =
@@ -349,7 +354,10 @@ async fn serve_connection<I>(
     let timeout = options.request_timeout;
     let admit = options.admit.clone();
     let strip = options.accept_stripped_base_path;
+    let upgrade = Arc::new(Mutex::new(None));
+    let upgraded = Arc::clone(&upgrade);
     let service = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
+        let upgraded = Arc::clone(&upgraded);
         let router = Arc::clone(&router);
         let admit = admit.clone();
         async move {
@@ -360,7 +368,14 @@ async fn serve_connection<I>(
                     body: ReplyBody::Empty,
                 }));
             }
-            let mut request = convert_request(request, peer, timeout);
+            let mut hyper_request = request;
+            let wants_upgrade = hyper_request
+                .headers()
+                .get(hyper::header::UPGRADE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+            let on_upgrade = wants_upgrade.then(|| hyper::upgrade::on(&mut hyper_request));
+            let mut request = convert_request(hyper_request, peer, timeout);
             request.tailscale = strip;
             if strip {
                 request.target = with_base_path(&request.target);
@@ -375,6 +390,13 @@ async fn serve_connection<I>(
             let reply = tokio::spawn(async move { router.handle(request).await }).await;
             closed.disarm();
             let reply = reply.unwrap_or(Reply { status: 500, headers: Vec::new(), body: ReplyBody::Empty });
+            if let ReplyBody::SimulatorUpgrade(plan) = reply.body {
+                let response =
+                    into_response(Reply { status: reply.status, headers: reply.headers, body: ReplyBody::Empty });
+                *upgraded.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    on_upgrade.map(|on_upgrade| (on_upgrade, plan));
+                return Ok::<_, Infallible>(response);
+            }
             Ok::<_, Infallible>(into_response(reply))
         }
     });
@@ -383,13 +405,27 @@ async fn serve_connection<I>(
         .timer(TokioTimer::new())
         .keep_alive(true)
         .header_read_timeout(options.keep_alive_timeout.min(options.request_timeout));
-    let connection = builder.serve_connection(io, service);
+    let connection = builder.serve_connection(io, service).with_upgrades();
     tokio::pin!(connection);
     tokio::select! {
         _ = connection.as_mut() => {}
         () = stop.cancelled() => {
             connection.as_mut().graceful_shutdown();
             let _closed = tokio::time::timeout(DRAIN_TIMEOUT, connection.as_mut()).await;
+            return;
+        }
+    }
+    // A relayed simulator socket stays part of its connection: it keeps the connection's slot and
+    // closes with it when the listener stops or the transport goes inactive.
+    let relay = upgrade.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some((on_upgrade, plan)) = relay {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = async {
+                if let Ok(socket) = on_upgrade.await {
+                    crate::simulators::serve_simulator_upgrade(socket, plan).await;
+                }
+            } => {}
         }
     }
 }

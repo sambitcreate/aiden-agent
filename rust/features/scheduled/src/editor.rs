@@ -29,8 +29,9 @@ use crate::host::{ScheduledLook, ScheduledViewHost, ScheduledViewState};
 use crate::task_view::{
     ACP_HARNESS_PROVIDER_IDS, CONNECTOR_FILTER_CHARS, CONNECTOR_TIMEZONE_CHARS, EditorProvider, ScheduleCadenceKind,
     ScheduleDraft, connector_trigger_ready, cron_from_schedule_draft, format_schedule, new_connector_trigger,
-    schedule_draft_from_cron, scheduled_task_mcp_server_choices, scheduled_task_provider_guardrail,
-    scheduled_task_provider_model_options, scheduled_task_provider_pin, time_fields, uses_legacy_inherited_mcp,
+    parse_link_filter_lines, schedule_draft_from_cron, scheduled_task_mcp_server_choices,
+    scheduled_task_provider_guardrail, scheduled_task_provider_model_options, scheduled_task_provider_pin, time_fields,
+    uses_legacy_inherited_mcp,
 };
 
 /// The editor dialog's key.
@@ -101,6 +102,7 @@ pub enum EditorSelect {
     ConnectorKind,
     ConnectorSource,
     ConnectorEvery,
+    LinkGap,
 }
 
 impl EditorSelect {
@@ -123,6 +125,7 @@ impl EditorSelect {
             Self::ConnectorKind => "sched-editor-connector-kind",
             Self::ConnectorSource => "sched-editor-connector-source",
             Self::ConnectorEvery => "sched-editor-connector-every",
+            Self::LinkGap => "sched-editor-link-gap",
         }
     }
 
@@ -145,6 +148,7 @@ impl EditorSelect {
             Self::ConnectorKind => "What the task watches",
             Self::ConnectorSource => "Connected source",
             Self::ConnectorEvery => "How often to check the connected app",
+            Self::LinkGap => "Shortest gap between runs",
         }
     }
 }
@@ -204,6 +208,10 @@ pub struct ScheduledEditorState {
     pub subject: TextEdit,
     pub look_ahead: TextEdit,
     pub calendar_timezone: TextEdit,
+    pub link_filters: TextEdit,
+    pub link_fields: TextEdit,
+    pub link_dedupe: TextEdit,
+    pub link_signature: TextEdit,
     pub focused: Option<&'static str>,
     pub dialog: DialogState,
 }
@@ -278,6 +286,28 @@ impl ScheduledEditorState {
         self.subject = TextEdit::new(&subject);
         self.look_ahead = TextEdit::new(&look);
         self.calendar_timezone = TextEdit::new(&tz);
+        let (mut filters, mut fields, mut dedupe, mut signature) =
+            (String::new(), String::new(), String::new(), String::new());
+        if let Some(ScheduledTaskTrigger::Webhook {
+            filters: link_filters,
+            include_fields,
+            dedupe_path,
+            signature_header,
+            ..
+        }) = &trigger
+        {
+            filters = link_filters
+                .as_ref()
+                .map(|list| list.iter().map(|f| format!("{} = {}", f.path, f.equals)).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default();
+            fields = include_fields.as_ref().map(|list| list.join(", ")).unwrap_or_default();
+            dedupe = dedupe_path.clone().unwrap_or_default();
+            signature = signature_header.clone().unwrap_or_default();
+        }
+        self.link_filters = TextEdit::new(&filters);
+        self.link_fields = TextEdit::new(&fields);
+        self.link_dedupe = TextEdit::new(&dedupe);
+        self.link_signature = TextEdit::new(&signature);
     }
 
     /// The schedule with the text fields applied (`updateSchedule` on every keystroke), and
@@ -342,6 +372,22 @@ impl ScheduledEditorState {
                         timezone.clone_from(&self.calendar_timezone.text);
                     }
                 },
+                ScheduledTaskTrigger::Webhook { filters, include_fields, dedupe_path, signature_header, .. } => {
+                    let parsed = parse_link_filter_lines(&self.link_filters.text);
+                    *filters = (!parsed.is_empty()).then_some(parsed);
+                    let fields: Vec<String> = self
+                        .link_fields
+                        .text
+                        .split(',')
+                        .map(|field| field.trim().to_owned())
+                        .filter(|field| !field.is_empty())
+                        .collect();
+                    *include_fields = (!fields.is_empty()).then_some(fields);
+                    let dedupe = self.link_dedupe.text.trim();
+                    *dedupe_path = (!dedupe.is_empty()).then(|| dedupe.to_owned());
+                    let signature = self.link_signature.text.trim();
+                    *signature_header = (!signature.is_empty()).then(|| signature.to_owned());
+                }
                 _ => {}
             }
         }
@@ -657,11 +703,17 @@ fn choose(
                     | (_, Some(t @ ScheduledTaskTrigger::Connector { .. })) => t.clone(),
                     _ => new_connector_trigger("email"),
                 }),
-                "webhook" => match (&trigger, &saved) {
+                "webhook" => Some(match (&trigger, &saved) {
                     (Some(t @ ScheduledTaskTrigger::Webhook { .. }), _)
-                    | (_, Some(t @ ScheduledTaskTrigger::Webhook { .. })) => Some(t.clone()),
-                    _ => None,
-                },
+                    | (_, Some(t @ ScheduledTaskTrigger::Webhook { .. })) => t.clone(),
+                    _ => ScheduledTaskTrigger::Webhook {
+                        gap_minutes: 5,
+                        signature_header: None,
+                        filters: None,
+                        dedupe_path: None,
+                        include_fields: None,
+                    },
+                }),
                 _ => None,
             };
             match next {
@@ -761,6 +813,13 @@ fn choose(
                     }
                     ed.set_trigger(Some(next));
                 }
+            }
+        }
+        EditorSelect::LinkGap => {
+            if let Ok(minutes) = value.parse::<u32>()
+                && let Some(Some(ScheduledTaskTrigger::Webhook { gap_minutes, .. })) = ed.draft.trigger.as_mut()
+            {
+                *gap_minutes = minutes;
             }
         }
         EditorSelect::ConnectorSource => {
@@ -871,6 +930,10 @@ text_field!(sender_access, sender_focus, sender, "sender");
 text_field!(subject_access, subject_focus, subject, "subject");
 text_field!(look_access, look_focus, look_ahead, "look");
 text_field!(tz_access, tz_focus, calendar_timezone, "tz");
+text_field!(link_filters_access, link_filters_focus, link_filters, "link_filters");
+text_field!(link_fields_access, link_fields_focus, link_fields, "link_fields");
+text_field!(link_dedupe_access, link_dedupe_focus, link_dedupe, "link_dedupe");
+text_field!(link_signature_access, link_signature_focus, link_signature, "link_signature");
 
 /// One select option: value, label, and an optional leading icon.
 struct Opt {
@@ -1262,6 +1325,125 @@ fn connector_fields<H: ScheduledViewHost>(
         "Check every",
         Some("The first check only records what's there. The task runs from the next change on."),
         select_control::<H>(ed, EditorSelect::ConnectorEvery, &every_minutes.to_string(), "", &options, false, look),
+        FieldLayout::Split,
+        look,
+    ));
+    rows
+}
+
+/// The link's gap choices (`LINK_GAPS`, 1–60 minutes).
+const LINK_GAPS: [u32; 7] = [1, 2, 5, 10, 15, 30, 60];
+
+/// `LinkTriggerFields`: how a "When its link is called" task treats calls. The link itself is
+/// made after saving.
+fn link_fields<H: ScheduledViewHost>(
+    ed: &ScheduledEditorState,
+    trigger: &ScheduledTaskTrigger,
+    look: &ScheduledLook,
+) -> Vec<El> {
+    let (p, t) = (&look.p, &look.t);
+    let ScheduledTaskTrigger::Webhook { gap_minutes, .. } = trigger else {
+        return Vec::new();
+    };
+    let mut rows = vec![row_field(
+        "sched-editor-link",
+        "Link",
+        Some(
+            "After you save, the task's details give you a private link on Aiden On The Go's address to call with a POST. Calls work only while Aiden On The Go is on.",
+        ),
+        small("Made after saving", p.text2, look),
+        FieldLayout::Split,
+        look,
+    )];
+    let mut gaps: Vec<u32> = LINK_GAPS.to_vec();
+    if !gaps.contains(gap_minutes) {
+        gaps.push(*gap_minutes);
+    }
+    gaps.sort_unstable();
+    let options: Vec<Opt> = gaps.iter().map(|m| opt(m.to_string(), format_watch_interval(*m))).collect();
+    rows.push(row_field(
+        "sched-editor-link-gap-field",
+        "At most every",
+        Some("Calls that arrive sooner wait and run together, up to 20."),
+        select_control::<H>(ed, EditorSelect::LinkGap, &gap_minutes.to_string(), "", &options, false, look),
+        FieldLayout::Split,
+        look,
+    ));
+    rows.push(row_field(
+        "sched-editor-link-filters-field",
+        "Only when",
+        Some("One field = value per line, from the JSON body (like action = opened). Calls that don't match are logged and ignored."),
+        textarea::<H>(
+            "sched-editor-link-filters",
+            "Filters for calls",
+            &ed.link_filters,
+            link_filters_access::<H>,
+            "action = opened",
+            (false, false),
+            Density::Default,
+            Focus { focused: ed.focused == Some("link_filters"), set: link_filters_focus::<H> },
+            p,
+            t,
+        )
+        .min_h(64.0)
+        .w_full(),
+        FieldLayout::Vertical,
+        look,
+    ));
+    rows.push(row_field(
+        "sched-editor-link-fields-field",
+        "Fields to pass",
+        Some("Comma-separated. Only these reach Aiden; empty passes the body, cut to 4,000 characters. Credential-looking values are always withheld."),
+        input_submitting::<H>(
+            "sched-editor-link-fields",
+            "Fields to pass to Aiden",
+            &ed.link_fields,
+            link_fields_access::<H>,
+            "pull_request.title, sender.login",
+            (false, false),
+            Focus { focused: ed.focused == Some("link_fields"), set: link_fields_focus::<H> },
+            Some(editor_submit::<H>),
+            p,
+            t,
+        ),
+        FieldLayout::Split,
+        look,
+    ));
+    rows.push(row_field(
+        "sched-editor-link-dedupe-field",
+        "Same call when",
+        Some("Calls with the same value in this field count once."),
+        input_submitting::<H>(
+            "sched-editor-link-dedupe",
+            "Field that identifies a repeated call",
+            &ed.link_dedupe,
+            link_dedupe_access::<H>,
+            "delivery.id",
+            (false, false),
+            Focus { focused: ed.focused == Some("link_dedupe"), set: link_dedupe_focus::<H> },
+            Some(editor_submit::<H>),
+            p,
+            t,
+        ),
+        FieldLayout::Split,
+        look,
+    ));
+    rows.push(row_field(
+        "sched-editor-link-signature-field",
+        "Signature header",
+        Some("Optional. Calls must carry sha256=<HMAC of the body> in this header; you get the secret with the link."),
+        input_submitting::<H>(
+            "sched-editor-link-signature",
+            "Header that carries the signature",
+            &ed.link_signature,
+            link_signature_access::<H>,
+            "x-signature-256",
+            (false, false),
+            Focus { focused: ed.focused == Some("link_signature"), set: link_signature_focus::<H> },
+            Some(editor_submit::<H>),
+            p,
+            t,
+        ),
         FieldLayout::Split,
         look,
     ));
@@ -1668,13 +1850,12 @@ fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorState, look: &S
             }
             _ => "Runs at the times you choose.",
         };
-        // Deviation (plan §10): links ("When its link is called") arrive in v0.5; a saved link
-        // task keeps its choice.
-        let mut options = vec![opt("schedule", "On a schedule"), opt("watch", "When something changes")];
-        if kind == "webhook" {
-            options.push(opt("webhook", "When its link is called"));
-        }
-        options.push(opt("connector", "When a connected app has news"));
+        let options = vec![
+            opt("schedule", "On a schedule"),
+            opt("watch", "When something changes"),
+            opt("webhook", "When its link is called"),
+            opt("connector", "When a connected app has news"),
+        ];
         when.push(row_field(
             "sched-editor-when-field",
             "When",
@@ -1687,14 +1868,7 @@ fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorState, look: &S
     match &trigger {
         Some(t @ ScheduledTaskTrigger::Watch { .. }) => when.extend(watch_fields::<H>(ed, t, full, look)),
         Some(t @ ScheduledTaskTrigger::Connector { .. }) => when.extend(connector_fields::<H>(ed, t, look)),
-        Some(t @ ScheduledTaskTrigger::Webhook { .. }) => when.push(row_field(
-            "sched-editor-link",
-            "Link",
-            Some(&format_scheduled_task_trigger_label(t)),
-            el(),
-            FieldLayout::Trailing,
-            look,
-        )),
+        Some(t @ ScheduledTaskTrigger::Webhook { .. }) => when.extend(link_fields::<H>(ed, t, look)),
         None => when.extend(schedule_fields(host, ed, &d, &schedule, &preview, look)),
     }
     body = body.child(field_set("sched-editor-when-set", "When should it run?", None, when, Chrome::Default, p, t));

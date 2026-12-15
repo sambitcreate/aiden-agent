@@ -2862,8 +2862,16 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "view",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "partial",
+    "rust": [
+      "rust/features/devices/tests/parity/device_tools_panel.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "06c6e1a5fbb8cdd8571c3865276e80abd3d6f29d742dd1fb3c8247d2ce34476e"
+    },
+    "reason": "The component tests assert less than the TS test does (25 of 52 assertions), and the Rust drawer draws its controls without handlers, so the app does not show it."
   },
   {
     "ts": "renderer/components/git-branch-picker-draft.test.tsx",
@@ -3037,16 +3045,30 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_chat_approvals.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "390500db2b2f88f63bc30456f780ec98395b799f97d754e0143728ccf3ad3e26"
+    }
   },
   {
     "ts": "renderer/lib/live-chat-tools.test.ts",
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_chat_tools_renderer.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "dadbb5b99e6a5eeed3cec978b715dad7072a566b2cf35e7d25661626ac01c44c"
+    }
   },
   {
     "ts": "renderer/lib/mcp-preset-state.test.ts",
@@ -3195,8 +3217,15 @@
     "area": "agent",
     "spec": "docs/plans/rust-rune-port/agent.md",
     "kind": "unit",
-    "milestone": "later",
-    "status": "pending"
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-live/tests/parity/live_chat_tools_shared.rs"
+    ],
+    "portedAgainst": {
+      "commit": "1fb9dd7cd",
+      "sha256": "ecfbf56693c5c8cc58347694ac2ccc340ef331c1a26ffaba6d4dc4045dc74545"
+    }
   },
   {
     "ts": "renderer/shared/workspace-artifacts.test.ts",

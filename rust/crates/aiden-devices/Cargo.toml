@@ -1,0 +1,26 @@
+[package]
+name = "aiden-devices"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Simulators and devices: iOS/Android device actions, features, IPC, recording, SSH hosts, hub proxy, peer devices, stream/control/ax/duo/fold/3d-model cores."
+
+[dependencies]
+base64.workspace = true
+image = { workspace = true, features = ["jpeg"] }
+icu_normalizer.workspace = true
+regex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true
