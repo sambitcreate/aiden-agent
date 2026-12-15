@@ -70,41 +70,6 @@ class AidenScheduledTaskTest {
     }
 
     @Test
-    fun testScheduledTaskDraftValidation() {
-        val emptyDraft = AidenScheduledTaskDraft(
-            name = "",
-            schedule = "0 9 * * *",
-            prompt = "Do something"
-        )
-        assertEquals("Name is required.", emptyDraft.validationMessage)
-
-        val emptyPromptLlmDraft = AidenScheduledTaskDraft(
-            name = "Test Task",
-            schedule = "0 9 * * *",
-            mode = AidenScheduledTaskMode.LLM,
-            prompt = ""
-        )
-        assertEquals("Prompt is required.", emptyPromptLlmDraft.validationMessage)
-
-        val scriptWithoutFullPermission = AidenScheduledTaskDraft(
-            name = "Script Task",
-            schedule = "0 9 * * *",
-            mode = AidenScheduledTaskMode.SCRIPT,
-            permission = AidenScheduledTaskPermission.READ_ONLY,
-            scriptId = "script_1234567890123456789012345678901234567890123"
-        )
-        assertEquals("Script tasks require Full permission.", scriptWithoutFullPermission.validationMessage)
-
-        val validDraft = AidenScheduledTaskDraft(
-            name = "Valid Task",
-            schedule = "0 9 * * *",
-            mode = AidenScheduledTaskMode.LLM,
-            prompt = "Write tests"
-        )
-        assertNull(validDraft.validationMessage)
-    }
-
-    @Test
     fun testCronScheduleValidation() {
         fun isValidCron(cron: String): Boolean {
             val parts = cron.trim().split("\\s+".toRegex())

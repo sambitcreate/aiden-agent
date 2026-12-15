@@ -752,11 +752,17 @@ class AidenRemoteClientTest {
             EndpointCase("Reasoning_Content", 200, "GET", "/api/aiden/v1/chats") { client.chats() },
             EndpointCase("Tool-Arguments", 200, "GET", "/api/aiden/v1/chats/chat-private") { client.chat("chat-private") },
             EndpointCase("tool.result", 201, "POST", "/api/aiden/v1/chats") { client.createChat("workspace-private") },
-            EndpointCase("S_e.c-r e t", 200, "PATCH", "/api/aiden/v1/chats/chat-private") {
-                client.updateChat("chat-private", "revision-private", "Private")
+            EndpointCase("S_e.c-r e t", 201, "POST", "/api/aiden/v1/chats/chat-private/fork") {
+                client.forkChat("chat-private", "revision-private", "message-private", AidenChatForkPosition.AFTER)
             },
-            EndpointCase("Reasoning_Content", 200, "POST", "/api/aiden/v1/chats/chat-private/move") {
-                client.moveChat("chat-private", "revision-private", "workspace-private")
+            EndpointCase("Reasoning_Content", 201, "POST", "/api/aiden/v1/chats/chat-private/fork") {
+                client.continueChatInNewChat("chat-private", "revision-private", "workspace-private")
+            },
+            EndpointCase("Tool-Arguments", 200, "POST", "/api/aiden/v1/chats/chat-private/fork-summary/retry") {
+                client.retryForkSummary("chat-private")
+            },
+            EndpointCase("tool.result", 200, "POST", "/api/aiden/v1/chats/chat-private/fork-summary/skip") {
+                client.skipForkSummary("chat-private")
             },
             EndpointCase("Tool-Arguments", 202, "POST", "/api/aiden/v1/chats/chat-private/turns") {
                 client.startTurn("chat-private", AidenTurnStart(text = "Visible parent text"))
