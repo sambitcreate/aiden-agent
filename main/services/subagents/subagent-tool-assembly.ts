@@ -5,8 +5,10 @@ import type { SubagentReadToolName } from "./capability-profile.js";
 import type { SubagentOutboundToolBindingV2 } from "./outbound-approval-v2.js";
 import {
   createReadOnlySubagentMcpTools,
+  inspectSubagentMcpScopesConcurrently,
   subagentMcpAgentToolNameForBinding,
   subagentMcpApprovalBindings,
+  type NormalizedSubagentMcpRemoteTool,
   type SubagentMcpReadHost,
 } from "./subagent-mcp-read.js";
 import {
@@ -14,7 +16,10 @@ import {
   subagentMcpMutationBindingsV2,
   type SubagentMcpMutationBindingV2,
   type SubagentMcpMutationHostV2,
+  type SubagentMcpMutationInspectionV2,
 } from "./subagent-mcp-mutation.js";
+import { subagentMcpMutationHostSharesReadHost } from "./subagent-mcp-mutation-host-core.js";
+import { runSubagentMcpConcurrentWave } from "./subagent-mcp-concurrent.js";
 import type { SubagentWebProxyHost } from "./subagent-web-proxy.js";
 import { buildSubagentCapabilityTools } from "./capability-tools.js";
 import {
@@ -123,33 +128,130 @@ export async function buildProductionSubagentChildTools(
     tools.push(web);
     outboundApprovalBindings.push({ toolName: web.name, kind: "web" });
   }
-  if (readScopes.length > 0) {
-    const currentReadAuthority = () => {
-      const current = input.currentAuthority?.();
-      const now = input.now ?? Date.now;
-      if (
-        !current ||
-        JSON.stringify(current) !== JSON.stringify(authority) ||
-        current.expiresAt <= now()
-      ) {
-        throw new Error("Subagent MCP authority was revoked.");
-      }
-      return current;
-    };
-    const mcpTools = await createReadOnlySubagentMcpTools({
-      scopes: readScopes,
-      peerServerIds: mcpServerIds,
+  if (mutationScopes.length > 0 && (!input.mcpMutationsEnabled || !dependencies.mcpMutationHost)) {
+    throw new Error("Subagent MCP mutation tool assembly is unavailable.");
+  }
+  const currentReadAuthority = () => {
+    const current = input.currentAuthority?.();
+    const now = input.now ?? Date.now;
+    if (
+      !current ||
+      JSON.stringify(current) !== JSON.stringify(authority) ||
+      current.expiresAt <= now()
+    ) {
+      throw new Error("Subagent MCP authority was revoked.");
+    }
+    return current;
+  };
+  const mutationBindings =
+    mutationScopes.length > 0
+      ? subagentMcpMutationBindingsV2(mutationScopes, (serverId, toolName) =>
+          subagentMcpAgentToolNameForBinding({ serverId }, { toolName }, mcpServerIds),
+        )
+      : [];
+  // Unified inspection shares one read-host identity; only a mutation host
+  // created from this exact read-host object reference qualifies. A wrapper or
+  // forwarding read host (even one delegating to the same methods) falls back
+  // safely to separate concurrent read and mutation inspection waves.
+  const canUnifyMcpInspection =
+    readScopes.length > 0 &&
+    mutationScopes.length > 0 &&
+    dependencies.mcpMutationHost !== undefined &&
+    subagentMcpMutationHostSharesReadHost(dependencies.mcpMutationHost, dependencies.mcpHost);
+
+  let preinspectedReadServers:
+    | ReadonlyMap<string, ReadonlyMap<string, NormalizedSubagentMcpRemoteTool>>
+    | undefined;
+  let preinspectedMutationServers:
+    | ReadonlyMap<string, ReadonlyMap<string, SubagentMcpMutationInspectionV2>>
+    | undefined;
+
+  if (canUnifyMcpInspection) {
+    const unified = await inspectSubagentMcpScopesConcurrently({
+      scopes: authority.capabilities.mcp,
       host: dependencies.mcpHost,
       signal: input.signal,
-      assertRetryAuthority: currentReadAuthority,
-      consumeNetworkOperation: () => {
-        const current = currentReadAuthority();
-        const consumed = input.consumeNetworkOperation?.(current);
-        if (consumed !== true) {
-          throw new Error("Subagent MCP network budget was not granted.");
-        }
-      },
     });
+    const readMap = new Map<string, ReadonlyMap<string, NormalizedSubagentMcpRemoteTool>>();
+    const mutationMap = new Map<string, ReadonlyMap<string, SubagentMcpMutationInspectionV2>>();
+    for (const [serverId, inspected] of unified.entries()) {
+      readMap.set(serverId, inspected.readTools);
+      const serverMutations = new Map<string, SubagentMcpMutationInspectionV2>();
+      for (const [toolName, tool] of inspected.mutationTools.entries()) {
+        serverMutations.set(toolName, {
+          serverId: inspected.serverId,
+          connectionFingerprint: inspected.connectionFingerprint,
+          toolName: tool.toolName,
+          schemaHash: tool.schemaHash,
+          effectProfile: tool.effectProfile,
+          inputSchema: tool.inputSchema,
+        });
+      }
+      mutationMap.set(serverId, serverMutations);
+    }
+    preinspectedReadServers = readMap;
+    preinspectedMutationServers = mutationMap;
+  }
+
+  let mcpTools: AgentTool[] = [];
+  let mutationTools: AgentTool[] = [];
+  if (readScopes.length > 0 && mutationScopes.length > 0 && !canUnifyMcpInspection) {
+    const [readTools, mutationToolsResult] = await runSubagentMcpConcurrentWave({
+      items: ["read", "mutation"] as const,
+      signal: input.signal,
+      cancelledMessage: "MCP assembly cancelled.",
+      run: (kind, signal) =>
+        kind === "read"
+          ? createReadOnlySubagentMcpTools({
+              scopes: readScopes,
+              peerServerIds: mcpServerIds,
+              host: dependencies.mcpHost,
+              signal,
+              assertRetryAuthority: currentReadAuthority,
+              consumeNetworkOperation: () => {
+                const current = currentReadAuthority();
+                const consumed = input.consumeNetworkOperation?.(current);
+                if (consumed !== true) {
+                  throw new Error("Subagent MCP network budget was not granted.");
+                }
+              },
+            })
+          : createSubagentMcpMutationToolsV2({
+              bindings: mutationBindings,
+              host: dependencies.mcpMutationHost!,
+              signal,
+            }),
+    });
+    mcpTools = readTools;
+    mutationTools = mutationToolsResult;
+  } else {
+    if (readScopes.length > 0) {
+      mcpTools = await createReadOnlySubagentMcpTools({
+        scopes: readScopes,
+        peerServerIds: mcpServerIds,
+        host: dependencies.mcpHost,
+        signal: input.signal,
+        assertRetryAuthority: currentReadAuthority,
+        consumeNetworkOperation: () => {
+          const current = currentReadAuthority();
+          const consumed = input.consumeNetworkOperation?.(current);
+          if (consumed !== true) {
+            throw new Error("Subagent MCP network budget was not granted.");
+          }
+        },
+        preinspectedServers: preinspectedReadServers,
+      });
+    }
+    if (mutationScopes.length > 0) {
+      mutationTools = await createSubagentMcpMutationToolsV2({
+        bindings: mutationBindings,
+        host: dependencies.mcpMutationHost!,
+        signal: input.signal ?? new AbortController().signal,
+        preinspectedServers: preinspectedMutationServers,
+      });
+    }
+  }
+  if (readScopes.length > 0) {
     tools.push(...mcpTools);
     outboundApprovalBindings.push(
       ...subagentMcpApprovalBindings(readScopes, mcpServerIds).map(
@@ -166,19 +268,8 @@ export async function buildProductionSubagentChildTools(
     );
   }
   if (mutationScopes.length > 0) {
-    if (!input.mcpMutationsEnabled || !dependencies.mcpMutationHost) {
-      throw new Error("Subagent MCP mutation tool assembly is unavailable.");
-    }
-    const bindings = subagentMcpMutationBindingsV2(mutationScopes, (serverId, toolName) =>
-      subagentMcpAgentToolNameForBinding({ serverId }, { toolName }, mcpServerIds),
-    );
-    const mutationTools = await createSubagentMcpMutationToolsV2({
-      bindings,
-      host: dependencies.mcpMutationHost,
-      signal: input.signal ?? new AbortController().signal,
-    });
     tools.push(...mutationTools);
-    mcpMutationApprovalBindings.push(...bindings);
+    mcpMutationApprovalBindings.push(...mutationBindings);
   }
   if (authority.capabilities.workspaceWrite) {
     if (input.permission !== "ask" && input.permission !== "full") {
