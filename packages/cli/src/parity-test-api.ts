@@ -1,4 +1,5 @@
 export * from "./state.ts";
+export { tryAcquireProcessLifetimeLockAsync } from "../../../main/services/process-lifetime-lock.ts";
 export * from "./server-analytics.ts";
 export { telemetryCommand } from "./telemetry.ts";
 export { reportAnalyticsEvent } from "../../../main/services/analytics/analytics-report.js";
