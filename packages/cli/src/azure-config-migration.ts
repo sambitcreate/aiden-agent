@@ -2,9 +2,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import lockfile from "proper-lockfile";
+import { LEGACY_AZURE_PROVIDER, azureConfigFiles } from "./azure-migration-probe.ts";
 import { acquireLease, atomicJson, readJson } from "./state.ts";
 
-const LEGACY = "azure-openai-responses";
+const LEGACY = LEGACY_AZURE_PROVIDER;
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -39,12 +40,7 @@ function renameModelKeys(value: unknown): void {
  * file lock protocol, and publish each file atomically; every step is repeatable.
  */
 export function migrateCliAzureConfig(agentDir: string, cwd = process.cwd()): void {
-  const files: Array<[string, "settings" | "models" | "cache"]> = [
-    [join(agentDir, "models.json"), "models"],
-    [join(agentDir, "models-store.json"), "cache"],
-    [join(agentDir, "settings.json"), "settings"],
-    [join(cwd, ".aiden", "settings.json"), "settings"],
-  ];
+  const files = azureConfigFiles(agentDir, cwd);
   for (const [file, kind] of files) {
     if (!existsSync(file) || !readFileSync(file, "utf8").includes(LEGACY)) continue;
     const release = lockfile.lockSync(file, { realpath: false });

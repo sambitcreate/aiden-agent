@@ -15,14 +15,28 @@ import {
   constants as fsConstants,
   readSync,
 } from "node:fs";
+import { access, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { tryAcquireProcessLifetimeLock } from "../../../main/services/process-lifetime-lock.ts";
+import { writeFileAtomic, writeJsonAtomic } from "../../../main/services/durable-fs.ts";
+import {
+  tryAcquireProcessLifetimeLock,
+  tryAcquireProcessLifetimeLockAsync,
+} from "../../../main/services/process-lifetime-lock.ts";
 
 export function readJson<T>(file: string, fallback: T): T {
   try {
     return JSON.parse(readFileSync(file, "utf8")) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(fallback);
+    throw new Error(`Cannot read ${file}: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+export async function readJsonAsync<T>(file: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await readFile(file, "utf8")) as T;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return structuredClone(fallback);
     throw new Error(`Cannot read ${file}: ${error instanceof Error ? error.message : error}`);
@@ -78,14 +92,24 @@ export function atomicJson(file: string, value: unknown): void {
   }
 }
 
-/** Legacy owner metadata is consulted only after the permanent guard is held. */
-function lockOwnerIsLive(lock: string): boolean {
-  let owner: unknown;
-  try {
-    owner = JSON.parse(readFileSync(join(lock, "owner.json"), "utf8")) as unknown;
-  } catch {
-    return false;
-  }
+export interface AtomicJsonOptions {
+  /** Omit indentation and trailing newline for machine-managed ledgers. */
+  compact?: boolean;
+}
+
+export async function atomicJsonAsync(
+  file: string,
+  value: unknown,
+  options: AtomicJsonOptions = {},
+): Promise<void> {
+  await writeJsonAtomic(file, value, {
+    mkdirMode: 0o700,
+    mode: 0o600,
+    ...(options.compact ? {} : { space: 2, trailingNewline: true }),
+  });
+}
+
+function isLegacyOwnerLive(owner: unknown): boolean {
   if (owner === null || typeof owner !== "object" || Array.isArray(owner)) return false;
   const record = owner as { pid?: unknown; protocol?: unknown };
   if (record.protocol === "flock-v1") return false;
@@ -99,6 +123,36 @@ function lockOwnerIsLive(lock: string): boolean {
     }
   }
   return false;
+}
+
+/** Legacy owner metadata is consulted only after the permanent guard is held. */
+function lockOwnerIsLive(lock: string): boolean {
+  try {
+    return isLegacyOwnerLive(JSON.parse(readFileSync(join(lock, "owner.json"), "utf8")) as unknown);
+  } catch {
+    return false;
+  }
+}
+
+async function lockOwnerIsLiveAsync(lock: string): Promise<boolean> {
+  try {
+    return isLegacyOwnerLive(
+      JSON.parse(await readFile(join(lock, "owner.json"), "utf8")) as unknown,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function leaseOwnerMetadata(details?: Record<string, unknown>) {
+  return {
+    ...details,
+    protocol: "flock-v1",
+    pid: process.pid,
+    argv: process.argv.slice(0, 5),
+    startedAt: Date.now(),
+    token: randomUUID(),
+  };
 }
 
 /**
@@ -120,14 +174,7 @@ export function acquireLease(file: string, details?: Record<string, unknown>): (
     }
     mkdirSync(lock, { mode: 0o700 });
     mayHavePublished = true;
-    atomicJson(`${lock}/owner.json`, {
-      ...details,
-      protocol: "flock-v1",
-      pid: process.pid,
-      argv: process.argv.slice(0, 5),
-      startedAt: Date.now(),
-      token: randomUUID(),
-    });
+    atomicJson(`${lock}/owner.json`, leaseOwnerMetadata(details));
   } catch (error) {
     try {
       if (mayHavePublished) rmSync(lock, { recursive: true, force: true });
@@ -148,24 +195,95 @@ export function acquireLease(file: string, details?: Record<string, unknown>): (
   };
 }
 
+/**
+ * Non-blocking equivalent of {@link acquireLease} for long-lived server paths.
+ */
+export async function acquireLeaseAsync(
+  file: string,
+  details?: Record<string, unknown>,
+): Promise<() => Promise<void>> {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  const lock = `${file}.lock`;
+  const helper = await cliLeaseHelperPathAsync();
+  const releaseGuard = await tryAcquireProcessLifetimeLockAsync(leaseGuardPath(file), helper);
+  if (!releaseGuard) throw new Error(`Another Aiden process owns ${file}.`);
+  let mayHavePublished = false;
+  try {
+    try {
+      await mkdir(lock, { mode: 0o700 });
+      mayHavePublished = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (await lockOwnerIsLiveAsync(lock)) throw new Error(`Another Aiden process owns ${file}.`);
+      await rm(lock, { recursive: true, force: true });
+      await mkdir(lock, { mode: 0o700 });
+      mayHavePublished = true;
+    }
+    await writeJsonAtomic(`${lock}/owner.json`, leaseOwnerMetadata(details), {
+      mode: 0o600,
+      fsync: false,
+    });
+  } catch (error) {
+    try {
+      if (mayHavePublished) await rm(lock, { recursive: true, force: true });
+    } finally {
+      await releaseGuard();
+    }
+    throw error;
+  }
+  let released = false;
+  let releasePromise: Promise<void> | undefined;
+  return () => {
+    if (released) return releasePromise ?? Promise.resolve();
+    released = true;
+    releasePromise = (async () => {
+      try {
+        await rm(lock, { recursive: true, force: true });
+      } finally {
+        await releaseGuard();
+      }
+    })();
+    return releasePromise;
+  };
+}
+
 export function leaseGuardPath(file: string): string {
   return `${file}.lease.lock`;
 }
 
-export function cliLeaseHelperPath(): string {
+function cliLeaseHelperCandidates(): string[] {
   const here = dirname(fileURLToPath(import.meta.url));
   const entry = process.env.AIDEN_CLI_ENTRY;
-  const candidates = [
+  return [
     ...(entry ? [join(dirname(entry), "native/aiden-lease-flock")] : []),
     join(here, "native/aiden-lease-flock"),
     resolve(here, "../native/aiden-lease-flock"),
     join(here, "app/native/aiden-lease-flock"),
     resolve(here, "../../../build/native/aiden-lease-flock"),
   ];
+}
+
+export function cliLeaseHelperPath(): string {
+  const candidates = cliLeaseHelperCandidates();
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]!;
 }
 
-export interface JsonStoreOptions<T> {
+export async function cliLeaseHelperPathAsync(): Promise<string> {
+  const candidates = cliLeaseHelperCandidates();
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      return candidate;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return candidates[0]!;
+}
+
+export interface JsonStoreOptions<T = unknown> {
+  /** Write compact JSON for machine-managed ledgers instead of indented config JSON. */
+  compact?: boolean;
   /** Refuse reads and writes larger than this byte ceiling. */
   maxBytes?: number;
   /** Normalize valid JSON whose runtime shape does not match the typed store. */
@@ -266,29 +384,6 @@ function preserveCorruptFileSync(destination: string): void {
   throw new JsonStoreCorruptWriteError();
 }
 
-function writeAtomicUtf8(file: string, serialized: string): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    const fd = openSync(temporary, "wx", 0o600);
-    try {
-      writeFileSync(fd, serialized);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(temporary, file);
-    const parent = openSync(dirname(file), "r");
-    try {
-      fsyncSync(parent);
-    } finally {
-      closeSync(parent);
-    }
-  } finally {
-    rmSync(temporary, { force: true });
-  }
-}
-
 interface LoadedJsonState<T> {
   value: T;
   targetFile: string;
@@ -301,6 +396,7 @@ export class JsonStore<T> {
   readonly file: string;
   readonly fallback: T;
   readonly options: JsonStoreOptions<T>;
+  private readonly compact: boolean;
   private tail: Promise<unknown> = Promise.resolve();
   private lastCorrupt = false;
   private lastUnsafe = false;
@@ -311,6 +407,7 @@ export class JsonStore<T> {
     this.file = file;
     this.fallback = fallback;
     this.options = options;
+    this.compact = options.compact === true;
     this.lastTargetFile = file;
   }
 
@@ -434,11 +531,18 @@ export class JsonStore<T> {
   }
 
   async load(): Promise<T> {
+    if (!this.hasHardening()) {
+      this.lastCorrupt = false;
+      this.lastUnsafe = false;
+      this.lastFallbackIsolated = false;
+      this.lastTargetFile = this.file;
+      return readJsonAsync(this.file, this.fallback);
+    }
     return this.loadState().value;
   }
 
-  async save(value: T): Promise<void> {
-    await this.update(() => value, undefined, true);
+  save(value: T): Promise<void> {
+    return this.update(() => value, undefined, true).then(() => undefined);
   }
 
   update<R>(
@@ -449,7 +553,7 @@ export class JsonStore<T> {
     const operation = this.tail
       .catch(() => undefined)
       .then(async () => {
-        const release = acquireLease(this.file);
+        const release = await acquireLeaseAsync(this.file);
         try {
           const draft = await this.load();
           const targetFile = this.lastTargetFile;
@@ -464,32 +568,44 @@ export class JsonStore<T> {
           const result = await mutation(draft);
           if (isCurrent && !isCurrent()) throw new Error("The operation was cancelled.");
           const nextValue = (replace ? result : draft) as T;
-          if (this.options.isSafe && !this.options.isSafe(nextValue)) {
-            throw new JsonStoreUnsafeWriteError();
-          }
-          const serialized = `${JSON.stringify(nextValue, null, 2)}\n`;
-          if (
-            this.options.maxBytes !== undefined &&
-            Buffer.byteLength(serialized, "utf8") > this.options.maxBytes
-          ) {
-            throw new JsonStoreUnsafeWriteError();
-          }
-          if (wasCorrupt && this.options.preserveCorruptFile !== false) {
-            preserveCorruptFileSync(targetFile);
-          }
-          writeAtomicUtf8(targetFile, serialized);
-          if (this.options.lastGoodBackup) {
-            try {
-              writeAtomicUtf8(`${targetFile}.last-good`, serialized);
-            } catch {
-              // Backup failure does not undo a committed primary write.
+          if (!this.hasHardening()) {
+            await atomicJsonAsync(this.file, nextValue, { compact: this.compact });
+          } else {
+            if (this.options.isSafe && !this.options.isSafe(nextValue)) {
+              throw new JsonStoreUnsafeWriteError();
             }
+            const serialized = this.compact
+              ? JSON.stringify(nextValue)
+              : `${JSON.stringify(nextValue, null, 2)}\n`;
+            if (serialized === undefined) {
+              throw new TypeError("Value is not JSON-serializable.");
+            }
+            if (
+              this.options.maxBytes !== undefined &&
+              Buffer.byteLength(serialized, "utf8") > this.options.maxBytes
+            ) {
+              throw new JsonStoreUnsafeWriteError();
+            }
+            if (wasCorrupt && this.options.preserveCorruptFile !== false) {
+              preserveCorruptFileSync(targetFile);
+            }
+            await writeFileAtomic(targetFile, serialized, { mkdirMode: 0o700, mode: 0o600 });
+            if (this.options.lastGoodBackup) {
+              try {
+                await writeFileAtomic(`${targetFile}.last-good`, serialized, {
+                  mkdirMode: 0o700,
+                  mode: 0o600,
+                });
+              } catch {
+                // Backup failure does not undo a committed primary write.
+              }
+            }
+            this.lastCorrupt = false;
+            this.lastUnsafe = false;
           }
-          this.lastCorrupt = false;
-          this.lastUnsafe = false;
           return result;
         } finally {
-          release();
+          await release();
         }
       });
     this.tail = operation;

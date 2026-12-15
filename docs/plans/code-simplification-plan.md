@@ -250,6 +250,8 @@ Verification accepted 46 of 53 findings. It rejected six "dead migration" deleti
 | F10.9              | Removing the default-closed Bot issue parser weakens a documented fail-closed boundary and requires flipping assertions in two test files. |
 | F10.10             | Breaks `diagnostic-policy.test.mjs` and is net-negative LOC.                                                                               |
 
+**Recorded exception (PR #1111):** the production-dead provider/model migration helpers and their tests were removed together after the legacy Anthropic and Google/Gemini preset cases were migrated to live `migratePiProviderConfig` coverage, with equivalent assertions restored for `piModelMetadataFor`, `mergeProviderThinkingPreference`, Google streaming usage, and selection encoding. No test coverage was dropped; the dead declarations stay removed.
+
 ---
 
 # Round 3 — Bots, mobile, tests, design system
