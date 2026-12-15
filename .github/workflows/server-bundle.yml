@@ -57,6 +57,9 @@ jobs:
           npm run cli:build
           npm --prefix packages/cli test
 
+      - name: Verify workflow script worker sandbox
+        run: node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs
+
       - name: Build the keyed bundle
         env:
           AIDEN_POSTHOG_PROJECT_KEY: ${{ secrets.AIDEN_POSTHOG_PROJECT_KEY }}
