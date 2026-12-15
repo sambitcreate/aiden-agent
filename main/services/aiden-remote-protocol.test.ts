@@ -67,15 +67,13 @@ import {
   AIDEN_REMOTE_MAX_JSON_RESPONSE_BYTES,
   AIDEN_REMOTE_MAX_SERVER_FEATURE_LENGTH,
   AIDEN_REMOTE_MAX_SERVER_FEATURES,
-  AIDEN_REMOTE_MAX_SSE_FRAME_BYTES,
   AIDEN_REMOTE_PROTOCOL_VERSION,
   type AidenRemoteCapability,
   parseAidenRemoteChatAgentRoster,
   parseAidenRemoteChatTaskProgress,
   parseAidenRemoteChatProjection,
+  parseAidenRemoteJson,
   parseAidenRemoteStreamEvent,
-  parseAidenSseFrames,
-  reconcileAidenSseFrames,
   parseAidenRemoteContractFixture,
   parseAidenRemoteStreamInputRequest,
   parseAidenRemoteStreamInputResult,
@@ -2570,10 +2568,7 @@ test("JSON entry points reject non-finite values, invalid UTF-16, and unsupporte
     );
   }
   for (const token of ["Infinity", "NaN", "1e400"]) {
-    assert.throws(
-      () => parseAidenSseFrames(`id: 1\ndata: ${token}\n\n`),
-      /Malformed Aiden SSE JSON data/,
-    );
+    assert.throws(() => parseAidenRemoteJson(token), /Malformed Aiden JSON data/);
   }
 
   let deepMetadata: Record<string, unknown> = {};
@@ -2601,16 +2596,13 @@ test("JSON entry points reject non-finite values, invalid UTF-16, and unsupporte
   );
 
   for (const escape of ["\\ud800", "\\udc00"]) {
-    assert.throws(
-      () => parseAidenSseFrames(`id: 1\ndata: {"value":"${escape}"}\n\n`),
-      /Malformed Aiden SSE JSON data/,
-    );
+    assert.throws(() => parseAidenRemoteJson(`{"value":"${escape}"}`), /Malformed Aiden JSON data/);
   }
-  const validPair = parseAidenSseFrames('id: 1\ndata: {"value":"\\ud83d\\ude00"}\n\n');
-  assert.deepEqual(validPair[0]?.data, { value: "😀" });
+  const validPair = parseAidenRemoteJson('{"value":"\\ud83d\\ude00"}');
+  assert.deepEqual(validPair, { value: "😀" });
   assert.throws(
-    () => parseAidenSseFrames('id: 1\ndata: {"😀":1,"\\ud83d\\ude00":2}\n\n'),
-    /Malformed Aiden SSE JSON data/,
+    () => parseAidenRemoteJson('{"😀":1,"\\ud83d\\ude00":2}'),
+    /Malformed Aiden JSON data/,
   );
 });
 
@@ -2705,103 +2697,11 @@ test("chat parser limits reasoning to regular assistants and 100,000 UTF-16 unit
   );
 });
 
-test("SSE framing resumes by id, ignores duplicates and unknown nonterminal events, and reconciles gaps", async () => {
-  const fixture = parseAidenRemoteContractFixture(await json("fixtures/contract.json"));
-  const [first, second] = fixture.events;
-  const wire = `id: ${first.sequence}\ndata: ${JSON.stringify(first)}\n\nid: ${second.sequence}\ndata: ${JSON.stringify(second)}\n\n`;
-  const frames = parseAidenSseFrames(wire);
+test("parseAidenRemoteJson rejects duplicate object keys including escaped spellings", () => {
+  assert.throws(() => parseAidenRemoteJson('{"a":1,"a":2}'), /Malformed Aiden JSON data/);
   assert.throws(
-    () => parseAidenSseFrames('id: 1\ndata: {"a":1,"a":2}\n\n'),
-    /Malformed Aiden SSE JSON data/,
-  );
-  assert.throws(
-    () => parseAidenSseFrames('id: 1\ndata: {"outer":{"a":1,"\\u0061":2}}\n\n'),
-    /Malformed Aiden SSE JSON data/,
-  );
-  assert.throws(
-    () => parseAidenSseFrames(`id: 1\ndata: ${"x".repeat(AIDEN_REMOTE_MAX_SSE_FRAME_BYTES)}\n\n`),
-    /exceeds the byte limit/,
-  );
-  assert.deepEqual(reconcileAidenSseFrames(frames, 0, first.streamId), {
-    events: [first, second],
-    reconcileRequired: false,
-  });
-  assert.deepEqual(reconcileAidenSseFrames(frames, 1, first.streamId), {
-    events: [second],
-    reconcileRequired: false,
-  });
-  assert.equal(
-    reconcileAidenSseFrames([{ ...frames[1], id: "3" }], 1, first.streamId).reconcileRequired,
-    true,
-  );
-  assert.equal(
-    reconcileAidenSseFrames(
-      [{ ...frames[1], data: { ...record(frames[1].data, "data"), sequence: 3 } }],
-      1,
-      first.streamId,
-    ).reconcileRequired,
-    true,
-  );
-  const future = {
-    ...record(frames[0].data, "data"),
-    type: "future_progress",
-    terminal: false,
-    payload: {},
-  };
-  assert.deepEqual(reconcileAidenSseFrames([{ id: "1", data: future }], 0, first.streamId), {
-    events: [],
-    reconcileRequired: false,
-  });
-  const futureBetween = { ...future, sequence: 2 };
-  const third = { ...second, sequence: 3 };
-  assert.deepEqual(
-    reconcileAidenSseFrames(
-      [
-        { id: "1", data: first },
-        { id: "2", data: futureBetween },
-        { id: "3", data: third },
-      ],
-      0,
-      first.streamId,
-    ),
-    { events: [first, third], reconcileRequired: false },
-  );
-  const terminal = {
-    ...first,
-    sequence: 1,
-    type: "done",
-    terminal: true,
-    payload: { messageId: "message-terminal" },
-  };
-  const afterTerminal = { ...second, sequence: 2, type: "heartbeat", terminal: false, payload: {} };
-  const terminalResult = reconcileAidenSseFrames(
-    [
-      { id: "1", data: terminal },
-      { id: "2", data: afterTerminal },
-    ],
-    0,
-    first.streamId,
-  );
-  assert.equal(terminalResult.reconcileRequired, true);
-  assert.deepEqual(
-    terminalResult.events.map((event) => event.type),
-    ["done"],
-  );
-  assert.equal(
-    reconcileAidenSseFrames(
-      [{ id: "1", data: { ...first, streamId: "stream_other" } }],
-      0,
-      first.streamId,
-    ).reconcileRequired,
-    true,
-  );
-  assert.equal(
-    reconcileAidenSseFrames(
-      [{ id: "1", data: { ...future, streamId: "stream_other" } }],
-      0,
-      first.streamId,
-    ).reconcileRequired,
-    true,
+    () => parseAidenRemoteJson('{"outer":{"a":1,"\\u0061":2}}'),
+    /Malformed Aiden JSON data/,
   );
 });
 
