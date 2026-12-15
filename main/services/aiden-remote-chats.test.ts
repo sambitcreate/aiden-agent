@@ -5644,7 +5644,7 @@ test("persisted chats validate projection cache in O(1) via summaryRevision, sha
 
   let currentSummaryRevision: string | undefined = newChatSummaryRevision();
   let currentTitle = "Persisted chat";
-  let currentMessages: ChatMessage[] = [
+  const currentMessages: ChatMessage[] = [
     makeEarlierMessage(
       "msg-0",
       "user",
