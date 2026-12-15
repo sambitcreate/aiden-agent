@@ -1,9 +1,10 @@
 package sbtbiswas.AidenOnTheGo.features.remote
 
 import android.graphics.Bitmap
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import androidx.core.graphics.scale
+import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -166,7 +167,7 @@ object AidenAttachmentPreparation {
         val scale = maxEdge / sourceEdge.toFloat()
         val targetWidth = maxOf(1, Math.floor((width * scale).toDouble()).toInt())
         val targetHeight = maxOf(1, Math.floor((height * scale).toDouble()).toInt())
-        return Bitmap.createScaledBitmap(bitmap, targetWidth, targetHeight, true)
+        return bitmap.scale(targetWidth, targetHeight)
     }
 
     private fun safeImageName(value: String, ext: String): String {
