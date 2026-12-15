@@ -17,6 +17,7 @@ import {
   closeSync,
   ftruncateSync,
   symlinkSync,
+  realpathSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -49,7 +50,7 @@ function extension(extension) {
   return { events, tools };
 }
 
-test("atomic stores serialize mutations, protect credentials, and reject cross-process contention/corruption", async (t) => {
+test("atomic stores serialize mutations, protect credentials, wait for a same-process holder, and refuse corruption", async (t) => {
   const dir = temporary(t),
     file = join(dir, "store.json"),
     store = new api.JsonStore(file, []);
@@ -62,18 +63,46 @@ test("atomic stores serialize mutations, protect credentials, and reject cross-p
   );
   assert.equal((await store.load()).length, 10);
   assert.equal(statSync(file).mode & 0o777, 0o600);
+  // A same-process holder makes an async store wait, never claim "another process".
   const release = api.acquireLease(file);
-  await assert.rejects(
-    new api.JsonStore(file, []).update(() => {}),
-    /Another Aiden process/,
-  );
+  const waiting = new api.JsonStore(file, []).update((draft) => {
+    draft.push("after");
+  });
+  let settled = false;
+  void waiting.finally(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(settled, false, "the store waits for the in-process lease");
   release();
+  await waiting;
+  assert.equal((await store.load()).at(-1), "after");
   writeFileSync(file, "broken");
   await assert.rejects(
     store.update(() => {}),
     /Cannot read/,
   );
+  // A save must not silently replace a file nobody can parse.
+  await assert.rejects(store.save([]), /Cannot read/);
   assert.equal(readFileSync(file, "utf8"), "broken");
+});
+
+test("two JsonStores on one file serialize same-process writes instead of failing or losing entries", async (t) => {
+  const file = join(temporary(t), "shared-store.json");
+  const left = new api.JsonStore(file, []);
+  const right = new api.JsonStore(file, []);
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      (i % 2 === 0 ? left : right).update((draft) => {
+        draft.push(i);
+      }),
+    ),
+  );
+  const saved = await left.load();
+  assert.deepEqual(
+    [...saved].sort((a, b) => a - b),
+    Array.from({ length: 20 }, (_, i) => i),
+  );
 });
 
 test("a stale CLI lease cannot be reclaimed by two processes", async (t) => {
@@ -170,6 +199,226 @@ test("CLI new-protocol metadata with a recycled live pid is reclaimable", (t) =>
   });
   const release = api.acquireLease(file);
   release();
+});
+
+test("acquireLeaseAsync enforces cross-process and same-process exclusivity and reclaims stale flock-v1 metadata", async (t) => {
+  const dir = temporary(t),
+    file = join(dir, "async-held.json"),
+    lock = `${file}.lock`,
+    result = join(dir, "result");
+  mkdirSync(lock);
+  api.atomicJson(join(lock, "owner.json"), { pid: process.pid, startedAt: 1 });
+  await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+  // A refused acquisition must not have rewritten or removed the live owner.
+  assert.deepEqual(JSON.parse(readFileSync(join(lock, "owner.json"), "utf8")), {
+    pid: process.pid,
+    startedAt: 1,
+  });
+  api.atomicJson(join(lock, "owner.json"), {
+    protocol: "flock-v1",
+    pid: process.pid,
+    startedAt: 1,
+  });
+  const release = await api.acquireLeaseAsync(file);
+  try {
+    assert.equal(statSync(api.leaseGuardPath(file)).mode & 0o777, 0o600);
+    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
+  } finally {
+    await release();
+  }
+  // A real child process holds the guard: both variants report contention.
+  const child = spawn(
+    process.execPath,
+    [join(pkg, "tests", "fixtures", "lease-child.mjs"), "plain", file, "", "", result],
+    { stdio: "ignore" },
+  );
+  try {
+    const deadline = Date.now() + 20_000;
+    let outcome = "";
+    while (!outcome) {
+      if (existsSync(result)) outcome = readFileSync(result, "utf8");
+      if (Date.now() > deadline)
+        throw new Error("The competing process did not finish acquisition");
+      if (!outcome) await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    }
+    assert.match(outcome, /^owned:/);
+    await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
+  }
+  const reacquired = await api.acquireLeaseAsync(file);
+  await reacquired();
+});
+
+test("a same-process async lease waits for its holder instead of reporting another process", async (t) => {
+  const file = join(temporary(t), "in-process.json");
+  const first = await api.acquireLeaseAsync(file);
+  let secondAcquired = false;
+  const second = api.acquireLeaseAsync(file).then(async (release) => {
+    secondAcquired = true;
+    await release();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(secondAcquired, false, "the second lease waits while the first is held");
+  await first();
+  await second;
+  assert.equal(secondAcquired, true);
+});
+
+test("acquireLeaseAsync removes a partial lock and frees its guard when owner metadata cannot be written", async (t) => {
+  const dir = temporary(t),
+    file = join(dir, "rollback.json"),
+    lock = `${file}.lock`;
+  const nodeFsPromises = createRequire(import.meta.url)("node:fs/promises");
+  const { open: originalOpen } = nodeFsPromises;
+  t.after(() => {
+    nodeFsPromises.open = originalOpen;
+    syncBuiltinESMExports();
+  });
+  nodeFsPromises.open = async (target, flags, ...rest) => {
+    if (String(target).startsWith(join(lock, ".owner.json")) && String(target).endsWith(".tmp"))
+      throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(target, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await assert.rejects(api.acquireLeaseAsync(file), /I\/O error/);
+  assert.equal(existsSync(lock), false, "the partially published lock is removed");
+  nodeFsPromises.open = originalOpen;
+  syncBuiltinESMExports();
+  const release = await api.acquireLeaseAsync(file);
+  await release();
+});
+
+test(
+  "a hung lock helper is killed, reported once, and retries do not stack",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = temporary(t),
+      file = join(dir, "hung-helper.json"),
+      helper = join(dir, "hung-helper.sh"),
+      grandchildFile = join(dir, "grandchild.pid");
+    writeFileSync(
+      helper,
+      '#!/bin/sh\nsleep 300 &\necho $! > "$AIDEN_TEST_GRANDCHILD_PID"\nexec sleep 300\n',
+      { mode: 0o755 },
+    );
+    const previous = process.env.AIDEN_TEST_GRANDCHILD_PID;
+    process.env.AIDEN_TEST_GRANDCHILD_PID = grandchildFile;
+    let killed = false;
+    const killGrandchild = () => {
+      if (killed) return;
+      killed = true;
+      try {
+        const pid = Number(readFileSync(grandchildFile, "utf8"));
+        if (Number.isSafeInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    };
+    t.after(() => {
+      killGrandchild();
+      if (previous === undefined) delete process.env.AIDEN_TEST_GRANDCHILD_PID;
+      else process.env.AIDEN_TEST_GRANDCHILD_PID = previous;
+    });
+
+    const began = Date.now();
+    await assert.rejects(
+      api.tryAcquireProcessLifetimeLockAsync(file, helper, 100),
+      /helper timed out after 100ms/,
+    );
+    assert.ok(Date.now() - began < 3_000, "the timeout does not wait for the child forever");
+    // The helper's background grandchild still holds the guard fd and stdio pipes,
+    // so an attempt made now must not spawn a second helper behind them.
+    const retryBegan = Date.now();
+    await assert.rejects(
+      api.tryAcquireProcessLifetimeLockAsync(file, helper, 100),
+      /previous lock helper has not exited yet/,
+    );
+    assert.ok(Date.now() - retryBegan < 1_000, "a retry does not spawn a second helper");
+
+    killGrandchild();
+    const helperPath = api.cliLeaseHelperPath();
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        const release = await api.tryAcquireProcessLifetimeLockAsync(file, helperPath, 5_000);
+        assert.ok(release, "the guard is free after the killed helper's grandchild exits");
+        await release();
+        break;
+      } catch (error) {
+        if (!/previous lock helper has not exited yet/.test(String(error)) || Date.now() > deadline)
+          throw error;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+  },
+);
+
+test("JsonStore writes compact JSON for machine ledgers and indented JSON for user configs", async (t) => {
+  const dir = temporary(t);
+  const configFile = join(dir, "config.json");
+  const ledgerFile = join(dir, "ledger.json");
+  const configStore = new api.JsonStore(configFile, {});
+  const ledgerStore = new api.JsonStore(ledgerFile, {}, { compact: true });
+  await configStore.save({ enabled: true, nested: { count: 2 } });
+  await ledgerStore.save({ enabled: true, nested: { count: 2 } });
+  const configText = readFileSync(configFile, "utf8");
+  const ledgerText = readFileSync(ledgerFile, "utf8");
+  assert.equal(configText.includes("\n  "), true);
+  assert.equal(configText.endsWith("\n"), true);
+  assert.equal(ledgerText.includes("\n"), false);
+  assert.deepEqual(JSON.parse(ledgerText), { enabled: true, nested: { count: 2 } });
+  assert.equal(statSync(configFile).mode & 0o777, 0o600);
+  assert.equal(statSync(ledgerFile).mode & 0o777, 0o600);
+
+  await api.recordUsage(dir, "chat", {
+    role: "assistant",
+    provider: "test",
+    model: "m1",
+    timestamp: Date.UTC(2026, 10, 2, 12),
+    stopReason: "stop",
+    content: [],
+    usage: {
+      input: 5,
+      output: 3,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 8,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+    },
+  });
+  const usageText = readFileSync(join(dir, "usage.json"), "utf8");
+  assert.equal(usageText.includes("\n"), false);
+  assert.equal(statSync(join(dir, "usage.json")).mode & 0o777, 0o600);
+});
+
+test("accessForAsync and accessForWorkspaceAsync revalidate live disk grants and folder moves", async (t) => {
+  const dir = temporary(t);
+  const folder = join(dir, "project");
+  const moved = join(dir, "project-moved");
+  mkdirSync(folder);
+  // Workspaces are stored by canonical path; `/var` is a symlink on macOS.
+  const folderPath = realpathSync(folder);
+  const id = api.workspaceId(folderPath);
+  const store = (access) =>
+    api.workspaceStore(dir).save([{ id, name: "project", folderPath, access }]);
+  await store("full");
+  assert.equal(await api.accessForAsync(dir, folder), "full");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "full");
+
+  await store("none");
+  assert.equal(await api.accessForAsync(dir, folder), "none");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
+
+  await store("full");
+  renameSync(folder, moved);
+  assert.equal(await api.accessForAsync(dir, folder), "none");
+  assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
 });
 
 test("CLI lease reclaims null owner metadata under a free guard", (t) => {
@@ -1615,11 +1864,12 @@ test("a turn's usage recorded as one batch leaves the same ledger as recording e
 });
 
 test("a turn's usage batch survives a transient ledger failure without losing or doubling records", async (t) => {
-  const nodeFs = createRequire(import.meta.url)("node:fs");
-  const { readFileSync: originalRead, openSync: originalOpen } = nodeFs;
+  const nodeFsPromises = createRequire(import.meta.url)("node:fs/promises");
+  const { readFile: originalRead, open: originalOpen, rm: originalRemove } = nodeFsPromises;
   t.after(() => {
-    nodeFs.readFileSync = originalRead;
-    nodeFs.openSync = originalOpen;
+    nodeFsPromises.readFile = originalRead;
+    nodeFsPromises.open = originalOpen;
+    nodeFsPromises.rm = originalRemove;
     syncBuiltinESMExports();
   });
   const message = (model) => ({
@@ -1641,19 +1891,19 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   const turn = [message("one"), message("two"), message("three")];
   const expected = temporary(t);
   await api.recordUsages(expected, "chat", turn);
-  const ledger = (dir) => JSON.parse(originalRead(join(dir, "usage.json"), "utf8"));
+  const ledger = (dir) => JSON.parse(readFileSync(join(dir, "usage.json"), "utf8"));
 
   // The batch's read fails once; every message is still recorded.
   const readFails = temporary(t);
   let reads = 0;
-  nodeFs.readFileSync = (path, ...rest) => {
+  nodeFsPromises.readFile = async (path, ...rest) => {
     if (String(path) === join(readFails, "usage.json") && ++reads === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalRead(path, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(readFails, "chat", turn);
-  nodeFs.readFileSync = originalRead;
+  nodeFsPromises.readFile = originalRead;
   syncBuiltinESMExports();
   assert.equal(reads > 1, true, "the records were retried after the failed read");
   assert.deepEqual(ledger(readFails), ledger(expected));
@@ -1661,14 +1911,14 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   // The write fails after its rename (the directory fsync); the turn is not counted twice.
   const syncFails = temporary(t);
   let syncs = 0;
-  nodeFs.openSync = (path, flags, ...rest) => {
+  nodeFsPromises.open = async (path, flags, ...rest) => {
     if (String(path) === syncFails && flags === "r" && ++syncs === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalOpen(path, flags, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(syncFails, "chat", turn);
-  nodeFs.openSync = originalOpen;
+  nodeFsPromises.open = originalOpen;
   syncBuiltinESMExports();
   assert.equal(syncs, 1);
   assert.deepEqual(ledger(syncFails), ledger(expected));
@@ -1679,20 +1929,20 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   const unverifiable = temporary(t);
   let unverifiableSyncs = 0,
     unverifiableReads = 0;
-  nodeFs.openSync = (path, flags, ...rest) => {
+  nodeFsPromises.open = async (path, flags, ...rest) => {
     if (String(path) === unverifiable && flags === "r" && ++unverifiableSyncs === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalOpen(path, flags, ...rest);
   };
-  nodeFs.readFileSync = (path, ...rest) => {
+  nodeFsPromises.readFile = async (path, ...rest) => {
     if (String(path) === join(unverifiable, "usage.json") && ++unverifiableReads === 2)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return originalRead(path, ...rest);
   };
   syncBuiltinESMExports();
   await api.recordUsages(unverifiable, "chat", turn);
-  nodeFs.openSync = originalOpen;
-  nodeFs.readFileSync = originalRead;
+  nodeFsPromises.open = originalOpen;
+  nodeFsPromises.readFile = originalRead;
   syncBuiltinESMExports();
   assert.equal(unverifiableReads, 2, "no record was retried after the unverifiable write");
   assert.deepEqual(ledger(unverifiable), ledger(expected));
@@ -1700,10 +1950,9 @@ test("a turn's usage batch survives a transient ledger failure without losing or
 
   // Releasing the lease fails after a successful write; the turn is not counted twice.
   const releaseFails = temporary(t);
-  const originalRemove = nodeFs.rmSync;
   let removals = 0;
-  nodeFs.rmSync = (target, ...rest) => {
-    const result = originalRemove(target, ...rest);
+  nodeFsPromises.rm = async (target, ...rest) => {
+    const result = await originalRemove(target, ...rest);
     if (String(target) === join(releaseFails, "usage-writer.lock") && ++removals === 1)
       throw Object.assign(new Error("I/O error"), { code: "EIO" });
     return result;
@@ -1712,7 +1961,7 @@ test("a turn's usage batch survives a transient ledger failure without losing or
   try {
     await api.recordUsages(releaseFails, "chat", turn);
   } finally {
-    nodeFs.rmSync = originalRemove;
+    nodeFsPromises.rm = originalRemove;
     syncBuiltinESMExports();
   }
   assert.equal(removals, 1, "no record was retried after the batch was written");
@@ -5470,7 +5719,8 @@ test("MCP migration recovers a completed copy and refuses conflicting or invalid
 
 test("MCP reads stay available while another process owns the Aiden MCP lease", async (t) => {
   const dir = temporary(t),
-    destination = join(dir, "aiden-mcp.json");
+    destination = join(dir, "aiden-mcp.json"),
+    result = join(dir, "owner");
   const server = {
     id: "kept",
     name: "Kept",
@@ -5479,7 +5729,20 @@ test("MCP reads stay available while another process owns the Aiden MCP lease", 
     command: "example",
   };
   api.atomicJson(destination, [server]);
-  const release = api.acquireLease(destination);
+  // A real second process owns the lease; a same-process holder would be waited for.
+  const child = spawn(
+    process.execPath,
+    [join(pkg, "tests", "fixtures", "lease-child.mjs"), "plain", destination, "", "", result],
+    { stdio: "ignore" },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  });
+  for (const deadline = Date.now() + 20_000; !existsSync(result); ) {
+    assert.ok(Date.now() < deadline, "the owner process took the lease");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.match(readFileSync(result, "utf8"), /^owned:/);
   try {
     // CLI startup and `aiden mcp list` both read without anything to migrate,
     // whether mcp.json is absent or holds native pi configuration.
@@ -5502,7 +5765,11 @@ test("MCP reads stay available while another process owns the Aiden MCP lease", 
     );
     assert.equal(existsSync(join(dir, "mcp.json")), true);
   } finally {
-    release();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
   }
   api.migrateAidenMcpConfig(dir, api.validateMcpServer);
   assert.equal(existsSync(join(dir, "mcp.json")), false);
