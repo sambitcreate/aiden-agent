@@ -551,7 +551,9 @@ export class PeerTransport {
               ),
             );
             response.on("error", () => finish(peerStatusError(status, undefined)));
-            response.on("aborted", () => finish(peerStatusError(status, undefined)));
+            response.once("close", () => {
+              if (!response.complete) finish(peerStatusError(status, undefined));
+            });
             return;
           }
           const binaryMime = mime === "image/png" || mime === "image/jpeg";
@@ -631,7 +633,9 @@ export class PeerTransport {
             }
           });
           response.on("error", () => finish(new PeerTransportError("unavailable")));
-          response.on("aborted", () => finish(new PeerTransportError("unavailable")));
+          response.once("close", () => {
+            if (!response.complete) finish(new PeerTransportError("unavailable"));
+          });
         },
       );
       const abort = () => {
