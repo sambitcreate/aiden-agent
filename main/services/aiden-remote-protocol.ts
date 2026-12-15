@@ -596,6 +596,16 @@ export const AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION = 73 as const;
  * an optional `Last-Event-ID: <epoch>:<seq>` header for ring-journal resume.
  */
 export const AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION = 74 as const;
+/**
+ * The current wire contract revision and single source of truth for this
+ * build. Per-revision constants are exported only while production code,
+ * fixtures, or clients read them; revisions whose named constants were removed
+ * as unread remain final wire revisions documented in the comment blocks above
+ * and in `docs/aiden-remote-api-v1.md`: 38 (web page extract recap), 40
+ * (hand-off notes), 41 (composer context pressure), 43 (hand-off on Mac), 44
+ * (image placement), 48 (workspace clone), 51 (no-workspace chats), 52 (inbox
+ * signals), and 69 (plain-words command approvals).
+ */
 export const AIDEN_REMOTE_CONTRACT_REVISION = AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION;
 export const AIDEN_REMOTE_BASE_PATH = "/api/aiden/v1" as const;
 export const AIDEN_REMOTE_MAX_SSE_FRAME_BYTES = 1_048_576;

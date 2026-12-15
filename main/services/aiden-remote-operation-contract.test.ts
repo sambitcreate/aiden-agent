@@ -15,6 +15,7 @@ import {
   MAX_DURABLE_JSON_RESULT_BYTES,
   MAX_DURABLE_JSON_STRING_LENGTH,
   MAX_DURABLE_LEDGER_SNAPSHOT_BYTES,
+  MAX_DURABLE_OPERATION_ENTRIES,
   type AidenIdempotencySnapshotEntry,
 } from "./aiden-remote-operation-contract.js";
 import {
@@ -1058,6 +1059,127 @@ test("revision checks fail closed", () => {
     () => assertRevision("revision-1", "revision-2"),
     (error) => error instanceof AidenOperationContractError && error.code === "revision_conflict",
   );
+});
+
+test("a full idempotency snapshot round-trips at the 10,000-entry bound and stays capacity bounded", () => {
+  const entries = Array.from({ length: MAX_DURABLE_OPERATION_ENTRIES }, (_, index) => ({
+    scopeDigest: `scope-${index}`,
+    requestDigest: `request-${index}`,
+    operationId: `operation-${index}`,
+    state: "in_flight" as const,
+    createdAt: 1,
+    expiresAt: null,
+  }));
+  const snapshot = { version: 1 as const, lastObservedAt: 1, entries };
+  const persisted = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
+  const ledger = new AidenIdempotencyLedger(persisted, { now: () => 1 });
+  const restored = ledger.snapshot();
+  assert.equal(restored.entries.length, MAX_DURABLE_OPERATION_ENTRIES);
+  assert.equal(restored.entries[0]?.operationId, "operation-0");
+  assert.equal(
+    restored.entries[restored.entries.length - 1]?.operationId,
+    `operation-${MAX_DURABLE_OPERATION_ENTRIES - 1}`,
+  );
+  let actionCalls = 0;
+  assert.throws(
+    () =>
+      ledger.execute(
+        {
+          deviceId: "device-extra",
+          route: "/git/push",
+          resourceId: "workspace-extra",
+          key: "key-extra-0001",
+        },
+        {},
+        async () => {
+          actionCalls += 1;
+          return "fresh";
+        },
+      ),
+    (error) =>
+      error instanceof AidenOperationContractError && error.code === "idempotency_capacity",
+  );
+  assert.equal(actionCalls, 0);
+});
+
+test("idempotency restore rejects malformed entries and duplicate identities", () => {
+  const entry = (overrides: Record<string, unknown> = {}) => ({
+    scopeDigest: "scope-1",
+    requestDigest: "request-1",
+    operationId: "operation-1",
+    state: "in_flight" as const,
+    createdAt: 1,
+    expiresAt: null,
+    ...overrides,
+  });
+  const snapshotFor = (entries: unknown) => ({
+    version: 1,
+    lastObservedAt: 1,
+    entries,
+  });
+  let accessorReads = 0;
+  const accessorEntry = entry();
+  Object.defineProperty(accessorEntry, "operationId", {
+    enumerable: true,
+    get: () => {
+      accessorReads += 1;
+      return "operation-1";
+    },
+  });
+  const sparseEntries: unknown[] = [];
+  sparseEntries.length = 1;
+  const outOfRangeNumericEntries: unknown[] = [entry()];
+  Object.defineProperty(outOfRangeNumericEntries, "4294967295", { enumerable: true, value: true });
+  const symbolEntries = [entry()];
+  Object.defineProperty(symbolEntries, Symbol("extra"), { enumerable: true, value: true });
+  const malformedEntries: unknown[] = [
+    [null],
+    [{}],
+    sparseEntries,
+    outOfRangeNumericEntries,
+    symbolEntries,
+    [Object.assign(Object.create(null), entry())],
+    [accessorEntry],
+    [entry({ extra: true })],
+    [entry({ operationId: "" })],
+    [entry({ operationId: "o".repeat(129) })],
+    [entry({ scopeDigest: "" })],
+    [entry({ requestDigest: "" })],
+  ];
+  for (const entries of malformedEntries) {
+    assert.throws(
+      () => new AidenIdempotencyLedger(snapshotFor(entries) as never, { now: () => 1 }),
+      (error) => error instanceof AidenOperationContractError && error.code === "internal_error",
+    );
+  }
+  assert.equal(accessorReads, 0);
+
+  const duplicateEntries = [
+    [
+      entry({ scopeDigest: "scope-1", operationId: "operation-1" }),
+      entry({ scopeDigest: "scope-2", operationId: "operation-1" }),
+    ],
+    [
+      entry({ scopeDigest: "scope-1", operationId: "operation-1" }),
+      entry({ scopeDigest: "scope-1", operationId: "operation-2" }),
+    ],
+  ];
+  for (const entries of duplicateEntries) {
+    assert.throws(
+      () => new AidenIdempotencyLedger(snapshotFor(entries) as never, { now: () => 1 }),
+      (error) =>
+        error instanceof AidenOperationContractError && error.code === "idempotency_conflict",
+    );
+  }
+
+  const valid = new AidenIdempotencyLedger(
+    snapshotFor([
+      entry({ scopeDigest: "scope-1", operationId: "operation-1" }),
+      entry({ scopeDigest: "scope-2", operationId: "operation-2" }),
+    ]) as never,
+    { now: () => 1 },
+  );
+  assert.equal(valid.snapshot().entries.length, 2);
 });
 
 test("canonical revision-14 fixtures parse into explicit bounded contract views", async () => {
