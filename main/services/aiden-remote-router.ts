@@ -1665,6 +1665,12 @@ interface MemoizedRequestCredential {
   deviceId: string;
 }
 
+// Device ids are never rebound: pairing creates one device record with one
+// opaque id and credential, credentials cannot be rotated onto another record,
+// and records are append-only except for name/capability/revocation updates.
+// Rechecking by id for the same request credential therefore re-verifies the
+// same credential's live revocation state and grants without repeating the
+// credential match; getAuthenticatedDevice rebuilds both from the live document.
 const verifiedRequestCredentials = new WeakMap<IncomingMessage, MemoizedRequestCredential>();
 
 async function authenticateCredential(

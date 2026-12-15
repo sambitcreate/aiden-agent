@@ -41,13 +41,16 @@ function fixture(initial?: unknown, botCapabilitiesSupported = true) {
   };
   let randomCounter = 0;
   let now = 1_000;
+  let deriveCalls = 0;
   const registry = new AidenRemoteStateRegistry(
     storage,
     {
       now: () => now,
       randomBytes: (size) => Buffer.alloc(size, ++randomCounter),
-      deriveCredentialDigest: async (credential, salt) =>
-        createHash("sha256").update(credential).update(salt).digest(),
+      deriveCredentialDigest: async (credential, salt) => {
+        deriveCalls += 1;
+        return createHash("sha256").update(credential).update(salt).digest();
+      },
     },
     {
       botCapabilitiesSupported: () => botCapabilitiesSupported,
@@ -57,6 +60,7 @@ function fixture(initial?: unknown, botCapabilitiesSupported = true) {
     registry,
     writes,
     stored: () => structuredClone(stored) as AidenRemoteStateDocument,
+    deriveCalls: () => deriveCalls,
     setNow: (value: number) => {
       now = value;
     },
@@ -1483,11 +1487,70 @@ test("warm authentication caches verified HMAC tags with zero scrypt and zero st
   assert.equal(deriveCalls, derivesAfterIssue + 1);
   assert.equal((await registry.getDevice(issued.device.id))?.lastSeenAt, now);
 
-  // Revocation immediately evicts the cached tag and surfaces revoked: true.
+  // Revocation surfaces revoked: true on later authentication.
   assert.equal(await registry.revokeDevice(issued.device.id), true);
   const afterRevoke = await registry.authenticate(issued.credential);
   assert.equal(afterRevoke?.revoked, true);
   assert.equal(deriveCalls, derivesAfterIssue + 2);
+});
+
+test("failed revocation evicts the cached credential tag synchronously", async () => {
+  const state = fixture();
+  const issued = await state.registry.issueDevice({
+    name: "Phone",
+    type: "iphone",
+    clientVersion: "1",
+  });
+  state.setNow(2_000);
+  assert.equal((await state.registry.authenticate(issued.credential))?.id, issued.device.id);
+  const derivesAfterCold = state.deriveCalls();
+
+  // Within LAST_SEEN_WRITE_INTERVAL_MS the warm path uses the cached HMAC tag.
+  state.setNow(3_000);
+  assert.equal((await state.registry.authenticate(issued.credential))?.id, issued.device.id);
+  assert.equal(state.deriveCalls(), derivesAfterCold);
+
+  // A failed revocation leaves the device unrevoked, but still evicts its tag
+  // before attempting persistence, so the next authentication must re-derive.
+  state.failNextSave();
+  await assert.rejects(state.registry.revokeDevice(issued.device.id), /disk unavailable/u);
+  state.setNow(4_000);
+  const afterFailedRevoke = await state.registry.authenticate(issued.credential);
+  assert.equal(afterFailedRevoke?.revoked, false);
+  assert.equal(state.deriveCalls(), derivesAfterCold + 1);
+});
+
+test("credential gate resolves devices from the live document rather than a separate index", async () => {
+  const state = fixture();
+  const issued = await state.registry.issueDevice({
+    name: "Phone",
+    type: "iphone",
+    clientVersion: "1",
+  });
+  // Warm the cache so a stale secondary index could accept the credential
+  // without ever consulting the document again.
+  assert.equal((await state.registry.authenticate(issued.credential))?.id, issued.device.id);
+  const internals = state.registry as unknown as { document: AidenRemoteStateDocument };
+  const originalDocument = internals.document;
+  try {
+    const withoutDevice = structuredClone(originalDocument);
+    withoutDevice.devices = withoutDevice.devices.filter(
+      (device) => device.id !== issued.device.id,
+    );
+    internals.document = withoutDevice;
+    assert.equal(await state.registry.authenticate(issued.credential), null);
+    assert.equal(await state.registry.getDevice(issued.device.id), null);
+    assert.equal(await state.registry.getAuthenticatedDevice(issued.device.id), null);
+
+    const revokedDocument = structuredClone(originalDocument);
+    revokedDocument.devices[0]!.revokedAt = 5_000;
+    internals.document = revokedDocument;
+    assert.equal((await state.registry.authenticate(issued.credential))?.revoked, true);
+    assert.equal((await state.registry.getAuthenticatedDevice(issued.device.id))?.revoked, true);
+  } finally {
+    internals.document = originalDocument;
+  }
+  assert.equal((await state.registry.authenticate(issued.credential))?.revoked, false);
 });
 
 test("concurrent cold authentications with the same credential coalesce into one derivation", async () => {

@@ -679,9 +679,7 @@ export function defaultAidenRemoteStateDependencies(): AidenRemoteStateDependenc
 export class AidenRemoteStateRegistry {
   private document: AidenRemoteStateDocument | null = null;
   private mutationTail: Promise<void> = Promise.resolve();
-  private readonly credentialCacheKey = randomBytes(32);
-  private readonly devicesById = new Map<string, StoredAidenRemoteDevice>();
-  private readonly devicesByLookupDigest = new Map<string, StoredAidenRemoteDevice>();
+  private readonly credentialCacheKey: Buffer;
   private readonly verifiedCredentials = new Map<
     string,
     { credentialSalt: string; credentialDigest: string; tag: Buffer }
@@ -698,18 +696,18 @@ export class AidenRemoteStateRegistry {
     private readonly hostPolicy: AidenRemoteStateHostPolicy = {
       botCapabilitiesSupported: () => true,
     },
-  ) {}
+  ) {
+    this.credentialCacheKey = dependencies.randomBytes(32);
+  }
 
+  // The document is the only device index: every lookup resolves against the
+  // live document, so a stale secondary index can never fail open and admit a
+  // device that the document no longer contains (or that has since been revoked).
   private setDocument(document: AidenRemoteStateDocument): void {
     this.document = document;
-    this.devicesById.clear();
-    this.devicesByLookupDigest.clear();
-    for (const device of document.devices) {
-      this.devicesById.set(device.id, device);
-      this.devicesByLookupDigest.set(device.lookupDigest, device);
-    }
+    const devicesById = new Map(document.devices.map((device) => [device.id, device]));
     for (const [deviceId, cached] of this.verifiedCredentials) {
-      const live = this.devicesById.get(deviceId);
+      const live = devicesById.get(deviceId);
       if (
         !live ||
         live.revokedAt !== undefined ||
@@ -911,8 +909,8 @@ export class AidenRemoteStateRegistry {
   async getDevice(deviceId: string): Promise<AidenRemoteDeviceReadProjection | null> {
     if (!boundedString(deviceId, 128)) return null;
     await this.mutationTail;
-    await this.current();
-    const device = this.devicesById.get(deviceId);
+    const document = await this.current();
+    const device = document.devices.find((candidate) => candidate.id === deviceId);
     return device ? projectDeviceRead(device) : null;
   }
 
@@ -920,8 +918,8 @@ export class AidenRemoteStateRegistry {
   async getAuthenticatedDevice(deviceId: string): Promise<AidenRemoteAuthenticatedDevice | null> {
     if (!boundedString(deviceId, 128)) return null;
     await this.mutationTail;
-    await this.current();
-    const device = this.devicesById.get(deviceId);
+    const document = await this.current();
+    const device = document.devices.find((candidate) => candidate.id === deviceId);
     return device ? this.buildAuthenticatedDevice(device) : null;
   }
 
@@ -1237,9 +1235,9 @@ export class AidenRemoteStateRegistry {
   async authenticate(credential: string): Promise<AidenRemoteAuthenticatedDevice | null> {
     if (!digestString(credential)) return null;
     await this.mutationTail;
-    await this.current();
+    const document = await this.current();
     const lookupDigest = fastLookupDigest(credential);
-    const device = this.devicesByLookupDigest.get(lookupDigest);
+    const device = document.devices.find((candidate) => candidate.lookupDigest === lookupDigest);
     if (!device) return null;
 
     const cached = this.verifiedCredentials.get(device.id);
@@ -1274,7 +1272,8 @@ export class AidenRemoteStateRegistry {
       await this.mutationTail;
     }
 
-    const live = this.devicesById.get(device.id);
+    const liveDocument = await this.current();
+    const live = liveDocument.devices.find((candidate) => candidate.id === device.id);
     if (
       !live ||
       live.credentialSalt !== device.credentialSalt ||
@@ -1316,7 +1315,8 @@ export class AidenRemoteStateRegistry {
 
     if (!authenticated) return null;
     if (!verifiedFromCache && !authenticated.revoked) {
-      const latest = this.devicesById.get(device.id);
+      const latestDocument = await this.current();
+      const latest = latestDocument.devices.find((candidate) => candidate.id === device.id);
       if (
         latest &&
         latest.credentialSalt === device.credentialSalt &&

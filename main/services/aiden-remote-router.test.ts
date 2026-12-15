@@ -12244,6 +12244,7 @@ test("multi-check speech and Bot routes verify credentials once per request whil
   let authenticateCalls = 0;
   let recheckCalls = 0;
   let revoked = false;
+  let removed = false;
   let capabilities: AidenRemoteCapability[] = [
     "server:read",
     "chat:read",
@@ -12276,7 +12277,7 @@ test("multi-check speech and Bot routes verify credentials once per request whil
       },
       getAuthenticatedDevice: async (deviceId) => {
         recheckCalls += 1;
-        if (deviceId !== "device-1") return null;
+        if (removed || deviceId !== "device-1") return null;
         return {
           id: "device-1",
           name: "iPhone",
@@ -12358,6 +12359,26 @@ test("multi-check speech and Bot routes verify credentials once per request whil
     const capabilityDropped = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
     assert.equal(capabilityDropped.status, 403);
     assert.equal((await capabilityDropped.json()).error?.code, "capability_denied");
+    assert.equal(authenticateCalls, 1);
+    assert.equal(recheckCalls, 1);
+
+    // 4. A record that disappears mid-request makes the id-only recheck fail closed.
+    capabilities = [
+      "server:read",
+      "chat:read",
+      "chat:write",
+      "bot:read",
+      "bot:write",
+      "bot:routine-models",
+    ];
+    authenticateCalls = 0;
+    recheckCalls = 0;
+    onListRoutines = () => {
+      removed = true;
+    };
+    const deviceRemoved = await fetch(`${base}/bots/bot-1/routine-models`, { headers });
+    assert.equal(deviceRemoved.status, 401);
+    assert.equal((await deviceRemoved.json()).error?.code, "authentication_required");
     assert.equal(authenticateCalls, 1);
     assert.equal(recheckCalls, 1);
   } finally {
