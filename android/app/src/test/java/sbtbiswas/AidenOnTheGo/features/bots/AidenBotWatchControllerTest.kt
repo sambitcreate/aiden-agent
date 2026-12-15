@@ -240,6 +240,7 @@ class AidenBotWatchControllerTest {
         assertTrue(controller.state.value.pending)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test fun visibleRefreshReadsHostStatusPreservesDraftAndUnknownRunAndStopsOnCancellation() = runTest {
         val host = Host(); val controller = AidenBotWatchController(host, { true }, { true }, { MUTATION_ID })
         controller.load(); controller.begin(host.watches.first()); controller.edit { it.copy(name = "Keep my draft") }

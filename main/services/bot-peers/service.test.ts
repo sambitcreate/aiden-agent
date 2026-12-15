@@ -15,7 +15,7 @@ import {
   createBotPeerWakeScheduler,
   type BotPeerHostIdentity,
 } from "./service.js";
-async function fixture(t: test.TestContext) {
+async function fixture(t: test.TestContext, options: { afterWrite?: () => void } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "aiden-peer-service-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   let anchor: string | null = null,
@@ -65,6 +65,7 @@ async function fixture(t: test.TestContext) {
       read: () => store.getPeerMessagingState(),
       write: async (...args) => {
         await store.savePeerMessagingState(...args);
+        options.afterWrite?.();
         if (lost) {
           lost = false;
           throw new Error("Lost owner response after publication");
@@ -163,6 +164,21 @@ test("lost approval response settles its original receipt after counterpart dele
   assert.equal(other.ok, false);
   assert.equal(f.bots.has("B"), false);
   assert.equal(f.unavailableCalls, 0);
+});
+test("a committed peer mutation still notifies listeners when the request aborts before settling", async (t) => {
+  const controller = new AbortController();
+  const f = await fixture(t, { afterWrite: () => controller.abort() }),
+    input = await f.command();
+  const result = await f.service.mutate("A", input, {
+    signal: controller.signal,
+    assertCurrent: async () => {},
+  });
+  assert.equal(result.ok, false);
+  assert.equal((await f.service.settings("A")).lastMutationId, input.mutationId);
+  assert.ok(
+    f.effects.includes("A") && f.effects.includes("B"),
+    "listeners are notified about the committed peer change",
+  );
 });
 test("owner lifetime, stale catalogs, self pairs and copied private files cannot mint a pair", async (t) => {
   const f = await fixture(t),
