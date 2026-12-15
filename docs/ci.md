@@ -785,6 +785,26 @@ been removed to keep release hardening separate from this CI rollout.
 
 Shared public Remote DTO, parser and limit modules select both native clients even when edited without a server file, including Bot watches, Open work, routine models and their separately served directory, starter Bot presets, peers and resume contracts. Connection cards, message outcome categories, triage patches, approval controls and custom-model inputs also select native validation. Native source comments naming TypeScript files are not a complete contract inventory. Add newly mirrored public contracts to the inventory and cover their single-file classification. Generic host helpers remain on the desktop/CLI/Linux route.
 
+On 2026-12-14 two `main` E2E failures were fixed at their causes without
+changing any timeout, retry, assertion or the flaky-test gate:
+
+- `Electron E2E (2/6)` failed on `tests/e2e/workspace-settings.spec.ts` because
+  its `requestWith` helper matched the last request quoting the prompt, which
+  could be the tool-free chat-title side request instead of the agent completion
+  carrying `<name>Release notes</name>`. The helper now considers only
+  `/v1/chat/completions` requests with the agent's tool schema, matching the
+  fixture's own title/agent request distinction.
+- `Linux E2E (4/4)` flaked on `design-live-components.spec.ts` Scenario C:
+  after Focus cards only one node was selected for 10 seconds (`Expected: 8`,
+  `Received: 1`). A local Focus cards request selects `placed ∪ already` frames,
+  while main's companion `designCanvas:focus` broadcast carries no `select` and
+  can name only `placed`. `receiveFocus` only preserved local `select: true` for
+  an exact frame-set match, so that broadcast replaced the pending request and
+  left the previous Styles frame selected. `receiveFocus` now keeps the local
+  request when the broadcast names a subset of its frames, and
+  `activateComponentCards` selects the target frames directly when the reply
+  arrives. A unit regression test covers the subset broadcast.
+
 ## Cua Space disk reclaim
 
 `cua cache prune` drops old image digests inside the VM, but its `datadisk` is mounted without `discard`, so the space returns to macOS only after `fstrim`. The runner invokes cua's internal `limactl` best-effort after teardown; the manual form is `LIMA_HOME=~/.cua/runtimes/linux/vm/_lima <limactl> shell --workdir / colima-cua sudo fstrim -v /mnt/lima-colima-cua`. Tests of the runner set `CUA_HOME` so they never touch the real VM.

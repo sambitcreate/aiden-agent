@@ -43,7 +43,7 @@ import {
   createUsageStore,
   createEmptyUsageDatabase,
 } from "../../../main/services/usage-store-core.js";
-import { JsonStore, readJson, atomicJson } from "./state.ts";
+import { JsonStore, readJsonAsync, atomicJsonAsync } from "./state.ts";
 import { createCliWorkspaceApplication } from "./workspace-application.ts";
 import type { createDaemonChats } from "./daemon-chats.ts";
 import type { createCliScheduler } from "./schedules.ts";
@@ -365,6 +365,7 @@ export async function createCliRemote(
   const operations = new JsonStore<AidenIdempotencySnapshot>(
     join(agentDir, "remote-operations.json"),
     new AidenIdempotencyLedger().snapshot(),
+    { compact: true },
   );
   const idempotency = new AidenIdempotencyLedger(await operations.load());
   const persistIdempotency = (snapshot: AidenIdempotencySnapshot) => operations.save(snapshot);
@@ -539,8 +540,7 @@ export async function createCliRemote(
         authorize: createChatProgressAuthorizer({
           acquireDeviceAuthorization: (deviceId) =>
             state.acquireDeviceAuthorization(deviceId, false),
-          device: async (deviceId) =>
-            (await state.snapshot()).devices.find((entry) => entry.id === deviceId),
+          device: async (deviceId) => (await state.getDevice(deviceId)) ?? undefined,
           chatMetadata: () => chats.chatStore.listSummaryMetadata(),
           readChat: async (chatId) =>
             (await chats.chatStore.getWithImageReferences(chatId)) ?? undefined,
@@ -697,8 +697,8 @@ export async function createCliRemote(
             }),
         }),
         usage: createUsageStore({
-          load: async () => readJson(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
-          save: async (value) => atomicJson(join(agentDir, "usage.json"), value),
+          load: () => readJsonAsync(join(agentDir, "usage.json"), createEmptyUsageDatabase()),
+          save: (value) => atomicJsonAsync(join(agentDir, "usage.json"), value, { compact: true }),
         }),
         speech: speech.service,
         settle: () => {
@@ -746,7 +746,7 @@ export async function createCliRemote(
     defaultPort: options.mcpPort,
     services: async () => {
       const api = await loadChatApi();
-      const { instanceId } = await state.snapshot();
+      const { instanceId } = await state.hostIdentity();
       if (mcpWorkspaces?.instanceId !== instanceId) {
         const browser = new AidenRemoteWorkspaceBrowserService({
           instanceId,
