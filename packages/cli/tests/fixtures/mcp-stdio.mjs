@@ -1,8 +1,10 @@
 import { createInterface } from "node:readline";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
-// Modes: "" (paginated, no list_changed), "listChanged", "many" (300 tools), "hang" (never initializes).
+// Modes: "" (paginated, no list_changed), "listChanged", "many" (300 tools), "hang" (never initializes),
+// "fail-reload"/"hang-reload" (first inventory succeeds, a later inventory fails or hangs).
 const [revisionFile, pidFile, mode = ""] = process.argv.slice(2);
 appendFileSync(pidFile, `${process.pid}\n`);
+let inventories = 0;
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const inputSchema = {
@@ -31,6 +33,13 @@ lines.on("line", (line) => {
       serverInfo: { name: "cli-test", version: "1" },
     };
   else if (request.method === "tools/list") {
+    const firstPage = request.params?.cursor === undefined;
+    if (firstPage) {
+      inventories += 1;
+      if (inventories >= 2 && mode === "fail-reload")
+        return send({ id: request.id, error: { code: -32000, message: "reload failed" } });
+      if (inventories >= 2 && mode === "hang-reload") return;
+    }
     appendFileSync(`${pidFile}.lists`, "list\n");
     const description = existsSync(revisionFile) ? "Changed schema" : "Original schema";
     if (mode === "many")
