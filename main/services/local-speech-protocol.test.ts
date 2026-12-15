@@ -71,25 +71,6 @@ test("PCM delivered as another typed-array view or Buffer is normalized to Int16
   assert.equal(isLocalSpeechParentMessage(odd), false);
 });
 
-test("ogg-opus audio needs non-empty bytes", () => {
-  assert.equal(
-    isLocalSpeechParentMessage(
-      transcribe({ audio: { kind: "ogg-opus", bytes: new Uint8Array(8) } }),
-    ),
-    true,
-  );
-  assert.equal(
-    isLocalSpeechParentMessage(
-      transcribe({ audio: { kind: "ogg-opus", bytes: new Uint8Array(0) } }),
-    ),
-    false,
-  );
-  assert.equal(
-    isLocalSpeechParentMessage(transcribe({ audio: { kind: "ogg-opus", bytes: "T2dnUw==" } })),
-    false,
-  );
-});
-
 test("language must be a short lowercase code or null", () => {
   assert.equal(isLocalSpeechParentMessage(transcribe({ language: "Deutsch" })), false);
   assert.equal(isLocalSpeechParentMessage(transcribe({ language: "de" })), true);

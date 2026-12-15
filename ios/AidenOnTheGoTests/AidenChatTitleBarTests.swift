@@ -1,7 +1,7 @@
 import XCTest
 @testable import AidenOnTheGo
 
-/// The Telegram-style chat title: what its status line says for Workspace and
+/// The chat title: what its status line says for Workspace and
 /// Bot chats, and the typing dots' wave.
 final class AidenChatTitleBarTests: XCTestCase {
     func testAnIdleWorkspaceChatNamesItsWorkspace() {

@@ -1,7 +1,4 @@
-import {
-  parseMcpOAuthEndpointUrl,
-  validateMcpServerMetadata,
-} from "../../../renderer/shared/mcp-oauth-config.js";
+import { parseMcpOAuthEndpointUrl } from "../../../renderer/shared/mcp-oauth-config.js";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import {
   isMcpFieldSecretMarker,
@@ -50,12 +47,7 @@ import { join } from "node:path";
 import { Type } from "typebox";
 import { VERSION, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { McpServer } from "../../../main/services/types.js";
-import {
-  MCP_PRESETS,
-  getMcpPreset,
-  serverFromPreset,
-  assertMcpPresetServer,
-} from "../../../main/services/mcp-presets.js";
+import { MCP_PRESETS, getMcpPreset, serverFromPreset } from "../../../main/services/mcp-presets.js";
 import {
   markMcpAgentTool,
   mcpAgentToolNames,
@@ -86,15 +78,9 @@ import {
   isRetiredMcpServerEntry,
   withoutRetiredMcpServers,
 } from "../../../renderer/shared/mcp-retired-servers.js";
-import { migrateAidenMcpConfig } from "./mcp-config-migration.ts";
+import { migrateAidenMcpConfigOnce, validateMcpServer } from "./mcp-config-migration.ts";
 
-const migratedDirectories = new Set<string>();
-/** Run the one-way legacy migration at most once per agent directory per process. */
-export function migrateAidenMcpConfigOnce(dir: string): void {
-  if (migratedDirectories.has(dir)) return;
-  migrateAidenMcpConfig(dir, validateMcpServer);
-  migratedDirectories.add(dir);
-}
+export { migrateAidenMcpConfigOnce, validateMcpServer };
 
 /**
  * aiden-mcp.json. Retired (SSE) entries are left out of every read. Ordinary
@@ -190,67 +176,6 @@ async function pruneRetiredMcpServers(agentDir: string): Promise<void> {
 
 function isMacAppConnector(server: McpServer): boolean {
   return !!server?.presetId && getMcpPreset(server.presetId)?.transport === "stdio";
-}
-
-export function validateMcpServer(value: unknown): McpServer {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Invalid MCP server.");
-  const server = value as McpServer;
-  if (server.authProvider !== undefined)
-    throw new Error("MCP provider approvals from Aiden Agent do not apply to the CLI.");
-  // Types first: a non-string id would otherwise stringify past the pattern ("undefined", "123").
-  if (typeof server.id !== "string" || !server.id) throw new Error("MCP server needs a string id.");
-  // Pi reads a leading + or - in tool lists as an include/exclude modifier.
-  if (/^[+-]/.test(server.id)) throw new Error("MCP server id cannot begin with '+' or '-'.");
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(server.id))
-    throw new Error(
-      "MCP server id must start with a letter or digit and use at most 64 letters, digits, '_' or '-'.",
-    );
-  if (typeof server.name !== "string" || !server.name.trim())
-    throw new Error("MCP server needs a non-empty name.");
-  if (/^[+-]/.test(server.name.trim()))
-    throw new Error("MCP server name cannot begin with '+' or '-'.");
-  if (typeof server.enabled !== "boolean")
-    throw new Error("MCP server needs a boolean enabled flag.");
-  if (server.transport === "stdio") {
-    if (
-      typeof server.command !== "string" ||
-      !server.command.trim() ||
-      (server.args !== undefined &&
-        (!Array.isArray(server.args) || server.args.some((arg) => typeof arg !== "string")))
-    )
-      throw new Error("Invalid MCP stdio command or arguments.");
-  } else if (server.transport === "http") {
-    if (typeof server.url !== "string" || !server.url.trim())
-      throw new Error("Remote MCP needs a url.");
-    let url: URL;
-    try {
-      url = new URL(server.url);
-    } catch {
-      throw new Error("Remote MCP url is not a valid URL.");
-    }
-    if (
-      url.username ||
-      url.password ||
-      url.hash ||
-      (url.protocol !== "https:" &&
-        !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
-    )
-      throw new Error("Remote MCP needs HTTPS (HTTP is permitted on loopback only).");
-  } else throw new Error("Unknown MCP transport.");
-  for (const fields of [server.env, server.headers])
-    if (
-      fields !== undefined &&
-      (!fields ||
-        typeof fields !== "object" ||
-        Array.isArray(fields) ||
-        Object.values(fields).some((value) => typeof value !== "string"))
-    )
-      throw new Error("MCP env and headers must be string maps.");
-  // Exposure, the OAuth metadata override, the description and a pre-registered OAuth client: the desktop's rules.
-  validateMcpServerMetadata(server);
-  assertMcpPresetServer(server);
-  return server;
 }
 
 export function mcpCredentialId(server: McpServer): string {

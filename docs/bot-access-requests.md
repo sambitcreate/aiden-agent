@@ -10,7 +10,7 @@ The card asks like every approval card: **Allow once** and **Deny**, with **Alwa
 
 Each task can have one extra temporary folder at a time. Approving another folder replaces the previous Allow once grant. Saved Always folders remain part of the Bot's Custom access. Requesting an already available saved folder does not replace a different Allow once grant. A folder saved from an unattended issue becomes available to later tasks; the original unattended task carries on without it.
 
-A temporary grant from an access card is unavailable while an unattended routine, Telegram or Bot input joins that run. A person's joined steer remains supported. A temporary validation-read failure stops that file call, but does not discard a still-live task approval. Retrying must pass the current owner, permissions and deadline checks again.
+A temporary grant from an access card is unavailable while an unattended routine or Bot input joins that run. A person's joined steer remains supported. A temporary validation-read failure stops that file call, but does not discard a still-live task approval. Retrying must pass the current owner, permissions and deadline checks again.
 
 A request for **your whole Mac** offers only Allow once and Deny. It is never saved as an Always grant. File access turned off is not a route to requesting more access; change that choice yourself under **Tools** in the Bot's **Settings** tab.
 
@@ -34,7 +34,7 @@ If you change the Bot's permissions, replace the folder or change overlapping fo
 
 ## When nobody is watching
 
-A routine, Telegram turn or message from another Bot does not open an access card. It leaves a Needs you issue in the Bot's chat and carries on without access.
+A routine turn or message from another Bot does not open an access card. It leaves a Needs you issue in the Bot's chat and carries on without access.
 
 A persistable folder issue can offer **Allow this folder**. That saves access for future work; it does not resume the original task or restore an expired Allow once grant. A whole-Mac request points you to the Bot's access settings. Every access issue also offers **Not now**, which dismisses it without granting access. A later request with changed permissions or folder identity gets a fresh issue. If you grant the folder separately through a card or Settings, an earlier issue can remain until the Bot requests it again. Use Not now to clear that earlier issue; it does not remove the separately saved access. If an Allow action saved its grant before an interrupted answer, and the captured approval snapshot later changes through a policy update, removal or folder replacement, retrying the old issue closes it as superseded. The folder can still be allowed under the current policy. This closes the old card without changing current access or reporting a new grant.
 

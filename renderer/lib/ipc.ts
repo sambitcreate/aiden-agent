@@ -167,7 +167,7 @@ export {
   type ModelDownloadProgress,
 } from "./ipc-voice";
 export type { BotAccessState } from "./ipc-bots";
-export type { BotSpendingLimitChoice, TelegramStatus } from "./ipc-settings";
+export type { BotSpendingLimitChoice } from "./ipc-settings";
 export type { SubagentWorktreeDiffResult } from "./ipc-subagents";
 export type { TtsAudioReadResult } from "./ipc-tts";
 export type {

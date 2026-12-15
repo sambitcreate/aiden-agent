@@ -20,6 +20,7 @@ import {
   AidenIdempotencyLedger,
   type AidenIdempotencySnapshot,
 } from "./aiden-remote-operation-contract.js";
+import { AidenRemoteServiceError } from "./aiden-remote-errors.js";
 
 function workspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
@@ -38,8 +39,11 @@ function fixture(
     idempotency?: AidenIdempotencyLedger;
     persistIdempotency?: (snapshot: AidenIdempotencySnapshot) => Promise<void>;
     gitSummaries?: AidenRemoteWorkspaceGitCache;
+    clone?: NonNullable<ConstructorParameters<typeof AidenRemoteWorkspaceService>[0]["clone"]>;
+    onConsumeSelection?: () => void;
   } = {},
 ) {
+  const { clone, onConsumeSelection, ...serviceOptions } = options;
   let workspaces = initial.map((value) => structuredClone(value));
   let createCalls = 0;
   let notifications = 0;
@@ -110,21 +114,25 @@ function fixture(
       },
     },
     browser: {
-      consumeSelection: async () => ({
-        instanceId: "instance-1",
-        deviceId: "device-1",
-        rootId: "root-1",
-        policyRevision: "policy-1",
-        canonicalRootPath: "/approved",
-        canonicalPath: "/approved/Selected",
-        filesystemDevice: "1",
-        filesystemInode: "2",
-        expiresAt: 60_000,
-        kind: "directory" as const,
-      }),
+      consumeSelection: async () => {
+        onConsumeSelection?.();
+        return {
+          instanceId: "instance-1",
+          deviceId: "device-1",
+          rootId: "root-1",
+          policyRevision: "policy-1",
+          canonicalRootPath: "/approved",
+          canonicalPath: "/approved/Selected",
+          filesystemDevice: "1",
+          filesystemInode: "2",
+          expiresAt: 60_000,
+          kind: "directory" as const,
+        };
+      },
       revalidateConsumedSelection: async (_deviceId, claims) => claims,
     },
-    ...options,
+    ...serviceOptions,
+    ...(clone ? { clone } : {}),
     notifyChanged: () => {
       notifications += 1;
     },
@@ -545,4 +553,37 @@ test("a phone choosing Ask on a customized workspace makes it Ask with nothing a
   const policy = workspaceApprovalPolicy(stored, "auto");
   assert.equal(policy.mode, "ask");
   assert.equal(policy.macGrants.size, 0);
+});
+
+test("an already-aborted project clone does not consume the one-shot folder selection", async () => {
+  let consumed = 0;
+  let clones = 0;
+  const f = fixture([], {
+    onConsumeSelection: () => {
+      consumed += 1;
+    },
+    clone: async () => {
+      clones += 1;
+      throw new Error("must not clone");
+    },
+  });
+  await assert.rejects(
+    f.service.create(
+      "device-1",
+      "clone-aborted-selection-key",
+      {
+        mode: "clone",
+        selection: `sel_${"a".repeat(43)}`,
+        url: "https://example.invalid/widget.git",
+        files: [],
+      },
+      AbortSignal.abort(),
+    ),
+    (error: unknown) =>
+      error instanceof AidenRemoteServiceError &&
+      error.code === "invalid_request" &&
+      /Project clone was stopped/u.test(error.message),
+  );
+  assert.equal(consumed, 0);
+  assert.equal(clones, 0);
 });

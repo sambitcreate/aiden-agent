@@ -123,10 +123,6 @@ export const BOT_CHANNELS = [
   "bots:browser:workspace",
   "bots:delete",
   "bots:update",
-  "bots:getTelegramBinding",
-  "bots:listTelegramTargets",
-  "bots:bindTelegram",
-  "bots:unbindTelegram",
 ] as const;
 
 export const BOT_BUBBLE_CHANNELS = [
