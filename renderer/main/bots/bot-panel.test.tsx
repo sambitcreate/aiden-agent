@@ -15,6 +15,8 @@ import {
   readWorkspaceImage,
   resolveWorkspaceFileForReveal,
 } from "../../../main/services/workspace-files";
+import type { ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -26,6 +28,8 @@ import {
 import type { BotLiveSnapshot, BotTranscriptEntry } from "../../shared/bot-live";
 import type { BotMemoryView } from "../../shared/bot-memory";
 import { useBotLive } from "../../lib/use-bot-live";
+import { useBotNotificationsSync } from "../../lib/bot-notifications-sync";
+import { manualFrames } from "../../lib/frames-test-support";
 import {
   BOT_PANEL_OPEN_KEY,
   BOT_PANEL_TAB_KEY,
@@ -734,7 +738,15 @@ const FILE_HANDLERS = {
   }),
 };
 
-async function mountBotChat(handlers: Record<string, (...args: unknown[]) => unknown> = {}) {
+function BotNotificationsSync() {
+  useBotNotificationsSync(useQueryClient());
+  return null;
+}
+
+async function mountBotChat(
+  handlers: Record<string, (...args: unknown[]) => unknown> = {},
+  options: { sidebar?: ReactNode } = {},
+) {
   const calls = installBotTestIpc({
     "bots:get": () => botFixture(),
     "bots:pendingApprovals": () => [],
@@ -743,7 +755,10 @@ async function mountBotChat(handlers: Record<string, (...args: unknown[]) => unk
     "bots:routines:list": () => [],
     ...handlers,
   });
-  const mounted = await mountWithBotRouter(null, { initialPath: "/bots/bot-1/chat" });
+  const mounted = await mountWithBotRouter(null, {
+    initialPath: "/bots/bot-1/chat",
+    ...(options.sidebar ? { sidebar: options.sidebar } : {}),
+  });
   await screen.findByRole("button", { name: "Planner settings" });
   return { calls, ...mounted };
 }
@@ -1243,6 +1258,283 @@ test("Activity offers Suggested Create a routine when empty and Hide dismisses i
   hideBtn.focus();
   fireEvent.click(hideBtn);
   assert.equal(within(botPanel()).queryByRole("button", { name: "Create a routine" }), null);
+  await waitFor(() => assert.equal(botPanel().contains(document.activeElement), true));
+});
+
+test("Activity shows an error when routines fail to load and recovers on Try again", async () => {
+  let attempts = 0;
+  const sample = {
+    id: "task-1",
+    botId: "bot-1",
+    name: "Weekly meal prep",
+    prompt: "Plan this week's meals.",
+    schedule: { kind: "weekly" as const, days: [0], time: "08:41" },
+    timezone: "UTC",
+    label: "Every Sunday at 8:41 AM",
+    enabled: true,
+    pendingFireCount: 0,
+    updatedAt: 10,
+  };
+  await mountBotChat({
+    "bots:routines:list": () => {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject(new Error("offline")) : [sample];
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const alert = await within(botPanel()).findByRole("alert");
+  assert.ok(within(alert).getByText("Couldn’t load routines."));
+  fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+  assert.ok(await within(botPanel()).findByText("Every Sunday at 8:41 AM"));
+});
+
+test("Activity rolls back a failed inline routine toggle to its saved state", async () => {
+  let updateAttempts = 0;
+  const sample = {
+    id: "task-1",
+    botId: "bot-1",
+    name: "Weekly meal prep",
+    prompt: "Plan this week's meals.",
+    schedule: { kind: "weekly" as const, days: [0], time: "08:41" },
+    timezone: "UTC",
+    label: "Every Sunday at 8:41 AM",
+    enabled: true,
+    pendingFireCount: 0,
+    updatedAt: 10,
+  };
+  await mountBotChat({
+    "bots:routines:list": () => [sample],
+    "bots:routines:update": () => {
+      updateAttempts += 1;
+      return Promise.reject(new Error("Host busy"));
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const toggle = await within(botPanel()).findByRole("switch", { name: "Enable Weekly meal prep" });
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(updateAttempts, 1));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "true"));
+});
+
+test("Activity hides Cancel on mid-fire wake-ups and returns focus to Add routine when cancelling", async () => {
+  let rows = [
+    {
+      id: "wake-off",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Turned off early.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: false,
+      pendingFireCount: 0,
+      wakeUp: { setAt: 1 },
+      updatedAt: 1,
+    },
+    {
+      id: "wake-firing",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Firing now.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: false,
+      pendingFireCount: 1,
+      wakeUp: { setAt: 2 },
+      updatedAt: 2,
+    },
+  ];
+  const deleted: unknown[] = [];
+  await mountBotChat({
+    "bots:routines:list": () => rows,
+    "bots:routines:delete": (input) => {
+      deleted.push(input);
+      rows = rows.filter((row) => row.id !== (input as { id: string }).id);
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const list = await within(botPanel()).findByRole("list", { name: "Routines" });
+  assert.ok(within(list).getByText("Firing now."));
+  const cancels = within(list).getAllByRole("button", { name: "Cancel" });
+  assert.equal(cancels.length, 1);
+  cancels[0]!.focus();
+  fireEvent.click(cancels[0]!);
+  await waitFor(() =>
+    assert.deepEqual(deleted, [{ botId: "bot-1", id: "wake-off", expectedUpdatedAt: 1 }]),
+  );
+  await waitFor(() => assert.equal(within(list).queryByText("Turned off early."), null));
+  await waitFor(() =>
+    assert.equal(
+      document.activeElement,
+      within(botPanel()).getByRole("button", { name: "Add routine" }),
+    ),
+  );
+});
+
+test("Activity restores a refused wake-up cancel and still returns focus to Add routine", async () => {
+  const rows = [
+    {
+      id: "wake-off",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Turned off early.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: false,
+      pendingFireCount: 0,
+      wakeUp: { setAt: 1 },
+      updatedAt: 1,
+    },
+  ];
+  const cancelDelete = deferred();
+  let deleteCalls = 0;
+  await mountBotChat({
+    "bots:routines:list": () => rows,
+    "bots:routines:delete": () => {
+      deleteCalls += 1;
+      return cancelDelete.promise;
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const list = await within(botPanel()).findByRole("list", { name: "Routines" });
+  const cancelBtn = within(list).getByRole("button", { name: "Cancel" });
+  cancelBtn.focus();
+  const frames = manualFrames();
+  try {
+    fireEvent.click(cancelBtn);
+    await waitFor(() => assert.equal(deleteCalls, 1));
+    await waitFor(() => assert.equal(within(botPanel()).queryByText("Turned off early."), null));
+    await act(async () => {
+      cancelDelete.reject(new Error("Host busy"));
+      await Promise.resolve();
+    });
+    await within(botPanel()).findByText("Turned off early.");
+    assert.equal(frames.pending(), 1, "the refusal commit must not cancel the focus frame");
+    act(() => frames.advance(16));
+    assert.equal(
+      document.activeElement,
+      within(botPanel()).getByRole("button", { name: "Add routine" }),
+    );
+  } finally {
+    frames.restore();
+  }
+});
+
+test("Activity keeps the focus return when bots:changed refetches routines before the cancel frame", async () => {
+  let rows = [
+    {
+      id: "wake-off",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Turned off early.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: true,
+      pendingFireCount: 0,
+      wakeUp: { setAt: 1 },
+      updatedAt: 1,
+    },
+    {
+      id: "task-1",
+      botId: "bot-1",
+      name: "Morning brief",
+      prompt: "Brief me.",
+      schedule: { kind: "daily" as const, time: "08:00" },
+      timezone: "UTC",
+      label: "Every day at 8:00 AM",
+      enabled: true,
+      pendingFireCount: 0,
+      updatedAt: 10,
+    },
+  ];
+  const cancelDelete = deferred();
+  let deleteCalls = 0;
+  let listReads = 0;
+  await mountBotChat(
+    {
+      "bots:routines:list": () => {
+        listReads += 1;
+        return rows.map((row) => ({ ...row }));
+      },
+      "bots:routines:delete": () => {
+        deleteCalls += 1;
+        rows = rows.filter((row) => row.id !== "wake-off");
+        return cancelDelete.promise;
+      },
+    },
+    { sidebar: <BotNotificationsSync /> },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const list = await within(botPanel()).findByRole("list", { name: "Routines" });
+  const cancelBtn = within(list).getByRole("button", { name: "Cancel" });
+  cancelBtn.focus();
+  const frames = manualFrames();
+  try {
+    fireEvent.click(cancelBtn);
+    await waitFor(() => assert.equal(deleteCalls, 1));
+    await waitFor(() => assert.equal(within(botPanel()).queryByText("Turned off early."), null));
+    rows = rows.map((row) =>
+      row.id === "task-1"
+        ? { ...row, prompt: "Brief me now.", label: "Every day at 9:00 AM" }
+        : row,
+    );
+    act(() => {
+      emitBotTestNotification("bots:changed", {
+        botId: "bot-1",
+        routineId: "wake-off",
+        removed: true,
+      });
+    });
+    await within(botPanel()).findByText("Every day at 9:00 AM");
+    assert.ok(listReads > 1, "bots:changed reread the routines before the focus frame");
+    assert.equal(frames.pending(), 1, "the refetch commit must not cancel the focus frame");
+    act(() => frames.advance(16));
+    assert.equal(
+      document.activeElement,
+      within(botPanel()).getByRole("button", { name: "Add routine" }),
+    );
+    await act(async () => {
+      cancelDelete.resolve();
+      await Promise.resolve();
+    });
+  } finally {
+    frames.restore();
+  }
+});
+
+test("Activity falls back focus inside the panel when cancelling the last wake-up unmounts Add routine", async () => {
+  let rows = [
+    {
+      id: "wake-only",
+      botId: "bot-1",
+      name: "Wake-up",
+      prompt: "Check flight status.",
+      schedule: { kind: "once" as const, date: "2026-10-28", time: "15:10" },
+      timezone: "UTC",
+      label: "Once",
+      enabled: true,
+      pendingFireCount: 0,
+      wakeUp: { setAt: 1 },
+      updatedAt: 1,
+    },
+  ];
+  await mountBotChat({
+    "bots:routines:list": () => rows,
+    "bots:routines:delete": (input) => {
+      rows = rows.filter((row) => row.id !== (input as { id: string }).id);
+    },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Show panel" }));
+  const list = await within(botPanel()).findByRole("list", { name: "Routines" });
+  const cancelBtn = within(list).getByRole("button", { name: "Cancel" });
+  cancelBtn.focus();
+  fireEvent.click(cancelBtn);
+  await within(botPanel()).findByRole("button", { name: "Create a routine" });
+  assert.equal(within(botPanel()).queryByRole("button", { name: "Add routine" }), null);
   await waitFor(() => assert.equal(botPanel().contains(document.activeElement), true));
 });
 
