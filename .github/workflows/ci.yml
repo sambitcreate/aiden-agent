@@ -962,6 +962,14 @@ jobs:
           --build-cache
           --stacktrace
 
+      - name: Verify Android release
+        run: >-
+          ./gradlew
+          :app:lintRelease
+          :app:assembleRelease
+          --build-cache
+          --stacktrace
+
       - name: Run Android Compose UI tests
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
