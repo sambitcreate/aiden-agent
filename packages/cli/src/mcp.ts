@@ -645,16 +645,22 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
       throw new Error("MCP inventory exceeds 32 unique servers.");
     return servers;
   }
-  async function connection(server: McpServer) {
+  async function connection(server: McpServer, signal?: AbortSignal) {
+    const throwIfAborted = () => {
+      if (signal?.aborted) throw signal.reason ?? new Error("MCP operation cancelled.");
+    };
+    throwIfAborted();
     if (closed) throw new Error("MCP runtime is closed.");
     const current = (await listServers()).find(({ id }) => id === server.id);
+    throwIfAborted();
     if (!current?.enabled || JSON.stringify(current) !== JSON.stringify(server))
       throw new Error("MCP connection changed or was disabled.");
     const key = `${JSON.stringify(current)}\0${await incarnation(current)}`;
+    throwIfAborted();
     if (closed) throw new Error("MCP runtime is closed.");
     // Synchronous from here to clients.set: concurrent callers share one attempt.
     const cached = clients.get(server.id);
-    if (cached?.key === key) return cached.pending;
+    if (cached?.key === key) return signal ? untilSignal(cached.pending, signal) : cached.pending;
     const entry: PoolEntry = { key, pending: undefined as unknown as Promise<McpClient> };
     // Published before the attempt runs, so its synchronous prefix already sees itself as current.
     clients.set(server.id, entry);
@@ -663,12 +669,14 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
         await (cached.attempt ?? (await cached.pending.catch(() => undefined)))
           ?.close()
           .catch(() => {});
+        throwIfAborted();
         if (closed || clients.get(server.id) !== entry)
           throw new Error("MCP connection was closed or superseded.");
       }
       // An OAuth server without a stored sign-in is never contacted: no MCP
       // request, discovery or registration happens until `aiden mcp login`.
       const resolved = server.oauth ? await withClientSecret(agentDir, server) : server;
+      throwIfAborted();
       if (
         server.oauth &&
         !mcpOAuthSignInState(
@@ -678,6 +686,7 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
       ) {
         throw new Error(`Sign in with aiden mcp login ${server.id}.`);
       }
+      throwIfAborted();
       // Shutdown or a newer attempt may have landed during the credential reads; start nothing then.
       if (closed || clients.get(server.id) !== entry)
         throw new Error("MCP connection was closed or superseded.");
@@ -711,7 +720,8 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
                   if (clients.get(server.id) === entry) clients.delete(server.id);
                 },
               });
-        await connectMcpClient(client, transport, { timeoutMs: 10_000 });
+        await connectMcpClient(client, transport, { timeoutMs: 10_000, signal });
+        throwIfAborted();
         if (closed || clients.get(server.id) !== entry)
           throw new Error("MCP connection was closed or superseded.");
         entry.client = client;
@@ -734,7 +744,7 @@ export function createCliMcpPool(agentDir: string, options: { child?: boolean } 
     signal?: AbortSignal,
     fresh = false,
   ): Promise<McpInventory & { client: McpClient }> {
-    const client = await connection(server);
+    const client = await connection(server, signal);
     const assertCurrent = () => {
       if (closed || clients.get(server.id)?.client !== client)
         throw new Error("MCP connection changed or was closed.");

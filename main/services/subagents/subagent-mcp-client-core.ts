@@ -20,7 +20,28 @@ import type {
 } from "./subagent-mcp-credential-core.js";
 
 export const SUBAGENT_MCP_REQUEST_TIMEOUT_MS = 30_000;
+export const SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS = 2_000;
 export const MAX_SUBAGENT_MCP_CLIENT_REDACTORS = 512;
+
+/** Wait for a close at most the shared grace period; report whether it settled cleanly. */
+export async function closeBoundedSubagentMcpClient(client: {
+  close(): Promise<void>;
+}): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      client.close().then(
+        () => true,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 interface RequestOptions {
   signal: AbortSignal;
@@ -338,7 +359,7 @@ export async function withIsolatedSubagentMcpClientCore<T>(input: {
         });
       } finally {
         input.signal.removeEventListener("abort", closeOnAbort);
-        await client.close().catch(() => undefined);
+        await closeBoundedSubagentMcpClient(client);
       }
     },
     active,
