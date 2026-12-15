@@ -10,42 +10,6 @@ const MAX_ID_CHARS = 256;
 
 export type ProviderThinkingPreferences = Record<string, Record<string, GenerationThinkingLevel>>;
 
-export function parseProviderThinkingPreferences(value: unknown): ProviderThinkingPreferences {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Invalid provider thinking preferences.");
-  }
-  const providers = Object.entries(value);
-  if (providers.length > MAX_PROVIDERS) throw new Error("Too many provider thinking preferences.");
-  let total = 0;
-  const parsed: ProviderThinkingPreferences = {};
-  for (const [providerId, rawModels] of providers) {
-    if (
-      !providerId ||
-      providerId.length > MAX_ID_CHARS ||
-      !rawModels ||
-      typeof rawModels !== "object" ||
-      Array.isArray(rawModels)
-    ) {
-      throw new Error("Invalid provider thinking preference.");
-    }
-    const models: Record<string, GenerationThinkingLevel> = {};
-    for (const [modelId, level] of Object.entries(rawModels)) {
-      total += 1;
-      if (
-        total > MAX_MODELS_TOTAL ||
-        !modelId ||
-        modelId.length > MAX_ID_CHARS ||
-        !isGenerationThinkingLevel(level)
-      ) {
-        throw new Error("Invalid provider thinking preference.");
-      }
-      models[modelId] = level;
-    }
-    if (Object.keys(models).length > 0) parsed[providerId] = models;
-  }
-  return parsed;
-}
-
 export function mergeProviderThinkingPreference(
   current: unknown,
   providerId: string,
