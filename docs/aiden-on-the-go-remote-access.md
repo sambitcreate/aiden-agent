@@ -5,11 +5,11 @@ Aiden Agent can expose a small authenticated API to Aiden On The Go on phones an
 ## Local Network setup
 
 1. Open **Settings → Connections → Control this device** in Aiden Agent.
-2. Choose **On the same Wi-Fi**, then **Connect a device**.
+2. In **Phone setup**, choose **Local Network**, then **Connect a device**.
 3. Review what Aiden will enable and choose **Enable and show code**.
 4. On iPhone or iPad, choose **Add Computer** in Aiden On The Go and center the QR in the viewfinder. If you're pairing by hand, enter the computer's address and setup code. The app shows input errors below the field that needs attention. On Android, open pairing and scan the QR, or type the computer's address and setup code; both work on the same Wi-Fi, with a desktop or an `aiden serve` host.
 
-After choosing the method, setup takes two desktop actions. Scanning and any phone permissions are additional steps. Existing ready connections can add a device directly. Under **Workspace access**, approve any additional folders the phone may browse; existing workspace access is unchanged. Approving the whole home folder requires a separate confirmation.
+After choosing the method, setup takes two desktop actions. Scanning and any phone permissions are additional steps. Once a device has paired, **Phone setup** is replaced by **Add device** in **Mobile devices**. Under **Workspace access**, approve any additional folders the phone may browse; existing workspace access is unchanged. Approving the whole home folder requires a separate confirmation.
 
 The Mac advertises `_aiden-agent._tcp` with Bonjour only while Local Network access is running. LAN traffic uses a per-install P-256 HTTPS identity. The QR contains the private CA trust anchor and the server public-key pin so the mobile client can validate the hostname, certificate chain, and pinned key. On a Mac, the LAN endpoint uses the Bonjour name (`scutil --get LocalHostName` plus `.local`, the name shown in System Settings → General → Sharing → Local hostname), not the Unix host name, which can be a bare `Mac` or a router-assigned `.lan` name that does not resolve. The certificate covers that name and the Unix host name; when the computer is renamed, the certificate is reissued on the next start for the new name. A certificate renewal or reissue keeps the server key; an identity-key change requires pairing again. The iPhone app compares host names without regard to case: Nearby discovery reports the Bonjour name with its capitals, while TLS challenges and the setup-code payload carry it in lowercase.
 
@@ -18,13 +18,13 @@ The Mac advertises `_aiden-agent._tcp` with Bonjour only while Local Network acc
 Tailscale supplies reachability and network encryption, but Aiden still requires its own device credential on every request.
 
 1. Install Tailscale on the Mac and phone, sign in to the intended network, and make sure HTTPS is authorized for the Mac’s Tailscale name.
-2. Open **Settings → Connections → Control this device** and choose **Away from home**.
+2. Open **Settings → Connections → Control this device** and, in **Phone setup**, choose **Tailscale**.
 3. Choose **Connect a device → Enable and show code**. Aiden turns on access, sets up its private connection, checks it, and shows the one-time code.
 4. Open pairing on your phone and scan the QR, or enter the private address and setup code. On iPhone or iPad, use **Add Computer**.
 
-Aiden checks installation, sign-in, HTTPS availability, and route ownership before setup. Missing prerequisites remain user actions. Conflicts and uncertain changes direct you to the advanced **Connection** controls; setup never silently replaces another route. If setup fails, Aiden removes only access introduced by that attempt where the outcome is known. An uncertain external change remains available for explicit verification.
+Aiden checks installation, sign-in, HTTPS availability, and route ownership before setup. Missing prerequisites remain user actions. Conflicts and uncertain changes direct you to **Technical details**; setup never silently replaces another route. If setup fails, Aiden removes only access introduced by that attempt where the outcome is known. An uncertain external change remains available for explicit verification.
 
-**This Mac settings** contains the Mac name and enable switch; **Connection** contains the saved mode and technical controls. Closing the code window stops pairing; phone access remains enabled until switched off. Removing a device’s access is separate from turning off all phone access.
+The top group (**This Mac** on macOS, **This computer** on Linux) contains the enable switch, **Connection method**, and **Accept connection requests**. **Computer identity** holds the computer name, **Technical details** holds the local service and Tailscale route controls, and **Workspace access** holds approved folders. Closing the code window stops pairing; phone access remains enabled until switched off. Removing a device’s access is separate from turning off all phone access.
 
 Aiden owns only `/api/aiden/v1`, proxies it to the loopback-only HTTP listener's matching `/api/aiden/v1` base, and verifies the resulting route. The matching target base is required because Tailscale strips the public `--set-path` prefix before proxying. On macOS, Aiden invokes Tailscale's shared app executable in its documented explicit CLI mode, so Finder and Dock launches do not depend on terminal environment variables. First-time connection works from an empty Serve configuration only after the node's exact Tailscale certificate domain proves HTTPS was already authorized. Aiden never enables Tailscale Funnel, never runs `tailscale serve reset`, never completes Tailscale authorization for you, and never changes unrelated Serve handlers. **Disconnect** removes only the exact route and target recorded by Aiden. A conflict is reported instead of being overwritten.
 
@@ -44,7 +44,7 @@ Any computer running Aiden Agent can use the chats, workspaces and Bots of anoth
 
 ### Pair a computer
 
-1. On the computer you want to control, open **Settings → Connections → Control this device** enable **Accept connection requests** (off on new installations), and open **Add device**. Requests are accepted only while that host window is open. Existing paired devices continue to work.
+1. On the computer you want to control, open **Settings → Connections → Control this device** and enable **Accept connection requests** (off on new installations). Requests are accepted only while that host window is open. Existing paired devices continue to work.
 2. On this Mac, open **Settings → Connections → Control other devices** and choose **Add device**. While the sheet is open, Aiden looks for computers on the same network and on your Tailscale tailnet. It never searches in the background.
    If Aiden cannot read Tailscale's device list, the empty search result says so and offers **Search again**. Local-network discovery and setup-code pairing remain available.
 3. Choose **Connect** beside the computer. Both screens show the same six-digit match code.

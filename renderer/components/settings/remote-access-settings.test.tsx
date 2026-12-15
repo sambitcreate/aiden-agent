@@ -139,7 +139,21 @@ function remoteServer(
   const calls = installBotTestIpc({
     "remote:get": () => structuredClone(snapshot),
     "remote:beginPairing": pair,
-    "remote:setupPairing": (transport) => {
+    "remote:setupPairing": (transport, expected) => {
+      const review = expected as {
+        instanceId: string;
+        enabled: boolean;
+        connectionMode: string;
+      };
+      if (
+        review.instanceId !== snapshot.instanceId ||
+        review.enabled !== snapshot.status.enabled ||
+        review.connectionMode !== snapshot.status.connectionMode
+      ) {
+        throw new Error(
+          "Error invoking remote method 'remote:setupPairing': Error: Phone access changed. Review the setup again before continuing.",
+        );
+      }
       snapshot = { ...snapshot, status: { ...snapshot.status, enabled: true, running: true } };
       return pair(transport);
     },
@@ -491,6 +505,39 @@ test("a setup failure stays visible inside the review dialog", async () => {
       /Open Tailscale and sign in before connecting Aiden\./u,
     ),
   );
+  assert.equal(screen.getAllByRole("alert").length, 1);
+});
+
+test("guided setup refreshes a drifted review instead of retrying the same snapshot", async () => {
+  const server = remoteServer(snapshotWith({ status: status({ enabled: false, running: false }) }));
+  mount();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Connect a device" }));
+  const review = await screen.findByRole("dialog", { name: "Connect your phone to this Mac?" });
+  await server.push((current) => ({
+    ...current,
+    status: { ...current.status, enabled: true },
+  }));
+
+  fireEvent.click(within(review).getByRole("button", { name: "Enable and show code" }));
+  await waitFor(() =>
+    assert.match(
+      within(review).getByRole("alert").textContent ?? "",
+      /Phone access changed\. Review the setup again before continuing\./u,
+    ),
+  );
+  assert.deepEqual(server.calls("remote:setupPairing")[0]?.args, [
+    "lan",
+    { transport: "lan", instanceId: INSTANCE_ID, enabled: false, connectionMode: "lan" },
+  ]);
+
+  fireEvent.click(within(review).getByRole("button", { name: "Enable and show code" }));
+  await screen.findByRole("dialog", { name: "Pair Aiden On The Go" });
+  assert.equal(server.calls("remote:setupPairing").length, 2);
+  assert.deepEqual(server.calls("remote:setupPairing")[1]?.args, [
+    "lan",
+    { transport: "lan", instanceId: INSTANCE_ID, enabled: true, connectionMode: "lan" },
+  ]);
 });
 
 test("a local-only service with Tailscale signed out explains what is ready and how to fix the route", async () => {
@@ -512,6 +559,7 @@ test("a local-only service with Tailscale signed out explains what is ready and 
   assert.ok(screen.getByText("Local service ready"));
   assert.ok(screen.getByText("Open Tailscale and sign in before connecting Aiden’s mobile route."));
   assert.ok(screen.getByText(/never enables Funnel, and never resets unrelated routes/u));
+  assert.equal(disclosureFor("Technical details").open, false);
 });
 
 test("an HTTPS-less Tailscale name and a missing install each name their fix", async () => {
@@ -716,6 +764,12 @@ test("removing a device asks first and moves it to previous connections", async 
     ),
   );
   await waitFor(() => assert.ok(absent(screen.queryByRole("button", { name: "Remove access" }))));
+  // Removing the last live device restores Phone setup instead of hiding it permanently.
+  assert.ok(await screen.findByText("Phone setup"));
+  assert.ok(await screen.findByRole("button", { name: "Connect a device" }));
+  assert.ok(absent(screen.queryByRole("button", { name: /Add device/u })));
+  assert.ok(screen.getByText("No devices are paired with this Mac."));
+  assert.ok(screen.getByText("Previous connections"));
 });
 
 test("approved folders are added and removed through main without touching workspaces", async () => {
@@ -772,6 +826,7 @@ test("Tailscale pairing requires the local service to be running, even when Serv
   fireEvent.click(addButton);
   const review = await screen.findByRole("dialog", { name: "Connect your phone to this Mac?" });
   assert.equal(server.calls("remote:beginPairing").length, 0);
+  fireEvent.click(within(review).getByRole("radio", { name: /^Tailscale/u }));
 
   fireEvent.click(within(review).getByRole("button", { name: "Enable and show code" }));
   await screen.findByRole("dialog", { name: "Pair Aiden On The Go" });
@@ -784,6 +839,36 @@ test("Tailscale pairing requires the local service to be running, even when Serv
         { transport: "tailscale", instanceId: INSTANCE_ID, enabled: true, connectionMode: "both" },
       ],
     ],
+  );
+});
+
+test("Add device in both mode with a stopped service defaults to Local Network", async () => {
+  const server = remoteServer(
+    snapshotWith({
+      status: status({
+        enabled: true,
+        running: false,
+        connectionMode: "both",
+        tailscaleConnected: true,
+        tailscaleRouteState: "owned",
+      }),
+      devices: [device()],
+    }),
+  );
+  mount();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Add device" }));
+  const review = await screen.findByRole("dialog", { name: "Connect your phone to this Mac?" });
+  const lanRadio = within(review).getByRole("radio", { name: /Local Network/u });
+  assert.equal(lanRadio.getAttribute("aria-checked"), "true");
+  assert.equal(server.calls("remote:beginPairing").length, 0);
+
+  fireEvent.click(within(review).getByRole("button", { name: "Enable and show code" }));
+  await screen.findByRole("dialog", { name: "Pair Aiden On The Go" });
+  assert.equal(server.calls("remote:beginPairing").length, 0);
+  assert.deepEqual(
+    server.calls("remote:setupPairing").map((call) => call.args),
+    [["lan", { transport: "lan", instanceId: INSTANCE_ID, enabled: true, connectionMode: "both" }]],
   );
 });
 
@@ -816,6 +901,7 @@ test("the master switch, connection method, and service error are visible withou
   assert.equal(modePicker.closest("details"), null);
   assert.equal(alert.closest("details"), null);
   assert.match(alert.textContent ?? "", /Remote Access could not bind to its port\./u);
+  assert.equal(screen.getAllByText("Remote Access could not bind to its port.").length, 1);
 
   // Computer identity is folded behind its own disclosure summarizing the computer name.
   const identity = disclosureFor("Computer identity");
@@ -851,6 +937,33 @@ test("Phone setup uses standardized transport labels before first pairing and di
   await screen.findByText("Sam's iPhone");
   assert.ok(absent(screen.queryByText("Phone setup")));
   assert.equal(screen.getAllByRole("button", { name: /Add device/u }).length, 1);
+});
+
+test("Phone setup stays available for revoked-only and pending-only snapshots", async () => {
+  remoteServer(
+    snapshotWith({
+      devices: [device({ revokedAt: Date.now() - 1_000 })],
+    }),
+  );
+  mount();
+
+  assert.ok(await screen.findByText("Phone setup"));
+  assert.ok(screen.getByRole("button", { name: "Connect a device" }));
+  assert.ok(absent(screen.queryByRole("button", { name: /Add device/u })));
+  assert.ok(screen.getByText("No devices are paired with this Mac."));
+  cleanup();
+
+  remoteServer(
+    snapshotWith({
+      devices: [device({ lastSeenAt: 0 })],
+    }),
+  );
+  mount();
+
+  assert.ok(await screen.findByText("Phone setup"));
+  assert.ok(screen.getByRole("button", { name: "Connect a device" }));
+  assert.ok(absent(screen.queryByRole("button", { name: /Add device/u })));
+  assert.ok(screen.getByText(/Finishing connection/u));
 });
 
 test("Technical details stays collapsed when healthy and auto-opens with a badge on port or Tailscale issues", async () => {
@@ -911,4 +1024,64 @@ test("Technical details stays collapsed when healthy and auto-opens with a badge
     assert.match(details.querySelector("summary")?.textContent ?? "", /Needs attention/u);
     cleanup();
   }
+});
+
+test("Technical details avoids false attention for both-without-Tailscale and an off switch, and closes once an issue clears", async () => {
+  remoteServer(
+    snapshotWith({
+      status: status({
+        connectionMode: "both",
+        running: true,
+        tailscaleConnected: false,
+        tailscaleInstalled: false,
+        tailscaleRouteState: "unavailable",
+        tailscaleErrorCode: "not_installed",
+      }),
+    }),
+  );
+  mount();
+  await screen.findByText("Technical details");
+  const bothDetails = disclosureFor("Technical details");
+  assert.equal(bothDetails.open, false);
+  assert.doesNotMatch(bothDetails.querySelector("summary")?.textContent ?? "", /Needs attention/u);
+  assert.match(
+    bothDetails.querySelector("summary")?.textContent ?? "",
+    /Local Network \+ Tailscale · Local ready · Tailscale not found/u,
+  );
+  assert.ok(screen.getByText("Ready for a device"));
+  cleanup();
+
+  remoteServer(
+    snapshotWith({
+      status: status({
+        enabled: false,
+        running: false,
+        connectionMode: "tailscale",
+        tailscaleRouteState: "other_aiden_stale",
+      }),
+    }),
+  );
+  mount();
+  await screen.findByText("Technical details");
+  const offDetails = disclosureFor("Technical details");
+  assert.equal(offDetails.open, false);
+  assert.doesNotMatch(offDetails.querySelector("summary")?.textContent ?? "", /Needs attention/u);
+  cleanup();
+
+  const server = remoteServer(
+    snapshotWith({
+      status: status({
+        connectionMode: "tailscale",
+        tailscaleRouteState: "funnel_conflict",
+      }),
+    }),
+  );
+  mount();
+  await screen.findByText("Technical details");
+  assert.equal(disclosureFor("Technical details").open, true);
+  await server.push((current) => ({
+    ...current,
+    status: { ...current.status, tailscaleRouteState: "owned", tailscaleConnected: true },
+  }));
+  await waitFor(() => assert.equal(disclosureFor("Technical details").open, false));
 });

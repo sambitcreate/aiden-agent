@@ -85,14 +85,29 @@ function pairingVerificationCode(pairing: AidenRemotePairingBootstrapView): stri
   return pairing.serverSpkiSha256.slice(-9, -1).toUpperCase();
 }
 
-const NON_HEALTHY_TAILSCALE_STATES = new Set<AidenRemoteStatusView["tailscaleRouteState"]>([
-  "other_aiden_stale",
-  "reconciliation_required",
-  "funnel_conflict",
-  "unrelated_conflict",
-  "other_aiden_live",
-  "unavailable",
-]);
+type TailscaleRouteAttention = "healthy" | "blocking" | "conflict";
+
+/** Exhaustive over the route-state union so a new state cannot silently skip attention. */
+const TAILSCALE_ROUTE_ATTENTION: Record<
+  AidenRemoteStatusView["tailscaleRouteState"],
+  TailscaleRouteAttention
+> = {
+  available: "healthy",
+  owned: "healthy",
+  unavailable: "blocking",
+  other_aiden_live: "conflict",
+  other_aiden_stale: "conflict",
+  unrelated_conflict: "conflict",
+  funnel_conflict: "conflict",
+  reconciliation_required: "conflict",
+};
+
+function pairingTransportChoices(hostLabel: LocalComputerNoun) {
+  return [
+    ["tailscale", "Tailscale", `Away from home · Uses Tailscale on your ${hostLabel} and phone.`],
+    ["lan", "Local Network", "On the same Wi-Fi · No Tailscale needed."],
+  ] as const;
+}
 
 function connectionModeLabel(mode: AidenRemoteConnectionMode): string {
   switch (mode) {
@@ -629,20 +644,21 @@ export function RemoteAccessSettings() {
       : summary;
 
   const selectedTransport =
-    setupTransport ?? (status.connectionMode === "lan" ? "lan" : "tailscale");
+    setupTransport ?? (status.connectionMode === "tailscale" ? "tailscale" : "lan");
   const selectedReady = selectedTransport === "lan" ? canPairLan : canPairTailscale;
-  const hasSavedConnection = snapshot.devices.length > 0;
+  const hasPairedDevice = groups.active.length > 0 || groups.inactive.length > 0;
+  const tailscaleRouteAttention = TAILSCALE_ROUTE_ATTENTION[status.tailscaleRouteState];
   const tailscaleNeedsAttention =
+    status.enabled &&
     transportAllowsTailscale &&
-    (NON_HEALTHY_TAILSCALE_STATES.has(status.tailscaleRouteState) ||
-      status.tailscaleErrorCode !== undefined);
+    (tailscaleRouteAttention === "conflict" ||
+      (status.connectionMode === "tailscale" &&
+        (tailscaleRouteAttention === "blocking" || status.tailscaleErrorCode !== undefined)));
   const technicalNeedsAttention =
-    Boolean(status.error) || status.errorCode === "remote_port_in_use" || tailscaleNeedsAttention;
+    status.errorCode === "remote_port_in_use" || tailscaleNeedsAttention;
   const technicalBadge =
     status.errorCode === "remote_port_in_use" ? (
       <Badge color="red">Port in use</Badge>
-    ) : status.error ? (
-      <Badge color="red">Needs attention</Badge>
     ) : tailscaleNeedsAttention ? (
       <Badge
         color={
@@ -662,6 +678,29 @@ export function RemoteAccessSettings() {
       instanceId: snapshot.instanceId,
       enabled: status.enabled,
       connectionMode: status.connectionMode,
+    });
+  };
+  const refreshSetupReview = (next: AidenRemoteSettingsSnapshot) => {
+    setSetupReview((current) => {
+      if (!current) return current;
+      const allowsLan =
+        next.status.connectionMode === "lan" || next.status.connectionMode === "both";
+      const allowsTailscale =
+        next.status.connectionMode === "tailscale" || next.status.connectionMode === "both";
+      const transport =
+        current.transport === "lan"
+          ? allowsLan
+            ? "lan"
+            : "tailscale"
+          : allowsTailscale
+            ? "tailscale"
+            : "lan";
+      return {
+        transport,
+        instanceId: next.instanceId,
+        enabled: next.status.enabled,
+        connectionMode: next.status.connectionMode,
+      };
     });
   };
 
@@ -735,7 +774,7 @@ export function RemoteAccessSettings() {
         ) : null}
       </FieldSet>
 
-      {!hasSavedConnection ? (
+      {!hasPairedDevice ? (
         <FieldSet title="Phone setup">
           <Field
             label="1. Connect your phone"
@@ -753,16 +792,7 @@ export function RemoteAccessSettings() {
                 aria-label="Where will you use Aiden?"
                 disabled={busy !== null}
               >
-                {(
-                  [
-                    [
-                      "tailscale",
-                      "Tailscale",
-                      `Away from home · Uses Tailscale on your ${hostLabel} and phone.`,
-                    ],
-                    ["lan", "Local Network", "On the same Wi-Fi · No Tailscale needed."],
-                  ] as const
-                ).map(([value, title, description]) => (
+                {pairingTransportChoices(hostLabel).map(([value, title, description]) => (
                   <RadioChoiceCard
                     key={value}
                     value={value}
@@ -791,7 +821,7 @@ export function RemoteAccessSettings() {
                 )}
                 {busy === "pairing" ? "Preparing connection…" : "Connect a device"}
               </Button>
-              {setupError ? (
+              {setupError && setupReview === null ? (
                 <Callout color="red" role="alert">
                   {setupError}
                 </Callout>
@@ -813,7 +843,7 @@ export function RemoteAccessSettings() {
       <FieldSet
         title="Mobile devices"
         action={
-          hasSavedConnection ? (
+          hasPairedDevice ? (
             availablePairingTransports.length > 1 ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -992,10 +1022,6 @@ export function RemoteAccessSettings() {
                   Use another port
                 </Button>
               </div>
-            ) : status.error ? (
-              <Text as="p" variant="small" color="secondary">
-                {status.error}
-              </Text>
             ) : null}
           </Callout>
         </Field>
@@ -1164,10 +1190,46 @@ export function RemoteAccessSettings() {
         busy={busy !== null}
         dismissDisabled={busy !== null}
         onConfirm={async () => {
-          if (setupReview && (await beginPairing(setupReview.transport, setupReview)))
+          if (!setupReview) return;
+          if (await beginPairing(setupReview.transport, setupReview)) {
             setSetupReview(null);
+            return;
+          }
+          const latest = queryClient.getQueryData<AidenRemoteSettingsSnapshot>(
+            queryKeys.aidenRemote,
+          );
+          if (latest) refreshSetupReview(latest);
         }}
       >
+        {setupReview && transportAllowsLan && transportAllowsTailscale ? (
+          <div className="mb-3 flex flex-col gap-1.5">
+            <Text variant="small-strong" id="remote-setup-transport-label">
+              Connection method
+            </Text>
+            <RadioGroup
+              orientation="vertical"
+              aria-labelledby="remote-setup-transport-label"
+              value={setupReview.transport}
+              onValueChange={(value) => {
+                setSetupError(null);
+                setSetupReview((current) =>
+                  current ? { ...current, transport: value as "lan" | "tailscale" } : current,
+                );
+              }}
+              className="gap-2"
+              disabled={busy !== null}
+            >
+              {pairingTransportChoices(hostLabel).map(([value, title, description]) => (
+                <RadioChoiceCard
+                  key={value}
+                  value={value}
+                  title={title}
+                  description={description}
+                />
+              ))}
+            </RadioGroup>
+          </div>
+        ) : null}
         <Text as="p" variant="small" color="secondary">
           Paired devices can use the workspaces and capabilities this {hostLabel} allows. Your AI
           keys stay on this {hostLabel}; requests still go to the AI service you choose.
