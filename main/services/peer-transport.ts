@@ -581,9 +581,13 @@ export class PeerTransport {
                 ),
               ),
             );
-            errorSource.on("error", () => fail(peerStatusError(status, undefined)));
+            if (gzipped) {
+              errorSource.on("error", () => fail(peerStatusError(status, undefined)));
+            }
             response.on("error", () => fail(peerStatusError(status, undefined)));
-            response.on("aborted", () => fail(peerStatusError(status, undefined)));
+            response.once("close", () => {
+              if (!response.complete) fail(peerStatusError(status, undefined));
+            });
             return;
           }
           const binaryMime = mime === "image/png" || mime === "image/jpeg";
@@ -673,9 +677,11 @@ export class PeerTransport {
             activeGunzip?.destroy();
             finish(new PeerTransportError("unavailable"));
           });
-          response.on("aborted", () => {
-            activeGunzip?.destroy();
-            finish(new PeerTransportError("unavailable"));
+          response.once("close", () => {
+            if (!response.complete) {
+              activeGunzip?.destroy();
+              finish(new PeerTransportError("unavailable"));
+            }
           });
         },
       );

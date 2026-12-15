@@ -410,6 +410,12 @@ export class AidenRemoteWorkspaceService {
                 "Project cloning is not available on this computer.",
                 404,
               );
+            if (signal?.aborted)
+              throw new AidenRemoteServiceError(
+                "invalid_request",
+                "Project clone was stopped. Check the computer's project list before trying again.",
+                400,
+              );
             const selection = await this.options.browser.consumeSelection(
               deviceId,
               parsed.selection,
