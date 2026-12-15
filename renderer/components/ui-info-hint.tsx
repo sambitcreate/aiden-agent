@@ -3,7 +3,11 @@ import { Popover as PopoverPrimitive } from "radix-ui";
 import { Info } from "lucide-react";
 import { isRestoringFocus, returnFocus } from "../lib/focus-return";
 import { cn } from "../lib/ui-utils";
-import { useDismissibleHoverOpen, useSurfaceCovered } from "./ui-overlay-core";
+import {
+  keepOpenWhileComposing,
+  useDismissibleHoverOpen,
+  useSurfaceCovered,
+} from "./ui-overlay-core";
 
 /** Pointer rest before a hovered hint opens, and grace before it closes. */
 const OPEN_DELAY_MS = 250;
@@ -37,6 +41,7 @@ export function InfoHint({
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const contentRef = React.useRef<HTMLDivElement | null>(null);
+  const contentHadFocusRef = React.useRef(false);
   const contentId = React.useId();
 
   const clearTimer = React.useCallback(() => {
@@ -49,9 +54,14 @@ export function InfoHint({
       if (next) return;
       clearTimer();
       pinnedRef.current = false;
-      // Pressing the hint's text moves focus into it. Hand focus back before the text goes.
-      if (contentRef.current?.contains(document.activeElement)) {
-        returnFocus([triggerRef.current], { region: null });
+      // Pressing the hint's text moves focus into it. Hand focus back before the text goes,
+      // counting focus still inside the unmounting content as lost so the app focus fallback can run.
+      const content = contentRef.current;
+      const hadFocus =
+        contentHadFocusRef.current || Boolean(content?.contains(document.activeElement));
+      contentHadFocusRef.current = false;
+      if (hadFocus) {
+        returnFocus([triggerRef.current], { region: null, closing: content });
       }
     },
     [clearTimer],
@@ -93,6 +103,7 @@ export function InfoHint({
           ref={triggerRef}
           type="button"
           aria-label={`About ${topic}`}
+          aria-expanded={isOpen}
           aria-describedby={isOpen ? contentId : undefined}
           data-slot="info-hint"
           data-shape="circle"
@@ -137,8 +148,6 @@ export function InfoHint({
             ref={contentRef}
             id={contentId}
             role="tooltip"
-            aria-live="polite"
-            aria-atomic="true"
             side={side}
             align={align}
             sideOffset={6}
@@ -147,6 +156,15 @@ export function InfoHint({
             // The hint explains its button; focus stays there.
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
+            onFocus={() => {
+              contentHadFocusRef.current = true;
+            }}
+            onBlur={(event) => {
+              // A covering surface can unmount the focused hint with no related target;
+              // keep the flag so close can still restore focus instead of dropping it on body.
+              if (event.relatedTarget) contentHadFocusRef.current = false;
+            }}
+            onEscapeKeyDown={keepOpenWhileComposing()}
             onInteractOutside={(event) => {
               // The button handles its own presses.
               if (triggerRef.current?.contains(event.target as Node)) event.preventDefault();
