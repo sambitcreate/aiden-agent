@@ -91,8 +91,12 @@ function scopeText(row: ApprovalRuleRow): string {
   switch (row.scope.kind) {
     case "mac":
       return "Every Bot and workspace";
-    case "workspace":
-      return `Only in ${row.scope.label ?? "a workspace"}`;
+    case "workspace": {
+      const label = row.scope.label ?? "a workspace";
+      return (row.group === "ask" || row.group === "block") && !row.legacy
+        ? `In ${label} and its worktrees`
+        : `Only in ${label}`;
+    }
     case "bot":
       return `Only for ${row.scope.label ?? "a Bot"}`;
     case "chat":
