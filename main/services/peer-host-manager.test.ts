@@ -1910,3 +1910,91 @@ test("onSupervisingChange tracks supervisor transitions between 0 and active hos
     host.close();
   }
 });
+
+test("malformed /server responses report invalid_response and deduplicate sanitized failure diagnostics until recovery", async () => {
+  const host = new FakeHost("host_a", "Studio");
+  let mode: "malformed" | "dns" | "ok" = "malformed";
+  let saved: StoredPeerHost[] = [
+    {
+      ...stored("host_a", true),
+      endpoint: "https://studio.taile1def.ts.net/api/aiden/v1",
+    },
+  ];
+  const registry = new PeerHostRegistry({
+    storage: {
+      load: async () => saved,
+      save: async (next) => {
+        saved = next;
+      },
+    },
+    localInstanceId: async () => "self",
+    deviceName: "Desktop",
+    clientVersion: "1",
+    platform: "mac",
+    client: () => {
+      const inner = host.client();
+      return {
+        json: async (input) => {
+          if (input.path === "/server" && mode === "malformed") {
+            return { protocolVersion: 1, instanceId: "host_a", capabilities: "bad" };
+          }
+          if (input.path === "/server" && mode === "dns") {
+            throw new PeerTransportError("unavailable", undefined, undefined, "dns");
+          }
+          return inner.json(input);
+        },
+        events: (input, onFrame) => inner.events(input, onFrame),
+      };
+    },
+  });
+  const diagnostics: Array<import("./peer-host-manager.js").PeerHostFailureDiagnostic> = [];
+  const timers = new FakeTimers(1_000_000);
+  const manager = new PeerHostManager({
+    registry,
+    broadcast: () => undefined,
+    onConnectionFailure: (info) => diagnostics.push(info),
+    now: () => timers.now,
+    random: () => 0.5,
+    timers,
+  });
+  try {
+    await manager.whenReady();
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "backoff");
+    assert.equal(manager.statuses()[0]?.failure, "invalid_response");
+    assert.deepEqual(diagnostics, [
+      {
+        phase: "peer-connect",
+        failure: "invalid_response",
+        blocked: false,
+        attempt: 1,
+        route: "tailscale",
+        errorType: "PeerTransportError",
+      },
+    ]);
+
+    // A repeated identical backoff failure is deduplicated instead of spamming logs.
+    timers.advance(PEER_BACKOFF_STEPS_MS[0]! + 50);
+    await settle();
+    assert.equal(diagnostics.length, 1);
+
+    // A different failure category emits a fresh diagnostic record.
+    mode = "dns";
+    timers.advance(PEER_BACKOFF_STEPS_MS[1]! + 50);
+    await settle();
+    assert.equal(manager.statuses()[0]?.failure, "dns");
+    assert.equal(diagnostics.length, 2);
+    assert.equal(diagnostics[1]?.failure, "dns");
+
+    // Once the host connects and goes live, failure deduplication resets.
+    mode = "ok";
+    await manager.reconnect("host_a");
+    await settle();
+    assert.equal(manager.statuses()[0]?.state.kind, "connected");
+    assert.equal(manager.statuses()[0]?.feed, "live");
+    assert.equal(manager.statuses()[0]?.failure, undefined);
+  } finally {
+    manager.close();
+    host.close();
+  }
+});

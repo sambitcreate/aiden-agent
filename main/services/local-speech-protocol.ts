@@ -1,6 +1,6 @@
 // Versioned message protocol between the parent process and the isolated
 // on-device speech worker (Electron utility process or CLI worker thread).
-// Audio crosses as binary PCM16 (or Ogg/Opus bytes) via structured clone.
+// Audio crosses as binary PCM16 via structured clone.
 
 import { isRecord } from "../shared/guards.js";
 import type { SpeechModelFamily, SpeechModelSpec } from "./local-speech-catalog.js";
@@ -8,17 +8,13 @@ import type { SpeechModelFamily, SpeechModelSpec } from "./local-speech-catalog.
 export const LOCAL_SPEECH_PROTOCOL_VERSION = 2 as const;
 /** 30 minutes of 16 kHz mono audio. */
 export const MAX_PCM_SAMPLES = 16_000 * 60 * 30;
-/** Generous bound for 30 minutes of Opus even at high bitrates. */
-export const MAX_OGG_OPUS_BYTES = 64 * 1024 * 1024;
 /** The most audio one stream feed carries (30 s); the parent splits longer catch-up audio. */
 export const MAX_STREAM_FEED_SAMPLES = 16_000 * 30;
 /** Bias words per request, each up to 48 characters (the dictation vocabulary's own bounds). */
 export const MAX_VOCABULARY_WORDS = 100;
 export const MAX_VOCABULARY_WORD_LENGTH = 48;
 
-export type LocalSpeechAudio =
-  | { kind: "pcm16"; pcm: Int16Array }
-  | { kind: "ogg-opus"; bytes: Uint8Array };
+export type LocalSpeechAudio = { kind: "pcm16"; pcm: Int16Array };
 
 type V = typeof LOCAL_SPEECH_PROTOCOL_VERSION;
 
@@ -77,7 +73,6 @@ export type LocalSpeechFailureCode =
   | "model-missing"
   | "engine-unavailable"
   | "decode-failed"
-  | "unsupported-audio"
   /** The worker rejected a malformed frame; a parent bug, never retried. */
   | "invalid-request";
 
@@ -116,7 +111,6 @@ const FAILURE_CODES: readonly LocalSpeechFailureCode[] = [
   "model-missing",
   "engine-unavailable",
   "decode-failed",
-  "unsupported-audio",
   "invalid-request",
 ];
 const LANGUAGE = /^[a-z]{2,3}$/;
@@ -177,30 +171,13 @@ function isStreamFeed(value: Record<string, unknown>): boolean {
   return true;
 }
 
-function normalizeBytes(value: unknown): Uint8Array | null {
-  if (value instanceof Uint8Array) return value;
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
-  if (ArrayBuffer.isView(value))
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-  return null;
-}
-
 /** Validates the audio payload, normalizing its typed array in place. */
 function isAudio(value: unknown): value is LocalSpeechAudio {
-  if (!isRecord(value)) return false;
-  if (value.kind === "pcm16") {
-    const pcm = normalizePcm16(value.pcm);
-    if (!pcm || pcm.length > MAX_PCM_SAMPLES) return false;
-    value.pcm = pcm;
-    return true;
-  }
-  if (value.kind === "ogg-opus") {
-    const bytes = normalizeBytes(value.bytes);
-    if (!bytes || bytes.length === 0 || bytes.length > MAX_OGG_OPUS_BYTES) return false;
-    value.bytes = bytes;
-    return true;
-  }
-  return false;
+  if (!isRecord(value) || value.kind !== "pcm16") return false;
+  const pcm = normalizePcm16(value.pcm);
+  if (!pcm || pcm.length > MAX_PCM_SAMPLES) return false;
+  value.pcm = pcm;
+  return true;
 }
 
 /**

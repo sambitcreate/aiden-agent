@@ -128,7 +128,7 @@ import {
   remoteGenerationSurface,
   startSurfaceGeneration,
 } from "./conversation-surface-generation.js";
-import { chatSummaryRevision } from "./chat-summary-revision.js";
+import { chatSummaryRevision, isChatSummaryRevision } from "./chat-summary-revision.js";
 import {
   parseSkillInvocationV1,
   SkillInvocationError,
@@ -998,8 +998,37 @@ function chatCacheFingerprint(chat: Chat): string {
   return hash.digest("base64url");
 }
 
+/**
+ * O(1) key for a token-bearing chat. The store rotates `summaryRevision` on
+ * every committed chat write (`writeChatAndMeta` in chat-store-core.ts), so a
+ * projected-field change always changes this key; chats without a valid token
+ * keep the full-content fingerprint.
+ */
+function chatCacheKey(chat: Chat): string {
+  if (isChatSummaryRevision(chat.summaryRevision)) {
+    const last = chat.messages[chat.messages.length - 1];
+    return `rev:${JSON.stringify([
+      chat.summaryRevision,
+      chat.id,
+      chat.workspaceId ?? null,
+      chat.botId ?? null,
+      chat.title,
+      chat.providerId ?? null,
+      chat.model ?? null,
+      chat.thinkingLevel ?? null,
+      chat.createdAt,
+      chat.updatedAt,
+      chat.forkedFrom ?? null,
+      chat.messages.length,
+      last?.id ?? null,
+      last?.createdAt ?? null,
+    ])}`;
+  }
+  return `fp:${chatCacheFingerprint(chat)}`;
+}
+
 interface CachedChatProjection {
-  fingerprint: string;
+  cacheKey: string;
   revision: string;
   panelsHash: string;
   projectedMessages: readonly AidenRemoteMessageProjection[];
@@ -1789,9 +1818,13 @@ function ephemeralOwner(deviceId: string, operationId: string): ChatGenerationOw
   };
 }
 
-function requireRevision(expected: string, chat: Chat): void {
+function assertChatRevision(
+  expected: string,
+  chat: Chat,
+  resolveRevision: (chat: Chat) => string,
+): void {
   if (expected === chatSummaryRevision(chat)) return;
-  const currentRevision = chatRevision(chat);
+  const currentRevision = resolveRevision(chat);
   try {
     assertRevision(expected, currentRevision);
   } catch {
@@ -1826,6 +1859,8 @@ export class AidenRemoteChatService {
         Partial<Pick<ChatApplicationService, "listSummaryMetadata">>;
       chatStore: {
         get(id: string): Promise<Chat | null>;
+        /** Evict cached projections when any surface deletes a chat. */
+        onChatRemoved?(listener: (chatId: string) => void): () => void;
         /** A stored image's bytes; chats reach this service with stored images by hash only. */
         readImage?(sha256: string, size: number): Promise<Uint8Array | undefined>;
         appendMessage(
@@ -1886,7 +1921,7 @@ export class AidenRemoteChatService {
        * True while this host serves Bots' durable sessions. Their workspace
        * chat rows are then kept only for history, and a turn sent to one is
        * refused: it would run outside the Bot's one conversation, where the
-       * host's app, phones and Telegram never show it.
+       * host's app and phones never show it.
        */
       durableBotSessions?: () => boolean;
       botTurnAuthorityPreflight?: AidenRemoteBotTurnAuthorityPreflight;
@@ -2100,6 +2135,9 @@ export class AidenRemoteChatService {
     if (this.summaryCursorSecret.length < 32) {
       throw new Error("The chat summary cursor secret must contain at least 32 bytes.");
     }
+    this.options.chatStore.onChatRemoved?.((chatId) => {
+      this.chatCache.delete(chatId);
+    });
   }
 
   private summaryNow(): number {
@@ -2444,9 +2482,9 @@ export class AidenRemoteChatService {
   }
 
   private cachedProjection(chat: Chat): CachedChatProjection {
-    const fingerprint = chatCacheFingerprint(chat);
+    const cacheKey = chatCacheKey(chat);
     const existing = this.chatCache.get(chat.id);
-    if (existing && existing.fingerprint === fingerprint) {
+    if (existing && existing.cacheKey === cacheKey) {
       this.chatCache.delete(chat.id);
       this.chatCache.set(chat.id, existing);
       return existing;
@@ -2476,7 +2514,7 @@ export class AidenRemoteChatService {
       visibleIndexById.set(projectedMessages[index]!.id, index);
     }
     const entry: CachedChatProjection = {
-      fingerprint,
+      cacheKey,
       revision,
       panelsHash,
       projectedMessages,
@@ -2489,6 +2527,35 @@ export class AidenRemoteChatService {
       if (oldestKey !== undefined) this.chatCache.delete(oldestKey);
     }
     return entry;
+  }
+
+  /**
+   * Reuse a matching cached projection's revision; on a miss compute the
+   * revision directly without populating the projection cache for a write
+   * whose own invalidation is about to discard it.
+   */
+  private currentRevision(chat: Chat): string {
+    const cacheKey = chatCacheKey(chat);
+    const existing = this.chatCache.get(chat.id);
+    if (existing && existing.cacheKey === cacheKey) {
+      this.chatCache.delete(chat.id);
+      this.chatCache.set(chat.id, existing);
+      return existing.revision;
+    }
+    try {
+      return chatRevision(chat);
+    } catch (error) {
+      if (error instanceof AidenRemoteServiceError) throw error;
+      throw new AidenRemoteServiceError(
+        "internal_error",
+        "Aiden could not safely project this chat.",
+        500,
+      );
+    }
+  }
+
+  private requireChatRevision(expected: string, chat: Chat): void {
+    assertChatRevision(expected, chat, (target) => this.currentRevision(target));
   }
 
   private project(chat: Chat): AidenRemoteChatProjection {
@@ -2996,9 +3063,11 @@ export class AidenRemoteChatService {
     input: unknown,
   ): Promise<AidenRemoteChatProjection> {
     const title = parseTitle(input);
-    const updated = await this.options.application.rename(safeId(chatId, "chat"), title, {
-      assertCurrent: (chat) => requireRevision(revision, chat),
+    const id = safeId(chatId, "chat");
+    const updated = await this.options.application.rename(id, title, {
+      assertCurrent: (chat) => this.requireChatRevision(revision, chat),
     });
+    this.chatCache.delete(id);
     this.options.notifyChanged?.(chatId);
     return projectAidenRemoteChat(updated);
   }
@@ -3030,7 +3099,7 @@ export class AidenRemoteChatService {
             );
             const workspaceId = parsed.workspaceId;
             const moved = await this.options.application.moveEmptyToWorkspace(chatId, workspaceId, {
-              assertCurrent: (chat) => requireRevision(revision, chat),
+              assertCurrent: (chat) => this.requireChatRevision(revision, chat),
             });
             const left = previous ? persistedChatWorkspaceId(previous.workspaceId) : undefined;
             // Best effort: the move is already saved, so a failed release must not turn it into an
@@ -3039,6 +3108,7 @@ export class AidenRemoteChatService {
               await this.options.noWorkspace?.release(left).catch(() => undefined);
             return moved;
           });
+          this.chatCache.delete(chatId);
           this.options.notifyChanged?.(chatId);
           return projectAidenRemoteChat(moved!);
         },
@@ -3114,7 +3184,7 @@ export class AidenRemoteChatService {
           // Messages first: appending one changes the revision, and a chat that
           // has them must answer operation_stale, not a revision conflict.
           if (chat.messages.length > 0) throw notEmpty();
-          requireRevision(revision, chat);
+          this.requireChatRevision(revision, chat);
           if (!chat.workspaceId) {
             throw new AidenRemoteServiceError(
               "workspace_unavailable",
@@ -3149,7 +3219,7 @@ export class AidenRemoteChatService {
                 assertCurrent: (current) => {
                   if (current.messages.length > 0) throw notEmpty();
                   // Moved elsewhere while the worktree was being made: that choice stands.
-                  requireRevision(revision, current);
+                  this.requireChatRevision(revision, current);
                 },
               },
             )) as Chat;
@@ -3168,6 +3238,7 @@ export class AidenRemoteChatService {
               true,
             );
           }
+          this.chatCache.delete(chatId);
           this.options.notifyChanged?.(chatId);
           return { chat: projectAidenRemoteChat(moved), branch: created.branch };
         },
@@ -3457,7 +3528,7 @@ export class AidenRemoteChatService {
               {
                 admitWorkspace: (workspaceId) => forks.admitWorkspace(workspaceId),
                 assertSource: (source) => {
-                  requireRevision(revision, source);
+                  this.requireChatRevision(revision, source);
                   if (!parsed.continueIn)
                     cut = source.messages.find((message) => message.id === parsed.messageId);
                 },
@@ -3576,6 +3647,7 @@ export class AidenRemoteChatService {
       }
       throw error;
     }
+    this.chatCache.delete(chatId);
     this.options.notifyChanged?.(chatId);
     return chat;
   }
@@ -3587,9 +3659,11 @@ export class AidenRemoteChatService {
       // archiving the Bot, but the generic chat endpoint must never delete it.
       throw new AidenRemoteServiceError("not_found", "This Aiden chat no longer exists.", 404);
     }
-    await this.options.application.remove(safeId(chatId, "chat"), {
-      assertCurrent: (chat) => requireRevision(revision, chat),
+    const id = safeId(chatId, "chat");
+    await this.options.application.remove(id, {
+      assertCurrent: (chat) => this.requireChatRevision(revision, chat),
     });
+    this.chatCache.delete(id);
     this.options.notifyChanged?.(chatId);
   }
 
@@ -3942,6 +4016,7 @@ export class AidenRemoteChatService {
             });
             appended = true;
             appendedChat = chat;
+            this.chatCache.delete(chatId);
             if (preparedSkill) reportSkillUsed(preparedSkill.provenance);
             // The person wrote in it, so a snoozed chat is back. Never blocks
             // or fails the send; Pin and Done are left alone.
@@ -3998,6 +4073,7 @@ export class AidenRemoteChatService {
               throw new AidenOperationUnknownOutcomeError();
             }
             if (appended && appendedChat) {
+              this.chatCache.delete(chatId);
               this.options.notifyChanged?.(chatId);
               const message = appendedChat.messages.find(
                 (candidate) => candidate.id === messageId,

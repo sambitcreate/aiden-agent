@@ -1273,7 +1273,7 @@ struct AidenChatDetailView: View {
         coordinator != nil && (botToolsModel != nil || model.chat.botId == nil)
     }
 
-    /// Telegram's chat header: the title over a status line in the middle, and
+    /// The chat header: the title over a status line in the middle, and
     /// the other side's avatar on the right.
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {

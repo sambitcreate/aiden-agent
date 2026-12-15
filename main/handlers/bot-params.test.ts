@@ -212,7 +212,6 @@ test("a desktop Bot message carries text or images and its send UUID as request 
   for (const requestId of [
     "routine:daily:42",
     "routine:task:42:retry-1",
-    "tg:42",
     "remote:phone:key",
     "intro:bot",
   ]) {

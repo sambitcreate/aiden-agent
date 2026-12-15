@@ -503,7 +503,7 @@ test("deleting a Bot while its card waits withdraws the card", async () => {
   }
 });
 
-test("hand-offs and questions are declared on every turn but refused at call time on routine or Telegram turns", async () => {
+test("hand-offs and questions are declared on every turn but refused at call time on routine turns", async () => {
   const admission: BotAdmission = {
     authority: {} as BotAdmission["authority"],
     signal: new AbortController().signal,
@@ -539,7 +539,6 @@ test("hand-offs and questions are declared on every turn but refused at call tim
     "ask_user_question",
     HANDOFF_TOOL_NAME,
   ]);
-  assert.deepEqual(await names("tg:1:2:0:3"), ["ask_user_question", HANDOFF_TOOL_NAME]);
 
   const call = { callId: "c1", args: { action: ACTION }, signal: new AbortController().signal };
   assert.deepEqual(
@@ -550,8 +549,7 @@ test("hand-offs and questions are declared on every turn but refused at call tim
   );
   for (const requestIds of [
     ["routine:task-1:2026-10-07T09:00:00.000Z"],
-    ["tg:1:2:0:3"],
-    ["desk-1", "tg:1:2:0:3"],
+    ["desk-1", "routine:task-1:2026-10-07T09:00:00.000Z"],
   ]) {
     for (const name of [HANDOFF_TOOL_NAME, "ask_user_question"]) {
       const decision = await assembly.checkPolicy("bot-gate", name, { ...call, requestIds });

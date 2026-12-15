@@ -8,8 +8,6 @@ import test from "node:test";
 const services = [
   "com.aiden.bot-capability.rollback-authority.v1",
   "com.aiden.bot-capability.bootstrap-consumed.v1",
-  "com.aiden.telegram-bot-binding.rollback-authority.v1",
-  "com.aiden.telegram-bot-binding.bootstrap-consumed.v1",
 ];
 const account = `user-data:${"b".repeat(64)}`;
 function execute(binary, args, stdin) {
@@ -43,7 +41,7 @@ function execute(binary, args, stdin) {
   });
 }
 
-test("private Linux keyring preserves four authority namespaces across helper processes and fails closed when locked", async () => {
+test("private Linux keyring preserves both authority namespaces across helper processes and fails closed when locked", async () => {
   const root = process.env.AIDEN_PRIVATE_KEYRING_TEST_ROOT;
   assert.ok(
     root?.startsWith("/tmp/aiden-private-keyring-"),
