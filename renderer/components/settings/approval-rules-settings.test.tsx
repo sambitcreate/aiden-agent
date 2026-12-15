@@ -127,6 +127,39 @@ test("rows land in their group with who they answer for, and the Mac's grants re
   assert.ok(within(mac).getByRole("button", { name: "Remove: Run commands" }));
 });
 
+test("workspace Ask and Block rows say they also answer in its worktrees, while Allow stays scoped to the workspace", () => {
+  const rows: ApprovalRuleRow[] = [
+    {
+      ref: { source: "rule", id: "w-allow" },
+      group: "allow",
+      title: "run_command",
+      kind: "Tool",
+      scope: { kind: "workspace", label: "Aiden" },
+      decisions: ["allow", "ask", "block"],
+    },
+    {
+      ref: { source: "rule", id: "w-ask" },
+      group: "ask",
+      title: "read_file",
+      kind: "Tool",
+      scope: { kind: "workspace", label: "Aiden" },
+      decisions: ["allow", "ask", "block"],
+    },
+    {
+      ref: { source: "rule", id: "w-block" },
+      group: "block",
+      title: "write_file",
+      kind: "Tool",
+      scope: { kind: "workspace", label: "Aiden" },
+      decisions: ["allow", "ask", "block"],
+    },
+  ];
+  view({ rows });
+  assert.ok(within(group("Always allow")).getByText(/Tool · Only in Aiden$/u));
+  assert.ok(within(group("Always ask")).getByText(/Tool · In Aiden and its worktrees$/u));
+  assert.ok(within(group("Blocked")).getByText(/Tool · In Aiden and its worktrees$/u));
+});
+
 test("on Linux the grants are allowed on this computer, and their hint leaves out Computer Use", async () => {
   view({}, { platform: "linux" });
   const grants = group("Allowed on this computer");
