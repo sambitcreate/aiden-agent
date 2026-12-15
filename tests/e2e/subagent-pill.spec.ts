@@ -19,7 +19,11 @@ async function scrollTranscriptToTop(page: Page, inside: string) {
       ) {
         node = node.parentElement;
       }
-      node?.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+      if (!node) return;
+      node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }),
+      );
+      node.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
     });
 }
 

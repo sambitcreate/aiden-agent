@@ -45,7 +45,6 @@ import {
   projectAidenRemoteBotMemory,
   projectAidenRemoteBotPlan,
   projectBotSessionActivity,
-  projectBotSessionEntries,
   projectBotSessionState,
   redactRemoteError,
   tailWithinJsonBytes,
@@ -77,9 +76,10 @@ import {
   parseAidenRemoteBotSessionEntry,
   parseAidenRemoteBotSessionEvent,
   parseAidenRemoteBotSummary,
-  parseAidenSseFrames,
+  parseAidenRemoteJson,
   type AidenRemoteBotSessionEvent,
 } from "./aiden-remote-protocol.js";
+import { parsePeerSseFrame } from "./peer-sse.js";
 import {
   BOT_NOTICE_ENTRY_KIND,
   BotSessionError,
@@ -610,8 +610,33 @@ test("an answer the question does not accept is invalid and the question keeps w
   await service.close();
 });
 
-test("an answered question reads as the person's message; a stopped one shows nothing", () => {
-  const entries = projectBotSessionEntries([
+async function projectedSessionEntries(
+  entries: readonly RawEntry[],
+  options: {
+    submissions?: ReadonlyMap<string, string>;
+    audience?: Parameters<AidenRemoteBotSessionService["session"]>[1];
+  } = {},
+) {
+  const driven = drivenConversation([...entries]);
+  const fake = fakeRuntime({ kind: "idle" });
+  const service = runningOn(driven, {
+    ...fake,
+    runtime: {
+      ...fake.runtime,
+      ...(options.submissions
+        ? { placedSubmissions: async () => new Map(options.submissions) }
+        : {}),
+    },
+  });
+  try {
+    return (await service.session(BOT_ID, options.audience)).entries;
+  } finally {
+    await service.close();
+  }
+}
+
+test("an answered question reads as the person's message; a stopped one shows nothing", async () => {
+  const entries = await projectedSessionEntries([
     {
       id: 7,
       kind: "pi.tool-result",
@@ -677,23 +702,25 @@ const card = (id: number, pluginId: string, status = "pending"): RawEntry => ({
   data: { type: "connect_card", pluginId, reason: "I can read your mail.", status },
 });
 
-test("photos sent without words read as a caption on phones, and words keep their own text", () => {
+test("photos sent without words read as a caption on phones, and words keep their own text", async () => {
   const image = { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" };
   const withContent = (id: number, content: unknown[]): RawEntry => ({
     id,
     kind: "pi.user",
     model: [{ role: "user", content, timestamp: 1_700_000_000_000 }],
   });
-  const texts = projectBotSessionEntries([
-    withContent(1, [image]),
-    withContent(2, [image, image]),
-    withContent(3, [{ type: "text", text: "What is this?" }, image]),
-  ] as never).map((entry) => (entry.type === "message" ? entry.text : entry.type));
+  const texts = (
+    await projectedSessionEntries([
+      withContent(1, [image]),
+      withContent(2, [image, image]),
+      withContent(3, [{ type: "text", text: "What is this?" }, image]),
+    ] as never)
+  ).map((entry) => (entry.type === "message" ? entry.text : entry.type));
   assert.deepEqual(texts, ["Sent a photo", "Sent 2 photos", "What is this?"]);
 });
 
-test("phones see what the Mac shows: no self-intro prompt, no [SILENT] turn, and a failed turn surfaces", () => {
-  const entries = projectBotSessionEntries([
+test("phones see what the Mac shows: no self-intro prompt, no [SILENT] turn, and a failed turn surfaces", async () => {
+  const entries = await projectedSessionEntries([
     notice(1, { notice: "hidden_input", requestId: "intro:bot" }),
     user(2, "Introduce yourself to me for the first time."),
     assistant(3, "Hi, I'm your Meal Planner."),
@@ -731,8 +758,8 @@ test("phones see what the Mac shows: no self-intro prompt, no [SILENT] turn, and
   assert.deepEqual(parseAidenRemoteBotSessionEntry(failed), failed);
 });
 
-test("a failed routine or self-intro turn has nothing to retry, and text written before the failure stays", () => {
-  const entries = projectBotSessionEntries([
+test("a failed routine or self-intro turn has nothing to retry, and text written before the failure stays", async () => {
+  const entries = await projectedSessionEntries([
     notice(1, { notice: "routine", label: "Weekly plan", requestId: "routine:t:2" }),
     user(2, `Plan the week.\n\n${BOT_ROUTINE_SILENT_INSTRUCTION}`),
     assistant(3, "", "error"),
@@ -757,9 +784,9 @@ test("a failed routine or self-intro turn has nothing to retry, and text written
   );
 });
 
-test("a routine label cut at the wire bound never splits an emoji, so the session stays servable", () => {
+test("a routine label cut at the wire bound never splits an emoji, so the session stays servable", async () => {
   const label = `${"a".repeat(119)}🍳 breakfast`;
-  const entries = projectBotSessionEntries([
+  const entries = await projectedSessionEntries([
     notice(1, { notice: "routine", label, requestId: "routine:t:1" }),
     user(2, "Cook something \uD83D"),
   ] as never);
@@ -777,7 +804,7 @@ test("a routine label cut at the wire bound never splits an emoji, so the sessio
   const message = session.entries[0];
   assert.equal(message?.type, "message");
   assert.equal(message?.type === "message" && message.label, `${"a".repeat(119)}🍳`);
-  assert.equal(message?.type === "message" && message.text, "Cook something �");
+  assert.equal(message?.type === "message" && message.text, "Cook something \uFFFD");
 });
 
 test("routine errors reach phones without local paths or key-shaped secrets", () => {
@@ -2938,7 +2965,9 @@ function assertEveryFrameFits(blocks: readonly string[]) {
       Buffer.byteLength(block, "utf8") <= AIDEN_REMOTE_MAX_SSE_FRAME_BYTES,
       "a frame exceeds the transport limit",
     );
-    assert.equal(parseAidenSseFrames(block).length, 1);
+    const frame = parsePeerSseFrame(block);
+    assert.ok(frame.id && frame.id.length > 0, "every SSE frame carries an id");
+    parseAidenRemoteJson(frame.data, "SSE JSON data");
   }
 }
 
@@ -3775,8 +3804,8 @@ test("a person's send carries its submissionId on its bubble in frames and on a 
   }
 });
 
-test("only the person's own message is tagged: a routine's input and a question answer never carry a submissionId", () => {
-  const entries = projectBotSessionEntries(
+test("only the person's own message is tagged: a routine's input and a question answer never carry a submissionId", async () => {
+  const entries = await projectedSessionEntries(
     [
       user(1, "Plan dinners"),
       notice(2, { notice: "routine", label: "Morning brief", requestId: "routine:t:1" }),
@@ -3797,14 +3826,17 @@ test("only the person's own message is tagged: a routine's input and a question 
       assistant(5, "Done."),
       user(6, "Thanks"),
     ] as never,
-    // A runtime that wrongly listed every entry: only the person's own messages take an id.
-    new Map([
-      ["1", "17"],
-      ["3", "18"],
-      ["4", "19"],
-      ["5", "20"],
-      ["6", "bad id"],
-    ]),
+    {
+      // A runtime that wrongly listed every entry: only the person's own messages take an id.
+      submissions: new Map([
+        ["1", "17"],
+        ["3", "18"],
+        ["4", "19"],
+        ["5", "20"],
+        ["6", "bad id"],
+      ]),
+      audience: { activity: true },
+    },
   );
   assert.deepEqual(
     entries.map((entry) =>
@@ -5191,16 +5223,18 @@ test("a hand-off answer reads as the person's message, and a call id the wire re
   };
   const answerEntry = fixture.events.find((event: { type: string }) => event.type === "entry")
     .payload.entry;
-  assert.deepEqual(projectBotSessionEntries([handoffResult(42, done)] as never), [answerEntry]);
+  assert.deepEqual(await projectedSessionEntries([handoffResult(42, done)] as never), [
+    answerEntry,
+  ]);
 
-  const [skipped] = projectBotSessionEntries([
+  const [skipped] = await projectedSessionEntries([
     handoffResult(43, { ...done, outcome: "skipped", note: undefined }),
   ] as never);
   assert.equal(
     skipped?.type === "message" && skipped.text,
     "You skipped this: Enter the 2FA code your bank sent you",
   );
-  const [signedIn] = projectBotSessionEntries([
+  const [signedIn] = await projectedSessionEntries([
     handoffResult(44, {
       kind: "sign_in",
       outcome: "done",
@@ -5211,25 +5245,25 @@ test("a hand-off answer reads as the person's message, and a call id the wire re
   assert.equal(signedIn?.type === "message" && signedIn.text, "You signed in to bank.example.com");
   // A stopped card records no answer: nothing on the person's side.
   assert.deepEqual(
-    projectBotSessionEntries([handoffResult(45, done, { isError: true })] as never).filter(
+    (await projectedSessionEntries([handoffResult(45, done, { isError: true })] as never)).filter(
       (entry) => entry.type === "message",
     ),
     [],
   );
 
-  const odd = (toolCallId: string) =>
-    projectBotSessionEntries([handoffResult(46, done, { toolCallId })] as never)[0]!;
-  const first = odd("call/with spaces and ünïcode");
+  const odd = async (toolCallId: string) =>
+    (await projectedSessionEntries([handoffResult(46, done, { toolCallId })] as never))[0]!;
+  const first = await odd("call/with spaces and ünïcode");
   assert.match(first.id, /^entry_handoff_[0-9a-f]{32}$/u);
   assert.deepEqual(parseAidenRemoteBotSessionEntry(first), first);
   assert.equal(
-    odd("call/with spaces and ünïcode").id,
+    (await odd("call/with spaces and ünïcode")).id,
     first.id,
     "the same row keys the same bubble on every snapshot",
   );
-  assert.notEqual(odd("call/other").id, first.id);
+  assert.notEqual((await odd("call/other")).id, first.id);
   assert.equal(
-    odd(`call_${"x".repeat(200)}`).id.length,
+    (await odd(`call_${"x".repeat(200)}`)).id.length,
     "entry_handoff_".length + 32,
     "a call id past the wire bound",
   );
@@ -5682,8 +5716,8 @@ test("a card's desktop-only settings action never crosses the wire, and a settle
   }
 });
 
-test("Bot messaging projects to existing labelled messages, including bounded saved answers", () => {
-  const rows = projectBotSessionEntries([
+test("Bot messaging projects to existing labelled messages, including bounded saved answers", async () => {
+  const rows = await projectedSessionEntries([
     {
       id: 1,
       kind: "aiden.bot-notice",
@@ -5754,7 +5788,7 @@ test("Bot messaging projects to existing labelled messages, including bounded sa
   assert.ok(rows[2].text.length <= 16000);
   for (const row of rows) assert.deepEqual(parseAidenRemoteBotSessionEntry(row), row);
   assert.equal(JSON.stringify(rows).includes("frame instructions"), false);
-  const afterCrash = projectBotSessionEntries([
+  const afterCrash = await projectedSessionEntries([
     {
       id: 5,
       kind: "aiden.bot-notice",

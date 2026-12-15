@@ -940,6 +940,11 @@ export interface GenerationExecutionOptions {
    */
   questionPromptsUnavailable?: boolean;
   /**
+   * The surface cannot answer approvals (an outside MCP app): turns get
+   * recall-only memory rather than write tools whose card nobody can answer.
+   */
+  approvalsUnavailable?: boolean;
+  /**
    * Main-owned: the lead chat that started this chat sent this turn (Phase 5).
    * Its questions wait 30 minutes for the person, like its approval cards.
    */
