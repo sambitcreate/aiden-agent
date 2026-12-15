@@ -220,6 +220,8 @@ export function ComposerBannerNoticeText({
             align="end"
             side="top"
             data-composer-banner-overflow-details=""
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
             onMouseEnter={() => setHoverOpen(true)}
             onMouseLeave={() => setHoverOpen(false)}
             className="max-w-80 p-3 text-small text-primary [overflow-wrap:anywhere]"
