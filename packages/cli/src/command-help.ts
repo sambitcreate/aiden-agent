@@ -1,3 +1,35 @@
+/**
+ * Every first word `dispatchCommand` handles. A word missing here is refused
+ * before dispatch, so add a new command to this list, its `case` in
+ * `commands.ts` and `aiden help` together (tests/runtime.test.mjs checks the
+ * list against help).
+ */
+export const CLI_COMMANDS: readonly string[] = [
+  "serve",
+  "service",
+  "remote",
+  "apps",
+  "auth",
+  "provider",
+  "workspace",
+  "mcp",
+  "hooks",
+  "schedule",
+  "bots",
+  "speech",
+  "app",
+  "catalog",
+  "web-search",
+  "search",
+  "import",
+  "export",
+  "files",
+  "git",
+  "worktree",
+  "telemetry",
+  "help",
+];
+
 // Kept free of imports: the entry prints this for `aiden help` (and bare
 // `aiden`) before any of the runtime is loaded.
 export const CLI_COMMAND_HELP = `Aiden commands:
@@ -22,7 +54,6 @@ export const CLI_COMMAND_HELP = `Aiden commands:
   bots list|get|catalog|notice|acknowledge|create|update|access|chat|chat-access|pause|unpause <id>
   bots enable-durable                       Back up legacy Bot history; restart daemon to switch
   bots session|send|resume|dismiss|stop|delete|approvals|approve
-  telegram status|connect|configure <file>|disable|disconnect
   speech status|download|select|delete <id>|transcribe <pcm16-file> <model-id>
   app help|status|get <topic>|set <control> <value> <revision> [operation-id]
   catalog refresh|models-dev fetch|models-dev status

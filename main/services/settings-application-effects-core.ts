@@ -4,7 +4,6 @@ import type { AppSettings } from "./types.js";
 export interface SettingsEffects {
   invalidateSkills(): void;
   revokeBotSkills(): void;
-  refreshCommands(): Promise<void>;
   reconfigureIdleUnload(): Promise<void>;
   /** Apply a new dictation History window or audio policy now; `off` deletes everything. Never awaited. */
   applyDictationHistory(): void;
@@ -38,7 +37,6 @@ export function createSettingsApplicationEffects(effects: SettingsEffects) {
     if (patch.skillsEnabled !== undefined) {
       effects.invalidateSkills();
       effects.revokeBotSkills();
-      await effects.refreshCommands();
     }
     if (patch.appearance) effects.publishAppearance(saved);
     effects.publishControls();

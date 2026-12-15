@@ -383,7 +383,6 @@ test("old deep links reach their merged page", () => {
   assert.equal(pageFor("bots").title, "Approvals");
   assert.equal(pageFor("botComputers").title, "Computers & VMs");
   assert.equal(pageFor("tts").title, "Voice & Speech");
-  assert.equal(pageFor("telegram").title, "Connections");
   assert.equal(pageFor("remoteAccess").title, "Connections");
 });
 
@@ -412,7 +411,6 @@ test("Connections names its tabs for what they do", () => {
     "Control this device",
     "Control other devices",
     "Apps using Aiden",
-    "Telegram",
   ]);
 });
 
@@ -439,9 +437,7 @@ test("the assistant names pages as people see them, and none this host hides", (
   const pages = assistantSettingsPages(APPLE_SILICON);
   assert.ok(pages.includes("Approvals (Approvals, Controls in chat, Bot messaging)"));
   assert.ok(
-    pages.includes(
-      "Connections (Control this device, Control other devices, Apps using Aiden, Telegram)",
-    ),
+    pages.includes("Connections (Control this device, Control other devices, Apps using Aiden)"),
   );
   assert.ok(pages.includes("Appearance (Links)"));
   assert.ok(pages.includes("Memory"));
@@ -477,8 +473,8 @@ test("sidebar search opens the tab that matched", () => {
 test("sidebar search on a page title's word prefers the tab that names it", () => {
   assert.ok(searchSidebar("approvals").some((row) => row.target === "approvals"));
   assert.deepEqual(searchSidebar("voice & speech"), [{ page: "voiceSpeech", target: "voice" }]);
-  assert.deepEqual(searchSidebar("connections telegram"), [
-    { page: "connections", target: "telegram" },
+  assert.deepEqual(searchSidebar("connections other devices"), [
+    { page: "connections", target: "peerHosts" },
   ]);
 });
 

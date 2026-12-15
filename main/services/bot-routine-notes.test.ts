@@ -61,7 +61,6 @@ test("routine notes are offered only to runs made entirely of routine inputs", (
     [["routine:task-1:1700000000000"], true],
     [["routine:task-1:1700000000000", "routine:task-2:manual-x"], true],
     [["desktop:abc"], false],
-    [["tg:bot:1:0:5"], false],
     [["intro:bot"], false],
     // A person's message joined the routine's run: the notes are withheld.
     [["routine:task-1:1700000000000", "remote:device:key"], false],

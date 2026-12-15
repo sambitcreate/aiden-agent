@@ -87,11 +87,10 @@ export const contextLifecycleService = new ContextLifecycleService({
   },
   // PreCompact for a compaction outside a turn: the person's Compact action
   // ("manual") or recovery ("auto"), in the chats whose turns run hooks.
-  preCompact: async (chat, { audience, trigger, signal }) => {
+  preCompact: async (chat, { trigger, signal }) => {
     if (
       !runsWorkspaceChatHooks({
         usageSource: "chat",
-        interactionSurface: audience.kind === "telegram" ? "telegram" : undefined,
         bot: Boolean(chat.botId),
         assistant: persistedChatWorkspaceId(chat.workspaceId) === ASSISTANT_WORKSPACE_ID,
         harnessProvider: Boolean(chat.providerId && isAcpHarnessProvider(chat.providerId)),
@@ -121,25 +120,22 @@ export const contextLifecycleService = new ContextLifecycleService({
     chatPromptPrefixCompacted(chat.id);
   },
   cachedPrefix: (chatId) => chatSideCallPrefixes.latest(chatId),
-  resolveThinkingLevel: async (chat, audience, runtime) => {
+  resolveThinkingLevel: async (chat, runtime) => {
     const settings = await configStore.getSettings();
     const requested =
-      audience.kind === "telegram"
-        ? (settings.telegramProfiles?.[audience.profile]?.thinkingLevel ??
-          settings.telegramThinkingLevel)
-        : chat.providerId === GOOGLE_PROVIDER_ID
-          ? settings.googleThinkingByModel?.[chat.model!]
-          : chat.providerId === OPENAI_CODEX_PROVIDER_ID
-            ? settings.codexThinkingByModel?.[chat.model!]
-            : chat.providerId === ANTHROPIC_PROVIDER_ID
-              ? settings.anthropicThinkingByModel?.[chat.model!]
-              : runtime.provider.isBuiltin ||
-                  (runtime.provider.kind === "openai" &&
-                    customModelThinkingLevels(
-                      runtime.provider.modelMetadata?.[chat.model!]?.overrides,
-                    ))
-                ? settings.providerThinkingByModel?.[chat.providerId!]?.[chat.model!]
-                : undefined;
+      chat.providerId === GOOGLE_PROVIDER_ID
+        ? settings.googleThinkingByModel?.[chat.model!]
+        : chat.providerId === OPENAI_CODEX_PROVIDER_ID
+          ? settings.codexThinkingByModel?.[chat.model!]
+          : chat.providerId === ANTHROPIC_PROVIDER_ID
+            ? settings.anthropicThinkingByModel?.[chat.model!]
+            : runtime.provider.isBuiltin ||
+                (runtime.provider.kind === "openai" &&
+                  customModelThinkingLevels(
+                    runtime.provider.modelMetadata?.[chat.model!]?.overrides,
+                  ))
+              ? settings.providerThinkingByModel?.[chat.providerId!]?.[chat.model!]
+              : undefined;
     return resolveGenerationThinkingLevel(chat.providerId!, runtime.model, requested);
   },
 });

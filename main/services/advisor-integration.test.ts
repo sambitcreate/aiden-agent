@@ -23,7 +23,6 @@ test("Advisor receives authoritative surface, mode, executor, and tool inventory
   );
   assert.match(hook, /usageSource: options\.usageSource,/u);
   assert.doesNotMatch(hook, /usageSource: options\.usageSource \?\?/u);
-  assert.match(hook, /interactionSurface: options\.interactionSurface/u);
   assert.match(hook, /mode: authoritativeMode/u);
   assert.match(hook, /bot: preparedBotContext !== undefined/u);
   assert.match(hook, /child: false/u);

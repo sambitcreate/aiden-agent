@@ -58,6 +58,7 @@ export function botMessageTurnOf(id: string | undefined): BotMessageTurnKind {
       ? { kind: "message", fromBotId, hop: Number(hop) as 1 | 2, deliveryId }
       : { kind: "unattended" };
   }
+  // `tg:` inputs come from a removed channel; kept ones stay unattended.
   return /^(routine|tg|intro):/u.test(id ?? "") ? { kind: "unattended" } : { kind: "person" };
 }
 export type BotMessageChain =

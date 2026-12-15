@@ -145,7 +145,6 @@ export function advisorCandidatesFromProviders(providers: readonly Provider[]): 
 
 export interface AdvisorGenerationScope {
   usageSource?: string;
-  interactionSurface?: string;
   mode?: "assistant" | "assistant-unattended" | "assistant-automation";
   bot: boolean;
   child: boolean;
@@ -156,7 +155,6 @@ export interface AdvisorGenerationScope {
 export function advisorAllowedForGeneration(scope: AdvisorGenerationScope): boolean {
   return (
     scope.usageSource === "chat" &&
-    scope.interactionSurface !== "telegram" &&
     scope.mode !== "assistant-unattended" &&
     scope.mode !== "assistant-automation" &&
     !scope.bot &&

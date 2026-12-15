@@ -10,6 +10,7 @@ import type { McpServer } from "../types.js";
 import {
   MAX_CHILD_STRUCTURED_BYTES,
   MAX_SUBAGENT_MCP_CLIENT_REDACTORS,
+  SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS,
   SUBAGENT_MCP_REQUEST_TIMEOUT_MS,
   withIsolatedSubagentMcpClientCore,
   type IsolatedSubagentMcpClientDependencies,
@@ -321,6 +322,38 @@ test("abort reaches in-flight requests and triggers eager plus final client clos
   await assert.rejects(running, (error: unknown) => error === reason);
   assert.equal(requestSignal?.aborted, true);
   assert.ok(h.events.filter((event) => event === "close").length >= 1);
+});
+
+test("final client close is bounded when a closing client never settles", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = harness();
+  let closes = 0;
+  h.dependencies.createClient = () => ({
+    connect: async () => undefined,
+    close: () => {
+      closes += 1;
+      return new Promise<void>(() => undefined);
+    },
+    listTools: async () => ({ tools: [] }),
+    callTool: async () => ({ content: [] }),
+  });
+  let settled = false;
+  const running = withIsolatedSubagentMcpClientCore({
+    server,
+    signal: new AbortController().signal,
+    configurationLease: h.configurationLease,
+    dependencies: h.dependencies,
+    operation: async () => "done",
+  }).then((value) => {
+    settled = true;
+    return value;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(closes, 1);
+  assert.equal(settled, false);
+  t.mock.timers.tick(SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS);
+  assert.equal(await running, "done");
+  assert.equal(closes, 1);
 });
 
 test("credential rotation during connection closes before inventory or invocation", async () => {
