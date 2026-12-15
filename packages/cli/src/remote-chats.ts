@@ -167,6 +167,7 @@ export async function createCliRemoteChats(
     application,
     chatStore: {
       get: (id) => daemon.chatStore.getWithImageReferences(id),
+      onChatRemoved: (listener) => daemon.chatStore.onChatRemoved(listener),
       readImage: (sha256, size) => daemon.chatStore.readImage(sha256, size),
       appendMessage: (id, message, meta) => daemon.chatStore.appendMessage(id, message, meta),
     },

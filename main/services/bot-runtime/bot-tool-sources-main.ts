@@ -462,7 +462,7 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
       const authority = admission.authority;
       const production = facts as ProductionFacts;
       // The candidates are one fixed set per chat, whatever this turn's
-      // ingress: a routine, Telegram, Bot-message or peer turn declares the
+      // ingress: a routine, Bot-message or peer turn declares the
       // same tools as a person's turn, so the provider's cached tool list
       // survives a change of ingress. Each call is checked against the run it
       // serves (`botIngressAllowsTool`, `botToolVerdict`) before it runs.
@@ -534,14 +534,13 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           supportsImages: facts.supportsImages,
           // Declared as for an attended turn; each call runs as the tool of the run it serves.
           routine: false,
-          telegram: false,
           computers: async () => (await botComputerServices()).botComputers(),
           state: (control) => (botComputerToolState ??= createBotComputerToolState(control)),
           botName: async (id) => (await deps.botName?.(id).catch(() => undefined)) ?? "The Bot",
         })),
       );
       // The Bot's own browser. Declared on every turn, but refused on routine
-      // and Telegram turns: nobody is there to approve a click or use a held
+      // turns: nobody is there to approve a click or use a held
       // tab (blueprint G12, `UNATTENDED_WITHHELD`).
       if (has("browser")) {
         tools.push(
@@ -642,7 +641,7 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
         if (vision) tools.push(vision);
       }
       // Both are always installed; ingress (`botIngressAllowsTool`) keeps
-      // `routines` off routine and Telegram runs and `routine_notes` on routine runs only.
+      // `routines` off routine runs and `routine_notes` on routine runs only.
       tools.push(routinesCandidate(botId, botRoutineToolDependencies));
       tools.push(
         proposeSkillCandidate(botId, async (id, input, append) =>
@@ -713,7 +712,7 @@ export function createBotToolSources(deps: BotToolSourceDeps): BotToolSourcesMai
           },
         }),
       );
-      // A routine or Telegram turn's question call is refused (bot-tool-policy.ts).
+      // A routine turn's question call is refused (bot-tool-policy.ts).
       tools.push(botQuestionCandidate(botId, botQuestions));
       // While the person's per-Bot switch is on. Only a turn a person started
       // may set one; the call is refused on routine, catch-up, wake-up and

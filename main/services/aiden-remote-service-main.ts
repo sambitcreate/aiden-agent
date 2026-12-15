@@ -751,6 +751,7 @@ async function createRuntime(): Promise<AidenRemoteRuntime> {
           application: chatApplicationService,
           chatStore: {
             get: (id) => chatStore.getWithImageReferences(id),
+            onChatRemoved: (listener) => chatStore.onChatRemoved(listener),
             readImage: (sha256, size) => chatStore.readImage(sha256, size),
             appendMessage: (id, message, meta) => chatStore.appendMessage(id, message, meta),
           },

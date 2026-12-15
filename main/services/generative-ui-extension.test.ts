@@ -550,17 +550,6 @@ test("generative UI enablement matches the display_image chat gate", () => {
   assert.equal(
     shouldEnableGenerativeUiExtension({
       usageSource: "chat",
-      interactionSurface: "telegram",
-      assistantMode: false,
-      workspaceRoot: "/tmp/ws",
-      permission: "ask",
-      excluded: false,
-    }),
-    false,
-  );
-  assert.equal(
-    shouldEnableGenerativeUiExtension({
-      usageSource: "chat",
       assistantMode: true,
       workspaceRoot: "/tmp/ws",
       permission: "ask",

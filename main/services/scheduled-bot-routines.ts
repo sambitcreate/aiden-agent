@@ -170,8 +170,8 @@ export interface BotRoutineExecutorDependencies {
   /** Late-bound so the Bot runtime can be swapped in after the scheduler is built. */
   ports(): BotRoutineExecutorPorts | Promise<BotRoutineExecutorPorts>;
   /**
-   * The Bot delivery funnel: one durable row, one Mac banner, one Telegram
-   * message. Delivery never needs the Bot runtime, so an unavailable runtime
+   * The Bot delivery funnel: one durable row and one Mac banner.
+   * Delivery never needs the Bot runtime, so an unavailable runtime
    * still reaches the person.
    */
   deliver?: BotDeliveryFunnel["deliver"];
@@ -286,8 +286,7 @@ function message(error: unknown): string {
 /**
  * The Bot session refusal behind a thrown error, if it is one. Duck-typed so
  * this module keeps only a type-level tie to the Bot runtime (the CLI bundles
- * these sources without it), matching `telegram-service-core` and
- * `bot-reply-outbox`.
+ * these sources without it).
  */
 function botSessionFailure(error: unknown): BotRoutineFailure | undefined {
   if (!(error instanceof Error)) return undefined;
@@ -638,8 +637,8 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
                   class: "routine_result",
                   dedupeKey: requestId,
                   title: task.name?.trim() || "Routine",
-                  // The Mac banner keeps the (redacted) failure detail; Telegram
-                  // and phones swap in the fixed line for a failed row.
+                  // The Mac banner keeps the (redacted) failure detail;
+                  // phones swap in the fixed line for a failed row.
                   body:
                     prior.result === "error"
                       ? (prior.error ?? BOT_ROUTINE_FAILED_PREVIEW)
@@ -783,7 +782,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
             class: "routine_result",
             dedupeKey: requestId,
             title: task.name?.trim() || "Routine",
-            // The Mac banner keeps the (redacted) failure detail; Telegram and
+            // The Mac banner keeps the (redacted) failure detail;
             // phones swap in the fixed line for a failed row.
             body: outcome.error ?? outcome.output,
             status: outcome.result === "error" ? "failed" : "succeeded",

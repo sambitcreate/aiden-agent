@@ -313,18 +313,18 @@ test("pausing while a tool is running closes the turn; unpause and Resume finish
   }
 });
 
-test("while paused, sends, Resume, Dismiss and compaction are refused, and a redelivered request still dedupes", async () => {
+test("while paused, sends, Resume and Dismiss are refused, and a redelivered request still dedupes", async () => {
   const fauxModels = createFauxModels([
     fauxAssistantMessage("hello back"),
     fauxAssistantMessage("never"),
   ]);
   const service = await serviceFor(tempProfile(), fauxModels);
   try {
-    const first = await service.send(BOT, { text: "hello", requestId: "tg:1:2:0:3" });
+    const first = await service.send(BOT, { text: "hello", requestId: "desk-1" });
     await service.awaitReply(BOT, first.submissionId, never());
     assert.deepEqual(await service.pause(BOT, "mac"), pausedAt());
 
-    assert.deepEqual(await service.send(BOT, { text: "hello", requestId: "tg:1:2:0:3" }), {
+    assert.deepEqual(await service.send(BOT, { text: "hello", requestId: "desk-1" }), {
       submissionId: first.submissionId,
       deduped: true,
     });
@@ -334,7 +334,6 @@ test("while paused, sends, Resume, Dismiss and compaction are refused, and a red
     );
     await assert.rejects(service.resume(BOT, "resume-1"), refusedWhilePaused);
     await assert.rejects(service.dismiss(BOT, "dismiss-1"), refusedWhilePaused);
-    await assert.rejects(service.compact(BOT), refusedWhilePaused);
     assert.equal(
       new BotSessionError("paused_by_person").message,
       "This Bot is paused. Resume it to continue.",

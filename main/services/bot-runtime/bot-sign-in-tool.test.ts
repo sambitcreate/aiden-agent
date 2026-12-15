@@ -673,7 +673,7 @@ test("a Bot with its own computer and no browser signs in on the computer: Open 
 /* Who is offered it                                                          */
 /* ------------------------------------------------------------------------- */
 
-test("sign-in is offered only with the Browser in the Bot's access, and refused at call time on routine or Telegram turns", async () => {
+test("sign-in is offered only with the Browser in the Bot's access, and refused at call time on routine turns", async () => {
   const admission: BotAdmission = {
     authority: {} as BotAdmission["authority"],
     signal: new AbortController().signal,
@@ -709,7 +709,6 @@ test("sign-in is offered only with the Browser in the Bot's access, and refused 
   );
   // Declared on every turn (a fixed tool list), refused below where nobody can sign in.
   assert.deepEqual(await names("routine:task-1:2026-10-07T09:00:00.000Z"), [SIGN_IN_TOOL_NAME]);
-  assert.deepEqual(await names("tg:1:2:0:3"), [SIGN_IN_TOOL_NAME]);
   assert.deepEqual(
     (await assemblyFor([]).currentTools("bot-gate", { requestId: "desk-1" })).map(
       (entry) => entry.tool.name,
@@ -727,8 +726,7 @@ test("sign-in is offered only with the Browser in the Bot's access, and refused 
   );
   for (const requestIds of [
     ["routine:task-1:2026-10-07T09:00:00.000Z"],
-    ["tg:1:2:0:3"],
-    ["desk-1", "tg:1:2:0:3"],
+    ["desk-1", "routine:task-1:2026-10-07T09:00:00.000Z"],
   ]) {
     const decision = await withBrowser.checkPolicy("bot-gate", SIGN_IN_TOOL_NAME, {
       ...call,

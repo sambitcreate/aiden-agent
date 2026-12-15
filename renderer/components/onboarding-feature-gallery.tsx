@@ -24,7 +24,6 @@ import {
   MousePointer2,
   Palette,
   Plug,
-  Send,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
@@ -299,7 +298,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     description:
       "Give Bots a shared or dedicated Linux virtual machine (Debian with XFCE), apart from your Mac. Watch them work in the Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
     icon: Monitor,
-    size: "standard",
+    size: "tall",
   },
   {
     id: "botWatches",
@@ -397,15 +396,6 @@ export const onboardingFeatures: OnboardingFeature[] = [
     description:
       "Ask how Aiden works or request settings in a conversation. Change theme, memory, Web Search, and skills with real controls. Enabling features needs confirmation; controls for paired devices start off until you allow them in Appearance.",
     icon: Settings2,
-    size: "standard",
-  },
-  {
-    id: "telegram",
-    group: "control",
-    title: "Aiden in Telegram",
-    description:
-      "Use models, skills, files, and voice from your paired account. Queue follow-ups, steer a running response, interrupt a turn, or stop pending work.",
-    icon: Send,
     size: "standard",
   },
   {

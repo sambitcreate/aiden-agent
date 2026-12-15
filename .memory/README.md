@@ -8,7 +8,7 @@ Subsystem-scoped operational playbooks and non-obvious engineering gotchas. Code
 
 | Playbook | Covers |
 | --- | --- |
-| [`bots.md`](bots.md) | Durable Bot runtime locks/deadlocks, capability fingerprints, APFS roots, pause/rules/plans/allow-list, Bot memory, messaging, routines, Telegram ingress, Bot browser credential boundary, Linux Bot computers (Lume, shared FIFO lease, SSH screen tunnel), Bot bubbles |
+| [`bots.md`](bots.md) | Durable Bot runtime locks/deadlocks, capability fingerprints, APFS roots, pause/rules/plans/allow-list, Bot memory, messaging, routines, Bot browser credential boundary, Linux Bot computers (Lume, shared FIFO lease, SSH screen tunnel), Bot bubbles |
 | [`pi-runtime-and-prompt-cache.md`](pi-runtime-and-prompt-cache.md) | Pi 1.8.0 pin/overrides, prompt-cache byte-stability, breakpoints, Codex transport, compaction continuations, tool loading, protected agent configs, foreground file bounds, timeline cap, usage/spending limits |
 | [`subagents-and-proactivity.md`](subagents-and-proactivity.md) | Subagent time limits & helper transcripts, `child_chats` lineage/taint/schema DoS bounds, `/goal` & `/until` window rounds, follow-through notices, keep-awake, PR follow, scheduled triggers, ask-user recaps |
 | [`desktop-lifecycle-and-teardown.md`](desktop-lifecycle-and-teardown.md) | Quit deadline budgets, hung-renderer unload guard, child-process/PTY teardown, Git display reads & worktree creation, missing workspace folders, atomic stores, split Remote stream journal, Settings → Storage |
@@ -24,4 +24,4 @@ Subsystem-scoped operational playbooks and non-obvious engineering gotchas. Code
 | [`mcp-connectors-and-hooks.md`](mcp-connectors-and-hooks.md) | Loopback Aiden MCP server, MCP client authority/OAuth early refresh/stdio secrets/resources, iMCP Mac app connector, hooks runtime/fail-closed guards/settings, Web Search key pool & `web_fetch` extract bounds |
 | [`devices-and-browser.md`](devices-and-browser.md) | iOS Simulator & Android Emulator hub quirks, 3D viewer & iPhone Duo GLB lighting, MJPEG still-frame repeat, mobile viewer scope, SSH hosts & standalone Node discovery, Workspace Browser cancellation/incognito/Element Grab, Form Fill fail-closed blockers |
 | [`linux-and-packaging.md`](linux-and-packaging.md) | `.deb`/`.rpm`/AppImage in-app updates & `pkexec` helper, custom title bar / window controls, Aiden Live on Linux (Wayland portal vs X11) |
-| [`ci-and-e2e.md`](ci-and-e2e.md) | Packaging traps (identifier minification off, JSON main tsconfig, Ogg/Opus decoder choice, native helper stamps), strict root dependencies, CI telemetry dedupe, web-search control-char and peer-host `secureStorage` guards |
+| [`ci-and-e2e.md`](ci-and-e2e.md) | Packaging traps (identifier minification off, JSON main tsconfig, native helper stamps), strict root dependencies, CI telemetry dedupe, web-search control-char and peer-host `secureStorage` guards |

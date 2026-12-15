@@ -4,7 +4,7 @@ Aiden's agent can open a public web page and read it with the `web_fetch` tool. 
 
 ## Where it runs
 
-`web_fetch` is offered in normal chats on macOS and Linux wherever Web Search is on, including turns sent from a paired phone. Bots, scheduled tasks, helper agents, the Assistant and Telegram don't get it yet, and the CLI doesn't have it.
+`web_fetch` is offered in normal chats on macOS and Linux wherever Web Search is on, including turns sent from a paired phone. Bots, scheduled tasks, helper agents and the Assistant don't get it yet, and the CLI doesn't have it.
 
 Settings → Web Search → **Web pages** has two switches:
 
