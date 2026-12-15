@@ -3491,12 +3491,14 @@ test("an outside MCP app's turns are never offered child_chats; a phone's are", 
     (remote.lastGenerationOptions()?.excludeToolNames as Set<string>).has("child_chats"),
     true,
   );
+  assert.equal(remote.lastGenerationOptions()?.approvalsUnavailable, true);
 
   const phone = fixture(chat(), { deviceIsOutsideApp: async (deviceId) => apps.has(deviceId) });
   await phone.service.startTurn("device-1", "chat-1", "phone-turn-00001", {
     text: "start some chats",
   });
   assert.equal(phone.lastGenerationOptions()?.excludeToolNames, undefined);
+  assert.equal(phone.lastGenerationOptions()?.approvalsUnavailable, undefined);
 });
 
 test("chat skill catalog revalidates the workspace projection and narrows Bot chats", async () => {
