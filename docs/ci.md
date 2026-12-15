@@ -72,9 +72,13 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
   covering `tests/e2e` and `tests/generative-ui`; and
   `npm --prefix packages/cli run type-check` after `npm --prefix packages/cli ci`
   when `cli` is selected), lint (enforcing `@typescript-eslint` `flat/recommended`
-  across `.ts`, `.tsx`, `.mts`, and `.cts`, with standalone
-  `npm --prefix packages/cli run lint` also gating `test:cli`, `server-bundle.yml`,
-  and `packages/cli/Dockerfile`), and
+  across `.ts`, `.tsx`, `.mts`, and `.cts`, React 19 ref checks, and the MCP client
+  and PostHog import bans; Node globals apply to Node `.js`/`.mjs`/`.cjs` scripts
+  but not browser worklets or design-board Next shims; standalone
+  `npm --prefix packages/cli run lint` lints `packages/cli` from the repository
+  root with the root ESLint install and `eslint.config.js`, so the package import
+  ban and `dist/**` ignore apply, and gates `test:cli`, `server-bundle.yml`, and
+  `packages/cli/Dockerfile`), and
   Aiden design rules run on Ubuntu in `static`. The always-run `policy` job also
   verifies that every git-tracked TypeScript file belongs to a CI-checked
   `tsconfig.json`. One Ubuntu

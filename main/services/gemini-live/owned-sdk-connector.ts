@@ -281,15 +281,19 @@ class AbortOwnedWebSocketFactory {
     headers: Record<string, string>,
     callbacks: SdkWebSocketCallbacks,
   ): AbortOwnedWebSocket {
-    const socket: AbortOwnedWebSocket = new AbortOwnedWebSocket(
+    const socketRef: { current: AbortOwnedWebSocket | null } = { current: null };
+    const socket = new AbortOwnedWebSocket(
       url,
       headers,
       callbacks,
       this.signal,
-      () => this.sockets.delete(socket),
+      () => {
+        if (socketRef.current) this.sockets.delete(socketRef.current);
+      },
       (error) => this.rejectFailure(error),
       this.initialHistoryInClientContent,
     );
+    socketRef.current = socket;
     this.sockets.add(socket);
     return socket;
   }

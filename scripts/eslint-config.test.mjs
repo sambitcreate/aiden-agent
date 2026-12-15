@@ -1,5 +1,18 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, URL } from "node:url";
 import { ESLint } from "eslint";
@@ -308,7 +321,7 @@ test("CLI ESLint bans direct @modelcontextprotocol/sdk/client imports while ACP 
   }
 });
 
-test("Node and CommonJS script globals apply to .mjs and .cjs files while AudioWorklet files stay isolated", async () => {
+test("Node and CommonJS script globals apply to .mjs and .cjs files while AudioWorklets and design-board browser shims stay isolated", async () => {
   const mjsMessages = await lintRenderer(
     "export const env = process.env.NODE_ENV ?? Buffer.from('ok').toString('utf8');\n",
     "scripts/fixture.mjs",
@@ -338,5 +351,66 @@ test("Node and CommonJS script globals apply to .mjs and .cjs files while AudioW
       workletMessages.some((message) => message.ruleId === "no-undef"),
       `${workletPath} must not receive globals.node, got ${JSON.stringify(workletMessages)}`,
     );
+  }
+
+  const shimDirectory = new URL("../resources/design-board-runner/shims/next/", import.meta.url);
+  const shimFiles = (await readdir(shimDirectory)).filter((name) => name.endsWith(".mjs"));
+  assert.ok(shimFiles.length > 0, "expected design-board Next shim files");
+  for (const shimFile of shimFiles) {
+    const shimPath = `resources/design-board-runner/shims/next/${shimFile}`;
+    const shimMessages = await lintRenderer("void process.env;\n", shimPath);
+    assert.ok(
+      shimMessages.some((message) => message.ruleId === "no-undef"),
+      `${shimPath} must not receive globals.node, got ${JSON.stringify(shimMessages)}`,
+    );
+  }
+});
+
+test("packages/cli lint runs from the repository root so CLI import bans and dist ignores apply from the package cwd", async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "aiden-cli-lint-"));
+  try {
+    await symlink(
+      path.join(PROJECT_ROOT, "node_modules"),
+      path.join(tempRoot, "node_modules"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await copyFile(
+      path.join(PROJECT_ROOT, "eslint.config.js"),
+      path.join(tempRoot, "eslint.config.js"),
+    );
+    const cliPackage = JSON.parse(
+      await readFile(path.join(PROJECT_ROOT, "packages/cli/package.json"), "utf8"),
+    );
+    const cliRoot = path.join(tempRoot, "packages/cli");
+    await mkdir(path.join(cliRoot, "src"), { recursive: true });
+    await mkdir(path.join(cliRoot, "dist/app"), { recursive: true });
+    await writeFile(
+      path.join(cliRoot, "package.json"),
+      JSON.stringify({
+        name: "aiden-cli-lint-fixture",
+        private: true,
+        type: "module",
+        scripts: { lint: cliPackage.scripts.lint },
+      }),
+    );
+    await writeFile(
+      path.join(cliRoot, "src/fixture.ts"),
+      'import "@modelcontextprotocol/sdk/client";\n',
+    );
+    await writeFile(path.join(cliRoot, "dist/app/built.ts"), "export const value: any = 1;\n");
+
+    const result = spawnSync("npm", ["run", "lint"], {
+      cwd: cliRoot,
+      encoding: "utf8",
+      env: { ...process.env, npm_config_update_notifier: "false" },
+      timeout: 60_000,
+    });
+    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+    assert.notEqual(result.status, 0, `expected CLI lint failure, got output: ${output}`);
+    assert.match(output, /Pi's MCP client/u);
+    assert.match(output, /src\/fixture\.ts/u);
+    assert.doesNotMatch(output, /dist\/app\/built\.ts|@typescript-eslint\/no-explicit-any/u);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
   }
 });

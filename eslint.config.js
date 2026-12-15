@@ -45,6 +45,8 @@ export default [
   js.configs.recommended,
   {
     files: ["*.js", "**/*.mjs"],
+    // Next.js component-card shims run in the browser, not Node.
+    ignores: ["resources/design-board-runner/shims/**"],
     languageOptions: {
       globals: { ...globals.node },
     },
