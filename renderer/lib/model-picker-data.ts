@@ -19,24 +19,8 @@ export interface ModelEntry {
   info?: ModelInfo;
 }
 
-export interface ChatModelProvider {
-  provider: Provider;
-  models: string[];
-}
-
-export interface ExplicitModelSelection {
-  providerId: string;
-  model: string;
-}
-
 export function encodeSelection(providerId: string, model: string): string {
   return `${providerId}::${model}`;
-}
-
-export function decodeSelection(value: string): { providerId: string; model: string } {
-  const idx = value.indexOf("::");
-  if (idx < 0) return { providerId: value, model: "" };
-  return { providerId: value.slice(0, idx), model: value.slice(idx + 2) };
 }
 
 /** A provider is usable once it has models listed and (if required) a key. */
@@ -181,48 +165,6 @@ export function alsoViaProviders(siblings: readonly ModelEntry[] | undefined): s
   const named = providers.slice(0, 2).join(", ");
   const rest = providers.length - 2;
   return `${named}${rest > 0 ? ` +${rest}` : ""}`;
-}
-
-/** Group only text-generating models while preserving the configured provider order. */
-export function createChatModelProviders(
-  providers: Provider[],
-  infoByProvider: Readonly<
-    Record<string, Readonly<Record<string, ModelInfo | undefined>> | undefined>
-  > = {},
-): ChatModelProvider[] {
-  const modelsByProvider = new Map<string, string[]>();
-  for (const entry of createModelEntries(providers, modelInfoByValue(providers, infoByProvider))) {
-    const models = modelsByProvider.get(entry.providerId) ?? [];
-    models.push(entry.model);
-    modelsByProvider.set(entry.providerId, models);
-  }
-  return providers.flatMap((provider) => {
-    const models = modelsByProvider.get(provider.id);
-    return models?.length ? [{ provider, models }] : [];
-  });
-}
-
-/** Never reroute a stale nonempty selection to another provider implicitly. */
-export function resolveExplicitModelSelection(
-  saved: ExplicitModelSelection,
-  providers: ChatModelProvider[],
-): ExplicitModelSelection {
-  const selected = providers.find(({ provider }) => provider.id === saved.providerId);
-  if (selected) {
-    return selected.models.includes(saved.model)
-      ? saved
-      : { providerId: selected.provider.id, model: "" };
-  }
-  if (saved.providerId || saved.model) return { providerId: "", model: "" };
-  const first = providers[0];
-  if (!first) return { providerId: "", model: "" };
-  return {
-    providerId: first.provider.id,
-    model:
-      first.provider.defaultModel && first.models.includes(first.provider.defaultModel)
-        ? first.provider.defaultModel
-        : (first.models[0] ?? ""),
-  };
 }
 
 /** Pinned models lead the list, in the order they were pinned. */

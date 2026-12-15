@@ -24,6 +24,7 @@ export function createGenerationWatchdog(
   let disposed = false;
   let idle: AwakeTimerHandle | undefined;
   let deadline: AwakeTimerHandle | undefined;
+  let holds = 0;
   const dispose = () => {
     disposed = true;
     idle?.cancel();
@@ -40,18 +41,40 @@ export function createGenerationWatchdog(
     idle?.cancel();
     idle = setAwakeTimeout(() => expire("inactive"), inactivityMs, options.timerOptions);
   };
-  armIdle();
+  const startIdle = () => {
+    if (!disposed && holds === 0) armIdle();
+  };
+  startIdle();
   deadline = setAwakeTimeout(() => expire("deadline"), maxDurationMs, options.timerOptions);
   return {
     activity(event: { type: string }) {
       if (
         !disposed &&
+        holds === 0 &&
         (event.type === "message_update" ||
           event.type === "tool_execution_start" ||
           event.type === "tool_execution_update" ||
           event.type === "tool_execution_end")
       )
         armIdle();
+    },
+    /**
+     * Suspend only the inactivity deadline while an attended prompt (such as
+     * an approval card) is waiting for the person. The prompt owns its own
+     * expiry; the absolute generation deadline stays armed. Returns an
+     * idempotent release that re-arms inactivity from that moment.
+     */
+    hold() {
+      holds += 1;
+      idle?.cancel();
+      idle = undefined;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        holds = Math.max(0, holds - 1);
+        startIdle();
+      };
     },
     dispose,
   };
