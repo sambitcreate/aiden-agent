@@ -99,7 +99,7 @@ test("a stop that arrives during startup ends it there", posix, async (t) => {
   process.env.HOME = box.env.HOME;
   const controller = new AbortController(),
     { listen } = Server.prototype;
-  // The socket is being bound, so scheduler and Telegram startup are still ahead.
+  // The socket is being bound, so scheduler startup is still ahead.
   Server.prototype.listen = function (...args) {
     controller.abort();
     return listen.apply(this, args);
@@ -309,6 +309,42 @@ test("an idle or half-sent control client does not hold up shutdown", posix, asy
   assert.equal(existsSync(box.lock), false);
   idle.destroy();
   partial.destroy();
+});
+
+test("a second signal force-quits a foreground server whose drain is stuck", posix, async (t) => {
+  const box = sandbox(t);
+  const server = await foreground(t, box);
+  const workspace = await api.remoteDaemonCommand(box.agentDir, "workspace", ["add", box.agentDir]);
+  const input = join(box.agentDir, "signal-input.json");
+  writeFileSync(
+    input,
+    JSON.stringify({
+      name: "Large",
+      mode: "llm",
+      cron: "0 9 * * *",
+      timezone: "UTC",
+      prompt: "Review",
+      permission: "read-only",
+      enabled: false,
+      workspaceId: workspace.id,
+    }),
+  );
+  await api.remoteDaemonCommand(box.agentDir, "schedule", ["save", input]);
+  // Far more than a socket buffers, so the reply cannot finish until the client reads.
+  const file = join(box.agentDir, "schedules.json"),
+    [task] = JSON.parse(readFileSync(file, "utf8"));
+  api.atomicJson(file, [{ ...task, prompt: "x".repeat(4 * 1024 * 1024) }]);
+  const client = createConnection(box.socket);
+  client.on("error", () => {});
+  t.after(() => client.destroy());
+  client.pause();
+  client.write(`${JSON.stringify({ command: "schedule", args: ["list"] })}\n`);
+  await new Promise((resolveWait) => setTimeout(resolveWait, 300));
+  server.child.kill("SIGINT");
+  await new Promise((resolveWait) => setTimeout(resolveWait, 300));
+  assert.equal(server.child.exitCode, null, "the first signal only starts draining");
+  server.child.kill("SIGINT");
+  assert.deepEqual(await server.exited, { code: 130, signal: null }, server.stderr());
 });
 
 test(

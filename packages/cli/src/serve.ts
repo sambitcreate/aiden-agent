@@ -12,7 +12,6 @@ import {
 import { createCliScheduler, daemonSocket } from "./schedules.ts";
 import { assertDaemonSocketPathFits } from "./daemon-control.ts";
 import { createDaemonChats } from "./daemon-chats.ts";
-import { createCliTelegram } from "./telegram.ts";
 import { workspaceCommand } from "./workspaces.ts";
 import { createCliWorkspaceApplication } from "./workspace-application.ts";
 import { createCliBots } from "./bots.ts";
@@ -96,7 +95,6 @@ async function serveOwned(
     cancelSchedules: (id) => runtime.service.cancelWorkspace(id),
     resumeSchedules: (id) => runtime.service.resumeWorkspace(id),
   });
-  const telegram = createCliTelegram(agentDir, chats);
   const bots = await createCliBots(agentDir, chats);
   chats.setBots(bots);
   bots.setScheduler(runtime);
@@ -219,8 +217,6 @@ async function serveOwned(
     if (signal.aborted) return;
     await runtime.service.start();
     if (signal.aborted) return;
-    await telegram.start();
-    if (signal.aborted) return;
     process.stderr.write(`Aiden scheduler listening at ${path}\n`);
     if (remote) {
       const status = await remote.service.status().catch(() => undefined);
@@ -251,7 +247,6 @@ async function serveOwned(
     const settled = await Promise.allSettled([
       chats.stop(),
       bots.stop(),
-      telegram.stopAndSettle(),
       remote?.stop(),
       runtime.service.stopAndSettle(),
     ]);

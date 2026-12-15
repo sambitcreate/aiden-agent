@@ -4,7 +4,7 @@ export const PI_UPGRADE_REPLAY_CASE_IDS = [
   "attachment_heavy_first_prompt",
   "repeated_compaction",
   "provider_model_switch",
-  "bot_mac_telegram_alternation",
+  "bot_mac_remote_alternation",
   "child_initial_fork",
 ] as const;
 

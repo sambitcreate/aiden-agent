@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { EncryptedPiCredentialStore } from "../../../main/services/pi-credential-store-core.js";
 import {
@@ -150,17 +151,35 @@ export function insightCredentials(agentDir: string) {
   };
 }
 
+/** What the retired Telegram bridge stored: its settings, polling state and bot token. */
+const RETIRED_TELEGRAM = {
+  files: [
+    "telegram.json",
+    "telegram.json.lease.lock",
+    "telegram-runtime.json",
+    "telegram-runtime.json.lease.lock",
+    "telegram-owners",
+  ],
+  credentialIds: ["telegram"],
+} as const;
+
 /**
- * Delete-only cleanup of what the retired `aiden insights` command stored: the
- * `aa` and `openrouter` keys and their `*-insights.json` caches. No network,
- * safe to repeat, never rejects; `aiden serve` runs it once it is ready.
+ * Delete-only cleanup of what retired features stored: the `aiden insights`
+ * keys and `*-insights.json` caches, and the Telegram bridge's token and state
+ * files. No network, safe to repeat, never rejects; `aiden serve` runs it once
+ * it is ready.
  */
-export async function cleanUpRetiredInsights(agentDir: string): Promise<void> {
+export async function cleanUpRetiredData(agentDir: string): Promise<void> {
   const credentials = insightCredentials(agentDir);
   try {
     await removeRetiredModelScoringData({
       directory: agentDir,
-      ...RETIRED_SERVER_MODEL_SCORING,
+      files: [...RETIRED_SERVER_MODEL_SCORING.files, ...RETIRED_TELEGRAM.files],
+      credentialIds: [
+        ...RETIRED_SERVER_MODEL_SCORING.credentialIds,
+        ...RETIRED_TELEGRAM.credentialIds,
+      ],
+      removeFile: (file) => rm(file, { recursive: true, force: true }),
       credentials: {
         has: async (id) => (await credentials.list()).includes(id),
         delete: (id) => credentials.delete(id),

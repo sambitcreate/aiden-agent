@@ -76,12 +76,34 @@ export interface PeerManagerRegistry {
   attachConnectionState(state: (id: string) => PeerConnectionState | undefined): void;
 }
 
+export type PeerHostFailurePhase =
+  | "peer-connect"
+  | "peer-feed"
+  | "peer-probe"
+  | "peer-request"
+  | "peer-stream";
+
+export type PeerHostRouteSummary = "lan" | "tailscale" | "mixed" | "unknown";
+
+/** Sanitized connection failure metadata for diagnostics; never contains host names, IDs, or keys. */
+export interface PeerHostFailureDiagnostic {
+  phase: PeerHostFailurePhase;
+  failure: PeerBlockedReason | NonNullable<PeerHostStatus["failure"]>;
+  blocked: boolean;
+  attempt: number;
+  route: PeerHostRouteSummary;
+  errorType: string;
+  httpStatus?: number;
+}
+
 export interface PeerHostManagerOptions {
   registry: PeerManagerRegistry;
   /** Sends one notification to every window. */
   broadcast(channel: string, payload: unknown): void;
   /** Called whenever the active supervisor count changes. */
   onSupervisingChange?(supervising: number): void;
+  /** Called once per distinct failure transition (and cleared after recovery) for diagnostics. */
+  onConnectionFailure?(info: PeerHostFailureDiagnostic): void;
   now?(): number;
   random?(): number;
   timers?: PeerRunTimers;
@@ -109,6 +131,7 @@ interface Supervisor {
   probing?: boolean;
   lastSyncedAt?: number;
   failure?: PeerHostStatus["failure"];
+  lastReportedFailureKey?: string;
 }
 
 const realTimers: PeerRunTimers = {
@@ -124,6 +147,21 @@ export function peerBackoffDelay(failures: number, random: () => number): number
   const step =
     PEER_BACKOFF_STEPS_MS[Math.min(Math.max(failures, 1), PEER_BACKOFF_STEPS_MS.length) - 1]!;
   return Math.round(step * (1 + (random() * 2 - 1) * PEER_BACKOFF_JITTER));
+}
+
+function peerHostRouteSummary(view: PeerHostView): PeerHostRouteSummary {
+  if (view.activeRouteKind === "lan" || view.activeRouteKind === "tailscale")
+    return view.activeRouteKind;
+  const kinds = new Set((view.routes ?? []).map((route) => route.kind));
+  if (kinds.size === 1) return [...kinds][0]!;
+  if (kinds.size > 1) return "mixed";
+  return "unknown";
+}
+
+function peerFailureErrorType(error: unknown): string {
+  if (error instanceof PeerTransportError) return "PeerTransportError";
+  if (error instanceof Error && error.name) return error.name;
+  return "UnknownError";
 }
 
 function isLanOnlyView(view: PeerHostView | undefined): boolean {
@@ -259,7 +297,7 @@ export class PeerHostManager {
           current: () => this.current(sup, generation),
           fail: (error) => {
             if (!blockedReason(error, sup.view)) return false;
-            this.fail(sup, generation, error);
+            this.fail(sup, generation, error, "peer-stream");
             return true;
           },
         };
@@ -347,7 +385,7 @@ export class PeerHostManager {
           void this.options.registry
             .probe(sup.hostId, sup.controller.signal)
             .catch((error: unknown) => {
-              if (this.current(sup, generation)) this.fail(sup, generation, error);
+              if (this.current(sup, generation)) this.fail(sup, generation, error, "peer-probe");
             })
             .finally(() => {
               sup.probing = false;
@@ -416,7 +454,7 @@ export class PeerHostManager {
         sup.controller === admitted &&
         !admitted.signal.aborted
       )
-        this.fail(sup, sup.generation, error);
+        this.fail(sup, sup.generation, error, "peer-request");
       const ambiguous =
         (request.method ?? "GET") !== "GET" &&
         error instanceof PeerTransportError &&
@@ -653,14 +691,17 @@ export class PeerHostManager {
         const live = this.transition(sup, { kind: "connected", since: this.now() });
         sup.stableTimer = this.timers.set(() => {
           sup.stableTimer = undefined;
-          if (this.current(sup, live)) sup.failures = 0;
+          if (this.current(sup, live)) {
+            sup.failures = 0;
+            sup.lastReportedFailureKey = undefined;
+          }
         }, PEER_STABLE_MS);
         void this.runFeed(sup, live);
         this.scheduleRouteCheck(sup, live);
         this.scheduleRouteDiscovery(sup, live);
         this.wakeHost(sup.hostId);
       },
-      (error: unknown) => this.fail(sup, generation, error),
+      (error: unknown) => this.fail(sup, generation, error, "peer-connect"),
     );
   }
 
@@ -700,7 +741,7 @@ export class PeerHostManager {
         return;
       void this.options.registry.probe!(sup.hostId, sup.controller.signal).catch(
         (error: unknown) => {
-          if (this.current(sup, generation)) this.fail(sup, generation, error);
+          if (this.current(sup, generation)) this.fail(sup, generation, error, "peer-probe");
         },
       );
     };
@@ -733,7 +774,12 @@ export class PeerHostManager {
     }, 30_000);
   }
 
-  private fail(sup: Supervisor, generation: number, error: unknown): void {
+  private fail(
+    sup: Supervisor,
+    generation: number,
+    error: unknown,
+    phase: PeerHostFailurePhase = "peer-connect",
+  ): void {
     if (!this.current(sup, generation)) return;
     this.clearTimers(sup);
     sup.controller.abort();
@@ -762,6 +808,25 @@ export class PeerHostManager {
         sup.retryTimer = undefined;
         if (this.current(sup, waiting)) this.start(sup);
       }, delay);
+    }
+    const diagnosticFailure = reason ?? sup.failure;
+    const httpStatus = error instanceof PeerTransportError ? error.status : undefined;
+    const failureKey = `${phase}:${diagnosticFailure}:${httpStatus ?? ""}`;
+    if (this.options.onConnectionFailure && sup.lastReportedFailureKey !== failureKey) {
+      sup.lastReportedFailureKey = failureKey;
+      try {
+        this.options.onConnectionFailure({
+          phase,
+          failure: diagnosticFailure,
+          blocked: reason !== undefined,
+          attempt: reason ? sup.failures + 1 : sup.failures,
+          route: peerHostRouteSummary(sup.view),
+          errorType: peerFailureErrorType(error),
+          ...(httpStatus === undefined ? {} : { httpStatus }),
+        });
+      } catch {
+        // Diagnostics must never disturb supervision.
+      }
     }
     this.wakeHost(sup.hostId);
   }
@@ -832,6 +897,7 @@ export class PeerHostManager {
   private feedLive(sup: Supervisor): void {
     sup.lastSyncedAt = this.now();
     sup.failure = undefined;
+    sup.lastReportedFailureKey = undefined;
     for (const change of sup.cache.markStale(false)) this.broadcastFeed(sup, change);
     this.setFeed(sup, "live");
   }
@@ -854,7 +920,7 @@ export class PeerHostManager {
         if (end !== "capped") throw new PeerTransportError("unavailable");
       }
     } catch (error) {
-      this.fail(sup, generation, error);
+      this.fail(sup, generation, error, "peer-feed");
     }
   }
 
@@ -1074,7 +1140,7 @@ export class PeerHostManager {
         if (!alive()) return;
         if (!this.current(sup, generation)) continue;
         if (blockedReason(cause, sup.view)) {
-          this.fail(sup, generation, cause);
+          this.fail(sup, generation, cause, "peer-stream");
           continue;
         }
         if (answered(cause, 404) || answered(cause, 400)) {

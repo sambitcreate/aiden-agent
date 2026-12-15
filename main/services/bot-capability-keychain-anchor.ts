@@ -9,8 +9,6 @@ import { BotCapabilityUnavailableError } from "./bot-capability-store-core.js";
 import {
   ROLLBACK_SERVICE,
   BOOTSTRAP_SERVICE,
-  TELEGRAM_BINDING_SERVICE,
-  TELEGRAM_BINDING_BOOTSTRAP_SERVICE,
   validateValue,
   createAuthorityItem,
   createAuthorityBootstrapMarker,
@@ -181,28 +179,6 @@ export function createBotCapabilityKeychainAnchor(
   options: BotCapabilityKeychainItemOptions,
 ): BotCapabilityRollbackAnchor {
   return createKeychainItem(options, ROLLBACK_SERVICE, "Bot rollback authority");
-}
-
-/** Independent rollback authority for Telegram Bot route generations. */
-export function createTelegramBotBindingKeychainAnchor(
-  options: BotCapabilityKeychainItemOptions,
-): BotCapabilityRollbackAnchor {
-  return createKeychainItem(
-    options,
-    TELEGRAM_BINDING_SERVICE,
-    "Telegram Bot binding rollback authority",
-  );
-}
-
-/** One-way marker preventing a missing Telegram authority from re-bootstraping. */
-export function createTelegramBotBindingKeychainBootstrapMarker(
-  options: BotCapabilityKeychainItemOptions,
-): BotCapabilityRollbackAnchor {
-  return createKeychainItem(
-    options,
-    TELEGRAM_BINDING_BOOTSTRAP_SERVICE,
-    "Telegram Bot binding bootstrap marker",
-  );
 }
 
 export function createBotCapabilityKeychainBootstrapMarker(
