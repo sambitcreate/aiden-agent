@@ -14,10 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -151,9 +151,9 @@ fun AidenMessageFooter(
     message: AidenChatMessage,
     palette: AidenPalette,
     onCopy: (() -> Unit)?,
+    modifier: Modifier = Modifier,
     onReadAloud: (() -> Unit)? = null,
     readAloudActive: Boolean = false,
-    modifier: Modifier = Modifier,
     /** False when the reply's folded run line already shows how long it worked. */
     showsWorkedFor: Boolean = true
 ) {
@@ -193,7 +193,7 @@ fun AidenMessageFooter(
         if (onReadAloud != null) {
             IconButton(onClick = onReadAloud) {
                 Icon(
-                    if (readAloudActive) Icons.Default.Stop else Icons.Default.VolumeUp,
+                    if (readAloudActive) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = if (readAloudActive) stringResource(R.string.chat_read_aloud_stop) else stringResource(R.string.chat_read_aloud_start),
                     tint = palette.secondary,
                     modifier = Modifier.size(18.dp)

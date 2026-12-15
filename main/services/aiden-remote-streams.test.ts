@@ -2189,12 +2189,19 @@ test("remote question prompts bind to their stream and resolve once", async () =
   assert.equal(pending?.questions.length, 2);
   assert.equal(pending?.expiresAt, "1970-01-01T00:05:01.000Z");
   assert.equal(service.status("device-1", "stream-1").state, "waiting_for_approval");
-  assert.equal(service.questionChatId("device-1", "q-prompt-1"), "chat-1");
-  assert.throws(
-    () => service.questionChatId("device-2", "q-prompt-1"),
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-2",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "wrong-device-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
 
+  let accessedChatId: string | undefined;
   const resolved = await service.respondQuestion(
     "device-1",
     "q-prompt-1",
@@ -2206,8 +2213,12 @@ test("remote question prompts bind to their stream and resolve once", async () =
       ],
     },
     "question-answer-key-01",
-    inputPassthrough,
+    async (chatId, action) => {
+      accessedChatId = chatId;
+      return action();
+    },
   );
+  assert.equal(accessedChatId, "chat-1");
   assert.equal(resolved.promptId, "q-prompt-1");
   assert.equal(settled.length, 1);
   assert.equal(service.pendingQuestion("device-1", "stream-1"), null);
@@ -2367,8 +2378,16 @@ test("remote questions expire and are dropped on terminal state", async () => {
   const owner = service.create("device-1", "stream-1", "chat-1", "turn-1");
   owner.owner.send("chat:questionnaire", QUESTION_PROMPT);
   now = 1_000 + 5 * 60 * 1_000;
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-1"),
+  assert.equal(service.pendingQuestion("device-1", "stream-1"), null);
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "expired-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
   assert.deepEqual(settled, ["q-prompt-1:true"]);
@@ -2382,13 +2401,20 @@ test("remote questions expire and are dropped on terminal state", async () => {
   assert.equal(service.pendingQuestion("device-1", "stream-2")?.promptId, "q-prompt-2");
   owner2.owner.send("chat:done", { chat: { messages: [{ id: "a-1", role: "assistant" }] } });
   assert.equal(service.pendingQuestion("device-1", "stream-2"), null);
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-2"),
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-2",
+        { cancelled: true, answers: [] },
+        "dropped-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
 });
 
-test("remote questions expire at the agent deadline, never later than the Remote lifetime", () => {
+test("remote questions expire at the agent deadline, never later than the Remote lifetime", async () => {
   let now = Date.parse("2026-09-27T10:00:00.000Z");
   const settled: string[] = [];
   const service = new AidenRemoteStreamService({
@@ -2410,8 +2436,16 @@ test("remote questions expire at the agent deadline, never later than the Remote
     "2026-09-27T10:01:00.000Z",
   );
   now = Date.parse("2026-09-27T10:01:00.000Z");
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-1"),
+  assert.equal(service.pendingQuestion("device-1", "stream-1"), null);
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "deadline-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
   // The host is asked to settle it, which the coordinator records as a timeout.
@@ -2533,8 +2567,15 @@ test("revocation settles a revoked device's pending question without waiting for
 
   await service.revokeDevice("device-1");
   assert.deepEqual(settled, ["q-prompt-1:true"]);
-  assert.throws(
-    () => service.questionChatId("device-1", "q-prompt-1"),
+  await assert.rejects(
+    () =>
+      service.respondQuestion(
+        "device-1",
+        "q-prompt-1",
+        { cancelled: true, answers: [] },
+        "revoked-question-key-01",
+        inputPassthrough,
+      ),
     (error: unknown) => (error as { code?: string }).code === "question_expired",
   );
   assert.equal(service.pendingQuestion("device-2", "stream-2")?.promptId, "q-prompt-2");
