@@ -123,7 +123,9 @@ function WatchdogGuidanceRow({
             ? "Digest verified. Injected into watchdog reviews for this workspace."
             : item.status === "changed"
               ? "File changed since approval. Ignored until you approve the updated digest."
-              : "Ignored by watchdog runs until you inspect and approve its exact SHA-256 digest."
+              : item.status === "invalid"
+                ? "Invalid WATCHDOG.md. Ignored by watchdog runs until the file is fixed."
+                : "Ignored by watchdog runs until you inspect and approve its exact SHA-256 digest."
       }
     >
       <div className="flex items-center gap-2">
@@ -155,8 +157,10 @@ export function SubagentWatchdogSettings(): React.ReactElement {
     () => settings.data?.subagentWatchdog ?? {},
     [settings.data?.subagentWatchdog],
   );
+  const settingsUnavailable = settings.isError;
 
   const [saving, setSaving] = React.useState(false);
+  const controlsDisabled = saving || settingsUnavailable;
   const [saveError, setSaveError] = React.useState<string | null>(null);
   const [toolCountDraft, setToolCountDraft] = React.useState<string>(
     String(current.midRunEveryToolCalls ?? DEFAULT_MID_RUN_EVERY_TOOL_CALLS),
@@ -281,10 +285,12 @@ export function SubagentWatchdogSettings(): React.ReactElement {
       else if (item.status === "changed") changed += 1;
       else if (item.status === "invalid") invalid += 1;
     }
-    return { approved, waiting, changed, invalid, attention: waiting + changed };
+    return { approved, waiting, changed, invalid, attention: waiting + changed + invalid };
   }, [guidanceItems]);
 
   const guidanceSummary = React.useMemo(() => {
+    if (guidanceQuery.isError) return "Could not load workspace files";
+    if (guidanceQuery.isPending) return "Checking workspace files…";
     if (guidanceItems.length === 0) return "No workspace files found";
     const parts: string[] = [];
     if (guidanceCounts.approved > 0) parts.push(`${guidanceCounts.approved} approved`);
@@ -298,18 +304,29 @@ export function SubagentWatchdogSettings(): React.ReactElement {
     if (guidanceCounts.changed > 0) parts.push(`${guidanceCounts.changed} changed on disk`);
     if (guidanceCounts.invalid > 0) parts.push(`${guidanceCounts.invalid} invalid`);
     return parts.join(" · ");
-  }, [guidanceItems.length, guidanceCounts]);
+  }, [guidanceItems.length, guidanceCounts, guidanceQuery.isError, guidanceQuery.isPending]);
 
   const guidanceBadge =
     guidanceCounts.attention > 0 ? (
-      <Badge color="warning">
+      <Badge color={guidanceCounts.invalid > 0 ? "red" : "warning"}>
         {guidanceCounts.attention === 1
           ? guidanceCounts.changed === 1
             ? "Changed on disk"
-            : "Needs approval"
+            : guidanceCounts.invalid === 1
+              ? "Invalid"
+              : "Needs approval"
           : `${guidanceCounts.attention} need review`}
       </Badge>
     ) : null;
+
+  const approvedGuidanceItems = React.useMemo(
+    () => guidanceItems.filter((item) => item.status === "approved"),
+    [guidanceItems],
+  );
+  const reviewGuidanceItems = React.useMemo(
+    () => guidanceItems.filter((item) => item.status !== "approved"),
+    [guidanceItems],
+  );
 
   const commitToolCount = () => {
     const parsed = Number.parseInt(toolCountDraft.trim(), 10);
@@ -330,6 +347,29 @@ export function SubagentWatchdogSettings(): React.ReactElement {
 
   return (
     <div aria-busy={saving}>
+      {settings.isError ? (
+        <Callout
+          color="red"
+          role="alert"
+          className="mb-7 flex-row items-center justify-between gap-4"
+        >
+          <div>
+            <Text variant="strong">Watchdog settings are unavailable</Text>
+            <Text as="p" variant="small" color="secondary" className="mt-0.5">
+              {errorMessage(settings.error, "Could not load watchdog settings.")} Retry before
+              changing settings.
+            </Text>
+          </div>
+          <Button
+            size="small"
+            disabled={settings.isFetching}
+            onClick={() => void settings.refetch()}
+          >
+            Retry
+          </Button>
+        </Callout>
+      ) : null}
+
       {saveError ? (
         <Callout color="red" className="mb-7">
           {saveError}
@@ -366,7 +406,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
           <Switch
             aria-label="Workspace LSP pre-pass"
             checked={lspPrepassEnabled}
-            disabled={saving}
+            disabled={controlsDisabled}
             onCheckedChange={(checked) => {
               void commit(
                 { ...current, lspPrepass: checked },
@@ -388,12 +428,12 @@ export function SubagentWatchdogSettings(): React.ReactElement {
       >
         <Field
           label="Enable second-model watchdog"
-          description="Runs a bounded tool-free review of subagent edits in an isolated process (30 s cap, up to 4 reviews per run)."
+          description="Off by default. Runs a bounded tool-free review of subagent edits in an isolated process (30 s cap, up to 4 reviews per run), for workspace subagents only. It never approves or bypasses human tool approvals."
         >
           <Switch
             aria-label="Enable second-model watchdog"
             checked={watchdogEnabled}
-            disabled={saving}
+            disabled={controlsDisabled}
             onCheckedChange={(checked) => {
               void commit(
                 { ...current, enabled: checked },
@@ -411,7 +451,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
             >
               <Select
                 value={current.model ?? MODEL_INHERIT}
-                disabled={saving}
+                disabled={controlsDisabled}
                 onValueChange={(value) => {
                   const next = { ...current };
                   if (value === MODEL_INHERIT) delete next.model;
@@ -443,7 +483,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
             >
               <Select
                 value={current.effort ?? EFFORT_INHERIT}
-                disabled={saving}
+                disabled={controlsDisabled}
                 onValueChange={(value) => {
                   const next = { ...current };
                   if (value === EFFORT_INHERIT) delete next.effort;
@@ -477,7 +517,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
                 orientation="vertical"
                 aria-label="Review cadence"
                 value={cadence}
-                disabled={saving}
+                disabled={controlsDisabled}
                 onValueChange={(value) => {
                   const nextCadence: SubagentWatchdogCadence =
                     value === "mid_run" ? "mid_run" : "boundary";
@@ -522,7 +562,7 @@ export function SubagentWatchdogSettings(): React.ReactElement {
                   min={1}
                   max={64}
                   value={toolCountDraft}
-                  disabled={saving}
+                  disabled={controlsDisabled}
                   onChange={(event) => setToolCountDraft(event.target.value)}
                   onBlur={commitToolCount}
                   onKeyDown={(event) => {
@@ -540,17 +580,16 @@ export function SubagentWatchdogSettings(): React.ReactElement {
               label="Fail closed if watchdog is unavailable"
               hint={
                 <InfoHint topic="fail-closed behavior">
-                  When off, provider outages fall back to deterministic LSP and acceptance checks
-                  with an unavailable badge. Turn on to block acceptance until the watchdog
-                  responds.
+                  Blocks subagent acceptance when the watchdog provider times out or fails;
+                  deterministic LSP and acceptance checks still run.
                 </InfoHint>
               }
-              description="Reject subagent acceptance if the watchdog provider times out or fails."
+              description="Off by default. When off, provider outages fall back to deterministic LSP and acceptance checks with an unavailable badge. Turn on to reject subagent acceptance until the watchdog responds."
             >
               <Switch
                 aria-label="Fail closed if watchdog is unavailable"
                 checked={failClosedOnError}
-                disabled={saving}
+                disabled={controlsDisabled}
                 onCheckedChange={(checked) => {
                   void commit(
                     { ...current, failClosedOnError: checked },
@@ -568,23 +607,45 @@ export function SubagentWatchdogSettings(): React.ReactElement {
       <SettingsDisclosure
         title="Workspace WATCHDOG.md guidance"
         summary={guidanceSummary}
+        description={
+          <>
+            <span>
+              Optional repository checklist per workspace (.aiden/WATCHDOG.md or WATCHDOG.md, up to
+              16 KiB). Files stay ignored until you inspect and approve their exact SHA-256 digest.
+            </span>
+            <InfoHint topic="WATCHDOG.md digest approval">
+              Approval pins this exact SHA-256 digest in your profile trust store; any edit on disk
+              invalidates it until you review it again.
+            </InfoHint>
+          </>
+        }
         badge={guidanceBadge}
-        defaultOpen={watchdogEnabled || guidanceCounts.attention > 0}
+        defaultOpen={watchdogEnabled || guidanceCounts.attention > 0 || guidanceQuery.isError}
       >
-        <div className="flex items-center gap-1.5 px-4 pt-3 text-small text-secondary">
-          <span>Optional repository checklist per workspace.</span>
-          <InfoHint topic="WATCHDOG.md digest approval">
-            Reads .aiden/WATCHDOG.md or WATCHDOG.md (up to 16 KiB) per workspace. Files stay ignored
-            until you inspect and approve their exact SHA-256 digest.
-          </InfoHint>
-        </div>
-        {guidanceItems.length === 0 ? (
+        {guidanceQuery.isPending ? (
+          <Text role="status" variant="small" color="secondary" className="block px-4 py-3">
+            Checking workspace WATCHDOG.md files…
+          </Text>
+        ) : guidanceQuery.isError ? (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <Text variant="small" color="red">
+              {errorMessage(guidanceQuery.error, "Could not load workspace WATCHDOG.md files.")}
+            </Text>
+            <Button
+              size="small"
+              disabled={guidanceQuery.isFetching}
+              onClick={() => void guidanceQuery.refetch()}
+            >
+              Try again
+            </Button>
+          </div>
+        ) : guidanceItems.length === 0 ? (
           <EmptyState
             title="No workspace WATCHDOG.md files found"
-            description="Add .aiden/WATCHDOG.md in a workspace to define project-specific watchdog rules."
+            description="Add .aiden/WATCHDOG.md in a workspace to define project-specific watchdog rules. Every file requires digest-pinned approval before injection."
           />
-        ) : (
-          guidanceItems.map((item) => (
+        ) : reviewGuidanceItems.length > 0 ? (
+          reviewGuidanceItems.map((item) => (
             <WatchdogGuidanceRow
               key={item.id}
               item={item}
@@ -593,8 +654,26 @@ export function SubagentWatchdogSettings(): React.ReactElement {
               onRevoke={handleRevoke}
             />
           ))
+        ) : (
+          <Text variant="small" color="secondary" className="block px-4 py-3">
+            All workspace WATCHDOG.md files are approved.
+          </Text>
         )}
       </SettingsDisclosure>
+
+      {approvedGuidanceItems.length > 0 ? (
+        <FieldSet title="Approved WATCHDOG.md guidance">
+          {approvedGuidanceItems.map((item) => (
+            <WatchdogGuidanceRow
+              key={item.id}
+              item={item}
+              busy={busyId === item.id}
+              onReview={setReviewing}
+              onRevoke={handleRevoke}
+            />
+          ))}
+        </FieldSet>
+      ) : null}
 
       <Dialog
         open={reviewing !== null}

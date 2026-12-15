@@ -200,7 +200,7 @@ test("edits modelScope patterns, strict mode, and Advanced response-model verifi
   fireEvent.change(keyInput, { target: { value: "anthropic/claude-sonnet-4" } });
   fireEvent.change(valueInput, { target: { value: "claude-*" } });
   fireEvent.click(screen.getByRole("button", { name: "Add alias" }));
-  screen.getByText(/without wildcards/u);
+  assert.ok(screen.getAllByText(/without wildcards/u).length > 0);
   assert.equal(callsTo("settings:setSubagentModels").length, 5);
 
   fireEvent.change(valueInput, { target: { value: "claude-sonnet-4-20250514" } });
@@ -260,6 +260,88 @@ test("preserves maxEffort across saves in Settings → Subagents → Models & Sc
     maxEffort: "medium",
     modelScope: { mode: "all", strict: true },
   });
+});
+
+test("counts only approved custom agent overrides in the role summary", async () => {
+  mount({
+    subagentModels: {
+      customAgents: {
+        "security-auditor": { model: "anthropic/claude-haiku-4", locked: true },
+        "unapproved-agent": { model: "openai/gpt-4.1-mini" },
+        "revoked-agent": { effort: "high" },
+      },
+    },
+  });
+  await screen.findByText("security-auditor");
+
+  const rolesDetails = screen.getByText("Role and agent overrides").closest("details");
+  assert.ok(rolesDetails);
+  assert.equal(rolesDetails.open, true);
+  screen.getByText("1 override · 1 locked");
+  assert.equal(screen.queryByText("unapproved-agent"), null);
+  assert.equal(screen.queryByText("revoked-agent"), null);
+});
+
+test("auto-expands Advanced when verification is off, auto-resume is off, or response aliases exist", async () => {
+  mount({ subagentModels: { verifyResponseModel: false } });
+  await screen.findByText("security-auditor");
+  let advancedDetails = screen.getByText("Advanced").closest("details");
+  assert.ok(advancedDetails);
+  assert.equal(advancedDetails.open, true);
+  screen.getByText(/Verification off/u);
+
+  cleanup();
+  mount({ subagentModels: { autoResumeOnReopen: false } });
+  await screen.findByText("security-auditor");
+  advancedDetails = screen.getByText("Advanced").closest("details");
+  assert.ok(advancedDetails);
+  assert.equal(advancedDetails.open, true);
+  screen.getByText(/Auto-resume off/u);
+
+  cleanup();
+  mount({
+    subagentModels: {
+      modelResponseAliases: { "anthropic/claude-sonnet-4": ["claude-sonnet-4-20250514"] },
+    },
+  });
+  await screen.findByText("security-auditor");
+  advancedDetails = screen.getByText("Advanced").closest("details");
+  assert.ok(advancedDetails);
+  assert.equal(advancedDetails.open, true);
+  screen.getByText(/1 alias rule/u);
+  screen.getByText("anthropic/claude-sonnet-4 → claude-sonnet-4-20250514");
+});
+
+test("surfaces inline pattern and alias errors in their disclosure summaries when collapsed", async () => {
+  mount();
+  await screen.findByText("security-auditor");
+
+  fireEvent.click(screen.getByText("Allowed models"));
+  fireEvent.click(screen.getByRole("radio", { name: "Only matching patterns" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Add pattern" }));
+  screen.getByText("Enter a pattern such as anthropic/claude-*, inherit, or slider.");
+  let details = screen.getByText("Allowed models").closest("details");
+  assert.ok(details);
+  fireEvent.click(screen.getByText("Allowed models"));
+  assert.equal(details.open, false);
+  assert.match(
+    details.querySelector("summary")?.textContent ?? "",
+    /Enter a pattern such as anthropic\/claude-\*, inherit, or slider\./u,
+  );
+
+  fireEvent.click(screen.getByText("Advanced"));
+  const keyInput = await screen.findByLabelText("Requested provider/model");
+  fireEvent.change(keyInput, { target: { value: "bad-key" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add alias" }));
+  screen.getByText("Use provider/model for the requested model key (for example openai/gpt-5).");
+  details = screen.getByText("Advanced").closest("details");
+  assert.ok(details);
+  fireEvent.click(screen.getByText("Advanced"));
+  assert.equal(details.open, false);
+  assert.match(
+    details.querySelector("summary")?.textContent ?? "",
+    /Use provider\/model for the requested model key/u,
+  );
 });
 
 test("Auto-resume interrupted workflows on reopen defaults on and persists false when toggled off (Slice D3)", async () => {

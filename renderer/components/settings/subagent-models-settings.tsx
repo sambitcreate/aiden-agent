@@ -485,13 +485,13 @@ export function SubagentModelsSettings(): React.ReactElement {
       if (cleaned) overrides += 1;
       if (cleaned?.locked) locked += 1;
     }
-    for (const entry of Object.values(current.customAgents ?? {})) {
-      const cleaned = cleanOverride(entry);
+    for (const agent of approvedCustomAgents) {
+      const cleaned = cleanOverride(current.customAgents?.[agent.name]);
       if (cleaned) overrides += 1;
       if (cleaned?.locked) locked += 1;
     }
     return { overrides, locked };
-  }, [current.roles, current.customAgents]);
+  }, [approvedCustomAgents, current.roles, current.customAgents]);
 
   const rolesSummary = React.useMemo(() => {
     if (roleOverrideStats.overrides === 0) return "Using defaults";
@@ -511,10 +511,12 @@ export function SubagentModelsSettings(): React.ReactElement {
           ]
         : ["All connected models"];
     if (scope.strict === true) parts.push("Strict mode");
+    if (patternError) parts.unshift(patternError);
     return parts.join(" · ");
-  }, [scope.mode, scope.strict, scopePatterns.length]);
+  }, [patternError, scope.mode, scope.strict, scopePatterns.length]);
 
   const advancedSummary = [
+    aliasError,
     verifyEnabled ? "Verification on" : "Verification off",
     autoResumeEnabled ? "Auto-resume on" : "Auto-resume off",
     aliases.length > 0
@@ -607,15 +609,16 @@ export function SubagentModelsSettings(): React.ReactElement {
         title="Role and agent overrides"
         summary={rolesSummary}
         defaultOpen={roleOverrideStats.overrides > 0}
+        description={
+          <>
+            <span>Override the model, effort, or lock for built-in roles and custom agents.</span>
+            <InfoHint topic="model lock">
+              Lock prevents the parent chat from overriding a role’s configured model. Subagents
+              always run with the locked choice.
+            </InfoHint>
+          </>
+        }
       >
-        <div className="flex items-center gap-1.5 px-4 pt-3 text-small text-secondary">
-          <span>Override the model, effort, or lock for built-in roles and custom agents.</span>
-          <InfoHint topic="model lock">
-            Lock prevents the parent chat from overriding a role’s configured model. Subagents
-            always run with the locked choice.
-          </InfoHint>
-        </div>
-
         {BUILTIN_ROLES.map((role) => {
           const override = current.roles?.[role.id];
           const selectedModel = override?.model ?? MODEL_USE_DEFAULT;
@@ -780,15 +783,16 @@ export function SubagentModelsSettings(): React.ReactElement {
         title="Allowed models"
         summary={allowedModelsSummary}
         defaultOpen={scope.mode === "selected" || scope.strict === true}
+        description={
+          <>
+            <span>Choose which connected models subagents are allowed to use.</span>
+            <InfoHint topic="allowed model patterns">
+              Use * wildcards like anthropic/claude-* to match provider/model IDs. Add inherit for
+              the chat’s model or slider for the model slider.
+            </InfoHint>
+          </>
+        }
       >
-        <div className="flex items-center gap-1.5 px-4 pt-3 text-small text-secondary">
-          <span>Choose which connected models subagents are allowed to use.</span>
-          <InfoHint topic="allowed model patterns">
-            Use * wildcards like anthropic/claude-* to match provider/model IDs. Add inherit for the
-            chat’s model or slider for the model slider.
-          </InfoHint>
-        </div>
-
         <RadioGroup
           orientation="vertical"
           aria-label="Allowed subagent models"
