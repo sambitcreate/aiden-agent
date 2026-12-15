@@ -16,6 +16,16 @@ val aidenVersionCode = run {
     major * 1_000_000 + minor * 1_000 + patch
 }
 
+// Kotlin compiler warnings fail the build by default in CI and release. Pass
+// -PaidenAllWarningsAsErrors=false only to work around an upstream toolchain
+// warning until it is fixed; the CI policy guard pins this default.
+val aidenAllWarningsAsErrors = (findProperty("aidenAllWarningsAsErrors") as String?)
+    ?.let { raw ->
+        raw.toBooleanStrictOrNull()
+            ?: error("aidenAllWarningsAsErrors must be true or false, got '$raw'")
+    }
+    ?: true
+
 android {
     namespace = "sbtbiswas.AidenOnTheGo"
     compileSdk = 36
@@ -71,8 +81,9 @@ android {
       abortOnError = true
       warningsAsErrors = true
       checkDependencies = true
-      // Keep environment-dependent SDK and remote dependency version checks informational
-      // so offline and CI builds stay deterministic across runner images.
+      // Keep only environment-dependent SDK and remote dependency version checks informational
+      // so offline and CI builds stay deterministic across runner images. The CI policy guard
+      // pins this exact set and rejects baselines, `disable`, and `lintConfig` overrides.
       informational += setOf(
         "AndroidGradlePluginVersion",
         "GradleDependency",
@@ -85,7 +96,7 @@ android {
 kotlin {
     jvmToolchain(21)
     compilerOptions {
-        allWarningsAsErrors.set(true)
+        allWarningsAsErrors.set(aidenAllWarningsAsErrors)
     }
 }
 
