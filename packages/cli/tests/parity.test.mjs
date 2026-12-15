@@ -17,6 +17,7 @@ import {
   closeSync,
   ftruncateSync,
   symlinkSync,
+  realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -45,7 +46,7 @@ function extension(extension) {
   return { events, tools };
 }
 
-test("atomic stores serialize mutations, protect credentials, and reject cross-process contention/corruption", async (t) => {
+test("atomic stores serialize mutations, protect credentials, wait for a same-process holder, and refuse corruption", async (t) => {
   const dir = temporary(t),
     file = join(dir, "store.json"),
     store = new api.JsonStore(file, []);
@@ -58,18 +59,46 @@ test("atomic stores serialize mutations, protect credentials, and reject cross-p
   );
   assert.equal((await store.load()).length, 10);
   assert.equal(statSync(file).mode & 0o777, 0o600);
+  // A same-process holder makes an async store wait, never claim "another process".
   const release = api.acquireLease(file);
-  await assert.rejects(
-    new api.JsonStore(file, []).update(() => {}),
-    /Another Aiden process/,
-  );
+  const waiting = new api.JsonStore(file, []).update((draft) => {
+    draft.push("after");
+  });
+  let settled = false;
+  void waiting.finally(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(settled, false, "the store waits for the in-process lease");
   release();
+  await waiting;
+  assert.equal((await store.load()).at(-1), "after");
   writeFileSync(file, "broken");
   await assert.rejects(
     store.update(() => {}),
     /Cannot read/,
   );
+  // A save must not silently replace a file nobody can parse.
+  await assert.rejects(store.save([]), /Cannot read/);
   assert.equal(readFileSync(file, "utf8"), "broken");
+});
+
+test("two JsonStores on one file serialize same-process writes instead of failing or losing entries", async (t) => {
+  const file = join(temporary(t), "shared-store.json");
+  const left = new api.JsonStore(file, []);
+  const right = new api.JsonStore(file, []);
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      (i % 2 === 0 ? left : right).update((draft) => {
+        draft.push(i);
+      }),
+    ),
+  );
+  const saved = await left.load();
+  assert.deepEqual(
+    [...saved].sort((a, b) => a - b),
+    Array.from({ length: 20 }, (_, i) => i),
+  );
 });
 
 test("a stale CLI lease cannot be reclaimed by two processes", async (t) => {
@@ -176,21 +205,30 @@ test("acquireLeaseAsync enforces cross-process and same-process exclusivity and 
   mkdirSync(lock);
   api.atomicJson(join(lock, "owner.json"), { pid: process.pid, startedAt: 1 });
   await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+  // A refused acquisition must not have rewritten or removed the live owner.
+  assert.deepEqual(JSON.parse(readFileSync(join(lock, "owner.json"), "utf8")), {
+    pid: process.pid,
+    startedAt: 1,
+  });
   api.atomicJson(join(lock, "owner.json"), {
     protocol: "flock-v1",
     pid: process.pid,
     startedAt: 1,
   });
   const release = await api.acquireLeaseAsync(file);
+  try {
+    assert.equal(statSync(api.leaseGuardPath(file)).mode & 0o777, 0o600);
+    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
+  } finally {
+    await release();
+  }
+  // A real child process holds the guard: both variants report contention.
   const child = spawn(
     process.execPath,
     [join(pkg, "tests", "fixtures", "lease-child.mjs"), "plain", file, "", "", result],
     { stdio: "ignore" },
   );
   try {
-    assert.equal(statSync(api.leaseGuardPath(file)).mode & 0o777, 0o600);
-    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
-    await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
     const deadline = Date.now() + 20_000;
     let outcome = "";
     while (!outcome) {
@@ -199,9 +237,10 @@ test("acquireLeaseAsync enforces cross-process and same-process exclusivity and 
         throw new Error("The competing process did not finish acquisition");
       if (!outcome) await new Promise((resolveWait) => setTimeout(resolveWait, 10));
     }
-    assert.match(outcome, /^contended:/);
+    assert.match(outcome, /^owned:/);
+    await assert.rejects(api.acquireLeaseAsync(file), /Another Aiden process owns/);
+    assert.throws(() => api.acquireLease(file), /Another Aiden process owns/);
   } finally {
-    await release();
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");
       child.kill("SIGKILL");
@@ -211,6 +250,110 @@ test("acquireLeaseAsync enforces cross-process and same-process exclusivity and 
   const reacquired = await api.acquireLeaseAsync(file);
   await reacquired();
 });
+
+test("a same-process async lease waits for its holder instead of reporting another process", async (t) => {
+  const file = join(temporary(t), "in-process.json");
+  const first = await api.acquireLeaseAsync(file);
+  let secondAcquired = false;
+  const second = api.acquireLeaseAsync(file).then(async (release) => {
+    secondAcquired = true;
+    await release();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(secondAcquired, false, "the second lease waits while the first is held");
+  await first();
+  await second;
+  assert.equal(secondAcquired, true);
+});
+
+test("acquireLeaseAsync removes a partial lock and frees its guard when owner metadata cannot be written", async (t) => {
+  const dir = temporary(t),
+    file = join(dir, "rollback.json"),
+    lock = `${file}.lock`;
+  const nodeFsPromises = createRequire(import.meta.url)("node:fs/promises");
+  const { open: originalOpen } = nodeFsPromises;
+  t.after(() => {
+    nodeFsPromises.open = originalOpen;
+    syncBuiltinESMExports();
+  });
+  nodeFsPromises.open = async (target, flags, ...rest) => {
+    if (String(target).startsWith(join(lock, ".owner.json")) && String(target).endsWith(".tmp"))
+      throw Object.assign(new Error("I/O error"), { code: "EIO" });
+    return originalOpen(target, flags, ...rest);
+  };
+  syncBuiltinESMExports();
+  await assert.rejects(api.acquireLeaseAsync(file), /I\/O error/);
+  assert.equal(existsSync(lock), false, "the partially published lock is removed");
+  nodeFsPromises.open = originalOpen;
+  syncBuiltinESMExports();
+  const release = await api.acquireLeaseAsync(file);
+  await release();
+});
+
+test(
+  "a hung lock helper is killed, reported once, and retries do not stack",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const dir = temporary(t),
+      file = join(dir, "hung-helper.json"),
+      helper = join(dir, "hung-helper.sh"),
+      grandchildFile = join(dir, "grandchild.pid");
+    writeFileSync(
+      helper,
+      '#!/bin/sh\nsleep 300 &\necho $! > "$AIDEN_TEST_GRANDCHILD_PID"\nexec sleep 300\n',
+      { mode: 0o755 },
+    );
+    const previous = process.env.AIDEN_TEST_GRANDCHILD_PID;
+    process.env.AIDEN_TEST_GRANDCHILD_PID = grandchildFile;
+    let killed = false;
+    const killGrandchild = () => {
+      if (killed) return;
+      killed = true;
+      try {
+        const pid = Number(readFileSync(grandchildFile, "utf8"));
+        if (Number.isSafeInteger(pid) && pid > 0) process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    };
+    t.after(() => {
+      killGrandchild();
+      if (previous === undefined) delete process.env.AIDEN_TEST_GRANDCHILD_PID;
+      else process.env.AIDEN_TEST_GRANDCHILD_PID = previous;
+    });
+
+    const began = Date.now();
+    await assert.rejects(
+      api.tryAcquireProcessLifetimeLockAsync(file, helper, 100),
+      /helper timed out after 100ms/,
+    );
+    assert.ok(Date.now() - began < 3_000, "the timeout does not wait for the child forever");
+    // The helper's background grandchild still holds the guard fd and stdio pipes,
+    // so an attempt made now must not spawn a second helper behind them.
+    const retryBegan = Date.now();
+    await assert.rejects(
+      api.tryAcquireProcessLifetimeLockAsync(file, helper, 100),
+      /previous lock helper has not exited yet/,
+    );
+    assert.ok(Date.now() - retryBegan < 1_000, "a retry does not spawn a second helper");
+
+    killGrandchild();
+    const helperPath = api.cliLeaseHelperPath();
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        const release = await api.tryAcquireProcessLifetimeLockAsync(file, helperPath, 5_000);
+        assert.ok(release, "the guard is free after the killed helper's grandchild exits");
+        await release();
+        break;
+      } catch (error) {
+        if (!/previous lock helper has not exited yet/.test(String(error)) || Date.now() > deadline)
+          throw error;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+  },
+);
 
 test("JsonStore writes compact JSON for machine ledgers and indented JSON for user configs", async (t) => {
   const dir = temporary(t);
@@ -255,16 +398,20 @@ test("accessForAsync and accessForWorkspaceAsync revalidate live disk grants and
   const folder = join(dir, "project");
   const moved = join(dir, "project-moved");
   mkdirSync(folder);
-  const id = api.workspaceId(folder);
-  await api.workspaceStore(dir).save([{ id, name: "project", folderPath: folder, access: "full" }]);
+  // Workspaces are stored by canonical path; `/var` is a symlink on macOS.
+  const folderPath = realpathSync(folder);
+  const id = api.workspaceId(folderPath);
+  const store = (access) =>
+    api.workspaceStore(dir).save([{ id, name: "project", folderPath, access }]);
+  await store("full");
   assert.equal(await api.accessForAsync(dir, folder), "full");
   assert.equal(await api.accessForWorkspaceAsync(dir, id), "full");
 
-  await api.workspaceStore(dir).save([{ id, name: "project", folderPath: folder, access: "none" }]);
+  await store("none");
   assert.equal(await api.accessForAsync(dir, folder), "none");
   assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
 
-  await api.workspaceStore(dir).save([{ id, name: "project", folderPath: folder, access: "full" }]);
+  await store("full");
   renameSync(folder, moved);
   assert.equal(await api.accessForAsync(dir, folder), "none");
   assert.equal(await api.accessForWorkspaceAsync(dir, id), "none");
@@ -5568,7 +5715,8 @@ test("MCP migration recovers a completed copy and refuses conflicting or invalid
 
 test("MCP reads stay available while another process owns the Aiden MCP lease", async (t) => {
   const dir = temporary(t),
-    destination = join(dir, "aiden-mcp.json");
+    destination = join(dir, "aiden-mcp.json"),
+    result = join(dir, "owner");
   const server = {
     id: "kept",
     name: "Kept",
@@ -5577,7 +5725,20 @@ test("MCP reads stay available while another process owns the Aiden MCP lease", 
     command: "example",
   };
   api.atomicJson(destination, [server]);
-  const release = api.acquireLease(destination);
+  // A real second process owns the lease; a same-process holder would be waited for.
+  const child = spawn(
+    process.execPath,
+    [join(pkg, "tests", "fixtures", "lease-child.mjs"), "plain", destination, "", "", result],
+    { stdio: "ignore" },
+  );
+  t.after(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  });
+  for (const deadline = Date.now() + 20_000; !existsSync(result); ) {
+    assert.ok(Date.now() < deadline, "the owner process took the lease");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.match(readFileSync(result, "utf8"), /^owned:/);
   try {
     // CLI startup and `aiden mcp list` both read without anything to migrate,
     // whether mcp.json is absent or holds native pi configuration.
@@ -5600,7 +5761,11 @@ test("MCP reads stay available while another process owns the Aiden MCP lease", 
     );
     assert.equal(existsSync(join(dir, "mcp.json")), true);
   } finally {
-    release();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
   }
   api.migrateAidenMcpConfig(dir, api.validateMcpServer);
   assert.equal(existsSync(join(dir, "mcp.json")), false);

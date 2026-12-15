@@ -237,20 +237,31 @@ export async function updateServerAnalyticsStateAsync(
   });
 }
 
-/** Runs `send` if consent holds. Releases the lock before awaiting any returned promise. */
+/**
+ * Runs `send` if consent holds. Releases the lock before awaiting any returned
+ * promise, and never turns a failed request into a delivered one: only a lock
+ * that could not be had sends nothing, while the request's own rejection
+ * reaches the transport so the SDK keeps the batch for a retry.
+ */
 async function admittedAsync<T>(
   agentDir: string,
   allowSend: SendGate,
   send: () => T,
 ): Promise<Awaited<T> | undefined> {
+  let started: { value: T } | undefined;
   try {
-    const started = await withConsentLockAsync(agentDir, SERVER_LOCK_WAIT_MS, () =>
-      allowSend() ? { value: send() } : undefined,
-    );
-    return started ? await started.value : undefined;
+    started = await withConsentLockAsync(agentDir, SERVER_LOCK_WAIT_MS, () => {
+      if (!allowSend()) return undefined;
+      const value = send();
+      // Releasing the lock awaits a close, so mark an immediately rejecting
+      // request as handled here; its rejection still reaches the transport.
+      void Promise.resolve(value).catch(() => undefined);
+      return { value };
+    });
   } catch {
     return undefined;
   }
+  return started ? await started.value : undefined;
 }
 
 export type ServerBlockReason = AnalyticsBlockReason | "ci";

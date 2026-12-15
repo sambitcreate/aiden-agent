@@ -299,6 +299,9 @@ export class JsonStore<T> {
       .then(async () => {
         const release = await acquireLeaseAsync(this.file);
         try {
+          // Read first so a damaged file is refused, not silently replaced:
+          // a save must not erase the evidence of an unreadable config.
+          await this.load();
           await atomicJsonAsync(this.file, value, { compact: this.compact });
         } finally {
           await release();

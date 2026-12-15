@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 const api = await import("../dist/parity-test-api.js");
 
@@ -411,7 +412,10 @@ test("turning it off from another process stops a running server at its next eve
     return server.transport;
   };
   const run = started(server);
-  await settle();
+  for (const deadline = Date.now() + 2_000; server.sent.length === 0; ) {
+    assert.ok(Date.now() < deadline, "the server reported its start");
+    await settle();
+  }
   assert.deepEqual(eventNames(server.sent), ["server_started"]);
   assert.equal(server.allowSend(), true);
 
@@ -568,12 +572,11 @@ test("a failing client leaves the server and the crash path as they were", async
     },
   });
   const run = started(h);
-  await settle();
-  assert.equal(
-    h.crashHost.listenerCount("uncaughtException"),
-    0,
-    "without waiting for the server to stop",
-  );
+  // Activation does async file work before it fails, so give the stop its turn.
+  for (const deadline = Date.now() + 2_000; h.crashHost.listenerCount("uncaughtException"); ) {
+    assert.ok(Date.now() < deadline, "without waiting for the server to stop");
+    await settle();
+  }
   await run.finish();
 });
 
@@ -1152,6 +1155,43 @@ test("a real crash keeps its exit code and message, and waits at most the flush 
       `${kind} waited ${reported.waited} ms`,
     );
   }
+});
+
+test("a rejected request is not reported as delivered and its batch is retried", async (t) => {
+  const requests = [];
+  const bodyText = (body) => {
+    if (typeof body === "string") return body;
+    try {
+      return gunzipSync(Buffer.from(body)).toString("utf8");
+    } catch {
+      return "";
+    }
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url: String(url), body: options.body });
+    if (requests.length === 1) throw new Error("network down");
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const h = harness(t, {
+    state: allowed,
+    createTransport: undefined,
+    buildConfig: { projectKey: KEY, channel: "release" },
+  });
+  const run = started(h);
+  // A failed send keeps its batch queued, so the SDK's own retry reaches the network again.
+  const deadline = Date.now() + 8_000;
+  while (requests.length < 2 && Date.now() < deadline) await settle();
+  assert.ok(
+    requests.length >= 2,
+    `a rejected send was marked delivered: ${requests.length} request(s)`,
+  );
+  assert.match(bodyText(requests[1].body), /server_started/u);
+  await run.finish();
 });
 
 test("updateServerAnalyticsStateAsync retries contended consent lock without blocking the event loop", async (t) => {
