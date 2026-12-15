@@ -1,4 +1,5 @@
 export * from "./state.ts";
+export { tryAcquireProcessLifetimeLockAsync } from "../../../main/services/process-lifetime-lock.ts";
 export * from "./server-analytics.ts";
 export { telemetryCommand } from "./telemetry.ts";
 export { reportAnalyticsEvent } from "../../../main/services/analytics/analytics-report.js";
@@ -27,7 +28,13 @@ export { resolveTailscaleBinary } from "../../../main/services/aiden-remote-tail
 export * from "./usage-ledger.ts";
 export * from "./extensions/artifacts.ts";
 export { PI_DEFAULT_MODEL_PER_PROVIDER } from "../../../main/services/pi-default-models.js";
-export { ModelRegistry, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+export {
+  ModelRegistry,
+  SessionManager,
+  SettingsManager,
+  getAgentDir as getPiAgentDir,
+} from "@earendil-works/pi-coding-agent";
+export { expandTildePath, getCliAgentDir } from "./agent-dir.ts";
 export { liveMessages, resolveRuntimeFromContext } from "./pi-bridge/model-runtime.ts";
 
 export {
@@ -371,3 +378,7 @@ export {
   createCliChatSessionInstructions,
 } from "./cli-agents-instructions.ts";
 export { compactWithoutMemoryFacts } from "./daemon-compaction-memory.ts";
+export { MemoryStore } from "../../../main/services/memory-store.js";
+export { sharedMemoryRoot } from "../../../main/services/memory-shared.js";
+export { createWorkspaceMemoryFacts } from "../../../main/services/workspace-memory-facts.js";
+export { workspaceScopeId } from "./extensions/memory-scope.ts";
