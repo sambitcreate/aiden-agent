@@ -155,7 +155,7 @@ test("the Routines tab lists a wake-up with its note and when, and Cancel remove
   await waitFor(() =>
     assert.deepEqual(
       callsTo(calls, "bots:routines:delete").map((call) => call.args),
-      [[{ botId: "bot-1", id: "wake-1" }]],
+      [[{ botId: "bot-1", id: "wake-1", expectedUpdatedAt: 1 }]],
     ),
   );
   await waitFor(() =>
@@ -195,7 +195,7 @@ test("a wake-up turned off before it fired can still be cancelled from the Routi
   await waitFor(() =>
     assert.deepEqual(
       callsTo(calls, "bots:routines:delete").map((call) => call.args),
-      [[{ botId: "bot-1", id: "wake-off" }]],
+      [[{ botId: "bot-1", id: "wake-off", expectedUpdatedAt: 1 }]],
     ),
   );
 });
