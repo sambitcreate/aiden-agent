@@ -983,6 +983,10 @@ function LoadedDesignCanvas({
         return;
       }
       void designAppApi.boardStart(chatId, appRoot).catch(() => {});
+      // Select every target now, not only through the pending focus effect: main's
+      // companion designCanvas:focus broadcast can race the reply and must never leave
+      // the previously selected Styles frame alone.
+      setSelection(new Set(targetIds));
       setPendingFocus({
         ids: targetIds,
         pageId: answer.pageId,
@@ -1244,15 +1248,16 @@ function LoadedDesignCanvas({
       if (fresh) {
         setPendingFocus((current) => {
           // Preserve local select:true when main's companion designCanvas:focus broadcast
-          // for the same frame set arrives in the same render batch (e.g. Focus cards).
+          // arrives for the same frames or a subset of them (e.g. Focus cards: main names
+          // only the newly placed frames while the local request also selects `already`).
           if (
             current?.select &&
             !request.select &&
-            current.ids.length === request.ids.length &&
-            current.ids.every((id) => request.ids.includes(id))
+            request.ids.every((id) => current.ids.includes(id))
           ) {
             return {
               ...request,
+              ids: current.ids,
               select: true,
               ...(current.keepFocus ? { keepFocus: true } : {}),
               ...(current.own ? { own: true } : {}),
