@@ -291,9 +291,9 @@ test("a Mac paired by setup code finds, follows and controls another Mac's work,
   const registry = registryFor(host);
   const timers = new FakeTimers(1_000_000);
   const ipc = rendererIpc();
-  let manager: PeerHostManager | undefined;
+  const managerRef: { current?: PeerHostManager } = {};
   t.after(async () => {
-    manager?.close();
+    managerRef.current?.close();
     studio.close();
     await host.close();
   });
@@ -305,13 +305,14 @@ test("a Mac paired by setup code finds, follows and controls another Mac's work,
   });
   assert.equal(paired.id, host.instanceId);
 
-  manager = new PeerHostManager({
+  const manager = new PeerHostManager({
     registry,
     broadcast: ipc.broadcast,
     now: () => timers.now,
     random: () => 0.5,
     timers,
   });
+  managerRef.current = manager;
   const { transport } = ipc.attach(manager);
   const supervisor = manager;
   const status = (): PeerHostStatus["state"] | undefined =>

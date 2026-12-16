@@ -1,5 +1,3 @@
-/* global Buffer */
-
 import { createServer } from "node:http";
 
 export const SUBAGENT_PACKAGED_SOAK_SCHEMA_VERSION = 1;
