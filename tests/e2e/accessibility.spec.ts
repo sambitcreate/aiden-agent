@@ -276,25 +276,26 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
     }
   });
 
-  await test.step("settings: Providers and Appearance", async () => {
+  await test.step("settings: Models & Providers and Preferences", async () => {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const navigation = page.getByRole("navigation", { name: "Settings" });
-    await navigation.getByRole("button", { name: "Providers", exact: true }).click();
+    await navigation.getByRole("button", { name: "Models & Providers", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Your connections" })).toBeVisible();
     problems.push(...(await auditAccessibility(page, { surface: "settings providers" })));
     await expect(navigation).toMatchAriaSnapshot(`
       - navigation "Settings":
-        - button "Providers"
-        - button "Appearance"
+        - button "Models & Providers"
+        - button "Preferences"
     `);
     await expect(page.getByRole("main")).toMatchAriaSnapshot(`
       - main:
-        - heading "Providers" [level=1]
-        - heading "Your connections" [level=2]
-        - button "Connect another AI"
+        - heading "Models & Providers" [level=1]
+        - tabpanel "Providers":
+          - heading "Your connections" [level=2]
+          - button "Connect another AI"
     `);
 
-    await navigation.getByRole("button", { name: "Appearance", exact: true }).click();
+    await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
     await expect(page.getByRole("radiogroup", { name: "Themes", exact: true })).toBeVisible();
     problems.push(...(await auditAccessibility(page, { surface: "settings appearance" })));
     await expect(page.getByRole("region", { name: "Theme" })).toMatchAriaSnapshot(`
@@ -311,7 +312,8 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
 
   await test.step("settings: Agent Slider editor at narrow and wide widths", async () => {
     const navigation = page.getByRole("navigation", { name: "Settings" });
-    await navigation.getByRole("button", { name: "Agent Slider", exact: true }).click();
+    await navigation.getByRole("button", { name: "Models & Providers", exact: true }).click();
+    await page.getByRole("tab", { name: "Agent Slider", exact: true }).click();
     for (const [label, width, height] of [
       ["wide", 1280, 800],
       ["narrow", 600, 720],
@@ -331,27 +333,28 @@ test("core surfaces pass the WCAG A/AA axe gate and keep their accessible struct
       // Onboarding seeded Fast / Balanced (the connected model, home) / Smart.
       await expect(page.getByRole("main")).toMatchAriaSnapshot(`
         - main:
-          - heading "Agent Slider" [level=1]
-          - heading "Preview" [level=2]
-          - button "Templates"
-          - slider "Agent Slider"
-          - heading "Stops" [level=2]
-          - radiogroup "Home stop":
-            - list "Slider stops, left to right":
-              - listitem:
-                - 'radio "Home stop: Fast"'
-                - textbox "Name of stop 1"
-                - button "Move Fast up"
-                - button "Move Fast down"
-                - button "Remove Fast"
-                - button "Choose a model for Fast"
-              - listitem:
-                - 'radio "Home stop: Balanced" [checked]'
-                - textbox "Name of stop 2"
-              - listitem:
-                - 'radio "Home stop: Smart"'
-                - textbox "Name of stop 3"
-          - button "Add stop"
+          - heading "Models & Providers" [level=1]
+          - tabpanel "Agent Slider":
+            - heading "Preview" [level=2]
+            - button "Templates"
+            - slider "Agent Slider"
+            - heading "Stops" [level=2]
+            - radiogroup "Home stop":
+              - list "Slider stops, left to right":
+                - listitem:
+                  - 'radio "Home stop: Fast"'
+                  - textbox "Name of stop 1"
+                  - button "Move Fast up"
+                  - button "Move Fast down"
+                  - button "Remove Fast"
+                  - button "Choose a model for Fast"
+                - listitem:
+                  - 'radio "Home stop: Balanced" [checked]'
+                  - textbox "Name of stop 2"
+                - listitem:
+                  - 'radio "Home stop: Smart"'
+                  - textbox "Name of stop 3"
+            - button "Add stop"
       `);
     }
   });

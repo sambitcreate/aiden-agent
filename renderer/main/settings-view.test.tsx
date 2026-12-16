@@ -1,7 +1,7 @@
 import "./bots/test-dom";
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
+import * as React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   createMemoryHistory,
@@ -14,6 +14,7 @@ import {
 } from "@tanstack/react-router";
 import {
   availableSettingsPages,
+  matchingSettingsSections,
   pageFor,
   parseSettingsSearch,
   resolveSettingsSection,
@@ -22,16 +23,7 @@ import {
   type SettingsCapabilities,
   type SettingsSection,
 } from "../lib/settings-section";
-
-registerHooks({
-  resolve(specifier, context, next) {
-    if (specifier.endsWith(".css"))
-      return { url: "data:text/javascript,export%20default%20%7B%7D", shortCircuit: true };
-    return next(specifier, context);
-  },
-});
-
-const { SettingsSidebar } = await import("./settings-view");
+import { SettingsSidebar } from "../components/settings/settings-sidebar";
 
 afterEach(cleanup);
 
@@ -39,6 +31,16 @@ const FULL_CAPABILITIES: SettingsCapabilities = {
   computerUse: true,
   devices: true,
   botComputers: true,
+  hooks: true,
+  mcpServer: true,
+  geminiLive: true,
+  bots: true,
+};
+
+const LINUX_CAPABILITIES: SettingsCapabilities = {
+  computerUse: false,
+  devices: false,
+  botComputers: false,
   hooks: true,
   mcpServer: true,
   geminiLive: true,
@@ -54,7 +56,10 @@ const TEST_DESCRIPTIONS = Object.fromEntries(
   ]),
 ) as Record<SettingsSection, string>;
 
-async function mountSettingsSidebar(initialSection: SettingsSection = "providers") {
+async function mountSettingsSidebar(
+  initialSection: SettingsSection = "providers",
+  capabilities: SettingsCapabilities = FULL_CAPABILITIES,
+) {
   const history = createMemoryHistory({
     initialEntries: ["/", `/settings?section=${initialSection}`],
   });
@@ -71,17 +76,25 @@ async function mountSettingsSidebar(initialSection: SettingsSection = "providers
     validateSearch: parseSettingsSearch,
     component: function SettingsSidebarRoute() {
       const navigate = useNavigate();
+      const [search, setSearch] = React.useState("");
       const { section: requested } = settingsRoute.useSearch();
-      const section = resolveSettingsSection(requested, FULL_CAPABILITIES);
-      const pages = availableSettingsPages(FULL_CAPABILITIES);
+      const section = resolveSettingsSection(requested, capabilities);
+      const pages = availableSettingsPages(capabilities);
       const activePage = pages.find((page) => page.id === pageFor(section).id)!;
+      const query = search.trim().toLocaleLowerCase();
+      const rows = pages.flatMap((page) => {
+        const targets = matchingSettingsSections(page, query, (item) => TEST_DESCRIPTIONS[item]);
+        return targets.length > 0 ? [{ page, target: targets[0]!, targets }] : [];
+      });
       return (
         <SettingsSidebar
-          pages={pages}
-          activePage={activePage}
-          section={section}
-          descriptions={TEST_DESCRIPTIONS}
-          onOpen={(next) => void navigate({ ...settingsLocation(next), replace: true })}
+          search={search}
+          onSearchChange={setSearch}
+          rows={rows}
+          activePageId={activePage.id}
+          activeSection={section}
+          onSelect={(next) => void navigate({ ...settingsLocation(next), replace: true })}
+          onCompactSelect={() => {}}
           onBack={() => history.back()}
         />
       );
@@ -106,17 +119,17 @@ function searchOptions(): HTMLElement[] {
   return screen.getAllByRole("option");
 }
 
-test("browse mode shows all 21 settings pages without listbox semantics or nested rows", async () => {
+test("browse mode shows all 11 settings pages without listbox semantics or nested rows", async () => {
   const { searchInput } = await mountSettingsSidebar("providers");
 
   assert.equal(searchInput.getAttribute("role"), null);
   assert.equal(screen.queryByRole("listbox"), null);
   const nav = screen.getByRole("navigation", { name: "Settings" });
   const buttons = nav.querySelectorAll("button");
-  assert.equal(buttons.length, 21);
+  assert.equal(buttons.length, 11);
 });
 
-test("searching 'open links' surfaces Links under Appearance and Enter opens it with replace navigation", async () => {
+test("searching 'open links' surfaces Links under Preferences and Enter opens it with replace navigation", async () => {
   const { router, history, searchInput } = await mountSettingsSidebar("providers");
   const initialHistoryLength = history.length;
 
@@ -150,7 +163,7 @@ test("searching 'open links' surfaces Links under Appearance and Enter opens it 
   );
 });
 
-test("searching 'bot' surfaces Bot bubbles, General, and Computers under Bots with MatchText highlights and arrow-key navigation", async () => {
+test("searching 'bot' surfaces Bots, Bot computers, and Bot bubbles under Devices & Bots with MatchText highlights and arrow-key navigation", async () => {
   const { router, history, searchInput } = await mountSettingsSidebar("providers");
   const initialHistoryLength = history.length;
 
@@ -158,56 +171,56 @@ test("searching 'bot' surfaces Bot bubbles, General, and Computers under Bots wi
 
   const options = searchOptions();
   const labels = options.map((option) => option.textContent ?? "");
+  assert.ok(labels.some((text) => /^Bots.*Tab$/u.test(text)));
+  assert.ok(labels.some((text) => /Bot computers.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Bot bubbles.*Section/u.test(text)));
-  assert.ok(labels.some((text) => /General.*Tab/u.test(text)));
-  assert.ok(labels.some((text) => /Computers.*Tab/u.test(text)));
 
   // Matched substrings are highlighted with <mark> inside the listbox.
   const marks = [...screen.getByRole("listbox").querySelectorAll("mark")].map(
     (mark) => mark.textContent,
   );
-  assert.ok(marks.length >= 2);
+  assert.ok(marks.length >= 3);
   assert.ok(marks.every((text) => text?.toLocaleLowerCase() === "bot"));
 
   // Live region announces the total count of matching settings.
   const liveRegion = document.querySelector('[role="status"][aria-live="polite"]');
   assert.equal(liveRegion?.textContent, `${options.length} matching settings`);
 
-  // Step down to Bot bubbles and open it with Enter.
-  const botBubblesIndex = labels.findIndex((text) => /Bot bubbles/u.test(text));
-  assert.ok(botBubblesIndex >= 0);
-  for (let step = 0; step < botBubblesIndex; step += 1) {
+  // Step down to Bots tab and open it with Enter.
+  const botsIndex = labels.findIndex((text) => /^Bots.*Tab$/u.test(text));
+  assert.ok(botsIndex >= 0);
+  for (let step = 0; step < botsIndex; step += 1) {
     fireEvent.keyDown(searchInput, { key: "ArrowDown" });
   }
-  assert.equal(options[botBubblesIndex].getAttribute("aria-selected"), "true");
-  assert.equal(searchInput.getAttribute("aria-activedescendant"), options[botBubblesIndex].id);
+  assert.equal(options[botsIndex].getAttribute("aria-selected"), "true");
+  assert.equal(searchInput.getAttribute("aria-activedescendant"), options[botsIndex].id);
 
-  fireEvent.keyDown(searchInput, { key: "Enter" });
-  await waitFor(() => {
-    assert.equal(router.state.location.search.section, "botBubbles");
-  });
-  assert.equal(typeof router.state.location.state.aidenSettingsAnchor, "number");
-  assert.equal(history.length, initialHistoryLength);
-
-  // Step down to General and open it with Enter.
-  const botsGeneralIndex = labels.findIndex((text) => /General.*Tab/u.test(text));
-  assert.equal(botsGeneralIndex, botBubblesIndex + 1);
-  fireEvent.keyDown(searchInput, { key: "ArrowDown" });
-  assert.equal(options[botsGeneralIndex].getAttribute("aria-selected"), "true");
   fireEvent.keyDown(searchInput, { key: "Enter" });
   await waitFor(() => {
     assert.equal(router.state.location.search.section, "bots");
   });
+  assert.equal(history.length, initialHistoryLength);
 
-  // Step down once more to Computers and open it with Enter.
-  const botComputersIndex = labels.findIndex((text) => /Computers.*Tab/u.test(text));
-  assert.equal(botComputersIndex, botsGeneralIndex + 1);
+  // Step down to Bot computers and open it with Enter.
+  const botComputersIndex = labels.findIndex((text) => /Bot computers.*Tab/u.test(text));
+  assert.equal(botComputersIndex, botsIndex + 1);
   fireEvent.keyDown(searchInput, { key: "ArrowDown" });
   assert.equal(options[botComputersIndex].getAttribute("aria-selected"), "true");
   fireEvent.keyDown(searchInput, { key: "Enter" });
   await waitFor(() => {
     assert.equal(router.state.location.search.section, "botComputers");
   });
+
+  // Step down once more to Bot bubbles anchor and open it with Enter.
+  const botBubblesIndex = labels.findIndex((text) => /Bot bubbles.*Section/u.test(text));
+  assert.equal(botBubblesIndex, botComputersIndex + 1);
+  fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+  assert.equal(options[botBubblesIndex].getAttribute("aria-selected"), "true");
+  fireEvent.keyDown(searchInput, { key: "Enter" });
+  await waitFor(() => {
+    assert.equal(router.state.location.search.section, "botBubbles");
+  });
+  assert.equal(typeof router.state.location.state.aidenSettingsAnchor, "number");
 
   // End jumps to the last match, Home jumps back to the first, ArrowUp wraps to the last.
   fireEvent.keyDown(searchInput, { key: "End" });
@@ -218,17 +231,17 @@ test("searching 'bot' surfaces Bot bubbles, General, and Computers under Bots wi
   assert.equal(options[options.length - 1].getAttribute("aria-selected"), "true");
 });
 
-test("searching 'connect' disambiguates Connectors and Connections with matching tabs", async () => {
+test("searching 'connect' disambiguates Skills & Connectors and Connections with matching tabs", async () => {
   const { router, searchInput } = await mountSettingsSidebar("providers");
 
   fireEvent.change(searchInput, { target: { value: "connect" } });
 
   const listbox = screen.getByRole("listbox");
-  assert.ok(listbox.textContent?.includes("MCP tools & integrations"));
+  assert.ok(listbox.textContent?.includes("Skills, MCP connectors & hooks"));
   assert.ok(listbox.textContent?.includes("Paired devices & local apps"));
 
   const labels = searchOptions().map((option) => option.textContent ?? "");
-  assert.ok(labels.some((text) => text.includes("Connectors")));
+  assert.ok(labels.some((text) => /Connectors.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Control this device.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Control other devices.*Tab/u.test(text)));
   assert.ok(labels.some((text) => /Apps using Aiden.*Tab/u.test(text)));
@@ -241,6 +254,25 @@ test("searching 'connect' disambiguates Connectors and Connections with matching
   fireEvent.click(otherAppsOption);
   await waitFor(() => {
     assert.equal(router.state.location.search.section, "otherApps");
+  });
+});
+
+test("on Linux where Devices & Bots collapses to Bots, searching 'message each other' keeps Bots clickable as a button and surfaces Bot messaging", async () => {
+  const { router, searchInput } = await mountSettingsSidebar("providers", LINUX_CAPABILITIES);
+
+  fireEvent.change(searchInput, { target: { value: "message each other" } });
+
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const botsButton = nav.querySelector('button:not([role="option"])');
+  assert.equal(botsButton?.textContent, "Bots");
+
+  const options = searchOptions();
+  assert.equal(options.length, 1);
+  assert.match(options[0].textContent ?? "", /Bot messaging.*Section/u);
+
+  fireEvent.click(botsButton!);
+  await waitFor(() => {
+    assert.equal(router.state.location.search.section, "bots");
   });
 });
 
