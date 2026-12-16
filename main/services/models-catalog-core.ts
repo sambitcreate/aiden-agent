@@ -16,8 +16,8 @@ interface RawModel {
   release_date?: string;
   last_updated?: string;
   modalities?: { input?: string[]; output?: string[] };
-  limit?: { context?: number; output?: number };
-  /** Unvalidated by the catalog parser; normalized by `modelsDevCost`. */
+  limit?: { context?: number; input?: number; output?: number };
+  /** Tier structure validated when present; base prices normalized by `modelsDevCost`. */
   cost?: unknown;
   canonical_model_id?: unknown;
 }
@@ -62,6 +62,10 @@ export const MAX_MODELS_DEV_PROVIDERS = 1_024;
 export const MAX_MODELS_DEV_MODELS = 100_000;
 export const MAX_MODELS_DEV_ID_LENGTH = 512;
 export const MAX_MODELS_DEV_NUMERIC_VALUE = 1_000_000_000;
+
+export const CLAUDE_WORKING_CONTEXT_CAP = 384_000;
+export const OPENAI_SOL_TERRA_WORKING_CONTEXT_CAP = 500_000;
+export const OPENAI_DEFAULT_WORKING_CONTEXT_CAP = 272_000;
 
 export const CONSERVATIVE_RUNTIME_LIMITS: RuntimeModelLimits = {
   contextWindow: 128_000,
@@ -165,7 +169,35 @@ function validateRawModel(value: unknown, providerId: string, modelId: string): 
     throw new Error(`Bundled model catalog ${providerId}/${modelId}.limit must be an object.`);
   }
   assertOptionalLimit(limit?.context, `${providerId}/${modelId}.limit.context`);
+  assertOptionalLimit(limit?.input, `${providerId}/${modelId}.limit.input`);
   assertOptionalLimit(limit?.output, `${providerId}/${modelId}.limit.output`);
+
+  const cost = rawRecord(model.cost);
+  if (cost && cost.tiers !== undefined) {
+    if (!Array.isArray(cost.tiers)) {
+      throw new Error(
+        `Bundled model catalog ${providerId}/${modelId}.cost.tiers must be an array.`,
+      );
+    }
+    for (let index = 0; index < cost.tiers.length; index += 1) {
+      const entry = rawRecord(cost.tiers[index]);
+      const prefix = `${providerId}/${modelId}.cost.tiers[${index}]`;
+      if (!entry) {
+        throw new Error(`Bundled model catalog ${prefix} must be an object.`);
+      }
+      const tier = rawRecord(entry.tier);
+      if (!tier || typeof tier.type !== "string" || tier.type.length === 0) {
+        throw new Error(`Bundled model catalog ${prefix}.tier must have a non-empty type.`);
+      }
+      if (typeof tier.size !== "number") {
+        throw new Error(`Bundled model catalog ${prefix}.tier.size must be a non-negative number.`);
+      }
+      assertOptionalLimit(tier.size, `${prefix}.tier.size`);
+      for (const [source] of MODELS_DEV_COST_FIELDS) {
+        assertOptionalLimit(entry[source], `${prefix}.${source}`);
+      }
+    }
+  }
 }
 
 /** Validate the static models.dev catalog assembled by release tooling. */
@@ -335,7 +367,8 @@ function modelsDevInfo(catalog: ModelCatalog, providerId: string, modelId: strin
       : /^reranking model\b/iu.test(description)
         ? "reranker"
         : mediaOutputType;
-  // Display-only pricing and identity; runtime limits never read these fields.
+  // Display-only pricing and identity on ModelInfo; runtime limits only inspect
+  // `cost.tiers` for metered GPT context-tier caps.
   const cost = modelsDevCost(raw.cost);
   const canonicalModelId = modelsDevCanonicalId(raw.canonical_model_id);
   return {
@@ -382,6 +415,96 @@ function supportsImage(input: readonly string[] | undefined): boolean | undefine
   return input === undefined ? undefined : input.includes("image");
 }
 
+function bundledInputContextWindow(limit: RawModel["limit"]): number | undefined {
+  const context = positiveInteger(limit?.context);
+  const input = positiveInteger(limit?.input);
+  if (context !== undefined && input !== undefined) return Math.min(input, context);
+  return input ?? context;
+}
+
+function isClaudeModel(modelId: string, bundled: RawModel | null): boolean {
+  const leaf = modelIdLeaf(modelId);
+  const family = bundled?.family?.trim().toLowerCase();
+  return (
+    leaf.startsWith("claude-") || /\.claude-/u.test(leaf) || (family?.startsWith("claude") ?? false)
+  );
+}
+
+function isGptModel(modelId: string, bundled: RawModel | null): boolean {
+  const leaf = modelIdLeaf(modelId);
+  const family = bundled?.family?.trim().toLowerCase();
+  return leaf.startsWith("gpt-") || (family?.startsWith("gpt") ?? false);
+}
+
+function parseGptVersion(leaf: string): { major: number; minor: number } | undefined {
+  const match = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/u.exec(leaf);
+  if (!match) return undefined;
+  return { major: Number(match[1]), minor: match[2] ? Number(match[2]) : 0 };
+}
+
+function smallestCostTierIncrease(costValue: unknown): number | undefined {
+  const raw = rawRecord(costValue);
+  if (!raw || !Array.isArray(raw.tiers)) return undefined;
+  let smallest: number | undefined;
+  for (const item of raw.tiers) {
+    const entry = rawRecord(item);
+    const tier = rawRecord(entry?.tier);
+    if (!entry || !tier || tier.type !== "context") continue;
+    const size = positiveInteger(tier.size);
+    if (size === undefined) continue;
+    let increasesCost = false;
+    for (const [source] of MODELS_DEV_COST_FIELDS) {
+      const basePrice = raw[source];
+      const tierPrice = entry[source];
+      if (
+        typeof basePrice === "number" &&
+        Number.isFinite(basePrice) &&
+        basePrice >= 0 &&
+        typeof tierPrice === "number" &&
+        Number.isFinite(tierPrice) &&
+        tierPrice > basePrice
+      ) {
+        increasesCost = true;
+        break;
+      }
+    }
+    if (increasesCost && (smallest === undefined || size < smallest)) {
+      smallest = size;
+    }
+  }
+  return smallest;
+}
+
+function providerWorkingContextCap(
+  providerId: string,
+  modelId: string,
+  bundled: RawModel | null,
+): number | undefined {
+  if (isClaudeModel(modelId, bundled)) {
+    return CLAUDE_WORKING_CONTEXT_CAP;
+  }
+  if (isGptModel(modelId, bundled)) {
+    const leaf = modelIdLeaf(modelId);
+    const family = bundled?.family?.trim().toLowerCase();
+    const version = parseGptVersion(leaf);
+    const isGpt61Plus =
+      version !== undefined && (version.major > 6 || (version.major === 6 && version.minor >= 1));
+    const isDirectOpenAI = providerId === "openai" || providerId === "openai-codex";
+    const isSolOrTerra =
+      /(?:^|-)(?:sol|terra)(?:$|-)/u.test(leaf) || family === "gpt-sol" || family === "gpt-terra";
+    const isAstra = /(?:^|-)astra(?:$|-)/u.test(leaf) || family === "gpt-astra";
+    const isCodex = /(?:^|-)codex(?:$|-)/u.test(leaf) || family === "gpt-codex";
+    if (isDirectOpenAI && isGpt61Plus && isSolOrTerra) {
+      return OPENAI_SOL_TERRA_WORKING_CONTEXT_CAP;
+    }
+    if (isAstra || ((isCodex || providerId === "openai-codex") && !isGpt61Plus)) {
+      return OPENAI_DEFAULT_WORKING_CONTEXT_CAP;
+    }
+    return smallestCostTierIncrease(bundled?.cost);
+  }
+  return undefined;
+}
+
 /**
  * Resolve request-time limits without public-catalog or device-cache access.
  *
@@ -410,7 +533,7 @@ export function resolveRuntimeLimits(
   const limits: RuntimeModelLimits = {
     contextWindow:
       positiveInteger(exact?.contextWindow) ??
-      positiveInteger(bundled?.limit?.context) ??
+      bundledInputContextWindow(bundled?.limit) ??
       CONSERVATIVE_RUNTIME_LIMITS.contextWindow,
     maxTokens:
       positiveInteger(exact?.maxTokens) ??
@@ -493,8 +616,25 @@ export function resolveProviderRuntimeLimits(
     modelId,
     runtimeSlug ? mergeRuntimeMetadata(discovered, piExact) : discovered,
   );
+  const explicitContextLength = positiveInteger(
+    provider.modelMetadata?.[modelId]?.overrides?.contextLength,
+  );
+  let capped = false;
+  if (runtimeSlug && !isLocalProvider(provider) && explicitContextLength === undefined) {
+    const bundled = findRawForProvider(catalog, provider.id, modelId);
+    const bundledInput = positiveInteger(bundled?.limit?.input);
+    if (bundledInput !== undefined && bundledInput < limits.contextWindow) {
+      limits.contextWindow = bundledInput;
+      capped = true;
+    }
+    const workingCap = providerWorkingContextCap(provider.id, modelId, bundled);
+    if (workingCap !== undefined && workingCap < limits.contextWindow) {
+      limits.contextWindow = workingCap;
+      capped = true;
+    }
+  }
   if (provider.modelMetadata?.[modelId]?.overrides?.maxImages === 0) limits.input = ["text"];
-  if (provider.modelMetadata?.[modelId]?.overrides)
+  if (capped || provider.modelMetadata?.[modelId]?.overrides)
     limits.maxTokens = Math.min(limits.maxTokens, limits.contextWindow);
   return limits;
 }

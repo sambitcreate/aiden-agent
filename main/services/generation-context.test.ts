@@ -33,6 +33,8 @@ import {
 import { markMcpAgentTool } from "./mcp-tool-identity.js";
 import { configuredCompactionReserveTokens } from "../../renderer/shared/compaction.js";
 import { parseChatContextPressure } from "../../renderer/shared/context-pressure.js";
+import { buildModel } from "./model-runtime-core.js";
+import { parseModelCatalog, resolveProviderRuntimeLimits } from "./models-catalog-core.js";
 
 const options = {
   contextWindow: 128_000,
@@ -1562,4 +1564,114 @@ test("extraLastUserTextChars matches full string expansion token estimates bit f
     );
     assert.deepEqual(virtualPressure, expandedPressure);
   }
+});
+
+test("UI context pressure meter triggers against provider and tier capped working windows", () => {
+  const catalog = parseModelCatalog({
+    anthropic: {
+      models: {
+        "claude-opus-5-5": {
+          name: "Claude Opus 5.5",
+          family: "claude-opus",
+          limit: { context: 1_000_000, output: 128_000 },
+        },
+      },
+    },
+    azure: {
+      models: {
+        "gpt-6.2-sol": {
+          name: "GPT-6.2 Sol",
+          family: "gpt-sol",
+          limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+          cost: {
+            input: 2,
+            output: 10,
+            cache_read: 0.1,
+            cache_write: 2.5,
+            tiers: [
+              {
+                input: 4,
+                output: 15,
+                cache_read: 0.2,
+                cache_write: 5,
+                tier: { type: "context", size: 272_000 },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const anthropicProvider = {
+    id: "anthropic",
+    kind: "anthropic" as const,
+    label: "Anthropic",
+    baseUrl: "https://api.anthropic.com",
+    models: ["claude-opus-5-5"],
+    needsKey: true,
+    isPreset: true,
+  };
+  const claudeModel = buildModel(
+    anthropicProvider,
+    "claude-opus-5-5",
+    resolveProviderRuntimeLimits(catalog, anthropicProvider, "claude-opus-5-5"),
+  );
+  assert.equal(claudeModel.contextWindow, 384_000);
+
+  const claudeReply = assistant("claude-anchor");
+  claudeReply.provider = "anthropic";
+  claudeReply.model = "claude-opus-5-5";
+  claudeReply.usage.input = 350_000;
+  claudeReply.usage.totalTokens = 350_000;
+
+  const claudePressure = parseChatContextPressure(
+    projectChatContextPressure([user("large session"), claudeReply], {
+      contextWindow: claudeModel.contextWindow,
+      systemPrompt: "You are a coding agent.",
+      tools: [],
+      supportsImages: true,
+      providerId: claudeModel.provider,
+      modelId: claudeModel.id,
+    }),
+  );
+  assert.ok(claudePressure);
+  assert.equal(claudePressure.contextWindow, 384_000);
+  assert.equal(claudePressure.shouldCompact, true);
+
+  const azureProvider = {
+    id: "azure",
+    kind: "openai" as const,
+    label: "Azure",
+    baseUrl: "https://example.openai.azure.com",
+    models: ["gpt-6.2-sol"],
+    needsKey: true,
+    isPreset: true,
+  };
+  const azureModel = buildModel(
+    azureProvider,
+    "gpt-6.2-sol",
+    resolveProviderRuntimeLimits(catalog, azureProvider, "gpt-6.2-sol"),
+  );
+  assert.equal(azureModel.contextWindow, 272_000);
+
+  const azureReply = assistant("azure-anchor");
+  azureReply.provider = "azure";
+  azureReply.model = "gpt-6.2-sol";
+  azureReply.usage.input = 250_000;
+  azureReply.usage.totalTokens = 250_000;
+
+  const azurePressure = parseChatContextPressure(
+    projectChatContextPressure([user("metered session"), azureReply], {
+      contextWindow: azureModel.contextWindow,
+      systemPrompt: "You are a coding agent.",
+      tools: [],
+      supportsImages: true,
+      providerId: azureModel.provider,
+      modelId: azureModel.id,
+    }),
+  );
+  assert.ok(azurePressure);
+  assert.equal(azurePressure.contextWindow, 272_000);
+  assert.equal(azurePressure.shouldCompact, true);
 });
