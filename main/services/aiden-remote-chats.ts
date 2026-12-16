@@ -1803,7 +1803,7 @@ function turnReservationRemoteError(error: unknown): AidenRemoteServiceError {
 }
 
 function ephemeralOwner(deviceId: string, operationId: string): ChatGenerationOwner {
-  let destroyed = false;
+  const destroyed = false;
   const listeners = new Set<() => void>();
   return {
     id: 0,
