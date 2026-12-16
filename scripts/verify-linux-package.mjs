@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { statFile } from "@electron/asar";
 import { verifyAidenFuses } from "./configure-electron-fuses.mjs";
+import { SOURCE_MODEL_CATALOG } from "./prepare-packaged-model-catalog.mjs";
 import { verifyPackagedRendererCsp } from "./verify-renderer-csp.mjs";
 import {
   DESIGN_MD_BUILD_FILE_RULES,
@@ -411,7 +412,9 @@ export async function verifyLinuxPackage(appDirectory) {
 
   verifyPackagedRendererCsp(asar);
   await verifyPackagedMainBundle(asar);
-  await verifyPackagedModelCatalogResources(asar);
+  await verifyPackagedModelCatalogResources(asar, {
+    expectedSourcePath: SOURCE_MODEL_CATALOG,
+  });
   await verifyPackagedSlimness(asar);
   await verifyPackagedSubagentInferenceWorker(asar);
   await verifyPackagedLocalSpeechWorker(asar);

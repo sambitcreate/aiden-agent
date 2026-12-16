@@ -54,6 +54,8 @@ test("a model refresh timeout preserves the snapshot and discards distribution s
           await updateModelCapabilities({
             destination,
             timeoutMs: 10,
+            maxAttempts: 2,
+            retryDelayMs: 0,
             fetch: async () => new Promise(() => undefined),
             log: () => undefined,
           });
@@ -115,20 +117,18 @@ test("development and release packaging vendor pinned helpers and Generative UI 
   assert.equal(events.at(-1), "electron-builder --mac --config.directories.output=/stage");
 });
 
-test("a release build refreshes model capabilities before building and never runs the retired snapshot step", async () => {
+test("a release build packages the committed model catalog offline without live refresh steps", async () => {
   const scripts = [];
   await buildMacDistribution("/stage", {
     npm: async (script) => scripts.push(script),
     run: async () => {},
   });
-  const refresh = scripts.indexOf("release:update-model-capabilities");
-  assert.ok(refresh >= 0, "the release refreshes the packaged models.dev snapshot");
-  assert.ok(refresh < scripts.indexOf("build"), "the refresh runs before the app is built");
-  assert.ok(
-    refresh < scripts.indexOf("package:model-catalog"),
-    "the refresh runs before the catalog is packaged",
-  );
+  assert.equal(scripts.includes("release:update-model-capabilities"), false);
+  assert.equal(scripts.includes("models:refresh"), false);
   assert.equal(scripts.includes("release:update-model-snapshots"), false);
+  const compact = scripts.indexOf("package:model-catalog");
+  assert.ok(compact >= 0, "the release packages the committed compact models.dev snapshot");
+  assert.ok(compact > scripts.indexOf("build"), "the catalog is compacted after the app build");
 });
 
 test("a failing Lume vendor step stops the build before anything is packaged", async () => {

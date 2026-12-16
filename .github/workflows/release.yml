@@ -8,8 +8,6 @@ on:
       - "**/*.md"
       - "docs/**"
       - "marketing/**"
-      # models.dev refresh bot commits change only the bundled catalog.
-      - "resources/model-capabilities.json"
   workflow_dispatch:
 
 permissions:
@@ -650,7 +648,6 @@ jobs:
           AIDEN_ANALYTICS: "0"
         run: |
           set -euo pipefail
-          npm run models:refresh
           npm run dist:linux
           grep -qF "$AIDEN_POSTHOG_PROJECT_KEY" build/main/*.js || { echo "::error::The built main bundle does not carry the analytics project key."; exit 1; }
           node scripts/verify-linux-package.mjs release/linux-distribution

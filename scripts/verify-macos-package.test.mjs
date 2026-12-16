@@ -296,6 +296,20 @@ test("package verifier requires the models.dev snapshot", async () => {
     await createPackage(source, acceptedAsar);
     await assert.doesNotReject(verifyPackagedModelCatalogResources(acceptedAsar));
 
+    const sourceCatalog = path.join(root, "committed-model-capabilities.json");
+    await writeFile(sourceCatalog, `${JSON.stringify(modelCatalogFixture(), null, 2)}\n`, "utf8");
+    await assert.doesNotReject(
+      verifyPackagedModelCatalogResources(acceptedAsar, { expectedSourcePath: sourceCatalog }),
+    );
+    const driftedCatalog = modelCatalogFixture();
+    driftedCatalog.openai.models["openai/example"].limit.context = 64_000;
+    const driftedSource = path.join(root, "drifted-model-capabilities.json");
+    await writeFile(driftedSource, `${JSON.stringify(driftedCatalog, null, 2)}\n`, "utf8");
+    await assert.rejects(
+      verifyPackagedModelCatalogResources(acceptedAsar, { expectedSourcePath: driftedSource }),
+      /digest .* does not match the committed source snapshot/u,
+    );
+
     await writeFile(
       path.join(resources, "model-capabilities.json"),
       `${JSON.stringify(modelCatalogFixture(), null, 2)}\n`,

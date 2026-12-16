@@ -243,7 +243,6 @@ export async function runDistributionTransaction({ prepare, build, verify, promo
  */
 export const MAC_DISTRIBUTION_NPM_STEPS = Object.freeze([
   "release:preflight",
-  "release:update-model-capabilities",
   "computer-use:vendor",
   "bot-computers:vendor",
   "generative-ui:vendor",
