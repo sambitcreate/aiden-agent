@@ -17,14 +17,10 @@ import {
   toast,
 } from "../ui";
 import { InfoHint } from "../ui-info-hint";
-import { SettingsAnchorContext } from "./settings-page";
 import { settingsApi } from "../../lib/ipc";
 import { isUsable } from "../../lib/model-picker-data";
 import { queryKeys, useProviders, useSettings } from "../../lib/queries";
 import type { AppSettings } from "../../lib/types";
-import { prefersReducedMotion } from "../../lib/appearance-runtime";
-import { glideIntoView } from "../../lib/scroll-into-view";
-import { botMessagingEnabled } from "../../shared/bot-messages";
 import { botRoutinesGoAhead } from "../../shared/bot-rules";
 import { childChatsEnabled } from "../../shared/child-chats";
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -37,13 +33,6 @@ import {
   parseApprovalModel,
   type ApprovalMode,
 } from "../../shared/approval-mode";
-
-/**
- * The rules page under the mode reports here once its first read settled, so a
- * search that lands on Bot messaging scrolls after the rows above it have their
- * height, not before (when they would push the row back out of view).
- */
-export const ApprovalsContentSettledContext = React.createContext<(() => void) | null>(null);
 
 const CHAT_MODEL = "chat";
 const modelValue = (providerId: string, model: string) => `${providerId}::${model}`;
@@ -83,9 +72,8 @@ function useSettingsPatch() {
 /**
  * Settings → Approvals (plan §3.1): one mode for the whole Mac. Auto shows only
  * when a usable model exists. A one-time note explains what changed for an
- * install that was already in use, and Advanced holds the approval model, Bot
- * messaging for every Bot (its `bots` anchor scrolls there) and the legacy
- * routines switch for people who had it on.
+ * install that was already in use, and Advanced holds the approval model, child
+ * chats, and the legacy routines switch for people who had it on.
  */
 export function ApprovalModeSettings({
   children,
@@ -108,18 +96,6 @@ export function ApprovalModeSettings({
   const modelChoice = approvalModel
     ? modelValue(approvalModel.providerId, approvalModel.model)
     : CHAT_MODEL;
-  const anchor = React.useContext(SettingsAnchorContext);
-  const scrollRequest = anchor?.section === "bots" ? anchor.request : null;
-  const messagingRow = React.useRef<HTMLDivElement>(null);
-  const [childrenSettled, setChildrenSettled] = React.useState(children === undefined);
-  const settleChildren = React.useCallback(() => setChildrenSettled(true), []);
-  // Everything above the row changes height as it loads: the What changed
-  // note (settings), Auto's row (providers) and the rules list.
-  const settled = childrenSettled && !settings.isLoading && !providers.isLoading;
-  React.useEffect(() => {
-    if (scrollRequest === null || !settled || !messagingRow.current) return;
-    return glideIntoView(messagingRow.current, { animate: !prefersReducedMotion() });
-  }, [scrollRequest, settled]);
 
   const choose = (next: ApprovalMode) => {
     if (next === mode && settings.data?.approvalMode !== undefined) return;
@@ -195,9 +171,7 @@ export function ApprovalModeSettings({
           </Text>
         ) : null}
       </FieldSet>
-      <ApprovalsContentSettledContext.Provider value={settleChildren}>
-        {children}
-      </ApprovalsContentSettledContext.Provider>
+      {children}
       <FieldSet title="Advanced">
         <Field
           label="Approval model"
@@ -246,21 +220,6 @@ export function ApprovalModeSettings({
               ) : null}
             </SelectContent>
           </Select>
-        </Field>
-        <Field
-          label="Bot messaging"
-          description="Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab."
-        >
-          <div ref={messagingRow} className="flex">
-            <Switch
-              aria-label="Bot messaging"
-              checked={botMessagingEnabled(settings.data)}
-              disabled={settings.isLoading || saving}
-              onCheckedChange={(next) =>
-                void save({ botMessaging: next }, "Couldn't change Bot messaging.")
-              }
-            />
-          </div>
         </Field>
         {offersChildChats ? (
           <Field

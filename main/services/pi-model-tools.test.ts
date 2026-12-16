@@ -442,12 +442,11 @@ test("real codemode nested paid calls retain host disclosure admission and bill 
       ),
       fauxAssistantMessage("done"),
     ]);
-    let harness!: InstanceType<typeof PiAgentRuntimeHarness>;
     const codemode = createPiCodemodeTool({
       tools: () => harness.getCallableTools(),
       executeTool: (...args) => harness.executeNestedToolCall(...args),
     });
-    harness = new PiAgentRuntimeHarness({
+    const harness: InstanceType<typeof PiAgentRuntimeHarness> = new PiAgentRuntimeHarness({
       convertToLlm,
       streamFn: core.streamSimple,
       initialState: {
