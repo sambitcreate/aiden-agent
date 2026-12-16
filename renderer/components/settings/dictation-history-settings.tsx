@@ -23,7 +23,6 @@ import {
   toast,
 } from "../ui";
 import { Tooltip } from "../ui-primitives";
-import { InfoHint } from "../ui-info-hint";
 import { dictationHistoryApi, settingsApi } from "../../lib/ipc";
 import { queryKeys, useSettings } from "../../lib/queries";
 import { useLocalModels } from "../../lib/queries-settings";
@@ -528,13 +527,7 @@ export function DictationHistoryControls({
         <>
           <Field
             label="Keep recordings"
-            hint={
-              <InfoHint topic="keeping recordings">
-                Failed only keeps the audio of failed dictations so you can retry them. All keeps
-                every recording, up to 1 GB.
-              </InfoHint>
-            }
-            description="Choose which dictation recordings are kept on this device."
+            description="Failed only keeps the audio of failed dictations so you can retry them. All keeps every recording, up to 1 GB."
           >
             <Select
               value={audio}

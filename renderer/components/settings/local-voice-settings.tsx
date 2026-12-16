@@ -73,9 +73,7 @@ export function IdleUnload() {
       label="Free memory when idle"
       hint={
         <InfoHint topic="freeing memory when idle">
-          {minutes === 0
-            ? "The model stays loaded after first use for the fastest start. It loads again automatically if restarted."
-            : "Unloads the model after this long without dictation to free RAM. It loads again automatically when you dictate."}
+          Unloads an idle model to free memory. It reloads automatically when you dictate.
         </InfoHint>
       }
       description={

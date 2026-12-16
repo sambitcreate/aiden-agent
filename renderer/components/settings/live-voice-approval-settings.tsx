@@ -3,7 +3,7 @@ import { useSettings } from "../../lib/queries";
 import { useSettingsSave } from "../../lib/use-settings-save";
 import { aidenLivePreferences } from "../../shared/aiden-live-settings";
 import { LIVE_VOICE_LANGUAGES, liveVoicePhrases } from "../../shared/live-voice-phrases";
-import { Field, FieldSet, SettingsDisclosure, Switch, Text } from "../ui";
+import { Field, SettingsDisclosure, Switch, Text } from "../ui";
 
 /** "English, Spanish … and Chinese". */
 export function liveVoiceLanguageList(): string {
@@ -42,7 +42,7 @@ export function LiveVoicePhraseList(): React.ReactElement {
   );
 }
 
-/** Row-only voice approval switch for consolidated Permissions FieldSet. */
+/** Row-only voice approval switch for the consolidated Permissions group. */
 export function LiveVoiceApprovalField(): React.ReactElement {
   const settings = useSettings();
   const { saving, save } = useSettingsSave({ guard: "state" });
@@ -68,19 +68,5 @@ export function LiveVoiceApprovalField(): React.ReactElement {
         }
       />
     </Field>
-  );
-}
-
-/** Settings → Aiden Live → Answer approvals by voice. */
-export function LiveVoiceApprovalSettings(): React.ReactElement {
-  const settings = useSettings();
-  const enabled = aidenLivePreferences(settings.data).voiceApprovals;
-  return (
-    <>
-      <FieldSet title="Approvals">
-        <LiveVoiceApprovalField />
-      </FieldSet>
-      {enabled ? <LiveVoicePhraseList /> : null}
-    </>
   );
 }

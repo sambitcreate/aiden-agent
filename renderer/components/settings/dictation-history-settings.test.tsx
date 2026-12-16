@@ -178,7 +178,7 @@ test("History controls hide the recording and list rows while History is off", (
   screen.getByText(/New dictations aren’t saved/u);
 });
 
-test("Keep recordings exposes an InfoHint explaining retention options", async () => {
+test("Keep recordings states what each option keeps in its visible line", () => {
   render(
     <DictationHistoryControls
       retention="7d"
@@ -189,8 +189,8 @@ test("Keep recordings exposes an InfoHint explaining retention options", async (
       onOpenHistory={noop}
     />,
   );
-  const hint = screen.getByRole("button", { name: "About keeping recordings" });
-  fireEvent.click(hint);
-  const tooltip = await screen.findByRole("tooltip");
-  assert.match(tooltip.textContent ?? "", /up to 1 GB/u);
+  const row = screen.getByRole("group", { name: "Keep recordings" });
+  within(row).getByText(
+    "Failed only keeps the audio of failed dictations so you can retry them. All keeps every recording, up to 1 GB.",
+  );
 });

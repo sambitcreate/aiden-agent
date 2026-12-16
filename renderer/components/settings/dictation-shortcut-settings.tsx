@@ -282,7 +282,7 @@ export function DictationShortcutSettings() {
     }
   };
 
-  const captureSummary = `Silence stop ${silenceStop ? "on" : "off"} · Cleanup ${cleanup ? "on" : "off"} · Sounds ${sounds ? "on" : "off"}`;
+  const captureSummary = `Silence stop ${silenceStop ? "on" : "off"} · Sounds ${sounds ? "on" : "off"}`;
 
   return (
     <>
@@ -355,8 +355,18 @@ export function DictationShortcutSettings() {
             </Text>
           </Field>
         )}
+        <Field
+          label="Clean up transcript"
+          description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
+        >
+          <Switch
+            aria-label="Clean up transcript"
+            checked={cleanup}
+            onCheckedChange={(value) => void patch({ dictationCleanup: value })}
+          />
+        </Field>
       </FieldSet>
-      <SettingsDisclosure title="Capture options" summary={captureSummary} defaultOpen={cleanup}>
+      <SettingsDisclosure title="Capture options" summary={captureSummary}>
         <Field
           label="Stop after silence"
           description={
@@ -369,16 +379,6 @@ export function DictationShortcutSettings() {
             aria-label="Stop after silence"
             checked={silenceStop}
             onCheckedChange={(value) => void patch({ dictationSilenceStop: value })}
-          />
-        </Field>
-        <Field
-          label="Clean up transcript"
-          description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
-        >
-          <Switch
-            aria-label="Clean up transcript"
-            checked={cleanup}
-            onCheckedChange={(value) => void patch({ dictationCleanup: value })}
           />
         </Field>
         <Field

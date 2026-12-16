@@ -267,7 +267,10 @@ export function TtsSettingsView({
     : "Default (Kore)";
   const hasDeliveryNote = deliveryNote.trim().length > 0;
   const deliverySummary = `${hasDeliveryNote ? "Custom note" : "No note"} · Inline code ${settings.reading.inlineCode ? "on" : "off"} · Code blocks ${settings.reading.fencedCode ? "on" : "off"}`;
-  const disabledOptionsSummary = `${MODEL_LABELS[settings.model]} · ${selectedVoiceLabel} · ${PRESET_LABELS[settings.delivery.preset]}`;
+  const credentialSourceSummary =
+    settings.credentialSource === "saved-google" ? "Saved Google key" : "Dedicated key";
+  const disabledOptionsSummary = `${credentialSourceSummary} · ${MODEL_LABELS[settings.model]} · ${selectedVoiceLabel} · ${PRESET_LABELS[settings.delivery.preset]}`;
+  const needsCredentialSource = !settings.enabled && !snapshot.credentialReady;
 
   const apiKeySourceField = (
     <Field
@@ -400,11 +403,6 @@ export function TtsSettingsView({
           {previewActive ? "Stop preview" : "Preview sample"}
         </Button>
       </div>
-      {previewError ? (
-        <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
-          {previewError.message}
-        </Text>
-      ) : null}
     </Field>
   );
 
@@ -502,7 +500,7 @@ export function TtsSettingsView({
             onCheckedChange={(checked) => onPatch({ enabled: checked })}
           />
         </Field>
-        {settings.enabled ? apiKeySourceField : null}
+        {settings.enabled || needsCredentialSource ? apiKeySourceField : null}
         {dedicatedKeyField}
         <Field label="Status" description="Credentials stay encrypted; only readiness is shown.">
           <Text color={snapshot.credentialReady ? "secondary" : "tertiary"}>
@@ -530,13 +528,21 @@ export function TtsSettingsView({
           summary={disabledOptionsSummary}
           defaultOpen={previewActive}
         >
-          {apiKeySourceField}
+          {snapshot.credentialReady ? apiKeySourceField : null}
           {speechModelField}
           {voiceField}
           {deliveryStyleField}
           {deliveryAndCodeFields}
         </SettingsDisclosure>
       )}
+
+      {previewError ? (
+        <div className="mb-7 px-4">
+          <Text as="p" variant="small" color="status-red" role="alert">
+            {previewError.message}
+          </Text>
+        </div>
+      ) : null}
 
       <FieldSet title="Privacy and storage">
         <Field

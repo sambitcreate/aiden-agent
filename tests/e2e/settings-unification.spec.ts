@@ -42,6 +42,7 @@ test("Live audio selectors keep long labels and chevrons inside their bounds", a
     .getByRole("button", { name: "Voice & Speech", exact: true })
     .click();
   await page.getByRole("tab", { name: "Aiden Live", exact: true }).click();
+  await page.locator("summary", { hasText: "Audio devices" }).click();
   for (const width of [1280, 600, 390]) {
     await aiden.app.evaluate(
       ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(size, 900),

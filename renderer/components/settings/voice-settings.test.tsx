@@ -337,6 +337,8 @@ test("VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved coun
   const zeroDetails = zeroSummary.closest("details") as HTMLDetailsElement | null;
   assert.ok(zeroDetails);
   assert.equal(zeroDetails.open, false);
+  fireEvent.click(zeroSummary);
+  assert.equal(zeroDetails.open, true);
   screen.getByRole("button", { name: "About custom words" });
   cleanup();
 

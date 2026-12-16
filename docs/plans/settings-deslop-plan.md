@@ -1,6 +1,6 @@
 # Settings deslop: less text, one row system
 
-Status: Proposed (2026-11-18), revised the same day after two adversarial reviews (one of this plan, one bug hunt in the settings code). The proposals are not built. The bugs in [Findings §8](#8-bugs-found-along-the-way) are fixed on this branch. Branch `feature/aiden-settings-ui-cleanup-798e81`.
+Status: Partially shipped (2026-12-15): Voice & Speech secondary controls fold behind `SettingsDisclosure` with live summaries and `InfoHint` explanations in `#1136`. The remaining proposals are not built. Proposed 2026-11-18, revised the same day after two adversarial reviews (one of this plan, one bug hunt in the settings code). The bugs in [Findings §8](#8-bugs-found-along-the-way) are fixed on this branch. Branch `feature/aiden-settings-ui-cleanup-798e81`.
 
 Prototype: [`assets/settings-deslop-prototype.html`](assets/settings-deslop-prototype.html), a static before/after mock of three pages and the proposed row kit, also published as a private [artifact](https://claude.ai/artifact/XrR9Gnj9T3CRYBbvNnxG55). Sample data only.
 
