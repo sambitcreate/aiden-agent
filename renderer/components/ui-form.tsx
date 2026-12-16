@@ -7,6 +7,7 @@ import {
 import { Check, ChevronDown } from "lucide-react";
 import { cn } from "../lib/ui-utils";
 import { useLiveGuardAttributes } from "./live-guard";
+import { useFieldControl } from "./ui-core";
 import { focusMovedAway, menuContentClass, menuItemClass, useRootLayer } from "./ui-overlay-core";
 
 export function Select(props: React.ComponentProps<typeof SelectPrimitive.Root>) {
@@ -32,8 +33,18 @@ export function SelectTrigger({
   children,
   size,
   ref,
+  id,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: React.ComponentPropsWithRef<typeof SelectPrimitive.Trigger> & { size?: "small" }) {
+  const fieldProps = useFieldControl({
+    id,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
+  });
   return (
     <SelectPrimitive.Trigger
       ref={ref}
@@ -43,6 +54,10 @@ export function SelectTrigger({
         className,
       )}
       {...props}
+      id={fieldProps.id}
+      aria-label={ariaLabel}
+      aria-labelledby={fieldProps["aria-labelledby"]}
+      aria-describedby={fieldProps["aria-describedby"]}
     >
       {children}
       <SelectPrimitive.Icon className="shrink-0">
@@ -106,8 +121,18 @@ export function SelectItem({
 export function Switch({
   className,
   ref,
+  id,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: React.ComponentPropsWithRef<typeof SwitchPrimitive.Root>) {
+  const fieldProps = useFieldControl({
+    id,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
+  });
   return (
     <SwitchPrimitive.Root
       ref={ref}
@@ -116,6 +141,10 @@ export function Switch({
         className,
       )}
       {...props}
+      id={fieldProps.id}
+      aria-label={ariaLabel}
+      aria-labelledby={fieldProps["aria-labelledby"]}
+      aria-describedby={fieldProps["aria-describedby"]}
     >
       {/* check-aiden-rules: allow no-raw-color-literal the off thumb stays white in every theme, like the system switch; bg-popover vanished on the Dark track */}
       <SwitchPrimitive.Thumb className="pointer-events-none block size-5 shrink-0 translate-x-0.5 rounded-pill bg-white shadow-control transition-[background-color,transform] duration-(--motion-duration) ease-standard data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-fill-accent-foreground" />

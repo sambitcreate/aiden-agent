@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { mountWithBotRouter } from "../../main/bots/test-providers";
 import { DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
+import { TooltipProvider } from "../ui";
 import { ScheduledTasksSettings } from "./scheduled-tasks-settings";
 
 registerHooks({
@@ -72,7 +73,7 @@ async function mount(
   ) : (
     <AidenLiveSettings />
   );
-  await mountWithBotRouter(page, {
+  await mountWithBotRouter(<TooltipProvider delayDuration={0}>{page}</TooltipProvider>, {
     initialPath: "/settings",
     ...(capabilities ? { capabilities } : {}),
   });
@@ -421,4 +422,19 @@ test("a devicechange failure after Audio devices is closed still shows its alert
       value: originalMediaDevices,
     });
   }
+});
+
+test("Live audio device pickers expose the selected device name in a keyboard-focus Tooltip", async () => {
+  await mount();
+  const audioTitle = await screen.findByText("Audio devices");
+  const summary = audioTitle.closest("summary");
+  assert.ok(summary);
+  fireEvent.click(summary);
+  const inputSelect = await screen.findByRole("combobox", { name: "Live input device" });
+  assert.equal(inputSelect.hasAttribute("title"), false);
+  act(() => inputSelect.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, "System default");
+  fireEvent.keyDown(inputSelect, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
 });

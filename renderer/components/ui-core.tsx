@@ -80,11 +80,103 @@ export function Button({
   );
 }
 
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+
+interface RegisteredFieldControl {
+  key: string;
+  id?: string;
+  labelledExplicitly: boolean;
+}
+
+interface FieldControlContextValue {
+  controlId: string;
+  labelId?: string;
+  descriptionId?: string;
+  singleControlKey?: string;
+  nativeLabelControlKey?: string;
+  registerControl: (key: string, id: string | undefined, labelledExplicitly: boolean) => () => void;
+}
+
+const FieldControlContext = React.createContext<FieldControlContextValue | null>(null);
+
+function mergeDescribedBy(
+  explicit: string | undefined,
+  fallback: string | undefined,
+): string | undefined {
+  if (!fallback) return explicit;
+  if (!explicit) return fallback;
+  const tokens = explicit.trim().split(/\s+/u).filter(Boolean);
+  if (tokens.includes(fallback)) return explicit;
+  return [...tokens, fallback].join(" ");
+}
+
+/**
+ * Connects a single labelable form control (`Input`, `Textarea`, `SelectTrigger`, `Switch`)
+ * to its enclosing `Field` label and description unless the caller provides explicit overrides.
+ */
+export function useFieldControl(props: {
+  id?: string;
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+  "aria-describedby"?: string;
+}): {
+  id?: string;
+  "aria-labelledby"?: string;
+  "aria-describedby"?: string;
+} {
+  const field = React.useContext(FieldControlContext);
+  const controlKey = React.useId();
+  const hasExplicitLabel =
+    props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
+  const registerControl = field?.registerControl;
+
+  useIsomorphicLayoutEffect(() => {
+    if (!registerControl) return undefined;
+    return registerControl(controlKey, props.id, hasExplicitLabel);
+  }, [registerControl, controlKey, props.id, hasExplicitLabel]);
+
+  if (!field) {
+    return {
+      id: props.id,
+      "aria-labelledby": props["aria-labelledby"],
+      "aria-describedby": props["aria-describedby"],
+    };
+  }
+
+  const isSingleControl = field.singleControlKey === controlKey;
+  const namedByNativeLabel = field.nativeLabelControlKey === controlKey;
+  // An explicit id lets a caller wire its own <Label htmlFor> inside a compound Field.
+  const hasExplicitId = props.id !== undefined;
+
+  return {
+    id: props.id ?? (isSingleControl ? field.controlId : undefined),
+    "aria-labelledby":
+      props["aria-labelledby"] ??
+      (!hasExplicitLabel && !namedByNativeLabel && !hasExplicitId ? field.labelId : undefined),
+    // Single-control rows describe the control; group rows describe the group once.
+    "aria-describedby": mergeDescribedBy(
+      props["aria-describedby"],
+      isSingleControl ? field.descriptionId : undefined,
+    ),
+  };
+}
+
 export function Input({
   className,
   ref,
+  id,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: React.InputHTMLAttributes<HTMLInputElement> & { ref?: React.Ref<HTMLInputElement> }) {
+  const fieldProps = useFieldControl({
+    id,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
+  });
   return (
     <input
       ref={ref}
@@ -93,6 +185,10 @@ export function Input({
         className,
       )}
       {...props}
+      id={fieldProps.id}
+      aria-label={ariaLabel}
+      aria-labelledby={fieldProps["aria-labelledby"]}
+      aria-describedby={fieldProps["aria-describedby"]}
     />
   );
 }
@@ -102,7 +198,22 @@ type TextareaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {
   density?: "default" | "compact";
 };
 
-export function Textarea({ className, density = "default", ref, ...props }: TextareaProps) {
+export function Textarea({
+  className,
+  density = "default",
+  ref,
+  id,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
+  ...props
+}: TextareaProps) {
+  const fieldProps = useFieldControl({
+    id,
+    "aria-label": ariaLabel,
+    "aria-labelledby": ariaLabelledBy,
+    "aria-describedby": ariaDescribedBy,
+  });
   return (
     <textarea
       ref={ref}
@@ -112,6 +223,10 @@ export function Textarea({ className, density = "default", ref, ...props }: Text
         className,
       )}
       {...props}
+      id={fieldProps.id}
+      aria-label={ariaLabel}
+      aria-labelledby={fieldProps["aria-labelledby"]}
+      aria-describedby={fieldProps["aria-describedby"]}
     />
   );
 }
@@ -354,6 +469,61 @@ export function FieldSet({
   );
 }
 
+const INTERACTIVE_TAGS = new Set([
+  "a",
+  "button",
+  "details",
+  "embed",
+  "fieldset",
+  "iframe",
+  "input",
+  "label",
+  "object",
+  "option",
+  "select",
+  "summary",
+  "textarea",
+]);
+const INTERACTIVE_ROLES = new Set([
+  "button",
+  "checkbox",
+  "combobox",
+  "link",
+  "menuitem",
+  "option",
+  "radio",
+  "searchbox",
+  "slider",
+  "spinbutton",
+  "switch",
+  "tab",
+  "textbox",
+]);
+
+function hasInteractiveElement(node: React.ReactNode): boolean {
+  if (Array.isArray(node)) return node.some(hasInteractiveElement);
+  if (!React.isValidElement(node)) return false;
+  const props = node.props as {
+    children?: React.ReactNode;
+    role?: string;
+    tabIndex?: number;
+    contentEditable?: boolean | "true" | "false" | "inherit";
+  };
+  if (node.type === React.Fragment) return hasInteractiveElement(props.children);
+  if (typeof node.type === "string") {
+    if (INTERACTIVE_TAGS.has(node.type)) return true;
+    if (props.role && INTERACTIVE_ROLES.has(props.role)) return true;
+    if (typeof props.tabIndex === "number" && props.tabIndex >= 0) return true;
+    if (props.contentEditable === true || props.contentEditable === "true") {
+      return true;
+    }
+    return hasInteractiveElement(props.children);
+  }
+  // Composite components (Button, Label, InfoHint, or wrappers like a service hint)
+  // may render interactive markup, so keep the outer field label a non-label group.
+  return true;
+}
+
 export function Field({
   label,
   hint,
@@ -369,40 +539,99 @@ export function Field({
   orientation?: "horizontal" | "vertical";
   className?: string;
 }>) {
+  const controlId = React.useId();
   const labelId = React.useId();
   const descriptionId = React.useId();
+  const [registeredControls, setRegisteredControls] = React.useState<RegisteredFieldControl[]>([]);
+
+  const registerControl = React.useCallback(
+    (key: string, id: string | undefined, labelledExplicitly: boolean) => {
+      setRegisteredControls((prev) => {
+        const existing = prev.find((entry) => entry.key === key);
+        if (existing && existing.id === id && existing.labelledExplicitly === labelledExplicitly) {
+          return prev;
+        }
+        return existing
+          ? prev.map((entry) => (entry.key === key ? { key, id, labelledExplicitly } : entry))
+          : [...prev, { key, id, labelledExplicitly }];
+      });
+      return () => {
+        setRegisteredControls((prev) => prev.filter((entry) => entry.key !== key));
+      };
+    },
+    [],
+  );
+
+  const singleControl = registeredControls.length === 1 ? registeredControls[0] : undefined;
+  const nativeLabelControl =
+    label && singleControl && !singleControl.labelledExplicitly && !hasInteractiveElement(label)
+      ? singleControl
+      : undefined;
+  const fieldContext = React.useMemo<FieldControlContextValue>(
+    () => ({
+      controlId,
+      labelId: label ? labelId : undefined,
+      descriptionId: description ? descriptionId : undefined,
+      singleControlKey: singleControl?.key,
+      nativeLabelControlKey: nativeLabelControl?.key,
+      registerControl,
+    }),
+    [
+      controlId,
+      Boolean(label),
+      labelId,
+      Boolean(description),
+      descriptionId,
+      singleControl?.key,
+      nativeLabelControl?.key,
+      registerControl,
+    ],
+  );
+
   return (
-    <div
-      role={label ? "group" : undefined}
-      aria-labelledby={label ? labelId : undefined}
-      aria-describedby={description ? descriptionId : undefined}
-      className={cn(
-        "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
-        orientation === "horizontal"
-          ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:grid-cols-1 @max-[540px]:items-start @max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:has-[[role=switch]]:items-center @max-[540px]:gap-2"
-          : "flex flex-col gap-3",
-        className,
-      )}
-    >
-      {label || description || orientation === "horizontal" ? (
-        <div className="min-w-0">
-          {label ? (
-            <div className="flex items-center gap-1.5">
-              <div id={labelId} className="min-w-0 text-strong text-primary">
-                {label}
+    <FieldControlContext.Provider value={fieldContext}>
+      <div
+        role={label ? "group" : undefined}
+        aria-labelledby={label ? labelId : undefined}
+        aria-describedby={description && !singleControl ? descriptionId : undefined}
+        className={cn(
+          "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
+          orientation === "horizontal"
+            ? "settings-field-horizontal grid min-h-12 grid-cols-[minmax(120px,0.8fr)_minmax(160px,1.2fr)] items-center gap-5 has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:grid-cols-1 @max-[540px]:items-start @max-[540px]:has-[[role=switch]]:grid-cols-[minmax(0,1fr)_auto] @max-[540px]:has-[[role=switch]]:items-center @max-[540px]:gap-2"
+            : "flex flex-col gap-3",
+          className,
+        )}
+      >
+        {label || description || orientation === "horizontal" ? (
+          <div className="min-w-0">
+            {label ? (
+              <div className="flex items-center gap-1.5">
+                {nativeLabelControl ? (
+                  <label
+                    htmlFor={nativeLabelControl.id ?? controlId}
+                    id={labelId}
+                    className="min-w-0 text-strong text-primary"
+                  >
+                    {label}
+                  </label>
+                ) : (
+                  <div id={labelId} className="min-w-0 text-strong text-primary">
+                    {label}
+                  </div>
+                )}
+                {hint}
               </div>
-              {hint}
-            </div>
-          ) : null}
-          {description ? (
-            <div id={descriptionId} className="mt-0.5 max-w-[34rem] text-small text-secondary">
-              {description}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      <div className="settings-field-control min-w-0">{children}</div>
-    </div>
+            ) : null}
+            {description ? (
+              <div id={descriptionId} className="mt-0.5 max-w-[34rem] text-small text-secondary">
+                {description}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="settings-field-control min-w-0">{children}</div>
+      </div>
+    </FieldControlContext.Provider>
   );
 }
 
@@ -476,7 +705,8 @@ export function FieldRowButton({
  *
  * `defaultOpen` may turn true after mount, when the state it depends on loads
  * late. The fold then opens, unless the person has already used it, and it stays
- * open if that state later clears.
+ * open if that state later clears, unless `followDefaultOpen` asks it to close
+ * again with that state.
  */
 export function SettingsDisclosure({
   title,
@@ -484,6 +714,7 @@ export function SettingsDisclosure({
   description,
   badge,
   defaultOpen = false,
+  followDefaultOpen = false,
   className,
   children,
 }: React.PropsWithChildren<{
@@ -494,11 +725,16 @@ export function SettingsDisclosure({
   /** A status chip after the title, shown open or closed. */
   badge?: React.ReactNode;
   defaultOpen?: boolean;
+  /** Follow `defaultOpen` clearing as well, until the person toggles the fold. */
+  followDefaultOpen?: boolean;
   className?: string;
 }>) {
   const [open, setOpen] = React.useState(defaultOpen);
   const [touched, setTouched] = React.useState(false);
-  if (defaultOpen && !open && !touched) setOpen(true);
+  if (!touched) {
+    if (defaultOpen && !open) setOpen(true);
+    else if (followDefaultOpen && !defaultOpen && open) setOpen(false);
+  }
   return (
     <details
       open={open}
