@@ -36,12 +36,9 @@ test("Live device pickers keep chevrons on one line and truncate long device nam
 test("every settings destination uses the shared page and grouped row system", () => {
   const view = read("../../main/settings-view.tsx");
   assert.match(view, /<SettingsPage[\s\S]*<ActiveSection \/>[\s\S]*<\/SettingsPage>/u);
-  for (const page of ["appearance", "shortcut", "web-search"]) {
-    assert.match(read(`./${page}-settings.tsx`), /settings-page-heading/u);
-  }
   assert.match(
     read("./web-search-settings.tsx"),
-    /<header className="settings-page-heading flex[\s\S]*?Web Search[\s\S]*?Allow Web Search/u,
+    /<header className="mb-5 flex[\s\S]*?Web Search[\s\S]*?Allow Web Search/u,
   );
   for (const [page, title] of [
     ["about", "About"],
@@ -70,8 +67,9 @@ test("every settings destination uses the shared page and grouped row system", (
 });
 
 test("Memory uses an SD-card silhouette and settings/onboarding use no brain icons", () => {
-  assert.match(read("../../main/settings-view.tsx"), /memory: <MemoryCardIcon/u);
+  assert.match(read("./settings-sidebar.tsx"), /memory: <MemoryCardIcon/u);
   for (const path of [
+    "./settings-sidebar.tsx",
     "../../main/settings-view.tsx",
     "../onboarding-flow.tsx",
     "./gemini-voice-setup-dialog.tsx",
@@ -80,10 +78,10 @@ test("Memory uses an SD-card silhouette and settings/onboarding use no brain ico
   }
 });
 
-test("Connectors, Providers, and Skills settings render their title inside the shared settings page heading", () => {
+test("Connectors, Providers, and Skills tab panels render h2 tab headers without duplicate h1 page headings", () => {
   for (const [Component, expectedTitle] of [
     [McpSettings, "Connectors"],
-    [ProvidersSettings, "Providers"],
+    [ProvidersSettings, "Connections"],
     [SkillsSettings, "Skills"],
   ] as const) {
     const markup = renderToStaticMarkup(
@@ -91,14 +89,15 @@ test("Connectors, Providers, and Skills settings render their title inside the s
     );
     const { document } = new Window();
     document.body.innerHTML = markup;
-    const headings = [...document.querySelectorAll("h1")];
-    assert.deepEqual(
-      headings.map((heading) => heading.textContent),
-      [expectedTitle],
+    assert.equal(
+      document.querySelectorAll("h1").length,
+      0,
+      `${expectedTitle} tab panel should not duplicate the shared SettingsPage h1`,
     );
+    const h2Texts = [...document.querySelectorAll("h2")].map((heading) => heading.textContent);
     assert.ok(
-      headings[0]!.closest(".settings-page-heading"),
-      `${expectedTitle} page title sits in the shared heading`,
+      h2Texts.includes(expectedTitle),
+      `${expectedTitle} tab panel renders an h2 content header`,
     );
   }
 });

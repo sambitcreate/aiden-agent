@@ -14,6 +14,8 @@ export const STATIC_VERIFICATION_GATES = [
   "format:check",
   "type-check",
   "type-check:e2e",
+  "type-check:cli",
+  "check:rust",
   "lint",
   "check:aiden-rules",
   "check:knip",
@@ -24,10 +26,12 @@ const DEFAULT_SCHEDULE_PRIORITY = new Map([
   ["type-check", 0],
   ["lint", 1],
   ["type-check:e2e", 2],
-  ["check:knip", 3],
-  ["test:ci-policy", 4],
-  ["check:aiden-rules", 5],
-  ["format:check", 6],
+  ["type-check:cli", 3],
+  ["check:rust", 4],
+  ["check:knip", 5],
+  ["test:ci-policy", 6],
+  ["check:aiden-rules", 7],
+  ["format:check", 8],
 ]);
 
 export function resolveConcurrency({

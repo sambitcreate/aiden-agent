@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,112 @@ function linkedFiles(readmePath, fromDir) {
   }
   return linked;
 }
+
+function validateBlameIgnoreRevs(content, repoDir) {
+  const lines = content.split(/\r?\n/u);
+  const shas = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const trimmed = lines[index].trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    assert.match(
+      trimmed,
+      /^[0-9a-f]{40}$/u,
+      `.git-blame-ignore-revs:${index + 1} must be a 40-character lowercase hex commit SHA, got ${JSON.stringify(trimmed)}`,
+    );
+    const inspected = spawnSync("git", ["cat-file", "-p", trimmed], {
+      cwd: repoDir,
+      encoding: "utf8",
+    });
+    assert.ifError(inspected.error);
+    assert.equal(
+      inspected.status,
+      0,
+      `.git-blame-ignore-revs:${index + 1} commit ${trimmed} could not be resolved via git cat-file -p: ${inspected.stderr}`,
+    );
+    const headerLines = [];
+    for (const headerLine of inspected.stdout.split("\n")) {
+      if (headerLine === "") break;
+      headerLines.push(headerLine);
+    }
+    assert.ok(
+      headerLines.some((headerLine) => /^tree [0-9a-f]{40}$/u.test(headerLine)),
+      `.git-blame-ignore-revs:${index + 1} object ${trimmed} is not a commit`,
+    );
+    const parentCount = headerLines.filter((headerLine) =>
+      /^parent [0-9a-f]{40}$/u.test(headerLine),
+    ).length;
+    assert.ok(
+      parentCount <= 1,
+      `.git-blame-ignore-revs:${index + 1} commit ${trimmed} is a merge commit (${parentCount} parents) and must not be listed`,
+    );
+    shas.push(trimmed);
+  }
+  assert.ok(shas.length > 0, ".git-blame-ignore-revs must list at least one commit SHA");
+  return shas;
+}
+
+test(".git-blame-ignore-revs lists only valid 40-hex non-merge commit SHAs", () => {
+  validateBlameIgnoreRevs(read(".git-blame-ignore-revs"), root);
+});
+
+test(".git-blame-ignore-revs validator rejects abbreviated SHAs, missing objects, and merge commits", (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), "aiden-blame-ignore-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_AUTHOR_NAME: "Test User",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test User",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  for (const key of [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+  ]) {
+    delete gitEnv[key];
+  }
+  const git = (args) =>
+    execFileSync("git", args, { cwd: scratch, env: gitEnv, encoding: "utf8" }).trim();
+
+  git(["init", "-b", "main"]);
+  writeFileSync(join(scratch, "a.txt"), "base\n", "utf8");
+  git(["add", "a.txt"]);
+  git(["commit", "-m", "base"]);
+  const baseSha = git(["rev-parse", "HEAD"]);
+
+  git(["checkout", "-b", "side"]);
+  writeFileSync(join(scratch, "b.txt"), "side\n", "utf8");
+  git(["add", "b.txt"]);
+  git(["commit", "-m", "side"]);
+
+  git(["checkout", "main"]);
+  writeFileSync(join(scratch, "c.txt"), "main\n", "utf8");
+  git(["add", "c.txt"]);
+  git(["commit", "-m", "main"]);
+  git(["merge", "--no-ff", "side", "-m", "merge side"]);
+  const mergeSha = git(["rev-parse", "HEAD"]);
+
+  assert.deepEqual(validateBlameIgnoreRevs(`# comment\n${baseSha}\n`, scratch), [baseSha]);
+  assert.throws(
+    () => validateBlameIgnoreRevs(`${baseSha.slice(0, 12)}\n`, scratch),
+    /40-character lowercase hex/u,
+  );
+  assert.throws(
+    () => validateBlameIgnoreRevs(`${"f".repeat(40)}\n`, scratch),
+    /could not be resolved/u,
+  );
+  assert.throws(() => validateBlameIgnoreRevs(`${mergeSha}\n`, scratch), /merge commit/u);
+});
 
 test(".memory playbooks are exactly the set indexed by .memory/README.md", () => {
   const tracked = execFileSync("git", ["ls-files", "-z", "--", ".memory"], {

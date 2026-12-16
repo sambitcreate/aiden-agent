@@ -195,6 +195,8 @@
     "type-check": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=6144\" tsc --noEmit && npm run type-check:scripts",
     "type-check:scripts": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096\" tsc --noEmit --project scripts/tsconfig.json",
     "type-check:e2e": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096\" tsc --noEmit --project tests/e2e/tsconfig.json",
+    "type-check:cli": "node scripts/run-cli-type-check.mjs",
+    "check:rust": "node scripts/check-rust-static.mjs",
     "verify:static": "node scripts/run-verify-static.mjs",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
