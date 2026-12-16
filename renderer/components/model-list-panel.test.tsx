@@ -1,17 +1,34 @@
 import "../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import * as React from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc } from "../main/bots/test-dom";
 import { modelOption, mountWithBotRouter } from "../main/bots/test-providers";
+import {
+  alsoViaLabel,
+  createModelEntries,
+  encodeSelection,
+  modelInfoByValue,
+  modelSiblings,
+  visibleModelEntries,
+  type ModelEntry,
+} from "../lib/model-picker-data";
+import { useProvidersModelInfo } from "../lib/queries";
 import { detectedKeyboardPlatform } from "../shared/keybindings";
+import type { HiddenModelsByProvider } from "../shared/model-visibility";
 import type { AppSettings, Provider } from "../lib/types";
-import { ModelPicker } from "./model-picker";
+import {
+  ModelHoverDetails,
+  ModelListPanel,
+  useExternalModelDetails,
+  useRecordRecentModel,
+} from "./model-list-panel";
 import { Toaster } from "./ui";
 
 afterEach(cleanup);
 
-// A Bot's chat model picker: the searchable list, with the detail card beside it.
+// Shared searchable model list, its hover detail card, and recent-model persistence.
 
 const provider: Provider = {
   id: "acme",
@@ -40,7 +57,103 @@ function settingsServer(initial: AppSettings, options: { failWrites?: boolean } 
   };
 }
 
-async function mountPicker(
+function ModelListHarness({
+  providers,
+  providerId,
+  model,
+  onChange,
+  hiddenModelsByProvider,
+}: {
+  providers: Provider[];
+  providerId: string;
+  model: string;
+  onChange: (providerId: string, model: string) => void;
+  hiddenModelsByProvider?: HiddenModelsByProvider;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [search, setSearch] = React.useState("");
+  const [previewValue, setPreviewValue] = React.useState<string>();
+  const [showing, setShowing] = React.useState(0);
+  const showExternalDetails = useExternalModelDetails();
+  const recordRecent = useRecordRecentModel();
+  const catalog = useProvidersModelInfo(providers);
+
+  const allEntries = React.useMemo(
+    () => createModelEntries(providers, modelInfoByValue(providers, catalog.data)),
+    [providers, catalog.data],
+  );
+  const entries = React.useMemo(
+    () => visibleModelEntries(allEntries, hiddenModelsByProvider),
+    [allEntries, hiddenModelsByProvider],
+  );
+  const siblingsByValue = React.useMemo(
+    () => (open ? modelSiblings(entries) : new Map<string, ModelEntry[]>()),
+    [open, entries],
+  );
+  const selectedValue = providerId && model ? encodeSelection(providerId, model) : "";
+  const activeEntry: ModelEntry | undefined = open
+    ? (entries.find((entry) => entry.value === previewValue) ??
+      entries.find((entry) => entry.value === selectedValue) ??
+      entries[0])
+    : undefined;
+
+  const openList = () => {
+    setOpen(true);
+    setSearch("");
+    setShowing((count) => count + 1);
+    setPreviewValue(selectedValue || undefined);
+  };
+
+  const closeList = () => {
+    setOpen(false);
+    setPreviewValue(undefined);
+  };
+
+  const choose = (entry: ModelEntry) => {
+    if (entry.value !== selectedValue) onChange(entry.providerId, entry.model);
+    recordRecent(entry.value);
+    closeList();
+  };
+
+  return (
+    <div
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") closeList();
+      }}
+    >
+      <button type="button" onClick={openList}>
+        Choose a model
+      </button>
+      {open ? (
+        <>
+          <ModelListPanel
+            entries={entries}
+            selectedValue={selectedValue}
+            active={open}
+            search={search}
+            onSearchChange={setSearch}
+            previewValue={previewValue}
+            onPreviewChange={setPreviewValue}
+            onChoose={choose}
+            pageKey={`${showing}`}
+            sectionProps={{ "aria-label": "Models" }}
+          />
+          {showExternalDetails ? (
+            <ModelHoverDetails
+              model={activeEntry}
+              alsoVia={
+                activeEntry ? alsoViaLabel(siblingsByValue.get(activeEntry.value)) : undefined
+              }
+              metadataLoading={catalog.isLoading}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+async function mountPanel(
   server: ReturnType<typeof settingsServer>,
   options: {
     hidden?: string[];
@@ -50,7 +163,7 @@ async function mountPicker(
 ) {
   const { router } = await mountWithBotRouter(
     <>
-      <ModelPicker
+      <ModelListHarness
         providers={options.providers ?? [provider]}
         providerId="acme"
         model="current-model"
@@ -71,9 +184,9 @@ async function mountPicker(
 
 async function openList(
   server: ReturnType<typeof settingsServer>,
-  options: Parameters<typeof mountPicker>[1] = {},
+  options: Parameters<typeof mountPanel>[1] = {},
 ) {
-  await mountPicker(server, options);
+  await mountPanel(server, options);
   return screen.findByLabelText("Filter chat models");
 }
 
@@ -175,7 +288,7 @@ test("a long List shows a page of models and a Show more row that reveals the re
     models: Array.from({ length: 130 }, (_, index) => `bulk-${String(index).padStart(3, "0")}`),
   };
   const server = settingsServer({});
-  await mountPicker(server, { providers: [many] });
+  await mountPanel(server, { providers: [many] });
   const search = await screen.findByLabelText("Filter chat models");
   const options = () => screen.getAllByRole("option");
 
@@ -194,7 +307,7 @@ test("a long List shows a page of models and a Show more row that reveals the re
   });
   assert.equal(options()[100].getAttribute("aria-selected"), "true");
   assert.match(options()[100].textContent ?? "", /bulk.?100/iu);
-  assert.ok(search.isConnected, "Show more doesn't choose a model or close the picker");
+  assert.ok(search.isConnected, "Show more doesn't choose a model or close the list");
 
   // A new query starts from one page again; the count names every match.
   fireEvent.change(search, { target: { value: "bulk" } });
@@ -226,7 +339,7 @@ test("the current model stays listed, selected and choosable when it falls past 
     ],
   };
   const server = settingsServer({});
-  await mountPicker(server, { providers: [many] });
+  await mountPanel(server, { providers: [many] });
   const search = await screen.findByLabelText("Filter chat models");
   const options = () => screen.getAllByRole("option");
 
@@ -237,25 +350,29 @@ test("the current model stays listed, selected and choosable when it falls past 
   assert.equal(current.getAttribute("aria-selected"), "true");
   assert.equal(options()[101].getAttribute("aria-label"), "Show 30 more, 30 not shown");
 
-  // Enter chooses it, which records it as the most recent model and closes the picker.
+  // Enter chooses it, which records it as the most recent model and closes the list.
   fireEvent.keyDown(search, { key: "Enter" });
-  await waitFor(() => assert.ok(!search.isConnected, "choosing closes the picker"));
+  await waitFor(() => assert.ok(!search.isConnected, "choosing closes the list"));
   await waitFor(() => assert.deepEqual(savedRecents(server), [["acme::current-model"]]));
 });
 
-test("the list filter is cleared when the picker reopens", async () => {
+test("changing pageKey clears the prior pin announcement on a fresh showing", async () => {
   const server = settingsServer({});
-  await mountPicker(server);
-  const filter = (await screen.findByLabelText("Filter chat models")) as HTMLInputElement;
-  fireEvent.change(filter, { target: { value: "pl" } });
-  assert.equal(filter.value, "pl");
+  const search = await openList(server);
 
-  fireEvent.keyDown(filter, { key: "Escape" });
+  fireEvent.keyDown(search, { key: "ArrowUp" });
+  await waitFor(() =>
+    assert.equal(modelOption("Placed Two").getAttribute("aria-selected"), "true"),
+  );
+  pressRowShortcut(search, "P");
+  await waitFor(() => assert.match(actionAnnouncement(), /Pinned Placed Two/u));
+
+  // Reopening bumps pageKey so the previous announcement is cleared.
+  fireEvent.keyDown(search, { key: "Escape" });
   await waitFor(() => assert.ok(!screen.queryByLabelText("Filter chat models")));
   fireEvent.click(screen.getByRole("button", { name: /Choose a model/u }));
-
-  const reopened = (await screen.findByLabelText("Filter chat models")) as HTMLInputElement;
-  assert.equal(reopened.value, "");
+  await screen.findByLabelText("Filter chat models");
+  assert.doesNotMatch(actionAnnouncement(), /Pinned Placed Two/u);
 });
 
 const MODEL_LABELS = ["Current Model", "Placed One", "Placed Two"];

@@ -625,7 +625,8 @@ test("audited UI components retain semantic typography, radii, colors, and radio
   const readRenderer = (relativePath: string) =>
     readFileSync(new URL(`../${relativePath}`, import.meta.url), "utf8");
   const typographySources = [
-    "components/model-picker.tsx",
+    "components/agent-model-popover.tsx",
+    "components/model-list-panel.tsx",
     "components/review-panel.tsx",
     "components/onboarding-flow.tsx",
     "components/ui-core.tsx",
