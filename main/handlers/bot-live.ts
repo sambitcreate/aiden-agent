@@ -149,7 +149,7 @@ export function createBotLiveHandlers<Event>(
         requests.set(botId, request);
         if (owner.mayFollow && !owner.mayFollow(botId)) throw new Error(REVOKED);
         let revoked = false;
-        let unsubscribeThis: (() => void) | undefined;
+        const unsubscribeRef: { current?: () => void } = {};
         const subscription = await ports.projection().subscribe(botId, {
           send: (live) => {
             if (owner.isDestroyed()) throw new Error(INACTIVE);
@@ -158,7 +158,10 @@ export function createBotLiveHandlers<Event>(
               // Lost this Bot: send nothing more, and end the feed once the projection is done sending.
               revoked = true;
               queueMicrotask(() => {
-                if (unsubscribeThis && subscriptions.get(owner.key)?.get(botId) === unsubscribeThis)
+                if (
+                  unsubscribeRef.current &&
+                  subscriptions.get(owner.key)?.get(botId) === unsubscribeRef.current
+                )
                   release(owner.key, botId);
               });
               return;
@@ -166,7 +169,7 @@ export function createBotLiveHandlers<Event>(
             owner.send(BOT_LIVE_EVENT_CHANNEL, live);
           },
         });
-        unsubscribeThis = subscription.unsubscribe;
+        unsubscribeRef.current = subscription.unsubscribe;
         if (owner.isDestroyed()) {
           subscription.unsubscribe();
           throw new Error(INACTIVE);

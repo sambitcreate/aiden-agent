@@ -3103,7 +3103,6 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
 
 test("CI supersedes older PR and main runs, keeps dispatches independent, and keeps portable static checks on Linux", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
-  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
   assert.equal(
     workflow.concurrency["cancel-in-progress"],
@@ -3142,9 +3141,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
     /\btsc --noEmit --project tests\/e2e\/tsconfig\.json$/u,
   );
   assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
+  for (const [name, job] of Object.entries(workflow.jobs))
+    assert.ok(job["timeout-minutes"] > 0, name);
+  assert.equal(workflow.jobs.timings["continue-on-error"], true);
+  assert.equal(workflow.jobs.timings.permissions.actions, "read");
+  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+});
+
+test("CLI lint runs from the repository root in test:cli, server-bundle.yml, and packages/cli/Dockerfile", async () => {
+  const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
+  assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run lint\b/u);
+  const cliPackageJson = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.match(cliPackageJson.scripts?.lint ?? "", /^cd \.\.\/\.\. && eslint packages\/cli$/u);
+  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
   const bundleInstallIndex = bundleSteps.findIndex((step) =>
     step.run?.includes("npm ci --prefix packages/cli"),
+  );
+  const bundleLintIndex = bundleSteps.findIndex(
+    (step) => step.run === "npm --prefix packages/cli run lint",
   );
   const bundleTypeCheckIndex = bundleSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli run type-check",
@@ -3152,15 +3169,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   const bundleBuildIndex = bundleSteps.findIndex((step) => step.run === "npm run cli:dist");
   assert.ok(
     bundleInstallIndex >= 0 &&
+      bundleInstallIndex < bundleLintIndex &&
+      bundleLintIndex < bundleBuildIndex,
+    "server-bundle.yml must run packages/cli lint after install and before building cli:dist",
+  );
+  assert.ok(
+    bundleInstallIndex >= 0 &&
       bundleInstallIndex < bundleTypeCheckIndex &&
       bundleTypeCheckIndex < bundleBuildIndex,
     "server-bundle.yml must run packages/cli type-check after install and before building cli:dist",
   );
-  for (const [name, job] of Object.entries(workflow.jobs))
-    assert.ok(job["timeout-minutes"] > 0, name);
-  assert.equal(workflow.jobs.timings["continue-on-error"], true);
-  assert.equal(workflow.jobs.timings.permissions.actions, "read");
-  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  const copyConfigIndex = cliDockerfile.search(/^COPY\s+.*\beslint\.config\.js\b/mu);
+  const dockerLintIndex = cliDockerfile.search(/\bnpm run lint --prefix packages\/cli\b/u);
+  const dockerBuildIndex = cliDockerfile.search(/\bnpm run build --prefix packages\/cli\b/u);
+  assert.ok(
+    copyConfigIndex >= 0 && copyConfigIndex < dockerLintIndex && dockerLintIndex < dockerBuildIndex,
+    "packages/cli/Dockerfile must copy eslint.config.js and run packages/cli lint before building",
+  );
 });
 
 test("verify:static, type-check heap limits, and contributor docs stay in parity with ci.yml static and policy gates", async () => {

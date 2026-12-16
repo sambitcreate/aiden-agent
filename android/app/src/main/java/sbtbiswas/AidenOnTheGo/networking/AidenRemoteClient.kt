@@ -336,10 +336,8 @@ class AidenRemoteClient(
             if (!response.isSuccessful) {
                 val error = parseError(response.code, responseBytes)
                 if (response.code == 400 && error.isDecodedEnvelope && error.body.code == AidenRemoteErrorCode.INVALID_REQUEST) {
-                    if (deviceType == AidenDeviceType.ANDROID_PHONE || deviceType == AidenDeviceType.ANDROID_TABLET) {
-                        throw AidenPairingBootstrapException.AndroidPairingUnsupported
-                    }
-                    // Retry with legacy four-field shape
+                    // Retry with the frozen four-field shape (never dropping the Android
+                    // identity). A host that predates Android pairing still refuses it.
                     val legacyRequestObj = PairingExchangeRequest(
                         secret = bootstrap.secret,
                         deviceName = deviceName,
@@ -359,7 +357,15 @@ class AidenRemoteClient(
                     val retryResponse = client.newCall(retryRequest).await()
                     val retryBytes = retryResponse.body?.bytes() ?: throw AidenRemoteClientException.InvalidResponse()
                     if (!retryResponse.isSuccessful) {
-                        throw parseError(retryResponse.code, retryBytes)
+                        val retryError = parseError(retryResponse.code, retryBytes)
+                        if ((deviceType == AidenDeviceType.ANDROID_PHONE || deviceType == AidenDeviceType.ANDROID_TABLET) &&
+                            retryResponse.code == 400 &&
+                            retryError.isDecodedEnvelope &&
+                            retryError.body.code == AidenRemoteErrorCode.INVALID_REQUEST
+                        ) {
+                            throw AidenPairingBootstrapException.AndroidPairingUnsupported
+                        }
+                        throw retryError
                     }
                     AidenRawJsonDuplicateKeyScanner.validate(retryBytes)
                     return@withContext jsonParser.decodeFromString<AidenPairingExchange>(String(retryBytes, Charsets.UTF_8))
