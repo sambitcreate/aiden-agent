@@ -29,6 +29,7 @@ function needsFor(decisions = allTrue, overrides = {}) {
     "cli-linux": { result: "success" },
     e2e: { result: "success" },
     ios: { result: "success" },
+    "ios-ui": { result: "success" },
     "linux-build": { result: "success" },
     "linux-e2e": { result: "success" },
     policy: { result: "success" },
@@ -90,6 +91,7 @@ test("a job selected by several areas may skip only when all of them are false",
     catalog: { result: "skipped" },
     e2e: { result: "skipped" },
     ios: { result: "skipped" },
+    "ios-ui": { result: "skipped" },
     "linux-build": { result: "skipped" },
     "linux-e2e": { result: "skipped" },
     static: { result: "skipped" },
@@ -142,6 +144,7 @@ test("a desktop PR without macOS-only specs skips macOS build and E2E but still 
     "cli-linux": { result: "skipped" },
     e2e: { result: "skipped" },
     ios: { result: "skipped" },
+    "ios-ui": { result: "skipped" },
   };
   assert.equal(
     evaluateRequiredGate(needsFor(rendererPr, skippedPlatforms).needs, rendererPr).ok,
@@ -196,6 +199,16 @@ test("GitHub matrix jobs expose one aggregate result on their needs entry", () =
 
   const failed = evaluateRequiredGate({ ...needs, unit: { result: "failure" } }, decisions);
   assert.deepEqual(failed.failures, [{ job: "unit", reason: "result-failure" }]);
+
+  for (const [result, reason] of [
+    ["failure", "result-failure"],
+    ["cancelled", "result-cancelled"],
+    ["skipped", "unexpected-skip"],
+  ]) {
+    const iosUiFailed = evaluateRequiredGate({ ...needs, "ios-ui": { result } }, decisions);
+    assert.equal(iosUiFailed.ok, false, `ios-ui ${result}`);
+    assert.deepEqual(iosUiFailed.failures, [{ job: "ios-ui", reason }], `ios-ui ${result}`);
+  }
 });
 
 test("malformed needs entries fail closed instead of authorizing a skip", () => {

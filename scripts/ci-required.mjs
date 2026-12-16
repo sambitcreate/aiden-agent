@@ -22,6 +22,7 @@ export const REQUIRED_JOB_RULES = Object.freeze({
   "linux-e2e": Object.freeze({ areas: Object.freeze(["desktop", "linux"]) }),
   apple: Object.freeze({ areas: Object.freeze(["apple"]) }),
   ios: Object.freeze({ areas: Object.freeze(["ios"]) }),
+  "ios-ui": Object.freeze({ areas: Object.freeze(["ios"]) }),
   android: Object.freeze({ areas: Object.freeze(["android"]) }),
   "cli-linux": Object.freeze({ areas: Object.freeze(["cli"]) }),
 });
