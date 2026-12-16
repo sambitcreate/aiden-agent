@@ -41,7 +41,6 @@ import { settingsLocation, type SettingsSection } from "../../lib/settings-secti
 import { isUsable } from "../../lib/model-picker-data";
 import { useProviders, useSettings } from "../../lib/queries";
 import { effectiveApprovalMode, type ApprovalMode } from "../../shared/approval-mode";
-import { ApprovalsContentSettledContext } from "./approval-mode-settings";
 import {
   APPROVAL_RULE_DECISION_LABELS,
   approvalRuleDecisionsFor,
@@ -261,6 +260,11 @@ const TRUST_LINKS: ReadonlyArray<{ section: SettingsSection; label: string; desc
       section: "remoteAccess",
       label: "Paired devices",
       description: "Phones and Macs that can answer approvals from afar.",
+    },
+    {
+      section: "bots",
+      label: "Bot messaging",
+      description: "Let Bots ask each other for help and bring the answer back to their chat.",
     },
   ];
 
@@ -497,26 +501,37 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
           ) : null}
         </>
       )}
-      <SettingsDisclosure
-        title="Also decides what runs"
-        summary="Hooks, Approved folders, and Paired devices"
-      >
-        {TRUST_LINKS.map((link) => (
-          <Field key={link.label} label={link.label} description={link.description}>
-            <div className="flex justify-end">
-              <Button
-                size="small"
-                variant="transparent"
-                onClick={() => props.onOpenSection(link.section)}
-                aria-label={`Open ${link.label}`}
-              >
-                Open
-                <ChevronRight className="size-4" aria-hidden />
-              </Button>
-            </div>
-          </Field>
-        ))}
-      </SettingsDisclosure>
+      {(() => {
+        const trustLinks = TRUST_LINKS.filter(
+          (link) => link.section !== "bots" || capabilities.bots,
+        );
+        const trustSummary =
+          trustLinks.length > 1
+            ? `${trustLinks
+                .slice(0, -1)
+                .map((link) => link.label)
+                .join(", ")}, and ${trustLinks[trustLinks.length - 1]!.label}`
+            : (trustLinks[0]?.label ?? "");
+        return (
+          <SettingsDisclosure title="Also decides what runs" summary={trustSummary}>
+            {trustLinks.map((link) => (
+              <Field key={link.label} label={link.label} description={link.description}>
+                <div className="flex justify-end">
+                  <Button
+                    size="small"
+                    variant="transparent"
+                    onClick={() => props.onOpenSection(link.section)}
+                    aria-label={`Open ${link.label}`}
+                  >
+                    Open
+                    <ChevronRight className="size-4" aria-hidden />
+                  </Button>
+                </div>
+              </Field>
+            ))}
+          </SettingsDisclosure>
+        );
+      })()}
       {showLockedNote ? <ApprovalLockedCallout /> : null}
       <AlertDialog
         open={widening !== null}
@@ -753,13 +768,6 @@ export function ApprovalRulesSettings({
       stopControls();
     };
   }, [load]);
-
-  // The first read, rows or error, gave the list its height.
-  const reportSettled = React.useContext(ApprovalsContentSettledContext);
-  const firstReadSettled = rows !== null || error !== null;
-  React.useEffect(() => {
-    if (firstReadSettled) reportSettled?.();
-  }, [firstReadSettled, reportSettled]);
 
   React.useEffect(() => {
     if (adding === null || options !== null) return;

@@ -14,9 +14,8 @@ const SETTINGS_SECTIONS = [
   "Web Search",
   "Connections",
   "Scheduled tasks",
-  ...(process.platform === "darwin"
-    ? ([process.arch === "arm64" ? "Computers & VMs" : "Computer Use"] as const)
-    : []),
+  ...(process.platform === "darwin" ? (["Computer Use"] as const) : []),
+  "Bots",
   "Voice & Speech",
   "Keyboard shortcuts",
   "Appearance",
@@ -89,18 +88,22 @@ async function assertRenderedSettingsDestination(
       ).toBeVisible();
       await expect(page.getByRole("tablist", { name: "Computer Use" })).toHaveCount(0);
       return;
-    case "Computers & VMs":
+    case "Bots":
       await expect(
-        page.getByRole("heading", { level: 1, name: "Computers & VMs", exact: true }),
+        page.getByRole("heading", { level: 1, name: "Bots", exact: true }),
       ).toBeVisible();
-      await expect(page.getByRole("tab", { name: "Computer Use", exact: true })).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      await page.getByRole("tab", { name: "Bot computers", exact: true }).click();
-      await expect(
-        page.getByRole("heading", { level: 1, name: "Computers & VMs", exact: true }),
-      ).toBeVisible();
+      if (process.platform === "darwin" && process.arch === "arm64") {
+        await expect(page.getByRole("tab", { name: "General", exact: true })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
+        await page.getByRole("tab", { name: "Computers", exact: true }).click();
+        await expect(
+          page.getByRole("heading", { level: 1, name: "Bots", exact: true }),
+        ).toBeVisible();
+      } else {
+        await expect(page.getByRole("tablist", { name: "Bots" })).toHaveCount(0);
+      }
       return;
     case "Voice & Speech":
       await expect(
