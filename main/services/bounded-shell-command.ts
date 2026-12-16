@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import {
   createProcessGroupTerminator,
   decodeCappedUtf8,
@@ -7,6 +8,11 @@ import {
   waitForChildExit,
   type ProcessGroupProbe,
 } from "../shared/process-group.js";
+
+export interface BoundedShellOutputChunk {
+  stream: "stdout" | "stderr";
+  text: string;
+}
 
 export interface BoundedShellCommandOptions {
   command: string;
@@ -18,6 +24,11 @@ export interface BoundedShellCommandOptions {
   signal?: AbortSignal;
   /** Written to the command's stdin, which is then closed. Without it stdin is ignored. */
   input?: string;
+  /**
+   * Optional live output callback invoked with UTF-8 decoded stdout and stderr
+   * chunks as data arrives from the child process.
+   */
+  onOutput?: (chunk: BoundedShellOutputChunk) => void;
   /**
    * When the shell has exited but processes it started still hold its output
    * open (`npm run dev &`), return this long after the exit with
@@ -133,20 +144,54 @@ export async function runBoundedShellCommand(
   let outputLimitExceeded = false;
   let aborted = false;
 
-  const capture = (target: Buffer[]) => (chunk: Buffer | string) => {
-    const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const remaining = Math.max(0, options.maxOutputBytes - bytes);
-    if (remaining > 0) target.push(value.subarray(0, remaining));
-    bytes += value.length;
-    if (bytes > options.maxOutputBytes && !outputLimitExceeded) {
-      outputLimitExceeded = true;
-      terminator.terminate();
+  const { onOutput } = options;
+  const stdoutDecoder = onOutput ? new StringDecoder("utf8") : undefined;
+  const stderrDecoder = onOutput ? new StringDecoder("utf8") : undefined;
+  let stdoutFlushed = false;
+  let stderrFlushed = false;
+
+  const flushStream = (stream: "stdout" | "stderr") => {
+    if (!onOutput || outputLimitExceeded) return;
+    if (stream === "stdout") {
+      if (stdoutFlushed || !stdoutDecoder) return;
+      stdoutFlushed = true;
+      const tail = stdoutDecoder.end();
+      if (tail) onOutput({ stream: "stdout", text: tail });
+      return;
     }
+    if (stderrFlushed || !stderrDecoder) return;
+    stderrFlushed = true;
+    const tail = stderrDecoder.end();
+    if (tail) onOutput({ stream: "stderr", text: tail });
   };
-  const captureStdout = capture(stdout);
-  const captureStderr = capture(stderr);
+
+  const capture =
+    (target: Buffer[], stream: "stdout" | "stderr", decoder: StringDecoder | undefined) =>
+    (chunk: Buffer | string) => {
+      const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const remaining = Math.max(0, options.maxOutputBytes - bytes);
+      if (remaining > 0) {
+        const kept = value.subarray(0, remaining);
+        target.push(kept);
+        if (onOutput && decoder) {
+          const text = decoder.write(kept);
+          if (text) onOutput({ stream, text });
+        }
+      }
+      bytes += value.length;
+      if (bytes > options.maxOutputBytes && !outputLimitExceeded) {
+        outputLimitExceeded = true;
+        terminator.terminate();
+      }
+    };
+  const captureStdout = capture(stdout, "stdout", stdoutDecoder);
+  const captureStderr = capture(stderr, "stderr", stderrDecoder);
+  const onStdoutEnd = () => flushStream("stdout");
+  const onStderrEnd = () => flushStream("stderr");
   child.stdout.on("data", captureStdout);
   child.stderr.on("data", captureStderr);
+  child.stdout.once("end", onStdoutEnd);
+  child.stderr.once("end", onStderrEnd);
   const abort = () => {
     aborted = true;
     terminator.terminate();
@@ -205,6 +250,8 @@ export async function runBoundedShellCommand(
       if (released.kind === "released") {
         child.stdout.off("data", captureStdout);
         child.stderr.off("data", captureStderr);
+        child.stdout.off("end", onStdoutEnd);
+        child.stderr.off("end", onStderrEnd);
         // Held until whoever takes the leftovers reads or drains them.
         child.stdout.pause();
         child.stderr.pause();

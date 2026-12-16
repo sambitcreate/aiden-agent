@@ -48,6 +48,12 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { RE2 as RE2Matcher } from "re2-wasm";
 import { declarePiRuntimeReplay } from "./pi-runtime-tool.js";
 import { boundedToolOutput } from "./tool-output-context.js";
+import {
+  compactToolOutputChunks,
+  MAX_TOOL_OUTPUT_DELTA_CHARS,
+  type ShellOutputDeltaDetails,
+  type ToolOutputChunk,
+} from "../../renderer/shared/tool-output.js";
 import { parseProducedFile, type ProducedFile } from "../../renderer/shared/produced-file.js";
 import { resolveSubagentFileMutatorBinary } from "./subagents/subagent-file-mutator-io.js";
 import { assertAgentMayWriteConfigPath } from "./protected-agent-config-paths.js";
@@ -56,6 +62,8 @@ const MAX_READ_BYTES = 200_000;
 const MAX_OUTPUT_CHARS = 20_000;
 const MAX_COMMAND_OUTPUT_BYTES = 10 * 1024 * 1024;
 const COMMAND_TIMEOUT_MS = 120_000;
+/** Coalescing window for live `run_command` stdout/stderr updates sent over IPC. */
+const LIVE_OUTPUT_THROTTLE_MS = 120;
 // run_command stops the command's process group if anything still holds its
 // output a second after the shell exits; say so, so the model does not assume
 // a server is running. A job that left the group (setsid, a daemon) is not
@@ -2456,13 +2464,57 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
         description: RUN_COMMAND_DESCRIPTION_GUIDANCE,
       }),
     }),
-    execute: async (_id, params, signal): Promise<AgentToolResult<null>> => {
+    execute: async (_id, params, signal, onUpdate): Promise<AgentToolResult<null>> => {
       const { command, description } = params as { command: string; description?: string };
       if (signal?.aborted) {
         throw signal.reason instanceof Error ? signal.reason : new Error("Command cancelled.");
       }
       await verifyWorkspaceRoot(workspace, signal);
       const leftovers = options.leftovers?.begin();
+      let pendingChunks: ToolOutputChunk[] = [];
+      let flushTimer: ReturnType<typeof setTimeout> | undefined;
+      let lastEmitAt = 0;
+      const emitPendingOutput = () => {
+        if (flushTimer !== undefined) {
+          clearTimeout(flushTimer);
+          flushTimer = undefined;
+        }
+        if (!onUpdate || pendingChunks.length === 0 || signal?.aborted) {
+          pendingChunks = [];
+          return;
+        }
+        const chunks = compactToolOutputChunks(pendingChunks, MAX_TOOL_OUTPUT_DELTA_CHARS);
+        pendingChunks = [];
+        if (chunks.length === 0) return;
+        lastEmitAt = Date.now();
+        const details: ShellOutputDeltaDetails = { kind: "shell_output_delta", chunks };
+        const text = chunks.map((chunk) => chunk.text).join("");
+        onUpdate({
+          content: [{ type: "text", text }],
+          details: details as unknown as null,
+        });
+      };
+      const handleLiveOutput = onUpdate
+        ? (chunk: ToolOutputChunk) => {
+            if (!chunk.text || signal?.aborted) return;
+            pendingChunks.push(chunk);
+            if (pendingChunks.length > 32) {
+              pendingChunks = compactToolOutputChunks(pendingChunks, MAX_TOOL_OUTPUT_DELTA_CHARS);
+            }
+            const elapsed = Date.now() - lastEmitAt;
+            if (flushTimer === undefined && elapsed >= LIVE_OUTPUT_THROTTLE_MS) {
+              emitPendingOutput();
+              return;
+            }
+            if (flushTimer === undefined) {
+              flushTimer = setTimeout(
+                emitPendingOutput,
+                Math.max(0, LIVE_OUTPUT_THROTTLE_MS - elapsed),
+              );
+              flushTimer.unref?.();
+            }
+          }
+        : undefined;
       try {
         if (leftovers?.signal)
           signal = signal ? AbortSignal.any([signal, leftovers.signal]) : leftovers.signal;
@@ -2473,6 +2525,7 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
           timeoutMs: options.commandTimeoutMs ?? COMMAND_TIMEOUT_MS,
           maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
           signal,
+          ...(handleLiveOutput ? { onOutput: handleLiveOutput } : {}),
           ...(leftovers ? { releaseLeftoversAfterMs: LEFTOVER_RELEASE_MS } : {}),
         });
         if (result.aborted) {
@@ -2529,6 +2582,11 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
           result,
         );
       } finally {
+        if (flushTimer !== undefined) {
+          clearTimeout(flushTimer);
+          flushTimer = undefined;
+        }
+        pendingChunks = [];
         leftovers?.release?.();
         try {
           leftovers?.finished?.(command);

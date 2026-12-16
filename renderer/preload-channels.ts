@@ -95,6 +95,8 @@ export const NOTIFICATION_CHANNEL_VALUES = [
   "chat:timeline",
   "chat:todo",
   "chat:tool",
+  /** Ephemeral live shell output deltas for an active tool call: `{streamId, toolCallId, chunks | clear}`. */
+  "chat:tool-output",
   /** Crash reporting started or stopped: `{sending}`. Raw error fields go to main only while it is on. */
   "analytics:sending-changed",
   "bots:changed",

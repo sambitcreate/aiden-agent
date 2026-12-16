@@ -2242,6 +2242,50 @@ test("run_command cancellation kills the shell process group", async () => {
   }
 });
 
+test("run_command streams throttled live output deltas through onUpdate while running", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-command-stream-"));
+  try {
+    await fs.writeFile(
+      path.join(root, "stream.cjs"),
+      [
+        'process.stdout.write("tick-1\\n");',
+        "setTimeout(() => {",
+        '  process.stderr.write("warn-1\\n");',
+        "  setTimeout(() => {",
+        '    process.stdout.write("tick-2\\n");',
+        "  }, 160);",
+        "}, 160);",
+      ].join("\n"),
+    );
+    const runCommand = buildCodingTools(root).find((tool) => tool.name === "run_command")!;
+    const updates: Array<{ text: string; details: unknown }> = [];
+    const result = await runCommand.execute(
+      "stream-1",
+      { command: "node stream.cjs", description: "Streams live output ticks" },
+      undefined,
+      (partial) => {
+        const text = partial.content
+          .filter((item): item is { type: "text"; text: string } => item.type === "text")
+          .map((item) => item.text)
+          .join("");
+        updates.push({ text, details: partial.details });
+      },
+    );
+    assert.notEqual(result.isError, true);
+    assert.ok(
+      updates.length >= 2,
+      `expected incremental onUpdate emissions, got ${updates.length}`,
+    );
+    const combined = updates.map((update) => update.text).join("");
+    assert.match(combined, /tick-1/u);
+    assert.match(combined, /warn-1/u);
+    assert.match(combined, /tick-2/u);
+    assert.equal((updates[0]?.details as { kind?: string } | null)?.kind, "shell_output_delta");
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test("run_command returns when a background job keeps the shell's output pipe open", async () => {
   if (process.platform === "win32") return;
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aiden-command-held-pipe-"));

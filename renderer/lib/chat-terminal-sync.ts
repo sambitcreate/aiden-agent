@@ -7,7 +7,18 @@ import {
   parseSubagentRunSnapshot,
   type SubagentRunSnapshot,
 } from "../shared/subagent-runs";
-import { parseGenerationTimeline, type GenerationTimeline } from "../shared/generation-timeline";
+import {
+  isTerminalAgentStep,
+  isToolStep,
+  parseGenerationTimeline,
+  type GenerationTimeline,
+} from "../shared/generation-timeline";
+import {
+  MAX_LIVE_TOOL_OUTPUT_CHARS,
+  parseToolOutputNotification,
+  sliceTailSafe,
+  type ToolOutputChunk,
+} from "../shared/tool-output";
 import {
   chatArtifactIdentity,
   parseChatArtifactEventV1,
@@ -31,6 +42,7 @@ const MAX_OWN_GENERATION_STREAMS = 256;
 const MAX_DETACHED_CONTENT_CHARS = 1_000_000;
 const MAX_DETACHED_REASONING_CHARS = 250_000;
 const MAX_DETACHED_ARTIFACTS = 8;
+const MAX_LIVE_TOOL_OUTPUT_ENTRIES = 32;
 const FALLBACK_RETRY_DELAY_MS = 100;
 /** Retry pauses double from 100 ms and stop growing here. */
 const MAX_RETRY_DELAY_MS = 5_000;
@@ -61,6 +73,96 @@ const fallbackListeners = new Set<(owner: DetachedLifecycleStreamOwner) => void 
 const chatReadReconciliationListeners = new Set<
   (owner: ChatReadReconciliation) => void | Promise<void>
 >();
+
+/** Bounded ephemeral live shell output retained in memory per active tool call. */
+export interface LiveToolOutputSnapshot {
+  text: string;
+  truncated: boolean;
+}
+
+const liveToolOutputs = new Map<string, LiveToolOutputSnapshot>();
+const liveToolOutputListeners = new Set<() => void>();
+
+function liveToolOutputKey(streamId: string, toolCallId: string): string {
+  return `${streamId}\u0000${toolCallId}`;
+}
+
+function emitLiveToolOutputChange(): void {
+  for (const listener of liveToolOutputListeners) listener();
+}
+
+export function subscribeLiveToolOutput(listener: () => void): () => void {
+  liveToolOutputListeners.add(listener);
+  return () => liveToolOutputListeners.delete(listener);
+}
+
+export function getLiveToolOutput(
+  streamId: string | undefined,
+  toolCallId: string | undefined,
+): LiveToolOutputSnapshot | null {
+  if (!streamId || !toolCallId) return null;
+  return liveToolOutputs.get(liveToolOutputKey(streamId, toolCallId)) ?? null;
+}
+
+export function appendLiveToolOutput(
+  streamId: string,
+  toolCallId: string,
+  chunks: readonly ToolOutputChunk[],
+): void {
+  if (!streamId || !toolCallId || chunks.length === 0) return;
+  let addition = "";
+  for (const chunk of chunks) {
+    if (chunk.text) addition += chunk.text;
+  }
+  if (!addition) return;
+  const key = liveToolOutputKey(streamId, toolCallId);
+  const previous = liveToolOutputs.get(key);
+  const combined = (previous?.text ?? "") + addition;
+  let text = combined;
+  let truncated = previous?.truncated ?? false;
+  if (combined.length > MAX_LIVE_TOOL_OUTPUT_CHARS) {
+    truncated = true;
+    const tail = sliceTailSafe(combined, MAX_LIVE_TOOL_OUTPUT_CHARS);
+    const newlineIndex = tail.indexOf("\n");
+    text =
+      newlineIndex >= 0 && newlineIndex + 1 < tail.length ? tail.slice(newlineIndex + 1) : tail;
+  }
+  liveToolOutputs.delete(key);
+  liveToolOutputs.set(key, { text, truncated });
+  while (liveToolOutputs.size > MAX_LIVE_TOOL_OUTPUT_ENTRIES) {
+    const oldestKey = liveToolOutputs.keys().next().value;
+    if (oldestKey === undefined) break;
+    liveToolOutputs.delete(oldestKey);
+  }
+  emitLiveToolOutputChange();
+}
+
+export function clearLiveToolOutput(streamId: string, toolCallId: string): boolean {
+  if (!streamId || !toolCallId) return false;
+  const deleted = liveToolOutputs.delete(liveToolOutputKey(streamId, toolCallId));
+  if (deleted) emitLiveToolOutputChange();
+  return deleted;
+}
+
+export function clearStreamLiveToolOutput(streamId: string): boolean {
+  if (!streamId) return false;
+  const prefix = `${streamId}\u0000`;
+  let changed = false;
+  for (const key of [...liveToolOutputs.keys()]) {
+    if (key.startsWith(prefix)) {
+      liveToolOutputs.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) emitLiveToolOutputChange();
+  return changed;
+}
+
+export function clearAllLiveToolOutputs(): void {
+  if (liveToolOutputs.size === 0) return;
+  liveToolOutputs.clear();
+  emitLiveToolOutputChange();
+}
 
 export interface DetachedLifecycleStreamOwner {
   streamId: string;
@@ -140,6 +242,7 @@ type Subscribe = (
     | "chat:artifact"
     | "chat:subagents"
     | "chat:subagent-transcript"
+    | "chat:tool-output"
     | "chat:done"
     | "chat:error",
   handler: (payload: unknown) => void,
@@ -1009,11 +1112,31 @@ export function subscribeDetachedTerminalChats(
     if (!parsed) return;
     const timeline = parseGenerationTimeline(parsed.payload.timeline);
     if (!timeline || timeline.generationId !== parsed.streamId) return;
+    if (timeline.status !== "running") {
+      clearStreamLiveToolOutput(parsed.streamId);
+    } else {
+      for (const step of timeline.steps) {
+        if (isToolStep(step) && isTerminalAgentStep(step.status)) {
+          clearLiveToolOutput(parsed.streamId, step.toolCallId);
+        }
+      }
+    }
     // Keeping unchanged steps lets their memoized rows skip rendering.
     updateDetachedProjection(parsed.streamId, (current) => ({
       ...current,
       timeline: replaceEqualDeep(current.timeline, timeline),
     }));
+  });
+  const unsubscribeToolOutput = subscribe("chat:tool-output", (payload) => {
+    const notification = parseToolOutputNotification(payload);
+    if (!notification) return;
+    if (notification.clear) {
+      clearLiveToolOutput(notification.streamId, notification.toolCallId);
+      return;
+    }
+    if (notification.chunks && notification.chunks.length > 0) {
+      appendLiveToolOutput(notification.streamId, notification.toolCallId, notification.chunks);
+    }
   });
   const unsubscribeArtifact = subscribe("chat:artifact", (payload) => {
     const parsed = streamPayload(payload);
@@ -1075,6 +1198,8 @@ export function subscribeDetachedTerminalChats(
     );
   });
   const handle = (payload: unknown) => {
+    const rawStreamId = parseTerminalStreamId(payload);
+    if (rawStreamId) clearStreamLiveToolOutput(rawStreamId);
     const terminal = parseTerminalChatNotification(payload);
     if (!terminal) {
       const malformedStreamId = parseTerminalStreamId(payload);
@@ -1144,6 +1269,7 @@ export function subscribeDetachedTerminalChats(
     unsubscribeDelta();
     unsubscribeReasoning();
     unsubscribeTimeline();
+    unsubscribeToolOutput();
     unsubscribeArtifact();
     unsubscribeSubagents();
     unsubscribeSubagentTranscripts();

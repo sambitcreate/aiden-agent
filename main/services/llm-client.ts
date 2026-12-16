@@ -429,6 +429,8 @@ import {
   ComputerUseGenerationGate,
 } from "./computer-use/generation-gate.js";
 import type { NotificationChannel } from "../../renderer/preload-channels.js";
+import type { ToolOutputNotification } from "../../renderer/shared/tool-output.js";
+import { clearStreamedToolOutput, forwardToolExecutionUpdate } from "./tool-output-ipc.js";
 import { startLocalModelLoadMonitor, type LocalModelLoadMonitor } from "./local-runtime-status.js";
 import { isLocalProviderDeployment } from "../../renderer/shared/provider-deployment.js";
 import {
@@ -1392,6 +1394,22 @@ function sendSubagentTranscript(streamId: string, update: SubagentTranscriptUpda
     owner.send("chat:subagent-transcript", { streamId, update });
   } catch {
     // A closed window reads the saved copy when it opens the helper.
+  }
+}
+
+/**
+ * Live shell output deltas go only to the desktop window that owns the stream.
+ * They are strictly ephemeral: never journaled to Remote SSE, never stored in
+ * `GenerationTimeline`, and never persisted to chat storage.
+ */
+function sendToolOutput(streamId: string, payload: ToolOutputNotification): void {
+  const owner = ownerForStream(streamId);
+  if (!owner || owner.isDestroyed() || owner.kind === "remote") return;
+  deltaCoalescer.flush(streamId);
+  try {
+    owner.send("chat:tool-output", payload);
+  } catch {
+    // Ephemeral output is dropped if the owning window went away.
   }
 }
 
@@ -5458,6 +5476,7 @@ export const llmClient = {
     }
 
     const deniedToolCalls = new Set<string>();
+    const streamedToolOutputCalls = new Set<string>();
     const timeline = new GenerationTimelineProjector(streamId, (snapshot) => {
       sendGeneration(streamId, "chat:timeline", {
         streamId,
@@ -8188,9 +8207,22 @@ export const llmClient = {
             });
             break;
           case "tool_execution_update":
-            timeline.toolRunning(event.toolCallId);
+            forwardToolExecutionUpdate({
+              streamId,
+              event,
+              timeline,
+              streamedToolOutputCalls,
+              sendToolOutput,
+            });
             break;
           case "tool_execution_end": {
+            clearStreamedToolOutput({
+              streamId,
+              toolCallId: event.toolCallId,
+              timeline,
+              streamedToolOutputCalls,
+              sendToolOutput,
+            });
             // Nested calls emit their own events; the enclosing codemode usage
             // includes these again, so only the actual paid operation counts.
             turnUsage = addTurnUsage(

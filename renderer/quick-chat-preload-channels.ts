@@ -92,6 +92,7 @@ export const QUICK_CHAT_NOTIFICATION_CHANNELS = new Set([
   "chat:subagents",
   "chat:timeline",
   "chat:tool",
+  "chat:tool-output",
   "chat:approval",
   "chat:questionnaire",
   "chat:todo",
