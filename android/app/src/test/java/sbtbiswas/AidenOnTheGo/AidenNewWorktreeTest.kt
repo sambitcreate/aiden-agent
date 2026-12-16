@@ -42,8 +42,6 @@ import sbtbiswas.AidenOnTheGo.auth.InMemoryAidenSecureStore
 import sbtbiswas.AidenOnTheGo.features.chat.AidenChatViewModel
 import sbtbiswas.AidenOnTheGo.features.remote.AidenRemoteCoordinator
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestChatNewWorktree
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestChatNewWorktree
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.persistence.AidenChatCache
@@ -139,9 +137,9 @@ class AidenNewWorktreeTest {
         val base = listOf(AidenRemoteCapability.CHAT_READ, AidenRemoteCapability.CHAT_WRITE, AidenRemoteCapability.GIT_WRITE)
         val offering = mac(base)
         assertFalse("offered is not held", offering.supportsNewWorktrees)
-        assertTrue(aidenShouldRequestChatNewWorktree(offering, installationHolding(base)))
+        assertTrue(aidenTestWouldRequest(offering, installationHolding(base), AidenRemoteCapability.CHAT_NEW_WORKTREE))
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installationHolding(base)).contains(AidenRemoteCapability.CHAT_NEW_WORKTREE))
-        assertFalse("not offered", aidenShouldRequestChatNewWorktree(mac(base, emptyList()), installationHolding(base)))
+        assertFalse("not offered", aidenTestWouldRequest(mac(base, emptyList()), installationHolding(base), AidenRemoteCapability.CHAT_NEW_WORKTREE))
 
         val names = base.map { it.rawValue } + "chat:new-worktree"
         val listed = JsonArray(names.map { JsonPrimitive(it) })
@@ -150,7 +148,7 @@ class AidenNewWorktreeTest {
             """{"protocolVersion":1,"instanceId":"test_instance","name":"Mac","appVersion":"1.0.0","connectionMode":"lan",
                "serverTime":"2026-10-29T09:00:00.000Z","capabilities":$listed,"serverCapabilities":$listed}"""
         ))
-        val granted = requireNotNull(aidenRequestChatNewWorktree(client, offering, installationHolding(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installationHolding(base)))
         val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -163,7 +161,7 @@ class AidenNewWorktreeTest {
         server.enqueue(MockResponse().setResponseCode(400).setBody(
             """{"error":{"code":"invalid_request","message":"Unknown capability.","requestId":"req_1","retryable":false}}"""
         ))
-        assertNull("a Mac that refuses the name leaves the pairing as it was", aidenRequestChatNewWorktree(client, offering, installationHolding(base)))
+        assertNull("a Mac that refuses the name leaves the pairing as it was", aidenNegotiateForTest(client, offering, installationHolding(base)))
     }
 
     @Test

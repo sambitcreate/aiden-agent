@@ -61,16 +61,12 @@ async function assertRenderedSettingsDestination(
         page.getByRole("button", { name: "Connect a device", exact: true }),
       ).toBeVisible();
       await expect(
-        page.getByText(
-          process.platform === "darwin" ? "This Mac settings" : "This computer settings",
-          { exact: true },
-        ),
-      ).toBeVisible();
-      await page
-        .getByText(process.platform === "darwin" ? "This Mac settings" : "This computer settings", {
+        page.getByRole("heading", {
+          level: 2,
+          name: process.platform === "darwin" ? "This Mac" : "This computer",
           exact: true,
-        })
-        .click();
+        }),
+      ).toBeVisible();
       await expect(
         page.getByRole("switch", { name: "Enable Aiden Remote Access" }),
       ).toHaveAttribute("data-state", "unchecked");
