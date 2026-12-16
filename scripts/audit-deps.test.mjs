@@ -6,8 +6,11 @@ import {
   EXCLUDED_TEMPLATE_LOCKFILES,
   PRODUCTION_LOCKFILES,
   classifyOsvFindingSeverity,
+  classifyPrChangedFiles,
   convertGradleVersionCatalogToLockfile,
+  evaluateOsvDelta,
   evaluateOsvResults,
+  normalizeAuditSourcePath,
 } from "./audit-deps.mjs";
 
 test("convertGradleVersionCatalogToLockfile resolves version.ref and literal versions from android/gradle/libs.versions.toml", async () => {
@@ -104,4 +107,134 @@ test("production lockfile list excludes template fixtures", () => {
   for (const excluded of EXCLUDED_TEMPLATE_LOCKFILES) {
     assert.equal(PRODUCTION_LOCKFILES.includes(excluded), false, excluded);
   }
+});
+
+test("classifyPrChangedFiles skips unrelated PRs, diffs lockfile changes, and validates osv-scanner.toml edits", () => {
+  assert.deepEqual(
+    classifyPrChangedFiles(["renderer/App.tsx", "resources/design-app-template/package-lock.json"]),
+    {
+      changedLockfiles: [],
+      configChanged: false,
+      shouldScan: false,
+      scanBase: false,
+    },
+  );
+
+  assert.deepEqual(classifyPrChangedFiles(["packages/cli/package-lock.json", "docs/ci.md"]), {
+    changedLockfiles: ["packages/cli/package-lock.json"],
+    configChanged: false,
+    shouldScan: true,
+    scanBase: true,
+  });
+
+  assert.deepEqual(classifyPrChangedFiles(["osv-scanner.toml"]), {
+    changedLockfiles: [],
+    configChanged: true,
+    shouldScan: true,
+    scanBase: false,
+  });
+});
+
+test("normalizeAuditSourcePath aligns base, head, and generated Android lockfile paths", () => {
+  assert.equal(
+    normalizeAuditSourcePath(
+      "/github/workspace/.osv-base/packages/cli/package-lock.json",
+      "/github/workspace",
+    ),
+    "packages/cli/package-lock.json",
+  );
+  assert.equal(
+    normalizeAuditSourcePath("/github/workspace/.osv-head-android.lockfile", "/github/workspace"),
+    "android/gradle/libs.versions.toml",
+  );
+  assert.equal(
+    normalizeAuditSourcePath(
+      "/github/workspace/.osv-base/.osv-base-android.lockfile",
+      "/github/workspace",
+    ),
+    "android/gradle/libs.versions.toml",
+  );
+});
+
+test("evaluateOsvDelta ignores pre-existing base advisories and blocks newly introduced high/critical advisories", () => {
+  const baseReport = {
+    results: [
+      {
+        source: { path: "/repo/.osv-base/packages/cli/package-lock.json", type: "lockfile" },
+        packages: [
+          {
+            package: { name: "ws", version: "8.22.0", ecosystem: "npm" },
+            groups: [{ ids: ["GHSA-37g9-w4hg-h9qr"], max_severity: "7.5" }],
+            vulnerabilities: [
+              {
+                id: "GHSA-37g9-w4hg-h9qr",
+                database_specific: { severity: "HIGH" },
+                summary: "Pre-existing DoS",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const unchangedHeadReport = {
+    results: [
+      {
+        source: { path: "/repo/packages/cli/package-lock.json", type: "lockfile" },
+        packages: [
+          {
+            package: { name: "ws", version: "8.22.0", ecosystem: "npm" },
+            groups: [{ ids: ["GHSA-37g9-w4hg-h9qr"], max_severity: "7.5" }],
+            vulnerabilities: [
+              {
+                id: "GHSA-37g9-w4hg-h9qr",
+                database_specific: { severity: "HIGH" },
+                summary: "Pre-existing DoS",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const unchanged = evaluateOsvDelta(unchangedHeadReport, baseReport, {
+    minSeverity: "high",
+    repoRoot: "/repo",
+  });
+  assert.equal(unchanged.ok, true);
+  assert.equal(unchanged.blockingCount, 0);
+  assert.equal(unchanged.preExistingBlockingCount, 1);
+
+  const regressedHeadReport = {
+    results: [
+      ...unchangedHeadReport.results,
+      {
+        source: { path: "/repo/package-lock.json", type: "lockfile" },
+        packages: [
+          {
+            package: { name: "foo", version: "1.0.0", ecosystem: "npm" },
+            groups: [{ ids: ["GHSA-new1-new2-new3"], max_severity: "8.8" }],
+            vulnerabilities: [
+              {
+                id: "GHSA-new1-new2-new3",
+                database_specific: { severity: "HIGH" },
+                summary: "Newly introduced RCE",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const regressed = evaluateOsvDelta(regressedHeadReport, baseReport, {
+    minSeverity: "high",
+    repoRoot: "/repo",
+  });
+  assert.equal(regressed.ok, false);
+  assert.equal(regressed.blockingCount, 1);
+  assert.equal(regressed.preExistingBlockingCount, 1);
+  assert.equal(regressed.blocking[0].id, "GHSA-new1-new2-new3");
 });

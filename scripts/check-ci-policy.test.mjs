@@ -4668,14 +4668,37 @@ test("dependency review, scheduled OSV-Scanner, release preflight audits, and os
   assert.equal(depReview["continue-on-error"], undefined);
   const depReviewCheckout = depReview.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
   assert.equal(depReviewCheckout?.with?.["persist-credentials"], false);
-  const depReviewAction = depReview.steps.find((s) =>
-    s.uses?.startsWith("actions/dependency-review-action@"),
+  const depReviewDetect = depReview.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --prepare-pr-diff"),
   );
-  assert.ok(depReviewAction, "dependency-review must use actions/dependency-review-action");
-  assert.match(depReviewAction.uses, /^actions\/dependency-review-action@[0-9a-f]{40}$/u);
-  assert.equal(depReviewAction.with?.["fail-on-severity"], "high");
-  assert.match(String(depReviewAction.with?.["fail-on-scopes"] ?? ""), /\bdevelopment\b/u);
-  assert.equal(depReviewAction["continue-on-error"], undefined);
+  assert.ok(depReviewDetect, "dependency-review must detect changed dependency manifests");
+  const depReviewOsvSteps = depReview.steps.filter((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  assert.equal(
+    depReviewOsvSteps.length,
+    2,
+    "dependency-review must run SHA-pinned OSV-Scanner for head and base lockfiles",
+  );
+  for (const step of depReviewOsvSteps) {
+    assert.match(
+      step.uses,
+      /^google\/osv-scanner-action\/osv-scanner-action@[0-9a-f]{40}$/u,
+      "dependency-review OSV-Scanner action must be 40-char SHA pinned",
+    );
+    const args = String(step.with?.["scan-args"] ?? "");
+    assert.match(args, /--config=osv-scanner\.toml/u);
+    assert.doesNotMatch(args, /resources\/design-app-template|resources\/design-board-runner/u);
+  }
+  const depReviewGate = depReview.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  assert.ok(
+    depReviewGate,
+    "dependency-review must block on newly introduced high/critical findings",
+  );
+  assert.match(String(depReviewGate.run ?? ""), /--base-json\b/u);
+  assert.equal(depReviewGate["continue-on-error"], undefined);
 
   // 2. Daily & main-push dependency-audit.yml workflow
   assertTopLevelReadOnlyPermissions(depAuditRaw, "dependency-audit.yml");

@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
 import console from "node:console";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -191,8 +198,90 @@ export function evaluateOsvResults(report, { minSeverity = "high" } = {}) {
   };
 }
 
+export function normalizeAuditSourcePath(sourcePath, repoRoot = "", baseDirName = ".osv-base") {
+  let normalized = String(sourcePath ?? "unknown").replace(/\\/gu, "/");
+  if (repoRoot) {
+    const normalizedRoot = `${repoRoot.replace(/\\/gu, "/").replace(/\/+$/u, "")}/`;
+    if (normalized.startsWith(normalizedRoot)) {
+      normalized = normalized.slice(normalizedRoot.length);
+    }
+  }
+  normalized = normalized.replace(/^\.\//u, "");
+  const normalizedBasePrefix = `${baseDirName.replace(/\\/gu, "/").replace(/^\/+|\/+$/gu, "")}/`;
+  if (normalizedBasePrefix !== "/" && normalized.startsWith(normalizedBasePrefix)) {
+    normalized = normalized.slice(normalizedBasePrefix.length);
+  }
+  const baseName = path.posix.basename(normalized);
+  if (
+    baseName === ".osv-head-android.lockfile" ||
+    baseName === ".osv-base-android.lockfile" ||
+    baseName === ".osv-android-deps.lockfile"
+  ) {
+    return "android/gradle/libs.versions.toml";
+  }
+  return normalized;
+}
+
+export function evaluateOsvDelta(
+  headReport,
+  baseReport,
+  { minSeverity = "high", repoRoot = "", baseDirName = ".osv-base" } = {},
+) {
+  const headEval = evaluateOsvResults(headReport, { minSeverity });
+  const baseEval = evaluateOsvResults(baseReport, { minSeverity });
+  const keyFor = (item) =>
+    `${item.id}\0${item.package}\0${item.ecosystem}\0${normalizeAuditSourcePath(item.source, repoRoot, baseDirName)}`;
+  const baseBlockingKeys = new Set(baseEval.blocking.map(keyFor));
+  const newBlocking = headEval.blocking.filter((item) => !baseBlockingKeys.has(keyFor(item)));
+  return {
+    ok: newBlocking.length === 0,
+    deltaMode: true,
+    minSeverity: headEval.minSeverity,
+    totalFindings: headEval.totalFindings,
+    blockingCount: newBlocking.length,
+    preExistingBlockingCount: headEval.blockingCount - newBlocking.length,
+    findings: headEval.findings,
+    blocking: newBlocking,
+  };
+}
+
+export function classifyPrChangedFiles(changedFiles) {
+  const normalized = changedFiles
+    .map((file) => String(file).trim().replace(/\\/gu, "/"))
+    .filter(Boolean);
+  const changedLockfiles = PRODUCTION_LOCKFILES.filter((lockfile) => normalized.includes(lockfile));
+  const configChanged = normalized.includes(OSV_CONFIG_PATH);
+  const shouldScan = changedLockfiles.length > 0 || configChanged;
+  const scanBase = changedLockfiles.length > 0 && !configChanged;
+  return {
+    changedLockfiles,
+    configChanged,
+    shouldScan,
+    scanBase,
+  };
+}
+
 function formatEvaluationReport(evaluation, repoRoot) {
   const lines = [];
+  if (evaluation.deltaMode) {
+    if (evaluation.blockingCount === 0) {
+      lines.push(
+        `[audit:deps] No newly introduced ${evaluation.minSeverity}+ advisories found (${evaluation.preExistingBlockingCount} pre-existing at base).`,
+      );
+      return lines.join("\n");
+    }
+    lines.push(
+      `[audit:deps] Found ${evaluation.blockingCount} newly introduced advisory finding(s) at or above ${evaluation.minSeverity} (${evaluation.preExistingBlockingCount} pre-existing at base):`,
+    );
+    for (const item of evaluation.blocking) {
+      const relSource = normalizeAuditSourcePath(item.source, repoRoot);
+      lines.push(
+        `  [BLOCK] ${item.severity.toUpperCase().padEnd(8)} ${item.id}  ${item.package} (${item.ecosystem})  [${relSource}]${item.summary ? ` - ${item.summary}` : ""}`,
+      );
+    }
+    return lines.join("\n");
+  }
+
   if (evaluation.totalFindings === 0) {
     lines.push("[audit:deps] No unwaived dependency vulnerabilities found.");
     return lines.join("\n");
@@ -202,9 +291,7 @@ function formatEvaluationReport(evaluation, repoRoot) {
     `[audit:deps] Found ${evaluation.totalFindings} unwaived advisory finding(s) (${evaluation.blockingCount} at or above ${evaluation.minSeverity}):`,
   );
   for (const item of evaluation.findings) {
-    const relSource = item.source.startsWith(repoRoot)
-      ? path.relative(repoRoot, item.source)
-      : item.source;
+    const relSource = normalizeAuditSourcePath(item.source, repoRoot);
     const tag =
       (SEVERITY_RANK[item.severity] ?? 0) >= (SEVERITY_RANK[evaluation.minSeverity] ?? 3)
         ? "BLOCK"
@@ -309,10 +396,108 @@ function runLocalAudit(repoRoot, minSeverity) {
   }
 }
 
+function writeGithubOutputs(githubOutputPath, outputs) {
+  if (!githubOutputPath) return;
+  const payload = Object.entries(outputs)
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+  appendFileSync(githubOutputPath, `${payload}\n`, "utf8");
+}
+
+function preparePrDiff(repoRoot, options) {
+  const baseSha = process.env.BASE_SHA?.trim() ?? "";
+  const headSha = process.env.HEAD_SHA?.trim() ?? "HEAD";
+  if (!baseSha) {
+    console.error("[audit:deps] BASE_SHA environment variable is required for --prepare-pr-diff.");
+    return 1;
+  }
+
+  const diff = spawnSync("git", ["diff", "--name-only", baseSha, headSha], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (diff.error || diff.status !== 0) {
+    console.error(
+      `[audit:deps] Failed to compute git diff between ${baseSha} and ${headSha}: ${
+        diff.error ? diff.error.message : diff.stderr.trimEnd()
+      }`,
+    );
+    return 1;
+  }
+
+  const changedFiles = diff.stdout.split(/\r?\n/u).filter(Boolean);
+  const classification = classifyPrChangedFiles(changedFiles);
+  let { shouldScan, scanBase } = classification;
+
+  if (!shouldScan) {
+    console.log(
+      "[audit:deps] No production dependency manifests or osv-scanner.toml changed; skipping OSV-Scanner PR scan.",
+    );
+    writeGithubOutputs(process.env.GITHUB_OUTPUT, {
+      should_scan: "false",
+      scan_base: "false",
+    });
+    return 0;
+  }
+
+  const headAndroidPath = path.resolve(repoRoot, options.headAndroidLockfile);
+  mkdirSync(path.dirname(headAndroidPath), { recursive: true });
+  const headAndroidSource = readFileSync(
+    path.join(repoRoot, "android/gradle/libs.versions.toml"),
+    "utf8",
+  );
+  writeFileSync(headAndroidPath, convertGradleVersionCatalogToLockfile(headAndroidSource), "utf8");
+
+  if (scanBase) {
+    const baseDirPath = path.resolve(repoRoot, options.baseDir);
+    rmSync(baseDirPath, { recursive: true, force: true });
+    mkdirSync(baseDirPath, { recursive: true });
+    for (const lockfile of PRODUCTION_LOCKFILES) {
+      const show = spawnSync("git", ["show", `${baseSha}:${lockfile}`], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (show.error || show.status !== 0) {
+        console.log(
+          `[audit:deps] Base commit ${baseSha} does not contain ${lockfile}; evaluating head lockfiles directly.`,
+        );
+        scanBase = false;
+        break;
+      }
+      if (lockfile === "android/gradle/libs.versions.toml") {
+        writeFileSync(
+          path.join(baseDirPath, ".osv-base-android.lockfile"),
+          convertGradleVersionCatalogToLockfile(show.stdout),
+          "utf8",
+        );
+      } else {
+        const destPath = path.join(baseDirPath, lockfile);
+        mkdirSync(path.dirname(destPath), { recursive: true });
+        writeFileSync(destPath, show.stdout, "utf8");
+      }
+    }
+  }
+
+  const reason = classification.configChanged
+    ? "osv-scanner.toml changed (evaluating all production lockfiles against updated config)"
+    : `changed production lockfile(s): ${classification.changedLockfiles.join(", ")} (diffing head vs base)`;
+  console.log(`[audit:deps] PR dependency review enabled: ${reason}.`);
+  writeGithubOutputs(process.env.GITHUB_OUTPUT, {
+    should_scan: String(shouldScan),
+    scan_base: String(scanBase),
+  });
+  return 0;
+}
+
 function parseCliArgs(argv) {
   const options = {
     exportAndroidLockfile: null,
     evaluateJson: null,
+    baseJson: null,
+    preparePrDiff: false,
+    baseDir: ".osv-base",
+    headAndroidLockfile: ".osv-head-android.lockfile",
     minSeverity: "high",
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -323,6 +508,17 @@ function parseCliArgs(argv) {
     } else if (arg === "--evaluate-json") {
       options.evaluateJson = argv[i + 1] ?? null;
       i += 1;
+    } else if (arg === "--base-json") {
+      options.baseJson = argv[i + 1] ?? null;
+      i += 1;
+    } else if (arg === "--prepare-pr-diff") {
+      options.preparePrDiff = true;
+    } else if (arg === "--base-dir") {
+      options.baseDir = argv[i + 1] ?? ".osv-base";
+      i += 1;
+    } else if (arg === "--head-android-lockfile") {
+      options.headAndroidLockfile = argv[i + 1] ?? ".osv-head-android.lockfile";
+      i += 1;
     } else if (arg === "--min-severity") {
       options.minSeverity = argv[i + 1] ?? "high";
       i += 1;
@@ -331,6 +527,19 @@ function parseCliArgs(argv) {
     }
   }
   return options;
+}
+
+function readJsonReportOrFail(reportPath, label) {
+  try {
+    return JSON.parse(readFileSync(path.resolve(reportPath), "utf8"));
+  } catch (error) {
+    console.error(
+      `[audit:deps] Failed to read ${label} OSV-Scanner JSON report (${reportPath}): ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return null;
+  }
 }
 
 function main() {
@@ -344,6 +553,11 @@ function main() {
     return;
   }
 
+  if (options.preparePrDiff) {
+    process.exitCode = preparePrDiff(repoRoot, options);
+    return;
+  }
+
   if (options.exportAndroidLockfile) {
     const source = readFileSync(path.join(repoRoot, "android/gradle/libs.versions.toml"), "utf8");
     const output = convertGradleVersionCatalogToLockfile(source);
@@ -352,19 +566,26 @@ function main() {
   }
 
   if (options.evaluateJson) {
-    let report;
-    try {
-      report = JSON.parse(readFileSync(path.resolve(options.evaluateJson), "utf8"));
-    } catch (error) {
-      console.error(
-        `[audit:deps] Failed to read OSV-Scanner JSON report (${options.evaluateJson}): ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+    const report = readJsonReportOrFail(options.evaluateJson, "head");
+    if (!report) {
       process.exitCode = 1;
       return;
     }
-    const evaluation = evaluateOsvResults(report, { minSeverity: options.minSeverity });
+    let evaluation;
+    if (options.baseJson) {
+      const baseReport = readJsonReportOrFail(options.baseJson, "base");
+      if (!baseReport) {
+        process.exitCode = 1;
+        return;
+      }
+      evaluation = evaluateOsvDelta(report, baseReport, {
+        minSeverity: options.minSeverity,
+        repoRoot,
+        baseDirName: path.basename(options.baseDir),
+      });
+    } else {
+      evaluation = evaluateOsvResults(report, { minSeverity: options.minSeverity });
+    }
     console.log(formatEvaluationReport(evaluation, repoRoot));
     if (!evaluation.ok) {
       process.exitCode = 1;
