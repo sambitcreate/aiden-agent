@@ -18,7 +18,7 @@ models.dev, image catalogs, agent harness runtimes, Bot computers, and Bot compu
 
 ## CLI
 
-`packages/cli` is a self-contained, serve-only npm package with its own lockfile: no interactive TUI, print mode, or RPC mode. Keep `dist/app/cli.js` and the generated `dist/app/package.json` (`piConfig`) as the nearest package.json, pin pi packages exactly to the desktop line, and bundle shared `main`/`renderer` sources rather than vendoring them.
+`packages/cli` is a self-contained, serve-only npm package with its own lockfile: no interactive TUI, print mode, or RPC mode. Keep `dist/app/cli.js` and the generated `dist/app/package.json` (`piConfig`) as the nearest package.json, pin pi packages exactly to the desktop line, and bundle shared `main`/`renderer` sources rather than vendoring them. Its lint script runs the repository root ESLint install and `eslint.config.js`, so lint needs the root install too.
 
 ## Pull requests
 
@@ -30,7 +30,7 @@ Test behavior, not implementation: no tautologies, change detectors, or regressi
 
 ## Checks
 
-Run `npm run verify:static` (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run lint`, and `npm run check:aiden-rules`; `npm run format` writes oxfmt fixes), plus the narrow `test:*` suite for the code you touched; `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically. For Android changes, `cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease :app:compileDebugAndroidTestKotlin` enforces zero Kotlin compiler warnings (`aidenAllWarningsAsErrors` defaults to `true`; bypass only temporarily with `-PaidenAllWarningsAsErrors=false`) and zero deterministic Android Lint warnings; `npm run test:ci-policy` pins the informational lint set and rejects baselines, `disable`, and `lintConfig`.
+Run `npm run verify:static` (`npm run test:ci-policy`, `npm run format:check`, `npm run type-check`, `npm run type-check:e2e`, `npm run type-check:cli`, `npm run check:rust`, `npm run lint`, and `npm run check:aiden-rules`; `npm run format` writes oxfmt fixes), plus the narrow `test:*` suite for the code you touched (`npm run test:cli` also runs `packages/cli` lint); `npm install` configures `.githooks` (`pre-commit` and `pre-push`) automatically. For Android changes, `cd android && ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleRelease :app:compileDebugAndroidTestKotlin` enforces zero Kotlin compiler warnings (`aidenAllWarningsAsErrors` defaults to `true`; bypass only temporarily with `-PaidenAllWarningsAsErrors=false`) and zero deterministic Android Lint warnings; `npm run test:ci-policy` pins the informational lint set and rejects baselines, `disable`, and `lintConfig`.
 
 ## Onboarding
 

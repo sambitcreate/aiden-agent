@@ -29,7 +29,11 @@ import {
   Badge,
   Button,
   Callout,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Dialog,
+  Disclosure,
   EmptyState,
   Field,
   FieldRowButton,
@@ -45,6 +49,7 @@ import {
   SelectValue,
   Switch,
   Text,
+  Tooltip,
 } from "../ui";
 import { ProviderIcon } from "../provider-icon";
 import { webSearchApi } from "../../lib/ipc-settings";
@@ -301,14 +306,14 @@ function ProviderSubpage({
         <ChevronLeft className="size-4" />
         {backLabel}
       </Button>
-      <header className="settings-page-heading px-1">
-        <h1
+      <header className="mb-5 px-1">
+        <h2
           ref={headingRef}
           tabIndex={-1}
-          className="text-heading1 font-semibold text-primary outline-none"
+          className="text-heading2 font-semibold text-primary outline-none"
         >
           {title}
-        </h1>
+        </h2>
         <Text as="p" variant="regular" color="secondary" className="mt-1 max-w-xl">
           {description}
         </Text>
@@ -549,6 +554,8 @@ function RouteEntryRow({
 }) {
   const status = routeStatusLabel(provider, readiness);
   const providerLabel = provider?.label ?? "Unavailable provider";
+  const removeReasonId = React.useId();
+  const lastDestination = total === 1;
   return (
     <li
       data-web-search-route-entry
@@ -589,42 +596,57 @@ function RouteEntryRow({
         </Text>
       </span>
       <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity duration-(--motion-duration) ease-standard group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none">
-        <Button
-          iconOnly
-          size="small"
-          variant="transparent"
-          className="size-7"
-          disabled={disabled || index === 0}
-          aria-label={`Move ${providerLabel} up`}
-          title="Move up"
-          onClick={() => onMove(index, -1)}
+        <Tooltip content="Move up">
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            className="size-7"
+            disabled={disabled || index === 0}
+            aria-label={`Move ${providerLabel} up`}
+            onClick={() => onMove(index, -1)}
+          >
+            <ArrowUp aria-hidden="true" className="size-3.5" />
+          </Button>
+        </Tooltip>
+        <Tooltip content="Move down">
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            className="size-7"
+            disabled={disabled || index === total - 1}
+            aria-label={`Move ${providerLabel} down`}
+            onClick={() => onMove(index, 1)}
+          >
+            <ArrowDown aria-hidden="true" className="size-3.5" />
+          </Button>
+        </Tooltip>
+        <Tooltip
+          content={lastDestination ? "At least one destination is required" : "Remove from route"}
         >
-          <ArrowUp className="size-3.5" />
-        </Button>
-        <Button
-          iconOnly
-          size="small"
-          variant="transparent"
-          className="size-7"
-          disabled={disabled || index === total - 1}
-          aria-label={`Move ${providerLabel} down`}
-          title="Move down"
-          onClick={() => onMove(index, 1)}
-        >
-          <ArrowDown className="size-3.5" />
-        </Button>
-        <Button
-          iconOnly
-          size="small"
-          variant="transparent"
-          className="size-7"
-          disabled={disabled || total === 1}
-          aria-label={`Remove ${providerLabel} from automatic route`}
-          title={total === 1 ? "At least one destination is required" : "Remove from route"}
-          onClick={() => onRemove(index)}
-        >
-          <Trash2 className="size-3.5" />
-        </Button>
+          <Button
+            iconOnly
+            size="small"
+            variant="transparent"
+            className="size-7 aria-disabled:cursor-default aria-disabled:opacity-45 aria-disabled:hover:bg-transparent"
+            disabled={disabled && !lastDestination}
+            aria-disabled={lastDestination ? true : undefined}
+            aria-label={`Remove ${providerLabel} from automatic route`}
+            aria-describedby={lastDestination ? removeReasonId : undefined}
+            onClick={() => {
+              if (disabled || lastDestination) return;
+              onRemove(index);
+            }}
+          >
+            <Trash2 aria-hidden="true" className="size-3.5" />
+          </Button>
+        </Tooltip>
+        {lastDestination ? (
+          <span id={removeReasonId} className="sr-only">
+            At least one destination is required
+          </span>
+        ) : null}
       </div>
     </li>
   );
@@ -1600,6 +1622,7 @@ export function WebSearchSettings() {
                 onClick={() => setShowMoreProviders((value) => !value)}
               >
                 <ChevronDown
+                  aria-hidden="true"
                   className={`size-4 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${showMoreProviders ? "rotate-180" : ""}`}
                 />
                 {showMoreProviders
@@ -1634,15 +1657,15 @@ export function WebSearchSettings() {
 
   return (
     <div>
-      <header className="settings-page-heading flex items-start justify-between gap-4 px-1">
+      <header className="mb-5 flex items-start justify-between gap-4 px-1">
         <div className="min-w-0">
-          <Text as="h1" variant="heading1">
+          <Text as="h2" variant="heading2">
             Web Search
           </Text>
           <Text
             id="web-search-master-description"
             as="p"
-            variant="regular"
+            variant="small"
             color="secondary"
             className="mt-1 max-w-xl leading-relaxed"
           >
@@ -1664,123 +1687,123 @@ export function WebSearchSettings() {
         </div>
       </header>
 
-      <section
-        aria-labelledby="web-search-current-setup"
-        className="settings-card mb-7 overflow-visible"
-      >
-        <div className="p-4">
-          <div className="flex items-start gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-control bg-status-accent-surface text-status-accent">
-              <Globe2 aria-hidden="true" className="size-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <Text id="web-search-current-setup" variant="strong">
-                Current search setup
-              </Text>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                <Badge color={snapshot.settings.enabled ? "green" : undefined}>
-                  {snapshot.settings.enabled ? "Available" : "Turned off"}
-                </Badge>
-                <Badge color={routeStatusColor} className="tabular-nums">
-                  {routeReadyCount}/{activeRoute.length} ready
-                </Badge>
-                <Badge>{routeCostSummary}</Badge>
+      <Collapsible open={routingExpanded} onOpenChange={setRoutingExpanded}>
+        <section
+          aria-labelledby="web-search-current-setup"
+          className="settings-card mb-7 overflow-visible"
+        >
+          <div className="p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-control bg-status-accent-surface text-status-accent">
+                <Globe2 aria-hidden="true" className="size-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <Text id="web-search-current-setup" variant="strong">
+                  Current search setup
+                </Text>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <Badge color={snapshot.settings.enabled ? "green" : undefined}>
+                    {snapshot.settings.enabled ? "Available" : "Turned off"}
+                  </Badge>
+                  <Badge color={routeStatusColor} className="tabular-nums">
+                    {routeReadyCount}/{activeRoute.length} ready
+                  </Badge>
+                  <Badge>{routeCostSummary}</Badge>
+                </div>
               </div>
             </div>
-          </div>
-          <div className="mt-4 rounded-control bg-well px-3.5 py-3">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <Text variant="small-strong">{routeModeSummary}</Text>
-              {routeProviderLabels.length > 0 ? (
-                <Text variant="small" color="secondary">
-                  {routeProviderLabels.join(" → ")}
+            <div className="mt-4 rounded-control bg-well px-3.5 py-3">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Text variant="small-strong">{routeModeSummary}</Text>
+                {routeProviderLabels.length > 0 ? (
+                  <Text variant="small" color="secondary">
+                    {routeProviderLabels.join(" → ")}
+                  </Text>
+                ) : null}
+              </div>
+              <Text as="p" variant="small" color="secondary" className="mt-1.5 leading-relaxed">
+                {routeRecipientSummary}
+              </Text>
+            </div>
+            {routeReadyCount === 0 ? (
+              <Callout color="red" className="mt-3" role="alert">
+                <Text variant="small-strong" color="status-red">
+                  No listed provider is ready
+                </Text>
+                <Text as="p" variant="small" color="secondary">
+                  Open Routing options or browse providers to finish setup. Searches fail closed
+                  until a destination is ready.
+                </Text>
+              </Callout>
+            ) : null}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <Button
+                ref={browseProvidersTriggerRef}
+                variant="filled"
+                size="small"
+                onClick={openProviderBrowser}
+              >
+                Browse providers
+                <ChevronRight className="size-4" />
+              </Button>
+              <CollapsibleTrigger asChild>
+                <Button
+                  variant="transparent"
+                  size="small"
+                  className="max-w-full min-w-0 shrink flex-wrap whitespace-normal text-left"
+                >
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`size-4 shrink-0 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${routingExpanded ? "rotate-180" : ""}`}
+                  />
+                  Routing options
+                  <Text as="span" variant="small" color="tertiary" className="min-w-0 tabular-nums">
+                    {routeModeSummary} · {routeReadyCount}/{activeRoute.length} ready
+                  </Text>
+                </Button>
+              </CollapsibleTrigger>
+              {mutation ? (
+                <Text role="status" aria-live="polite" variant="small" color="tertiary">
+                  Saving…
                 </Text>
               ) : null}
             </div>
-            <Text as="p" variant="small" color="secondary" className="mt-1.5 leading-relaxed">
-              {routeRecipientSummary}
-            </Text>
           </div>
-          {routeReadyCount === 0 ? (
-            <Callout color="red" className="mt-3" role="alert">
-              <Text variant="small-strong" color="status-red">
-                No listed provider is ready
-              </Text>
-              <Text as="p" variant="small" color="secondary">
-                Open Routing options or browse providers to finish setup. Searches fail closed until
-                a destination is ready.
-              </Text>
-            </Callout>
-          ) : null}
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <Button
-              ref={browseProvidersTriggerRef}
-              variant="filled"
-              size="small"
-              onClick={openProviderBrowser}
-            >
-              Browse providers
-              <ChevronRight className="size-4" />
-            </Button>
-            <Button
-              variant="transparent"
-              size="small"
-              aria-expanded={routingExpanded}
-              aria-controls="web-search-routing-options"
-              className="max-w-full min-w-0 shrink flex-wrap whitespace-normal text-left"
-              onClick={() => setRoutingExpanded((value) => !value)}
-            >
-              <ChevronDown
-                className={`size-4 shrink-0 transition-transform duration-(--motion-duration) ease-standard motion-reduce:transition-none ${routingExpanded ? "rotate-180" : ""}`}
-              />
-              Routing options
-              <Text as="span" variant="small" color="tertiary" className="min-w-0 tabular-nums">
-                {routeModeSummary} · {routeReadyCount}/{activeRoute.length} ready
-              </Text>
-            </Button>
-            {mutation ? (
-              <Text role="status" aria-live="polite" variant="small" color="tertiary">
-                Saving…
-              </Text>
-            ) : null}
-          </div>
-        </div>
-      </section>
+        </section>
 
-      {error ? (
-        <Callout color="red" role="alert" aria-live="assertive" className="mb-7">
-          <div className="flex items-start gap-2">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
-            <Text variant="small" color="status-red">
-              {error}
-            </Text>
-            <Button
-              variant="transparent"
-              iconOnly
-              size="small"
-              className="ml-auto size-7"
-              aria-label="Dismiss Web Search error"
-              onClick={() => setError(null)}
-            >
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        </Callout>
-      ) : null}
-      {notice ? (
-        <Text
-          role="status"
-          aria-live="polite"
-          variant="small"
-          color="secondary"
-          className="mb-4 block px-1"
-        >
-          {notice}
-        </Text>
-      ) : null}
+        {error ? (
+          <Callout color="red" role="alert" aria-live="assertive" className="mb-7">
+            <div className="flex items-start gap-2">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-red" />
+              <Text variant="small" color="status-red">
+                {error}
+              </Text>
+              <Button
+                variant="transparent"
+                iconOnly
+                size="small"
+                className="ml-auto size-7"
+                aria-label="Dismiss Web Search error"
+                onClick={() => setError(null)}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+          </Callout>
+        ) : null}
+        {notice ? (
+          <Text
+            role="status"
+            aria-live="polite"
+            variant="small"
+            color="secondary"
+            className="mb-4 block px-1"
+          >
+            {notice}
+          </Text>
+        ) : null}
 
-      {routingExpanded ? (
-        <div id="web-search-routing-options">
+        <CollapsibleContent>
           <FieldSet title="Routing options">
             <Field
               label="Choose a routing policy"
@@ -1880,15 +1903,12 @@ export function WebSearchSettings() {
                     </Text>
                   ) : null}
                 </div>
-                <details className="group mt-3 rounded-control bg-well px-3 py-2">
-                  <summary className="flex cursor-default list-none items-center gap-2 rounded-control text-small-strong text-secondary outline-none marker:hidden focus-visible:text-primary">
-                    <ChevronDown
-                      aria-hidden="true"
-                      className="size-3.5 transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none"
-                    />
-                    Fallback conditions
-                  </summary>
-                  <Text as="p" variant="small" color="secondary" className="mt-2 leading-relaxed">
+                <Disclosure
+                  title="Fallback conditions"
+                  className="mt-3 rounded-control bg-well px-2 py-1.5"
+                  contentClassName="px-2 pb-1.5 pt-1"
+                >
+                  <Text as="p" variant="small" color="secondary" className="leading-relaxed">
                     Automatic can continue after these categories. Authentication, invalid
                     configuration, cancellation, and policy failures stop immediately.
                   </Text>
@@ -1897,7 +1917,7 @@ export function WebSearchSettings() {
                       <Badge key={kind}>{FALLBACK_LABELS[kind]}</Badge>
                     ))}
                   </div>
-                </details>
+                </Disclosure>
               </Field>
             ) : (
               <Field
@@ -1948,8 +1968,8 @@ export function WebSearchSettings() {
               </Field>
             )}
           </FieldSet>
-        </div>
-      ) : null}
+        </CollapsibleContent>
+      </Collapsible>
 
       {configuredProviders.length > 0 ? (
         <section aria-labelledby="web-search-connected-providers" className="mb-7">
