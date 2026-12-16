@@ -303,7 +303,12 @@ function ProviderSubpage({
         <ChevronLeft className="size-4" />
         {backLabel}
       </Button>
-      <SettingsPageHeading title={title} description={description} headingRef={headingRef} />
+      <SettingsPageHeading
+        title={title}
+        description={description}
+        descriptionClassName="max-w-xl"
+        headingRef={headingRef}
+      />
       {children}
     </div>
   );
@@ -1629,6 +1634,7 @@ export function WebSearchSettings() {
         title="Web Search"
         description={SETTINGS_DESCRIPTIONS.websearch}
         descriptionId="web-search-master-description"
+        descriptionClassName="max-w-xl"
         actions={
           <div className="flex shrink-0 items-center gap-2">
             <Text

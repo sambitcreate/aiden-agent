@@ -53,6 +53,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "lm studio",
       "ollama",
       "custom provider",
+      "manage",
     ],
   },
   {
@@ -156,11 +157,21 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "digest",
     ],
   },
-  { id: "skills", title: "Skills", keywords: ["instructions", "tools"] },
+  { id: "skills", title: "Skills", keywords: ["instructions", "tools", "load", "chats"] },
   {
     id: "mcp",
     title: "Connectors",
-    keywords: ["mcp", "plugins", "apps", "integrations", "tools", "servers", "composio"],
+    keywords: [
+      "mcp",
+      "plugins",
+      "apps",
+      "integrations",
+      "tools",
+      "servers",
+      "composio",
+      "services",
+      "extend",
+    ],
   },
   {
     id: "hooks",
@@ -192,6 +203,8 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
       "fixed",
       "privacy",
       "exa",
+      "searches",
+      "reads",
     ],
   },
   {
@@ -697,14 +710,24 @@ export function settingsTabLabel(section: SettingsSection): string {
 
 /**
  * The sidebar for this host: unavailable tabs are removed, pages with none left are
- * dropped, and a merged page left with one tab takes that tab's title.
+ * dropped, and a merged page left with one tab takes that tab's title. A sole tab with
+ * a distinct `tabLabel` (which exists to tell tabs apart in a strip) keeps the page's
+ * own title instead.
  */
 export function availableSettingsPages(capabilities: SettingsCapabilities): SettingsPageEntry[] {
   return SETTINGS_PAGES.flatMap((page) => {
     const tabs = page.tabs.filter((tab) => isSettingsSectionAvailable(tab, capabilities));
     if (tabs.length === 0) return [];
     const merged = page.tabs.length > 1 && tabs.length === 1;
-    return [{ ...page, tabs, title: merged ? settingsTabLabel(tabs[0]!) : page.title }];
+    const soleTab = merged ? tabs[0]! : undefined;
+    const keepsPageTitle = soleTab !== undefined && destinationFor(soleTab).tabLabel !== undefined;
+    return [
+      {
+        ...page,
+        tabs,
+        title: merged && !keepsPageTitle ? settingsTabLabel(soleTab!) : page.title,
+      },
+    ];
   });
 }
 

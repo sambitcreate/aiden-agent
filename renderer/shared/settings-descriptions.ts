@@ -1,11 +1,19 @@
-import type { LocalComputerNoun } from "./computer-noun";
+import {
+  localComputerNoun,
+  runtimeComputerPlatform,
+  type LocalComputerNoun,
+} from "./computer-noun";
 import type { SettingsSection } from "./settings-section";
 
-/** Each section's description; `computer` names this one ("Mac" on macOS). */
+/**
+ * Each section's description; `computer` names this one ("Mac" on macOS).
+ * Defaults to the platform this code runs on so the catalog matches the
+ * sidebar and heading copy without every caller passing the host noun.
+ */
 export const settingsDescriptions = (
-  computer: LocalComputerNoun = "computer",
+  computer: LocalComputerNoun = localComputerNoun(runtimeComputerPlatform()),
 ): Record<SettingsSection, string> => ({
-  providers: "Connect models to Aiden and manage the providers you use.",
+  providers: "Choose which AI services Aiden can use for chat.",
   agentSlider:
     "Choose the model and effort behind each stop of the composer’s slider. Changes save as you make them.",
   limits:
@@ -16,7 +24,7 @@ export const settingsDescriptions = (
   subagentWatchdog:
     "Configure local LSP verification, the opt-in second-model subagent watchdog, and digest-approved WATCHDOG.md rules.",
   skills: "Reusable instruction sets the assistant can invoke as tools when a task matches.",
-  mcp: "Connect tools and services to extend what Aiden can do.",
+  mcp: "Connect apps and tool servers the assistant can use.",
   hooks:
     "Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it.",
   remoteAccess: `Use Aiden on this ${computer} from your phone or another computer.`,
@@ -40,13 +48,14 @@ export const settingsDescriptions = (
   voice: "Set up voice input, transcription, and dictation.",
   tts: "Read Aiden’s latest response aloud with Google Gemini.",
   links: "Choose where links you click open.",
-  shortcut: "Customize the keyboard controls for Aiden and the app.",
+  shortcut:
+    "One command map powers the app, command palette, menus, and these controls. Global shortcuts work while Aiden is in the background.",
   appearance:
     "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
   storage: `See how much disk Aiden uses on this ${computer}, and clear out what you no longer need.`,
   about: "App information, updates, and diagnostics.",
 });
 
-/** Static catalog for sections whose description does not depend on the host computer noun. */
+/** The shared catalog for this host, including the noun-aware `storage` and `remoteAccess` rows. */
 export const SETTINGS_DESCRIPTIONS: Readonly<Record<SettingsSection, string>> =
   settingsDescriptions();

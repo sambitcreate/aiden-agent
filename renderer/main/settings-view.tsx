@@ -77,6 +77,7 @@ import {
   pageFor,
   resolveSettingsSection,
   SETTINGS_GROUPS,
+  settingsTabFor,
   type SettingsPageId,
   type SettingsSection,
   settingsLocation,
@@ -119,7 +120,10 @@ const NAV_ICONS: Record<SettingsPageId, React.ReactNode> = {
   about: <Info className="size-5" />,
 };
 
-/** These pages draw their own heading. */
+/**
+ * These pages render `SettingsPageHeading` themselves for page actions or a hint.
+ * The settings design tests mount SettingsView for every destination to guard this list.
+ */
 const OWN_HEADING = new Set<SettingsPageId>(["providers", "skills", "mcp", "hooks", "websearch"]);
 
 const CONTENT: Record<SettingsSection, React.ComponentType> = {
@@ -245,6 +249,10 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   );
   const pages = availableSettingsPages(capabilities);
   const activePage = pages.find((page) => page.id === pageFor(section).id)!;
+  // An anchor (links on Appearance, Bot messaging on Approvals) belongs to its page's
+  // selected tab, so the page heading keeps that tab's copy while the anchor's own
+  // description still feeds sidebar search below.
+  const activeTab = settingsTabFor(activePage, section);
   const rows = pages.flatMap((page) => {
     const target = firstMatchingSettingsSection(page, query, (item) => descriptions[item]);
     return target ? [{ page, target }] : [];
@@ -365,7 +373,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
           <SettingsPage
             heading={!OWN_HEADING.has(activePage.id)}
             title={activePage.title}
-            description={descriptions[section]}
+            description={descriptions[activeTab]}
           >
             <SettingsPageTabs page={activePage} section={section} onSelect={open}>
               <SettingsAnchorContext.Provider value={anchor}>
