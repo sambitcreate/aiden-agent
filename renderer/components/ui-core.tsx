@@ -481,6 +481,7 @@ export function FieldRowButton({
 export function SettingsDisclosure({
   title,
   summary,
+  description,
   badge,
   trailing,
   defaultOpen = false,
@@ -490,6 +491,8 @@ export function SettingsDisclosure({
 }: React.PropsWithChildren<{
   title: string;
   summary?: React.ReactNode;
+  /** Supporting copy at the top of the open fold. */
+  description?: React.ReactNode;
   /** A status chip after the title, shown open or closed. */
   badge?: React.ReactNode;
   /** Trailing metadata or badge shown before the chevron. */
@@ -555,6 +558,11 @@ export function SettingsDisclosure({
             : "border-t border-separator"
         }
       >
+        {description ? (
+          <div className="flex items-center gap-1.5 px-4 pt-3 text-small text-secondary">
+            {description}
+          </div>
+        ) : null}
         {children}
       </div>
     </details>

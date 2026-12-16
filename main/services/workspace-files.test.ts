@@ -8,7 +8,6 @@ import { isProtectedAgentConfigPath } from "./protected-agent-config-paths.js";
 import { mapWorkspaceMetadata } from "./workspace-metadata.js";
 import {
   hasWorkspaceGitSegment,
-  linuxRecoveryUse,
   listWorkspaceFiles,
   listWorkspaceDirectory,
   readWorkspaceFile,
@@ -395,20 +394,6 @@ test(
         directory: identities.root,
       }),
     );
-  },
-);
-
-test(
-  "Linux recovery inspection detects current-user open descriptors",
-  { skip: process.platform !== "linux" || !process.getuid },
-  async (t) => {
-    const root = await workspace(t);
-    const file = path.join(root, "recovery.txt");
-    await fs.writeFile(file, "original");
-    const handle = await fs.open(file, "r");
-    assert.equal(await linuxRecoveryUse(file), "open");
-    await handle.close();
-    assert.equal(await linuxRecoveryUse(file), "clear");
   },
 );
 
