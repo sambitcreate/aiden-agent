@@ -537,8 +537,33 @@ function deepFreezeCapabilitySet(value: SubagentCapabilitySetV2): SubagentCapabi
   return Object.freeze(value);
 }
 
-function boundedPrivateIdentity(value: string): boolean {
-  return value.length > 0 && value.length <= 256 && !value.includes("\0");
+export const SUBAGENT_AUTHORITY_KEYS = [
+  "version",
+  "grantId",
+  "treeRootId",
+  "runId",
+  "depth",
+  "authorityRevision",
+  "generationId",
+  "chatId",
+  "workspaceId",
+  "workspaceRevision",
+  "ownerDocumentId",
+  "providerFingerprint",
+  "modelFingerprint",
+  "contextRevision",
+  "execution",
+  "context",
+  "thinkingLevel",
+  "capabilities",
+  "budgets",
+  "expiresAt",
+] as const;
+
+function boundedPrivateIdentity(value: unknown): value is string {
+  return (
+    typeof value === "string" && value.length > 0 && value.length <= 256 && !value.includes("\0")
+  );
 }
 
 export function createSubagentAuthorityV2(
@@ -616,6 +641,42 @@ export function createSubagentAuthorityV2(
   const frozen = Object.freeze(authority);
   IMMUTABLE_AUTHORITIES.add(frozen);
   return frozen;
+}
+
+/** Rebuild an exact immutable V2 authority instead of trusting an untrusted or typed payload. */
+export function parseSubagentAuthorityV2(value: unknown): SubagentAuthorityV2 | undefined {
+  if (!isRecord(value) || value.version !== SUBAGENT_AUTHORITY_VERSION) return undefined;
+  const expectedKeys =
+    value.parentRunId === undefined
+      ? SUBAGENT_AUTHORITY_KEYS
+      : [...SUBAGENT_AUTHORITY_KEYS, "parentRunId"];
+  if (!hasExactKeys(value, expectedKeys)) return undefined;
+  try {
+    return createSubagentAuthorityV2({
+      grantId: value.grantId as string,
+      treeRootId: value.treeRootId as string,
+      runId: value.runId as string,
+      ...(value.parentRunId === undefined ? {} : { parentRunId: value.parentRunId as string }),
+      depth: value.depth as number,
+      authorityRevision: value.authorityRevision as number,
+      generationId: value.generationId as string,
+      chatId: value.chatId as string,
+      workspaceId: value.workspaceId as string,
+      workspaceRevision: value.workspaceRevision as string,
+      ownerDocumentId: value.ownerDocumentId as string,
+      providerFingerprint: value.providerFingerprint as string,
+      modelFingerprint: value.modelFingerprint as string,
+      contextRevision: value.contextRevision as string,
+      execution: value.execution as SubagentAuthorityV2["execution"],
+      context: value.context as SubagentAuthorityV2["context"],
+      thinkingLevel: value.thinkingLevel as SubagentAuthorityV2["thinkingLevel"],
+      capabilities: value.capabilities as SubagentAuthorityV2["capabilities"],
+      budgets: value.budgets as SubagentAuthorityV2["budgets"],
+      expiresAt: value.expiresAt as number,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 export function assertSubagentLaunchRolloutV2(

@@ -4,6 +4,7 @@ import {
   assertSubagentLaunchRolloutV2,
   createSubagentAuthorityV2,
   intersectSubagentBudgetsV2,
+  parseSubagentAuthorityV2,
   parseSubagentLaunchRequestV2,
   resolveSubagentCapabilitiesV2,
   subagentMcpEffectProfileFingerprintV2,
@@ -556,4 +557,65 @@ test("authority creation rejects every malformed or unknown thinking level", () 
       thinkingLevel,
     );
   }
+});
+
+test("parseSubagentAuthorityV2 accepts valid depth-1 and depth-2 authorities and deep-freezes them", () => {
+  const depth1 = createSubagentAuthorityV2(authorityInput());
+  const parsedDepth1 = parseSubagentAuthorityV2(JSON.parse(JSON.stringify(depth1)));
+  assert.deepEqual(parsedDepth1, depth1);
+  assert.equal(Object.isFrozen(parsedDepth1), true);
+  assert.equal(Object.isFrozen(parsedDepth1?.capabilities), true);
+  assert.equal(Object.isFrozen(parsedDepth1?.budgets), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(parsedDepth1, "parentRunId"), false);
+
+  const depth2 = createSubagentAuthorityV2({
+    ...authorityInput(),
+    runId: "run-child",
+    parentRunId: "run-1",
+    depth: 2,
+  });
+  const parsedDepth2 = parseSubagentAuthorityV2(JSON.parse(JSON.stringify(depth2)));
+  assert.deepEqual(parsedDepth2, depth2);
+  assert.equal(parsedDepth2?.parentRunId, "run-1");
+  assert.equal(Object.isFrozen(parsedDepth2), true);
+});
+
+test("parseSubagentAuthorityV2 rejects wrong version, extra keys, inherited keys, and own parentRunId: undefined", () => {
+  const depth1 = createSubagentAuthorityV2(authorityInput());
+  const depth2 = createSubagentAuthorityV2({
+    ...authorityInput(),
+    runId: "run-child",
+    parentRunId: "run-1",
+    depth: 2,
+  });
+
+  for (const version of [1, 3, "2", undefined, null]) {
+    assert.equal(
+      parseSubagentAuthorityV2({ ...depth1, version }),
+      undefined,
+      `accepted wrong version ${String(version)}`,
+    );
+  }
+
+  assert.equal(parseSubagentAuthorityV2({ ...depth1, extra: true }), undefined);
+  assert.equal(parseSubagentAuthorityV2({ ...depth1, parentRunId: undefined }), undefined);
+  assert.equal(parseSubagentAuthorityV2({ ...depth2, parentRunId: undefined }), undefined);
+
+  const { version: _omittedVersion, ...withoutVersion } = depth1;
+  const inheritedVersion = Object.assign(Object.create({ version: 2 }), withoutVersion);
+  assert.equal(parseSubagentAuthorityV2(inheritedVersion), undefined);
+
+  const { grantId: _omittedGrantId, ...withoutGrantId } = depth1;
+  const inheritedGrantId = Object.assign(
+    Object.create({ grantId: depth1.grantId }),
+    withoutGrantId,
+  );
+  assert.equal(parseSubagentAuthorityV2(inheritedGrantId), undefined);
+
+  const { parentRunId: _omittedParentRunId, ...withoutParentRunId } = depth2;
+  const inheritedParentRunId = Object.assign(
+    Object.create({ parentRunId: "run-1" }),
+    withoutParentRunId,
+  );
+  assert.equal(parseSubagentAuthorityV2(inheritedParentRunId), undefined);
 });
