@@ -38,6 +38,7 @@ import sbtbiswas.AidenOnTheGo.protocol.AidenManualPairingException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteContractException
+import java.security.cert.CertificateException
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -181,6 +182,19 @@ class AidenRemotePairingTlsTest {
             AidenRemoteClient.manualPairingPayload(code, endpoint)
             fail("A tampered envelope must not open")
         } catch (_: AidenManualPairingException.DecryptionFailed) {
+        }
+    }
+
+    @Test
+    fun pairedTrustManagerRefusesClientCertificates() {
+        val leaf = leaf("localhost")
+        val server = httpsServer(leaf)
+        val trustManager = AidenRemoteClient.pairedServerTrustManager(pin(leaf), trust, endpoint(server))
+        try {
+            trustManager.checkClientTrusted(arrayOf(leaf.certificate), "RSA")
+            fail("Client certificates must be refused")
+        } catch (error: CertificateException) {
+            assertEquals("Client certificates are not used", error.message)
         }
     }
 

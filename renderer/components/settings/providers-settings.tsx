@@ -22,7 +22,6 @@ import { Check, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { BotPageSkeleton } from "../../main/bots/bot-page-shell";
 import { ProviderIcon } from "../provider-icon";
 import { InfoHint } from "../ui-info-hint";
-import { SettingsPageHeading } from "./settings-page";
 import { ProviderEditor } from "./provider-editor";
 import { ProviderEditorFocusTarget } from "./provider-editor-focus";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
@@ -380,18 +379,15 @@ export function ProvidersSettings() {
 
   return (
     <div className="providers-settings flex flex-col gap-6">
-      <SettingsPageHeading
-        title="Providers"
-        description="Choose which AI services Aiden can use for chat."
-        hintContainerAs="div"
-        hintGap="gap-1"
-        hint={
-          <InfoHint topic="provider connections">
-            Connect an account, an API key or a local model. Custom endpoints and catalog updates
-            are in Advanced.
-          </InfoHint>
-        }
-      />
+      <div className="settings-group-header flex items-center gap-1.5">
+        <h2 className="settings-group-title text-large-strong text-primary">
+          {hasConnections ? "Your connections" : "Connections"}
+        </h2>
+        <InfoHint topic="provider connections">
+          Connect an account, an API key or a local model. Custom endpoints and catalog updates are
+          in Advanced.
+        </InfoHint>
+      </div>
       {providers.isLoading || codex.isLoading ? (
         <BotPageSkeleton label="Loading connections" groups={[2, 2]} />
       ) : providers.isError || codex.isError ? (
@@ -408,9 +404,6 @@ export function ProvidersSettings() {
           </Button>
         </div>
       ) : null}
-      {hasConnections && (
-        <h2 className="settings-group-title text-large-strong text-primary">Your connections</h2>
-      )}
       {(hasCodex || showCodex || codex.isError) && <CodexProviderSettings />}
       {configured.length > 0 && (
         <div className="settings-card">

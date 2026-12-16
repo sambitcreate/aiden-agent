@@ -655,7 +655,8 @@ for (const specifier of referencedExternals) {
   }
 }
 
-// Nearest package.json to the bundle drives pi's rebranding config resolution.
+// Nearest package.json to the bundle drives pi's rebranding config resolution
+// and is read by src/agent-dir.ts from the entry's appDir.
 const outerPackageJson = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf-8"));
 writeFileSync(
   join(appDir, "package.json"),

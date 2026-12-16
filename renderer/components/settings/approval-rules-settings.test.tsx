@@ -76,7 +76,7 @@ const ROWS: ApprovalRuleRow[] = [
   },
 ];
 
-const MAC: Partial<AppCapabilities> = { platform: "darwin", computerUse: true };
+const MAC: Partial<AppCapabilities> = { platform: "darwin", computerUse: true, bots: true };
 
 function view(
   extra: Partial<ApprovalRulesSettingsViewProps> = {},
@@ -125,6 +125,39 @@ test("rows land in their group with who they answer for, and the Mac's grants re
     "a Mac grant has no decision to change",
   );
   assert.ok(within(mac).getByRole("button", { name: "Remove: Run commands" }));
+});
+
+test("workspace Ask and Block rows say they also answer in its worktrees, while Allow stays scoped to the workspace", () => {
+  const rows: ApprovalRuleRow[] = [
+    {
+      ref: { source: "rule", id: "w-allow" },
+      group: "allow",
+      title: "run_command",
+      kind: "Tool",
+      scope: { kind: "workspace", label: "Aiden" },
+      decisions: ["allow", "ask", "block"],
+    },
+    {
+      ref: { source: "rule", id: "w-ask" },
+      group: "ask",
+      title: "read_file",
+      kind: "Tool",
+      scope: { kind: "workspace", label: "Aiden" },
+      decisions: ["allow", "ask", "block"],
+    },
+    {
+      ref: { source: "rule", id: "w-block" },
+      group: "block",
+      title: "write_file",
+      kind: "Tool",
+      scope: { kind: "workspace", label: "Aiden" },
+      decisions: ["allow", "ask", "block"],
+    },
+  ];
+  view({ rows });
+  assert.ok(within(group("Always allow")).getByText(/Tool · Only in Aiden$/u));
+  assert.ok(within(group("Always ask")).getByText(/Tool · In Aiden and its worktrees$/u));
+  assert.ok(within(group("Blocked")).getByText(/Tool · In Aiden and its worktrees$/u));
 });
 
 test("on Linux the grants are allowed on this computer, and their hint leaves out Computer Use", async () => {
@@ -195,14 +228,20 @@ test("loading and a failed read offer no rule actions; Try again reads again", (
 test("the trust links open their pages, and the locked note is always there", () => {
   const calls = view({ rows: [] });
   fireEvent.click(screen.getByRole("button", { name: "Open Hooks" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open Bot messaging" }));
   fireEvent.click(screen.getByRole("button", { name: "Open Paired devices" }));
-  assert.deepEqual(calls, ["open hooks", "open remoteAccess"]);
+  assert.deepEqual(calls, ["open hooks", "open bots", "open remoteAccess"]);
   assert.ok(
     screen.getByText(
       /Passwords and two-factor codes always come to you, in every mode\. Purchases and money do too, except in Never ask/u,
     ),
   );
   assert.ok(within(group("Always allow")).getByText(/Choose Always on a card/u));
+});
+
+test("the Bot messaging trust link is hidden where Bots are unavailable", () => {
+  view({ rows: [] }, { ...MAC, bots: false });
+  assert.equal(screen.queryByRole("button", { name: "Open Bot messaging" }), null);
 });
 
 test("what the person types becomes a site or a sentence a Bot is held to", () => {

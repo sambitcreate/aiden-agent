@@ -944,7 +944,6 @@ test("foreground persistence wires live steer callback through SubagentControlMa
   const childRunning = deferred();
   const childRelease = deferred();
 
-  let projector!: SubagentEventProjector;
   const persistence = createForegroundSubagentPersistenceV2({
     store: store as never,
     generationId: "gen-fg-1",
@@ -969,7 +968,7 @@ test("foreground persistence wires live steer callback through SubagentControlMa
     now: () => ++clock,
   });
 
-  projector = new SubagentEventProjector({
+  const projector: SubagentEventProjector = new SubagentEventProjector({
     generationId: "gen-fg-1",
     chatId: "chat-fg-1",
     workspaceId: "ws-fg-1",

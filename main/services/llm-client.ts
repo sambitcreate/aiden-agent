@@ -939,6 +939,11 @@ export interface GenerationExecutionOptions {
    */
   questionPromptsUnavailable?: boolean;
   /**
+   * The surface cannot answer approvals (an outside MCP app): turns get
+   * recall-only memory rather than write tools whose card nobody can answer.
+   */
+  approvalsUnavailable?: boolean;
+  /**
    * Main-owned: the lead chat that started this chat sent this turn (Phase 5).
    * Its questions wait 30 minutes for the person, like its approval cards.
    */
@@ -2846,7 +2851,7 @@ async function prepareGeneration(
           resolveModelRuntime(providerId, modelId, modelSignal, chat.id),
       })
     : undefined;
-  let subagentSupervisor: SubagentSupervisor | undefined;
+  const subagentSupervisorRef: { current?: SubagentSupervisor } = {};
   const subagentBackgroundBridge =
     allowSubagents && folderPath && workspace?.id && subagentBackgroundAvailable
       ? createSubagentBackgroundBridge({
@@ -2933,14 +2938,15 @@ async function prepareGeneration(
             }
             return { snapshot: res.snapshot };
           },
-          detachForegroundRun: (runId) => subagentSupervisor?.getDetachableForegroundRun(runId),
+          detachForegroundRun: (runId) =>
+            subagentSupervisorRef.current?.getDetachableForegroundRun(runId),
           detachRuntimeChild: (scope, runId) =>
             subagentRuntimeRegistry.detachToBackground(scope, runId),
           reattachRuntimeChild: (scope, runId) =>
             subagentRuntimeRegistry.reattachToForeground(scope, runId),
         })
       : undefined;
-  subagentSupervisor =
+  const subagentSupervisor =
     allowSubagents && folderPath && workspace?.id
       ? new SubagentSupervisor({
           compactionEngine: compactionEngineFrom(settings.compactionEngine),
@@ -3186,6 +3192,7 @@ async function prepareGeneration(
             : {}),
         })
       : undefined;
+  subagentSupervisorRef.current = subagentSupervisor;
   // Assistant modes use positive allowlists: the dock gets safe metadata plus
   // scheduling, while an approved automation gets only its project tools and
   // exact MCP identities. Computer Use, skills, and delegation stay out.
