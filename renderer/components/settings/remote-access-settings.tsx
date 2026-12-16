@@ -1237,13 +1237,14 @@ export function RemoteAccessSettings() {
           Keep Aiden running. Remove a device’s access here at any time. Closing the code window
           stops pairing; phone access stays on until you turn it off.
         </Text>
-        <Disclosure title="Review folder browsing access" className="mt-3">
+        <Text as="p" variant="small" color="secondary" className="mt-3">
+          Existing permitted workspaces{capabilities.bots ? " and Bot access" : ""} stay unchanged.
+        </Text>
+        <Disclosure title="Review folder browsing access" className="mt-1">
           <Text as="p" variant="small" color="secondary" className="mt-1">
             {snapshot.approvedRoots.length
               ? snapshot.approvedRoots.map((root) => root.label).join(", ")
-              : "No additional folders approved for browsing."}{" "}
-            Existing permitted workspaces{capabilities.bots ? " and Bot access" : ""} stay
-            unchanged.
+              : "No additional folders approved for browsing."}
           </Text>
         </Disclosure>
         {setupError ? (

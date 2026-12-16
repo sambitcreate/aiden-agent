@@ -7,8 +7,18 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
-import { Collapsible as CollapsiblePrimitive } from "radix-ui";
-import { Badge, Button, Field, FieldSet, Input, Switch, Text } from "../ui";
+import {
+  Badge,
+  Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  Field,
+  FieldSet,
+  Input,
+  Switch,
+  Text,
+} from "../ui";
 import { webFetchApi } from "../../lib/ipc-settings";
 import { errorMessage } from "../../lib/ipc-error";
 import { queryKeys } from "../../lib/queries";
@@ -101,7 +111,7 @@ export function WebPageSettingsView({
       </Field>
 
       {reading ? (
-        <CollapsiblePrimitive.Root open={setupOpen} onOpenChange={toggleSetup}>
+        <Collapsible open={setupOpen} onOpenChange={toggleSetup}>
           <Field
             label={
               <span className="inline-flex flex-wrap items-center gap-2">
@@ -122,11 +132,11 @@ export function WebPageSettingsView({
           >
             <div className="flex items-center gap-3">
               {setupOpen ? null : (
-                <CollapsiblePrimitive.Trigger asChild>
+                <CollapsibleTrigger asChild>
                   <Button ref={takeFocus} variant="muted" size="small" disabled={busy}>
                     Set up {model.vendor}…
                   </Button>
-                </CollapsiblePrimitive.Trigger>
+                </CollapsibleTrigger>
               )}
               {/* Shows the saved choice, so a switch left on after its key is removed can still be turned off. */}
               <Switch
@@ -138,7 +148,7 @@ export function WebPageSettingsView({
             </div>
           </Field>
 
-          <CollapsiblePrimitive.Content>
+          <CollapsibleContent>
             <Field
               label={model.accountIdLabel}
               description={
@@ -219,8 +229,8 @@ export function WebPageSettingsView({
               description={`In extract mode the page's text and the field names go to ${model.vendor}; your chat does not. Keys stay encrypted on this device and are never passed to the model.`}
               orientation="vertical"
             />
-          </CollapsiblePrimitive.Content>
-        </CollapsiblePrimitive.Root>
+          </CollapsibleContent>
+        </Collapsible>
       ) : null}
 
       {notice ? (

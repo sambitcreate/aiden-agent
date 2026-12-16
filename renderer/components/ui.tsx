@@ -86,7 +86,13 @@ export {
   type RadioChoiceCardProps,
   RadioChoiceCard,
 } from "./ui-form";
-export { Disclosure, Tooltip } from "./ui-primitives";
+export {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  Disclosure,
+  Tooltip,
+} from "./ui-primitives";
 export {
   Command,
   CommandInput,

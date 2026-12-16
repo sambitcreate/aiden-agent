@@ -7,7 +7,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Collapsible as CollapsiblePrimitive } from "radix-ui";
 import {
   ArrowDown,
   ArrowUp,
@@ -30,6 +29,9 @@ import {
   Badge,
   Button,
   Callout,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Dialog,
   Disclosure,
   EmptyState,
@@ -1685,7 +1687,7 @@ export function WebSearchSettings() {
         </div>
       </header>
 
-      <CollapsiblePrimitive.Root open={routingExpanded} onOpenChange={setRoutingExpanded}>
+      <Collapsible open={routingExpanded} onOpenChange={setRoutingExpanded}>
         <section
           aria-labelledby="web-search-current-setup"
           className="settings-card mb-7 overflow-visible"
@@ -1744,7 +1746,7 @@ export function WebSearchSettings() {
                 Browse providers
                 <ChevronRight className="size-4" />
               </Button>
-              <CollapsiblePrimitive.Trigger asChild>
+              <CollapsibleTrigger asChild>
                 <Button
                   variant="transparent"
                   size="small"
@@ -1759,7 +1761,7 @@ export function WebSearchSettings() {
                     {routeModeSummary} · {routeReadyCount}/{activeRoute.length} ready
                   </Text>
                 </Button>
-              </CollapsiblePrimitive.Trigger>
+              </CollapsibleTrigger>
               {mutation ? (
                 <Text role="status" aria-live="polite" variant="small" color="tertiary">
                   Saving…
@@ -1801,7 +1803,7 @@ export function WebSearchSettings() {
           </Text>
         ) : null}
 
-        <CollapsiblePrimitive.Content>
+        <CollapsibleContent>
           <FieldSet title="Routing options">
             <Field
               label="Choose a routing policy"
@@ -1966,8 +1968,8 @@ export function WebSearchSettings() {
               </Field>
             )}
           </FieldSet>
-        </CollapsiblePrimitive.Content>
-      </CollapsiblePrimitive.Root>
+        </CollapsibleContent>
+      </Collapsible>
 
       {configuredProviders.length > 0 ? (
         <section aria-labelledby="web-search-connected-providers" className="mb-7">

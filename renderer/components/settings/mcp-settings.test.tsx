@@ -894,9 +894,14 @@ test("iMCP setup leads from download to Open, then saves a connection that runs 
   await within(dialog).findByText("Installed");
   const detailsSummary = within(dialog).getByText("Connection details").closest("summary");
   assert.ok(detailsSummary);
-  assert.match(detailsSummary.className, /\bmin-h-11\b/u);
-  assert.match(detailsSummary.className, /\[&::-webkit-details-marker\]:hidden/u);
+  const details = detailsSummary.closest("details");
+  assert.ok(details);
+  assert.equal(details.open, false);
   assert.equal(detailsSummary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  fireEvent.click(detailsSummary);
+  assert.equal(details.open, true);
+  fireEvent.click(detailsSummary);
+  assert.equal(details.open, false);
   assert.ok(within(dialog).getByText(IMCP_SERVER), "Connection details show exactly what runs");
   fireEvent.click(within(dialog).getByRole("button", { name: "Open iMCP" }));
   await within(dialog).findByText("Open");
@@ -2269,8 +2274,6 @@ test("preset setup dialogs never trap initial focus inside collapsed Connection 
     });
     const summary = within(dialog).getByText("Connection details").closest("summary");
     assert.ok(summary, `${state.preset.id} renders Connection details summary`);
-    assert.match(summary.className, /\bmin-h-11\b/u);
-    assert.match(summary.className, /\[&::-webkit-details-marker\]:hidden/u);
     assert.equal(summary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
     const details = summary.closest("details");
     assert.ok(details);

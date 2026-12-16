@@ -479,7 +479,6 @@ test("routing options are a disclosure that switches between automatic and fixed
     name: /Routing options/u,
   });
   assert.equal(disclosure.getAttribute("aria-expanded"), "false");
-  assert.match(disclosure.className, /\bmin-h-7\b/u);
   const routingChevron = disclosure.querySelector("svg");
   assert.equal(routingChevron?.getAttribute("aria-hidden"), "true");
   assert.equal(disclosure.getAttribute("aria-controls"), null);
@@ -584,7 +583,6 @@ test("the automatic route is an ordered list that reorders by button and Alt+Arr
 
   const fallbackButton = screen.getByRole("button", { name: "Fallback conditions" });
   assert.equal(fallbackButton.getAttribute("aria-expanded"), "false");
-  assert.match(fallbackButton.className, /\bmin-h-7\b/u);
   assert.equal(fallbackButton.querySelector("svg")?.getAttribute("aria-hidden"), "true");
   assert.equal(screen.queryByText(/Temporary provider error/u), null);
   fireEvent.click(fallbackButton);

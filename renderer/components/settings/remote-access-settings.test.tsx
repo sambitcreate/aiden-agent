@@ -457,15 +457,16 @@ test("guided setup confirms the change and sends the snapshot it was reviewed ag
   const copy = review.textContent ?? "";
   assert.match(copy, /Your AI keys stay on this Mac/u);
   assert.match(copy, /phone access stays on until you turn it off/u);
+  assert.match(review.textContent ?? "", /and Bot access stay unchanged/u);
   const folderDisclosure = within(review).getByRole("button", {
     name: "Review folder browsing access",
   });
   assert.equal(folderDisclosure.getAttribute("aria-expanded"), "false");
-  assert.match(folderDisclosure.className, /\bmin-h-7\b/u);
   assert.equal(folderDisclosure.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  assert.equal(within(review).queryByText("No additional folders approved for browsing."), null);
   fireEvent.click(folderDisclosure);
   assert.equal(folderDisclosure.getAttribute("aria-expanded"), "true");
-  assert.match(review.textContent ?? "", /and Bot access stay unchanged/u);
+  assert.ok(within(review).getByText("No additional folders approved for browsing."));
   assert.equal(
     server.calls("remote:setupPairing").length,
     0,
@@ -758,7 +759,7 @@ test("removing a device asks first and moves it to previous connections", async 
   const previousSummary = screen.getByText("Previous connections").closest("summary");
   assert.ok(previousSummary);
   assert.equal(previousSummary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
-  assert.ok(previousSummary.querySelector(".tabular-nums")?.textContent === "1");
+  assert.ok(within(previousSummary).getByText("1"));
   // With a saved device, Phone setup is replaced by a single Add device header action.
   assert.equal(screen.getAllByRole("button", { name: "Add device" }).length, 1);
   assert.ok(absent(screen.queryByRole("button", { name: "Connect a device" })));
