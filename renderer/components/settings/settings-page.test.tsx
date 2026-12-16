@@ -3,18 +3,23 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import * as React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useSearch } from "@tanstack/react-router";
 import { DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
+import { CommandSystemProvider } from "../../lib/command-system";
 import {
   availableSettingsPages,
   pageFor,
   settingsTabFor,
+  type SettingsPageEntry,
   type SettingsSection,
 } from "../../lib/settings-section";
 import { SETTINGS_DESCRIPTIONS, settingsDescriptions } from "../../shared/settings-descriptions";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { TooltipProvider } from "../ui";
+import { SplitView, useSplitViewSidebar } from "../ui-split-view";
+import { SettingsSidebar } from "./settings-sidebar";
 import { SettingsPage, SettingsPageHeading, SettingsPageTabs } from "./settings-page";
 
 registerHooks({
@@ -87,8 +92,8 @@ test("clicking a tab selects its section and shows only that panel", () => {
 
 test("a merged page left with one tab on this host drops the strip", () => {
   const page = availableSettingsPages({
-    computerUse: true,
-    devices: true,
+    computerUse: false,
+    devices: false,
     botComputers: false,
     hooks: true,
     mcpServer: true,
@@ -283,13 +288,6 @@ test("SettingsPage renders the shared heading with one h1 and forwards descripti
 test("every Settings destination mounts one page heading wired to the shared description catalog", async () => {
   installSettingsIpc();
   const descriptions = settingsDescriptions("Mac");
-  const ownHeadingSections = new Set<SettingsSection>([
-    "providers",
-    "skills",
-    "mcp",
-    "hooks",
-    "websearch",
-  ]);
   const capabilities = {
     computerUse: true,
     devices: true,
@@ -305,7 +303,7 @@ test("every Settings destination mounts one page heading wired to the shared des
     for (const section of page.tabs) {
       await mountSettings(section);
       if (section === "websearch") {
-        await screen.findByRole("heading", { level: 1, name: "Web Search" });
+        await screen.findByRole("heading", { level: 2, name: "Web Search" });
       }
       const { headings, description } = pageHeading();
       assert.deepEqual(
@@ -327,13 +325,6 @@ test("every Settings destination mounts one page heading wired to the shared des
         description.classList.contains("text-secondary"),
         `${section} description is secondary copy`,
       );
-      if (ownHeadingSections.has(section)) {
-        assert.equal(
-          description.textContent,
-          SETTINGS_DESCRIPTIONS[section],
-          `${section} own heading reads SETTINGS_DESCRIPTIONS`,
-        );
-      }
       cleanup();
     }
   }
@@ -354,18 +345,18 @@ test("storage and Connections descriptions use the host noun in the rendered hea
   assert.match(pageHeading().description.textContent ?? "", /this computer/u);
 });
 
-test("searching for Links opens Appearance with Appearance's description, not the anchor copy", async () => {
+test("searching for Links opens Preferences with Appearance's description, not the anchor copy", async () => {
   installSettingsIpc();
   await mountSettings("providers");
   const search = screen.getByRole("searchbox", { name: "Search settings" });
   fireEvent.change(search, { target: { value: "links" } });
   const nav = screen.getByRole("navigation", { name: "Settings" });
-  fireEvent.click(within(nav).getByRole("button", { name: "Appearance" }));
+  fireEvent.click(within(nav).getByRole("button", { name: "Preferences" }));
   await waitFor(() => {
     const { headings, description } = pageHeading();
     assert.deepEqual(
       headings.map((heading) => heading.textContent),
-      ["Appearance"],
+      ["Preferences"],
     );
     assert.equal(description.textContent, settingsDescriptions("Mac").appearance);
   });
@@ -377,9 +368,9 @@ test("sidebar search finds Skills by load and chats and Web Search by reads", as
   const search = screen.getByRole("searchbox", { name: "Search settings" });
   const nav = screen.getByRole("navigation", { name: "Settings" });
   for (const [term, expectedRow] of [
-    ["load", "Skills"],
-    ["chats", "Skills"],
-    ["reads", "Web Search"],
+    ["load", "Skills & Connectors"],
+    ["chats", "Skills & Connectors"],
+    ["reads", "Web & Media"],
   ] as const) {
     fireEvent.change(search, { target: { value: term } });
     assert.ok(
@@ -405,10 +396,12 @@ test("migrated pages keep their user-facing copy and Web Search keeps its disclo
   }
 
   await mountSettings("websearch");
-  await screen.findByRole("heading", { level: 1, name: "Web Search" });
-  const { description } = pageHeading();
-  assert.equal(description.id, "web-search-master-description");
-  assert.ok(description.classList.contains("max-w-xl"));
+  await screen.findByRole("heading", { level: 2, name: "Web Search" });
+  assert.equal(pageHeading().description.textContent, SETTINGS_DESCRIPTIONS.websearch);
+  const disclosure = document.getElementById("web-search-master-description");
+  assert.ok(disclosure, "Web Search tab header renders the master description");
+  assert.equal(disclosure.textContent, SETTINGS_DESCRIPTIONS.websearch);
+  assert.ok(disclosure.classList.contains("max-w-xl"));
   assert.equal(
     screen.getByRole("switch", { name: "Allow Web Search" }).getAttribute("aria-describedby"),
     "web-search-master-description",
@@ -434,4 +427,130 @@ test("the Transcription models subpage stays an h2 so Voice & Speech keeps one p
     ["Voice & Speech"],
   );
   assert.equal(screen.queryByRole("heading", { level: 1, name: "Transcription models" }), null);
+});
+
+function SidebarHarness({
+  pages,
+  initial = "providers",
+}: {
+  pages: readonly SettingsPageEntry[];
+  initial?: SettingsSection;
+}) {
+  const [section, setSection] = React.useState<SettingsSection>(initial);
+  const [search, setSearch] = React.useState("");
+  const headingRef = React.useRef<HTMLHeadingElement>(null);
+  const [queryClient] = React.useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } }),
+  );
+  const activePage = pages.find((page) => page.id === pageFor(section).id)!;
+  const rows = pages.map((page) => ({ page, target: page.tabs[0]! }));
+
+  function OpenDrawerButton() {
+    const split = useSplitViewSidebar();
+    return (
+      <button type="button" onClick={() => split?.setCollapsed(false)}>
+        Open drawer
+      </button>
+    );
+  }
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <CommandSystemProvider>
+        <SplitView
+          storageKey="settings-page-test"
+          sidebar={
+            <SettingsSidebar
+              search={search}
+              onSearchChange={setSearch}
+              rows={rows}
+              activePageId={activePage.id}
+              onSelect={setSection}
+              onCompactSelect={() => {
+                requestAnimationFrame(() => {
+                  requestAnimationFrame(() => {
+                    headingRef.current?.focus({ preventScroll: true });
+                  });
+                });
+              }}
+              onBack={() => {}}
+            />
+          }
+        >
+          <OpenDrawerButton />
+          <SettingsPage title={activePage.title} description="Description" headingRef={headingRef}>
+            <p>Section {section}</p>
+          </SettingsPage>
+        </SplitView>
+      </CommandSystemProvider>
+    </QueryClientProvider>
+  );
+}
+
+test("settings sidebar uses one roving Tab stop with ArrowUp, ArrowDown, Home, and End", () => {
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true });
+  localStorage.removeItem("settings-page-test.sidebar-collapsed");
+  const pages = availableSettingsPages({
+    computerUse: true,
+    devices: true,
+    botComputers: true,
+    hooks: true,
+    mcpServer: true,
+  });
+  render(<SidebarHarness pages={pages} initial="providers" />);
+
+  const nav = screen.getByRole("navigation", { name: "Settings" });
+  const items = Array.from(nav.querySelectorAll<HTMLButtonElement>("[data-roving-item]"));
+  assert.equal(items.length, 11);
+  // Only the active item is in the Tab order.
+  const tabbable = items.filter((item) => item.getAttribute("tabindex") !== "-1");
+  assert.deepEqual(
+    tabbable.map((item) => item.textContent),
+    ["Models & Providers"],
+  );
+
+  items[0]!.focus();
+  fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
+  assert.equal(document.activeElement, items[1]);
+  fireEvent.keyDown(items[1]!, { key: "End" });
+  assert.equal(document.activeElement, items[10]);
+  fireEvent.keyDown(items[10]!, { key: "ArrowUp" });
+  assert.equal(document.activeElement, items[9]);
+  fireEvent.keyDown(items[9]!, { key: "Home" });
+  assert.equal(document.activeElement, items[0]);
+});
+
+test("selecting a sidebar page below 700px collapses the compact overlay and focuses the heading", async () => {
+  Object.defineProperty(window, "innerWidth", { value: 640, configurable: true });
+  localStorage.removeItem("settings-page-test.sidebar-collapsed");
+  const pages = availableSettingsPages({
+    computerUse: true,
+    devices: true,
+    botComputers: true,
+    hooks: true,
+    mcpServer: true,
+  });
+  const { container } = render(<SidebarHarness pages={pages} initial="providers" />);
+  const root = container.querySelector<HTMLElement>("[data-compact-sidebar-open]");
+  assert.ok(root);
+  assert.equal(root.getAttribute("data-compact-sidebar-open"), "false");
+
+  // Open compact overlay drawer.
+  fireEvent.click(screen.getByRole("button", { name: "Open drawer" }));
+  assert.equal(root.getAttribute("data-compact-sidebar-open"), "true");
+  const main = container.querySelector("main")!;
+  assert.equal(main.hasAttribute("inert"), true);
+
+  // Select Voice & Speech in the overlay.
+  fireEvent.click(screen.getByRole("button", { name: "Voice & Speech" }));
+  assert.equal(root.getAttribute("data-compact-sidebar-open"), "false");
+  assert.equal(main.hasAttribute("inert"), false);
+  assert.equal(screen.getByRole("heading", { level: 1 }).textContent, "Voice & Speech");
+
+  await act(async () => {
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined))),
+    );
+  });
+  assert.equal(document.activeElement, screen.getByRole("heading", { level: 1 }));
 });

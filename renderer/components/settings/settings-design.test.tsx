@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Window } from "happy-dom";
 import { localComputerNoun, runtimeComputerPlatform } from "../../shared/computer-noun";
 import { SETTINGS_DESCRIPTIONS, settingsDescriptions } from "../../shared/settings-descriptions";
@@ -13,6 +16,10 @@ registerHooks({
     return next(specifier, context);
   },
 });
+
+const { McpSettings } = await import("./mcp-settings");
+const { ProvidersSettings } = await import("./providers-settings");
+const { SkillsSettings } = await import("./skills-settings");
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -31,6 +38,10 @@ test("Live device pickers keep chevrons on one line and truncate long device nam
 test("every settings destination uses the shared page and grouped row system", () => {
   const view = read("../../main/settings-view.tsx");
   assert.match(view, /<SettingsPage[\s\S]*<ActiveSection \/>[\s\S]*<\/SettingsPage>/u);
+  assert.match(
+    read("./web-search-settings.tsx"),
+    /<header className="mb-5 flex[\s\S]*?Web Search[\s\S]*?Allow Web Search/u,
+  );
   for (const [page, title] of [
     ["about", "About"],
     ["memory", "Memory"],
@@ -58,8 +69,9 @@ test("every settings destination uses the shared page and grouped row system", (
 });
 
 test("Memory uses an SD-card silhouette and settings/onboarding use no brain icons", () => {
-  assert.match(read("../../main/settings-view.tsx"), /memory: <MemoryCardIcon/u);
+  assert.match(read("./settings-sidebar.tsx"), /memory: <MemoryCardIcon/u);
   for (const path of [
+    "./settings-sidebar.tsx",
     "../../main/settings-view.tsx",
     "../onboarding-flow.tsx",
     "./gemini-voice-setup-dialog.tsx",
@@ -84,4 +96,28 @@ test("settingsDescriptions names the host computer from the requested noun and p
   const { document } = new Window();
   document.body.innerHTML = `<p>${SETTINGS_DESCRIPTIONS.storage}</p>`;
   assert.match(document.body.textContent ?? "", /this (Mac|computer)/u);
+});
+
+test("Connectors, Providers, and Skills tab panels render h2 tab headers without duplicate h1 page headings", () => {
+  for (const [Component, expectedTitle] of [
+    [McpSettings, "Connectors"],
+    [ProvidersSettings, "Connections"],
+    [SkillsSettings, "Skills"],
+  ] as const) {
+    const markup = renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: new QueryClient() }, createElement(Component)),
+    );
+    const { document } = new Window();
+    document.body.innerHTML = markup;
+    assert.equal(
+      document.querySelectorAll("h1").length,
+      0,
+      `${expectedTitle} tab panel should not duplicate the shared SettingsPage h1`,
+    );
+    const h2Texts = [...document.querySelectorAll("h2")].map((heading) => heading.textContent);
+    assert.ok(
+      h2Texts.includes(expectedTitle),
+      `${expectedTitle} tab panel renders an h2 content header`,
+    );
+  }
 });

@@ -71,8 +71,7 @@ import { McpPresetIcon } from "./mcp-preset-icons";
 import { PresetSetupDialog } from "./mcp-preset-setup";
 import { McpSignInControls } from "./mcp-sign-in-controls";
 import { McpConnectorDetail } from "./mcp-connector-detail";
-import { SettingsOpenContext, SettingsPageHeading } from "./settings-page";
-import { SETTINGS_DESCRIPTIONS } from "../../shared/settings-descriptions";
+import { SettingsOpenContext } from "./settings-page";
 import type { McpAccessPatch } from "./mcp-exposure-controls";
 import { McpSecretFields, mcpSecretFieldDrafts, mcpSecretFieldRecord } from "./mcp-secret-fields";
 import { McpProviderAuthFields, mcpShareableProviders } from "./mcp-provider-auth-fields";
@@ -509,11 +508,17 @@ export function McpSettings() {
         />
       ) : (
         <>
-          <SettingsPageHeading
-            title="Connectors"
-            headingId="connectors-heading"
-            description={SETTINGS_DESCRIPTIONS.mcp}
-            hint={
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-4 px-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Text
+                as="h2"
+                variant="heading2"
+                id="connectors-heading"
+                tabIndex={-1}
+                className="outline-none"
+              >
+                Connectors
+              </Text>
               <InfoHint topic="connectors">
                 <p>
                   Enabled connectors give the assistant their tools. Tool inputs are sent to that
@@ -521,33 +526,31 @@ export function McpSettings() {
                 </p>
                 <p>Folder access in a workspace is a separate permission.</p>
               </InfoHint>
-            }
-            actions={
-              <div className="flex shrink-0 items-center gap-1">
-                <Button variant="filled" size="small" onClick={() => setEditing(newServer())}>
-                  <Plus className="size-4" />
-                  Add custom connector
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="transparent"
-                      size="small"
-                      iconOnly
-                      aria-label="More connector actions"
-                    >
-                      <MoreHorizontal className="size-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem disabled={resetting} onSelect={() => void resetConnections()}>
-                      {resetting ? "Resetting…" : "Reset connections"}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            }
-          />
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button variant="filled" size="small" onClick={() => setEditing(newServer())}>
+                <Plus className="size-4" />
+                Add custom connector
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="transparent"
+                    size="small"
+                    iconOnly
+                    aria-label="More connector actions"
+                  >
+                    <MoreHorizontal className="size-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem disabled={resetting} onSelect={() => void resetConnections()}>
+                    {resetting ? "Resetting…" : "Reset connections"}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
 
           {loadErrors.map(({ label, query }) => (
             <Callout
