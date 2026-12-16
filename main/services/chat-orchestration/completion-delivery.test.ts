@@ -649,3 +649,51 @@ test("without a way to tell Bots, a Bot's ending stays owed and never becomes a 
   assert.deepEqual([...lead.queued, ...lead.woke, ...lead.recorded], []);
   assert.equal(links.get("b1")?.owed?.runId, "run-b1");
 });
+
+test("a schema-bound child chat that submits its result during a wake-up turn delivers the JSON result once to lead chat and Bot", async () => {
+  // Lead chat case: link.runId advances from initial run to wake-up run before onRunEnded fires.
+  const { lead, links, completions } = await setup(true, ["c1"]);
+  await links.update("c1", (draft) => {
+    draft.resultSchema = { type: "object", required: ["summary"] };
+  });
+  // Wake-up turn starts -> link.runId updated to wake-up streamId, and submit_result records result.
+  await links.update("c1", (draft) => {
+    draft.runId = "followup-wake-1";
+    draft.result = { value: { summary: "all checks green" }, at: 2_500 };
+  });
+  // Stale initial runId is ignored by idempotency check.
+  await completions.runEnded({ leadChatId: LEAD, chatId: "c1", runId: "run-c1", end: "done" });
+  assert.equal(await completions.flush(LEAD), undefined);
+  // Final settled wake-up runId delivers one notice with the submitted JSON result.
+  await completions.runEnded({
+    leadChatId: LEAD,
+    chatId: "c1",
+    runId: "followup-wake-1",
+    end: "done",
+  });
+  const outcome = await completions.flush(LEAD);
+  assert.equal(outcome?.kind, "queued");
+  assert.equal(lead.queued.length, 1);
+  assert.match(lead.queued[0]!.text, /"summary": "all checks green"/u);
+  assert.doesNotMatch(lead.queued[0]!.text, /It hasn't submitted a result yet\./u);
+  assert.deepEqual(links.get("c1")?.delivered, ["followup-wake-1"]);
+
+  // Bot lead case: same wake-up runId update delivers one unattended Bot turn with the JSON result.
+  const bot = await setupBot();
+  await bot.links.update("b1", (draft) => {
+    draft.resultSchema = { type: "object", required: ["status"] };
+    draft.runId = "followup-bot-wake-1";
+    draft.result = { value: { status: "verified" }, at: 3_000 };
+  });
+  await bot.completions.runEnded({
+    leadChatId: "bot-chat-1",
+    chatId: "b1",
+    runId: "followup-bot-wake-1",
+    end: "done",
+  });
+  await bot.completions.flush("bot-chat-1");
+  assert.equal(bot.told.length, 1);
+  assert.match(bot.told[0]!.text, /"status": "verified"/u);
+  assert.doesNotMatch(bot.told[0]!.text, /It hasn't submitted a result yet\./u);
+  assert.deepEqual(bot.links.get("b1")?.delivered, ["followup-bot-wake-1"]);
+});
