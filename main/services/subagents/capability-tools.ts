@@ -12,6 +12,7 @@ export interface SubagentCapabilityToolContext {
   workspaceRoot?: string;
   permission: WorkspacePermission;
   capabilityProfile: SubagentCapabilityRequest | unknown;
+  ownerKey?: string;
 }
 
 export interface ResolvedSubagentCapabilityTools {
@@ -28,11 +29,14 @@ export function buildSubagentCapabilityTools(
 ): ResolvedSubagentCapabilityTools {
   const request = parseSubagentCapabilityRequest(context.capabilityProfile);
   const profile = resolveCapabilityProfile(request, context.permission);
+  const ownerKey =
+    context.ownerKey ??
+    (context.workspaceRoot ? `workspace-root:${context.workspaceRoot}` : undefined);
   return {
     profile,
     tools:
       context.workspaceRoot && profile.tools.length > 0
-        ? buildSubagentCodingTools(context.workspaceRoot, profile.tools)
+        ? buildSubagentCodingTools(context.workspaceRoot, profile.tools, undefined, { ownerKey })
         : [],
   };
 }

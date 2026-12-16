@@ -21,7 +21,9 @@ import type { Readable } from "node:stream";
 import {
   ForegroundReadOperations,
   ForegroundReadCleanupError,
+  READ_FILE_TIMEOUT_MS,
   closeForegroundResource,
+  sharedForegroundReads,
 } from "./foreground-read-scope.js";
 import { StringDecoder } from "node:string_decoder";
 import {
@@ -545,6 +547,7 @@ async function readBoundedVerifiedFile(
     fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
   );
   try {
+    throwIfAborted(signal, "File read cancelled.");
     await verifyWorkspaceRoot(workspace, signal);
     const verifiedRealPath = await fs.realpath(lexicalPath);
     assertRealPathInRoot(realRoot, verifiedRealPath, suppliedPath);
@@ -553,6 +556,7 @@ async function readBoundedVerifiedFile(
       handle.stat(),
       fs.stat(verifiedRealPath),
     ]);
+    throwIfAborted(signal, "File read cancelled.");
     if (!openedStat.isFile() || !verifiedStat.isFile()) {
       throw new Error(`Path "${suppliedPath}" is not a regular file.`);
     }
@@ -577,7 +581,7 @@ async function readBoundedVerifiedFile(
       truncated,
     };
   } finally {
-    await handle.close();
+    await closeForegroundResource(handle);
   }
 }
 
@@ -2378,6 +2382,12 @@ export interface CodingToolOptions {
   fileMutatorBinary?: string;
   /** Tracks what a command leaves running; without it, leftovers run untracked as before. */
   leftovers?: RunCommandLeftovers;
+  /** Stable owner key for per-owner stuck-read fencing in ForegroundReadOperations. */
+  ownerKey?: string;
+  /** Optional test seam to inject an isolated ForegroundReadOperations instance. */
+  foregroundReads?: ForegroundReadOperations;
+  /** Optional test seam to shorten the 60-second read timeout. */
+  readTimeoutMs?: number;
 }
 
 /**
@@ -2540,15 +2550,24 @@ function makeRunCommand(workspace: WorkspaceRootGuard, options: CodingToolOption
   };
 }
 
-const foregroundReads = new ForegroundReadOperations();
+type ForegroundReadScopeOptions = Pick<
+  CodingToolOptions,
+  "ownerKey" | "foregroundReads" | "readTimeoutMs"
+>;
 
-function withForegroundReadScope(tool: AgentTool): AgentTool {
+function withForegroundReadScope(
+  tool: AgentTool,
+  options: ForegroundReadScopeOptions = {},
+): AgentTool {
+  const scope = options.foregroundReads ?? sharedForegroundReads;
+  const isReadFile = tool.name === "read_file";
+  const readTimeoutMs = options.readTimeoutMs ?? READ_FILE_TIMEOUT_MS;
   return {
     ...tool,
     execute: (id, params, signal, onUpdate) =>
-      foregroundReads.run(
+      scope.run(
         signal,
-        tool.name === "read_file" ? undefined : MAX_GREP_DURATION_MS,
+        isReadFile ? readTimeoutMs : MAX_GREP_DURATION_MS,
         (operationSignal) =>
           tool.execute(
             id,
@@ -2560,7 +2579,14 @@ function withForegroundReadScope(tool: AgentTool): AgentTool {
                 }
               : undefined,
           ),
-        () => textResult(`… [search stopped after ${MAX_GREP_DURATION_MS} ms]`),
+        isReadFile
+          ? () => {
+              throw new Error(
+                `Timed out reading file after ${Math.round(readTimeoutMs / 1000)} seconds; the file did not open in time.`,
+              );
+            }
+          : () => textResult(`… [search stopped after ${MAX_GREP_DURATION_MS} ms]`),
+        { ownerKey: options.ownerKey },
       ),
   };
 }
@@ -2571,10 +2597,10 @@ function buildParentCodingToolSet(
 ): AgentTool[] {
   workspace.assertReadPath = options.assertReadPath;
   return [
-    declarePiRuntimeReplay(withForegroundReadScope(makeParentReadFile(workspace)), "safe"),
-    declarePiRuntimeReplay(withForegroundReadScope(makeParentListDir(workspace)), "safe"),
-    declarePiRuntimeReplay(withForegroundReadScope(makeParentGlob(workspace)), "safe"),
-    declarePiRuntimeReplay(withForegroundReadScope(makeParentGrep(workspace)), "safe"),
+    declarePiRuntimeReplay(withForegroundReadScope(makeParentReadFile(workspace), options), "safe"),
+    declarePiRuntimeReplay(withForegroundReadScope(makeParentListDir(workspace), options), "safe"),
+    declarePiRuntimeReplay(withForegroundReadScope(makeParentGlob(workspace), options), "safe"),
+    declarePiRuntimeReplay(withForegroundReadScope(makeParentGrep(workspace), options), "safe"),
     declarePiRuntimeReplay(makeEditFile(workspace, options.fileMutatorBinary), "never"),
     declarePiRuntimeReplay(makeWriteFile(workspace, options.fileMutatorBinary), "never"),
     declarePiRuntimeReplay(makeRunCommand(workspace, options), "never"),
@@ -2615,11 +2641,14 @@ export function buildSubagentCodingTools(
   allowed: readonly ("read_file" | "list_dir" | "glob" | "grep")[],
   /** Test-only scheduling seam for deterministic path-replacement regressions. */
   testObserver?: WorkspaceRootGuard["testObserver"],
+  options: ForegroundReadScopeOptions = {},
 ): AgentTool[] {
   const workspace = pinWorkspaceRoot(root, testObserver);
   const permitted = new Set(allowed);
   const tools: AgentTool[] = [];
-  if (permitted.has("read_file")) tools.push(makeSubagentReadFile(workspace));
+  if (permitted.has("read_file")) {
+    tools.push(withForegroundReadScope(makeSubagentReadFile(workspace), options));
+  }
   if (permitted.has("list_dir")) tools.push(makeSubagentListDir(workspace));
   if (permitted.has("glob")) tools.push(makeSubagentGlob(workspace));
   if (permitted.has("grep")) tools.push(makeSubagentGrep(workspace));
