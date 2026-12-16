@@ -88,13 +88,17 @@ test("production transport rejects private literals and private or mixed DNS bef
   await fixture(async (origin, requests) => {
     await assert.rejects(fetchTranscriptImage(origin), /private network/u);
     const port = new URL(origin).port;
-    const lookup = ((_host: string, _options: unknown, callback: Function) =>
+    type LookupCallback = (
+      err: NodeJS.ErrnoException | null,
+      addresses: Array<{ address: string; family: number }>,
+    ) => void;
+    const lookup = ((_host: string, _options: unknown, callback: LookupCallback) =>
       callback(null, [{ address: "127.0.0.1", family: 4 }])) as unknown as typeof dnsLookup;
     await assert.rejects(
       fetchTranscriptImage(`http://images.example:${port}/image`, { lookup }),
       /private network/u,
     );
-    const mixed = ((_host: string, _options: unknown, callback: Function) =>
+    const mixed = ((_host: string, _options: unknown, callback: LookupCallback) =>
       callback(null, [
         { address: "8.8.8.8", family: 4 },
         { address: "127.0.0.1", family: 4 },
