@@ -13,13 +13,25 @@ test("provider explanations open from the keyboard", async ({ aiden }) => {
   const { page } = aiden;
   await openProviders(page);
   const info = page.getByRole("button", { name: "About provider connections" });
+  const box = await info.boundingBox();
+  expect(box, "the hint trigger is laid out").not.toBeNull();
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(24);
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(24);
+  await expect(info).toHaveAttribute("aria-expanded", "false");
   await info.focus();
   await page.keyboard.press("Enter");
   const explanation = page.getByRole("tooltip");
   await expect(explanation).toBeVisible();
+  const explanationId = await explanation.getAttribute("id");
+  expect(explanationId).toBeTruthy();
   await expect(info).toHaveAttribute("aria-expanded", "true");
+  await expect(info).toHaveAttribute("data-state", "open");
+  await expect(info).toHaveAttribute("aria-describedby", explanationId ?? "");
+  await expect(explanation).not.toHaveAttribute("aria-live");
   await page.keyboard.press("Escape");
   await expect(explanation).toBeHidden();
+  await expect(info).toHaveAttribute("aria-expanded", "false");
+  await expect(info).toHaveAttribute("data-state", "closed");
   await expect(info).toBeFocused();
 });
 
