@@ -13,6 +13,15 @@ afterEach(cleanup);
 
 const catalog = localModelsTestCatalog(["parakeet-v3", "whisper-turbo"]);
 
+async function openEnginePerformance() {
+  const summary = await screen.findByText(/^Preload (?:on|off) · .* · Trim silence (?:on|off)$/u);
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  return details;
+}
+
 function mount(
   settings: Partial<AppSettings>,
   models: LocalVoiceModel[] | (() => LocalVoiceModel[]) = catalog,
@@ -62,6 +71,7 @@ test("choosing a model in the manager keeps the provider choice untouched", asyn
 
 test("Trim silence is on by default and can be turned off", async () => {
   const calls = mount({});
+  await openEnginePerformance();
   const toggle = await screen.findByRole("switch", { name: "Trim silence" });
   assert.equal(toggle.getAttribute("aria-checked"), "true");
   fireEvent.click(toggle);
@@ -75,6 +85,7 @@ test("Trim silence is on by default and can be turned off", async () => {
 
 test("Load in advance is on by default and can be turned off", async () => {
   const calls = mount({});
+  await openEnginePerformance();
   const toggle = await screen.findByRole("switch", { name: "Load in advance" });
   assert.equal(toggle.getAttribute("aria-checked"), "true");
   fireEvent.click(toggle);
@@ -88,6 +99,7 @@ test("Load in advance is on by default and can be turned off", async () => {
 
 test("Free memory when idle defaults to 10 minutes", async () => {
   mount({});
+  await openEnginePerformance();
   const trigger = await screen.findByRole("combobox", { name: "Unload the on-device model" });
   assert.match(trigger.textContent ?? "", /After 10 minutes/u);
 });
@@ -169,4 +181,33 @@ test("Download and Use keeps the faster build chosen when the model list answers
     .map((call) => call.args[0]);
   assert.deepEqual(patches, [{ localVoiceModel: "parakeet-v3-metal" }]);
   screen.getByText("Parakeet TDT 0.6B v3 · Metal");
+});
+
+test("Engine performance folds preload, idle unload, and trim silence behind a live summary", async () => {
+  mount({});
+  const summary = await screen.findByText("Preload on · Unload after 10m · Trim silence on");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details, "Engine performance renders a <details> disclosure");
+  assert.equal(details.open, false);
+
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+
+  fireEvent.click(screen.getByRole("switch", { name: "Load in advance" }));
+  await screen.findByText("Preload off · Unload after 10m · Trim silence on");
+
+  fireEvent.click(screen.getByRole("switch", { name: "Trim silence" }));
+  await screen.findByText("Preload off · Unload after 10m · Trim silence off");
+});
+
+test("Engine performance rows expose accessible InfoHint triggers", async () => {
+  mount({});
+  await openEnginePerformance();
+  for (const topic of ["loading in advance", "freeing memory when idle", "trim silence"]) {
+    const trigger = await screen.findByRole("button", { name: `About ${topic}` });
+    fireEvent.click(trigger);
+    const tooltip = await screen.findByRole("tooltip");
+    assert.ok((tooltip.textContent ?? "").trim().length > 0);
+    fireEvent.click(trigger);
+  }
 });
