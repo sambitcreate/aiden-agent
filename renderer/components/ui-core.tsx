@@ -476,7 +476,8 @@ export function FieldRowButton({
  *
  * `defaultOpen` may turn true after mount, when the state it depends on loads
  * late. The fold then opens, unless the person has already used it, and it stays
- * open if that state later clears.
+ * open if that state later clears, unless `followDefaultOpen` asks it to close
+ * again with that state.
  */
 export function SettingsDisclosure({
   title,
@@ -484,6 +485,7 @@ export function SettingsDisclosure({
   description,
   badge,
   defaultOpen = false,
+  followDefaultOpen = false,
   className,
   children,
 }: React.PropsWithChildren<{
@@ -494,11 +496,16 @@ export function SettingsDisclosure({
   /** A status chip after the title, shown open or closed. */
   badge?: React.ReactNode;
   defaultOpen?: boolean;
+  /** Follow `defaultOpen` clearing as well, until the person toggles the fold. */
+  followDefaultOpen?: boolean;
   className?: string;
 }>) {
   const [open, setOpen] = React.useState(defaultOpen);
   const [touched, setTouched] = React.useState(false);
-  if (defaultOpen && !open && !touched) setOpen(true);
+  if (!touched) {
+    if (defaultOpen && !open) setOpen(true);
+    else if (followDefaultOpen && !defaultOpen && open) setOpen(false);
+  }
   return (
     <details
       open={open}
