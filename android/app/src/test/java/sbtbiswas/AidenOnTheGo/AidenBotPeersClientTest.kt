@@ -56,40 +56,36 @@ class AidenBotPeersClientTest {
     }
     @Test fun continuityAndShippingMessagingCapabilitiesNegotiateTogetherWithoutDroppingEarlierGrants() = runBlocking {
         val base = listOf(AidenRemoteCapability.BOT_READ, AidenRemoteCapability.CHAT_READ)
-        val tokens = listOf("bot:watches", "bot:open-work", "bot:routine-models", "bot:peers", "bot:messaging", "bot:access-requests", "bot:plans", "bot:allowed")
+        val tokens = listOf("bot:access-requests", "bot:plans", "bot:watches", "bot:open-work", "bot:routine-models", "bot:peers", "bot:messaging", "bot:allowed")
         val offered = base + tokens.map(::AidenRemoteCapability)
         val installation = AidenInstallation(instanceId="test", deviceId="phone", name="Host", endpoint=server.url("/api/aiden/v1").toString(), serverSpkiSha256="sha256/test", deviceCapabilities=base, serverCapabilities=offered, createdAt=Instant.EPOCH)
-        var host = AidenServer(protocolVersion=1, instanceId="test", name="Host", capabilities=base, serverCapabilities=offered)
-        var grants = base
-        val requests = listOf(::aidenRequestBotWatches, ::aidenRequestBotOpenWork, ::aidenRequestBotRoutineModels, ::aidenRequestBotPeers, ::aidenRequestBotMessaging, ::aidenRequestBotAccessRequests, ::aidenRequestBotPlans, ::aidenRequestBotAllowed)
-        for ((index, request) in requests.withIndex()) {
-            grants = grants + AidenRemoteCapability(tokens[index])
-            val wireGrants = JsonArray(grants.map { JsonPrimitive(it.rawValue) })
-            server.enqueue(MockResponse().setBody(JsonObject(mapOf("capabilities" to wireGrants)).toString()))
-            server.enqueue(MockResponse().setBody(JsonObject(mapOf("instanceId" to JsonPrimitive("test"), "name" to JsonPrimitive("Host"), "capabilities" to wireGrants, "serverCapabilities" to JsonArray(offered.map { JsonPrimitive(it.rawValue) }))).toString()))
-            host = requireNotNull(request(client, host, installation) { true }).server
-            val post = server.takeRequest()
-            assertEquals("/api/aiden/v1/device/capabilities", post.path)
-            assertEquals(listOf(tokens[index]), Json.parseToJsonElement(post.body.readUtf8()).jsonObject.getValue("accepts").jsonArray.map { it.jsonPrimitive.content })
-            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
-        }
-        assertTrue(host.supportsBotPeers)
-        assertTrue(host.supportsBotPeerExchanges)
-        assertEquals((base.map { it.rawValue } + tokens).toSet(), host.capabilities.map { it.rawValue }.toSet())
+        val offering = AidenServer(protocolVersion=1, instanceId="test", name="Host", capabilities=base, serverCapabilities=offered)
+        val wireGrants = JsonArray(offered.map { JsonPrimitive(it.rawValue) })
+        val grantedServer = AidenServer(protocolVersion=1, instanceId="test", name="Host", capabilities=offered, serverCapabilities=offered)
+        server.enqueue(MockResponse().setBody(JsonObject(mapOf("capabilities" to wireGrants)).toString()))
+        server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), grantedServer)))
+        val negotiated = requireNotNull(aidenNegotiateForTest(client, offering, installation))
+        val post = server.takeRequest()
+        assertEquals("/api/aiden/v1/device/capabilities", post.path)
+        assertEquals(tokens, Json.parseToJsonElement(post.body.readUtf8()).jsonObject.getValue("accepts").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+        assertTrue(negotiated.server.supportsBotPeers)
+        assertTrue(negotiated.server.supportsBotPeerExchanges)
+        assertEquals(offered.toSet(), negotiated.server.capabilities.toSet())
     }
 
-    @Test fun peerCapabilityNegotiatesAloneAndMetadataDoesNotNeedChatOrWrite()=runBlocking {
+    @Test fun peerCapabilityNegotiatesFromOfferingAndMetadataDoesNotNeedChatOrWrite()=runBlocking {
         val grants=listOf(AidenRemoteCapability.BOT_READ)
         val installation=AidenInstallation(instanceId="test",deviceId="phone",name="Host",endpoint=server.url("/api/aiden/v1").toString(),serverSpkiSha256="sha256/test",deviceCapabilities=grants,serverCapabilities=grants,createdAt=Instant.EPOCH)
         val host=AidenServer(protocolVersion=1,instanceId="test",name="Host",capabilities=grants,serverCapabilities=grants+ AidenRemoteCapability.BOT_PEERS)
         server.enqueue(MockResponse().setBody("""{"capabilities":["bot:read","bot:peers"]}"""))
         server.enqueue(MockResponse().setBody("""{"instanceId":"test","name":"Host","capabilities":["bot:read","bot:peers"],"serverCapabilities":["bot:read","bot:peers"]}"""))
-        assertNotNull(aidenRequestBotPeers(client,host,installation));val body=Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertNotNull(aidenNegotiateForTest(client,host,installation));val body=Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         assertEquals(listOf("bot:peers"),body.getValue("accepts").jsonArray.map{it.jsonPrimitive.content})
         server.takeRequest()
         assertFalse(host.supportsBotPeers);val granted=host.copy(capabilities=grants+AidenRemoteCapability.BOT_PEERS)
         assertTrue(granted.supportsBotPeers);assertFalse(granted.supportsBotPeerExchanges)
         assertTrue(granted.copy(capabilities=granted.capabilities+AidenRemoteCapability.CHAT_READ,serverCapabilities=granted.serverCapabilities!!+AidenRemoteCapability.CHAT_READ).supportsBotPeerExchanges)
-        val count=server.requestCount;assertNull(aidenRequestBotPeers(client,host.copy(serverCapabilities=grants),installation));assertEquals(count,server.requestCount)
+        val count=server.requestCount;assertNull(aidenNegotiateForTest(client,host.copy(serverCapabilities=grants),installation));assertEquals(count,server.requestCount)
     }
 }

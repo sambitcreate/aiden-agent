@@ -1112,6 +1112,21 @@ export const AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES = [
 export type AidenRemoteNegotiableCapability = (typeof AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES)[number];
 
 /**
+ * Canonical phone/tablet negotiable vocabulary: the desktop negotiable list
+ * without desktop-only grants and `agents:workflow-resume-v1`, which shipped
+ * phones do not request yet. Mirrored in `contract.json` as
+ * `phoneNegotiableCapabilities`; iOS and Android membership tests pin against
+ * the shared fixture.
+ */
+export const AIDEN_REMOTE_PHONE_NEGOTIABLE_CAPABILITIES =
+  AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES.filter(
+    (capability) =>
+      capability !== "simulators:control" &&
+      capability !== "host:events" &&
+      capability !== "agents:workflow-resume-v1",
+  );
+
+/**
  * Every capability a paired device may hold (`bot:read`/`bot:write` are base
  * grants assigned at pairing, not post-pairing opt-ins).
  */
