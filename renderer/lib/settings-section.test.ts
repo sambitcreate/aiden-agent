@@ -534,6 +534,13 @@ test("Bots is one page under Autonomy & Devices, found by bubble/messaging words
     assert.deepEqual(searchSidebar(term, LINUX), [{ page: "bots", target: "botBubbles" }], term);
   }
   assert.equal(parseSettingsSection("botBubbles"), "botBubbles");
+  assert.deepEqual(searchSidebar("bot messaging"), [{ page: "bots", target: "bots" }]);
+  assert.deepEqual(searchSidebar("bot bubbles"), [{ page: "bots", target: "botBubbles" }]);
+  assert.ok(
+    searchSidebar("bot computers").some(
+      (row) => row.page === "bots" && row.target === "botComputers",
+    ),
+  );
   const noBots = { ...APPLE_SILICON, bots: false };
   assert.equal(
     availableSettingsPages(noBots).some((entry) => entry.id === "bots"),

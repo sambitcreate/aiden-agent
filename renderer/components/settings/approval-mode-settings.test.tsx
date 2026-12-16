@@ -176,7 +176,7 @@ test("the routines switch appears only for someone who had it on, and only turns
   );
 });
 
-test("ApprovalModeSettings no longer renders Bot messaging", async () => {
+test("global Bot messaging is not repeated on the Approvals page", async () => {
   mount({ approvalMode: "ask" });
   await modeGroup();
   assert.equal(screen.queryByRole("switch", { name: "Bot messaging" }), null);

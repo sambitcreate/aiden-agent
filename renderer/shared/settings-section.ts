@@ -37,8 +37,10 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   id: SettingsSection;
   title: string;
-  /** The tab's label when it differs from the title, which search and the palette keep. */
+  /** The tab's label when it differs from the title; search reads it and the palette shows it by default. */
   tabLabel?: string;
+  /** The palette's row title when the tab label would hide the setting's own name. */
+  paletteTitle?: string;
   keywords: string[];
 }> = [
   {
@@ -343,6 +345,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     id: "bots",
     title: "Bot messaging",
     tabLabel: "General",
+    paletteTitle: "Bot messaging",
     keywords: [
       "bot",
       "bots",
@@ -358,6 +361,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
     id: "botComputers",
     title: "Bot computers",
     tabLabel: "Computers",
+    paletteTitle: "Bot computers",
     keywords: [
       "virtual machine",
       "vm",
@@ -705,8 +709,9 @@ export function settingsTabLabel(section: SettingsSection): string {
 }
 
 /**
- * The sidebar for this host: unavailable tabs are removed, pages with none left are
- * dropped, and a merged page left with one tab takes that tab's title.
+ * The sidebar for this host: unavailable tabs and anchors are removed, pages with none
+ * left are dropped, and a merged page left with one tab takes that tab's title unless
+ * the tab defines a `tabLabel`, in which case the page title stays.
  */
 export function availableSettingsPages(capabilities: SettingsCapabilities): SettingsPageEntry[] {
   return SETTINGS_PAGES.flatMap((page) => {

@@ -143,6 +143,32 @@ test("Related settings shows live monthly Bot spending cap and active approval m
   screen.getByText("Auto");
 });
 
+test("Bot spending limits is hidden when nothing costs money and no limit is set", async () => {
+  const opened: SettingsSection[] = [];
+  const free: Provider[] = [
+    { ...MODEL, id: "ollama", label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1" },
+    {
+      ...MODEL,
+      id: "anthropic",
+      label: "Anthropic",
+      baseUrl: "https://api.anthropic.com",
+      credentialType: "oauth",
+    },
+  ];
+  mount({}, undefined, { providers: free, onOpenSection: (section) => opened.push(section) });
+  await screen.findByRole("button", { name: /Approvals/u });
+  assert.equal(screen.queryByRole("button", { name: /Bot spending limits/u }), null);
+
+  cleanup();
+  mount({ spendingLimits: { botMonthUsd: 10 } }, undefined, {
+    providers: free,
+    onOpenSection: (section) => opened.push(section),
+  });
+  await screen.findByText("$10 / mo");
+  fireEvent.click(screen.getByRole("button", { name: /Bot spending limits/u }));
+  assert.deepEqual(opened, ["limits"]);
+});
+
 test("opening Settings at botBubbles glides the Bubbles card into view", async () => {
   const scrolled: Element[] = [];
   const original = HTMLElement.prototype.scrollIntoView;

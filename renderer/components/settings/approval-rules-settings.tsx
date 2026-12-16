@@ -240,6 +240,11 @@ const TRUST_LINKS: ReadonlyArray<{ section: SettingsSection; label: string; desc
       label: "Paired devices",
       description: "Phones and Macs that can answer approvals from afar.",
     },
+    {
+      section: "bots",
+      label: "Bot messaging",
+      description: "Let Bots ask each other for help and bring the answer back to their chat.",
+    },
   ];
 
 export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps) {
@@ -384,7 +389,7 @@ export function ApprovalRulesSettingsView(props: ApprovalRulesSettingsViewProps)
         </>
       )}
       <FieldSet title="Also decides what runs">
-        {TRUST_LINKS.map((link) => (
+        {TRUST_LINKS.filter((link) => link.section !== "bots" || capabilities.bots).map((link) => (
           <Field key={link.label} label={link.label} description={link.description}>
             <div className="flex justify-end">
               <Button

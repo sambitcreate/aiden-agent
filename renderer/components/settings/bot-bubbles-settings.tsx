@@ -18,7 +18,12 @@ import { settingsLocation, type SettingsSection } from "../../lib/settings-secti
 import type { AppSettings } from "../../lib/types";
 import { botMessagingEnabled } from "../../shared/bot-messages";
 import { APPROVAL_MODE_LABELS, effectiveApprovalMode } from "../../shared/approval-mode";
-import { formatUsd, parseSpendingLimitsSettings } from "../../shared/spending";
+import {
+  anySpendingLimitSet,
+  formatUsd,
+  meteredProviderConnected,
+  parseSpendingLimitsSettings,
+} from "../../shared/spending";
 
 type BotBubblesPatch = { botBubblesEnabled?: boolean; botBubblesFloatOverApps?: boolean };
 
@@ -59,8 +64,15 @@ export function BotBubblesSettings({
 
   const usableModel = (providers.data ?? []).some(isUsable);
   const approvalMode = effectiveApprovalMode(settings.data, usableModel);
-  const spendingLimits = parseSpendingLimitsSettings(settings.data?.spendingLimits);
-  const monthlyCapSummary = formatBotMonthlyCap(spendingLimits?.botMonthUsd);
+  const spendingLimits = parseSpendingLimitsSettings(settings.data?.spendingLimits) ?? {};
+  const monthlyCapSummary = formatBotMonthlyCap(spendingLimits.botMonthUsd);
+  // Context & Limits only shows the Spending limits group under these conditions (see
+  // limits-settings.tsx); hiding the row otherwise avoids a link to a page with nothing to set.
+  const showSpendingLimits =
+    providers.isError ||
+    settings.isError ||
+    meteredProviderConnected(providers.data ?? []) ||
+    anySpendingLimitSet(spendingLimits);
 
   const anchor = React.useContext(SettingsAnchorContext);
   const scrollRequest = anchor?.section === "botBubbles" ? anchor.request : null;
@@ -154,17 +166,19 @@ export function BotBubblesSettings({
       </FieldSet>
 
       <FieldSet title="Related settings">
-        <FieldRowButton
-          title="Bot spending limits"
-          description="Monthly caps and routine limits in Context & Limits"
-          trailing={
-            <>
-              <span>{monthlyCapSummary}</span>
-              <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
-            </>
-          }
-          onClick={() => onOpenSection?.("limits")}
-        />
+        {showSpendingLimits ? (
+          <FieldRowButton
+            title="Bot spending limits"
+            description="Monthly caps and routine limits in Context & Limits"
+            trailing={
+              <>
+                <span>{monthlyCapSummary}</span>
+                <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-tertiary" />
+              </>
+            }
+            onClick={() => onOpenSection?.("limits")}
+          />
+        ) : null}
         <FieldRowButton
           title="Approvals"
           description="When Bots ask before acting"
