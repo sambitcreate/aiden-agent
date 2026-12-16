@@ -323,16 +323,28 @@ function ActiveModel({
     : undefined;
   // Set while a faster build downloads and becomes the choice: the model list can be a step behind settings then.
   const [upgrading, setUpgrading] = React.useState(false);
+  // A failed cleanup must not loop: retry only after the user uses the banner
+  // Retry action or the installed model list changes.
+  const cleanupAttemptedRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     // A choice is cleared only against a settled model list: one still loading may not list a model just downloaded.
     if (upgrading || models.isFetching) return;
-    if (activeId && models.data && !models.data.some((m) => m.id === activeId && m.installed)) {
-      void saveController.save(
-        { localVoiceModel: "" },
-        "Aiden couldn’t clear the missing speech model selection.",
-      );
+    const list = models.data;
+    if (!activeId || !list || list.some((m) => m.id === activeId && m.installed)) {
+      cleanupAttemptedRef.current = null;
+      return;
     }
+    const attemptKey = `${activeId}|${list
+      .map((m) => `${m.id}:${m.installed ? 1 : 0}`)
+      .sort()
+      .join(",")}`;
+    if (cleanupAttemptedRef.current === attemptKey) return;
+    cleanupAttemptedRef.current = attemptKey;
+    void saveController.save(
+      { localVoiceModel: "" },
+      "Aiden couldn’t clear the missing speech model selection.",
+    );
   }, [activeId, models.data, models.isFetching, upgrading, saveController]);
 
   return (

@@ -68,31 +68,42 @@ export function ScheduledTasksSettings() {
     }
   }, [settings.data?.defaultTimezone]);
 
-  const save = async (
+  const saveChainRef = React.useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = React.useRef(0);
+
+  const save = (
     patch: Partial<ScheduledTaskSettings>,
     options: { retry?: boolean } = {},
   ): Promise<boolean> => {
-    if (saving) return false;
+    pendingSavesRef.current += 1;
     setSaving(true);
     if (!options.retry) setSaveError(null);
-    try {
-      const next = await scheduleApi.settings(patch);
-      queryClient.setQueryData(queryKeys.scheduledSettings, next);
-      // The switch is stored in app settings too, where Aiden Live reads it.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
-      setSaveError(null);
-      return true;
-    } catch (error) {
-      const cause = error instanceof Error && error.message.trim() ? error.message.trim() : "";
-      const failure = scheduledSaveFailure(patch);
-      setSaveError({
-        message: cause && cause !== failure ? `${failure} ${cause}` : failure,
-        patch,
-      });
-      return false;
-    } finally {
-      setSaving(false);
-    }
+    const task = saveChainRef.current.then(async () => {
+      try {
+        const next = await scheduleApi.settings(patch);
+        queryClient.setQueryData(queryKeys.scheduledSettings, next);
+        // The switch is stored in app settings too, where Aiden Live reads it.
+        void queryClient.invalidateQueries({ queryKey: queryKeys.settings });
+        setSaveError(null);
+        return true;
+      } catch (error) {
+        const cause = error instanceof Error && error.message.trim() ? error.message.trim() : "";
+        const failure = scheduledSaveFailure(patch);
+        setSaveError({
+          message: cause && cause !== failure ? `${failure} ${cause}` : failure,
+          patch,
+        });
+        return false;
+      } finally {
+        pendingSavesRef.current -= 1;
+        if (pendingSavesRef.current === 0) setSaving(false);
+      }
+    });
+    saveChainRef.current = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   };
 
   const commitTimezone = async () => {

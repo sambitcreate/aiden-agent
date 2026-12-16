@@ -116,3 +116,60 @@ test("clearing Default timezone shows inline validation feedback and valid chang
   assert.equal(screen.queryByRole("alert"), null);
   assert.equal(screen.queryByText("Saved"), null, "settings saves do not add a success label");
 });
+
+test("a timezone change made while another scheduled save is in flight queues instead of being dropped", async () => {
+  let stored: Record<string, unknown> = {};
+  const patches: unknown[] = [];
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let calls = 0;
+  installBotTestIpc({
+    "schedule:settings": async (patch: unknown) => {
+      if (!patch || typeof patch !== "object") {
+        return {
+          enabled: true,
+          defaultMode: "llm",
+          defaultPermission: "read-only",
+          defaultMcpEnabled: false,
+          defaultNotify: true,
+          defaultTimezone: "UTC",
+          keepAwakeWhileWorking: true,
+        };
+      }
+      const next = patch as Partial<{ defaultTimezone: string; enabled: boolean }>;
+      patches.push(next);
+      calls += 1;
+      if (calls === 1) await firstGate;
+      stored = { ...stored, ...next };
+      return {
+        enabled: stored.enabled !== false,
+        defaultMode: "llm",
+        defaultPermission: "read-only",
+        defaultMcpEnabled: false,
+        defaultNotify: true,
+        defaultTimezone: (stored.defaultTimezone as string | undefined) ?? "UTC",
+        keepAwakeWhileWorking: true,
+      };
+    },
+    "schedule:keepAwakeStatus": () => idle,
+    "schedule:list": () => [],
+    "mcp:list": () => [],
+  });
+  await mountWithBotRouter(<ScheduledTasksSettings />, { initialPath: "/settings" });
+
+  const toggle = await screen.findByRole("switch", { name: "Enable scheduled tasks" });
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(patches.length, 1));
+  const input = await screen.findByRole("textbox", { name: "Default timezone" });
+  await waitFor(() => assert.equal((input as HTMLInputElement).value, "UTC"));
+  fireEvent.change(input, { target: { value: "America/New_York" } });
+  fireEvent.blur(input);
+  assert.equal(patches.length, 1, "the queued timezone save waits for the in-flight write");
+
+  releaseFirst();
+  await waitFor(() => assert.equal(patches.length, 2));
+  assert.deepEqual(patches, [{ enabled: false }, { defaultTimezone: "America/New_York" }]);
+  await waitFor(() => assert.equal(screen.queryByRole("alert"), null));
+});

@@ -360,8 +360,10 @@ export function AppearanceSettings() {
   const pendingSaveRef = React.useRef<{
     config: AppearanceConfig;
     revision: number;
+    enqueued: boolean;
   } | null>(null);
   const dirtyRef = React.useRef(false);
+  const saveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const appearanceSave = useSettingsSave({
     debounceMs: 220,
     optimistic: false,
@@ -378,6 +380,9 @@ export function AppearanceSettings() {
 
   const queueSave = React.useCallback(
     (next: AppearanceConfig, revision: number) => {
+      if (pendingSaveRef.current?.revision === revision) {
+        pendingSaveRef.current = { ...pendingSaveRef.current, enqueued: true };
+      }
       void saveAppearance({ appearance: next }, "Aiden could not save appearance settings.", {
         debounceMs: 0,
         revision,
@@ -400,25 +405,17 @@ export function AppearanceSettings() {
 
   const scheduleSave = React.useCallback(
     (next: AppearanceConfig, revision: number) => {
-      pendingSaveRef.current = { config: next, revision };
+      pendingSaveRef.current = { config: next, revision, enqueued: false };
       dirtyRef.current = true;
-      void saveAppearance({ appearance: next }, "Aiden could not save appearance settings.", {
-        revision,
-        run: (task) => runAppearanceIntent(revision, task),
-        onSuccess: () => {
-          if (pendingSaveRef.current?.revision === revision) {
-            pendingSaveRef.current = null;
-            dirtyRef.current = false;
-          }
-        },
-        onError: () => {
-          if (pendingSaveRef.current?.revision === revision) {
-            dirtyRef.current = true;
-          }
-        },
-      });
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        const pending = pendingSaveRef.current;
+        if (!pending || pending.revision !== revision) return;
+        queueSave(pending.config, pending.revision);
+      }, 220);
     },
-    [saveAppearance],
+    [queueSave],
   );
 
   const apply = React.useCallback((next: AppearanceConfig) => {
@@ -445,6 +442,10 @@ export function AppearanceSettings() {
         void settingsApi.previewAppearance(next).catch(() => {});
         scheduleSave(next, revision);
       } else {
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
         cancelPendingSave();
       }
     },
@@ -511,6 +512,10 @@ export function AppearanceSettings() {
         readAppearanceIntentRevision(),
       );
       if (reconciled.supersedesPending) {
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
         cancelPendingSave();
         pendingSaveRef.current = null;
         dirtyRef.current = false;
@@ -545,9 +550,15 @@ export function AppearanceSettings() {
       unsubscribe();
       window.removeEventListener(APPEARANCE_CHANGE_EVENT, handleRuntimeChange);
       window.removeEventListener(APPEARANCE_INTENT_FAILED_EVENT, handleIntentFailure);
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       cancelPendingSave();
       const pending = pendingSaveRef.current;
-      if (dirtyRef.current && pending) queueSave(pending.config, pending.revision);
+      if (dirtyRef.current && pending && !pending.enqueued) {
+        queueSave(pending.config, pending.revision);
+      }
     };
   }, [cancelPendingSave, dismissSaveError, queueSave, scheduleSave]);
 
