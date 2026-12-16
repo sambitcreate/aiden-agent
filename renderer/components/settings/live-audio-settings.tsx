@@ -6,21 +6,70 @@ import {
   type LiveAudioDevices,
 } from "../../lib/live-audio-devices";
 import {
+  Badge,
   Button,
   Callout,
   Field,
-  FieldSet,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Text,
   Tooltip,
 } from "../ui";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { localComputerNoun } from "../../shared/computer-noun";
+
+const GENERIC_DEVICE_IDS = ["default", "communications"];
+
+function identifiableAudioDevice(device: MediaDeviceInfo): boolean {
+  return (
+    (device.kind === "audioinput" || device.kind === "audiooutput") &&
+    Boolean(device.deviceId) &&
+    !GENERIC_DEVICE_IDS.includes(device.deviceId)
+  );
+}
+
+function describeAudioDevice(
+  direction: "input" | "output",
+  selectedId: string,
+  devices: MediaDeviceInfo[] | null,
+): { label: string; missing: boolean; available: MediaDeviceInfo[] } {
+  if (devices === null) {
+    return {
+      available: [],
+      missing: false,
+      label: selectedId === "default" ? "System default" : "Checking device…",
+    };
+  }
+  // Without microphone permission, Chromium hides every device ID. Treat that as
+  // unknown rather than claiming a saved selection is unavailable.
+  if (!devices.some(identifiableAudioDevice)) {
+    return {
+      available: [],
+      missing: false,
+      label: selectedId === "default" ? "System default" : "Saved device",
+    };
+  }
+  const available = devices.filter(
+    (device) => device.kind === `audio${direction}` && identifiableAudioDevice(device),
+  );
+  const missing =
+    selectedId !== "default" && !available.some((device) => device.deviceId === selectedId);
+  const selectedIndex = available.findIndex((device) => device.deviceId === selectedId);
+  const label =
+    selectedId === "default"
+      ? "System default"
+      : missing
+        ? "Selected device unavailable"
+        : available[selectedIndex].label ||
+          `${direction === "input" ? "Microphone" : "Speaker"} ${selectedIndex + 1}`;
+  return { label, missing, available };
+}
+
 // Extend the existing quiet settings rows; routing is local to Live and session-scoped.
 export function LiveAudioDeviceFields({
   value,
@@ -29,30 +78,19 @@ export function LiveAudioDeviceFields({
   outputSupported = true,
 }: {
   value: LiveAudioDevices;
-  devices: MediaDeviceInfo[];
+  devices: MediaDeviceInfo[] | null;
   onChange: (next: LiveAudioDevices) => void;
   outputSupported?: boolean;
 }): React.ReactElement {
   return (
     <>
       {(["input", "output"] as const).map((direction) => {
-        const available = devices.filter(
-          (device) =>
-            device.kind === `audio${direction}` &&
-            device.deviceId &&
-            !["default", "communications"].includes(device.deviceId),
-        );
-        const missing =
-          value[direction] !== "default" &&
-          !available.some((device) => device.deviceId === value[direction]);
-        const selectedIndex = available.findIndex((device) => device.deviceId === value[direction]);
+        const described = describeAudioDevice(direction, value[direction], devices);
+        const { missing, available } = described;
         const selectedLabel =
-          value[direction] === "default"
-            ? "System default"
-            : missing
-              ? "Selected device unavailable"
-              : available[selectedIndex].label ||
-                `${direction === "input" ? "Microphone" : "Speaker"} ${selectedIndex + 1}`;
+          direction === "output" && !outputSupported && value[direction] !== "default"
+            ? "System default only"
+            : described.label;
         return (
           <Field
             key={direction}
@@ -105,7 +143,7 @@ export function LiveAudioDeviceFields({
 export function LiveAudioSettings(): React.ReactElement {
   const { platform } = useAppCapabilities();
   const [value, setValue] = React.useState(readLiveAudioDevices);
-  const [devices, setDevices] = React.useState<MediaDeviceInfo[]>([]);
+  const [devices, setDevices] = React.useState<MediaDeviceInfo[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [testing, setTesting] = React.useState(false);
   const mounted = React.useRef(false);
@@ -121,8 +159,10 @@ export function LiveAudioSettings(): React.ReactElement {
         setError(null);
       }
     } catch {
-      if (mounted.current && generation === refreshGeneration.current)
+      if (mounted.current && generation === refreshGeneration.current) {
+        setDevices((current) => current ?? []);
         setError("Could not list audio devices. Check microphone permission, then refresh.");
+      }
     }
   }, []);
   React.useEffect(() => {
@@ -156,9 +196,21 @@ export function LiveAudioSettings(): React.ReactElement {
       if (mounted.current) setTesting(false);
     }
   };
+  const inputInfo = describeAudioDevice("input", value.input, devices);
+  const outputInfo = describeAudioDevice("output", value.output, devices);
+  const outputUnsupported = !outputSupported && value.output !== "default";
+  const deviceListLimited = devices !== null && !devices.some(identifiableAudioDevice);
+  const hasIssue = Boolean(error) || outputUnsupported || inputInfo.missing || outputInfo.missing;
+  const audioSummary = `Input: ${inputInfo.label} · Output: ${outputUnsupported ? "System default only" : outputInfo.label}`;
+
   return (
     <>
-      <FieldSet title="Audio devices">
+      <SettingsDisclosure
+        title="Audio devices"
+        summary={audioSummary}
+        badge={hasIssue ? <Badge color="red">Needs attention</Badge> : undefined}
+        defaultOpen={hasIssue}
+      >
         <LiveAudioDeviceFields
           value={value}
           devices={devices}
@@ -188,7 +240,13 @@ export function LiveAudioSettings(): React.ReactElement {
             This runtime supports system-default output only.
           </Text>
         )}
-      </FieldSet>
+        {deviceListLimited && !error && (
+          <Text as="p" variant="small" color="secondary" className="px-4 pb-3">
+            Device names aren’t available. Allow microphone access, then refresh to check the saved
+            devices.
+          </Text>
+        )}
+      </SettingsDisclosure>
       {error && (
         <Callout color="red" role="alert" className="mb-7">
           <Text variant="small" color="status-red">
