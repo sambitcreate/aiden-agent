@@ -355,7 +355,7 @@ export interface ChatStartParamsBase<TMode extends string = "assistant"> {
   designView?: DesignViewState;
 }
 
-export interface ChatStartParams extends ChatStartParamsBase<"assistant"> {}
+export type ChatStartParams = ChatStartParamsBase<"assistant">;
 
 /** A pending request for the user to approve a mutating tool call ("ask" mode). */
 export interface ApprovalRequest {
