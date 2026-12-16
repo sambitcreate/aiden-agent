@@ -1393,7 +1393,7 @@ test("choosing Connectors again in the sidebar returns from a connector's page t
   mount();
   await openConnector("Files");
   act(() => reopenSettings());
-  assert.ok(await screen.findByRole("heading", { level: 1, name: "Connectors" }));
+  assert.ok(await screen.findByRole("heading", { level: 2, name: "Connectors" }));
   assert.ok(await findTile("Files"));
   assert.equal(screen.queryByRole("button", { name: "Back to Connectors" }), null);
 });
@@ -1416,7 +1416,7 @@ test("removing a connector from its page returns to the overview without its til
   await waitFor(() =>
     assert.equal(
       document.activeElement,
-      screen.getByRole("heading", { level: 1, name: "Connectors" }),
+      screen.getByRole("heading", { level: 2, name: "Connectors" }),
     ),
   );
 });
@@ -1433,7 +1433,7 @@ test("a connector removed while its page is open returns to the overview with fo
   });
   await openConnector("Files");
   fireEvent.click(screen.getByRole("switch", { name: "Enable Files" }));
-  const heading = await screen.findByRole("heading", { level: 1, name: "Connectors" });
+  const heading = await screen.findByRole("heading", { level: 2, name: "Connectors" });
   await waitFor(() => assert.equal(document.activeElement, heading));
 });
 

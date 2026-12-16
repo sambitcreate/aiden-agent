@@ -353,7 +353,7 @@ test("Settings → Appearance → Sidebar switches the view, and the Organize me
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Appearance", exact: true })
+    .getByRole("button", { name: "Preferences", exact: true })
     .click();
   const picker = page.getByRole("radiogroup", { name: "Sidebar" });
   await expect(picker.getByRole("radio", { name: "By workspace" })).toHaveAttribute(
@@ -383,7 +383,7 @@ test("Settings → Appearance → Sidebar switches the view, and the Organize me
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Appearance", exact: true })
+    .getByRole("button", { name: "Preferences", exact: true })
     .click();
   await expect(picker.getByRole("radio", { name: "Recent only" })).toHaveAttribute(
     "aria-checked",

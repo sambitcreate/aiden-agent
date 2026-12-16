@@ -5,7 +5,7 @@ async function openProviders(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "Models & Providers", exact: true })
     .click();
 }
 
