@@ -14,6 +14,7 @@ import {
 } from "../../lib/settings-section";
 import { SETTINGS_DESCRIPTIONS, settingsDescriptions } from "../../shared/settings-descriptions";
 import { installBotTestIpc } from "../../main/bots/test-dom";
+import { TooltipProvider } from "../ui";
 import { SettingsPage, SettingsPageHeading, SettingsPageTabs } from "./settings-page";
 
 registerHooks({
@@ -229,7 +230,9 @@ async function mountSettings(section: SettingsSection, capabilities = SETTINGS_T
     <WorkspaceProvider>
       <WorkspaceTerminalProvider>
         <EnvironmentPanelProvider>
-          <SettingsRoute />
+          <TooltipProvider>
+            <SettingsRoute />
+          </TooltipProvider>
         </EnvironmentPanelProvider>
       </WorkspaceTerminalProvider>
     </WorkspaceProvider>,
