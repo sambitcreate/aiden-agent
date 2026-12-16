@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createLazyModule } from "../lazy-module.js";
 import { createLoadedSubsystemRegistry } from "../loaded-subsystems.js";
-import { createProcessQuitFence } from "../process-quit-fence.js";
+import { commitProcessShutdownAfter, createProcessQuitFence } from "../process-quit-fence.js";
 import { createTeardownRegistry, TEARDOWN_ORDER } from "../teardown-registry.js";
 import { createBotApplicationLifecycle, startBotApplication } from "./bot-startup-core.js";
 
@@ -183,28 +183,49 @@ test("untouched botStartupBundleModule is never imported during shutdown", async
   assert.equal(loaderCalls, 0);
 });
 
+test("lazy modules refuse new loads after the quit fence commits but still await in-flight loads", async () => {
+  const fence = createProcessQuitFence();
+  const loadGate = deferred<{ ok: boolean }>();
+  let loaderCalls = 0;
+
+  const startingModule = createLazyModule(
+    async () => {
+      loaderCalls += 1;
+      return loadGate.promise;
+    },
+    { isShutdownCommitted: () => fence.isShutdownCommitted() },
+  );
+  const inFlight = startingModule.load();
+  await new Promise((resolve) => setImmediate(resolve));
+  fence.commitProcessShutdown();
+
+  // An already-started load is allowed to settle for teardown peeks.
+  loadGate.resolve({ ok: true });
+  assert.deepEqual(await inFlight, { ok: true });
+  assert.deepEqual(await startingModule.peekOrAwaitInFlight(), { ok: true });
+
+  let untouchedCalls = 0;
+  const untouchedModule = createLazyModule(
+    async () => {
+      untouchedCalls += 1;
+      return { ok: true };
+    },
+    { isShutdownCommitted: () => fence.isShutdownCommitted() },
+  );
+  await assert.rejects(untouchedModule.load(), /shutdown committed/u);
+  assert.equal(await untouchedModule.peekOrAwaitInFlight(), undefined);
+  assert.equal(untouchedCalls, 0);
+  assert.equal(loaderCalls, 1);
+});
+
 test("cancelled quit before prepareComputerUseForQuit completes does not trip the quit fence", async () => {
   const fence = createProcessQuitFence();
-  let shutdownStarted = false;
-
-  async function attemptShutdown(prepareComputerUseForQuit: () => Promise<void>): Promise<boolean> {
-    if (shutdownStarted) return false;
-    shutdownStarted = true;
-    try {
-      await prepareComputerUseForQuit();
-    } catch {
-      shutdownStarted = false;
-      return false;
-    }
-    fence.commitProcessShutdown();
-    return true;
-  }
 
   // First quit attempt fails Computer Use durability and cancels.
-  const firstQuitCommitted = await attemptShutdown(async () => {
+  const firstQuit = await commitProcessShutdownAfter(fence, async () => {
     throw new Error("Computer Use state not durable");
   });
-  assert.equal(firstQuitCommitted, false);
+  assert.equal(firstQuit.committed, false);
   assert.equal(fence.isShutdownCommitted(), false);
 
   // Bot startup must still work normally after the cancelled quit.

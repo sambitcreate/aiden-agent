@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { app, logger } from "../platform.js";
 import { isShutdownCommitted } from "../process-quit-fence.js";
-import { registerTeardownStep, TEARDOWN_ORDER } from "../teardown-registry.js";
 import { createBotApplicationLifecycle } from "./bot-startup-core.js";
+import { setBotStartupDrain } from "./bot-startup-drain.js";
 import { createBotApplicationService } from "./bot-application-service.js";
 import {
   botCapabilityCatalog,
@@ -78,13 +78,7 @@ function startBotSessionRuntimeInBackground(): void {
   botLifecycle.startBotSessionRuntimeInBackground();
 }
 
-registerTeardownStep({
-  order: TEARDOWN_ORDER.BOT_STARTUP_DRAIN,
-  scope: "bots",
-  label: "In-flight Bot startup",
-  budgetMs: 2_000,
-  run: () => botLifecycle.drainBotStartupForShutdown(),
-});
+setBotStartupDrain(() => botLifecycle.drainBotStartupForShutdown());
 
 const approvedFolderRuntime = async () =>
   (await import("./aiden-remote-service-main.js")).getAidenRemoteRuntime();

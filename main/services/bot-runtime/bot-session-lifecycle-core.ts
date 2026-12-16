@@ -126,29 +126,45 @@ export function createBotSessionLifecycleController<TService extends BotSessionL
   function shutdownBotSessionRuntime(): Promise<void> {
     shutdownLatched = true;
     shutdownPromise ??= (async () => {
+      // Every disposer is guarded so one failure never skips later cleanup
+      // (in particular `service.shutdown()`, which closes the session DB).
+      const runStep = async (label: string, step: () => Promise<void> | void): Promise<void> => {
+        try {
+          await step();
+        } catch (error) {
+          try {
+            deps.logWarn(`Bot runtime shutdown step failed: ${label}.`, error);
+          } catch {
+            // Logging must never stop teardown.
+          }
+        }
+      };
+
       // Drain any in-flight initialization before tearing down resources so no
       // background step can start peers, messages, listeners, or health checks
       // after teardown completes.
       await initialized?.catch(() => undefined);
       await healthStart?.catch(() => undefined);
-      await deps.stopBotPeers();
-      deps.stopProjections();
+      await runStep("stopBotPeers", () => deps.stopBotPeers());
+      await runStep("stopProjections", () => deps.stopProjections());
       if (runtime === undefined) return;
-      await deps.disposeBotMessages();
+      await runStep("disposeBotMessages", () => deps.disposeBotMessages());
       const service = await runtime.catch(() => undefined);
       runtime = undefined;
       initialized = undefined;
       healthStart = undefined;
-      await deps.closeLiveProjection();
-      deps.shutdownMemoryReview();
-      deps.disposeRunWatchdog();
+      await runStep("closeLiveProjection", () => deps.closeLiveProjection());
+      await runStep("shutdownMemoryReview", () => deps.shutdownMemoryReview());
+      await runStep("disposeRunWatchdog", () => deps.disposeRunWatchdog());
       if (watchingResume) {
-        deps.detachPowerMonitorResume();
         watchingResume = false;
+        await runStep("detachPowerMonitorResume", () => deps.detachPowerMonitorResume());
       }
-      await deps.stopBotHealth().catch(() => undefined);
-      await service?.shutdown();
-      await deps.shutdownToolSources();
+      await runStep("stopBotHealth", () => deps.stopBotHealth());
+      await runStep("service.shutdown", async () => {
+        await service?.shutdown();
+      });
+      await runStep("shutdownToolSources", () => deps.shutdownToolSources());
     })();
     return shutdownPromise;
   }

@@ -26,7 +26,7 @@ export function createProcessQuitFence(): ProcessQuitFence {
   };
 }
 
-const processQuitFence = createProcessQuitFence();
+export const processQuitFence = createProcessQuitFence();
 
 export function isShutdownCommitted(): boolean {
   return processQuitFence.isShutdownCommitted();
@@ -34,4 +34,24 @@ export function isShutdownCommitted(): boolean {
 
 export function commitProcessShutdown(): void {
   processQuitFence.commitProcessShutdown();
+}
+
+export type ProcessQuitGateOutcome = { committed: true } | { committed: false; error: unknown };
+
+/**
+ * Run the cancellable pre-shutdown durability gate and only then commit the
+ * terminal quit fence. A rejected prepare leaves the fence uncommitted so the
+ * application and its lazy subsystems remain fully operational.
+ */
+export async function commitProcessShutdownAfter(
+  fence: ProcessQuitFence,
+  prepare: () => PromiseLike<void> | void,
+): Promise<ProcessQuitGateOutcome> {
+  try {
+    await prepare();
+  } catch (error) {
+    return { committed: false, error };
+  }
+  fence.commitProcessShutdown();
+  return { committed: true };
 }

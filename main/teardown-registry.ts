@@ -97,7 +97,8 @@ export interface TeardownRegistry {
   /** Execute all registered teardown steps in ascending `order`. Idempotent / single-flight. */
   runAll(): Promise<TeardownRunResult>;
   /**
-   * Wait for `runAll()` and any late-registered tail steps currently chained to finish.
+   * Wait for `runAll()` and any late-registered tail steps chained to it to
+   * finish, including steps registered while this wait is already in progress.
    * Resolves immediately if `runAll()` has not started yet.
    */
   whenDrained(): Promise<void>;
@@ -123,6 +124,15 @@ interface InternalStep {
 function compareSteps(a: InternalStep, b: InternalStep): number {
   if (a.order !== b.order) return a.order - b.order;
   return a.seq - b.seq;
+}
+
+function invokeObserver(observer: (() => void) | undefined): void {
+  if (!observer) return;
+  try {
+    observer();
+  } catch {
+    // Reporting hooks and outcome callbacks must never abort teardown.
+  }
 }
 
 export function createTeardownRegistry(initialHooks: TeardownRegistryHooks = {}): TeardownRegistry {
@@ -157,7 +167,7 @@ export function createTeardownRegistry(initialHooks: TeardownRegistryHooks = {})
       parallelGroup: step.parallelGroup,
       afterAbandonedSteps: step.afterAbandonedSteps,
     };
-    hooks.onStepStart?.(info);
+    invokeObserver(() => hooks.onStepStart?.(info));
     let outcome: DeadlineOutcome<void>;
     if (step.budgetMs === undefined) {
       try {
@@ -190,8 +200,16 @@ export function createTeardownRegistry(initialHooks: TeardownRegistryHooks = {})
         });
       }
     }
-    hooks.onStepFinish?.(info, outcome);
-    step.onOutcome?.(outcome);
+    invokeObserver(() => hooks.onStepFinish?.(info, outcome));
+    invokeObserver(() => step.onOutcome?.(outcome));
+  }
+
+  function insertPending(step: InternalStep): void {
+    let index = pendingQueue.length;
+    while (index > 0 && compareSteps(pendingQueue[index - 1]!, step) > 0) {
+      index -= 1;
+    }
+    pendingQueue.splice(index, 0, step);
   }
 
   function takeNextBatch(): InternalStep[] {
@@ -249,7 +267,10 @@ export function createTeardownRegistry(initialHooks: TeardownRegistryHooks = {})
         }
         return () => undefined;
       }
-      pendingQueue.push(internal);
+      // Insert by numeric order into the active queue; late registrations made
+      // while a later phase is running execute in order before any remaining
+      // queued phases, and FIFO within the same order.
+      insertPending(internal);
       return () => {
         const index = pendingQueue.indexOf(internal);
         if (index >= 0) pendingQueue.splice(index, 1);
@@ -266,8 +287,14 @@ export function createTeardownRegistry(initialHooks: TeardownRegistryHooks = {})
       runPromise = activeRun;
       return activeRun;
     },
-    whenDrained(): Promise<void> {
-      return tailPromise;
+    async whenDrained(): Promise<void> {
+      // Loop until the tail promise stops changing, so steps registered while
+      // the tail is draining are also awaited before quit.
+      for (;;) {
+        const tail = tailPromise;
+        await tail;
+        if (tail === tailPromise) return;
+      }
     },
     abort(): void {
       aborted = true;

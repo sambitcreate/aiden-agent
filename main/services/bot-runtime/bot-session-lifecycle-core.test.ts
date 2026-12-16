@@ -20,11 +20,16 @@ function deferred<T = void>() {
 function createHarness(options?: {
   onServiceInitialize?: () => Promise<{ removedOrphans: unknown[]; interrupted: unknown[] }>;
   onCreateRuntime?: () => Promise<BotSessionLifecycleService>;
+  failingSteps?: Set<string>;
 }) {
   const fence = createProcessQuitFence();
   const events: string[] = [];
+  const warnLogs: Array<{ message: string; error: unknown }> = [];
   let createCalls = 0;
   let serviceShutdownCalls = 0;
+  const maybeFail = (step: string): void => {
+    if (options?.failingSteps?.has(step)) throw new Error(`${step} failed`);
+  };
 
   const defaultService: BotSessionLifecycleService = {
     initialize: async () => {
@@ -37,6 +42,7 @@ function createHarness(options?: {
     shutdown: async () => {
       serviceShutdownCalls += 1;
       events.push("service.shutdown");
+      maybeFail("service.shutdown");
     },
   };
 
@@ -53,42 +59,53 @@ function createHarness(options?: {
     },
     stopBotPeers: () => {
       events.push("stopBotPeers");
+      maybeFail("stopBotPeers");
     },
     startBotMessages: async () => {
       events.push("startBotMessages");
     },
     disposeBotMessages: async () => {
       events.push("disposeBotMessages");
+      maybeFail("disposeBotMessages");
     },
     attachPowerMonitorResume: () => {
       events.push("powerMonitor.on");
     },
     detachPowerMonitorResume: () => {
       events.push("powerMonitor.removeListener");
+      maybeFail("detachPowerMonitorResume");
     },
     startBotHealth: async () => {
       events.push("startBotHealth");
     },
     stopBotHealth: async () => {
       events.push("stopBotHealth");
+      maybeFail("stopBotHealth");
     },
     stopProjections: () => {
       events.push("stopProjections");
+      maybeFail("stopProjections");
     },
     closeLiveProjection: async () => {
       events.push("closeLiveProjection");
+      maybeFail("closeLiveProjection");
     },
     shutdownMemoryReview: () => {
       events.push("shutdownMemoryReview");
+      maybeFail("shutdownMemoryReview");
     },
     disposeRunWatchdog: () => {
       events.push("disposeRunWatchdog");
+      maybeFail("disposeRunWatchdog");
     },
     shutdownToolSources: async () => {
       events.push("shutdownToolSources");
+      maybeFail("shutdownToolSources");
     },
     logInfo: () => undefined,
-    logWarn: () => undefined,
+    logWarn: (message, error) => {
+      warnLogs.push({ message, error });
+    },
     logError: () => undefined,
   });
 
@@ -96,6 +113,7 @@ function createHarness(options?: {
     fence,
     controller,
     events,
+    warnLogs,
     getCreateCalls: () => createCalls,
     getServiceShutdownCalls: () => serviceShutdownCalls,
   };
@@ -180,4 +198,43 @@ test("shutdownBotSessionRuntime before any runtime exists still latches permanen
   assert.equal(controller.isShutdownLatched(), true);
   await assert.rejects(controller.botSessionRuntime(), BotSessionRuntimeShutdownError);
   assert.equal(getCreateCalls(), 0);
+});
+
+test("shutdownBotSessionRuntime runs every disposer even when earlier steps reject", async () => {
+  const failingSteps = new Set([
+    "stopBotPeers",
+    "disposeBotMessages",
+    "closeLiveProjection",
+    "shutdownMemoryReview",
+    "disposeRunWatchdog",
+    "detachPowerMonitorResume",
+    "stopBotHealth",
+    "service.shutdown",
+    "shutdownToolSources",
+  ]);
+  const { controller, events, warnLogs, getServiceShutdownCalls } = createHarness({
+    failingSteps,
+  });
+
+  await controller.initializeBotSessionRuntime();
+  await controller.shutdownBotSessionRuntime();
+
+  assert.ok(events.includes("stopBotPeers"));
+  assert.ok(events.includes("stopProjections"));
+  assert.ok(events.includes("disposeBotMessages"));
+  assert.ok(events.includes("closeLiveProjection"));
+  assert.ok(events.includes("shutdownMemoryReview"));
+  assert.ok(events.includes("disposeRunWatchdog"));
+  assert.ok(events.includes("powerMonitor.removeListener"));
+  assert.ok(events.includes("stopBotHealth"));
+  assert.equal(getServiceShutdownCalls(), 1);
+  assert.ok(events.includes("shutdownToolSources"));
+  assert.equal(warnLogs.length, failingSteps.size);
+
+  // The settled shutdown remains single-flight and latched.
+  await controller.shutdownBotSessionRuntime();
+  assert.equal(getServiceShutdownCalls(), 1);
+  assert.equal(warnLogs.length, failingSteps.size);
+  assert.equal(controller.isShutdownLatched(), true);
+  await assert.rejects(controller.botSessionRuntime(), BotSessionRuntimeShutdownError);
 });

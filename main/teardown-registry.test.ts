@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {
+  SHUTDOWN_ABANDONED_STEP_WAIT_MS,
+  SHUTDOWN_BUDGET_MS,
+  SHUTDOWN_HARD_CEILING_MS,
+} from "./shutdown-budgets.js";
 import { createTeardownRegistry, TEARDOWN_ORDER } from "./teardown-registry.js";
 
 function deferred<T = void>() {
@@ -97,7 +102,8 @@ test("TeardownRegistry runs parallelGroup steps concurrently within a phase", as
   assert.deepEqual(events, ["a:start", "b:start", "b:end", "a:end", "after"]);
 });
 
-test("TeardownRegistry enforces per-step deadlines and reports hooks and outcomes", async () => {
+test("TeardownRegistry enforces per-step deadlines and reports hooks and outcomes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const started: string[] = [];
   const finished: Array<{ label: string; status: string }> = [];
   const registry = createTeardownRegistry({
@@ -132,7 +138,10 @@ test("TeardownRegistry enforces per-step deadlines and reports hooks and outcome
     },
   });
 
-  await registry.runAll();
+  const run = registry.runAll();
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(15);
+  await run;
   assert.deepEqual(started, ["fast", "hung", "fails"]);
   assert.deepEqual(finished, [
     { label: "fast", status: "fulfilled" },
@@ -210,7 +219,8 @@ test("TeardownRegistry absorbs late registrations during and after runAll()", as
   ]);
 });
 
-test("TeardownRegistry afterAbandonedSteps waits for timed-out steps to settle before final flush", async () => {
+test("TeardownRegistry afterAbandonedSteps waits for timed-out steps to settle before final flush", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const registry = createTeardownRegistry();
   const events: string[] = [];
   const abandoned = deferred();
@@ -242,14 +252,169 @@ test("TeardownRegistry afterAbandonedSteps waits for timed-out steps to settle b
   });
 
   const run = registry.runAll();
-  // Wait for slow-step to time out and normal-step to run.
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  // Advance the mocked deadline so slow-step times out and normal-step runs.
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(15);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(events, ["slow:start", "normal"]);
 
   // Now settle the abandoned step; final-flush must run immediately after.
   abandoned.resolve();
   await run;
   assert.deepEqual(events, ["slow:start", "normal", "slow:settled", "final-flush"]);
+});
+
+test("TeardownRegistry inserts mid-run registrations by numeric order before remaining phases", async () => {
+  const registry = createTeardownRegistry();
+  const events: string[] = [];
+  const gate = deferred();
+
+  registry.register({
+    order: 10,
+    label: "phase-10",
+    run: async () => {
+      events.push("phase-10");
+      registry.register({
+        order: 25,
+        label: "late-25",
+        run: () => {
+          events.push("late-25");
+        },
+      });
+      registry.register({
+        order: 5,
+        label: "late-5",
+        run: () => {
+          events.push("late-5");
+        },
+      });
+      await gate.promise;
+    },
+  });
+  registry.register({
+    order: 30,
+    label: "phase-30",
+    run: () => {
+      events.push("phase-30");
+    },
+  });
+
+  const run = registry.runAll();
+  gate.resolve();
+  await run;
+  assert.deepEqual(events, ["phase-10", "late-5", "late-25", "phase-30"]);
+});
+
+test("TeardownRegistry whenDrained awaits tail steps registered while draining", async () => {
+  const registry = createTeardownRegistry();
+  const events: string[] = [];
+
+  registry.register({
+    order: 1,
+    label: "run",
+    run: () => {
+      events.push("run");
+    },
+  });
+  await registry.runAll();
+
+  registry.register({
+    order: 1,
+    label: "tail-a",
+    run: async () => {
+      events.push("tail-a:start");
+      registry.register({
+        order: 1,
+        label: "tail-b",
+        run: () => {
+          events.push("tail-b");
+        },
+      });
+      await Promise.resolve();
+      events.push("tail-a:end");
+    },
+  });
+
+  await registry.whenDrained();
+  assert.deepEqual(events, ["run", "tail-a:start", "tail-a:end", "tail-b"]);
+});
+
+test("TeardownRegistry hook and outcome failures never reject runAll or skip later steps", async () => {
+  const registry = createTeardownRegistry({
+    onStepStart: (step) => {
+      if (step.label === "first") throw new Error("start hook failed");
+    },
+    onStepFinish: (step) => {
+      if (step.label === "first") throw new Error("finish hook failed");
+    },
+  });
+  const ran: string[] = [];
+
+  registry.register({
+    order: 10,
+    label: "first",
+    onOutcome: () => {
+      throw new Error("outcome hook failed");
+    },
+    run: () => {
+      ran.push("first");
+    },
+  });
+  registry.register({
+    order: 20,
+    label: "second",
+    run: () => {
+      ran.push("second");
+    },
+  });
+
+  assert.deepEqual(await registry.runAll(), { completed: true, aborted: false });
+  assert.deepEqual(ran, ["first", "second"]);
+});
+
+test("SHUTDOWN_HARD_CEILING_MS is derived above the worst-case sum of registered step budgets", () => {
+  const b = SHUTDOWN_BUDGET_MS;
+  const serialBudgets = [
+    b.lazyIpcLoads,
+    b.storageCleanup,
+    b.geminiLive,
+    b.parentGenerations,
+    b.backgroundJobs,
+    b.backgroundSubagents,
+    b.designViews,
+    b.subagentRuntime,
+    b.subagentConversations,
+    b.spending,
+    b.analytics,
+    b.soakReceipt,
+    b.remoteAccess,
+    b.botStartupDrain,
+  ];
+  const parallelBranches = [
+    b.providerSignIn,
+    b.computerUseStatus,
+    b.botIngress + b.botRuntime + b.subagentConversations,
+    b.subagentRunStore,
+    b.terminalHistory,
+    b.imageRuns + b.studioAssets,
+    b.piRuntimeEffects,
+    b.browser,
+    b.botComputers,
+    b.devices,
+    b.mcpServers,
+    b.foundationModelsHelper,
+    b.agentHarness,
+  ];
+  assert.equal(b.diagnostics, 3_000, "final flush runs three 1 s bounded flushes");
+  const worstCase =
+    serialBudgets.reduce((sum, budget) => sum + budget, 0) +
+    Math.max(...parallelBranches) +
+    b.diagnostics +
+    SHUTDOWN_ABANDONED_STEP_WAIT_MS;
+  assert.ok(
+    SHUTDOWN_HARD_CEILING_MS >= worstCase + 5_000,
+    `ceiling ${SHUTDOWN_HARD_CEILING_MS}ms must exceed worst-case ${worstCase}ms by at least 5s slack`,
+  );
 });
 
 test("TeardownRegistry supports unregister disposer and fail-closed abort()", async () => {
