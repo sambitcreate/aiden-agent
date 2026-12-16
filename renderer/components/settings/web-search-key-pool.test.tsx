@@ -136,13 +136,47 @@ test("key pool actions expose keyboard focus tooltips without native title and h
   }
 
   const retryButton = screen.getByRole("button", { name: "Retry Personal now" });
+  const retryHintId = retryButton.getAttribute("aria-describedby") ?? "";
+  assert.equal(
+    document.getElementById(retryHintId)?.textContent,
+    "Clear the cooldown so the next search may use this key",
+  );
   act(() => retryButton.focus());
   const tooltip = await screen.findByRole("tooltip");
   assert.equal(tooltip.textContent, "Clear the cooldown so the next search may use this key");
   fireEvent.keyDown(retryButton, { key: "Escape" });
   await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
 
+  const moveUp = screen.getByRole("button", { name: "Move Personal up" }) as HTMLButtonElement;
+  assert.equal(moveUp.disabled, true);
+  assert.ok(moveUp.getAttribute("aria-label"));
   const removeButton = screen.getByRole("button", { name: "Remove Personal" });
   act(() => removeButton.focus());
   assert.equal((await screen.findByRole("tooltip")).textContent, "Remove key");
+});
+
+test("disabled key pool actions keep their accessible names and retry explanation", () => {
+  const html = renderDom(
+    <TooltipProvider delayDuration={0}>
+      <WebSearchKeyPoolList
+        providerLabel="Tavily"
+        state={state([entry("primary", "Personal", { reason: "quota", until: NOW + 45_000 })])}
+        now={NOW}
+        disabled
+        onMove={noop}
+        onRemove={noop}
+        onResetCooldown={noop}
+      />
+    </TooltipProvider>,
+  );
+  assert.ok(html.container.querySelector("ol"));
+  for (const button of screen.getAllByRole("button")) {
+    assert.ok(button.getAttribute("aria-label"), "disabled action keeps an accessible name");
+  }
+  const retry = screen.getByRole("button", { name: "Retry Personal now" });
+  const descriptionId = retry.getAttribute("aria-describedby") ?? "";
+  assert.equal(
+    document.getElementById(descriptionId)?.textContent,
+    "Clear the cooldown so the next search may use this key",
+  );
 });

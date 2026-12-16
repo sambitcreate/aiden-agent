@@ -541,35 +541,21 @@ test("the detail sheet tests only on the Test press, and asks first for a hook t
   });
   fireEvent.click(await screen.findByRole("button", { name: "Lint on edit" }));
   const sheet = await screen.findByRole("dialog");
-  const digestButton = within(sheet).getByRole("button", {
-    name: `Copy full digest ${digest("b")}`,
-  });
-  assert.equal(digestButton.textContent, digest("b").slice(0, 12));
-  assert.equal(digestButton.hasAttribute("title"), false);
-  const copied: string[] = [];
-  const originalClipboard = navigator.clipboard;
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: {
-      writeText: async (text: string) => {
-        copied.push(text);
-      },
-    },
-  });
-  try {
-    act(() => digestButton.focus());
-    const tooltip = await screen.findByRole("tooltip");
-    assert.equal(tooltip.textContent, digest("b"));
-    fireEvent.keyDown(digestButton, { key: "Escape" });
-    await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
-    fireEvent.click(digestButton);
-    await waitFor(() => assert.deepEqual(copied, [digest("b")]));
-  } finally {
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: originalClipboard,
-    });
-  }
+  const digestText = within(sheet).getByText(digest("b").slice(0, 12));
+  assert.equal(digestText.textContent, digest("b").slice(0, 12));
+  assert.equal(digestText.getAttribute("aria-label"), null);
+  assert.equal(digestText.hasAttribute("title"), false);
+  assert.equal((digestText as HTMLElement).tabIndex, 0);
+  assert.equal(
+    within(sheet).queryByRole("button", { name: /digest/u }),
+    null,
+    "the digest stays plain text, not a copy action",
+  );
+  act(() => digestText.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, digest("b"));
+  fireEvent.keyDown(digestText, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
   within(sheet).getByText("From the repo’s .aiden/hooks.json");
   assert.deepEqual(callsTo("hooks:test"), [], "opening the sheet runs nothing");
   fireEvent.click(within(sheet).getByRole("button", { name: "Test" }));

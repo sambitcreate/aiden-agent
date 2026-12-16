@@ -86,15 +86,16 @@ const useIsomorphicLayoutEffect =
 interface RegisteredFieldControl {
   key: string;
   id?: string;
+  labelledExplicitly: boolean;
 }
 
 interface FieldControlContextValue {
   controlId: string;
   labelId?: string;
   descriptionId?: string;
-  controlCount: number;
   singleControlKey?: string;
-  registerControl: (key: string, id?: string) => () => void;
+  nativeLabelControlKey?: string;
+  registerControl: (key: string, id: string | undefined, labelledExplicitly: boolean) => () => void;
 }
 
 const FieldControlContext = React.createContext<FieldControlContextValue | null>(null);
@@ -126,11 +127,14 @@ export function useFieldControl(props: {
 } {
   const field = React.useContext(FieldControlContext);
   const controlKey = React.useId();
+  const hasExplicitLabel =
+    props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
+  const registerControl = field?.registerControl;
 
   useIsomorphicLayoutEffect(() => {
-    if (!field) return undefined;
-    return field.registerControl(controlKey, props.id);
-  }, [field, controlKey, props.id]);
+    if (!registerControl) return undefined;
+    return registerControl(controlKey, props.id, hasExplicitLabel);
+  }, [registerControl, controlKey, props.id, hasExplicitLabel]);
 
   if (!field) {
     return {
@@ -141,16 +145,18 @@ export function useFieldControl(props: {
   }
 
   const isSingleControl = field.singleControlKey === controlKey;
-  const isMultiControl = field.controlCount > 1;
-  const hasExplicitLabel =
-    props["aria-label"] !== undefined || props["aria-labelledby"] !== undefined;
+  const namedByNativeLabel = field.nativeLabelControlKey === controlKey;
 
   return {
     id: props.id ?? (isSingleControl ? field.controlId : undefined),
     "aria-labelledby":
       props["aria-labelledby"] ??
-      (!hasExplicitLabel && !isMultiControl ? field.labelId : undefined),
-    "aria-describedby": mergeDescribedBy(props["aria-describedby"], field.descriptionId),
+      (!hasExplicitLabel && !namedByNativeLabel ? field.labelId : undefined),
+    // Single-control rows describe the control; group rows describe the group once.
+    "aria-describedby": mergeDescribedBy(
+      props["aria-describedby"],
+      isSingleControl ? field.descriptionId : undefined,
+    ),
   };
 }
 
@@ -461,22 +467,59 @@ export function FieldSet({
   );
 }
 
+const INTERACTIVE_TAGS = new Set([
+  "a",
+  "button",
+  "details",
+  "embed",
+  "fieldset",
+  "iframe",
+  "input",
+  "label",
+  "object",
+  "option",
+  "select",
+  "summary",
+  "textarea",
+]);
+const INTERACTIVE_ROLES = new Set([
+  "button",
+  "checkbox",
+  "combobox",
+  "link",
+  "menuitem",
+  "option",
+  "radio",
+  "searchbox",
+  "slider",
+  "spinbutton",
+  "switch",
+  "tab",
+  "textbox",
+]);
+
 function hasInteractiveElement(node: React.ReactNode): boolean {
   if (Array.isArray(node)) return node.some(hasInteractiveElement);
   if (!React.isValidElement(node)) return false;
-  const type = node.type;
-  if (
-    type === "button" ||
-    type === "a" ||
-    type === "input" ||
-    type === "select" ||
-    type === "textarea" ||
-    type === Button
-  ) {
-    return true;
+  const props = node.props as {
+    children?: React.ReactNode;
+    role?: string;
+    tabIndex?: number;
+    contentEditable?: boolean | "true" | "false" | "inherit";
+  };
+  if (node.type === React.Fragment) return hasInteractiveElement(props.children);
+  if (typeof node.type === "string") {
+    if (INTERACTIVE_TAGS.has(node.type)) return true;
+    if (props.role && INTERACTIVE_ROLES.has(props.role)) return true;
+    if (typeof props.tabIndex === "number" && props.tabIndex >= 0) return true;
+    if (props.contentEditable === true || props.contentEditable === "true") {
+      return true;
+    }
+    return hasInteractiveElement(props.children);
   }
-  const props = node.props as { children?: React.ReactNode };
-  return props.children !== undefined && hasInteractiveElement(props.children);
+  // Composite components (Button, Label, InfoHint, or wrappers like a service hint)
+  // may render interactive markup, so keep the outer field label a non-label group.
+  return true;
 }
 
 export function Field({
@@ -499,38 +542,46 @@ export function Field({
   const descriptionId = React.useId();
   const [registeredControls, setRegisteredControls] = React.useState<RegisteredFieldControl[]>([]);
 
-  const registerControl = React.useCallback((key: string, id?: string) => {
-    setRegisteredControls((prev) => {
-      const existing = prev.find((entry) => entry.key === key);
-      if (existing && existing.id === id) return prev;
-      return existing
-        ? prev.map((entry) => (entry.key === key ? { key, id } : entry))
-        : [...prev, { key, id }];
-    });
-    return () => {
-      setRegisteredControls((prev) => prev.filter((entry) => entry.key !== key));
-    };
-  }, []);
+  const registerControl = React.useCallback(
+    (key: string, id: string | undefined, labelledExplicitly: boolean) => {
+      setRegisteredControls((prev) => {
+        const existing = prev.find((entry) => entry.key === key);
+        if (existing && existing.id === id && existing.labelledExplicitly === labelledExplicitly) {
+          return prev;
+        }
+        return existing
+          ? prev.map((entry) => (entry.key === key ? { key, id, labelledExplicitly } : entry))
+          : [...prev, { key, id, labelledExplicitly }];
+      });
+      return () => {
+        setRegisteredControls((prev) => prev.filter((entry) => entry.key !== key));
+      };
+    },
+    [],
+  );
 
   const singleControl = registeredControls.length === 1 ? registeredControls[0] : undefined;
-  const canRenderLabelElement = Boolean(singleControl) && !hasInteractiveElement(label);
+  const nativeLabelControl =
+    label && singleControl && !singleControl.labelledExplicitly && !hasInteractiveElement(label)
+      ? singleControl
+      : undefined;
   const fieldContext = React.useMemo<FieldControlContextValue>(
     () => ({
       controlId,
       labelId: label ? labelId : undefined,
       descriptionId: description ? descriptionId : undefined,
-      controlCount: registeredControls.length,
       singleControlKey: singleControl?.key,
+      nativeLabelControlKey: nativeLabelControl?.key,
       registerControl,
     }),
     [
       controlId,
-      label,
+      Boolean(label),
       labelId,
-      description,
+      Boolean(description),
       descriptionId,
-      registeredControls.length,
       singleControl?.key,
+      nativeLabelControl?.key,
       registerControl,
     ],
   );
@@ -540,7 +591,7 @@ export function Field({
       <div
         role={label ? "group" : undefined}
         aria-labelledby={label ? labelId : undefined}
-        aria-describedby={description ? descriptionId : undefined}
+        aria-describedby={description && !singleControl ? descriptionId : undefined}
         className={cn(
           "settings-field relative p-4 after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden",
           orientation === "horizontal"
@@ -553,9 +604,9 @@ export function Field({
           <div className="min-w-0">
             {label ? (
               <div className="flex items-center gap-1.5">
-                {canRenderLabelElement && singleControl ? (
+                {nativeLabelControl ? (
                   <label
-                    htmlFor={singleControl.id ?? controlId}
+                    htmlFor={nativeLabelControl.id ?? controlId}
                     id={labelId}
                     className="min-w-0 text-strong text-primary"
                   >

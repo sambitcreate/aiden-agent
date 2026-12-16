@@ -69,6 +69,7 @@ export function WebSearchKeyPoolList({
   onRemove,
   onResetCooldown,
 }: WebSearchKeyPoolListProps) {
+  const retryHintBaseId = React.useId();
   if (state.entries.length === 0) {
     return (
       <Text as="p" variant="small" color="tertiary" data-web-search-key-pool-empty>
@@ -118,18 +119,24 @@ export function WebSearchKeyPoolList({
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
               {cooling ? (
-                <Tooltip content="Clear the cooldown so the next search may use this key">
-                  <Button
-                    size="small"
-                    variant="transparent"
-                    disabled={disabled}
-                    aria-label={`Retry ${entry.label} now`}
-                    onClick={() => onResetCooldown(entry)}
-                  >
-                    <RotateCcw aria-hidden="true" className="size-3.5" />
-                    Retry now
-                  </Button>
-                </Tooltip>
+                <>
+                  <span id={`${retryHintBaseId}-${index}`} className="sr-only">
+                    Clear the cooldown so the next search may use this key
+                  </span>
+                  <Tooltip content="Clear the cooldown so the next search may use this key">
+                    <Button
+                      size="small"
+                      variant="transparent"
+                      disabled={disabled}
+                      aria-label={`Retry ${entry.label} now`}
+                      aria-describedby={`${retryHintBaseId}-${index}`}
+                      onClick={() => onResetCooldown(entry)}
+                    >
+                      <RotateCcw aria-hidden="true" className="size-3.5" />
+                      Retry now
+                    </Button>
+                  </Tooltip>
+                </>
               ) : null}
               <Tooltip content="Move up">
                 <Button

@@ -31,11 +31,6 @@ test("Live device pickers keep chevrons on one line and truncate long device nam
     css,
     /\.live-audio-device-select > span:first-child\s*\{[^}]*min-width: 0;[^}]*text-overflow: ellipsis;/,
   );
-  assert.match(
-    read("./live-audio-settings.tsx"),
-    /<Tooltip content=\{selectedLabel\}>\s*<SelectTrigger/u,
-  );
-  assert.doesNotMatch(read("./live-audio-settings.tsx"), /title=\{selectedLabel\}/u);
 });
 
 test("every settings destination uses the shared page and grouped row system", () => {

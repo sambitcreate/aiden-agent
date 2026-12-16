@@ -343,15 +343,6 @@ function HookDetailSheet({
     }
   };
 
-  const copyDigest = async () => {
-    try {
-      await navigator.clipboard.writeText(listing.digest);
-      toast.success("Copied digest");
-    } catch {
-      toast.error("Aiden couldn’t copy the digest.");
-    }
-  };
-
   const runs = runLog.data ?? [];
 
   return (
@@ -405,15 +396,9 @@ function HookDetailSheet({
             <HookRunDetailRows listing={listing} />
             <DetailRow label="Digest">
               <Tooltip content={<span className="break-all font-mono">{listing.digest}</span>}>
-                <Button
-                  size="small"
-                  variant="transparent"
-                  className="-mx-2 h-auto min-h-6 px-2 py-0.5 font-mono text-small font-normal text-primary"
-                  aria-label={`Copy full digest ${listing.digest}`}
-                  onClick={() => void copyDigest()}
-                >
+                <span tabIndex={0} className="rounded-xs font-mono outline-none">
                   {hookShortDigest(listing.digest)}
-                </Button>
+                </span>
               </Tooltip>
             </DetailRow>
             <DetailRow label="Runs">{enabled ? "On" : "Off"}</DetailRow>

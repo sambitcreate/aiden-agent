@@ -241,6 +241,31 @@ test("work can be added, waiting with a reason, marked done, undone and dismisse
   assert.equal(h.data.items[0].state, "dismissed");
 });
 
+test("the State field keeps its label association when Waiting adds a second control", async () => {
+  const h = harness([item()]);
+  mount(h.api);
+  fireEvent.click(await screen.findByRole("button", { name: "Edit work Review invoice" }));
+  const title = screen.getByLabelText("Work title") as HTMLInputElement;
+  const notes = screen.getByLabelText("Work notes") as HTMLTextAreaElement;
+  assert.equal(document.querySelector(`label[for="${title.id}"]`), null);
+  assert.equal(document.querySelector(`label[for="${notes.id}"]`), null);
+  const state = screen.getByRole("combobox", { name: "State" });
+  const stateField = screen.getByRole("group", { name: "State" });
+  const initialLabelledBy = state.getAttribute("aria-labelledby");
+  assert.ok(initialLabelledBy);
+  assert.equal(document.querySelectorAll("label label").length, 0);
+  assert.equal(stateField.querySelector("label")?.parentElement?.tagName, "DIV");
+  assert.equal(state.closest("label"), null);
+
+  fireEvent.click(state);
+  fireEvent.click(await screen.findByRole("option", { name: "Waiting" }));
+  const waitingReason = screen.getByLabelText("Waiting reason") as HTMLInputElement;
+  assert.ok(waitingReason);
+  const stateAfter = screen.getByRole("combobox", { name: "State" });
+  assert.equal(stateAfter.getAttribute("aria-labelledby"), initialLabelledBy);
+  assert.equal(document.querySelectorAll("label label").length, 0);
+});
+
 test("durable Undo remains available after remount and Undo Add retains the item as dismissed", async () => {
   const h = harness();
   const first = mount(h.api);
