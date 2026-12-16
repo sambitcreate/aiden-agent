@@ -15,7 +15,10 @@ import { discoverSpecs } from "./ci-e2e-shards.mjs";
 import {
   isDarwinDivergentE2ESpec,
   isDarwinDivergentUnitTest,
+  isSupplementalUnitTest,
+  listSourceFiles,
   readE2ESpecMap,
+  selectRelatedUnitFiles,
   unitTestHasDarwinPlatformBranch,
   unitTestHasLinuxPlatformBranch,
 } from "./ci-related-tests.mjs";
@@ -4618,4 +4621,31 @@ test("workflow failure receipts require explicit details argument and gate relea
       name,
     );
   }
+});
+
+test("pull-request unit test selection gives every main/ and renderer/ file behavioral unit coverage or full-suite fallback", () => {
+  const registry = readRegistry();
+  const registeredTests = (registry.lanes ?? []).flatMap((lane) => lane.files ?? []);
+  const desktopFiles = listSourceFiles().filter(
+    (file) =>
+      (file.startsWith("main/") || file.startsWith("renderer/")) &&
+      !/\.test\.(?:cjs|mjs|js|ts|tsx)$/u.test(file),
+  );
+  assert.ok(desktopFiles.length > 0);
+
+  const maskedFiles = [];
+  for (const file of desktopFiles) {
+    const selected = selectRelatedUnitFiles({
+      changedPaths: [file],
+      testFiles: registeredTests,
+    });
+    if (selected.mode !== "related") continue;
+    const behavioral = selected.files.filter((testFile) => !isSupplementalUnitTest(testFile, file));
+    if (behavioral.length === 0) maskedFiles.push(file);
+  }
+  assert.deepEqual(
+    maskedFiles,
+    [],
+    `Expected every main/ and renderer/ file under mode: "related" to run at least one behavioral unit suite, but found only supplemental suites for: ${maskedFiles.join(", ")}`,
+  );
 });
