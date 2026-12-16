@@ -26,7 +26,7 @@ Never wait on CI or comments inside your turn; push, enable auto-merge if asked,
 
 ## Tests
 
-Test behavior, not implementation: no tautologies, change detectors, or regression tests without a real behavioral gap. Prefer calling the real function, rendering, Playwright, and register-and-invoke over grepping production source. Add coverage for changed behavior and run the narrow suite first. Register new test files per the repo policy (`npm run test:ci-policy` checks it). Mobile contract changes are checked against both iOS and Android consumers. On a Mac, run window-opening tests in a Cua Space with `npm run test:e2e:space`, not on the host.
+Test behavior, not implementation: no tautologies, change detectors, or regression tests without a real behavioral gap. Prefer calling the real function, rendering, Playwright, and register-and-invoke over grepping production source. Add coverage for changed behavior and run the narrow suite first. Register new test files and standalone `*-smoke.*` scripts per the repo policy (`npm run test:ci-policy` checks registry lanes, `workflowScripts` `platforms`/`areas` scopes, and `macos`-lane placement for Darwin-divergent unit tests; run `npm run test:workflow-script-worker-smoke` after workflow sandbox changes). Mobile contract changes are checked against both iOS and Android consumers. On a Mac, run window-opening tests in a Cua Space with `npm run test:e2e:space`, not on the host.
 
 ## Checks
 
