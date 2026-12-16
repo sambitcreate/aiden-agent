@@ -12,6 +12,14 @@ import { latestWorkDetailsStart } from "../lib/work-details";
 import type { WorkDetailsMode } from "../shared/appearance";
 import { EventPresence } from "./event-presence";
 import { SafeMessageBubble } from "./message-bubble";
+import { SelectionQuoteToolbar } from "./selection-quote-toolbar";
+import {
+  TEXT_QUOTE_UNAVAILABLE,
+  textQuoteDelivery,
+  type TextQuoteInput,
+  type TextQuoteSource,
+} from "../lib/text-quote";
+import { toast } from "./ui-toast";
 import { DraftWorktreeSendStatus } from "./draft-worktree-send-view";
 import type { ActiveWorktreeSend } from "../lib/draft-worktree-send";
 import { AgentNoticeCard } from "./agent-notice-card";
@@ -1088,6 +1096,9 @@ const SettledMessageRow = React.memo(function SettledMessageRow({
     // Hovering anywhere on a reply reveals the action row at its end.
     <div
       data-transcript-reply={assistant ? "" : undefined}
+      data-streaming-reply={isLive ? "true" : undefined}
+      data-quote-role={!isLive && message && !message.notice ? message.role : undefined}
+      data-quote-message-id={!isLive && message && !message.notice ? message.id : undefined}
       data-live-item=""
       data-fork-message-id={fork && message ? message.id : undefined}
       data-fork-kind={fork ? (assistant ? "fork" : "edit") : undefined}
@@ -2062,6 +2073,35 @@ export const MessageList = React.memo(function MessageList({
     return () => window.clearTimeout(timer);
   }, [chatId, effectiveStartIndex, isBrowser]);
 
+  const handleQuoteSelection = React.useCallback(
+    (quote: TextQuoteInput) => {
+      const recipient = textQuoteDelivery.captureByChat(chatId);
+      if (!recipient?.deliver(quote)) {
+        toast.info(TEXT_QUOTE_UNAVAILABLE);
+      }
+    },
+    [chatId],
+  );
+  const resolveTranscriptQuoteSource = React.useCallback((range: Range): TextQuoteSource | null => {
+    const startEl =
+      range.startContainer.nodeType === 1
+        ? (range.startContainer as Element)
+        : range.startContainer.parentElement;
+    const endEl =
+      range.endContainer.nodeType === 1
+        ? (range.endContainer as Element)
+        : range.endContainer.parentElement;
+    const startRow = startEl?.closest<HTMLElement>("[data-quote-role]") ?? null;
+    const endRow = endEl?.closest<HTMLElement>("[data-quote-role]") ?? null;
+    if (!startRow || startRow !== endRow) return null;
+    const role = startRow.dataset.quoteRole;
+    if (role !== "assistant" && role !== "user") return null;
+    return {
+      kind: "message",
+      role,
+      ...(startRow.dataset.quoteMessageId ? { messageId: startRow.dataset.quoteMessageId } : {}),
+    };
+  }, []);
   const handleTranscriptContextMenu = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       if (!event.defaultPrevented) forkMenuHandlerRef.current?.openFromEvent(event);
@@ -2098,7 +2138,7 @@ export const MessageList = React.memo(function MessageList({
             />
             <div
               ref={transcriptRef}
-              onContextMenu={forkEnabled ? handleTranscriptContextMenu : undefined}
+              onContextMenu={handleTranscriptContextMenu}
               onKeyDown={forkEnabled ? handleTranscriptKeyDown : undefined}
               className={
                 compact
@@ -2160,12 +2200,18 @@ export const MessageList = React.memo(function MessageList({
                 onRetryUsageLimit={onRetryUsageLimit}
               />
             </div>
+            <SelectionQuoteToolbar
+              containerRef={transcriptRef}
+              resolveSource={resolveTranscriptQuoteSource}
+              onQuote={handleQuoteSelection}
+            />
             <DelegatedForkContextMenu
               enabled={forkEnabled}
               transcriptRef={transcriptRef}
               handlerRef={forkMenuHandlerRef}
               onFork={stableOnFork}
               onForkWithSummary={forkWithSummaryEnabled ? stableOnForkWithSummary : undefined}
+              onQuote={handleQuoteSelection}
             />
           </ForkDisabledReasonContext.Provider>
         </McpAppsTranscriptProvider>

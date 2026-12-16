@@ -204,9 +204,11 @@ import {
   loadComposerDraft,
   loadComposerDraftGrabbedElements,
   loadComposerDraftGrabbedThumbnails,
+  loadComposerDraftQuotes,
   markComposerSubmission,
   mergeRestoredGuidance,
   saveComposerDraftGrabbedElements,
+  saveComposerDraftQuotes,
   saveComposerDraftText,
   settleComposerSubmission,
   subscribeGuidanceRestore,
@@ -215,6 +217,17 @@ import {
   mergeStagedComposerText,
   takeComposerAttachmentSeed,
 } from "../lib/composer-draft-store";
+import {
+  formatTextQuotesForPrompt,
+  materializeTextQuoteDraft,
+  MAX_QUOTES_PER_MESSAGE,
+  mergeFailedSendQuotes,
+  quoteSourceLabel,
+  textQuoteDelivery,
+  type TextQuote,
+  type TextQuoteInput,
+} from "../lib/text-quote";
+import { QuoteChips } from "./quote-chip";
 import {
   COMPOSER_SLASH_PALETTE_ID,
   COMPOSER_SLASH_RETRY_ID,
@@ -763,11 +776,14 @@ export const Composer = React.memo(function Composer({
   const [grabbedElements, setGrabbedElements] = React.useState<GrabbedElementContextV1[]>(() =>
     loadComposerDraftGrabbedElements(chatId),
   );
+  const [quotes, setQuotes] = React.useState<TextQuote[]>(() => loadComposerDraftQuotes(chatId));
   // `@` mentions picked into chips above the text; send writes them first, as `@path`.
   const [mentions, setMentions] = React.useState<ComposerMention[]>([]);
   const attachmentsRef = React.useRef<Attachment[]>([]);
   const grabbedElementsRef = React.useRef<GrabbedElementContextV1[]>(grabbedElements);
   const grabbedElementsRevisionRef = React.useRef(0);
+  const quotesRef = React.useRef<TextQuote[]>(quotes);
+  const quotesRevisionRef = React.useRef(0);
   const updateAttachments = React.useCallback((value: React.SetStateAction<Attachment[]>) => {
     const next = typeof value === "function" ? value(attachmentsRef.current) : value;
     attachmentsRef.current = next;
@@ -782,6 +798,15 @@ export const Composer = React.memo(function Composer({
       grabbedElementsRef.current = next;
       setGrabbedElements(next);
       saveComposerDraftGrabbedElements(chatId, next, thumbnails ?? attachmentsRef.current);
+    },
+    [chatId],
+  );
+  const updateQuotes = React.useCallback(
+    (value: React.SetStateAction<TextQuote[]>) => {
+      const next = typeof value === "function" ? value(quotesRef.current) : value;
+      quotesRef.current = next;
+      setQuotes(next);
+      saveComposerDraftQuotes(chatId, next);
     },
     [chatId],
   );
@@ -850,6 +875,7 @@ export const Composer = React.memo(function Composer({
     text: string;
     attachments: Attachment[];
     grabbedElements: GrabbedElementContextV1[];
+    quotes: TextQuote[];
     skill: typeof selectedSkill;
     busyMode: typeof busyMode;
     generating: boolean;
@@ -858,6 +884,52 @@ export const Composer = React.memo(function Composer({
   const [attaching, setAttaching] = React.useState(false);
   const [attachmentStatus, setAttachmentStatus] = React.useState("");
   const [fileDragActive, setFileDragActive] = React.useState(false);
+  React.useLayoutEffect(() => {
+    const available = () => {
+      const input = inputRef?.current;
+      return Boolean(
+        input?.isConnected &&
+        !input.disabled &&
+        !input.readOnly &&
+        input.getClientRects().length &&
+        !input.closest('[aria-hidden="true"], [inert]'),
+      );
+    };
+    const receiveTextQuote = (input: TextQuoteInput) => {
+      if (firstSendPendingRef.current || sendPendingRef.current || !available()) return false;
+      const result = materializeTextQuoteDraft(input, quotesRef.current, crypto.randomUUID());
+      if (!result.accepted) {
+        if (result.reason === "empty") return false;
+        const message =
+          result.reason === "limit"
+            ? `Up to ${MAX_QUOTES_PER_MESSAGE} quotes per message.`
+            : "This message has reached the quoted text size limit.";
+        setAttachmentStatus(message);
+        toast.info(message);
+        return true;
+      }
+      if (!result.duplicate) {
+        quotesRevisionRef.current += 1;
+        updateQuotes(result.quotes);
+      }
+      const sourceLabel = quoteSourceLabel(result.quote.source);
+      setAttachmentStatus(
+        result.duplicate
+          ? `Quote from ${sourceLabel} is already attached.`
+          : result.quote.truncated
+            ? `Added truncated quote from ${sourceLabel} to this message.`
+            : `Added quote from ${sourceLabel} to this message.`,
+      );
+      inputRef?.current?.focus({ preventScroll: true });
+      return true;
+    };
+    return textQuoteDelivery.register({
+      workspaceId: workspace?.id,
+      chatId,
+      available,
+      receive: receiveTextQuote,
+    });
+  }, [chatId, inputRef, updateQuotes, workspace?.id]);
   React.useLayoutEffect(() => {
     if (!workspace?.id) return;
     const available = () => {
@@ -1213,6 +1285,7 @@ export const Composer = React.memo(function Composer({
         text.trim().length > 0 ||
         attachments.length > 0 ||
         grabbedElements.length > 0 ||
+        quotes.length > 0 ||
         attaching ||
         commentTray !== null ||
         elementChips.length > 0 ||
@@ -1432,6 +1505,7 @@ export const Composer = React.memo(function Composer({
     (text.trim().length > 0 ||
       attachments.length > 0 ||
       grabbedElements.length > 0 ||
+      quotes.length > 0 ||
       mentions.length > 0 ||
       commentTray !== null ||
       elementChips.length > 0) &&
@@ -1617,6 +1691,7 @@ export const Composer = React.memo(function Composer({
     setMentionDismissedAt(null);
     setAttachments([]);
     setGrabbedElements(loadComposerDraftGrabbedElements(chatId));
+    setQuotes(loadComposerDraftQuotes(chatId));
     setMentions([]);
     dispatchSkillSelection({ type: "remove" });
     setBlockedSend(null);
@@ -1660,6 +1735,7 @@ export const Composer = React.memo(function Composer({
     permissionHoverSuppressedRef.current = false;
     attachmentsRef.current = [];
     grabbedElementsRef.current = loadComposerDraftGrabbedElements(chatId);
+    quotesRef.current = loadComposerDraftQuotes(chatId);
     selectionRef.current = { start: 0, end: 0 };
     dictationAnchorRef.current = null;
     sendPendingRef.current = false;
@@ -1672,6 +1748,7 @@ export const Composer = React.memo(function Composer({
     textRevisionRef.current += 1;
     attachmentRevisionRef.current += 1;
     grabbedElementsRevisionRef.current += 1;
+    quotesRevisionRef.current += 1;
   }, [cancelHistoryCaretRaf, cancelPermissionFocusRaf, chatId, restoredText]);
   const mentionTrigger = React.useMemo(() => {
     if (
@@ -2011,6 +2088,7 @@ export const Composer = React.memo(function Composer({
        */
       draftAttachments?: Attachment[];
       grabbedElements?: GrabbedElementContextV1[];
+      quotes?: TextQuote[];
       selectedSkill?: SelectedSkillInvocation;
       skillRevision: number;
       visualize?: boolean;
@@ -2047,6 +2125,7 @@ export const Composer = React.memo(function Composer({
       const submittedMentions = payload.mentions ?? [];
       if (submittedMentions.length) setMentions([]);
       const submittedGrabbedElements = payload.grabbedElements ?? [];
+      const submittedQuotes = payload.quotes ?? [];
       const optimisticTextRevision = textRevisionRef.current;
       attachmentRevisionRef.current += 1;
       const optimisticAttachmentRevision = attachmentRevisionRef.current;
@@ -2054,6 +2133,9 @@ export const Composer = React.memo(function Composer({
       grabbedElementsRevisionRef.current += 1;
       const optimisticGrabbedRevision = grabbedElementsRevisionRef.current;
       updateGrabbedElements([], []);
+      quotesRevisionRef.current += 1;
+      const optimisticQuotesRevision = quotesRevisionRef.current;
+      updateQuotes([]);
       const optimisticSkillRevision = payload.skillRevision + 1;
       dispatchSkillSelection({
         type: "send-started",
@@ -2152,6 +2234,17 @@ export const Composer = React.memo(function Composer({
             updateGrabbedElements(restoredGrabbed, finalAttachments);
           }
         }
+        if (submittedQuotes.length > 0) {
+          const currentQuotes = quotesRef.current;
+          const restoredQuotes = mergeFailedSendQuotes(submittedQuotes, currentQuotes);
+          if (
+            quotesRevisionRef.current === optimisticQuotesRevision ||
+            restoredQuotes.length !== currentQuotes.length
+          ) {
+            quotesRevisionRef.current += 1;
+            updateQuotes(restoredQuotes);
+          }
+        }
         // Chips, not `@path` text: as text the `@` would reopen the picker.
         if (submittedMentions.length) {
           setMentions((current) => current.reduce(addMention, [...submittedMentions]));
@@ -2183,6 +2276,7 @@ export const Composer = React.memo(function Composer({
       setText,
       updateAttachments,
       updateGrabbedElements,
+      updateQuotes,
     ],
   );
 
@@ -2902,11 +2996,21 @@ export const Composer = React.memo(function Composer({
     setAttachmentStatus(`Removed ${removed.label}.`);
   };
 
+  const removeQuote = (id: string) => {
+    if (firstSendPendingRef.current) return;
+    const removed = quotesRef.current.find((quote) => quote.id === id);
+    if (!removed) return;
+    quotesRevisionRef.current += 1;
+    updateQuotes(quotesRef.current.filter((quote) => quote.id !== id));
+    setAttachmentStatus(`Removed quote from ${quoteSourceLabel(removed.source)}.`);
+  };
+
   const sendBlockedReason =
     blockedSend &&
     blockedSend.text === text &&
     blockedSend.attachments === attachments &&
     blockedSend.grabbedElements === grabbedElements &&
+    blockedSend.quotes === quotes &&
     blockedSend.skill === selectedSkill &&
     blockedSend.busyMode === busyMode &&
     blockedSend.generating === isGenerating &&
@@ -2919,6 +3023,7 @@ export const Composer = React.memo(function Composer({
       text,
       attachments,
       grabbedElements,
+      quotes,
       skill: selectedSkill,
       busyMode,
       generating: isGenerating,
@@ -2944,12 +3049,13 @@ export const Composer = React.memo(function Composer({
       return;
     }
     const trimmed = messageWithMentions(mentions, text.trim());
-    if (new TextEncoder().encode(trimmed).byteLength > MAX_CHAT_MESSAGE_CONTENT_BYTES) {
+    const quotedSendText = formatTextQuotesForPrompt(quotes, trimmed);
+    if (new TextEncoder().encode(quotedSendText).byteLength > MAX_CHAT_MESSAGE_CONTENT_BYTES) {
       blockSend("Message text exceeds the 1 MB limit.");
       return;
     }
     if (
-      (!trimmed &&
+      (!quotedSendText &&
         attachments.length === 0 &&
         grabbedElements.length === 0 &&
         !commentTray &&
@@ -3014,7 +3120,7 @@ export const Composer = React.memo(function Composer({
     const trayComments = commentTray && mode !== "steer" ? commentTray : null;
     const peekedChips =
       elementChipsLive && mode !== "steer" ? peekDesignElementChips(chatId) : null;
-    let sendText = trimmed;
+    let sendText = quotedSendText;
     let sendAttachments = attachments;
     if (trayComments) {
       const extra = designCommentAttachments({
@@ -3061,7 +3167,7 @@ export const Composer = React.memo(function Composer({
     if (
       !trayComments &&
       !peekedChips &&
-      !trimmed &&
+      !quotedSendText &&
       attachments.length === 0 &&
       grabbedElements.length === 0
     ) {
@@ -3099,6 +3205,7 @@ export const Composer = React.memo(function Composer({
         // The design attachments belong to this send, not the draft (S144).
         draftAttachments: attachments,
         grabbedElements,
+        quotes,
         selectedSkill,
         skillRevision: skillSelection.revision,
         mode,
@@ -3124,11 +3231,11 @@ export const Composer = React.memo(function Composer({
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const plainKey = !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey;
-    // Backspace at the very start of the text takes the last chip, whole (mentions first, then grabbed elements).
+    // Backspace at the very start of the text takes the last chip, whole (mentions, grabbed elements, then quotes).
     if (
       event.key === "Backspace" &&
       plainKey &&
-      (mentions.length > 0 || grabbedElements.length > 0) &&
+      (mentions.length > 0 || grabbedElements.length > 0 || quotes.length > 0) &&
       !isComposingKey(event) &&
       !event.currentTarget.readOnly &&
       event.currentTarget.selectionStart === 0 &&
@@ -3137,8 +3244,10 @@ export const Composer = React.memo(function Composer({
       event.preventDefault();
       if (mentions.length > 0) {
         removeMention(mentions[mentions.length - 1]!.path);
-      } else {
+      } else if (grabbedElements.length > 0) {
         removeGrabbedElement(grabbedElements[grabbedElements.length - 1]!.id);
+      } else {
+        removeQuote(quotes[quotes.length - 1]!.id);
       }
       return;
     }
@@ -3302,6 +3411,7 @@ export const Composer = React.memo(function Composer({
       text === "" &&
       attachments.length === 0 &&
       grabbedElements.length === 0 &&
+      quotes.length === 0 &&
       mentions.length === 0 &&
       !selectedSkill &&
       commentTray === null &&
@@ -3327,6 +3437,7 @@ export const Composer = React.memo(function Composer({
           !text.trim() &&
           attachments.length === 0 &&
           grabbedElements.length === 0 &&
+          quotes.length === 0 &&
           mentions.length === 0 &&
           !selectedSkill,
       })
@@ -3748,6 +3859,15 @@ export const Composer = React.memo(function Composer({
             <span className="sr-only" role="status" aria-live="polite">
               {mentionAnnouncement}
             </span>
+            <QuoteChips
+              quotes={quotes}
+              mode="composer"
+              disabled={composerInputLocked}
+              onRemove={(id) => {
+                removeQuote(id);
+                requestAnimationFrame(() => inputRef?.current?.focus({ preventScroll: true }));
+              }}
+            />
             <GrabbedElementChips
               elements={grabbedElements}
               attachments={attachments}
@@ -3807,6 +3927,7 @@ export const Composer = React.memo(function Composer({
               data-message-draft={
                 attachments.length > 0 ||
                 grabbedElements.length > 0 ||
+                quotes.length > 0 ||
                 mentions.length > 0 ||
                 selectedSkill
                   ? "attached"
