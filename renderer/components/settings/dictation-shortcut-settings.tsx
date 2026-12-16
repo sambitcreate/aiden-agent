@@ -16,6 +16,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
@@ -274,6 +275,8 @@ export function DictationShortcutSettings() {
     );
   };
 
+  const captureSummary = `Silence stop ${silenceStop ? "on" : "off"} · Sounds ${sounds ? "on" : "off"}`;
+
   return (
     <>
       <SettingsSaveBanner
@@ -353,6 +356,18 @@ export function DictationShortcutSettings() {
           </Field>
         )}
         <Field
+          label="Clean up transcript"
+          description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
+        >
+          <Switch
+            aria-label="Clean up transcript"
+            checked={cleanup}
+            onCheckedChange={(value) => patch({ dictationCleanup: value })}
+          />
+        </Field>
+      </FieldSet>
+      <SettingsDisclosure title="Capture options" summary={captureSummary}>
+        <Field
           label="Stop after silence"
           description={
             capabilities.dictationHoldToTalk
@@ -363,17 +378,7 @@ export function DictationShortcutSettings() {
           <Switch
             aria-label="Stop after silence"
             checked={silenceStop}
-            onCheckedChange={(value) => void patch({ dictationSilenceStop: value })}
-          />
-        </Field>
-        <Field
-          label="Clean up transcript"
-          description="Optionally polish punctuation and filler words with your current chat model before pasting. That sends the transcript to the model. The original words stay if cleanup fails."
-        >
-          <Switch
-            aria-label="Clean up transcript"
-            checked={cleanup}
-            onCheckedChange={(value) => void patch({ dictationCleanup: value })}
+            onCheckedChange={(value) => patch({ dictationSilenceStop: value })}
           />
         </Field>
         <Field
@@ -386,7 +391,7 @@ export function DictationShortcutSettings() {
             onCheckedChange={(value) => patch({ dictationSounds: value })}
           />
         </Field>
-      </FieldSet>
+      </SettingsDisclosure>
     </>
   );
 }

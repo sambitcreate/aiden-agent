@@ -620,14 +620,6 @@ export function AppearanceSettings() {
 
   return (
     <div className="appearance-page" aria-busy={!hydrated} inert={!hydrated ? true : undefined}>
-      <div className="settings-page-heading appearance-heading">
-        <h1>Appearance</h1>
-        <p>
-          Pick a theme, choose when Aiden uses its light or dark look, and set how wide
-          conversations read.
-        </p>
-      </div>
-
       <SettingsSaveBanner
         error={appearanceSave.error}
         title="Appearance changes are not saved."

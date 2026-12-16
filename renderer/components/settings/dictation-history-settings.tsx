@@ -557,7 +557,7 @@ export function DictationHistoryControls({
             label="Dictation history"
             description="Copy, retry, play, star or delete recent dictations."
           >
-            <div className="flex justify-end max-[540px]:justify-start">
+            <div className="flex justify-end @max-[540px]:justify-start">
               <Button size="small" variant="filled" onClick={onOpenHistory}>
                 Open
               </Button>
