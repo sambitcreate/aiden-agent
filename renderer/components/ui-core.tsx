@@ -713,18 +713,24 @@ export function SettingsDisclosure({
   summary,
   description,
   badge,
+  trailing,
   defaultOpen = false,
+  variant = "card",
   followDefaultOpen = false,
   className,
   children,
 }: React.PropsWithChildren<{
   title: string;
-  summary: React.ReactNode;
+  summary?: React.ReactNode;
   /** Supporting copy at the top of the open fold. */
   description?: React.ReactNode;
   /** A status chip after the title, shown open or closed. */
   badge?: React.ReactNode;
+  /** Trailing metadata or badge shown before the chevron. */
+  trailing?: React.ReactNode;
   defaultOpen?: boolean;
+  /** "card" is a standalone settings card; "inset" sits inside a card, dialog or sheet. */
+  variant?: "card" | "inset";
   /** Follow `defaultOpen` clearing as well, until the person toggles the fold. */
   followDefaultOpen?: boolean;
   className?: string;
@@ -735,16 +741,25 @@ export function SettingsDisclosure({
     if (defaultOpen && !open) setOpen(true);
     else if (followDefaultOpen && !defaultOpen && open) setOpen(false);
   }
+  const inset = variant === "inset";
   return (
     <details
       open={open}
       className={cn(
-        "settings-card @container group mb-7 overflow-visible rounded-card bg-well",
+        inset
+          ? "group relative overflow-visible after:pointer-events-none after:absolute after:inset-x-4 after:bottom-0 after:h-px after:bg-separator last:after:hidden"
+          : "settings-card @container group mb-7 overflow-visible rounded-card bg-well",
         className,
       )}
     >
       <summary
-        className="flex min-h-14 cursor-default list-none items-center gap-3 rounded-[var(--settings-card-radius,var(--radius-card))] px-4 py-3 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-open:rounded-b-none [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden"
+        tabIndex={0}
+        className={cn(
+          "flex cursor-default list-none items-center gap-3 px-4 transition-colors duration-(--motion-duration) ease-standard hover:bg-list-hover group-open:rounded-b-none [--keyboard-focus-offset:-2px] [&::-webkit-details-marker]:hidden",
+          inset
+            ? "min-h-11 py-2.5 group-first:rounded-t-[var(--settings-card-radius,var(--radius-card))] group-last:rounded-b-[var(--settings-card-radius,var(--radius-card))]"
+            : "min-h-14 rounded-[var(--settings-card-radius,var(--radius-card))] py-3",
+        )}
         onClick={(event) => {
           event.preventDefault();
           setTouched(true);
@@ -753,17 +768,33 @@ export function SettingsDisclosure({
       >
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-2">
-            <span className="text-large-strong text-primary">{title}</span>
+            <span
+              className={cn(
+                inset ? "text-small-strong" : "text-large-strong",
+                "break-words text-primary",
+              )}
+            >
+              {title}
+            </span>
             {badge}
           </span>
-          <span className="mt-0.5 block truncate text-small text-secondary">{summary}</span>
+          {summary ? (
+            <span className="mt-0.5 block truncate text-small text-secondary">{summary}</span>
+          ) : null}
         </span>
+        {trailing ? <span className="inline-flex shrink-0 items-center">{trailing}</span> : null}
         <ChevronDown
           aria-hidden="true"
-          className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180"
+          className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180 motion-reduce:transition-none"
         />
       </summary>
-      <div className="border-t border-separator">
+      <div
+        className={
+          inset
+            ? "relative before:pointer-events-none before:absolute before:inset-x-4 before:top-0 before:h-px before:bg-separator"
+            : "border-t border-separator"
+        }
+      >
         {description ? (
           <div className="flex items-center gap-1.5 px-4 pt-3 text-small text-secondary">
             {description}

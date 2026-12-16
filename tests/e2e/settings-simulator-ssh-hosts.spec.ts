@@ -19,8 +19,9 @@ test.describe("Settings → Simulator → SSH hosts", () => {
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page
         .getByRole("navigation", { name: "Settings" })
-        .getByRole("button", { name: "Simulator", exact: true })
+        .getByRole("button", { name: "Devices & Bots", exact: true })
         .click();
+      await page.getByRole("tab", { name: "Simulator", exact: true }).click();
       await expect(page.getByRole("heading", { name: "SSH hosts" })).toBeVisible();
     };
     await finishLmStudioOnboarding(page);

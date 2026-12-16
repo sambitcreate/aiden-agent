@@ -24,12 +24,14 @@ export function SettingsPage({
   description,
   descriptionId,
   heading = true,
+  headingRef,
   children,
 }: React.PropsWithChildren<{
   title: string;
   description: string;
   descriptionId?: string;
   heading?: boolean;
+  headingRef?: React.Ref<HTMLHeadingElement>;
 }>) {
   return (
     <div className="settings-page">
@@ -38,6 +40,7 @@ export function SettingsPage({
           title={title}
           description={description}
           descriptionId={descriptionId}
+          headingRef={headingRef}
         />
       ) : null}
       {children}
