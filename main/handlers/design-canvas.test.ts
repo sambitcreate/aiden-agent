@@ -1748,26 +1748,39 @@ function designMdDeps(options: { live?: () => boolean; events?: unknown[] } = {}
   };
 }
 
+type DesignSystemReply = {
+  status: string;
+  path?: string;
+  appRoot?: string;
+  target?: string;
+  hash?: string;
+  summary?: { errors: number; warnings: number; infos: number };
+  sections?: string[];
+  findings?: Array<Record<string, unknown>>;
+  tokens?: Array<{ path: string; kind: string; value: unknown; parts?: unknown }>;
+  components?: unknown[];
+  prose?: unknown;
+};
+
 test("designSystem answers for an attended workspace chat with the flag on", async (t) => {
   const workspace = await designMdWorkspace(t);
   const { invoke } = await fixture(t, {
     roots: { "workspace-1": workspace },
     designMd: designMdDeps(),
   });
-  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
+  const answer = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
   assert.equal(answer.status, "ok");
   assert.equal(answer.path, "DESIGN.md");
   assert.equal(answer.appRoot, ".");
-  assert.equal(answer.summary.errors, 0);
-  assert.equal(answer.sections[0], "Overview");
+  assert.equal(answer.summary?.errors, 0);
+  assert.equal(answer.sections?.[0], "Overview");
   assert.ok(Array.isArray(answer.findings) && answer.findings.length <= 50);
   const nested = (await invoke("designCanvas:designSystem", {
     chatId: "chat-1",
     appRoot: "apps/web",
-  })) as Record<string, any>;
+  })) as DesignSystemReply;
   assert.equal(nested.status, "ok");
   assert.equal(nested.appRoot, "apps/web");
   assert.equal(nested.path, "DESIGN.md", "an app without its own DESIGN.md uses the workspace's");
@@ -1779,27 +1792,23 @@ test("designSystem answers ok with hash and tokens, at most 300, with typography
     roots: { "workspace-1": workspace },
     designMd: designMdDeps(),
   });
-  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
+  const answer = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
   assert.equal(answer.status, "ok");
-  assert.match(answer.hash, /^[0-9a-f]{64}$/u);
+  assert.match(answer.hash ?? "", /^[0-9a-f]{64}$/u);
   assert.ok(
     Array.isArray(answer.tokens) && answer.tokens.length > 0 && answer.tokens.length <= 300,
   );
   assert.deepEqual(
-    answer.tokens.find((token: { path: string }) => token.path === "colors.primary"),
+    answer.tokens.find((token) => token.path === "colors.primary"),
     { path: "colors.primary", kind: "color", value: "#1a1c1e" },
   );
-  assert.deepEqual(
-    answer.tokens.find((token: { path: string }) => token.path === "typography.body")?.parts,
-    {
-      fontFamily: "Inter",
-      fontSize: "16px",
-      fontWeight: "400",
-    },
-  );
+  assert.deepEqual(answer.tokens.find((token) => token.path === "typography.body")?.parts, {
+    fontFamily: "Inter",
+    fontSize: "16px",
+    fontWeight: "400",
+  });
   // The packaged acceptance script reads these fields (N5).
   for (const field of ["status", "path", "summary", "sections", "findings"])
     assert.ok(field in answer, field);
@@ -1812,11 +1821,10 @@ test("designSystem answers ok with hash and tokens, at most 300, with typography
     path.join(workspace, "DESIGN.md"),
     `---\nname: Many\ncolors:\n${many.join("\n")}\n---\n\n## Overview\n`,
   );
-  const capped = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
-  assert.equal(capped.tokens.length, 300);
+  const capped = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
+  assert.equal(capped.tokens?.length, 300);
 });
 
 test("a missing or too-large DESIGN.md answers its status without tokens", async (t) => {
@@ -1826,16 +1834,14 @@ test("a missing or too-large DESIGN.md answers its status without tokens", async
     designMd: designMdDeps(),
   });
   await fs.writeFile(path.join(workspace, "DESIGN.md"), "x".repeat(70_000));
-  const large = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
+  const large = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
   assert.deepEqual(large, { status: "too-large", appRoot: ".", path: "DESIGN.md" });
   await fs.rm(path.join(workspace, "DESIGN.md"));
-  const missing = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
+  const missing = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
   assert.deepEqual(missing, { status: "missing", appRoot: ".", target: "DESIGN.md" });
 });
 
@@ -1845,10 +1851,9 @@ test("designSystem's ok reply has components and prose", async (t) => {
     roots: { "workspace-1": workspace },
     designMd: designMdDeps(),
   });
-  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
+  const answer = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
   assert.equal(answer.status, "ok");
   assert.deepEqual(answer.components, [
     {
@@ -1879,7 +1884,7 @@ test("a missing reply names the draft target: the canvas.json override, else <ap
   const web = (await invoke("designCanvas:designSystem", {
     chatId: "chat-1",
     appRoot: "apps/web",
-  })) as Record<string, any>;
+  })) as DesignSystemReply;
   assert.deepEqual(web, { status: "missing", appRoot: "apps/web", target: "apps/web/DESIGN.md" });
   await fs.mkdir(path.join(workspace, ".aiden"));
   await fs.writeFile(
@@ -1892,7 +1897,7 @@ test("a missing reply names the draft target: the canvas.json override, else <ap
   const overridden = (await invoke("designCanvas:designSystem", {
     chatId: "chat-1",
     appRoot: "apps/web",
-  })) as Record<string, any>;
+  })) as DesignSystemReply;
   assert.deepEqual(overridden, {
     status: "missing",
     appRoot: "apps/web",
@@ -1906,7 +1911,7 @@ test("a missing reply names the draft target: the canvas.json override, else <ap
   const fallback = (await invoke("designCanvas:designSystem", {
     chatId: "chat-1",
     appRoot: "apps/web",
-  })) as Record<string, any>;
+  })) as DesignSystemReply;
   assert.deepEqual(fallback, {
     status: "missing",
     appRoot: "apps/web",
@@ -1921,20 +1926,19 @@ test("designSystem's acceptance fields are unchanged, and flag off answers unava
     roots: { "workspace-1": workspace },
     designMd: designMdDeps({ live: () => live }),
   });
-  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
+  const answer = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
   // The packaged acceptance script reads these fields with these shapes (N5).
   assert.equal(answer.status, "ok");
   assert.equal(answer.path, "DESIGN.md");
-  assert.deepEqual(Object.keys(answer.summary).sort(), ["errors", "infos", "warnings"]);
+  assert.deepEqual(Object.keys(answer.summary ?? {}).sort(), ["errors", "infos", "warnings"]);
   assert.ok(
     Array.isArray(answer.sections) &&
       answer.sections.every((section: unknown) => typeof section === "string"),
   );
   assert.ok(
-    answer.findings.every(
+    answer.findings?.every(
       (finding: Record<string, unknown>) =>
         typeof finding.severity === "string" && typeof finding.message === "string",
     ),
@@ -1996,10 +2000,9 @@ test("designSystem works with design mode off, writes nothing, and sends no anal
     designMd: designMdDeps({ events }),
   });
   const before = await listing(workspace);
-  const answer = (await invoke("designCanvas:designSystem", { chatId: "chat-1" })) as Record<
-    string,
-    any
-  >;
+  const answer = (await invoke("designCanvas:designSystem", {
+    chatId: "chat-1",
+  })) as DesignSystemReply;
   assert.equal(answer.status, "ok");
   assert.deepEqual(await listing(workspace), before);
   assert.deepEqual(events, []);

@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -195,7 +196,10 @@ internal fun AidenRoutineModelDetail(name:String?,ui:AidenBotRoutineModelsUiStat
             run.startedAt?.let { Text(stringResource(R.string.bot_routine_models_started,format.format(Instant.ofEpochMilli(it))),style=MaterialTheme.typography.bodySmall) }
             run.scheduledFor?.let { scheduled ->
                 Text(stringResource(R.string.bot_routine_models_scheduled,format.format(Instant.ofEpochMilli(scheduled)),run.timezone!!),style=MaterialTheme.typography.bodySmall)
-                aidenRoutineRunDelayMinutes(run)?.let { late -> Text(stringResource(R.string.bot_routine_models_late,late),style=MaterialTheme.typography.bodySmall) }
+                aidenRoutineRunDelayMinutes(run)?.let { late ->
+                    val lateCount = late.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    Text(pluralStringResource(R.plurals.bot_routine_models_late, lateCount, late), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }

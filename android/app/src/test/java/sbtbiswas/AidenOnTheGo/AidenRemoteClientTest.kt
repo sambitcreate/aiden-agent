@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -38,8 +39,6 @@ import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.diagnostics.*
 import sbtbiswas.AidenOnTheGo.features.chat.AidenChatForkErrors
 import sbtbiswas.AidenOnTheGo.features.remote.aidenProgressCapabilitiesToRequest
-import sbtbiswas.AidenOnTheGo.features.remote.aidenRequestStreamSnapshotReasons
-import sbtbiswas.AidenOnTheGo.features.remote.aidenShouldRequestStreamSnapshotReasons
 import sbtbiswas.AidenOnTheGo.networking.AidenHostQuery
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteClient
 import sbtbiswas.AidenOnTheGo.networking.AidenRemoteRunEvent
@@ -112,10 +111,67 @@ class AidenRemoteClientTest {
                 assertTrue(error.message!!.contains("Update Aiden Agent"))
             }
             val sent = requests.filter { it.first.endsWith("/exchange") }
-            assertEquals("Never retry using an Apple identity", 1, sent.size)
-            assertEquals("android", Json.parseToJsonElement(sent.single().second).jsonObject["deviceType"]!!.jsonPrimitive.content)
-            assertEquals(if (manual) 2 else 1, requests.size)
+            assertEquals("Retry only the frozen four-field shape, never Apple identity", if (oldHost) 2 else 1, sent.size)
+            for ((_, body) in sent) {
+                val objectBody = Json.parseToJsonElement(body).jsonObject
+                assertEquals("android", objectBody["deviceType"]!!.jsonPrimitive.content)
+                if (oldHost && objectBody.keys == setOf("secret", "deviceName", "deviceType", "clientVersion")) {
+                    // The retry keeps the Android identity and drops every additive field.
+                    assertFalse(objectBody.containsKey("acceptsBotCapabilities"))
+                }
+            }
+            assertEquals(if (manual) (if (oldHost) 3 else 2) else (if (oldHost) 2 else 1), requests.size)
         }
+    }
+
+    @Test
+    fun pairingRetriesFrozenFourFieldShapeForMidEraHostRejectingProgressField() = runBlocking {
+        val endpoint = "https://desktop.test/api/aiden/v1"
+        val expires = Instant.now().plusSeconds(120).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        val payload = AidenPairingPayload(
+            bootstrap = AidenPairingBootstrap(instanceId = "desktop", endpoint = endpoint,
+                serverSpkiSha256 = "sha256/" + "A".repeat(43) + "=", secret = "S".repeat(42) + "A", expiresAt = expires),
+            trust = AidenPairingTrust("system")
+        )
+        val exchange = AidenPairingExchange(
+            protocolVersion = 1,
+            instanceId = "desktop",
+            deviceId = "phone",
+            credential = "C".repeat(42) + "A",
+            capabilities = emptyList(),
+            endpoint = endpoint,
+            serverSpkiSha256 = payload.bootstrap.serverSpkiSha256
+        )
+        val bodies = mutableListOf<String>()
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val buffer = okio.Buffer(); request.body!!.writeTo(buffer)
+            val sent = buffer.readUtf8()
+            bodies += sent
+            val objectBody = Json.parseToJsonElement(sent).jsonObject
+            val rejected = !objectBody.containsKey("acceptsProgressCapabilities") && !objectBody.containsKey("acceptsDisplayName")
+            if (rejected) {
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200)
+                    .message("ok").body(Json.encodeToString(exchange).toResponseBody()).build()
+            } else {
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(400)
+                    .message("invalid")
+                    .body("""{"error":{"code":"invalid_request","message":"Unknown field","requestId":"pair","retryable":false}}""".toResponseBody())
+                    .build()
+            }
+        }.build()
+        val result = AidenRemoteClient.pair(
+            payload = payload,
+            deviceName = "Phone",
+            deviceType = AidenDeviceType.ANDROID_PHONE,
+            acceptsProgressCapabilities = true,
+            customOkHttpClient = transport
+        )
+        assertEquals("desktop", result.instanceId)
+        assertEquals(2, bodies.size)
+        assertEquals(true, Json.parseToJsonElement(bodies[0]).jsonObject["acceptsProgressCapabilities"]!!.jsonPrimitive.boolean)
+        assertEquals(setOf("secret", "deviceName", "deviceType", "clientVersion"), Json.parseToJsonElement(bodies[1]).jsonObject.keys)
+        assertEquals("android", Json.parseToJsonElement(bodies[1]).jsonObject["deviceType"]!!.jsonPrimitive.content)
     }
 
     @Before
@@ -815,7 +871,7 @@ class AidenRemoteClientTest {
     @Test
     fun testBotCapabilityCatalogRoutesSavedChoicesToTheirBot() = runBlocking {
         val fixture = javaClass.classLoader!!.getResource("contract.json")!!.readText()
-        val catalog = Json { ignoreUnknownKeys = true }.decodeFromString<AidenBotCapabilityCatalog>(
+        val catalog = lenientJson.decodeFromString<AidenBotCapabilityCatalog>(
             Json.parseToJsonElement(fixture).jsonObject.getValue("botCapabilityCatalog").toString()
         )
         val disabled = catalog.copy(skillsEnabled = false, skills = catalog.skills.map { it.copy(available = false) })
@@ -1536,7 +1592,7 @@ class AidenRemoteClientTest {
         assertEquals(fixture.getValue("request"), Json.parseToJsonElement(request.body.readUtf8()))
         assertNotNull(UUID.fromString(request.getHeader("Idempotency-Key")))
         assertNull(result.chat.forkedFrom!!.summary)
-        assertEquals(AidenChatForkPosition.BEFORE, result.chat.forkedFrom!!.position)
+        assertEquals(AidenChatForkPosition.BEFORE, result.chat.forkedFrom.position)
         val prefill = result.prefill!!
         assertEquals("Now check the error codes.", prefill.text)
         assertEquals(listOf("codes.txt"), prefill.attachments.map { it.name })
@@ -1762,17 +1818,17 @@ class AidenRemoteClientTest {
             deviceCapabilities = held, serverCapabilities = held, createdAt = Instant.parse("2026-11-18T12:00:00Z")
         )
         val offering = mac(base, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
-        assertTrue(aidenShouldRequestStreamSnapshotReasons(offering, installation(base)))
+        assertTrue(aidenTestWouldRequest(offering, installation(base), AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installation(base)).contains(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
-        assertFalse(aidenShouldRequestStreamSnapshotReasons(mac(base, emptyList()), installation(base)))
-        assertFalse(aidenShouldRequestStreamSnapshotReasons(mac(withReason, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS)), installation(withReason)))
+        assertFalse(aidenTestWouldRequest(mac(base, emptyList()), installation(base), AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
+        assertFalse(aidenTestWouldRequest(mac(withReason, listOf(AidenRemoteCapability.STREAM_SNAPSHOT_REASONS)), installation(withReason), AidenRemoteCapability.STREAM_SNAPSHOT_REASONS))
 
         val listed = JsonArray(withReason.map { JsonPrimitive(it.rawValue) })
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"capabilities":$listed}"""))
         server.enqueue(MockResponse().setResponseCode(200).setBody(
             """{"protocolVersion":1,"instanceId":"inst_65","name":"Mac","appVersion":"1.0.0","connectionMode":"lan","serverTime":"2026-11-18T12:00:00.000Z","capabilities":$listed,"serverCapabilities":$listed}"""
         ))
-        val granted = requireNotNull(aidenRequestStreamSnapshotReasons(client, offering, installation(base)))
+        val granted = requireNotNull(aidenNegotiateForTest(client, offering, installation(base)))
         val ask = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/aiden/v1/device/capabilities", ask.path)
         assertEquals(
@@ -1784,11 +1840,13 @@ class AidenRemoteClientTest {
         server.enqueue(MockResponse().setResponseCode(400).setBody(
             """{"error":{"code":"invalid_request","message":"Unknown capability.","requestId":"req_65","retryable":false}}"""
         ))
-        assertNull(aidenRequestStreamSnapshotReasons(client, offering, installation(base)))
+        assertNull(aidenNegotiateForTest(client, offering, installation(base)))
     }
 
+    private val lenientJson = Json { ignoreUnknownKeys = true }
+
     private fun agentSliderFixture(): AidenAgentSliderFixture =
-        Json { ignoreUnknownKeys = true }.decodeFromJsonElement(contractFixture().getValue("agentSlider"))
+        lenientJson.decodeFromJsonElement(contractFixture().getValue("agentSlider"))
 
     @Test
     fun agentSliderModelsTurnAndChatDecodeTheSharedFixtureThroughTheClient() = runBlocking {
@@ -1960,9 +2018,25 @@ class AidenRemoteClientTest {
             deviceCapabilities = base, serverCapabilities = base, createdAt = Instant.parse("2026-11-24T12:00:00Z")
         )
         // Android turns don't carry the chat's own level yet, so saving them would move the chat
-        // off the stop chosen on the computer.
+        // off the stop chosen on the computer. The grant stays in the shared canonical vocabulary
+        // (store validation and parity with iOS) but the request builder never asks for it.
         assertFalse(aidenProgressCapabilitiesToRequest(offering, installation).contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
-        assertFalse(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertTrue(AidenRemoteCapability.NEGOTIABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertFalse(aidenTestWouldRequest(offering, installation, AidenRemoteCapability.CHAT_AGENT_SLIDER))
+        assertFalse(AidenRemoteCapability.REQUESTABLE.contains(AidenRemoteCapability.CHAT_AGENT_SLIDER))
+    }
+
+    @Test
+    fun negotiableVocabularyMatchesCanonicalFixtureMembership() {
+        val fixture = contractFixture()
+        val canonical = fixture.getValue("phoneNegotiableCapabilities").jsonArray
+            .map { it.jsonPrimitive.content }.toSet()
+        val android = AidenRemoteCapability.NEGOTIABLE.map { it.rawValue }
+        assertEquals("Android negotiable vocabulary must have no duplicates", android.size, android.toSet().size)
+        assertEquals("Android negotiable vocabulary must match the shared canonical fixture by membership", canonical, android.toSet())
+        assertEquals("requestable excludes Android's platform exclusions",
+            AidenRemoteCapability.NEGOTIABLE.toSet() - AidenRemoteCapability.ANDROID_REQUEST_EXCLUSIONS,
+            AidenRemoteCapability.REQUESTABLE.toSet())
     }
 
     @Test
