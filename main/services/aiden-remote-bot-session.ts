@@ -231,6 +231,10 @@ import {
   type BotRoutine,
   type BotRoutineService,
 } from "./scheduled-bot-routines.js";
+import {
+  BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS,
+  BotLiveEventCoalescer,
+} from "./bot-runtime/live-stream-coalescer.js";
 
 const ctx = BACKGROUND_CONTEXT;
 /** The transcript window's own cap, applied on top of what the snapshot budget leaves it. */
@@ -250,6 +254,10 @@ const SNAPSHOT_BUDGET_BYTES = AIDEN_REMOTE_MAX_SSE_FRAME_BYTES - 64 * 1_024;
  */
 const MAX_QUEUED_JSON_BYTES = 256 * 1_024;
 const MAX_PENDING_FRAMES = 256;
+/** Per-subscriber serialized-byte ceiling before disconnecting a stalled stream. */
+export const BOT_SESSION_MAX_PENDING_BYTES = 8 * 1_024 * 1_024;
+/** Producer-side coalescing window for `partial` and `activity` frames (ms). */
+export const BOT_SESSION_COALESCE_WINDOW_MS = BOT_LIVE_DEFAULT_COALESCE_WINDOW_MS;
 /** Bounded SSE replay journal limits for `Last-Event-ID` reconnects (revision 73). */
 export const BOT_SESSION_REPLAY_MAX_FRAMES = 128;
 export const BOT_SESSION_REPLAY_MAX_BYTES = 512 * 1_024;
@@ -470,6 +478,10 @@ export interface AidenRemoteBotSessionServiceOptions {
   };
   now?(): number;
   projectorIdleMs?: number;
+  /** Producer-side coalescing window for `partial` and `activity` frames (ms). Defaults to 40 ms. */
+  coalesceWindowMs?: number;
+  /** Per-subscriber serialized-byte ceiling before disconnecting a stalled stream. Defaults to 8 MiB. */
+  maxPendingBytes?: number;
 }
 
 /** Keep both ends of a folder name, rather than losing it to a tail cut. */
@@ -1246,6 +1258,7 @@ function handoffForAudience(
 
 interface Subscriber extends Audience {
   frames: string[];
+  pendingBytes: number;
   handle?: CursorSseHandle;
   overflowed: boolean;
 }
@@ -1354,6 +1367,11 @@ class BotLiveProjector {
     string,
     { bytes: Buffer; mimeType: AidenRemoteBotSharedImageMimeType } | null
   >();
+  private readonly coalescer: BotLiveEventCoalescer<
+    string | undefined,
+    AidenRemoteBotSessionActivity | null
+  >;
+  private readonly maxPendingBytes: number;
   closed = false;
 
   constructor(
@@ -1382,7 +1400,29 @@ class BotLiveProjector {
       plan: AidenRemoteBotPlan | null;
       pending: boolean;
     }> = async () => ({ plan: null, pending: false }),
+    coalesceWindowMs = BOT_SESSION_COALESCE_WINDOW_MS,
+    maxPendingBytes = BOT_SESSION_MAX_PENDING_BYTES,
   ) {
+    this.maxPendingBytes = maxPendingBytes;
+    this.coalescer = new BotLiveEventCoalescer<
+      string | undefined,
+      AidenRemoteBotSessionActivity | null
+    >({
+      windowMs: coalesceWindowMs,
+      onPartial: (partial) => {
+        if (this.closed || partial === this.partial) return;
+        this.partial = partial;
+        // Always explicit: an empty text clears the partial, so a client never
+        // has to guess whether an appended entry replaced it.
+        this.frame({ type: "partial", payload: { text: partial ?? "" } });
+      },
+      onActivity: (activity) => {
+        if (this.closed) return;
+        if (JSON.stringify(activity) === JSON.stringify(this.activity)) return;
+        this.activity = activity;
+        this.frame({ type: "activity", payload: { activity } });
+      },
+    });
     this.classifier = activityDeps
       ? createQueuedInputClassifier({
           classify: (ids) => activityDeps.classify(ids),
@@ -1624,21 +1664,34 @@ class BotLiveProjector {
 
   /** Renders a frame once per kind of audience and queues it for every subscriber. */
   private broadcast(render: (audience: Audience) => string): void {
-    const rendered = new Map<string, string>();
+    const rendered = new Map<string, { text: string; bytes: number }>();
     for (const subscriber of this.subscribers) {
-      if (subscriber.frames.length >= MAX_PENDING_FRAMES) {
+      if (subscriber.overflowed) {
+        subscriber.handle?.wake();
+        subscriber.handle?.close();
+        continue;
+      }
+      const key = audienceKeyOf(subscriber);
+      let entry = rendered.get(key);
+      if (entry === undefined) {
+        const text = render(subscriber);
+        entry = { text, bytes: Buffer.byteLength(text, "utf8") };
+        rendered.set(key, entry);
+      }
+      const nextCount = subscriber.frames.length + 1;
+      const nextBytes = subscriber.pendingBytes + entry.bytes;
+      if (nextCount > MAX_PENDING_FRAMES || nextBytes > this.maxPendingBytes) {
         // A stalled client is dropped; it reconnects and gets a fresh snapshot.
         subscriber.overflowed = true;
+        subscriber.frames.length = 0;
+        subscriber.pendingBytes = 0;
+        subscriber.handle?.wake();
+        subscriber.handle?.close();
       } else {
-        const key = audienceKeyOf(subscriber);
-        let text = rendered.get(key);
-        if (text === undefined) {
-          text = render(subscriber);
-          rendered.set(key, text);
-        }
-        subscriber.frames.push(text);
+        subscriber.frames.push(entry.text);
+        subscriber.pendingBytes = nextBytes;
+        subscriber.handle?.wake();
       }
-      subscriber.handle?.wake();
     }
   }
 
@@ -1655,6 +1708,9 @@ class BotLiveProjector {
     event: Omit<AidenRemoteBotSessionEvent, "protocolVersion" | "botId" | "epoch" | "seq">,
     legacy?: AidenRemoteBotSessionEntry | "snapshot",
   ): void {
+    if (event.type !== "partial" && event.type !== "activity" && event.type !== "closed") {
+      this.coalescer.flush();
+    }
     this.seq += 1;
     const seq = this.seq;
     const data = {
@@ -1812,6 +1868,7 @@ class BotLiveProjector {
   refresh(): Promise<void> {
     return this.serial(async () => {
       if (this.view) await this.publish(this.view);
+      this.coalescer.flush();
     });
   }
 
@@ -1828,7 +1885,10 @@ class BotLiveProjector {
         this.stopRequested = false;
         this.stopping = false;
       } else this.resumeRequested = true;
-      if (this.view) await this.publish(this.view);
+      if (this.view) {
+        await this.publish(this.view);
+        this.coalescer.flush();
+      }
     });
   }
 
@@ -2123,6 +2183,7 @@ class BotLiveProjector {
       this.entries = next;
       this.previousDigests = nextDigests;
       if (rewritten) {
+        this.coalescer.flush();
         this.partial = partial;
         this.state = state;
         this.question = question;
@@ -2144,11 +2205,11 @@ class BotLiveProjector {
         this.frame({ type: "entry", payload: { entry } });
       }
     }
-    if (partial !== this.partial) {
-      this.partial = partial;
-      // Always explicit: an empty text clears the partial, so a client never
-      // has to guess whether an appended entry replaced it.
-      this.frame({ type: "partial", payload: { text: partial ?? "" } });
+    const currentPartial = this.coalescer.hasPendingPartial
+      ? this.coalescer.pendingPartial
+      : this.partial;
+    if (partial !== currentPartial) {
+      this.coalescer.stagePartial(partial, partial === undefined || partial === "");
     }
     if (JSON.stringify(state) !== JSON.stringify(this.state)) {
       this.state = state;
@@ -2184,9 +2245,11 @@ class BotLiveProjector {
       this.frame({ type: "plan", payload: { plan } });
     }
     // After the state frame, so a phone never sees a phase for a turn that already ended.
-    if (JSON.stringify(activity) !== JSON.stringify(this.activity)) {
-      this.activity = activity;
-      this.frame({ type: "activity", payload: { activity } });
+    const currentActivity = this.coalescer.hasPendingActivity
+      ? this.coalescer.pendingActivity
+      : this.activity;
+    if (JSON.stringify(activity) !== JSON.stringify(currentActivity)) {
+      this.coalescer.stageActivity(activity, activity === null);
     }
     if (JSON.stringify(queued) !== JSON.stringify(this.queued)) {
       this.queued = queued;
@@ -2232,6 +2295,7 @@ class BotLiveProjector {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.idleTimer);
+    this.coalescer.clear();
     this.classifier?.close();
     this.frame({ type: "closed", payload: {} });
     this.clearJournal();
@@ -3670,6 +3734,8 @@ export class AidenRemoteBotSessionService {
             pending: plan?.status === "pending",
           };
         },
+        this.options.coalesceWindowMs ?? BOT_SESSION_COALESCE_WINDOW_MS,
+        this.options.maxPendingBytes ?? BOT_SESSION_MAX_PENDING_BYTES,
       );
       await projector.attach(conversation);
       return projector;
@@ -3896,12 +3962,22 @@ export class AidenRemoteBotSessionService {
             projector.snapshotFrame(audience),
           ])
         : [projector.snapshotFrame(audience)];
-    const subscriber: Subscriber = { frames: initialFrames, overflowed: false, ...audience };
+    const initialBytes = initialFrames.reduce(
+      (total, frame) => total + Buffer.byteLength(frame, "utf8"),
+      0,
+    );
+    const subscriber: Subscriber = {
+      frames: initialFrames,
+      pendingBytes: initialBytes,
+      overflowed: false,
+      ...audience,
+    };
     const unsubscribe = projector.subscribe(subscriber);
     const handle = openCursorSse(response, {
       pull: () => {
         if (subscriber.overflowed) return { abort: true };
         const frames = subscriber.frames.splice(0, subscriber.frames.length);
+        subscriber.pendingBytes = 0;
         const ended = frames.some(
           (frame) =>
             frame.startsWith(`id: ${projector.epoch}:`) && frame.includes("\nevent: closed\n"),
@@ -3909,6 +3985,8 @@ export class AidenRemoteBotSessionService {
         return ended ? { frames, end: true } : { frames };
       },
       onClose: () => {
+        subscriber.frames.length = 0;
+        subscriber.pendingBytes = 0;
         unsubscribe();
         const owned = this.subscriptions.get(deviceId);
         owned?.delete(handle);
