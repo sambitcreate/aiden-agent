@@ -43,14 +43,54 @@ const isTsxImport = (value: string | undefined): boolean =>
   value === "tsx" ||
   (value !== undefined && /[\\/]tsx[\\/]dist[\\/](loader|esm\/index)\.m?js$/.test(value));
 
+const VALUE_FLAGS_UNSAFE_FOR_WORKER = new Set([
+  "-e",
+  "--eval",
+  "-p",
+  "--print",
+  "--input-type",
+  "--test-name-pattern",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-shard",
+  "--test-concurrency",
+  "--test-timeout",
+]);
+
+const STANDALONE_FLAGS_UNSAFE_FOR_WORKER = new Set(["-c", "--check", "--test", "--watch"]);
+
+const isUnsafeWorkerFlagWithValue = (arg: string): boolean =>
+  arg.startsWith("--eval=") ||
+  arg.startsWith("--print=") ||
+  arg.startsWith("--input-type=") ||
+  arg.startsWith("--test-");
+
+/** Strip eval/print/input-type/test flags that Node rejects or misapplies on a file-based Worker. */
+function sanitizeExecArgvForWorker(execArgv: readonly string[]): string[] {
+  const sanitized: string[] = [];
+  for (let index = 0; index < execArgv.length; index++) {
+    const arg = execArgv[index]!;
+    if (VALUE_FLAGS_UNSAFE_FOR_WORKER.has(arg)) {
+      index++;
+      continue;
+    }
+    if (STANDALONE_FLAGS_UNSAFE_FOR_WORKER.has(arg) || isUnsafeWorkerFlagWithValue(arg)) {
+      continue;
+    }
+    sanitized.push(arg);
+  }
+  return sanitized;
+}
+
 /** Preserve parent preloads while adding `--import tsx` only when missing. */
 function withTsx(execArgv: readonly string[]): string[] {
-  const present = execArgv.some(
+  const cleaned = sanitizeExecArgvForWorker(execArgv);
+  const present = cleaned.some(
     (arg, index) =>
-      (arg === "--import" && isTsxImport(execArgv[index + 1])) ||
+      (arg === "--import" && isTsxImport(cleaned[index + 1])) ||
       (arg.startsWith("--import=") && isTsxImport(arg.slice("--import=".length))),
   );
-  return present ? [...execArgv] : [...execArgv, "--import", "tsx"];
+  return present ? cleaned : [...cleaned, "--import", "tsx"];
 }
 
 export function resolveSqlitePreflightWorkerUrl(explicitUrl?: URL): {
@@ -67,14 +107,18 @@ export function resolveSqlitePreflightWorkerUrl(explicitUrl?: URL): {
     };
   }
   const sibling = new URL("./sqlite-preflight-worker.js", import.meta.url);
-  try {
-    if (existsSync(fileURLToPath(sibling))) {
-      return { url: sibling, fromSource: false };
-    }
+  const candidates = [
+    sibling,
     // Bundled CLI split chunks live in `dist/app/chunks/`, one level below `dist/app/`.
-    const parent = new URL("../sqlite-preflight-worker.js", import.meta.url);
-    if (existsSync(fileURLToPath(parent))) {
-      return { url: parent, fromSource: false };
+    new URL("../sqlite-preflight-worker.js", import.meta.url),
+    // CLI test-only entry (`dist/parity-test-api.js`) lives one level above `dist/app/`.
+    new URL("./app/sqlite-preflight-worker.js", import.meta.url),
+  ];
+  try {
+    for (const candidate of candidates) {
+      if (existsSync(fileURLToPath(candidate))) {
+        return { url: candidate, fromSource: false };
+      }
     }
   } catch {
     // Fall back to sibling URL if `fileURLToPath` is unavailable.
@@ -136,14 +180,14 @@ function executePreflightWorker(
 
   return new Promise((resolve) => {
     const { url, fromSource } = resolveSqlitePreflightWorkerUrl(options.workerUrl);
-    const execArgv = options.execArgv ?? (fromSource ? withTsx(process.execArgv) : undefined);
+    const execArgv = options.execArgv ?? (fromSource ? withTsx(process.execArgv) : []);
 
     let worker: Worker;
     try {
       worker = new Worker(url, {
         workerData: { dbPath, maxErrors, busyTimeoutMs },
         resourceLimits: { maxOldGenerationSizeMb: 64 },
-        ...(execArgv ? { execArgv } : {}),
+        execArgv,
       });
     } catch (error) {
       resolve({
