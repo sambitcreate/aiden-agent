@@ -78,9 +78,11 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
   const jobs = new Map<string, { view: DesignJobView; tail: string }>();
   let nextJobId = 1;
   let consentCalls = 0;
-  let consentAnswer: "allow" | "decline" = "allow";
-  let socketReplies: Map<string, { ok: true; sockets: Array<{ address: string; port: number }> }> =
-    new Map();
+  const consentAnswer: "allow" | "decline" = "allow";
+  const socketReplies: Map<
+    string,
+    { ok: true; sockets: Array<{ address: string; port: number }> }
+  > = new Map();
   let runtimeResult: Awaited<ReturnType<DesignBoardServersDeps["resolveRuntime"]>> = {
     ok: true,
     runtime: "app-vite",
@@ -90,8 +92,8 @@ test("never auto-starts, checks pre-card refusals, persists board consent, track
     viteMajor: 8,
     reactMajor: 19,
   };
-  let fpValue = "fp-1";
-  let stoppedJobs: string[] = [];
+  const fpValue = "fp-1";
+  const stoppedJobs: string[] = [];
 
   const detectedApp: DetectedApp = {
     root: ".",
