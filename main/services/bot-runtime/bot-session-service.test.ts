@@ -45,6 +45,7 @@ import {
   type BotSessionServiceDeps,
 } from "./bot-session-service.js";
 import { createBotRuntimeModels } from "./bot-models.js";
+import { createBotRunStalls, stopBotRunForStall } from "./bot-run-watchdog.js";
 import { BOT_SESSION_FILE, botDirectoryName } from "./harness-host.js";
 import { spawnHarnessChild } from "./test-support/child.js";
 import {
@@ -965,7 +966,12 @@ test("a configured model that fails to resolve shows its real error, not 'needs 
   }
 });
 
-function routineExecutor(service: BotSessionRuntime) {
+function routineExecutor(
+  service: BotSessionRuntime,
+  extra: {
+    consumeStall?: (botId: string, submissionId: string) => boolean | Promise<boolean>;
+  } = {},
+) {
   const runs: ScheduledRun[] = [];
   return createBotRoutineExecutor({
     store: {
@@ -981,6 +987,7 @@ function routineExecutor(service: BotSessionRuntime) {
     },
     ports: () => ({
       ...service,
+      ...extra,
       send: (botId, input) =>
         service.send(botId, {
           ...input,
@@ -2274,11 +2281,18 @@ test("stop with preserveQueued aborts a stalled turn, preserves queued follow-up
       whenBusy: "followUp",
     });
 
-    await service.stop("bot:a", {
+    const stoppedResult = await service.stopWithOutcome("bot:a", {
       expectedSubmissionId: stalled.submissionId,
       preserveQueued: true,
     });
+    assert.equal(stoppedResult.outcome, "stopped");
     assert.deepEqual(stopped, ["bot:a"]);
+    assert.ok(
+      stoppedResult.state.kind === "idle" ||
+        (stoppedResult.state.kind === "running" &&
+          stoppedResult.state.submissionId === followUp.submissionId),
+      "a committed stop finishes before the stopped turn or leaves the preserved follow-up running",
+    );
 
     const stalledOutcome = await service.awaitReply(
       "bot:a",
@@ -2300,11 +2314,12 @@ test("stop with preserveQueued aborts a stalled turn, preserves queued follow-up
       requestId: "desk-successor",
     });
     await waitFor(() => hold.executions.length === 2, { what: "successor turn running" });
-    const replayed = await service.stop("bot:a", {
+    const replayed = await service.stopWithOutcome("bot:a", {
       expectedSubmissionId: stalled.submissionId,
       preserveQueued: true,
     });
-    assert.deepEqual(replayed, { kind: "running", submissionId: successor.submissionId });
+    assert.equal(replayed.outcome, "submission_mismatch");
+    assert.deepEqual(replayed.state, { kind: "running", submissionId: successor.submissionId });
     assert.deepEqual(stopped, ["bot:a"]);
 
     assert.deepEqual(
@@ -2363,11 +2378,12 @@ test("stop with preserveQueued leaves a mixed-input turn running without calling
     releaseTool();
     await waitFor(() => secondModelEntered, { what: "mixed-input turn in second model call" });
 
-    const state = await service.stop("bot:a", {
+    const result = await service.stopWithOutcome("bot:a", {
       expectedSubmissionId: first.submissionId,
       preserveQueued: true,
     });
-    assert.equal(state.kind, "running");
+    assert.equal(result.outcome, "mixed_inputs");
+    assert.equal(result.state.kind, "running");
     assert.deepEqual(stopped, [], "mixed-input turn is not aborted and does not fire onStopped");
 
     releaseSecondModel();
@@ -2424,6 +2440,141 @@ test("explicit stop without preserveQueued still withdraws queued follow-ups", a
       new AbortController().signal,
     );
     assert.equal(firstOutcome.kind, "interrupted");
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("preserveQueued requires expectedSubmissionId", async () => {
+  const service = await serviceFor(tempProfile(), createFauxModels([]));
+  try {
+    await assert.rejects(
+      service.stopWithOutcome("bot:a", { preserveQueued: true } as never),
+      /preserveQueued requires expectedSubmissionId\./u,
+    );
+    await assert.rejects(
+      service.stop("bot:a", { preserveQueued: true } as never),
+      /preserveQueued requires expectedSubmissionId\./u,
+    );
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("a preserved follow-up running after a stall stop still leaves the routine stalled mark intact", async () => {
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "stalled" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage("Follow-up answer"),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+      settings: { retry: { enabled: false } },
+    },
+  );
+  try {
+    const stalls = createBotRunStalls();
+    const executor = routineExecutor(service, {
+      consumeStall: (botId, submissionId) => stalls.consume(botId, submissionId),
+    });
+    const task = {
+      id: "stalled-routine",
+      botId: "bot:a",
+      prompt: "Brief me.",
+      enabled: true,
+    } as ScheduledTask;
+    const signal = new AbortController().signal;
+    const running = executor.run(task, {
+      trigger: { kind: "manual", key: "stall" },
+      signal,
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "routine turn running" });
+    const routineSubmission = await service.submissionForRequest(
+      "bot:a",
+      "routine:stalled-routine:manual-stall",
+    );
+    assert.ok(routineSubmission, "routine submission is placed");
+    const followUp = await service.send("bot:a", {
+      text: "Person follow-up",
+      requestId: "desk-follow-up",
+      whenBusy: "followUp",
+    });
+    const stalled = await stopBotRunForStall({
+      botId: "bot:a",
+      submissionId: routineSubmission,
+      stalls,
+      stop: async (expectedSubmissionId) =>
+        (await service.stopWithOutcome("bot:a", { expectedSubmissionId, preserveQueued: true }))
+          .outcome,
+    });
+    assert.equal(stalled, "stopped");
+    assert.deepEqual(
+      await service.awaitReply("bot:a", followUp.submissionId, signal),
+      { kind: "completed", text: "Follow-up answer" },
+      "the queued follow-up runs after the stalled routine turn is stopped",
+    );
+    const run = await running;
+    assert.equal(run.result, "error");
+    assert.deepEqual(run.failure, { kind: "stalled", code: "no_progress" });
+  } finally {
+    await service.shutdown();
+  }
+});
+
+test("a person's Stop that wins the queue clears the stall mark so the routine is not reported stalled", async () => {
+  const hold = countingTool("hold", (_params, signal) => blockingUntilAborted(signal));
+  const service = await serviceFor(
+    tempProfile(),
+    createFauxModels([
+      fauxAssistantMessage([fauxToolCall("hold", { text: "stalled" })], { stopReason: "toolUse" }),
+    ]),
+    {
+      extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
+      settings: { retry: { enabled: false } },
+    },
+  );
+  try {
+    const stalls = createBotRunStalls();
+    const executor = routineExecutor(service, {
+      consumeStall: (botId, submissionId) => stalls.consume(botId, submissionId),
+    });
+    const task = {
+      id: "person-stopped",
+      botId: "bot:a",
+      prompt: "Brief me.",
+      enabled: true,
+    } as ScheduledTask;
+    const signal = new AbortController().signal;
+    const running = executor.run(task, {
+      trigger: { kind: "manual", key: "stop" },
+      signal,
+    });
+    await waitFor(() => hold.executions.length === 1, { what: "routine turn running" });
+    const routineSubmission = await service.submissionForRequest(
+      "bot:a",
+      "routine:person-stopped:manual-stop",
+    );
+    assert.ok(routineSubmission);
+    const personStop = service.stop("bot:a");
+    const stallStop = stopBotRunForStall({
+      botId: "bot:a",
+      submissionId: routineSubmission,
+      stalls,
+      stop: async (expectedSubmissionId) =>
+        (await service.stopWithOutcome("bot:a", { expectedSubmissionId, preserveQueued: true }))
+          .outcome,
+    });
+    assert.deepEqual(await personStop, { kind: "idle" });
+    assert.equal(await stallStop, "skipped");
+    assert.equal(
+      await stalls.consume("bot:a", routineSubmission),
+      false,
+      "the deliberate Stop leaves no stall mark to consume",
+    );
+    const run = await running;
+    assert.notEqual(run.failure?.kind, "stalled", "a deliberate Stop is not reported as a stall");
   } finally {
     await service.shutdown();
   }

@@ -555,6 +555,34 @@ test("a stalled routine records stalled and gets a retry", async () => {
   );
 });
 
+test("a stalled routine fire records stalled and gets a retry outside the recovery path", async () => {
+  const h = harness();
+  const routine = await h.routines.create({
+    botId: "bot-1",
+    name: "Briefing",
+    schedule: { kind: "daily", time: "09:00" },
+    prompt: "Brief me.",
+  });
+  h.replies.push({ kind: "interrupted", settled: true });
+  h.stalled.set("bot-1", "sub-1");
+  const task = await h.store.get(routine.id);
+  assert.ok(task);
+  const at = Date.now() - 1_000;
+  await h.store.updateRuntime(routine.id, { nextRunAt: at });
+  const claimed = await h.store.claimRoutineFire(routine.id, at, at + 86_400_000);
+  const failed = await h.executor.run(claimed, {
+    runId: "live-admission-not-recovered",
+    trigger: { kind: "automatic", fireTime: at },
+    signal: new AbortController().signal,
+  });
+  assert.equal(failed.result, "error");
+  assert.deepEqual(failed.failure, { kind: "stalled", code: "no_progress" });
+  assert.equal(
+    (await h.store.get(routine.id))?.pendingRoutineFires?.filter((entry) => entry.retry).length,
+    1,
+  );
+});
+
 test("a stale stall mark for an earlier submission does not mark a later routine run as stalled", async () => {
   const h = harness();
   const routine = await h.routines.create({

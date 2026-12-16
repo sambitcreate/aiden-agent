@@ -147,7 +147,7 @@ export interface BotRoutineExecutorPorts extends BotRoutinePorts {
   /** The notes this routine kept from earlier runs, rendered; "" when none. */
   routineNotes?(botId: string, taskId: string): Promise<string>;
   /** True once when the stuck-run watchdog stopped this Bot's current run. */
-  consumeStall?(botId: string, submissionId: string): boolean;
+  consumeStall?(botId: string, submissionId: string): boolean | Promise<boolean>;
   /** The Bot's behavior fingerprint now, recorded on the run. */
   fingerprint?(botId: string): Promise<string | undefined>;
   /** The newest turn's claim check: a reply that says a failed step worked. */
@@ -533,7 +533,7 @@ export function createBotRoutineExecutor(dependencies: BotRoutineExecutorDepende
     }
     // The watchdog stopped a run that made no progress: a retryable stall,
     // not the person's Stop.
-    const stalled = ports.consumeStall?.(task.botId, submission.submissionId) === true;
+    const stalled = (await ports.consumeStall?.(task.botId, submission.submissionId)) === true;
     if (outcome.kind !== "completed" && stalled) {
       throw new RoutineFailure("The routine stopped making progress.", {
         kind: "stalled",

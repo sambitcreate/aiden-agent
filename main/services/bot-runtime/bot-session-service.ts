@@ -263,6 +263,22 @@ function defaultMessage(reason: BotSessionErrorReason): string {
 /** Remove's outcome: withdrawn before it ran, already started, or no longer waiting. */
 export type BotWithdrawResult = "withdrawn" | "started" | "gone";
 
+export type BotStopOptions =
+  | { expectedSubmissionId?: string; preserveQueued?: false }
+  | { expectedSubmissionId: string; preserveQueued: true };
+
+export type BotStopOutcome =
+  | "stopped"
+  | "not_running"
+  | "submission_mismatch"
+  | "mixed_inputs"
+  | "uncertain";
+
+export interface BotStopResult {
+  state: BotSessionState;
+  outcome: BotStopOutcome;
+}
+
 export interface BotSessionService {
   canRetryRoutineRequest(botId: string, requestId: string): Promise<boolean>;
   submissionForRequest(botId: string, requestId: string): Promise<string | undefined>;
@@ -282,11 +298,18 @@ export interface BotSessionService {
    * single-input stalled turn while letting queued messages run). A paused
    * (interrupted) turn is left for Resume or Dismiss. When
    * `expectedSubmissionId` is set, a different running submission is spared.
+   * `preserveQueued` requires `expectedSubmissionId` so it can only target the
+   * exact single-input turn it was fenced to, never whichever run is current.
    */
-  stop(
-    botId: string,
-    options?: { expectedSubmissionId?: string; preserveQueued?: boolean },
-  ): Promise<BotSessionState>;
+  stop(botId: string, options?: BotStopOptions): Promise<BotSessionState>;
+  /**
+   * Same as `stop`, with whether this serialized call actually stopped the
+   * target turn. A no-op because the person's Stop won the queue, the expected
+   * submission changed, or a preserved turn had several inputs is distinct
+   * from a committed stop that may immediately leave a preserved follow-up
+   * running under a new submission id.
+   */
+  stopWithOutcome(botId: string, options?: BotStopOptions): Promise<BotStopResult>;
   inspectLinkedWork(botId: string, submissionId: string): Promise<BotLinkedWorkInspection>;
   readLinkedWorkEvidence(
     botId: string,
@@ -979,6 +1002,102 @@ export async function createBotSessionService(
 
   async function lookupRequest(conversation: Conversation, requestId: string) {
     return conversation.commit((tx) => tx.submissionByRequest(conversation.id, requestId), ctx);
+  }
+
+  async function stopWithOutcome(botId: string, options?: BotStopOptions): Promise<BotStopResult> {
+    if (options?.preserveQueued && options.expectedSubmissionId === undefined) {
+      return Promise.reject(new TypeError("preserveQueued requires expectedSubmissionId."));
+    }
+    return serialize(botId, async () => {
+      const before = await currentState(botId);
+      if (before.kind !== "running") return { state: before, outcome: "not_running" };
+      if (
+        options?.expectedSubmissionId !== undefined &&
+        before.submissionId !== options.expectedSubmissionId
+      ) {
+        return { state: before, outcome: "submission_mismatch" };
+      }
+      const { conversation } = await openBot(botId),
+        host = await requireHost().open(botId),
+        live = await host.harness.snapshot(LiveDoc, conversation.id, ctx);
+      if (options?.preserveQueued) {
+        if (!live?.run) return { state: await currentState(botId), outcome: "not_running" };
+        if (live.run.inputs.length !== 1)
+          return { state: await currentState(botId), outcome: "mixed_inputs" };
+        if (String(live.run.inputs[0]) !== options.expectedSubmissionId)
+          return { state: await currentState(botId), outcome: "submission_mismatch" };
+      }
+      const sources = await Promise.all(
+        (live?.run?.inputs ?? []).map(
+          async (id) => (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
+        ),
+      );
+      const requestIds = sources.filter((id): id is string => id !== undefined);
+      if (
+        live?.run &&
+        live.run.inputs.length !== 1 &&
+        (await deps.hasPeerSource?.(botId, requestIds))
+      )
+        throw new BotSessionError(
+          "access_changed",
+          "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
+        );
+      const mayContinue = async () =>
+        !shuttingDown &&
+        !(await pauses.get(botId)) &&
+        !deleted.has(botId) &&
+        !suspending.has(botId);
+      const peer = await deps.onSourceStop?.(botId, requestIds);
+      if (peer) {
+        if (live?.run?.inputs.length !== 1)
+          throw new BotSessionError(
+            "access_changed",
+            "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
+          );
+        const outcome = await stopLinkedBotWork(
+          host.harness,
+          conversation.id,
+          String(live.run.inputs[0]),
+          {
+            intentId: `peer-source-stop:${live.run.taskId}`,
+            mayContinue,
+          },
+        );
+        if (options?.preserveQueued && outcome !== "stopped")
+          return {
+            state: await currentState(botId),
+            outcome:
+              outcome === "mixed_inputs"
+                ? "mixed_inputs"
+                : outcome === "uncertain"
+                  ? "uncertain"
+                  : "not_running",
+          };
+      } else if (options?.preserveQueued) {
+        const run = live!.run!;
+        const outcome = await stopLinkedBotWork(
+          host.harness,
+          conversation.id,
+          String(run.inputs[0]),
+          {
+            intentId: `stall-stop:${run.taskId}`,
+            mayContinue,
+          },
+        );
+        if (outcome !== "stopped")
+          return {
+            state: await currentState(botId),
+            outcome:
+              outcome === "mixed_inputs"
+                ? "mixed_inputs"
+                : outcome === "uncertain"
+                  ? "uncertain"
+                  : "not_running",
+          };
+      } else await conversation.abort(ctx);
+      deps.onStopped?.(botId);
+      return { state: publish(botId, await currentState(botId)), outcome: "stopped" };
+    });
   }
 
   const service: BotSessionRuntime = {
@@ -1756,82 +1875,9 @@ export async function createBotSessionService(
       });
     },
 
-    stop(botId, options) {
-      return serialize(botId, async () => {
-        const before = await currentState(botId);
-        if (before.kind !== "running") return before;
-        if (
-          options?.expectedSubmissionId !== undefined &&
-          before.submissionId !== options.expectedSubmissionId
-        ) {
-          return before;
-        }
-        const { conversation } = await openBot(botId),
-          host = await requireHost().open(botId),
-          live = await host.harness.snapshot(LiveDoc, conversation.id, ctx);
-        if (options?.preserveQueued) {
-          if (
-            live?.run?.inputs.length !== 1 ||
-            (options.expectedSubmissionId !== undefined &&
-              String(live.run.inputs[0]) !== options.expectedSubmissionId)
-          ) {
-            return currentState(botId);
-          }
-        }
-        const sources = await Promise.all(
-          (live?.run?.inputs ?? []).map(
-            async (id) => (await (await host.harness.submission(id, ctx))?.status(ctx))?.requestId,
-          ),
-        );
-        const requestIds = sources.filter((id): id is string => id !== undefined);
-        if (
-          live?.run &&
-          live.run.inputs.length !== 1 &&
-          (await deps.hasPeerSource?.(botId, requestIds))
-        )
-          throw new BotSessionError(
-            "access_changed",
-            "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
-          );
-        const mayContinue = async () =>
-          !shuttingDown &&
-          !(await pauses.get(botId)) &&
-          !deleted.has(botId) &&
-          !suspending.has(botId);
-        const peer = await deps.onSourceStop?.(botId, requestIds);
-        if (peer) {
-          if (live?.run?.inputs.length !== 1)
-            throw new BotSessionError(
-              "access_changed",
-              "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.",
-            );
-          const outcome = await stopLinkedBotWork(
-            host.harness,
-            conversation.id,
-            String(live.run.inputs[0]),
-            {
-              intentId: `peer-source-stop:${live.run.taskId}`,
-              mayContinue,
-            },
-          );
-          if (options?.preserveQueued && outcome !== "stopped") return currentState(botId);
-        } else if (options?.preserveQueued) {
-          const run = live!.run!;
-          const outcome = await stopLinkedBotWork(
-            host.harness,
-            conversation.id,
-            String(run.inputs[0]),
-            {
-              intentId: `stall-stop:${run.taskId}`,
-              mayContinue,
-            },
-          );
-          if (outcome !== "stopped") return currentState(botId);
-        } else await conversation.abort(ctx);
-        deps.onStopped?.(botId);
-        return publish(botId, await currentState(botId));
-      });
-    },
+    stop: (botId, options) => stopWithOutcome(botId, options).then((result) => result.state),
+
+    stopWithOutcome,
 
     async inspectLinkedWork(botId, submissionId) {
       const opened = await openBot(botId);
