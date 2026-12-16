@@ -122,9 +122,9 @@ test("Bot computers appear only on Apple silicon and are found by VM words", () 
     assert.ok(matchesSettingsSearch(destination, term), term);
   }
   assert.equal(parseSettingsSection("botComputers"), "botComputers");
-  // The assistant never offers a page this Mac can't show.
-  assert.equal(assistantSettingsPages(INTEL_MAC).join().includes("Bot computers"), false);
-  assert.equal(assistantSettingsPages(APPLE_SILICON).join().includes("Bot computers"), true);
+  // The assistant never offers a tab this Mac can't show.
+  assert.equal(assistantSettingsPages(INTEL_MAC).join().includes("Computers"), false);
+  assert.equal(assistantSettingsPages(APPLE_SILICON).join().includes("Computers"), true);
 });
 
 test("Hooks appear only where the host can run them", () => {
@@ -380,8 +380,10 @@ test("every sidebar group holds a page", () => {
 
 test("old deep links reach their merged page", () => {
   assert.equal(pageFor("approvals").title, "Approvals");
-  assert.equal(pageFor("bots").title, "Approvals");
-  assert.equal(pageFor("botComputers").title, "Computers & VMs");
+  assert.equal(pageFor("bots").title, "Bots");
+  assert.equal(pageFor("botBubbles").title, "Bots");
+  assert.equal(pageFor("botComputers").title, "Bots");
+  assert.equal(pageFor("computerUse").title, "Computer Use");
   assert.equal(pageFor("tts").title, "Voice & Speech");
   assert.equal(pageFor("remoteAccess").title, "Connections");
 });
@@ -392,18 +394,24 @@ test("links opens Appearance as a spot on the page, not a tab", () => {
   assert.equal(resolveSettingsSection("links", LINUX), "links");
 });
 
-test("Bot messaging is a spot on Approvals, which shows its Approvals tab", () => {
+test("Bots consolidates General, Computers, and the Bot bubbles anchor", () => {
   const page = pageFor("bots");
-  assert.deepEqual(page.tabs, ["approvals", "appControls"]);
-  assert.equal(isSettingsAnchor("bots"), true);
-  assert.equal(isSettingsAnchor("approvals"), false);
-  assert.equal(settingsTabFor(page, "bots"), "approvals");
-  assert.equal(settingsTabFor(page, "appControls"), "appControls");
+  assert.equal(page.id, "bots");
+  assert.deepEqual(page.tabs, ["bots", "botComputers"]);
+  assert.deepEqual(page.anchors, ["botBubbles"]);
+  assert.equal(isSettingsAnchor("botBubbles"), true);
+  assert.equal(isSettingsAnchor("bots"), false);
+  assert.equal(isSettingsAnchor("botComputers"), false);
+  assert.equal(settingsTabFor(page, "botBubbles"), "bots");
+  assert.equal(settingsTabFor(page, "bots"), "bots");
+  assert.equal(settingsTabFor(page, "botComputers"), "botComputers");
+  assert.deepEqual(page.tabs.map(settingsTabLabel), ["General", "Computers"]);
   assert.equal(resolveSettingsSection("bots", LINUX), "bots");
+  assert.equal(resolveSettingsSection("botBubbles", LINUX), "botBubbles");
   // Asking for the spot again scrolls again; a tab carries no scroll request, only a fresh open.
-  assert.equal(typeof settingsLocation("bots").state.aidenSettingsAnchor, "number");
-  assert.equal("aidenSettingsAnchor" in settingsLocation("approvals").state, false);
-  assert.equal(typeof settingsLocation("approvals").state.aidenSettingsOpen, "number");
+  assert.equal(typeof settingsLocation("botBubbles").state.aidenSettingsAnchor, "number");
+  assert.equal("aidenSettingsAnchor" in settingsLocation("bots").state, false);
+  assert.equal(typeof settingsLocation("bots").state.aidenSettingsOpen, "number");
 });
 
 test("Connections names its tabs for what they do", () => {
@@ -414,19 +422,28 @@ test("Connections names its tabs for what they do", () => {
   ]);
 });
 
-test("Computers & VMs follows the host", () => {
-  const page = (capabilities: typeof APPLE_SILICON) =>
+test("Computer Use and Bots follow the host", () => {
+  const computersPage = (capabilities: typeof APPLE_SILICON) =>
     availableSettingsPages(capabilities).find((entry) => entry.id === "computers");
-  assert.deepEqual(page(APPLE_SILICON)?.tabs, ["computerUse", "botComputers"]);
-  assert.equal(page(APPLE_SILICON)?.title, "Computers & VMs");
-  assert.deepEqual(page(INTEL_MAC)?.tabs, ["computerUse"]);
-  assert.equal(page(INTEL_MAC)?.title, "Computer Use");
-  assert.equal(page(LINUX), undefined);
+  assert.deepEqual(computersPage(APPLE_SILICON)?.tabs, ["computerUse"]);
+  assert.equal(computersPage(APPLE_SILICON)?.title, "Computer Use");
+  assert.deepEqual(computersPage(INTEL_MAC)?.tabs, ["computerUse"]);
+  assert.equal(computersPage(INTEL_MAC)?.title, "Computer Use");
+  assert.equal(computersPage(LINUX), undefined);
+
+  const botsPage = (capabilities: typeof APPLE_SILICON) =>
+    availableSettingsPages(capabilities).find((entry) => entry.id === "bots");
+  assert.deepEqual(botsPage(APPLE_SILICON)?.tabs, ["bots", "botComputers"]);
+  assert.equal(botsPage(APPLE_SILICON)?.title, "Bots");
+  assert.deepEqual(botsPage(INTEL_MAC)?.tabs, ["bots"]);
+  assert.equal(botsPage(INTEL_MAC)?.title, "Bots");
+  assert.deepEqual(botsPage(LINUX)?.tabs, ["bots"]);
+  assert.equal(botsPage(LINUX)?.title, "Bots");
 });
 
 test("a section this host can't show opens the next tab on its page, then Providers", () => {
-  assert.equal(resolveSettingsSection("botComputers", INTEL_MAC), "computerUse");
-  assert.equal(resolveSettingsSection("botComputers", LINUX), "providers");
+  assert.equal(resolveSettingsSection("botComputers", INTEL_MAC), "bots");
+  assert.equal(resolveSettingsSection("botComputers", LINUX), "bots");
   assert.equal(resolveSettingsSection("computerUse", LINUX), "providers");
   assert.equal(resolveSettingsSection("simulator", LINUX), "providers");
   assert.equal(resolveSettingsSection(undefined, APPLE_SILICON), "providers");
@@ -435,13 +452,15 @@ test("a section this host can't show opens the next tab on its page, then Provid
 
 test("the assistant names pages as people see them, and none this host hides", () => {
   const pages = assistantSettingsPages(APPLE_SILICON);
-  assert.ok(pages.includes("Approvals (Approvals, Controls in chat, Bot messaging)"));
+  assert.ok(pages.includes("Approvals (Approvals, Controls in chat)"));
+  assert.ok(pages.includes("Bots (General, Computers, Bot bubbles)"));
   assert.ok(
     pages.includes("Connections (Control this device, Control other devices, Apps using Aiden)"),
   );
   assert.ok(pages.includes("Appearance (Links)"));
   assert.ok(pages.includes("Memory"));
   assert.ok(assistantSettingsPages(INTEL_MAC).includes("Computer Use"));
+  assert.ok(assistantSettingsPages(INTEL_MAC).includes("Bots (Bot bubbles)"));
   assert.equal(assistantSettingsPages(LINUX).join().includes("Computer"), false);
 });
 
@@ -465,7 +484,7 @@ function searchSidebar(search: string, capabilities = APPLE_SILICON) {
 test("sidebar search opens the tab that matched", () => {
   assert.deepEqual(searchSidebar("read aloud"), [{ page: "voiceSpeech", target: "tts" }]);
   assert.deepEqual(searchSidebar("stop asking me"), [{ page: "approvals", target: "approvals" }]);
-  assert.deepEqual(searchSidebar("message each other"), [{ page: "approvals", target: "bots" }]);
+  assert.deepEqual(searchSidebar("message each other"), [{ page: "bots", target: "bots" }]);
   assert.ok(searchSidebar("chat controls").some((row) => row.target === "appControls"));
   assert.ok(searchSidebar("multiple computers").some((row) => row.target === "peerHosts"));
 });
@@ -505,23 +524,35 @@ test("sleep words find the keep-awake row on Scheduled tasks", () => {
   }
 });
 
-test("Bots → Bubbles is its own page under Autonomy & Devices, found by bubble words, and only where Bots run", () => {
-  const page = availableSettingsPages(LINUX).find((entry) => entry.id === "botBubbles");
+test("Bots is one page under Autonomy & Devices, found by bubble/messaging words, and hidden when capabilities.bots is false", () => {
+  const page = availableSettingsPages(LINUX).find((entry) => entry.id === "bots");
   assert.equal(page?.title, "Bots");
   assert.equal(page?.group, "Autonomy & Devices");
-  assert.deepEqual(page?.tabs, ["botBubbles"]);
+  assert.deepEqual(page?.tabs, ["bots"]);
+  assert.deepEqual(page?.anchors, ["botBubbles"]);
   for (const term of ["bubbles", "chat heads", "float over apps"]) {
-    assert.deepEqual(
-      searchSidebar(term, LINUX),
-      [{ page: "botBubbles", target: "botBubbles" }],
-      term,
-    );
+    assert.deepEqual(searchSidebar(term, LINUX), [{ page: "bots", target: "botBubbles" }], term);
   }
   assert.equal(parseSettingsSection("botBubbles"), "botBubbles");
-  const noBots = { ...LINUX, bots: false };
+  assert.deepEqual(searchSidebar("bot messaging"), [{ page: "bots", target: "bots" }]);
+  assert.deepEqual(searchSidebar("bot bubbles"), [{ page: "bots", target: "botBubbles" }]);
+  assert.ok(
+    searchSidebar("bot computers").some(
+      (row) => row.page === "bots" && row.target === "botComputers",
+    ),
+  );
+  const noBots = { ...APPLE_SILICON, bots: false };
   assert.equal(
-    availableSettingsPages(noBots).some((entry) => entry.id === "botBubbles"),
+    availableSettingsPages(noBots).some((entry) => entry.id === "bots"),
     false,
   );
-  assert.equal(resolveSettingsSection("botBubbles", noBots), "providers");
+  for (const id of ["bots", "botBubbles", "botComputers"] as const) {
+    assert.equal(
+      availableSettingsDestinations(noBots).some((entry) => entry.id === id),
+      false,
+      id,
+    );
+    assert.equal(resolveSettingsSection(id, noBots), "providers", id);
+  }
+  assert.equal(assistantSettingsPages(noBots).join().includes("Bot"), false);
 });
