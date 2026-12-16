@@ -89,6 +89,7 @@ import { parseWebFetchSettings } from "../../renderer/shared/web-fetch-settings.
 import { parseTtsSettingsDocument } from "./tts/settings.js";
 import { isUsageLimitWaitHours } from "../../renderer/shared/usage-limits.js";
 import { parseSpendingLimitsSettings } from "../../renderer/shared/spending.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 /** A provider minus the caches that model discovery refills. */
 export type PortableProvider = Omit<StoredProvider, "models" | "modelMetadata">;
@@ -1227,7 +1228,7 @@ you.
 | --- | --- |
 | \`providers\` | Custom provider connections: \`id\`, \`kind\`, \`label\`, \`baseUrl\`, \`needsKey\`, \`defaultModel\`, \`deployment\`. |
 | \`providerIdAliases\` | Append-only record of provider IDs Aiden has renamed. Leave it alone unless you know why it exists. |
-| \`mcpServers\` | MCP server definitions. Environment and header values, and a custom server's OAuth client secret, are not stored here: each keeps an \`aiden-secret:v1:…\` marker and the value lives in the keychain. A value typed here by hand is moved to encrypted storage when Aiden ingests the file, even while launch is pending. If secure storage is unavailable, the local connector stays blocked. Local commands added by hand run only after explicit review and approval in Settings → Connectors. |
+| \`mcpServers\` | MCP server definitions. Environment and header values, and a custom server's OAuth client secret, are not stored here: each keeps an \`aiden-secret:v1:…\` marker and the value lives in the keychain. A value typed here by hand is moved to encrypted storage when Aiden ingests the file, even while launch is pending. If secure storage is unavailable, the local connector stays blocked. Local commands added by hand run only after explicit review and approval in ${settingsPathLabel("mcp")}. |
 | \`skills\` | Inline skills: \`name\`, \`description\`, \`instructions\`, \`enabled\`. |
 | \`agentSlider\` | The Agent Slider: \`version\` (1), \`stops\` (3 to 7, left to right, each with an \`id\`, a \`label\` of up to 24 characters, an optional \`providerId\` and \`model\` given together, and an optional \`thinkingLevel\`) and \`homeStopId\`. A stop with no model reads as "Choose a model". If the slider is malformed it is ignored until you fix it or change it in the app. |
 

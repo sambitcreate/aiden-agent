@@ -31,6 +31,7 @@ import {
   configureAppUpdater,
   shouldEnableAppUpdates,
 } from "./app-updater-core.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 const INITIAL_CHECK_DELAY_MS = 15_000;
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
@@ -453,7 +454,7 @@ export class AppUpdateService {
         message: downloadFailed
           ? "Aiden Agent couldn’t finish downloading the update."
           : "Aiden Agent couldn’t reach its update feed.",
-        detail: "Check your internet connection and try again from Settings → About.",
+        detail: `Check your internet connection and try again from ${settingsPathLabel("about")}.`,
         buttons: ["OK"],
         defaultId: 0,
         noLink: true,

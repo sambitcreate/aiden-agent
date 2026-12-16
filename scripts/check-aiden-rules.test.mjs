@@ -558,3 +558,36 @@ test("design mode sources skip only the unification rules; older rules and other
     "renderer/designer/panel.tsx:3 literal-motion",
   ]);
 });
+
+test("stale-settings-path reports hardcoded Settings → strings in main and renderer, ignoring System Settings →, comments, tests, fixtures, and settings-section.ts", () => {
+  const problems = check({
+    "renderer/lib/provider-copy.ts": [
+      'export const A = "Open Settings → Providers to connect.";',
+      "export const B = `Enable it in Settings → Connectors.`;",
+      'export const MAC = "Open System Settings → Privacy & Security → Microphone.";',
+      "// Old note: Settings → Providers",
+    ].join("\n"),
+    "renderer/components/notice.tsx": [
+      "export const N = () => (",
+      "  <div>",
+      "    <p>Change this in Settings → Providers.</p>",
+      "    <p>Allow access in System Settings → Privacy &amp; Security.</p>",
+      "  </div>",
+      ");",
+    ].join("\n"),
+    "main/services/prompt.ts": [
+      'export const MSG = "Configure it in Settings → Connectors.";',
+      'export const SYS = "Enable Login Items in System Settings → General.";',
+      "/* Comment: Settings → Hooks */",
+    ].join("\n"),
+    "renderer/shared/settings-section.ts": 'export const LABEL = "Settings → Providers";',
+    "renderer/lib/provider-copy.test.ts": 'const expected = "Settings → Providers";',
+    "main/services/fixtures/sample.ts": 'export const sample = "Settings → Connectors";',
+  });
+  assert.deepEqual(summary(problems), [
+    "main/services/prompt.ts:1 stale-settings-path",
+    "renderer/components/notice.tsx:3 stale-settings-path",
+    "renderer/lib/provider-copy.ts:1 stale-settings-path",
+    "renderer/lib/provider-copy.ts:2 stale-settings-path",
+  ]);
+});

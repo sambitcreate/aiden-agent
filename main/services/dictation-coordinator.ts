@@ -23,6 +23,7 @@ import {
   type DictationHistoryRecord,
   type ParsedDictationCapture,
 } from "./dictation-history-core.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export type DictationStage = "idle" | "starting" | "recording" | "transcribing" | "delivering";
 
@@ -98,8 +99,7 @@ export interface DictationTiming {
   outcome: PasteOutcome;
 }
 
-export const VOICE_CHECK_FAILED_MESSAGE =
-  "Aiden couldn't check your voice setup. Open Settings → Voice & Speech and try again.";
+export const VOICE_CHECK_FAILED_MESSAGE = `Aiden couldn't check your voice setup. Open ${settingsPathLabel("voice")} and try again.`;
 
 const RESULT_HIDE_DELAY_MS = 1_200;
 // The pill window cannot take focus, so an error is readable only while it is

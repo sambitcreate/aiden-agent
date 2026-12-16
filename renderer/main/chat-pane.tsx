@@ -441,10 +441,10 @@ import {
   type AcpHarnessBlockedSurface,
 } from "../shared/acp-harness";
 import { useChatFind } from "../components/chat-find-bar";
+import { settingsPathLabel } from "../lib/settings-section";
 
 const ANTHROPIC_PROVIDER_ID = "anthropic";
-const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE =
-  "Visual artifact staging is unavailable. Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.";
+const VISUAL_ARTIFACT_STAGING_UNAVAILABLE_MESSAGE = `Visual artifact staging is unavailable. Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
 
 const NO_APPROVALS: ApprovalPrompt[] = [];
 // AGENTS.md size notices are shown once per chat until the file changes.
@@ -809,19 +809,19 @@ export function ChatPane({ chatId }: { chatId: string }) {
     if (providers.isLoading) return "Loading chat models…";
     if (!selectedProvider) {
       return providerId === OPENAI_CODEX_PROVIDER_ID
-        ? "Sign in with ChatGPT in Settings → Providers to use Codex."
-        : "Choose a chat model, or add one in Settings → Providers.";
+        ? `Sign in with ChatGPT in ${settingsPathLabel("providers")} to use Codex.`
+        : `Choose a chat model, or add one in ${settingsPathLabel("providers")}.`;
     }
     const agentReason = acpHarnessReadinessMessage(selectedProvider, agentBlockedSurface);
     if (agentReason) return agentReason;
     if (selectedProvider.needsKey && !selectedProvider.hasKey) {
       if (selectedProvider.id === OPENAI_CODEX_PROVIDER_ID) {
-        return "Sign in with ChatGPT in Settings → Providers to use Codex.";
+        return `Sign in with ChatGPT in ${settingsPathLabel("providers")} to use Codex.`;
       }
-      return `${selectedProvider.label} needs an API key. Add one in Settings → Providers.`;
+      return `${selectedProvider.label} needs an API key. Add one in ${settingsPathLabel("providers")}.`;
     }
     if (selectedProvider.models.length === 0) {
-      return `${selectedProvider.label} has no chat models. In Settings → Providers, discover models, then save.`;
+      return `${selectedProvider.label} has no chat models. In ${settingsPathLabel("providers")}, discover models, then save.`;
     }
     if (!model || !selectedProvider.models.includes(model))
       return `Choose a model from ${selectedProvider.label}.`;
@@ -830,7 +830,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
       settings.data !== undefined &&
       isModelHidden(settings.data.hiddenModelsByProvider, providerId, model)
     ) {
-      return "This model is hidden from new chats. Show a model in Settings → Providers before sending.";
+      return `This model is hidden from new chats. Show a model in ${settingsPathLabel("providers")} before sending.`;
     }
     return undefined;
   }, [
@@ -5360,7 +5360,7 @@ export function ChatPane({ chatId }: { chatId: string }) {
                     documentAppendReconciliationRequired
                       ? "Reload Aiden before copying this chat."
                       : imageArtifactRecoveryUnavailable
-                        ? "Open Settings → About → Diagnostics and choose Reveal to locate the image staging file that needs repair."
+                        ? `Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the image staging file that needs repair.`
                         : imageArtifactRecoveryPending
                           ? "Delete this chat to discard the unrecovered visual artifact before copying."
                           : undefined

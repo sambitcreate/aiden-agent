@@ -19,6 +19,7 @@ import yauzl from "yauzl";
 
 import { AcpHarnessError, abortError, errorMessage } from "./errors.js";
 import type { AcpPlatformAsset, AcpPlatformKey, AcpRelease } from "./harness.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 const FREE_SPACE_MARGIN = 256 * 1024 * 1024;
 const COMPLETE_MARKER = ".install-complete.json";
@@ -198,8 +199,8 @@ export class AcpRuntimeInstaller {
       throw new AcpHarnessError(
         "install",
         this.active && !this.removing
-          ? "This version of Aiden needs a newer runtime. Update it in Settings → Providers."
-          : "The runtime is not installed. Install it in Settings → Providers.",
+          ? `This version of Aiden needs a newer runtime. Update it in ${settingsPathLabel("providers")}.`
+          : `The runtime is not installed. Install it in ${settingsPathLabel("providers")}.`,
       );
     }
     this.leases += 1;

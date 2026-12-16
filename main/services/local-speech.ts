@@ -37,8 +37,7 @@ import { LocalSpeechWorkerHost, type SpeechWorkerTarget } from "./local-speech-w
 import type { LocalSpeechState } from "../../renderer/shared/local-speech-state.js";
 import { LocalSpeechModelState } from "./local-speech-model-state.js";
 
-const MODEL_MISSING_MESSAGE =
-  "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.";
+const MODEL_MISSING_MESSAGE = `The selected voice model isn't downloaded. Download it in ${settingsPathLabel("voice")}.`;
 
 const lane = new LocalSpeechLane();
 const stateListeners = new Set<(state: LocalSpeechState) => void>();
@@ -493,4 +492,5 @@ export function disposeLocalSpeech(): void {
 }
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 registerLoadedSubsystem("localSpeech", { disposeLocalSpeech });

@@ -49,7 +49,7 @@ import {
   useBotCapabilityCatalog,
   useBotModelThinkingLevels,
 } from "../../lib/queries-bots";
-import { settingsLocation } from "../../lib/settings-section";
+import { settingsLocation, settingsPathLabel } from "../../lib/settings-section";
 import { rebaseBotEditorAccessDraft } from "../../shared/bot-editor-save";
 import {
   BOT_THINKING_LEVEL_LABELS,
@@ -190,7 +190,7 @@ function ModelSection({
       <FieldSet title="Model">
         <Field
           label="No AI model yet"
-          description="Add one in Settings → Providers so this Bot can reply."
+          description={`Add one in ${settingsPathLabel("providers")} so this Bot can reply.`}
         >
           <Button size="small" variant="filled" onClick={onSetUpModel}>
             Set up
@@ -250,7 +250,7 @@ function ModelSection({
         ) : (
           <Field
             label="Model for photos"
-            description={`${primary.model.label} reads text only, and no model that reads images is set up. Add one in Settings → Providers.`}
+            description={`${primary.model.label} reads text only, and no model that reads images is set up. Add one in ${settingsPathLabel("providers")}.`}
           />
         )
       ) : null}
@@ -747,7 +747,7 @@ function PermissionsSection({ bot }: { bot: BotDefinition }) {
         description={
           messagingAllowed
             ? `${bot.name} and other Bots can ask each other for help.`
-            : "Bot messaging is off for every Bot in Settings → Bots."
+            : `Bot messaging is off for every Bot in ${settingsPathLabel("bots")}.`
         }
       >
         <Switch

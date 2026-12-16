@@ -24,6 +24,7 @@ import type {
   BotAllowListRelease,
 } from "./bot-extension.js";
 import type { BotAllowListPort } from "./bot-tool-assembly.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export interface BotFolderApprovalReceipt {
   botId: string;
@@ -239,7 +240,7 @@ export function createBotAllowList(deps: BotAllowListDeps): BotAllowList {
           botAlwaysAllowLabel(clean((await deps.botName(botId)) ?? "this Bot", "this Bot")),
           "Always allow",
         ),
-        place: "add a rule in Settings → Approvals",
+        place: `add a rule in ${settingsPathLabel("approvals")}`,
       });
       const hint =
         !savedDecision &&

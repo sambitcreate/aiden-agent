@@ -129,6 +129,7 @@ import {
   botComputerWorkspaceDirName,
   isAidenVmName,
 } from "./vm-names.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export interface BotComputerSecrets {
   /** The stored value, or null when there is none. Throws when the store can't be read. */
@@ -2974,7 +2975,7 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
         if (!ready(postWaitState)) {
           throw new BotComputerError(
             "not_set_up",
-            "Bot computers now run Linux. Set up Bot computers in Settings → Bots → Computers to continue.",
+            `Bot computers now run Linux. Set up Bot computers in ${settingsPathLabel("botComputers")} to continue.`,
           );
         }
         if (setupTask)
@@ -2998,7 +2999,7 @@ export function createBotComputerHost(deps: BotComputerHostDependencies): BotCom
           if (!ready(latest)) {
             throw new BotComputerError(
               "not_set_up",
-              "Bot computers now run Linux. Set up Bot computers in Settings → Bots → Computers to continue.",
+              `Bot computers now run Linux. Set up Bot computers in ${settingsPathLabel("botComputers")} to continue.`,
             );
           }
           const assigned = assignedBotsInState(latest, computerId);

@@ -9,15 +9,16 @@ import {
 import { loadGenerativeUiHostLibraries } from "./generative-ui-host-libraries.js";
 import { registerGenerativeUiPreviewDocument } from "./generative-ui-protocol.js";
 import { isHtmlArtifactMediaId } from "../../renderer/shared/generative-ui.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export async function unresolvedGuiArtifactMessage(chatId: string): Promise<string | undefined> {
   const image = displayImageArtifactStore.availability();
   const html = generativeUiArtifactStore.availability();
   if (!image.available) {
-    return `${image.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`;
+    return `${image.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
   }
   if (!html.available) {
-    return `${html.reason} Open Settings → About → Diagnostics and choose Reveal to locate the staging file that needs repair.`;
+    return `${html.reason} Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate the staging file that needs repair.`;
   }
   const { chatStore } = await import("./chat-store.js");
   const chat = await chatStore.get(chatId);
@@ -38,7 +39,7 @@ export function artifactRecoveryMessage(unresolved: string, recoveredMessage: st
   if (unresolved.includes("could not be recovered")) return recoveredMessage;
   return unresolved.replace(
     "Open Aiden's developer log to locate",
-    "Open Settings → About → Diagnostics and choose Reveal to locate",
+    `Open ${settingsPathLabel("about", "Diagnostics")} and choose Reveal to locate`,
   );
 }
 

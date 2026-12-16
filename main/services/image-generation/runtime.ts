@@ -62,6 +62,7 @@ import {
   type ImageGenerationSettings,
   type ImageGenerationSettingsStore,
 } from "./settings-store.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 /** A repeat Fetch latest models for the same provider within this window reuses the last result. */
 const IMAGE_CATALOG_FETCH_COOLDOWN_MS = 5_000;
@@ -415,8 +416,7 @@ export class ImageGenerationRuntime {
             model: model.id,
             output: [],
             stopReason: "error",
-            errorMessage:
-              "This image model is turned off or unavailable in Settings → Image Generation.",
+            errorMessage: `This image model is turned off or unavailable in ${settingsPathLabel("imageGeneration")}.`,
             timestamp: Date.now(),
           };
         }

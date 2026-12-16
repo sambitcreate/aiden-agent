@@ -63,6 +63,7 @@ import {
 import type { AcpSessionStore } from "./session-store.js";
 import { usageFromPrompt } from "./usage.js";
 import { shouldReportToolUpdate } from "./tool-updates.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 export interface AcpLaunchedProcess {
   process: AcpProcess;
@@ -1268,7 +1269,7 @@ export class AcpHarnessRuntime {
   private signInError(): AcpHarnessError {
     return new AcpHarnessError(
       "auth",
-      `Your ${this.definition.label} sign-in expired. Sign in again in Settings → Providers.`,
+      `Your ${this.definition.label} sign-in expired. Sign in again in ${settingsPathLabel("providers")}.`,
     );
   }
 

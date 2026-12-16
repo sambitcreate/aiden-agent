@@ -72,6 +72,7 @@ import {
   subscribeWorkspaceSettingsOpen,
   type OpenWorkspaceSettingsRequest,
 } from "../lib/workspace-settings-dialog-state";
+import { settingsPathLabel } from "../lib/settings-section";
 
 export { openWorkspaceSettings };
 
@@ -339,7 +340,9 @@ export function WorkspaceApprovalFields({
     <>
       <Field
         label="Approvals"
-        description={policy.customized ? help : `Follows Settings → Approvals. ${help}`}
+        description={
+          policy.customized ? help : `Follows ${settingsPathLabel("approvals")}. ${help}`
+        }
       >
         <Select
           value={choice}
@@ -779,7 +782,7 @@ function ConnectorsTab({ workspace, onClose }: { workspace: Workspace; onClose: 
         </Text>
       ) : all.length === 0 ? (
         <Callout>
-          <Text variant="small">No connectors yet. Add one in Settings → Connectors.</Text>
+          <Text variant="small">No connectors yet. Add one in {settingsPathLabel("mcp")}.</Text>
           <div>
             <Button variant="filled" size="small" onClick={openConnectorSettings}>
               Open Connectors

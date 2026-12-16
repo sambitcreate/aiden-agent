@@ -40,6 +40,7 @@ import { isComposioServiceServer } from "../composio-service-tool.js";
 import { createComposioSourceInspection } from "./composio-source-inspection.js";
 import { createComposioInspectionAccess } from "./composio-inspection-access.js";
 import { saveComposioWatchInspection } from "./composio-inspection-file.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 const unavailable = (message: string): never => {
   throw new BotConnectorWatchError("unavailable", message);
@@ -55,12 +56,14 @@ export async function trustedServer(serverId: string): Promise<McpServer> {
     server.presetId !== "imcp" ||
     server.authProvider
   )
-    return unavailable("This connector changed or is off. Review it in Settings → Connectors.");
+    return unavailable(
+      `This connector changed or is off. Review it in ${settingsPathLabel("mcp")}.`,
+    );
   try {
     assertMcpPresetServer(server);
   } catch {
     return unavailable(
-      "This connector launch configuration changed. Restore the trusted iMCP preset in Settings → Connectors.",
+      `This connector launch configuration changed. Restore the trusted iMCP preset in ${settingsPathLabel("mcp")}.`,
     );
   }
   const preset = getMcpPreset("imcp");
@@ -69,11 +72,11 @@ export async function trustedServer(serverId: string): Promise<McpServer> {
   const status = await mcpMacAppStatus(preset);
   if (!status.installed || !status.open || status.command !== server.command)
     return unavailable(
-      "Open the trusted iMCP app and finish existing Mail access in Settings → Connectors, then try again.",
+      `Open the trusted iMCP app and finish existing Mail access in ${settingsPathLabel("mcp")}, then try again.`,
     );
   if (!mcpManager.hasExistingConnector(server.id))
     return unavailable(
-      "Connect iMCP in Settings → Connectors first. Watches never open a new approval session.",
+      `Connect iMCP in ${settingsPathLabel("mcp")} first. Watches never open a new approval session.`,
     );
   return server;
 }
@@ -91,7 +94,7 @@ const composioAccess = createComposioInspectionAccess({
 export async function trustedComposioServer(serverId: string): Promise<McpServer> {
   const server = (await configStore.listMcpServers()).find((row) => row.id === serverId);
   if (!server || !server.enabled || !mcpServerOffersTools(server) || server.hiddenTools?.length)
-    return unavailable("Review the saved Composio connection in Settings → Connectors.");
+    return unavailable(`Review the saved Composio connection in ${settingsPathLabel("mcp")}.`);
   try {
     if (!isComposioServiceServer(server))
       return unavailable("Restore the trusted Composio preset.");
@@ -304,7 +307,7 @@ export function productionConnectorWatchService(
           unavailableReasons.push(
             error instanceof BotConnectorWatchError
               ? error.message
-              : "Mail sources are unavailable. Finish existing access in Settings → Connectors.",
+              : `Mail sources are unavailable. Finish existing access in ${settingsPathLabel("mcp")}.`,
           );
         }
         await assertActive();
@@ -323,12 +326,12 @@ export function productionConnectorWatchService(
           unavailableReasons.push(
             error instanceof BotConnectorWatchError
               ? error.message
-              : "Composio sources are unavailable. Review its existing setup in Settings → Connectors.",
+              : `Composio sources are unavailable. Review its existing setup in ${settingsPathLabel("mcp")}.`,
           );
         }
       }
       if (!servers.length && !composioServers.length)
-        unavailableReasons.push("Connect and allow an app in Settings → Connectors first.");
+        unavailableReasons.push(`Connect and allow an app in ${settingsPathLabel("mcp")} first.`);
       if (!calendar.available())
         unavailableReasons.push(
           "Calendar watches await verified Composio account routing, schemas and read-response acceptance.",

@@ -235,7 +235,7 @@ const workspace = (fields: Partial<Workspace> = {}): Workspace => ({
 test("a workspace follows the global mode until customized", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" });
   await screen.findByText(
-    /^Follows Settings → Approvals\. Runs commands on your Mac, changes files/u,
+    /^Follows Settings → Approvals & Automation → Approvals\. Runs commands on your Mac, changes files/u,
   );
   assert.match(
     screen.getByRole("combobox", { name: "Approvals in this workspace" }).textContent ?? "",
@@ -246,7 +246,7 @@ test("a workspace follows the global mode until customized", async () => {
 test("on Linux a workspace on Never ask names the computer it runs commands on", async () => {
   mountWorkspace(workspace(), { approvalMode: "never" }, "linux");
   await screen.findByText(
-    /^Follows Settings → Approvals\. Runs commands on your computer, changes files/u,
+    /^Follows Settings → Approvals & Automation → Approvals\. Runs commands on your computer, changes files/u,
   );
 });
 

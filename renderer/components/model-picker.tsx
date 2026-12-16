@@ -26,6 +26,7 @@ import {
   useExternalModelDetails,
   useRecordRecentModel,
 } from "./model-list-panel";
+import { settingsPathLabel } from "../lib/settings-section";
 
 interface ModelPickerProps {
   providers: Provider[];
@@ -103,8 +104,7 @@ export function ModelPicker({
     : undefined;
   const hasUnavailableSelection = Boolean(selectedValue && !selected);
   const hasModels = entries.length > 0;
-  const unavailableMessage =
-    "No chat models are available. Open Settings → Providers to discover models for a connection.";
+  const unavailableMessage = `No chat models are available. Open ${settingsPathLabel("providers")} to discover models for a connection.`;
 
   const closePicker = React.useCallback(() => {
     setOpen(false);

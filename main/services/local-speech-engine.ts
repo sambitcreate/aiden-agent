@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import type { SpeechModelSpec } from "./local-speech-catalog.js";
 import { fixedChunks, planSegments, type SampleRange } from "./local-speech-vad.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 const require = createRequire(import.meta.url);
 const SAMPLE_RATE = 16_000;
@@ -19,7 +20,9 @@ const VAD_WINDOW = 512;
 export class ModelMissingError extends Error {
   override name = "ModelMissingError";
   constructor() {
-    super("The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.");
+    super(
+      `The selected voice model isn't downloaded. Download it in ${settingsPathLabel("voice")}.`,
+    );
   }
 }
 

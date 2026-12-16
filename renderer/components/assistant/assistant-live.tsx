@@ -28,6 +28,7 @@ import {
 } from "../ui";
 import { AidenLiveMark, type AidenLiveMarkState } from "./aiden-live-mark";
 import type { AssistantLiveCaption, AssistantLiveController } from "./use-assistant-live";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 const STATE_LABEL: Record<AssistantLiveController["state"], string> = {
   idle: "Ready",
@@ -169,7 +170,7 @@ export function AssistantLiveSetupDialog({
         <ReadinessRow
           icon={<Mic className="size-4" />}
           title="Microphone"
-          detail={`${live.microphonePermissionDetail} Choose input and output devices in Settings → Voice & Speech → Aiden Live.`}
+          detail={`${live.microphonePermissionDetail} Choose input and output devices in ${settingsPathLabel("geminiLive")}.`}
           ready={live.microphonePermission === "granted"}
           action="Allow"
           onAction={() => void live.requestMicrophonePermission()}

@@ -17,6 +17,7 @@ import {
 import type { AppSettings } from "./types.js";
 import { isModelHidden } from "../../renderer/shared/model-visibility.js";
 import { isNonChatModel } from "../../renderer/shared/model-eligibility.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 
 export interface AppControlContext {
   actor: string;
@@ -160,7 +161,7 @@ const GROUPS: Record<
       [
         "appearance.theme",
         "Color theme",
-        "Theme colors for light and dark. Custom colors are edited in Settings → Appearance.",
+        `Theme colors for light and dark. Custom colors are edited in ${settingsPathLabel("appearance")}.`,
       ],
       [
         "appearance.chatWidth",
@@ -309,7 +310,9 @@ export class AppControlsService {
         operation.control === "models.newChat" &&
         !state.newChatModels?.selectable.has(String(operation.value))
       )
-        throw new Error("That model is not available for new chats. Check Settings → Providers.");
+        throw new Error(
+          `That model is not available for new chats. Check ${settingsPathLabel("providers")}.`,
+        );
       // Picking a preset replaces custom colors, which cannot be undone from chat.
       if (
         operation.control === "appearance.theme" &&

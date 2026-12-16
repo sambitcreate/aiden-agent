@@ -43,6 +43,7 @@ import {
   connectorSourceLabels,
   connectorTextIsWellFormed,
 } from "./connector-text.js";
+import { settingsPathLabel } from "../../../renderer/shared/settings-section.js";
 
 const DAY = 86_400_000;
 // Keep accepted configurations below Remote's standard 1 MiB response limit,
@@ -1057,7 +1058,7 @@ export function createBotConnectorWatchService(ports: BotConnectorWatchServicePo
           error:
             error instanceof BotConnectorWatchError
               ? boundedConnectorText(error.message, 200)
-              : "The connector could not be read. Check its existing access in Settings → Connectors.",
+              : `The connector could not be read. Check its existing access in ${settingsPathLabel("mcp")}.`,
           pause: error instanceof BotConnectorWatchError,
         };
       }
@@ -1068,7 +1069,9 @@ export function createBotConnectorWatchService(ports: BotConnectorWatchServicePo
       try {
         return await ports.authorize(routine.botId, routine.connector.binding);
       } catch {
-        return { error: "This connector's access changed. Review it in Settings → Connectors." };
+        return {
+          error: `This connector's access changed. Review it in ${settingsPathLabel("mcp")}.`,
+        };
       }
     },
     rearmSources(routines: readonly BotEventRoutine[]) {

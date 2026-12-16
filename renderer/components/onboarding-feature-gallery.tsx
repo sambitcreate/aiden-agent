@@ -45,6 +45,7 @@ import {
   type FeatureArtId,
   type FeatureArtSize,
 } from "./onboarding-art/feature-art";
+import { settingsPathLabel } from "../lib/settings-section";
 
 export type FeatureGroupId = "create" | "extend" | "control";
 
@@ -223,8 +224,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "agentSlider",
     group: "extend",
     title: "Agent Slider",
-    description:
-      "Slide between the models and reasoning efforts you choose, right in the composer, and follow thinking as it streams. Set its 3 to 7 stops, configured custom models included, in Settings → Agent Slider. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.",
+    description: `Slide between the models and reasoning efforts you choose, right in the composer, and follow thinking as it streams. Set its 3 to 7 stops, configured custom models included, in ${settingsPathLabel("agentSlider")}. Live catalog checks happen only when you choose provider setup or Update model catalogs; ordinary browsing stays offline.`,
     icon: SlidersHorizontal,
     size: "tall",
   },
@@ -250,8 +250,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "skills",
     group: "extend",
     title: "Reusable Skills",
-    description:
-      "Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in Settings → Skills.",
+    description: `Use your local skill folders and enabled installed Claude Code plugin skills. Skills can allow automatic use, explicit attachment with $, or both. Turn all skills off anytime in ${settingsPathLabel("skills")}.`,
     icon: Wand2,
     size: "wide",
   },
@@ -269,7 +268,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     group: "extend",
     title: "Apps using Aiden",
     description: (computer) =>
-      `Let apps like Claude Code or Codex on this ${computer} list and read your Aiden chats. With Supervised access they can also start work, which follows each workspace's approval mode, and only you answer approvals. Turn it on and add each app in Settings → Connections → Apps using Aiden; nothing listens until you do.`,
+      `Let apps like Claude Code or Codex on this ${computer} list and read your Aiden chats. With Supervised access they can also start work, which follows each workspace's approval mode, and only you answer approvals. Turn it on and add each app in ${settingsPathLabel("otherApps")}; nothing listens until you do.`,
     icon: AppWindow,
     size: "wide",
   },
@@ -295,8 +294,7 @@ export const onboardingFeatures: OnboardingFeature[] = [
     id: "botComputers",
     group: "control",
     title: "Bot computers",
-    description:
-      "Give Bots a shared or dedicated Linux virtual machine (Debian with XFCE), apart from your Mac. Watch them work in the Computer view and take over anytime. Set it up in Settings → Bots → Computers; nothing downloads until you choose Set up.",
+    description: `Give Bots a shared or dedicated Linux virtual machine (Debian with XFCE), apart from your Mac. Watch them work in the Computer view and take over anytime. Set it up in ${settingsPathLabel("botComputers")}; nothing downloads until you choose Set up.`,
     icon: Monitor,
     size: "tall",
   },

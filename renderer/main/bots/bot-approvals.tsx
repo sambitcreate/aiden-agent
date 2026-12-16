@@ -17,6 +17,7 @@ import { BOT_APPROVAL_REPEAT_COUNT, botAlwaysAllowLabel } from "../../shared/too
 import type { BotPendingQuestion } from "../../shared/bot-live";
 import type { AskUserQuestionPromptV1 } from "../../shared/ask-user-question";
 import type { BotApprovalPrompt } from "../../../main/services/bot-runtime/bot-approvals";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 /** Tool approvals a Bot is waiting on, live: pushed prompts and withdrawals, plus a read on mount. */
 export function useBotApprovals(botId: string | undefined, onWithdrawn?: (waitId: string) => void) {
@@ -199,7 +200,7 @@ function BotApprovalCardView({
       requester={name}
       alwaysOption={{
         label: botAlwaysAllowLabel(name),
-        hint: `${name} won’t ask again for this. Undo in Settings → Approvals.`,
+        hint: `${name} won’t ask again for this. Undo in ${settingsPathLabel("approvals")}.`,
       }}
       notes={
         repeated ? [`You’ve allowed this ${prompt.always!.count} times in the last 2 weeks.`] : []

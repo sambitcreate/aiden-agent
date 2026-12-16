@@ -455,7 +455,9 @@ test("with Bot messaging off for every Bot, the switch is off-limits and says wh
       true,
     ),
   );
-  assert.ok(screen.getByText("Bot messaging is off for every Bot in Settings → Bots."));
+  assert.ok(
+    screen.getByText("Bot messaging is off for every Bot in Settings → Devices & Bots → Bots."),
+  );
 });
 
 test("Default look in the look popover puts the default colour and shape back at once", async () => {

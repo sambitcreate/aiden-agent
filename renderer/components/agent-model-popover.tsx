@@ -19,6 +19,7 @@ import type { GenerationThinkingLevel } from "../shared/generation-thinking";
 import type { HiddenModelsByProvider } from "../shared/model-visibility";
 import type { SettingsSection } from "../shared/settings-section";
 import type { Provider } from "../lib/types";
+import { settingsPathLabel } from "../lib/settings-section";
 
 /** Where "Customize slider…" goes: Settings → Agent Slider, the slider editor. */
 export const AGENT_SLIDER_SETTINGS_SECTION: SettingsSection = "agentSlider";
@@ -182,8 +183,7 @@ function AgentModelPopoverInner({
         : hasModels
           ? "Select model"
           : "No models";
-  const unavailableMessage =
-    "No chat models are available. Open Settings → Providers to discover models for a connection.";
+  const unavailableMessage = `No chat models are available. Open ${settingsPathLabel("providers")} to discover models for a connection.`;
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>

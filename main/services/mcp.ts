@@ -171,7 +171,7 @@ async function resolveAuth(
       return secrets.getOrBindLegacyProviderKey(presetSecretId(configured.id), binding);
     },
     isCurrent,
-    missingKey: (name) => `${name} needs an API key — add one in Settings → Connectors.`,
+    missingKey: (name) => `${name} needs an API key — add one in ${settingsPathLabel("mcp")}.`,
   });
 }
 
@@ -1585,4 +1585,5 @@ export function withForegroundComposioSettingsMcpClient<T>(
 }
 
 import { registerLoadedSubsystem } from "../loaded-subsystems.js";
+import { settingsPathLabel } from "../../renderer/shared/settings-section.js";
 registerLoadedSubsystem("mcpManager", mcpManager);

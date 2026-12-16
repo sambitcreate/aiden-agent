@@ -309,7 +309,11 @@ test("a workspace or chat hook the owner added can't be turned off from a chat",
   assert.ok(guard.ok && guard.value && chat.ok && chat.value);
   const tool = f.tool();
   for (const hookId of [guard.value.id, chat.value.id]) {
-    await assert.rejects(call(tool, { action: "disable", hookId }), /Settings → Hooks/u, hookId);
+    await assert.rejects(
+      call(tool, { action: "disable", hookId }),
+      /Settings → Skills & Connectors → Hooks/u,
+      hookId,
+    );
   }
   const statuses = new Map(
     (await f.service.listHooks(f.context.scopes)).hooks.map((hook) => [hook.id, hook.status]),
@@ -335,7 +339,7 @@ test("an approved agent edit of the owner's hook leaves it the owner's, so the a
   );
   await assert.rejects(
     call(tool, { action: "disable", hookId: guard.value.id }),
-    /Settings → Hooks/u,
+    /Settings → Skills & Connectors → Hooks/u,
   );
   const hook = (await f.service.listHooks(f.context.scopes)).hooks.find(
     (entry) => entry.id === guard.value?.id,
@@ -357,7 +361,7 @@ test("test never runs the hook, and logs come back fenced and bounded", async (t
   const tool = f.tool();
 
   const untested = await call(tool, { action: "test", hookId: saved.value.id });
-  assert.match(untested, /Settings → Hooks/u);
+  assert.match(untested, /Settings → Skills & Connectors → Hooks/u);
   assert.match(untested, /has not run yet/u);
   assert.equal(f.runs(), 0, "test does not run the command");
 

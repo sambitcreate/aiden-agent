@@ -108,6 +108,7 @@ import {
   type OnboardingSnapshot,
 } from "../shared/onboarding";
 import { focusRegionWhenShown } from "../lib/focus-regions";
+import { settingsPathLabel } from "../lib/settings-section";
 
 type Step = "profile" | "provider" | "workspace";
 const steps: readonly Step[] = ["profile", "provider", "workspace"];
@@ -1384,7 +1385,7 @@ export function OnboardingFlow({
         const model = availableChatModel(provider, currentSettings);
         if (!model) {
           throw new Error(
-            "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+            `This connection has no available chat model. Check model visibility and chat access in ${settingsPathLabel("providers")}.`,
           );
         }
         persistAndSeedModel(provider.id, model);
@@ -1665,7 +1666,7 @@ export function OnboardingFlow({
         const model = availableChatModel(saved, currentSettings);
         if (!model) {
           throw new Error(
-            "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+            `This connection has no available chat model. Check model visibility and chat access in ${settingsPathLabel("providers")}.`,
           );
         }
         persistAndSeedModel(saved.id, model);
@@ -1844,7 +1845,7 @@ export function OnboardingFlow({
           const model = availableChatModel(selectedBuiltinProvider, currentSettings);
           if (!model) {
             setProviderError(
-              "This connection has no available chat model. Check model visibility and chat access in Settings → Providers.",
+              `This connection has no available chat model. Check model visibility and chat access in ${settingsPathLabel("providers")}.`,
             );
             return;
           }
@@ -1896,7 +1897,7 @@ export function OnboardingFlow({
             const model = availableChatModel(savedCustomProvider, currentSettings);
             if (!model) {
               setProviderError(
-                "This connection has no available chat model. Check model visibility in Settings → Providers.",
+                `This connection has no available chat model. Check model visibility in ${settingsPathLabel("providers")}.`,
               );
               return;
             }
@@ -1985,7 +1986,7 @@ export function OnboardingFlow({
           const model = availableChatModel(saved, currentSettings);
           if (!model) {
             setProviderError(
-              "This connection has no available chat model. Check model visibility in Settings → Providers.",
+              `This connection has no available chat model. Check model visibility in ${settingsPathLabel("providers")}.`,
             );
             return;
           }
@@ -2494,11 +2495,11 @@ export function OnboardingFlow({
                             data-onboarding-tts-privacy
                           >
                             Read aloud is separate and off by default. Configure it later in
-                            Settings → Voice &amp; Speech → Text to Speech. Pressing the speaker
-                            sends the latest response text to Google, even for local-model replies;
-                            Google charges may apply. Paired phones and tablets use this{" "}
-                            {computerNoun}’s setup; they cannot enable or configure Read aloud
-                            themselves. This setup screen does not send speech requests.
+                            {settingsPathLabel("tts")}. Pressing the speaker sends the latest
+                            response text to Google, even for local-model replies; Google charges
+                            may apply. Paired phones and tablets use this {computerNoun}’s setup;
+                            they cannot enable or configure Read aloud themselves. This setup screen
+                            does not send speech requests.
                           </Text>
                           <Text
                             as="p"
@@ -2506,7 +2507,7 @@ export function OnboardingFlow({
                             color="secondary"
                             className="block leading-5"
                           >
-                            Settings → Context &amp; Limits offers optional prompt cache warming. It
+                            {settingsPathLabel("limits")} offers optional prompt cache warming. It
                             is off by default; enabling it allows paid refresh requests during
                             active Aiden Agent chats when estimated savings justify the cost.
                           </Text>
@@ -2516,8 +2517,9 @@ export function OnboardingFlow({
                             color="secondary"
                             className="block leading-5"
                           >
-                            Image generation uses separate keys configured in Settings → Image
-                            Generation. Your chat connection here is never used for images.
+                            Image generation uses separate keys configured in{" "}
+                            {settingsPathLabel("imageGeneration")}. Your chat connection here is
+                            never used for images.
                           </Text>
                         </div>
                       ) : null}
@@ -3124,7 +3126,8 @@ export function OnboardingFlow({
                         Project folder &amp; safety
                       </Text>
                       <Text as="p" variant="small" color="secondary" className="mt-1 block">
-                        Configure your starter chat. Future folders follow Settings → Approvals
+                        Configure your starter chat. Future folders follow{" "}
+                        {settingsPathLabel("approvals")}
                         unless customized.
                       </Text>
                     </div>
@@ -3132,8 +3135,8 @@ export function OnboardingFlow({
                     {providerSkipped && !selectedChoiceReady ? (
                       <div role="status" className="rounded-card bg-well px-3.5 py-2.5">
                         <Text variant="small" color="secondary" className="block">
-                          Provider setup skipped — connect a provider anytime in Settings →
-                          Providers.
+                          Provider setup skipped — connect a provider anytime in{" "}
+                          {settingsPathLabel("providers")}.
                         </Text>
                       </div>
                     ) : null}
@@ -3274,7 +3277,7 @@ export function OnboardingFlow({
                           <Text variant="small" className="block leading-5 text-status-warning">
                             In this starter workspace Aiden won’t ask first, even before a purchase
                             or the first use of your {computerNoun}. Your other workspaces and your
-                            Bots follow Settings → Approvals.
+                            Bots follow {settingsPathLabel("approvals")}.
                           </Text>
                         </div>
                       ) : null}
@@ -3407,7 +3410,7 @@ export function OnboardingFlow({
                 const model = google ? availableChatModel(google, updatedSettings) : undefined;
                 if (!google || !model) {
                   throw new Error(
-                    "This connection has no available chat model. Check model visibility in Settings → Providers.",
+                    `This connection has no available chat model. Check model visibility in ${settingsPathLabel("providers")}.`,
                   );
                 }
                 persistAndSeedModel(google.id, model);

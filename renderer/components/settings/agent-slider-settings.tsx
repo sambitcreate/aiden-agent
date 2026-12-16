@@ -79,6 +79,7 @@ import {
 } from "../../shared/agent-slider";
 import type { GenerationThinkingLevel } from "../../shared/generation-thinking";
 import type { AppSettings, Provider } from "../../lib/types";
+import { settingsPathLabel } from "../../lib/settings-section";
 
 /** Typing pauses this long before a valid name is saved. */
 const LABEL_SAVE_DELAY_MS = 500;
@@ -209,7 +210,7 @@ function AbsentSlider({
   const reason = catalogLoading
     ? "Loading your models…"
     : entries.length === 0
-      ? "Connect a provider in Settings → Providers first."
+      ? `Connect a provider in ${settingsPathLabel("providers")} first.`
       : undefined;
   const setUp = async () => {
     if (reason || busy) return;
