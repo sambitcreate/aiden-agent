@@ -743,7 +743,7 @@ export class AcpHarnessRuntime {
   ): Promise<Binding> {
     let binding: Binding | undefined;
     let signInLost = false;
-    let pendingLaunch: AcpLaunchedProcess | undefined;
+    const pendingLaunchRef: { current?: AcpLaunchedProcess } = {};
     const observers = {
       onStderrLine: (line: string) => {
         if (signInLost || !this.definition.detectSignInPrompt?.(line)) return;
@@ -754,7 +754,7 @@ export class AcpHarnessRuntime {
           binding.writer?.fail(this.signInError());
           void this.drop(binding);
         } else {
-          void pendingLaunch?.dispose();
+          void pendingLaunchRef.current?.dispose();
         }
       },
     };
@@ -764,7 +764,7 @@ export class AcpHarnessRuntime {
       async (value) => value,
       false,
     );
-    pendingLaunch = launched;
+    pendingLaunchRef.current = launched;
     const connection = new AcpConnection(
       launched.process,
       {

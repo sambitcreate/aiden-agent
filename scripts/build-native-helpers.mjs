@@ -1,4 +1,3 @@
-/* global console, process */
 /**
  * Builds the four Aiden native helpers for the host platform and installs them
  * under `prebuilt/native/<target>/` (e.g. darwin-universal, linux-arm64) with a
