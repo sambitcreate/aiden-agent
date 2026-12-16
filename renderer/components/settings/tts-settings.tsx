@@ -14,10 +14,12 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { ttsApi } from "../../lib/ipc-tts";
 import { useReadAloud } from "../../lib/tts-client";
 import {
@@ -259,6 +261,230 @@ export function TtsSettingsView({
   }
 
   const settings = snapshot.settings;
+  const selectedVoiceLabel = settings.selectedVoice
+    ? (voices.find((v) => v.providerVoiceId === settings.selectedVoice?.localVoiceId)?.name ??
+      settings.selectedVoice.localVoiceId)
+    : "Default (Kore)";
+  const hasDeliveryNote = deliveryNote.trim().length > 0;
+  const deliverySummary = `${hasDeliveryNote ? "Custom note" : "No note"} · Inline code ${settings.reading.inlineCode ? "on" : "off"} · Code blocks ${settings.reading.fencedCode ? "on" : "off"}`;
+  const credentialSourceSummary =
+    settings.credentialSource === "saved-google" ? "Saved Google key" : "Dedicated key";
+  const disabledOptionsSummary = `${credentialSourceSummary} · ${MODEL_LABELS[settings.model]} · ${selectedVoiceLabel} · ${PRESET_LABELS[settings.delivery.preset]}`;
+  const needsCredentialSource = !settings.enabled && !snapshot.credentialReady;
+
+  const apiKeySourceField = (
+    <Field
+      label="Google API key"
+      description="Reuse your saved Google provider key, or save a dedicated key used only for speech."
+    >
+      <Select
+        value={settings.credentialSource}
+        disabled={saving}
+        onValueChange={(value) =>
+          onPatch({ credentialSource: value as "saved-google" | "dedicated" })
+        }
+      >
+        <SelectTrigger size="small" className="w-56 max-w-full" aria-label="Google API key source">
+          <SelectValue>
+            {settings.credentialSource === "saved-google"
+              ? "Use saved Google key"
+              : "Dedicated key"}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="saved-google">Use saved Google key</SelectItem>
+          <SelectItem value="dedicated">Dedicated key</SelectItem>
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+
+  const dedicatedKeyField =
+    settings.credentialSource === "dedicated" ? (
+      <Field
+        label="Dedicated key"
+        description={`Stored encrypted on this ${localComputerNoun(platform)}. The value is never read back into settings.`}
+      >
+        <div className="flex items-center gap-2">
+          <Input
+            type="password"
+            value={dedicatedKey}
+            placeholder="Paste a Google API key"
+            onChange={(event) => onDedicatedKeyChange(event.target.value)}
+            autoComplete="off"
+            aria-label="Dedicated Google API key"
+          />
+          <Button
+            size="small"
+            variant="muted"
+            disabled={saving || dedicatedKey.trim().length === 0}
+            onClick={onSaveDedicatedKey}
+          >
+            Save key
+          </Button>
+          <Button
+            size="small"
+            variant="transparent"
+            disabled={saving}
+            onClick={onClearDedicatedKey}
+          >
+            Remove
+          </Button>
+        </div>
+      </Field>
+    ) : null;
+
+  const speechModelField = (
+    <Field
+      label="Speech model"
+      hint={
+        <InfoHint topic="speech model">
+          Flash is quality-oriented for natural speech. Flash-Lite is faster and lower cost for
+          everyday reading.
+        </InfoHint>
+      }
+      description="Choose between higher quality and lower cost."
+    >
+      <Select
+        value={settings.model}
+        disabled={saving}
+        onValueChange={(value) => onPatch({ model: value as TtsModelId })}
+      >
+        <SelectTrigger size="small" className="w-56 max-w-full" aria-label="Speech model">
+          <SelectValue>{MODEL_LABELS[settings.model]}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {TTS_MODEL_IDS.map((id) => (
+            <SelectItem key={id} value={id}>
+              {MODEL_LABELS[id]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+
+  const voiceField = (
+    <Field label="Voice" description="Prebuilt Gemini voices. Selecting a voice does not speak.">
+      <div className="flex flex-wrap items-center gap-2">
+        <Select
+          value={settings.selectedVoice?.localVoiceId ?? DEFAULT_VOICE}
+          disabled={saving}
+          onValueChange={(providerVoiceId) => {
+            onPatch({
+              selectedVoice:
+                providerVoiceId !== DEFAULT_VOICE
+                  ? { kind: "prebuilt", localVoiceId: providerVoiceId }
+                  : null,
+            });
+          }}
+        >
+          <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Read aloud voice">
+            <SelectValue>{selectedVoiceLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={DEFAULT_VOICE}>Default (Kore)</SelectItem>
+            {voices.map((voice) => (
+              <SelectItem key={voice.providerVoiceId} value={voice.providerVoiceId}>
+                {voice.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button
+          size="small"
+          variant="muted"
+          disabled={!previewActive && (saving || !settings.enabled || !snapshot.credentialReady)}
+          onClick={() => {
+            if (previewActive) onStopPreview();
+            else onPreview();
+          }}
+        >
+          {previewActive ? "Stop preview" : "Preview sample"}
+        </Button>
+      </div>
+    </Field>
+  );
+
+  const deliveryStyleField = (
+    <Field
+      label="Delivery style"
+      description="A short preset applied as the speech style instruction."
+    >
+      <Select
+        value={settings.delivery.preset}
+        disabled={saving}
+        onValueChange={(value) =>
+          onPatch({
+            delivery: {
+              preset: value as TtsDeliveryPreset,
+              note: settings.delivery.note,
+            },
+          })
+        }
+      >
+        <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Delivery style">
+          <SelectValue>{PRESET_LABELS[settings.delivery.preset]}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {(Object.keys(PRESET_LABELS) as TtsDeliveryPreset[]).map((preset) => (
+            <SelectItem key={preset} value={preset}>
+              {PRESET_LABELS[preset]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  );
+
+  const deliveryAndCodeFields = (
+    <>
+      <Field
+        label="Optional delivery note"
+        description="Up to 240 characters, applied only as a delivery instruction."
+      >
+        <Input
+          value={deliveryNote}
+          disabled={saving}
+          aria-label="Optional delivery note"
+          maxLength={TTS_LIMITS.deliveryNoteMaxChars}
+          placeholder="e.g. slightly slower pace"
+          onChange={(event) => onDeliveryNoteChange(event.target.value)}
+          onBlur={() => {
+            if (deliveryNote !== settings.delivery.note) {
+              onPatch({ delivery: { preset: settings.delivery.preset, note: deliveryNote } });
+            }
+          }}
+        />
+      </Field>
+      <Field
+        label="Read inline code"
+        description="Speak short inline names, commands, and flags literally."
+      >
+        <Switch
+          aria-label="Read inline code"
+          checked={settings.reading.inlineCode}
+          disabled={saving}
+          onCheckedChange={(checked) =>
+            onPatch({ reading: { ...settings.reading, inlineCode: checked } })
+          }
+        />
+      </Field>
+      <Field
+        label="Read fenced code blocks"
+        description="Off by default; skipped blocks are announced next to the speaker action."
+      >
+        <Switch
+          aria-label="Read fenced code blocks"
+          checked={settings.reading.fencedCode}
+          disabled={saving}
+          onCheckedChange={(checked) =>
+            onPatch({ reading: { ...settings.reading, fencedCode: checked } })
+          }
+        />
+      </Field>
+    </>
+  );
 
   return (
     <div>
@@ -274,67 +500,8 @@ export function TtsSettingsView({
             onCheckedChange={(checked) => onPatch({ enabled: checked })}
           />
         </Field>
-        <Field
-          label="Google API key"
-          description="Reuse your saved Google provider key, or save a dedicated key used only for speech."
-        >
-          <Select
-            value={settings.credentialSource}
-            disabled={saving}
-            onValueChange={(value) =>
-              onPatch({ credentialSource: value as "saved-google" | "dedicated" })
-            }
-          >
-            <SelectTrigger
-              size="small"
-              className="w-56 max-w-full"
-              aria-label="Google API key source"
-            >
-              <SelectValue>
-                {settings.credentialSource === "saved-google"
-                  ? "Use saved Google key"
-                  : "Dedicated key"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="saved-google">Use saved Google key</SelectItem>
-              <SelectItem value="dedicated">Dedicated key</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-        {settings.credentialSource === "dedicated" ? (
-          <Field
-            label="Dedicated key"
-            description={`Stored encrypted on this ${localComputerNoun(platform)}. The value is never read back into settings.`}
-          >
-            <div className="flex items-center gap-2">
-              <Input
-                type="password"
-                value={dedicatedKey}
-                placeholder="Paste a Google API key"
-                onChange={(event) => onDedicatedKeyChange(event.target.value)}
-                autoComplete="off"
-                aria-label="Dedicated Google API key"
-              />
-              <Button
-                size="small"
-                variant="muted"
-                disabled={saving || dedicatedKey.trim().length === 0}
-                onClick={onSaveDedicatedKey}
-              >
-                Save key
-              </Button>
-              <Button
-                size="small"
-                variant="transparent"
-                disabled={saving}
-                onClick={onClearDedicatedKey}
-              >
-                Remove
-              </Button>
-            </div>
-          </Field>
-        ) : null}
+        {settings.enabled || needsCredentialSource ? apiKeySourceField : null}
+        {dedicatedKeyField}
         <Field label="Status" description="Credentials stay encrypted; only readiness is shown.">
           <Text color={snapshot.credentialReady ? "secondary" : "tertiary"}>
             {snapshot.credentialReady
@@ -342,158 +509,40 @@ export function TtsSettingsView({
               : "Needs setup"}
           </Text>
         </Field>
-        <Field
-          label="Speech model"
-          description="Flash is quality-oriented; Flash-Lite is the lower-cost alternative."
-        >
-          <Select
-            value={settings.model}
-            disabled={saving}
-            onValueChange={(value) => onPatch({ model: value as TtsModelId })}
-          >
-            <SelectTrigger size="small" className="w-56 max-w-full" aria-label="Speech model">
-              <SelectValue>{MODEL_LABELS[settings.model]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {TTS_MODEL_IDS.map((id) => (
-                <SelectItem key={id} value={id}>
-                  {MODEL_LABELS[id]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+        {settings.enabled ? speechModelField : null}
       </FieldSet>
 
-      <FieldSet title="Voice and delivery">
-        <Field
-          label="Voice"
-          description="Prebuilt Gemini voices. Selecting a voice does not speak."
+      {settings.enabled ? (
+        <>
+          <FieldSet title="Voice and delivery">
+            {voiceField}
+            {deliveryStyleField}
+          </FieldSet>
+          <SettingsDisclosure title="Delivery & code reading" summary={deliverySummary}>
+            {deliveryAndCodeFields}
+          </SettingsDisclosure>
+        </>
+      ) : (
+        <SettingsDisclosure
+          title="Voice and model options"
+          summary={disabledOptionsSummary}
+          defaultOpen={previewActive}
         >
-          <div className="flex flex-wrap items-center gap-2">
-            <Select
-              value={settings.selectedVoice?.localVoiceId ?? DEFAULT_VOICE}
-              disabled={saving}
-              onValueChange={(providerVoiceId) => {
-                onPatch({
-                  selectedVoice:
-                    providerVoiceId !== DEFAULT_VOICE
-                      ? { kind: "prebuilt", localVoiceId: providerVoiceId }
-                      : null,
-                });
-              }}
-            >
-              <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Read aloud voice">
-                <SelectValue>
-                  {settings.selectedVoice
-                    ? (voices.find(
-                        (v) => v.providerVoiceId === settings.selectedVoice?.localVoiceId,
-                      )?.name ?? settings.selectedVoice.localVoiceId)
-                    : "Default (Kore)"}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={DEFAULT_VOICE}>Default (Kore)</SelectItem>
-                {voices.map((voice) => (
-                  <SelectItem key={voice.providerVoiceId} value={voice.providerVoiceId}>
-                    {voice.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Button
-              size="small"
-              variant="muted"
-              disabled={
-                !previewActive && (saving || !settings.enabled || !snapshot.credentialReady)
-              }
-              onClick={() => {
-                if (previewActive) onStopPreview();
-                else onPreview();
-              }}
-            >
-              {previewActive ? "Stop preview" : "Preview sample"}
-            </Button>
-          </div>
-          {previewError ? (
-            <Text as="p" variant="small" color="status-red" role="alert" className="mt-2">
-              {previewError.message}
-            </Text>
-          ) : null}
-        </Field>
-        <Field
-          label="Delivery style"
-          description="A short preset applied as the speech style instruction."
-        >
-          <Select
-            value={settings.delivery.preset}
-            disabled={saving}
-            onValueChange={(value) =>
-              onPatch({
-                delivery: {
-                  preset: value as TtsDeliveryPreset,
-                  note: settings.delivery.note,
-                },
-              })
-            }
-          >
-            <SelectTrigger size="small" className="w-44 max-w-full" aria-label="Delivery style">
-              <SelectValue>{PRESET_LABELS[settings.delivery.preset]}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {(Object.keys(PRESET_LABELS) as TtsDeliveryPreset[]).map((preset) => (
-                <SelectItem key={preset} value={preset}>
-                  {PRESET_LABELS[preset]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field
-          label="Optional delivery note"
-          description="Up to 240 characters, applied only as a delivery instruction."
-        >
-          <Input
-            value={deliveryNote}
-            disabled={saving}
-            aria-label="Optional delivery note"
-            maxLength={TTS_LIMITS.deliveryNoteMaxChars}
-            placeholder="e.g. slightly slower pace"
-            onChange={(event) => onDeliveryNoteChange(event.target.value)}
-            onBlur={() => {
-              if (deliveryNote !== settings.delivery.note) {
-                onPatch({ delivery: { preset: settings.delivery.preset, note: deliveryNote } });
-              }
-            }}
-          />
-        </Field>
-        <Field
-          label="Read inline code"
-          description="Speak short inline names, commands, and flags literally."
-        >
-          <Switch
-            aria-label="Read inline code"
-            checked={settings.reading.inlineCode}
-            disabled={saving}
-            onCheckedChange={(checked) =>
-              onPatch({ reading: { ...settings.reading, inlineCode: checked } })
-            }
-          />
-        </Field>
-        <Field
-          label="Read fenced code blocks"
-          description="Off by default; skipped blocks are announced next to the speaker action."
-        >
-          <Switch
-            aria-label="Read fenced code blocks"
-            checked={settings.reading.fencedCode}
-            disabled={saving}
-            onCheckedChange={(checked) =>
-              onPatch({ reading: { ...settings.reading, fencedCode: checked } })
-            }
-          />
-        </Field>
-      </FieldSet>
+          {snapshot.credentialReady ? apiKeySourceField : null}
+          {speechModelField}
+          {voiceField}
+          {deliveryStyleField}
+          {deliveryAndCodeFields}
+        </SettingsDisclosure>
+      )}
+
+      {previewError ? (
+        <div className="mb-7 px-4">
+          <Text as="p" variant="small" color="status-red" role="alert">
+            {previewError.message}
+          </Text>
+        </div>
+      ) : null}
 
       <FieldSet title="Privacy and storage">
         <Field

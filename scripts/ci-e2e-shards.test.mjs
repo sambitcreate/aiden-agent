@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import test from "node:test";
@@ -108,7 +110,11 @@ test("the CI shards retain job-budget headroom across recent slow windows and an
 
 test("actual Playwright collection keeps every deterministic case exactly once across the CI shards", () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
-  const cli = fileURLToPath(new URL("../node_modules/@playwright/test/cli.js", import.meta.url));
+  const requireFromHere = createRequire(import.meta.url);
+  const cli = path.join(
+    path.dirname(requireFromHere.resolve("@playwright/test/package.json")),
+    "cli.js",
+  );
   const collect = (args) => {
     const result = spawnSync(process.execPath, [cli, ...args, "--list", "--reporter=json"], {
       cwd: root,

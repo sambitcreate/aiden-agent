@@ -5,6 +5,12 @@ top_level="$(git rev-parse --show-toplevel)"
 common_git_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
 common_root="$(dirname "$common_git_dir")"
 
+if [ -d "$common_root/packages/cli/node_modules/.bin" ]; then
+  PATH="$common_root/packages/cli/node_modules/.bin:$PATH"
+fi
+if [ -d "$top_level/packages/cli/node_modules/.bin" ]; then
+  PATH="$top_level/packages/cli/node_modules/.bin:$PATH"
+fi
 if [ -d "$common_root/node_modules/.bin" ]; then
   PATH="$common_root/node_modules/.bin:$PATH"
 fi
@@ -13,9 +19,16 @@ if [ -d "$top_level/node_modules/.bin" ]; then
 fi
 export PATH
 
+needs_worktree_loader=0
 if [ ! -e "$top_level/node_modules" ] && [ -d "$common_root/node_modules" ]; then
   NODE_PATH="$common_root/node_modules${NODE_PATH:+:$NODE_PATH}"
   export NODE_PATH
+  needs_worktree_loader=1
+fi
+if [ ! -e "$top_level/packages/cli/node_modules" ] && [ -d "$common_root/packages/cli/node_modules" ]; then
+  needs_worktree_loader=1
+fi
+if [ "$needs_worktree_loader" -eq 1 ]; then
   export AIDEN_WORKTREE_ROOT="$top_level"
   export AIDEN_COMMON_ROOT="$common_root"
   if [ -f "$top_level/scripts/worktree-node-modules.mjs" ]; then
@@ -23,6 +36,22 @@ if [ ! -e "$top_level/node_modules" ] && [ -d "$common_root/node_modules" ]; the
     NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$loader_url"
     export NODE_OPTIONS
   fi
+fi
+
+has_live_ref=0
+while IFS=' ' read -r local_ref local_oid _remote_ref _remote_oid || [ -n "${local_ref:-}${local_oid:-}" ]; do
+  if [ -z "${local_ref:-}" ] && [ -z "${local_oid:-}" ]; then
+    continue
+  fi
+  case "$local_oid" in
+    ""|*[!0]*)
+      has_live_ref=1
+      ;;
+  esac
+done
+
+if [ "$has_live_ref" -eq 0 ]; then
+  exit 0
 fi
 
 cd "$top_level"
