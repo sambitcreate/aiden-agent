@@ -16,7 +16,7 @@ import { TtsSettings } from "../components/settings/tts-settings";
 import { ShortcutSettings } from "../components/settings/shortcut-settings";
 import { ComputerUseSettings } from "../components/settings/computer-use-settings";
 import { BotComputersSettings } from "../components/settings/bot-computers-settings";
-import { BotBubblesSettings } from "../components/settings/bot-bubbles-settings";
+import { BotsGeneralSettings } from "../components/settings/bot-bubbles-settings";
 import { AgentSliderSettings } from "../components/settings/agent-slider-settings";
 import { AboutSettings } from "../components/settings/about-settings";
 import { ScheduledTasksSettings } from "../components/settings/scheduled-tasks-settings";
@@ -29,7 +29,7 @@ import { SimulatorSettingsPage } from "../components/settings/device-workspace-s
 import { ApprovalRulesSettings } from "../components/settings/approval-rules-settings";
 import { ApprovalModeSettings } from "../components/settings/approval-mode-settings";
 
-/** Settings → Approvals: the mode first, then the rules page, then Advanced (which holds Bot messaging). */
+/** Settings → Approvals: the mode first, then the rules page, then Advanced. */
 function ApprovalsSettings() {
   return (
     <>
@@ -84,9 +84,9 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   approvals: ApprovalsSettings,
   appControls: AppControlSettings,
   computerUse: ComputerUseSettings,
-  bots: ApprovalsSettings,
+  bots: BotsGeneralSettings,
   botComputers: BotComputersSettings,
-  botBubbles: BotBubblesSettings,
+  botBubbles: BotsGeneralSettings,
   simulator: SimulatorSettingsPage,
   memory: MemorySettings,
   scheduledTasks: ScheduledTasksSettings,
@@ -122,6 +122,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "peerHosts",
   "otherApps",
   "bots",
+  "botBubbles",
   "botComputers",
   "simulator",
   "mcp",
@@ -182,7 +183,7 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   appControls:
     "Ask Aiden how a feature works or to show its settings. Chat controls use the same settings and permissions as the app.",
   computerUse: "Manage Aiden’s access to native apps and your screen.",
-  bots: "Choose when Aiden asks before acting, and review what it may repeat without asking.",
+  bots: "Manage floating Bot bubbles, Bot-to-Bot messaging, and global Bot defaults.",
   botComputers: "Give Bots a shared or dedicated Linux computer to work in, apart from yours.",
   botBubbles: "Choose whether Bot chats can shrink into floating bubbles, and where they float.",
   simulator: "Control iOS Simulator streaming, agent access, and the helper tools on this Mac.",
@@ -241,7 +242,7 @@ export function SettingsView({ initialSection }: { initialSection?: SettingsSect
   const ActiveSection = CONTENT[section];
   // Each section is its own scrollport for the router's scroll restoration, so a page, a tab
   // or an anchor opens without the last one's offset: the router copies a saved offset only
-  // to the same ID. An anchor (Links on Appearance, Bot messaging on Approvals) gets its own
+  // to the same ID. An anchor (Links on Appearance, Bot bubbles on Bots) gets its own
   // ID too, so going from it to its page starts at the top; the anchor's own scroll request
   // then moves it to its spot.
   const scrollId = `settings-${section}`;

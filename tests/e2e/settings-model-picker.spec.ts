@@ -74,16 +74,12 @@ async function assertRenderedSettingsDestination(
         page.getByRole("button", { name: "Connect a device", exact: true }),
       ).toBeVisible();
       await expect(
-        page.getByText(
-          process.platform === "darwin" ? "This Mac settings" : "This computer settings",
-          { exact: true },
-        ),
-      ).toBeVisible();
-      await page
-        .getByText(process.platform === "darwin" ? "This Mac settings" : "This computer settings", {
+        page.getByRole("heading", {
+          level: 2,
+          name: process.platform === "darwin" ? "This Mac" : "This computer",
           exact: true,
-        })
-        .click();
+        }),
+      ).toBeVisible();
       await expect(
         page.getByRole("switch", { name: "Enable Aiden Remote Access" }),
       ).toHaveAttribute("data-state", "unchecked");
@@ -117,6 +113,10 @@ async function assertRenderedSettingsDestination(
         "aria-selected",
         "true",
       );
+      await page.getByRole("tab", { name: "Bots", exact: true }).click();
+      await expect(
+        page.getByRole("heading", { level: 1, name: "Devices & Bots", exact: true }),
+      ).toBeVisible();
       if (process.arch === "arm64") {
         await page.getByRole("tab", { name: "Bot computers", exact: true }).click();
         await expect(

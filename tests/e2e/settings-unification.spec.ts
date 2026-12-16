@@ -791,11 +791,18 @@ test("chat detail, collapse, busy-send and shared link preferences persist witho
 test("the Bot messaging switch persists through the real settings handler", async ({ aiden }) => {
   let page = aiden.page;
   await finishLmStudioOnboarding(page);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Approvals & Automation", exact: true })
-    .click();
+  const openBotsSettings = async () => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const navigation = page.getByRole("navigation", { name: "Settings" });
+    const devicesBots = navigation.getByRole("button", { name: "Devices & Bots", exact: true });
+    if (await devicesBots.isVisible()) {
+      await devicesBots.click();
+      await page.getByRole("tab", { name: "Bots", exact: true }).click();
+    } else {
+      await navigation.getByRole("button", { name: "Bots", exact: true }).click();
+    }
+  };
+  await openBotsSettings();
   const toggle = () => page.getByRole("switch", { name: "Bot messaging", exact: true });
   await expect(toggle()).toBeChecked();
   await toggle().click();
@@ -810,11 +817,7 @@ test("the Bot messaging switch persists through the real settings handler", asyn
     )
     .toBe(false);
   page = await aiden.relaunch();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Settings" })
-    .getByRole("button", { name: "Approvals & Automation", exact: true })
-    .click();
+  await openBotsSettings();
   await expect(toggle()).not.toBeChecked();
   const invalid = await page.evaluate(async () => {
     try {
@@ -925,7 +928,7 @@ test("a Settings page or tab opens at the top, not at the last page's offset", a
   ).toBeInViewport();
 });
 
-test("settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Approvals", async ({
+test("settings search opens the tab that matched, the Links row on Appearance and Bot messaging on Bots", async ({
   aiden,
 }) => {
   const { page } = aiden;
@@ -957,12 +960,17 @@ test("settings search opens the tab that matched, the Links row on Appearance an
   await navigation.getByRole("button", { name: "Preferences", exact: true }).click();
   await expect(links).toBeInViewport();
 
-  // Bot messaging is a spot on Approvals & Automation: its tab shows and the switch scrolls into view.
+  // Bot messaging lives on the Bots tab of Devices & Bots (or Bots on Linux).
   await search.fill("message each other");
-  await navigation.getByRole("button", { name: "Approvals & Automation", exact: true }).click();
-  await expect(page.getByRole("tab", { name: "Approvals", exact: true })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  const devicesBots = navigation.getByRole("button", { name: "Devices & Bots", exact: true });
+  if (await devicesBots.isVisible()) {
+    await devicesBots.click();
+    await expect(page.getByRole("tab", { name: "Bots", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  } else {
+    await navigation.getByRole("button", { name: "Bots", exact: true }).click();
+  }
   await expect(page.getByRole("switch", { name: "Bot messaging", exact: true })).toBeInViewport();
 });

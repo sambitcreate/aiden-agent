@@ -37,8 +37,10 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   id: SettingsSection;
   title: string;
-  /** The tab's label when it differs from the title, which search and the palette keep. */
+  /** The tab's label when it differs from the title; search reads it and the palette shows it by default. */
   tabLabel?: string;
+  /** The palette's row title when the tab label would hide the setting's own name. */
+  paletteTitle?: string;
   keywords: string[];
 }> = [
   {
@@ -342,9 +344,12 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   {
     id: "bots",
     title: "Bot messaging",
+    tabLabel: "Bots",
+    paletteTitle: "Bot messaging",
     keywords: [
       "bot",
       "bots",
+      "general",
       "message each other",
       "other bots",
       "bot to bot",
@@ -369,7 +374,7 @@ export const SETTINGS_DESTINATIONS: ReadonlyArray<{
   },
   {
     id: "botBubbles",
-    title: "Bots",
+    title: "Bot bubbles",
     keywords: [
       "bubble",
       "bubbles",
@@ -539,6 +544,8 @@ export type SettingsPageEntry = {
   tabs: readonly SettingsSection[];
   /** Sections that open a spot on the page instead of a tab. */
   anchors?: readonly SettingsSection[];
+  /** Which tab holds an anchor when it does not live on the page's first tab. */
+  anchorTab?: Partial<Record<SettingsSection, SettingsSection>>;
 };
 
 /** The sidebar. `section` stays the only URL state; these pages group sections into tabs. */
@@ -579,13 +586,14 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     title: "Approvals & Automation",
     group: "Automation & Devices",
     tabs: ["approvals", "appControls", "scheduledTasks"],
-    anchors: ["bots"],
   },
   {
     id: "devicesBots",
     title: "Devices & Bots",
     group: "Automation & Devices",
-    tabs: ["computerUse", "botComputers", "botBubbles", "simulator"],
+    tabs: ["computerUse", "bots", "botComputers", "simulator"],
+    anchors: ["botBubbles"],
+    anchorTab: { botBubbles: "bots" },
   },
   {
     id: "connections",
@@ -632,10 +640,11 @@ function isSettingsSectionAvailable(
   return (
     (section !== "computerUse" || capabilities.computerUse) &&
     (section !== "simulator" || capabilities.devices) &&
-    (section !== "botComputers" || capabilities.botComputers) &&
+    (section !== "botComputers" || (capabilities.bots !== false && capabilities.botComputers)) &&
     (section !== "hooks" || capabilities.hooks) &&
     (section !== "otherApps" || capabilities.mcpServer) &&
     (section !== "geminiLive" || capabilities.geminiLive !== false) &&
+    (section !== "bots" || capabilities.bots !== false) &&
     (section !== "botBubbles" || capabilities.bots !== false)
   );
 }
@@ -674,9 +683,12 @@ export function isSettingsAnchor(section: SettingsSection): boolean {
   return pageFor(section).anchors?.includes(section) === true;
 }
 
-/** The tab a section shows: itself, or for an anchor the page's first tab. */
+/** The tab a section shows: itself, its anchor tab, or the page's first tab. */
 export function settingsTabFor(page: SettingsPageEntry, section: SettingsSection): SettingsSection {
-  return page.tabs.includes(section) ? section : page.tabs[0]!;
+  if (page.tabs.includes(section)) return section;
+  const anchorTab = page.anchorTab?.[section];
+  if (anchorTab && page.tabs.includes(anchorTab)) return anchorTab;
+  return page.tabs[0]!;
 }
 
 /** What a section's tab says. */
@@ -686,15 +698,25 @@ export function settingsTabLabel(section: SettingsSection): string {
 }
 
 /**
- * The sidebar for this host: unavailable tabs are removed, pages with none left are
- * dropped, and a merged page left with one tab takes that tab's title.
+ * The sidebar for this host: unavailable tabs and anchors are removed, pages with none
+ * left are dropped, and a merged page left with one tab takes that tab's label.
  */
 export function availableSettingsPages(capabilities: SettingsCapabilities): SettingsPageEntry[] {
   return SETTINGS_PAGES.flatMap((page) => {
     const tabs = page.tabs.filter((tab) => isSettingsSectionAvailable(tab, capabilities));
     if (tabs.length === 0) return [];
+    const anchors = page.anchors?.filter((anchor) =>
+      isSettingsSectionAvailable(anchor, capabilities),
+    );
     const merged = page.tabs.length > 1 && tabs.length === 1;
-    return [{ ...page, tabs, title: merged ? settingsTabLabel(tabs[0]!) : page.title }];
+    return [
+      {
+        ...page,
+        tabs,
+        ...(anchors ? { anchors } : {}),
+        title: merged ? settingsTabLabel(tabs[0]!) : page.title,
+      },
+    ];
   });
 }
 

@@ -478,7 +478,7 @@ async function pairPhone(page: Page): Promise<void> {
     .getByRole("navigation", { name: "Settings" })
     .getByRole("button", { name: "Connections", exact: true })
     .click();
-  await page.getByText("On the same Wi-Fi", { exact: true }).click();
+  await page.getByRole("radio", { name: /Local Network/u }).click();
   await page.getByRole("button", { name: "Connect a device" }).click();
   await page.getByRole("button", { name: "Enable and show code" }).click();
   await page.waitForTimeout(3_000);

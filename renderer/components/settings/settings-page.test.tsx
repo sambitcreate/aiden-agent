@@ -69,24 +69,23 @@ test("clicking a tab selects its section and shows only that panel", () => {
   assert.match(screen.getByRole("tabpanel").textContent ?? "", /Content for tts/u);
 });
 
-test("a merged page left with one tab on this host drops the strip and takes the tab's name", () => {
+test("a merged page left with one tab on this host drops the strip", () => {
   const page = availableSettingsPages({
-    computerUse: true,
+    computerUse: false,
     devices: false,
     botComputers: false,
     hooks: true,
     mcpServer: true,
-    bots: false,
-  }).find((entry) => entry.id === pageFor("computerUse").id);
+  }).find((entry) => entry.id === pageFor("bots").id);
   assert.ok(page);
-  assert.equal(page.title, "Computer Use");
+  assert.equal(page.title, "Bots");
   render(
-    <SettingsPageTabs page={page} section="computerUse" onSelect={() => {}}>
-      <p>Content for computerUse</p>
+    <SettingsPageTabs page={page} section="bots" onSelect={() => {}}>
+      <p>Content for bots</p>
     </SettingsPageTabs>,
   );
   assert.equal(screen.queryByRole("tablist"), null);
-  assert.ok(screen.getByText("Content for computerUse"));
+  assert.ok(screen.getByText("Content for bots"));
 });
 
 test("a page with one tab shows its content with no tab strip", () => {

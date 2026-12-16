@@ -44,8 +44,41 @@ test("a starter without an available model leaves the Generate node unset", () =
   assert.deepEqual(generate?.data, { count: 1 });
 });
 
+type MutableWorkflowDoc = {
+  [key: string]: unknown;
+  id: string;
+  schemaVersion: unknown;
+  title: unknown;
+  revision: unknown;
+  viewport: unknown;
+  settings: { concurrency: unknown; [key: string]: unknown };
+  nodes: Array<{
+    [key: string]: unknown;
+    id: string;
+    type: unknown;
+    title?: unknown;
+    position: { x: unknown; y: unknown };
+    dimensions?: unknown;
+    comment?: unknown;
+    data: { [key: string]: unknown; model?: { [key: string]: unknown } };
+  }>;
+  edges: Array<{
+    [key: string]: unknown;
+    id: string;
+    source: string;
+    sourcePort: unknown;
+    target: string;
+    targetPort: unknown;
+    breakpoint?: unknown;
+  }>;
+};
+
+function mutableStarter(): MutableWorkflowDoc {
+  return structuredClone(starter()) as unknown as MutableWorkflowDoc;
+}
+
 test("the parser rejects legacy fields, unknown keys and out-of-range values", () => {
-  const mutations: Array<[string, (doc: any) => void]> = [
+  const mutations: Array<[string, (doc: MutableWorkflowDoc) => void]> = [
     ["schema version 5", (doc) => (doc.schemaVersion = 5)],
     ["unknown top-level key", (doc) => (doc.assetRefs = [])],
     ["legacy aspect ratio", (doc) => (doc.nodes[1].data.aspectRatio = "1:1")],
@@ -71,7 +104,7 @@ test("the parser rejects legacy fields, unknown keys and out-of-range values", (
     ["edge breakpoint", (doc) => (doc.edges[0].breakpoint = true)],
     ["negative revision", (doc) => (doc.revision = 0)],
     ["empty title", (doc) => (doc.title = "   ")],
-    ["model with extra key", (doc) => (doc.nodes[1].data.model.label = "x")],
+    ["model with extra key", (doc) => (doc.nodes[1]!.data.model!.label = "x")],
     ["duplicate edge id", (doc) => (doc.edges[1].id = doc.edges[0].id)],
     ["edge id that collides with a node id", (doc) => (doc.edges[0].id = doc.nodes[0].id)],
     ["edge id with a path separator", (doc) => (doc.edges[0].id = "../edge")],
@@ -119,7 +152,7 @@ test("the parser rejects legacy fields, unknown keys and out-of-range values", (
     ["title over 120 characters", (doc) => (doc.title = "t".repeat(121))],
   ];
   for (const [label, mutate] of mutations) {
-    const doc = structuredClone(starter()) as any;
+    const doc = mutableStarter();
     mutate(doc);
     const result = parseWorkflowDocV1(doc);
     assert.equal(result.ok, false, label);
@@ -130,46 +163,46 @@ test("ids that name an Object.prototype member are refused for the workflow, nod
   const reserved = Object.getOwnPropertyNames(Object.prototype);
   assert.ok(reserved.includes("constructor") && reserved.includes("__proto__"));
   for (const name of reserved) {
-    const asWorkflow = structuredClone(starter()) as any;
+    const asWorkflow = mutableStarter();
     asWorkflow.id = name;
     assert.equal(parseWorkflowDocV1(asWorkflow).ok, false, `workflow ${name}`);
-    const asNode = structuredClone(starter()) as any;
-    const output = asNode.nodes[2];
+    const asNode = mutableStarter();
+    const output = asNode.nodes[2]!;
     for (const edge of asNode.edges) if (edge.target === output.id) edge.target = name;
     output.id = name;
     assert.equal(parseWorkflowDocV1(asNode).ok, false, `node ${name}`);
-    const asEdge = structuredClone(starter()) as any;
-    asEdge.edges[0].id = name;
+    const asEdge = mutableStarter();
+    asEdge.edges[0]!.id = name;
     assert.equal(parseWorkflowDocV1(asEdge).ok, false, `edge ${name}`);
   }
   // Only the exact names are reserved.
-  const near = structuredClone(starter()) as any;
+  const near = mutableStarter();
   for (const edge of near.edges)
-    if (edge.target === near.nodes[2].id) edge.target = "constructor-2";
-  near.nodes[2].id = "constructor-2";
+    if (edge.target === near.nodes[2]!.id) edge.target = "constructor-2";
+  near.nodes[2]!.id = "constructor-2";
   near.id = "tostring-ify";
   assert.equal(parseWorkflowDocV1(near).ok, true);
 });
 
 test("ids are lowercase: an uppercase workflow, node or edge id is refused", () => {
-  const upperWorkflow = structuredClone(starter()) as any;
+  const upperWorkflow = mutableStarter();
   upperWorkflow.id = "WF-1";
   assert.equal(parseWorkflowDocV1(upperWorkflow).ok, false, "workflow");
-  const upperNode = structuredClone(starter()) as any;
-  const output = upperNode.nodes[2];
+  const upperNode = mutableStarter();
+  const output = upperNode.nodes[2]!;
   for (const edge of upperNode.edges) if (edge.target === output.id) edge.target = "Out";
   output.id = "Out";
   assert.equal(parseWorkflowDocV1(upperNode).ok, false, "node");
-  const upperEdge = structuredClone(starter()) as any;
-  upperEdge.edges[0].id = "E0";
+  const upperEdge = mutableStarter();
+  upperEdge.edges[0]!.id = "E0";
   assert.equal(parseWorkflowDocV1(upperEdge).ok, false, "edge");
-  const generated = structuredClone(starter()) as any;
+  const generated = mutableStarter();
   generated.id = crypto.randomUUID();
   assert.equal(parseWorkflowDocV1(generated).ok, true, "a generated id is lowercase");
 });
 
 test("the parser enforces node, edge and document size caps", () => {
-  const doc = starter() as any;
+  const doc = mutableStarter();
   doc.nodes = Array.from({ length: 501 }, (_, index) => ({
     id: `p${index}`,
     type: "prompt",
@@ -191,7 +224,7 @@ test("the parser enforces node, edge and document size caps", () => {
 });
 
 test("the parser caps connections at 2,000", () => {
-  const doc = starter() as any;
+  const doc = mutableStarter();
   const edge = (index: number) => ({
     id: `e${index}`,
     source: doc.nodes[0].id,

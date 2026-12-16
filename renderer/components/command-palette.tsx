@@ -465,7 +465,7 @@ export function AppCommandPaletteContent({
                 pageTitle,
                 result: paletteResult(
                   `settings:${destination.id}`,
-                  settingsTabLabel(destination.id),
+                  destination.paletteTitle ?? settingsTabLabel(destination.id),
                   [destination.title, ...destination.keywords, pageTitle],
                 ),
               };
