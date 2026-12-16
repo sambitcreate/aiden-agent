@@ -106,6 +106,7 @@ export function DevicePhoneViewport({
       const { width, height } = host.getBoundingClientRect();
       viewerRef.current?.resize(width, height, window.devicePixelRatio);
     };
+    // eslint-disable-next-line no-restricted-syntax -- Imperative 3D canvas resize; avoids unnecessary flushSync.
     const observer = new ResizeObserver(resize);
     observer.observe(host);
     // Moving between Retina and standard displays changes the pixel ratio without a resize.

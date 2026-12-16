@@ -1,5 +1,6 @@
 import * as React from "react";
 import { browserFloatingContentBounds, type BrowserFloatingFrame } from "./browser-floating-layout";
+import { observeResize } from "./observe-resize";
 
 /**
  * The chat area a floating player may cover, in viewport coordinates: the
@@ -16,11 +17,18 @@ export function useFloatingContainerBounds(): BrowserFloatingFrame {
   React.useLayoutEffect(() => {
     const target = document.querySelector<HTMLElement>("[data-browser-floating-container]");
     const workbench = target?.closest<HTMLElement>("[data-environment-surface-mode]");
-    let observed = new Set<HTMLElement>();
+    const observed = new Map<HTMLElement, () => void>();
     let animationFrame = 0;
     const rect = (element: HTMLElement): BrowserFloatingFrame => {
       const bounds = element.getBoundingClientRect();
       return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    };
+    const onResize = () => {
+      if (animationFrame) {
+        window.cancelAnimationFrame(animationFrame);
+        animationFrame = 0;
+      }
+      measure();
     };
     const measure = () => {
       animationFrame = 0;
@@ -39,9 +47,17 @@ export function useFloatingContainerBounds(): BrowserFloatingFrame {
           (element): element is HTMLElement => Boolean(element),
         ),
       );
-      for (const element of observed) if (!nextObserved.has(element)) observer.unobserve(element);
-      for (const element of nextObserved) if (!observed.has(element)) observer.observe(element);
-      observed = nextObserved;
+      for (const [element, unobserve] of observed) {
+        if (!nextObserved.has(element)) {
+          unobserve();
+          observed.delete(element);
+        }
+      }
+      for (const element of nextObserved) {
+        if (!observed.has(element)) {
+          observed.set(element, observeResize(element, onResize));
+        }
+      }
       const next = viewport
         ? browserFloatingContentBounds({
             viewport: rect(viewport),
@@ -61,7 +77,6 @@ export function useFloatingContainerBounds(): BrowserFloatingFrame {
     const schedule = () => {
       if (!animationFrame) animationFrame = window.requestAnimationFrame(measure);
     };
-    const observer = new ResizeObserver(schedule);
     measure();
     const mutations = new MutationObserver(schedule);
     if (workbench ?? target)
@@ -75,7 +90,8 @@ export function useFloatingContainerBounds(): BrowserFloatingFrame {
     document.addEventListener("transitionend", schedule, true);
     return () => {
       window.cancelAnimationFrame(animationFrame);
-      observer.disconnect();
+      for (const unobserve of observed.values()) unobserve();
+      observed.clear();
       mutations.disconnect();
       window.removeEventListener("resize", schedule);
       document.removeEventListener("transitionend", schedule, true);

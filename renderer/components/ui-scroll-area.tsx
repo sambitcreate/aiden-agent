@@ -15,6 +15,7 @@ import {
   type FollowState,
 } from "../lib/scroll-follow";
 import { cn } from "../lib/ui-utils";
+import { observeResize } from "../lib/observe-resize";
 import { useTrailingWindowControlsClearance } from "../lib/window-chrome";
 import { useSplitViewCollapsedHeaderInset } from "./split-view-inset";
 import { Button } from "./ui-core";
@@ -497,11 +498,15 @@ export function ScrollArea({
       }
     };
     measure();
-    const observer = new ResizeObserver(measure);
-    if (alignFooterToScrollContent && viewport.current) observer.observe(viewport.current);
-    if (toolbarRef.current) observer.observe(toolbarRef.current);
-    if (footerRef.current) observer.observe(footerRef.current);
-    return () => observer.disconnect();
+    const unsubscribes: Array<() => void> = [];
+    if (alignFooterToScrollContent && viewport.current) {
+      unsubscribes.push(observeResize(viewport.current, measure));
+    }
+    if (toolbarRef.current) unsubscribes.push(observeResize(toolbarRef.current, measure));
+    if (footerRef.current) unsubscribes.push(observeResize(footerRef.current, measure));
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
     // Content changes inside the toolbar/footer surface through the observer;
     // only their presence decides which elements are observed.
   }, [alignFooterToScrollContent, hasToolbar, hasFooter, scheduleFollowBottom]);
@@ -526,14 +531,13 @@ export function ScrollArea({
     // then jumps; the frame after still catches late layout (fonts, images).
     snapIfFollowing(element);
     const frame = requestAnimationFrame(update);
-    const resizeObserver = new ResizeObserver(update);
-    resizeObserver.observe(element);
-    if (contentElement) resizeObserver.observe(contentElement);
+    const unsubscribes = [observeResize(element, update)];
+    if (contentElement) unsubscribes.push(observeResize(contentElement, update));
     return () => {
       cancelAnimationFrame(frame);
       if (followFrameRef.current) cancelAnimationFrame(followFrameRef.current);
       followFrameRef.current = 0;
-      resizeObserver.disconnect();
+      for (const unsubscribe of unsubscribes) unsubscribe();
     };
   }, [autoScrollToBottom, scheduleFollowBottom, scrollContentBottomOffset, snapIfFollowing]);
 

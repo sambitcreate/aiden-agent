@@ -1472,6 +1472,7 @@
         "renderer/lib/media-recorder-stop.test.ts",
         "renderer/lib/model-display.test.ts",
         "renderer/lib/model-picker-data.test.ts",
+        "renderer/lib/observe-resize.test.tsx",
         "renderer/lib/onboarding-state.test.ts",
         "renderer/lib/peer-connections.test.ts",
         "renderer/lib/pi-provider-display.test.ts",

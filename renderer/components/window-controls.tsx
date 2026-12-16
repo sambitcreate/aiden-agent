@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Button } from "./ui-core";
 import { windowControlsApi } from "../lib/ipc";
+import { observeResize } from "../lib/observe-resize";
 import {
   setWindowControlsState,
   setWindowControlsWidth,
@@ -84,10 +85,9 @@ export function WindowControls() {
     }
     const measure = () => setWindowControlsWidth(cluster.getBoundingClientRect().width);
     measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(cluster);
+    const stopObserving = observeResize(cluster, measure);
     return () => {
-      observer?.disconnect();
+      stopObserving();
       setWindowControlsWidth(0);
     };
   }, [chrome, fullScreen]);

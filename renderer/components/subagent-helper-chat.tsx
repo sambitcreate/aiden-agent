@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "../lib/ui-utils";
+import { observeResize } from "../lib/observe-resize";
 import type { ApprovalPrompt } from "../lib/ipc";
 import type { SubagentWorktreeDiffResult } from "../lib/ipc-subagents";
 import {
@@ -673,18 +674,22 @@ export function SubagentHelperChat({
 
   React.useEffect(() => {
     const element = scrollRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
+    if (!element) return;
+    const onResize = () => {
       if (followGrowthRef.current && !userNavigatedRef.current) {
         element.scrollTop = element.scrollHeight;
         setAwayFromLatest(false);
         return;
       }
       updateScrollPosition();
-    });
-    observer.observe(element);
-    if (element.firstElementChild) observer.observe(element.firstElementChild);
-    return () => observer.disconnect();
+    };
+    const unsubscribes = [observeResize(element, onResize)];
+    if (element.firstElementChild) {
+      unsubscribes.push(observeResize(element.firstElementChild, onResize));
+    }
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
   }, [updateScrollPosition]);
 
   const markUserNavigation = () => {

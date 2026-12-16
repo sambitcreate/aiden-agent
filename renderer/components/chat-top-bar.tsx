@@ -2,6 +2,7 @@
 // the compact workspace tool buttons on the trailing side.
 
 import { openWorkspaceSettings } from "../lib/workspace-settings-dialog-state";
+import { observeResize } from "../lib/observe-resize";
 import { workspaceHasOwnSettings } from "../lib/workspace-settings-view";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -413,11 +414,10 @@ function useToolbarDensity(anchor: React.RefObject<HTMLElement | null>): Toolbar
     };
     update();
     // The collapsed-sidebar inset animates padding, which changes the content box.
-    const observer = new ResizeObserver(update);
-    observer.observe(toolbar);
+    const stopObserving = observeResize(toolbar, update);
     toolbar.addEventListener("transitionend", update);
     return () => {
-      observer.disconnect();
+      stopObserving();
       toolbar.removeEventListener("transitionend", update);
     };
   }, [anchor]);

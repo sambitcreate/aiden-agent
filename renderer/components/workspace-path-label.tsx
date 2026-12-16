@@ -1,5 +1,6 @@
 import * as React from "react";
 import { formatWorkspacePath } from "../lib/workspace-path-display";
+import { observeResize } from "../lib/observe-resize";
 import type { AppearanceConfig } from "../shared/appearance";
 
 /** Fit the selected truncation style to the real label width, including UI font/zoom changes. */
@@ -36,14 +37,13 @@ export function WorkspacePathLabel({
       }
       setLabel(next);
     };
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
+    const stopObserving = observeResize(element, update);
     // Fonts can change without the row's width changing.
     document.fonts.addEventListener("loadingdone", update);
     window.addEventListener("aiden:appearance-changed", update);
     update();
     return () => {
-      observer.disconnect();
+      stopObserving();
       document.fonts.removeEventListener("loadingdone", update);
       window.removeEventListener("aiden:appearance-changed", update);
     };
