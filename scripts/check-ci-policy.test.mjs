@@ -3198,10 +3198,28 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
   const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const { scripts, dependencies = {}, devDependencies = {} } = manifest;
 
+  for (const [label, job] of [
+    ["ci.yml jobs.policy", workflow.jobs.policy],
+    ["ci.yml jobs.unit", workflow.jobs.unit],
+    ["release.yml jobs.unit", releaseWorkflow.jobs.unit],
+  ]) {
+    const checkoutStep = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.ok(checkoutStep, `${label} must check out source`);
+    assert.equal(checkoutStep.with?.["fetch-depth"], 0, `${label} must fetch full commit history`);
+    assert.equal(checkoutStep.with?.filter, "blob:none", `${label} must use blobless clone`);
+  }
+
   const extractNpmRunScripts = (job) =>
     job.steps
       .flatMap((step) =>
-        [...String(step.run ?? "").matchAll(/npm run ([\w:-]+)/gu)].map((match) => match[1]),
+        [...String(step.run ?? "").matchAll(/npm(?: --prefix ([^\s]+))? run ([\w:-]+)/gu)].map(
+          (match) => {
+            const [, prefix, scriptName] = match;
+            if (!prefix) return scriptName;
+            const prefixName = path.posix.basename(prefix.replaceAll("\\", "/"));
+            return `${scriptName}:${prefixName}`;
+          },
+        ),
       )
       .filter((name) => name !== "ci");
 
@@ -3214,12 +3232,16 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
     "format:check",
     "type-check",
     "type-check:e2e",
+    "type-check:cli",
+    "check:rust",
     "lint",
     "check:aiden-rules",
   ]);
 
   const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
   assert.equal(scripts["verify:static"], "node scripts/run-verify-static.mjs");
+  assert.equal(scripts["type-check:cli"], "node scripts/run-cli-type-check.mjs");
+  assert.equal(scripts["check:rust"], "node scripts/check-rust-static.mjs");
   assert.deepEqual(STATIC_VERIFICATION_GATES, ciStaticAndPolicyGates);
   assert.equal(scripts.prepare, "node scripts/install-git-hooks.mjs");
   for (const forbiddenPkg of ["husky", "lefthook", "simple-git-hooks", "lint-staged"]) {
@@ -3247,6 +3269,12 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
       `${scriptName} must set 4096 MB heap limit`,
     );
   }
+  const { CLI_HEAP_FLAG } = await import("./run-cli-type-check.mjs");
+  assert.equal(
+    CLI_HEAP_FLAG,
+    "--max-old-space-size=4096",
+    "type-check:cli must set 4096 MB heap limit",
+  );
 
   const releaseTypeCheckStep = releaseWorkflow.jobs["macos-build"].steps.find(
     (step) => step.name === "Verify TypeScript",
@@ -3267,6 +3295,71 @@ test("verify:static, type-check heap limits, and contributor docs stay in parity
   const hooksDoc = await readFile(new URL("../docs/hooks.md", import.meta.url), "utf8");
   assert.match(hooksDoc, /\.githooks\b/u, "docs/hooks.md must clarify repository .githooks");
   assert.match(hooksDoc, /\bverify:static\b/u, "docs/hooks.md must reference verify:static");
+  for (const gate of ciStaticAndPolicyGates) {
+    assert.ok(hooksDoc.includes(gate), `docs/hooks.md must document ${gate}`);
+  }
+});
+
+test("pre-commit shouldRunCiPolicy covers every policy surface enforced by test:ci-policy", async () => {
+  const { shouldRunCiPolicy } = await import("./run-pre-commit.mjs");
+  const modified = (stagedPath) => ({
+    present: new Map([[stagedPath, { status: "M", mode: "100644" }]]),
+    deleted: new Set(),
+  });
+  const added = (stagedPath) => ({
+    present: new Map([[stagedPath, { status: "A", mode: "100644" }]]),
+    deleted: new Set(),
+  });
+
+  const mustTriggerModified = [
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    ".oxfmtrc.json",
+    ".oxfmtrc.jsonc",
+    ".git-blame-ignore-revs",
+    "tests/e2e/settings-unification.spec.ts",
+    "tests/e2e/nested/feature.spec.ts",
+    "packages/cli/package.json",
+    "packages/cli/package-lock.json",
+    "packages/cli/Dockerfile",
+    "packages/cli/Dockerfile.dockerignore",
+    "native/linux-managed-payload/Cargo.toml",
+    "native/linux-managed-payload/Cargo.lock",
+    "native/apple-foundation-models/Package.swift",
+    "ios/AidenOnTheGoUITests/LaunchTests.swift",
+    "tools/uncovered.ts",
+    "benchmarks/uncovered.mts",
+    "packages/cli/scripts/uncovered.ts",
+  ];
+  for (const stagedPath of mustTriggerModified) {
+    assert.equal(
+      shouldRunCiPolicy(modified(stagedPath)),
+      true,
+      `Expected modified ${stagedPath} to trigger test:ci-policy in pre-commit`,
+    );
+  }
+  assert.equal(
+    shouldRunCiPolicy(added("tools/new-uncovered.cts")),
+    true,
+    "Expected added uncovered .cts file to trigger test:ci-policy in pre-commit",
+  );
+
+  const shouldNotTriggerModified = [
+    "main/services/example.ts",
+    "renderer/components/example.tsx",
+    "packages/cli/src/example.ts",
+    "resources/design-app-template/src/App.tsx",
+    "tests/fixtures/sample-app/src/index.ts",
+    "README.md",
+  ];
+  for (const stagedPath of shouldNotTriggerModified) {
+    assert.equal(
+      shouldRunCiPolicy(modified(stagedPath)),
+      false,
+      `Did not expect ordinary modified ${stagedPath} to trigger test:ci-policy`,
+    );
+  }
 });
 
 test("every git-tracked TypeScript file belongs to a CI-checked tsconfig.json project", () => {
