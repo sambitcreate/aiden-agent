@@ -7,6 +7,7 @@ import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { ScrollArea, SplitView } from "../components/ui";
 import { ProvidersSettings } from "../components/settings/providers-settings";
 import { AppearanceSettings } from "../components/settings/appearance-settings";
+import { NotificationsSettingsPage } from "../components/settings/notifications-settings";
 import { SkillsSettings } from "../components/settings/skills-settings";
 import { McpSettings } from "../components/settings/mcp-settings";
 import { WebSearchSettings } from "../components/settings/web-search-settings";
@@ -96,6 +97,7 @@ const CONTENT: Record<SettingsSection, React.ComponentType> = {
   links: AppearanceSettings,
   shortcut: ShortcutSettings,
   appearance: AppearanceSettings,
+  notifications: NotificationsSettingsPage,
   storage: StorageSettingsPage,
   about: AboutSettings,
 };
@@ -132,6 +134,7 @@ const LIVE_USER_ONLY_SECTIONS = new Set<SettingsSection>([
   "subagents",
   "subagentWatchdog",
   "hooks",
+  "notifications",
   "storage",
 ]);
 
@@ -196,6 +199,8 @@ const settingsDescriptions = (computer: LocalComputerNoun): Record<SettingsSecti
   shortcut: "Customize the keyboard controls for Aiden and the app.",
   appearance:
     "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.",
+  notifications:
+    "Control what desktop notification banners show when Aiden runs in the background.",
   storage: `See how much disk Aiden uses on this ${computer}, and clear out what you no longer need.`,
   about: "App information, updates, and diagnostics.",
 });

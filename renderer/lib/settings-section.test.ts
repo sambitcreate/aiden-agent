@@ -369,19 +369,30 @@ test("every section lives on exactly one page, and every destination has a secti
   }
 });
 
-test("SETTINGS_PAGES consolidates all 31 sections into 11 pages across 4 groups", () => {
+test("SETTINGS_PAGES consolidates all 32 sections into 12 pages across 4 groups", () => {
   assert.deepEqual(SETTINGS_GROUPS, [
     "Models & AI",
     "Tools & Extensions",
     "Automation & Devices",
     "App",
   ]);
-  assert.equal(SETTINGS_PAGES.length, 11);
-  assert.equal(SETTINGS_SECTIONS.length, 31);
+  assert.equal(SETTINGS_PAGES.length, 12);
+  assert.equal(SETTINGS_SECTIONS.length, 32);
   for (const group of SETTINGS_GROUPS) {
     assert.ok(
       SETTINGS_PAGES.some((page) => page.group === group),
       group,
+    );
+  }
+  const notificationsPage = pageFor("notifications");
+  assert.equal(notificationsPage.id, "notifications");
+  assert.equal(notificationsPage.group, "App");
+  assert.deepEqual(notificationsPage.tabs, ["notifications"]);
+  for (const query of ["notifications", "previews", "privacy"]) {
+    assert.equal(
+      firstMatchingSettingsSection(notificationsPage, query),
+      "notifications",
+      `expected query "${query}" to match notifications`,
     );
   }
 });

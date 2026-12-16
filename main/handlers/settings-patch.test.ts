@@ -46,6 +46,7 @@ test("copies valid simple fields", () => {
     quickChatKeepOpenOnBlur: true,
     botBubblesEnabled: false,
     botBubblesFloatOverApps: true,
+    notificationPreviews: false,
     skillsEnabled: true,
     dictationAccelerator: "F5",
     chatTitleProviderId: "chat-model",
@@ -80,6 +81,7 @@ test("copies valid simple fields", () => {
     quickChatKeepOpenOnBlur: true,
     botBubblesEnabled: false,
     botBubblesFloatOverApps: true,
+    notificationPreviews: false,
     skillsEnabled: true,
     dictationAccelerator: "F5",
     chatTitleProviderId: "chat-model",
@@ -128,6 +130,7 @@ test("throws a field-specific error on a wrong type for strict fields", () => {
     ["quickChatKeepOpenOnBlur", "x", "Invalid Quick Chat blur setting."],
     ["botBubblesEnabled", 1, "Invalid Bot bubbles setting."],
     ["botBubblesFloatOverApps", "x", "Invalid Bot bubbles setting."],
+    ["notificationPreviews", "no", "Invalid notification previews setting."],
     ["skillsEnabled", "x", "Invalid skills enabled setting."],
   ];
   for (const [key, value, message] of cases) {
