@@ -3322,7 +3322,18 @@ if (!ownsSingleInstanceLock) {
           error,
         );
       }
-      await reconcileChatScopedStores(chatStore, [piRuntimeEffectStore, piCompactionSessionStore]);
+      try {
+        await reconcileChatScopedStores(chatStore, [
+          piRuntimeEffectStore,
+          piCompactionSessionStore,
+        ]);
+      } catch (error) {
+        logger.warn(
+          "chat",
+          "Chat-scoped store reconciliation is incomplete; it will resume on the next launch.",
+          error,
+        );
+      }
       if (await hasPendingWorktreeDeletionJournals(userDataPath, startupWorkspaces)) {
         const {
           gitDeleteManagedWorktree,
