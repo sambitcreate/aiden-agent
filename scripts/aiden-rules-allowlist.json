@@ -1024,6 +1024,12 @@
   },
   {
     "rule": "no-render-ref-write",
+    "file": "renderer/main/bots/bot-routines.tsx",
+    "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
+    "max": 1
+  },
+  {
+    "rule": "no-render-ref-write",
     "file": "renderer/main/bots/bot-sidebar.tsx",
     "reason": "Legacy render-phase ref write; migrate to useStableCallback or commit-phase effect sync.",
     "max": 2

@@ -12,7 +12,13 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { AREA_NAMES } from "./ci-changes.mjs";
 import { discoverSpecs } from "./ci-e2e-shards.mjs";
-import { isDarwinDivergentE2ESpec, readE2ESpecMap } from "./ci-related-tests.mjs";
+import {
+  isDarwinDivergentE2ESpec,
+  isDarwinDivergentUnitTest,
+  readE2ESpecMap,
+  unitTestHasDarwinPlatformBranch,
+  unitTestHasLinuxPlatformBranch,
+} from "./ci-related-tests.mjs";
 import { PLAN_DECISIONS, REQUIRED_JOB_RULES } from "./ci-required.mjs";
 import {
   PROJECT_ROOT,
@@ -280,6 +286,7 @@ function assertAndroidProvenance(workflow) {
 
   const orderedSteps = [
     "Verify Android",
+    "Verify Android release",
     "Run Android Compose UI tests",
     "Assemble installable debug APK",
     "Record APK checksum",
@@ -298,6 +305,361 @@ function assertAndroidProvenance(workflow) {
 
 test("Android keeps validation and publishes attested installable artifacts only on main", async () => {
   assertAndroidProvenance(await readFile(workflowUrl, "utf8"));
+});
+
+function stripKotlinComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/[^\n]*/gu, "");
+}
+
+function extractBraceBlock(source, headerRegex, label) {
+  const match = headerRegex.exec(source);
+  assert.ok(match, `Missing ${label} block in android/app/build.gradle.kts`);
+  const openBrace = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let index = openBrace; index < source.length; index += 1) {
+    const ch = source[index];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(openBrace + 1, index);
+    }
+  }
+  assert.fail(`Unterminated ${label} block in android/app/build.gradle.kts`);
+}
+
+const ANDROID_INFORMATIONAL_LINT_CHECKS = [
+  "AndroidGradlePluginVersion",
+  "GradleDependency",
+  "NewerVersionAvailable",
+  "OldTargetApi",
+];
+
+function assertEffectiveBooleanSetting(block, propertyName, message) {
+  const assignments = [
+    ...block.matchAll(new RegExp(`\\b${propertyName}\\s*=\\s*([^\\n;]+)`, "gu")),
+  ];
+  assert.ok(assignments.length > 0, message);
+  assert.ok(
+    assignments.every((match) => match[1].trim() === "true"),
+    message,
+  );
+}
+
+function extractKotlinPropertyDeclaration(source, propertyName) {
+  const declarations = [...source.matchAll(new RegExp(`^val\\s+${propertyName}\\s*=`, "gmu"))];
+  assert.equal(
+    declarations.length,
+    1,
+    `android/app/build.gradle.kts must declare exactly one top-level ${propertyName} property`,
+  );
+  const lines = source.split("\n");
+  const startIndex = lines.findIndex((line) =>
+    new RegExp(`^val\\s+${propertyName}\\s*=`, "u").test(line),
+  );
+  assert.ok(startIndex >= 0, `Missing ${propertyName} property declaration`);
+  const declarationLines = [lines[startIndex]];
+  for (let index = startIndex + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim() === "" || !/^\s/u.test(line)) break;
+    declarationLines.push(line);
+  }
+  return declarationLines.join("\n").trim();
+}
+
+function assertAndroidFatalWarningGates(gradleSource) {
+  const cleaned = stripKotlinComments(gradleSource);
+  const androidBlock = extractBraceBlock(cleaned, /\bandroid\s*\{/u, "android");
+  const lintBlock = extractBraceBlock(androidBlock, /\blint\s*\{/u, "android.lint");
+
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "abortOnError",
+    "android/app/build.gradle.kts lint block must set abortOnError = true",
+  );
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "warningsAsErrors",
+    "android/app/build.gradle.kts lint block must set warningsAsErrors = true",
+  );
+  assertEffectiveBooleanSetting(
+    lintBlock,
+    "checkDependencies",
+    "android/app/build.gradle.kts lint block must set checkDependencies = true",
+  );
+  for (const [forbidden, message] of [
+    [
+      /\bbaseline\b/u,
+      "android/app/build.gradle.kts lint block must not suppress warnings with a baseline file",
+    ],
+    [
+      /\blintConfig\b/u,
+      "android/app/build.gradle.kts lint block must not load an external lintConfig",
+    ],
+    [/\bdisable\b/u, "android/app/build.gradle.kts lint block must not disable lint checks"],
+  ]) {
+    assert.doesNotMatch(lintBlock, forbidden, message);
+  }
+
+  assert.equal(
+    [...lintBlock.matchAll(/\binformational\b/gu)].length,
+    1,
+    "android/app/build.gradle.kts lint block must keep only the pinned informational checks",
+  );
+  const informationalSet = /\binformational\s*\+=\s*setOf\(([\s\S]*?)\)/u.exec(lintBlock);
+  assert.ok(
+    informationalSet,
+    "android/app/build.gradle.kts lint block must set informational += setOf(...) with the pinned checks",
+  );
+  assert.equal(
+    informationalSet[1].replace(/"[^"]*"/gu, "").replace(/[\s,]/gu, ""),
+    "",
+    "android/app/build.gradle.kts lint block informational entries must be string literals",
+  );
+  const informationalIds = [...informationalSet[1].matchAll(/"([^"]+)"/gu)].map(
+    (match) => match[1],
+  );
+  assert.deepEqual(
+    informationalIds.toSorted(),
+    ANDROID_INFORMATIONAL_LINT_CHECKS.toSorted(),
+    "android/app/build.gradle.kts lint block must keep exactly the pinned informational checks",
+  );
+
+  const warningsProperty = extractKotlinPropertyDeclaration(cleaned, "aidenAllWarningsAsErrors");
+  assert.match(
+    warningsProperty,
+    /\b(?:findProperty|gradleProperty)\(\s*"aidenAllWarningsAsErrors"\s*\)/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must read the Gradle property",
+  );
+  assert.match(
+    warningsProperty,
+    /toBooleanStrictOrNull\(\)/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must accept only true or false",
+  );
+  assert.match(
+    warningsProperty,
+    /\?:\s*true\s*$/u,
+    "android/app/build.gradle.kts aidenAllWarningsAsErrors must default to true",
+  );
+
+  const kotlinBlock = extractBraceBlock(cleaned, /\bkotlin\s*\{/u, "kotlin");
+  const compilerOptionsBlock = extractBraceBlock(
+    kotlinBlock,
+    /\bcompilerOptions\s*\{/u,
+    "kotlin.compilerOptions",
+  );
+  const kotlinWarningAssignments = [
+    ...compilerOptionsBlock.matchAll(
+      /\ballWarningsAsErrors(?:\.set\(\s*([^)]+)\s*\)|\s*=\s*([^\n;]+))/gu,
+    ),
+  ];
+  assert.ok(
+    kotlinWarningAssignments.length > 0 &&
+      kotlinWarningAssignments.every(
+        (match) => (match[1] ?? match[2]).trim() === "aidenAllWarningsAsErrors",
+      ),
+    "android/app/build.gradle.kts kotlin.compilerOptions must bind allWarningsAsErrors to the aidenAllWarningsAsErrors property whose default is true",
+  );
+}
+
+test("Android build enforces fatal Lint and Kotlin compiler warnings without a lint baseline", async () => {
+  const workflow = await readFile(workflowUrl, "utf8");
+  const androidJob = workflowJob(workflow, "android");
+  const verifyStep = workflowStep(androidJob, "Verify Android");
+  assert.match(verifyStep, /:app:lintDebug\b/u, "Verify Android step must run :app:lintDebug");
+  const releaseStep = workflowStep(androidJob, "Verify Android release");
+  assert.match(
+    releaseStep,
+    /:app:lintRelease\b/u,
+    "Verify Android release step must run :app:lintRelease",
+  );
+  assert.match(
+    releaseStep,
+    /:app:assembleRelease\b/u,
+    "Verify Android release step must run :app:assembleRelease",
+  );
+  assert.doesNotMatch(
+    releaseStep,
+    /^ {8}if:/mu,
+    "Verify Android release step must run on every Android change",
+  );
+
+  const gradleSource = await readFile(
+    new URL("../android/app/build.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  assertAndroidFatalWarningGates(gradleSource);
+
+  const replaceOnce = (source, before, after) => {
+    assert.ok(source.includes(before), `Expected mutation target ${JSON.stringify(before)}`);
+    return source.replace(before, after);
+  };
+  const kotlinBindingPattern = /\ballWarningsAsErrors(?:\.set\([^)]*\)|\s*=\s*[^\n;]+)/u;
+  const kotlinBinding = gradleSource.match(kotlinBindingPattern)?.[0];
+  assert.ok(kotlinBinding, "Expected Kotlin allWarningsAsErrors binding");
+  const replaceKotlinBinding = (replacement) =>
+    gradleSource.replace(kotlinBindingPattern, replacement);
+
+  for (const [label, mutated, pattern] of [
+    [
+      "disabled abortOnError",
+      replaceOnce(gradleSource, "abortOnError = true", "abortOnError = false"),
+      /abortOnError = true/u,
+    ],
+    [
+      "overridden abortOnError",
+      replaceOnce(
+        gradleSource,
+        "abortOnError = true",
+        "abortOnError = true\n      abortOnError = false",
+      ),
+      /abortOnError = true/u,
+    ],
+    [
+      "disabled warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "warningsAsErrors = false"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "overridden warningsAsErrors",
+      replaceOnce(
+        gradleSource,
+        "warningsAsErrors = true",
+        "warningsAsErrors = true\n      warningsAsErrors = false",
+      ),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "commented out warningsAsErrors",
+      replaceOnce(gradleSource, "warningsAsErrors = true", "// warningsAsErrors = true"),
+      /warningsAsErrors = true/u,
+    ],
+    [
+      "disabled checkDependencies",
+      replaceOnce(gradleSource, "checkDependencies = true", "checkDependencies = false"),
+      /checkDependencies = true/u,
+    ],
+    [
+      "overridden checkDependencies",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        "checkDependencies = true\n      checkDependencies = false",
+      ),
+      /checkDependencies = true/u,
+    ],
+    [
+      "added lint baseline suppression",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      baseline = file("lint-baseline.xml")',
+      ),
+      /baseline/u,
+    ],
+    [
+      "added disabled lint check",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      disable += "MissingTranslation"',
+      ),
+      /disable/u,
+    ],
+    [
+      "replaced informational with disabled lint check",
+      replaceOnce(gradleSource, "informational += setOf(", "disable += setOf("),
+      /disable/u,
+    ],
+    [
+      "added external lint configuration",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      lintConfig = file("lint.xml")',
+      ),
+      /lintConfig/u,
+    ],
+    [
+      "added extra informational lint check",
+      replaceOnce(gradleSource, '"OldTargetApi"', '"OldTargetApi",\n        "MissingTranslation"'),
+      /informational/u,
+    ],
+    [
+      "dropped pinned informational lint check",
+      replaceOnce(gradleSource, '"OldTargetApi"', '"NewerVersionAvailable"'),
+      /informational/u,
+    ],
+    [
+      "added second informational assignment",
+      replaceOnce(
+        gradleSource,
+        "checkDependencies = true",
+        'checkDependencies = true\n      informational += setOf("MissingTranslation")',
+      ),
+      /informational/u,
+    ],
+    [
+      "set Kotlin allWarningsAsErrors default to false",
+      replaceOnce(gradleSource, "?: true", "?: false"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "hardcoded Kotlin allWarningsAsErrors to true",
+      replaceKotlinBinding("allWarningsAsErrors.set(true)"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "disabled Kotlin allWarningsAsErrors",
+      replaceKotlinBinding("allWarningsAsErrors.set(false)"),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via set(false)",
+      replaceKotlinBinding(`${kotlinBinding}\n        allWarningsAsErrors.set(false)`),
+      /aidenAllWarningsAsErrors/u,
+    ],
+    [
+      "overridden Kotlin allWarningsAsErrors via = false",
+      replaceKotlinBinding(`${kotlinBinding}\n        allWarningsAsErrors = false`),
+      /aidenAllWarningsAsErrors/u,
+    ],
+  ]) {
+    assert.throws(() => assertAndroidFatalWarningGates(mutated), pattern, label);
+  }
+});
+
+test("Android Kotlin allWarningsAsErrors property defaults to true and accepts either compilerOptions spelling", async () => {
+  const gradleSource = await readFile(
+    new URL("../android/app/build.gradle.kts", import.meta.url),
+    "utf8",
+  );
+  const propertyDeclaration = extractKotlinPropertyDeclaration(
+    stripKotlinComments(gradleSource),
+    "aidenAllWarningsAsErrors",
+  );
+  assert.match(propertyDeclaration, /\?:\s*true\s*$/u, "the guarded default must be true");
+  assert.doesNotThrow(() => assertAndroidFatalWarningGates(gradleSource));
+
+  const kotlinBindingPattern = /\ballWarningsAsErrors(?:\.set\([^)]*\)|\s*=\s*[^\n;]+)/u;
+  const alternateSpelling = gradleSource.replace(
+    kotlinBindingPattern,
+    "allWarningsAsErrors = aidenAllWarningsAsErrors",
+  );
+  assert.doesNotThrow(
+    () => assertAndroidFatalWarningGates(alternateSpelling),
+    "guard accepts the property assignment spelling as well as .set(...)",
+  );
+  assert.throws(
+    () =>
+      assertAndroidFatalWarningGates(
+        alternateSpelling.replace(
+          "allWarningsAsErrors = aidenAllWarningsAsErrors",
+          "allWarningsAsErrors = false",
+        ),
+      ),
+    /aidenAllWarningsAsErrors/u,
+    "property assignment spelling still rejects a literal value",
+  );
 });
 
 test("Android APK checksum manifest matches the extracted upload-artifact layout", async () => {
@@ -1175,6 +1537,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
   const subagentSmokeVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
   );
+  const workflowSmokeVerify = jobs.verify.steps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
+  );
   const diagnosticsVerify = jobs.verify.steps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production:run",
   );
@@ -1183,8 +1548,9 @@ test("desktop E2E and unit work are sharded with independent Apple and iOS check
       rebuildVerifyNative > restoreVerify &&
       smokeVerify > rebuildVerifyNative &&
       subagentSmokeVerify > rebuildVerifyNative &&
+      workflowSmokeVerify > rebuildVerifyNative &&
       diagnosticsVerify > rebuildVerifyNative,
-    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes and production diagnostics",
+    "jobs.verify must restore linux-desktop-build.tar and rebuild darwin C helpers before running Electron smokes, workflow worker smoke, and production diagnostics",
   );
   const linuxDistStep = jobs.linux.steps.find(
     (step) => step.name === "Build, install, and verify Linux distributions",
@@ -1273,6 +1639,123 @@ test("every darwin-divergent E2E spec appears in map.macos or map.hostOnly", () 
   );
 });
 
+test("core-git, runtime-subagents, and renderer-other hold zero unallowlisted Darwin-divergent unit tests", () => {
+  const registry = readRegistry();
+  const allowlist = new Set(
+    (registry.darwinDivergentUnitAllowlist ?? []).map((entry) => entry.file),
+  );
+  const validation = validateRegistry();
+  assert.deepEqual(validation.darwinDivergentUnitAllowlist, [...allowlist].sort());
+  const nonMacLanes = registry.lanes.filter((lane) => lane.name !== "macos");
+  const misplaced = [];
+  for (const lane of nonMacLanes) {
+    for (const file of lane.files) {
+      if (allowlist.has(file)) continue;
+      if (isDarwinDivergentUnitTest(file)) {
+        misplaced.push(`${lane.name}:${file}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    misplaced,
+    [],
+    `Darwin-divergent unit tests must belong to lanes.macos: ${misplaced.join(", ")}`,
+  );
+
+  const syntheticUnitFiles = {
+    "main/services/skip-darwin.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "darwin" }, () => {});\n',
+    "main/services/skip-apfs.test.ts":
+      'import test from "node:test";\ntest("x", async (t) => { if (!(await caseInsensitive(dir))) { t.skip("case-sensitive"); return; } });\n',
+    "main/services/darwin-assert.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } });\n',
+    "main/services/win-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform === "win32" }, () => {});\n',
+    "main/services/linux-only-skip.test.ts":
+      'import test from "node:test";\ntest("x", { skip: process.platform !== "linux" }, () => {});\n',
+    "main/services/env-cleanup.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") delete env.__CF_USER_TEXT_ENCODING; });\n',
+    "main/services/darwin-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const noun = process.platform === "darwin" ? "Mac" : "computer"; assert.ok(noun); });\n',
+    "main/services/darwin-else.test.ts":
+      'import test from "node:test";\ntest("x", () => { if (process.platform === "darwin") { assert.ok(true); } else { throw new Error("linux"); } });\n',
+    "main/services/linux-label.test.ts":
+      'import test from "node:test";\ntest("x", () => { const kind = process.platform === "linux" ? "a" : "b"; assert.ok(kind); });\n',
+  };
+  const readSyntheticUnit = (file) => {
+    if (file in syntheticUnitFiles) return syntheticUnitFiles[file];
+    throw new Error(`missing ${file}`);
+  };
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-darwin.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/skip-apfs.test.ts", { readFile: readSyntheticUnit }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-assert.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/win-skip.test.ts", { readFile: readSyntheticUnit }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/env-cleanup.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  // The bare-comparison detector catches runtime-only platform branches without
+  // flagging them as Darwin-divergent unit tests.
+  assert.equal(
+    isDarwinDivergentUnitTest("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+  assert.equal(
+    unitTestHasDarwinPlatformBranch("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-else.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/linux-only-skip.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    true,
+  );
+  assert.equal(
+    unitTestHasLinuxPlatformBranch("main/services/darwin-label.test.ts", {
+      readFile: readSyntheticUnit,
+    }),
+    false,
+  );
+});
+
 test("Pullfrog uses immutable action source and frozen local runtime with OIDC", async () => {
   const { jobs } = parse(await readFile(pullfrogWorkflowUrl, "utf8"));
   const job = jobs.pullfrog;
@@ -1293,8 +1776,43 @@ test("Pullfrog uses immutable action source and frozen local runtime with OIDC",
   assert.equal(agent.with.timeout, "2h");
 });
 
+test("release preflight checks drafts for every publishing job", async () => {
+  const parsedRelease = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const { jobs } = parsedRelease;
+  assert.equal(typeof parsedRelease.on?.push, "object", "release.yml push trigger must parse");
+  const pathsIgnore = parsedRelease.on.push["paths-ignore"];
+  assert.ok(
+    Array.isArray(pathsIgnore) && pathsIgnore.length > 0,
+    "release.yml push paths-ignore must be present",
+  );
+  assert.ok(
+    !pathsIgnore.includes(".github/workflows/release.yml"),
+    "release.yml must not ignore pushes to .github/workflows/release.yml",
+  );
+  assert.deepEqual(
+    jobs.prepare.permissions,
+    { contents: "write" },
+    "prepare needs contents: write so its preflight can read draft releases",
+  );
+  for (const jobName of ["prepare", "release", "linux-release", "publish"]) {
+    const versionStep = jobs[jobName].steps.find((step) => step.id === "version");
+    assert.ok(versionStep, `release.yml:${jobName} must declare a version preflight step`);
+    assert.equal(
+      versionStep.env?.GH_TOKEN,
+      "${{ github.token }}",
+      `release.yml:${jobName} preflight must pass GH_TOKEN for draft identity checks`,
+    );
+    assert.match(
+      String(versionStep.run ?? ""),
+      /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+      `release.yml:${jobName} preflight must check GitHub release drafts`,
+    );
+  }
+});
+
 test("every release build and publisher requires main even on manual dispatch", async () => {
-  const { jobs } = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const parsedRelease = parse(await readFile(releaseWorkflowUrl, "utf8"));
+  const { jobs } = parsedRelease;
   const mainEnabled = "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' }}";
   const mainPublish =
     "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}";
@@ -1336,19 +1854,46 @@ test("every release build and publisher requires main even on manual dispatch", 
   assert.ok(e2eStep, "release macos-e2e job must run sharded Electron E2E");
   assert.equal(e2eStep["continue-on-error"], undefined);
 
+  const macosBuildModelCatalogIndex = jobs["macos-build"].steps.findIndex(
+    (step) => step.run === "npm run test:model-catalog",
+  );
+  assert.ok(
+    macosBuildModelCatalogIndex >= 0,
+    "release macos-build job must run npm run test:model-catalog",
+  );
+  assert.equal(
+    jobs["macos-build"].steps[macosBuildModelCatalogIndex]["continue-on-error"],
+    undefined,
+  );
+
   const diagSteps = jobs["macos-e2e-diagnostics"].steps;
   const workerSmokeIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:subagent-worker-smoke:run",
+  );
+  const workflowWorkerSmokeIndex = diagSteps.findIndex(
+    (step) => step.run === "npm run test:workflow-script-worker-smoke:run",
   );
   const prodDiagIndex = diagSteps.findIndex(
     (step) => step.run === "npm run test:e2e:diagnostics:production",
   );
   assert.ok(
-    workerSmokeIndex >= 0 && prodDiagIndex > workerSmokeIndex,
-    "release macos-e2e-diagnostics job must run subagent worker smoke and production diagnostics",
+    workerSmokeIndex >= 0 &&
+      workflowWorkerSmokeIndex > workerSmokeIndex &&
+      prodDiagIndex > workflowWorkerSmokeIndex,
+    "release macos-e2e-diagnostics job must run subagent worker smoke, workflow script worker smoke, and production diagnostics",
   );
   assert.equal(diagSteps[workerSmokeIndex]["continue-on-error"], undefined);
+  assert.equal(diagSteps[workflowWorkerSmokeIndex]["continue-on-error"], undefined);
   assert.equal(diagSteps[prodDiagIndex]["continue-on-error"], undefined);
+
+  const linuxReleaseVerifyStep = jobs["linux-release"].steps.find((step) =>
+    String(step.run ?? "").includes("npm run test:linux-contracts"),
+  );
+  assert.ok(
+    linuxReleaseVerifyStep &&
+      String(linuxReleaseVerifyStep.run).includes("npm run test:model-catalog"),
+    "release linux-release job must run npm run test:model-catalog",
+  );
 });
 
 test("server-bundle workflow runs CLI tests on a keyless bundle before building and packing the keyed tarball", async () => {
@@ -1360,6 +1905,11 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
       String(step.run ?? "").includes("npm run cli:build") &&
       String(step.run ?? "").includes("npm --prefix packages/cli test"),
   );
+  const workerSmokeIndex = steps.findIndex(
+    (step) =>
+      step.run ===
+      "node scripts/workflow-script-worker-smoke.mjs packages/cli/dist/app/workflow-script-host.cjs",
+  );
   const keyedDistIndex = steps.findIndex((step) => step.run === "npm run cli:dist");
   const packIndex = steps.findIndex((step) =>
     String(step.run ?? "").includes("npm pack ./packages/cli"),
@@ -1368,10 +1918,21 @@ test("server-bundle workflow runs CLI tests on a keyless bundle before building 
   assert.equal(steps[keylessTestIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
   assert.doesNotMatch(steps[keylessTestIndex].run, /AIDEN_POSTHOG_PROJECT_KEY/u);
   assert.ok(
-    keyedDistIndex > keylessTestIndex,
-    "keyed cli:dist build must follow keyless CLI test execution",
+    workerSmokeIndex > keylessTestIndex && keyedDistIndex > workerSmokeIndex,
+    "server-bundle must smoke keyless workflow-script-host.cjs before keyed cli:dist build",
   );
+  assert.equal(steps[workerSmokeIndex].env?.AIDEN_POSTHOG_PROJECT_KEY, undefined);
+  assert.equal(steps[workerSmokeIndex]["continue-on-error"], undefined);
   assert.ok(packIndex > keyedDistIndex, "npm pack must follow keyed cli:dist build");
+
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    cliDockerfile,
+    /RUN node scripts\/workflow-script-worker-smoke\.mjs packages\/cli\/dist\/app\/workflow-script-host\.cjs/u,
+  );
 });
 
 const PINNED_UPLOAD_ARTIFACT = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
@@ -2025,11 +2586,20 @@ function assertPublishReleaseProvenance(workflow) {
 
 function assertReleaseProvenance(workflow) {
   assertTopLevelReadOnlyPermissions(workflow, "release.yml");
+  assertJobPermissions(
+    workflowJob(workflow, "prepare"),
+    ["contents: write"],
+    "Release prepare job",
+  );
   const parsed = parse(workflow);
   const writeJobs = Object.entries(parsed.jobs)
     .filter(([, job]) => job.permissions?.contents === "write")
     .map(([name]) => name);
-  assert.deepEqual(writeJobs, ["publish"], "Only jobs.publish may hold contents: write");
+  assert.deepEqual(
+    writeJobs,
+    ["prepare", "publish"],
+    "Only jobs.prepare and jobs.publish may hold contents: write",
+  );
   assertMacosReleaseProvenance(workflow);
   assertLinuxReleaseProvenance(workflow);
   assertPublishReleaseProvenance(workflow);
@@ -2130,6 +2700,13 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
       "top-level release contents: write",
       (source) =>
         source.replace("permissions:\n  contents: read", "permissions:\n  contents: write"),
+    ],
+    [
+      "prepare extra write permission",
+      (source) =>
+        mutateJob(source, "prepare", (job) =>
+          job.replace("      contents: write", "      contents: write\n      actions: write"),
+        ),
     ],
     [
       "macOS moving action ref",
@@ -2526,7 +3103,6 @@ test("provenance policy rejects bypasses, incomplete subjects, ordering regressi
 
 test("CI supersedes older PR and main runs, keeps dispatches independent, and keeps portable static checks on Linux", async () => {
   const workflow = parse(await readFile(workflowUrl, "utf8"));
-  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
   assert.equal(
     workflow.concurrency["cancel-in-progress"],
@@ -2565,9 +3141,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
     /\btsc --noEmit --project tests\/e2e\/tsconfig\.json$/u,
   );
   assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run type-check\b/u);
+  for (const [name, job] of Object.entries(workflow.jobs))
+    assert.ok(job["timeout-minutes"] > 0, name);
+  assert.equal(workflow.jobs.timings["continue-on-error"], true);
+  assert.equal(workflow.jobs.timings.permissions.actions, "read");
+  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+});
+
+test("CLI lint runs from the repository root in test:cli, server-bundle.yml, and packages/cli/Dockerfile", async () => {
+  const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8"));
+  assert.match(packageJson.scripts["test:cli"], /\bnpm --prefix packages\/cli run lint\b/u);
+  const cliPackageJson = JSON.parse(
+    await readFile(new URL("../packages/cli/package.json", import.meta.url), "utf8"),
+  );
+  assert.match(cliPackageJson.scripts?.lint ?? "", /^cd \.\.\/\.\. && eslint packages\/cli$/u);
+  const serverBundleWorkflow = parse(await readFile(serverBundleWorkflowUrl, "utf8"));
   const bundleSteps = serverBundleWorkflow.jobs.bundle.steps;
   const bundleInstallIndex = bundleSteps.findIndex((step) =>
     step.run?.includes("npm ci --prefix packages/cli"),
+  );
+  const bundleLintIndex = bundleSteps.findIndex(
+    (step) => step.run === "npm --prefix packages/cli run lint",
   );
   const bundleTypeCheckIndex = bundleSteps.findIndex(
     (step) => step.run === "npm --prefix packages/cli run type-check",
@@ -2575,15 +3169,27 @@ test("CI supersedes older PR and main runs, keeps dispatches independent, and ke
   const bundleBuildIndex = bundleSteps.findIndex((step) => step.run === "npm run cli:dist");
   assert.ok(
     bundleInstallIndex >= 0 &&
+      bundleInstallIndex < bundleLintIndex &&
+      bundleLintIndex < bundleBuildIndex,
+    "server-bundle.yml must run packages/cli lint after install and before building cli:dist",
+  );
+  assert.ok(
+    bundleInstallIndex >= 0 &&
       bundleInstallIndex < bundleTypeCheckIndex &&
       bundleTypeCheckIndex < bundleBuildIndex,
     "server-bundle.yml must run packages/cli type-check after install and before building cli:dist",
   );
-  for (const [name, job] of Object.entries(workflow.jobs))
-    assert.ok(job["timeout-minutes"] > 0, name);
-  assert.equal(workflow.jobs.timings["continue-on-error"], true);
-  assert.equal(workflow.jobs.timings.permissions.actions, "read");
-  assert.deepEqual(workflow.jobs.timings.needs, ["required", "linux-required", "ios-27"]);
+  const cliDockerfile = await readFile(
+    new URL("../packages/cli/Dockerfile", import.meta.url),
+    "utf8",
+  );
+  const copyConfigIndex = cliDockerfile.search(/^COPY\s+.*\beslint\.config\.js\b/mu);
+  const dockerLintIndex = cliDockerfile.search(/\bnpm run lint --prefix packages\/cli\b/u);
+  const dockerBuildIndex = cliDockerfile.search(/\bnpm run build --prefix packages\/cli\b/u);
+  assert.ok(
+    copyConfigIndex >= 0 && copyConfigIndex < dockerLintIndex && dockerLintIndex < dockerBuildIndex,
+    "packages/cli/Dockerfile must copy eslint.config.js and run packages/cli lint before building",
+  );
 });
 
 test("verify:static, type-check heap limits, and contributor docs stay in parity with ci.yml static and policy gates", async () => {

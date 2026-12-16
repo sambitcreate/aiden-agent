@@ -84,8 +84,8 @@ export type PermissionTarget = {
     options?: Electron.DisplayMediaRequestHandlerOpts,
   ): void;
   setDevicePermissionHandler(handler: DeviceHandler | null): void;
-  on(event: string, listener: (...args: any[]) => void): unknown;
-  removeListener(event: string, listener: (...args: any[]) => void): unknown;
+  on(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener(event: string, listener: (...args: unknown[]) => void): unknown;
 };
 
 const GUARDED_SETTERS = [
@@ -235,7 +235,7 @@ export function claimDefaultSessionPermissions(
     return slot;
   };
 
-  type Listener = (...args: any[]) => void;
+  type Listener = (...args: never[]) => void;
   function eventSubscribers<H>(
     events: ReadonlyArray<readonly [string, unknown]>,
     listenerFor: (list: Array<{ name: string; handler: H }>, extra: unknown) => Listener,
@@ -247,14 +247,17 @@ export function claimDefaultSessionPermissions(
         throw new Error(`A default-session subscriber named "${name}" already exists.`);
       const entry = { name, handler };
       list.push(entry);
-      if (list.length === 1) for (const [event, listener] of listeners) target.on(event, listener);
+      if (list.length === 1)
+        for (const [event, listener] of listeners)
+          target.on(event, listener as (...args: unknown[]) => void);
       let removed = false;
       return () => {
         if (removed) return;
         removed = true;
         list.splice(list.indexOf(entry), 1);
         if (list.length === 0)
-          for (const [event, listener] of listeners) target.removeListener(event, listener);
+          for (const [event, listener] of listeners)
+            target.removeListener(event, listener as (...args: unknown[]) => void);
       };
     };
   }

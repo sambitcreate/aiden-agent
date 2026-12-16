@@ -28,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
   Text,
+  Tooltip,
   toast,
 } from "../ui";
 import { AgentSlider } from "../agent-slider";
@@ -894,20 +895,21 @@ function StopRow({
           >
             <ArrowDown aria-hidden="true" />
           </Button>
-          <Button
-            variant="transparent"
-            size="small"
-            iconOnly
-            aria-label={`Remove ${name}`}
-            aria-disabled={atMin ? true : undefined}
-            aria-describedby={atMin ? removeReasonId : undefined}
-            title={atMin ? REMOVE_STOP_LIMIT_REASON : undefined}
-            onClick={() => {
-              if (!atMin) onRemove();
-            }}
-          >
-            <Trash2 aria-hidden="true" />
-          </Button>
+          <Tooltip content={atMin ? REMOVE_STOP_LIMIT_REASON : "Remove stop"}>
+            <Button
+              variant="transparent"
+              size="small"
+              iconOnly
+              aria-label={`Remove ${name}`}
+              aria-disabled={atMin ? true : undefined}
+              aria-describedby={atMin ? removeReasonId : undefined}
+              onClick={() => {
+                if (!atMin) onRemove();
+              }}
+            >
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </Tooltip>
         </div>
       </div>
       {error ? (
