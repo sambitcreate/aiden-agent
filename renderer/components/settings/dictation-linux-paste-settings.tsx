@@ -114,7 +114,7 @@ export function DictationLinuxPasteSettings() {
             as="p"
             variant="small"
             color="secondary"
-            className="text-right max-[540px]:text-left"
+            className="text-right @max-[540px]:text-left"
           >
             {status.isPending ? "Checking…" : (tool ?? "None found")}
           </Text>

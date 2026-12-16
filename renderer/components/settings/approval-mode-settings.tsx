@@ -106,7 +106,12 @@ export function ApprovalModeSettings({
             <Button
               size="small"
               variant="filled"
-              onClick={() => void save({ approvalChangesSeen: true }, "Couldn’t dismiss the approval changes note.")}
+              onClick={() =>
+                void save(
+                  { approvalChangesSeen: true },
+                  "Couldn’t dismiss the approval changes note.",
+                )
+              }
             >
               Got it
             </Button>

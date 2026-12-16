@@ -126,12 +126,7 @@ function failureSignature(keys: SettingsKey[]): string {
 }
 
 function rawErrorDetail(error: unknown): string {
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : "";
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return stripIpcErrorPrefix(raw).trim();
 }
 
@@ -409,9 +404,7 @@ export function useSettingsSave(hookOptions: UseSettingsSaveOptions = {}): Setti
           }
 
           if (optimistic) {
-            const restoreKeys = keys.filter(
-              (key) => state.keyLatestSequence.get(key) === sequence,
-            );
+            const restoreKeys = keys.filter((key) => state.keyLatestSequence.get(key) === sequence);
             if (restoreKeys.length > 0) {
               const restored: Record<string, unknown> = {};
               for (const key of restoreKeys) {

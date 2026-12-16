@@ -15,10 +15,12 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
 } from "../ui";
+import { InfoHint } from "../ui-info-hint";
 import { Download, Settings2 } from "lucide-react";
 import { localVoiceApi, onNotification } from "../../lib/ipc";
 import type { ModelDownloadProgress } from "../../lib/ipc";
@@ -40,6 +42,12 @@ function idleUnloadLabel(minutes: number): string {
   if (minutes === 0) return "Never";
   if (minutes === 60) return "After 1 hour";
   return `After ${minutes} minutes`;
+}
+
+function idleUnloadSummary(minutes: number): string {
+  if (minutes === 0) return "Never unload";
+  if (minutes === 60) return "Unload after 1h";
+  return `Unload after ${minutes}m`;
 }
 
 export function IdleUnload({ saveController }: { saveController?: SettingsSaveController } = {}) {
@@ -73,13 +81,18 @@ export function IdleUnload({ saveController }: { saveController?: SettingsSaveCo
       ) : null}
       <Field
         label="Free memory when idle"
+        hint={
+          <InfoHint topic="freeing memory when idle">
+            Unloads an idle model to free memory. It reloads automatically when you dictate.
+          </InfoHint>
+        }
         description={
           minutes === 0
-            ? "The model stays loaded after first use for the fastest start. It is loaded again automatically when you dictate."
-            : "Unloads the model after this long without dictation. It is loaded again automatically when you press the shortcut or start the mic."
+            ? "Keeps the model loaded after first use."
+            : "Unloads the idle model to free memory."
         }
       >
-        <Select value={String(minutes)} onValueChange={change}>
+        <Select value={String(minutes)} onValueChange={(value) => void change(value)}>
           <SelectTrigger size="small" aria-label="Unload the on-device model">
             <SelectValue />
           </SelectTrigger>
@@ -110,7 +123,13 @@ function LoadInAdvance({ saveController }: { saveController: SettingsSaveControl
   return (
     <Field
       label="Load in advance"
-      description="Loads the model when Aiden starts and when you choose one, so the first dictation starts instantly. Off loads it when you start dictating."
+      hint={
+        <InfoHint topic="loading in advance">
+          Loads the model when Aiden starts and when you choose one, so the first dictation starts
+          instantly. Off loads it when you start dictating.
+        </InfoHint>
+      }
+      description="Preload the active model for faster first dictation."
     >
       <Switch aria-label="Load in advance" checked={enabled} onCheckedChange={change} />
     </Field>
@@ -131,7 +150,13 @@ function TrimSilence({ saveController }: { saveController: SettingsSaveControlle
   return (
     <Field
       label="Trim silence"
-      description="Skips silence and splits long recordings so every model can transcribe them."
+      hint={
+        <InfoHint topic="trim silence">
+          Skips leading and trailing silence and splits long recordings so every on-device model can
+          transcribe them reliably.
+        </InfoHint>
+      }
+      description="Skip silence and split long recordings automatically."
     >
       <Switch aria-label="Trim silence" checked={enabled} onCheckedChange={change} />
     </Field>
@@ -355,6 +380,14 @@ function ActiveModel({
 export function LocalVoiceSettings() {
   const [managing, setManaging] = React.useState(false);
   const saveController = useSettingsSave();
+  const settings = useSettings();
+  const preload = localVoicePreloadEnabled(settings.data?.localVoicePreload);
+  const storedUnload = settings.data?.localVoiceIdleUnloadMinutes;
+  const unloadMinutes = isLocalVoiceIdleUnloadMinutes(storedUnload)
+    ? storedUnload
+    : DEFAULT_LOCAL_VOICE_IDLE_UNLOAD_MINUTES;
+  const trimSilence = voiceTrimSilenceEnabled(settings.data?.voiceTrimSilence);
+  const performanceSummary = `Preload ${preload ? "on" : "off"} · ${idleUnloadSummary(unloadMinutes)} · Trim silence ${trimSilence ? "on" : "off"}`;
 
   if (managing) return <ModelManagerView onBack={() => setManaging(false)} />;
 
@@ -369,10 +402,12 @@ export function LocalVoiceSettings() {
       <FieldSet title="On-device engine">
         <EngineStatus />
         <ActiveModel onManage={() => setManaging(true)} saveController={saveController} />
+      </FieldSet>
+      <SettingsDisclosure title="Engine performance" summary={performanceSummary}>
         <LoadInAdvance saveController={saveController} />
         <IdleUnload saveController={saveController} />
         <TrimSilence saveController={saveController} />
-      </FieldSet>
+      </SettingsDisclosure>
     </>
   );
 }

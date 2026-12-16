@@ -83,8 +83,7 @@ export function ScheduledTasksSettings() {
       setSaveError(null);
       return true;
     } catch (error) {
-      const cause =
-        error instanceof Error && error.message.trim() ? error.message.trim() : "";
+      const cause = error instanceof Error && error.message.trim() ? error.message.trim() : "";
       const failure = scheduledSaveFailure(patch);
       setSaveError({
         message: cause && cause !== failure ? `${failure} ${cause}` : failure,

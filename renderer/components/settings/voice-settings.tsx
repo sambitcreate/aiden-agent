@@ -16,6 +16,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsDisclosure,
   Switch,
   Text,
   toast,
@@ -44,6 +45,8 @@ import { DictationShortcutSettings } from "./dictation-shortcut-settings";
 import { DictationDictionarySettings } from "./dictation-dictionary-settings";
 import { DictationVocabularySettings } from "./dictation-vocabulary-settings";
 import { DictationHistorySettings } from "./dictation-history-settings";
+import { parseDictationDictionary } from "../../shared/dictation-dictionary";
+import { parseDictationVocabulary } from "../../shared/dictation-vocabulary";
 import { BuiltinProviderEditor } from "./builtin-provider-editor";
 import { GeminiVoiceSetupDialog } from "./gemini-voice-setup-dialog";
 import { LocalVoiceSettings } from "./local-voice-settings";
@@ -103,15 +106,32 @@ function languageFallbackCaption(model: LocalVoiceModel, intent: string): string
   return `${model.name} doesn't support ${languageName(intent)}. Using ${using}.`;
 }
 
+function VocabularyDisclosure() {
+  const settings = useSettings();
+  const wordCount = React.useMemo(
+    () => parseDictationVocabulary(settings.data?.dictationVocabulary).length,
+    [settings.data?.dictationVocabulary],
+  );
+  const replacementCount = React.useMemo(
+    () => parseDictationDictionary(settings.data?.dictationDictionary).length,
+    [settings.data?.dictationDictionary],
+  );
+  const summary = `${wordCount} ${wordCount === 1 ? "custom word" : "custom words"} · ${replacementCount} ${replacementCount === 1 ? "replacement" : "replacements"}`;
+
+  return (
+    <SettingsDisclosure title="Vocabulary" summary={summary}>
+      <DictationVocabularySettings />
+      <DictationDictionarySettings />
+    </SettingsDisclosure>
+  );
+}
+
 export function VoiceSettings() {
   return (
     <>
       <VoiceInputSettings />
       <DictationShortcutSettings />
-      <FieldSet title="Vocabulary">
-        <DictationVocabularySettings />
-        <DictationDictionarySettings />
-      </FieldSet>
+      <VocabularyDisclosure />
       <DictationHistorySettings />
     </>
   );

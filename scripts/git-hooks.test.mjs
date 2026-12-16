@@ -24,6 +24,36 @@ import { runVerifyStatic } from "./run-verify-static.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+function resolveRepoDependencyRoot() {
+  if (process.env.AIDEN_COMMON_ROOT) {
+    const candidate = path.resolve(process.env.AIDEN_COMMON_ROOT);
+    if (existsSync(path.join(candidate, "node_modules"))) {
+      return candidate;
+    }
+  }
+  const worktreeRoot = process.env.AIDEN_WORKTREE_ROOT
+    ? path.resolve(process.env.AIDEN_WORKTREE_ROOT)
+    : null;
+  if (worktreeRoot !== REPO_ROOT && existsSync(path.join(REPO_ROOT, "node_modules"))) {
+    return REPO_ROOT;
+  }
+  const commonDirResult = spawnSync(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    },
+  );
+  if (!commonDirResult.error && commonDirResult.status === 0) {
+    const commonRoot = path.dirname(commonDirResult.stdout.trim());
+    if (existsSync(path.join(commonRoot, "node_modules"))) {
+      return commonRoot;
+    }
+  }
+  return REPO_ROOT;
+}
+
 function sanitizedEnv(overrides = {}) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -101,31 +131,31 @@ function seedHookedRepo(
 
   writeFileSync(path.join(repoDir, "scripts/aiden-rules-allowlist.json"), "[]\n", "utf8");
   cpSync(path.join(REPO_ROOT, "eslint.config.js"), path.join(repoDir, "eslint.config.js"));
+  cpSync(path.join(REPO_ROOT, ".oxfmtrc.json"), path.join(repoDir, ".oxfmtrc.json"));
   writeFileSync(path.join(repoDir, ".gitignore"), "node_modules\n", "utf8");
 
   if (includeTypeCheck) {
     writeFileSync(
       path.join(repoDir, "tsconfig.json"),
-      `${JSON.stringify(
-        {
-          compilerOptions: {
-            target: "ES2022",
-            module: "ESNext",
-            moduleResolution: "bundler",
-            strict: true,
-            noEmit: true,
-            skipLibCheck: true,
-            types: ["node"],
-            baseUrl: ".",
-            paths: {
-              "*": ["./node_modules/@types/*", "./node_modules/*"],
-            },
-          },
-          include: ["renderer"],
-        },
-        null,
-        2,
-      )}\n`,
+      [
+        "{",
+        '  "compilerOptions": {',
+        '    "target": "ES2022",',
+        '    "module": "ESNext",',
+        '    "moduleResolution": "bundler",',
+        '    "strict": true,',
+        '    "noEmit": true,',
+        '    "skipLibCheck": true,',
+        '    "types": ["node"],',
+        '    "baseUrl": ".",',
+        '    "paths": {',
+        '      "*": ["./node_modules/@types/*", "./node_modules/*"]',
+        "    }",
+        "  },",
+        '  "include": ["renderer"]',
+        "}",
+        "",
+      ].join("\n"),
       "utf8",
     );
   }
@@ -136,6 +166,7 @@ function seedHookedRepo(
     type: "module",
     scripts: {
       prepare: "node scripts/install-git-hooks.mjs",
+      "format:check": "oxfmt --check .",
       lint: "eslint .",
       "type-check":
         'NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4096" tsc --noEmit',
@@ -144,8 +175,8 @@ function seedHookedRepo(
       "verify:static":
         verifyStaticCommand ??
         (includeTypeCheck
-          ? "npm run test:ci-policy && npm run type-check && npm run lint && npm run check:aiden-rules"
-          : "npm run test:ci-policy && npm run lint && npm run check:aiden-rules"),
+          ? "npm run test:ci-policy && npm run format:check && npm run type-check && npm run lint && npm run check:aiden-rules"
+          : "npm run test:ci-policy && npm run format:check && npm run lint && npm run check:aiden-rules"),
     },
   };
   writeFileSync(
@@ -154,7 +185,16 @@ function seedHookedRepo(
     "utf8",
   );
 
-  symlinkSync(path.join(REPO_ROOT, "node_modules"), path.join(repoDir, "node_modules"), "dir");
+  const dependencyRoot = resolveRepoDependencyRoot();
+  symlinkSync(path.join(dependencyRoot, "node_modules"), path.join(repoDir, "node_modules"), "dir");
+  if (existsSync(path.join(dependencyRoot, "packages", "cli", "node_modules"))) {
+    mkdirSync(path.join(repoDir, "packages", "cli"), { recursive: true });
+    symlinkSync(
+      path.join(dependencyRoot, "packages", "cli", "node_modules"),
+      path.join(repoDir, "packages", "cli", "node_modules"),
+      "dir",
+    );
+  }
 
   assert.equal(runGit(repoDir, ["init", "-b", "main"]).status, 0);
   assert.equal(runGit(repoDir, ["config", "--local", "user.name", "Test User"]).status, 0);
@@ -256,6 +296,26 @@ test("prepare configures repository-local core.hooksPath only when .git exists, 
     runGit(wtLinkedDir, ["config", "--get", "core.hooksPath"]).stdout.trim(),
     ".worktree-hooks",
   );
+
+  // 7. Effective core.hooksPath=/dev/null is preserved with a clear warning.
+  const devNullRepoDir = path.join(workspace, "repo-with-dev-null-hooks");
+  mkdirSync(devNullRepoDir, { recursive: true });
+  seedHookedRepo(devNullRepoDir);
+  const devNullConfigPath = path.join(workspace, "dev-null.gitconfig");
+  writeFileSync(devNullConfigPath, "[core]\n\thooksPath = /dev/null\n", "utf8");
+  const warnings = [];
+  const devNullResult = installGitHooks({
+    cwd: devNullRepoDir,
+    env: sanitizedEnv({ GIT_CONFIG_GLOBAL: devNullConfigPath }),
+    warn: (message) => warnings.push(message),
+  });
+  assert.equal(devNullResult.status, 0);
+  assert.equal(devNullResult.action, "preserved-custom");
+  assert.equal(devNullResult.hooksPath, "/dev/null");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /\/dev\/null/u);
+  assert.match(warnings[0], /\.githooks/u);
+  assert.equal(devNullResult.warning, warnings[0]);
 });
 
 test("pre-commit blocks staged ESLint and Aiden rule violations with file and line diagnostics", (t) => {
@@ -457,7 +517,37 @@ test("managed worktree add bypasses .githooks via core.hooksPath=/dev/null and l
   mkdirSync(repoDir, { recursive: true });
 
   assert.equal(runGit(remoteDir, ["init", "--bare"]).status, 0);
-  seedHookedRepo(repoDir, { includeTypeCheck: true });
+  const unstubbedWorktreePolicy = [
+    "node --input-type=module -e '",
+    'import assert from "node:assert/strict";',
+    'import fs from "node:fs";',
+    'import fsPromises from "node:fs/promises";',
+    'import { createRequire } from "node:module";',
+    'import path from "node:path";',
+    'import { pathToFileURL } from "node:url";',
+    "const cwd = process.cwd();",
+    'const pkgPath = path.join(cwd, "node_modules", "yaml", "package.json");',
+    'assert.equal(fs.existsSync(pkgPath), true, "sync existsSync must remap root node_modules");',
+    'const pkgText = await fsPromises.readFile(pkgPath, "utf8");',
+    'assert.equal(JSON.parse(pkgText).name, "yaml", "fs.promises.readFile must remap root node_modules");',
+    'const absMod = await import(path.join(cwd, "node_modules", "yaml", "dist", "index.js"));',
+    'assert.equal(typeof absMod.parse, "function", "leading / specifier must remap root node_modules");',
+    'const fileUrlMod = await import(pathToFileURL(path.join(cwd, "node_modules", "yaml", "dist", "index.js")).href);',
+    'assert.equal(typeof fileUrlMod.parse, "function", "file: specifier must remap root node_modules");',
+    'const requireFromHere = createRequire(path.join(cwd, "package.json"));',
+    'const pwPkg = requireFromHere.resolve("@playwright/test/package.json");',
+    'assert.equal(fs.existsSync(path.join(path.dirname(pwPkg), "cli.js")), true);',
+    'const cliDir = path.join(cwd, "packages", "cli", "node_modules");',
+    "if (fs.existsSync(cliDir)) {",
+    '  const cliTsPkg = JSON.parse(await fsPromises.readFile(path.join(cliDir, "typescript", "package.json"), "utf8"));',
+    '  assert.equal(cliTsPkg.name, "typescript");',
+    "}",
+    "'",
+  ].join(" ");
+  seedHookedRepo(repoDir, {
+    includeTypeCheck: true,
+    policyCommand: unstubbedWorktreePolicy,
+  });
   mkdirSync(path.join(repoDir, "renderer"), { recursive: true });
   writeFileSync(
     path.join(repoDir, "renderer/init.ts"),
@@ -468,7 +558,8 @@ test("managed worktree add bypasses .githooks via core.hooksPath=/dev/null and l
   assert.equal(runGit(repoDir, ["commit", "-m", "add typed file"]).status, 0);
   assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
   assert.equal(runGit(repoDir, ["remote", "add", "origin", remoteDir]).status, 0);
-  assert.equal(runGit(repoDir, ["push", "-u", "origin", "main"]).status, 0);
+  const initialPush = runGit(repoDir, ["push", "-u", "origin", "main"]);
+  assert.equal(initialPush.status, 0, `${initialPush.stdout}\n${initialPush.stderr}`);
 
   // Add a failing post-checkout hook in .githooks to prove per-command core.hooksPath=/dev/null bypasses hooks.
   const postCheckoutHook = path.join(repoDir, ".githooks/post-checkout");
@@ -515,7 +606,128 @@ test("managed worktree add bypasses .githooks via core.hooksPath=/dev/null and l
   const wtPush = runGit(linkedWorktree, ["push", "-u", "origin", "feature/worktree"]);
   assert.equal(wtPush.status, 0, wtPush.stderr);
   assert.equal(existsSync(path.join(linkedWorktree, "node_modules")), false);
+  assert.equal(existsSync(path.join(linkedWorktree, "packages/cli/node_modules")), false);
   assert.equal(runGit(linkedWorktree, ["status", "--porcelain", "--ignored"]).stdout.trim(), "");
+});
+
+test("pre-push short-circuits empty and delete-only pushes while running verify:static on mixed pushes", (t) => {
+  const workspace = createTempWorkspace(t);
+  const remoteDir = path.join(workspace, "remote.git");
+  const repoDir = path.join(workspace, "repo");
+  const markerPath = path.join(workspace, "verify-count.log");
+  mkdirSync(remoteDir, { recursive: true });
+  mkdirSync(repoDir, { recursive: true });
+
+  assert.equal(runGit(remoteDir, ["init", "--bare"]).status, 0);
+  seedHookedRepo(repoDir, {
+    verifyStaticCommand: `node -e 'const fs = require("node:fs"); fs.appendFileSync(${JSON.stringify(markerPath)}, "ran\\n");'`,
+  });
+  assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
+  assert.equal(runGit(repoDir, ["remote", "add", "origin", remoteDir]).status, 0);
+
+  // Seed main and two feature branches on origin.
+  assert.equal(runGit(repoDir, ["push", "-u", "origin", "main"]).status, 0);
+  assert.equal(runGit(repoDir, ["checkout", "-b", "branch-delete-only"]).status, 0);
+  assert.equal(runGit(repoDir, ["push", "-u", "origin", "branch-delete-only"]).status, 0);
+  assert.equal(runGit(repoDir, ["checkout", "-b", "branch-mixed-delete"]).status, 0);
+  assert.equal(runGit(repoDir, ["push", "-u", "origin", "branch-mixed-delete"]).status, 0);
+  assert.equal(runGit(repoDir, ["checkout", "-b", "branch-mixed-live"]).status, 0);
+  writeFileSync(path.join(repoDir, "README.md"), "# Live branch\n", "utf8");
+  assert.equal(runGit(repoDir, ["add", "README.md"]).status, 0);
+  assert.equal(runGit(repoDir, ["commit", "-m", "live commit"]).status, 0);
+
+  rmSync(markerPath, { force: true });
+
+  // 1. Delete-only push exits 0 without invoking verify:static.
+  const deletePush = runGit(repoDir, ["push", "origin", "--delete", "branch-delete-only"]);
+  assert.equal(deletePush.status, 0, deletePush.stderr);
+  assert.equal(existsSync(markerPath), false, "delete-only push must not invoke verify:static");
+
+  // 2. Direct pre-push invocation with empty stdin exits 0 without invoking verify:static.
+  const emptyStdin = spawnSync(path.join(repoDir, ".githooks/pre-push"), ["origin", remoteDir], {
+    cwd: repoDir,
+    env: sanitizedEnv(),
+    input: "",
+    encoding: "utf8",
+  });
+  assert.equal(emptyStdin.status, 0, emptyStdin.stderr);
+  assert.equal(existsSync(markerPath), false, "empty push stdin must not invoke verify:static");
+
+  // 3. Mixed push (one delete + one live ref) still invokes verify:static.
+  const mixedPush = runGit(repoDir, [
+    "push",
+    "origin",
+    ":branch-mixed-delete",
+    "branch-mixed-live",
+  ]);
+  assert.equal(mixedPush.status, 0, mixedPush.stderr);
+  assert.equal(readFileSync(markerPath, "utf8"), "ran\n");
+});
+
+test("pre-commit enforces staged oxfmt and cargo fmt checks without touching unstaged files and respects .oxfmtrc.json ignorePatterns", (t) => {
+  const workspace = createTempWorkspace(t);
+  const repoDir = path.join(workspace, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  seedHookedRepo(repoDir);
+  assert.equal(installGitHooks({ cwd: repoDir, env: sanitizedEnv() }).status, 0);
+
+  // 1. Unformatted staged TS fails pre-commit even when unstaged working tree is formatted.
+  mkdirSync(path.join(repoDir, "renderer"), { recursive: true });
+  const tsPath = path.join(repoDir, "renderer/format-check-fixture.ts");
+  const unformattedTs = "export const   value=1;\n";
+  const formattedTs = "export const value = 1;\n";
+  writeFileSync(tsPath, unformattedTs, "utf8");
+  assert.equal(runGit(repoDir, ["add", "renderer/format-check-fixture.ts"]).status, 0);
+  writeFileSync(tsPath, formattedTs, "utf8");
+
+  const blockedFormat = runGit(repoDir, ["commit", "-m", "unformatted staged ts"]);
+  assert.equal(blockedFormat.status, 1);
+  assert.equal(readFileSync(tsPath, "utf8"), formattedTs);
+
+  // Formatted staged TS passes even when unstaged working tree is unformatted.
+  assert.equal(runGit(repoDir, ["add", "renderer/format-check-fixture.ts"]).status, 0);
+  writeFileSync(tsPath, unformattedTs, "utf8");
+  const allowedFormat = runGit(repoDir, ["commit", "-m", "formatted staged ts"]);
+  assert.equal(allowedFormat.status, 0, allowedFormat.stderr);
+  assert.equal(readFileSync(tsPath, "utf8"), unformattedTs);
+
+  // 2. Files matched by .oxfmtrc.json ignorePatterns stay ignored by staged oxfmt.
+  mkdirSync(path.join(repoDir, "protocol"), { recursive: true });
+  writeFileSync(path.join(repoDir, "protocol/unformatted.json"), '{"a":1,"b":   2}\n', "utf8");
+  assert.equal(runGit(repoDir, ["add", "protocol/unformatted.json"]).status, 0);
+  const ignoredCommit = runGit(repoDir, ["commit", "-m", "ignored protocol json"]);
+  assert.equal(ignoredCommit.status, 0, ignoredCommit.stderr);
+
+  // 3. Unformatted staged Rust file fails cargo fmt --check without touching unstaged working tree.
+  const cargoCheck = spawnSync("cargo", ["fmt", "--version"], { encoding: "utf8" });
+  if (!cargoCheck.error && cargoCheck.status === 0) {
+    mkdirSync(path.join(repoDir, "native/sample-crate/src"), { recursive: true });
+    writeFileSync(
+      path.join(repoDir, "native/sample-crate/Cargo.toml"),
+      '[package]\nname = "sample-crate"\nversion = "0.1.0"\nedition = "2021"\n',
+      "utf8",
+    );
+    const rsPath = path.join(repoDir, "native/sample-crate/src/lib.rs");
+    const unformattedRs = "pub fn add(a:i32,b:i32)->i32{a+b}\n";
+    const formattedRs = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
+    writeFileSync(rsPath, unformattedRs, "utf8");
+    assert.equal(
+      runGit(repoDir, ["add", "native/sample-crate/Cargo.toml", "native/sample-crate/src/lib.rs"])
+        .status,
+      0,
+    );
+    writeFileSync(rsPath, formattedRs, "utf8");
+
+    const blockedRust = runGit(repoDir, ["commit", "-m", "unformatted staged rust"]);
+    assert.equal(blockedRust.status, 1);
+    assert.equal(readFileSync(rsPath, "utf8"), formattedRs);
+
+    assert.equal(runGit(repoDir, ["add", "native/sample-crate/src/lib.rs"]).status, 0);
+    writeFileSync(rsPath, unformattedRs, "utf8");
+    const allowedRust = runGit(repoDir, ["commit", "-m", "formatted staged rust"]);
+    assert.equal(allowedRust.status, 0, allowedRust.stderr);
+    assert.equal(readFileSync(rsPath, "utf8"), unformattedRs);
+  }
 });
 
 test("pre-push from a linked worktree runs verify:static without the hook's GIT_DIR, so scratch git init cannot make the shared repo bare", (t) => {
@@ -1183,15 +1395,19 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
 
   writeFileSync(
     path.join(repoDir, "renderer/ipc-shared-extra.ts"),
-    "export interface TransitiveSharedType { version: number; }\n",
+    "export interface TransitiveSharedType {\n  version: number;\n}\n",
     "utf8",
   );
   writeFileSync(
     path.join(repoDir, "renderer/shared/ipc-provider-contracts.ts"),
     [
       'export type * from "../ipc-shared-extra.js";',
-      "export interface Provider { id: string; }",
-      "export interface StoredProvider extends Provider { apiKey: string; }",
+      "export interface Provider {",
+      "  id: string;",
+      "}",
+      "export interface StoredProvider extends Provider {",
+      "  apiKey: string;",
+      "}",
       "",
     ].join("\n"),
     "utf8",
@@ -1203,7 +1419,13 @@ test("pre-commit enforces cross-file shared-ipc-contracts against Git index blob
   );
   writeFileSync(
     path.join(repoDir, "renderer/lib/types.ts"),
-    'export type { Provider } from "../shared/ipc-provider-contracts.js";\nexport interface RendererLocalType { ok: boolean; }\n',
+    [
+      'export type { Provider } from "../shared/ipc-provider-contracts.js";',
+      "export interface RendererLocalType {",
+      "  ok: boolean;",
+      "}",
+      "",
+    ].join("\n"),
     "utf8",
   );
   assert.equal(

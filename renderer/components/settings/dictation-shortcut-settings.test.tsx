@@ -69,6 +69,15 @@ async function mount(
 
 const behavior = () => screen.queryByRole("combobox", { name: "Dictation shortcut behavior" });
 
+async function openCaptureOptions() {
+  const summary = await screen.findByText(/^Silence stop (?:on|off) · Sounds (?:on|off)$/u);
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  return details;
+}
+
 test("a desktop with one behavior states it as a plain row with nothing to choose", async () => {
   await mount({});
   assert.notEqual(
@@ -98,10 +107,7 @@ test("the row describes the saved behavior next to its selector", async () => {
 });
 
 test("choosing a behavior saves it and the description follows", async () => {
-  const calls = await mount(
-    { dictationHoldToTalk: true },
-    { dictationHoldToTalk: true },
-  );
+  const calls = await mount({ dictationHoldToTalk: true }, { dictationHoldToTalk: true });
   const trigger = await screen.findByRole("combobox", { name: "Dictation shortcut behavior" });
   fireEvent.keyDown(trigger, { key: "ArrowDown" });
   fireEvent.click(await screen.findByRole("option", { name: "Tap or hold" }));
@@ -120,11 +126,7 @@ test("while a behavior saves, focus stays on the selector and a second choice qu
   const saveGate = new Promise<void>((resolve) => {
     finishSave = resolve;
   });
-  const calls = await mount(
-    { dictationHoldToTalk: true },
-    { dictationHoldToTalk: true },
-    saveGate,
-  );
+  const calls = await mount({ dictationHoldToTalk: true }, { dictationHoldToTalk: true }, saveGate);
   const trigger = await screen.findByRole("combobox", { name: "Dictation shortcut behavior" });
   const saves = () => calls.filter((call) => call.channel === "settings:set");
   const choose = async (name: string) => {
@@ -159,6 +161,7 @@ test("a desktop that assigns the hold shortcut keeps saying so while Press to to
 
 test("each dictation switch is named by its row and saves its own setting", async () => {
   const calls = await mount({});
+  await openCaptureOptions();
   const saves = () =>
     calls.filter((call) => call.channel === "settings:set").map((call) => call.args[0]);
   fireEvent.click(screen.getByRole("switch", { name: "Stop after silence" }));
@@ -175,6 +178,7 @@ test("each dictation switch is named by its row and saves its own setting", asyn
 
 test("a failed switch save says so without blaming hold shortcuts", async () => {
   await mount({}, {}, undefined, true);
+  await openCaptureOptions();
   fireEvent.click(screen.getByRole("switch", { name: "Play sounds" }));
   await screen.findByText(/Couldn’t change dictation sounds\./u);
   assert.equal(screen.queryByText(/hold shortcuts/u), null);
@@ -292,4 +296,24 @@ test("choosing Super+V saves super-v and describes Omarchy universal paste", asy
   await screen.findByText(
     "Puts the transcript on the clipboard, presses Super+V (Omarchy universal paste), then puts your previous clipboard text back.",
   );
+});
+
+test("Capture options folds Stop after silence and Play sounds behind a live summary while cleanup stays visible", async () => {
+  await mount({}, { dictationCleanup: true });
+  const summary = await screen.findByText("Silence stop off · Sounds off");
+  const details = summary.closest("details") as HTMLDetailsElement | null;
+  assert.ok(details);
+  assert.equal(details.open, false);
+
+  const cleanupSwitch = screen.getByRole("switch", { name: "Clean up transcript" });
+  assert.equal(details.contains(cleanupSwitch), false);
+  screen.getByText(/That sends the transcript to the model/u);
+
+  fireEvent.click(summary);
+  assert.equal(details.open, true);
+  assert.equal(details.contains(cleanupSwitch), false);
+  fireEvent.click(screen.getByRole("switch", { name: "Stop after silence" }));
+  await screen.findByText("Silence stop on · Sounds off");
+  fireEvent.click(screen.getByRole("switch", { name: "Play sounds" }));
+  await screen.findByText("Silence stop on · Sounds on");
 });

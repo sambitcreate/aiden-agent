@@ -352,7 +352,10 @@ test("a failed write rolls back with a sibling queued, and a later sibling succe
           aria-label="Hour"
           aria-pressed={settings.data?.longPromptCacheRetention === true}
           onClick={() =>
-            void saveState.save({ longPromptCacheRetention: true }, "Couldn't update cache lifetime.")
+            void saveState.save(
+              { longPromptCacheRetention: true },
+              "Couldn't update cache lifetime.",
+            )
           }
         >
           Hour
@@ -424,7 +427,10 @@ test("two failures queued in one batch are both kept, rolled back, and retried t
           aria-label="Hour"
           aria-pressed={settings.data?.longPromptCacheRetention === true}
           onClick={() =>
-            void saveState.save({ longPromptCacheRetention: true }, "Couldn't update cache lifetime.")
+            void saveState.save(
+              { longPromptCacheRetention: true },
+              "Couldn't update cache lifetime.",
+            )
           }
         >
           Hour
@@ -570,10 +576,7 @@ test("Retry with a newer queued save does not rewind the revision or overwrite t
   const retryResult = await retryResultPromise;
   assert.equal(retryResult, false);
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(patches, [
-    { cacheWarmingEnabled: true },
-    { cacheWarmingEnabled: false },
-  ]);
+  assert.deepEqual(patches, [{ cacheWarmingEnabled: true }, { cacheWarmingEnabled: false }]);
   await waitFor(() => assert.ok(screen.queryByRole("alert") === null));
   assert.equal(screen.getByTestId("warming").textContent, "false");
   assert.equal(screen.getByTestId("hour").textContent, "false");

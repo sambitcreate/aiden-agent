@@ -1,9 +1,10 @@
 import * as React from "react";
 import { LiveAudioSettings } from "./live-audio-settings";
-import { LiveChatAccessSettings } from "./live-chat-access-settings";
+import { LiveChatAccessField } from "./live-chat-access-settings";
 import { AidenLiveVoiceAndLook } from "./aiden-live-voice-settings";
-import { LiveAppControlSettings } from "./live-app-control-settings";
-import { LiveVoiceApprovalSettings } from "./live-voice-approval-settings";
+import { LiveAppControlField } from "./live-app-control-settings";
+import { LiveVoiceApprovalField, LiveVoicePhraseList } from "./live-voice-approval-settings";
+import { aidenLivePreferences } from "../../shared/aiden-live-settings";
 import { useNavigate } from "@tanstack/react-router";
 import { settingsLocation } from "../../lib/settings-section";
 import { CheckCircle2, Clock3, Mic, MousePointer2, Server, TriangleAlert } from "lucide-react";
@@ -11,11 +12,11 @@ import { assistantLiveApi } from "../../lib/ipc-bots";
 import { useAppCapabilities } from "../../lib/app-capabilities";
 import { useSettings, useShortcuts } from "../../lib/queries";
 import { useComputerUseStatus } from "../../lib/queries-settings";
-import { useSettingsSave } from "../../lib/use-settings-save";
+import { combineSettingsSaveControllers, useSettingsSave } from "../../lib/use-settings-save";
 import type { AppSettings } from "../../lib/types";
 import type { AssistantLiveSnapshot } from "../../shared/assistant-live";
 import { AidenLiveMark } from "../assistant/aiden-live-mark";
-import { Badge, Button, Callout, Field, FieldSet, Switch, Text } from "../ui";
+import { Badge, Button, Callout, Field, FieldSet, SettingsDisclosure, Switch, Text } from "../ui";
 import { SettingsSaveBanner } from "./settings-save-banner";
 
 function StateBadge({
@@ -82,6 +83,10 @@ export function AidenLiveSettings(): React.ReactElement {
   const settings = useSettings();
   const shortcuts = useShortcuts();
   const settingsSave = useSettingsSave();
+  // Security switches share one non-optimistic controller so the page shows a
+  // single alert banner for every failed save.
+  const permissionsSave = useSettingsSave({ optimistic: false });
+  const pageSave = combineSettingsSaveControllers([settingsSave, permissionsSave]);
   const liveEnabled = settings.data?.aidenLiveEnabled !== false;
   // Main runs scheduled tasks unless the setting is explicitly false.
   const scheduledTasksOn = settings.data?.scheduledTasksEnabled !== false;
@@ -118,6 +123,31 @@ export function AidenLiveSettings(): React.ReactElement {
   const liveReady = capabilities.geminiLive && live?.available === true;
   // Linux has no app microphone permission to read or request.
   const linuxMicrophone = capabilities.platform === "linux";
+  const liveChecking = live === null;
+  const micChecking = !linuxMicrophone && microphone === null;
+  const micReady = linuxMicrophone || microphone === "granted";
+  const micUnknown = !linuxMicrophone && microphone === "unknown";
+  const readinessChecking = liveChecking || micChecking;
+  const requiredChecksReady = liveReady && micReady;
+  const readinessNeedsAttention = (!liveChecking && !liveReady) || (!micChecking && !micReady);
+  const readinessSummary = readinessChecking
+    ? "Checking Google Live model and microphone…"
+    : [
+        liveReady ? (live?.model ?? "Google Gemini") : "Google Live model needed",
+        micReady
+          ? "Microphone ready"
+          : micUnknown
+            ? "Microphone not checked"
+            : "Microphone needs attention",
+        capabilities.computerUse
+          ? computerUse.data?.ready
+            ? "Screen access ready"
+            : "Screen access optional"
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+  const voiceApprovalsEnabled = aidenLivePreferences(settings.data).voiceApprovals;
   const shortcut = shortcuts.data?.global.find((item) => item.commandId === "assistant.open");
   const requestMicrophone = async () => {
     const granted = await window.aidenAPI.systemPreferences.askForMediaAccess("microphone");
@@ -145,12 +175,7 @@ export function AidenLiveSettings(): React.ReactElement {
         </div>
       </Callout>
 
-      <SettingsSaveBanner
-        error={settingsSave.error}
-        onRetry={settingsSave.canRetry ? settingsSave.retry : undefined}
-        onDismiss={settingsSave.dismiss}
-        retrying={settingsSave.saving}
-      />
+      <SettingsSaveBanner save={pageSave} />
 
       <AidenLiveSwitches
         enabled={liveEnabled}
@@ -161,7 +186,18 @@ export function AidenLiveSettings(): React.ReactElement {
 
       {liveEnabled ? (
         <>
-          <FieldSet title="Live readiness">
+          <SettingsDisclosure
+            title="Live readiness"
+            summary={readinessSummary}
+            badge={
+              <StateBadge
+                ready={requiredChecksReady}
+                checking={readinessChecking}
+                unknown={liveReady && micUnknown}
+              />
+            }
+            defaultOpen={readinessNeedsAttention}
+          >
             <Field
               label="Google Live model"
               description={
@@ -217,14 +253,17 @@ export function AidenLiveSettings(): React.ReactElement {
                 </div>
               </Field>
             ) : null}
-          </FieldSet>
+          </SettingsDisclosure>
 
           <LiveAudioSettings />
           <AidenLiveVoiceAndLook />
-          <LiveChatAccessSettings />
-          <LiveVoiceApprovalSettings />
 
-          <LiveAppControlSettings />
+          <FieldSet title="Permissions">
+            <LiveChatAccessField saveState={permissionsSave} />
+            <LiveVoiceApprovalField saveState={permissionsSave} />
+            <LiveAppControlField saveState={permissionsSave} />
+          </FieldSet>
+          {voiceApprovalsEnabled ? <LiveVoicePhraseList /> : null}
 
           <FieldSet title="Actions">
             <Field
