@@ -476,7 +476,8 @@ export function FieldRowButton({
  *
  * `defaultOpen` may turn true after mount, when the state it depends on loads
  * late. The fold then opens, unless the person has already used it, and it stays
- * open if that state later clears.
+ * open if that state later clears, unless `followDefaultOpen` asks it to close
+ * again with that state.
  */
 export function SettingsDisclosure({
   title,
@@ -487,6 +488,7 @@ export function SettingsDisclosure({
   open: controlledOpen,
   onOpenChange,
   defaultOpen = false,
+  followDefaultOpen = false,
   className,
   children,
 }: React.PropsWithChildren<{
@@ -501,13 +503,16 @@ export function SettingsDisclosure({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   defaultOpen?: boolean;
+  /** Follow `defaultOpen` clearing as well, until the person toggles the fold. */
+  followDefaultOpen?: boolean;
   className?: string;
 }>) {
   const detailsRef = React.useRef<HTMLDetailsElement>(null);
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
   const [touched, setTouched] = React.useState(false);
-  if (controlledOpen === undefined && defaultOpen && !uncontrolledOpen && !touched) {
-    setUncontrolledOpen(true);
+  if (controlledOpen === undefined && !touched) {
+    if (defaultOpen && !uncontrolledOpen) setUncontrolledOpen(true);
+    else if (followDefaultOpen && !defaultOpen && uncontrolledOpen) setUncontrolledOpen(false);
   }
   const open = controlledOpen ?? uncontrolledOpen;
   const toggle = () => {
