@@ -973,7 +973,11 @@ export class PeerHostManager {
       const signal = sup.controller.signal;
       const done = () => {
         if (sup.feedWaiter === done) sup.feedWaiter = undefined;
-        if (timer !== undefined) this.timers.clear(timer);
+        if (timer !== undefined) {
+          const handle = timer;
+          timer = undefined;
+          this.timers.clear(handle);
+        }
         signal.removeEventListener("abort", done);
         resolve();
       };
