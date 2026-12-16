@@ -8256,8 +8256,16 @@ test("the hand-off and pause routes need bot:write and bot:handoffs, an Idempote
 test("a paused Bot reads paused only to a device holding bot:handoffs, on every route that returns a Bot and on its session", async () => {
   const headers = { authorization: `Bearer ${"a".repeat(43)}`, "aiden-protocol-version": "1" };
   const write = { ...headers, "content-type": "application/json", "if-match": "bot_revision_1" };
-  const bots = (base: string): Array<[string, () => Promise<Response>, (body: any) => any]> => [
-    ["list", () => fetch(`${base}/bots`, { headers }), (body) => body.bots[0]],
+  const bots = (
+    base: string,
+  ): Array<
+    [string, () => Promise<Response>, (body: Record<string, unknown>) => Record<string, unknown>]
+  > => [
+    [
+      "list",
+      () => fetch(`${base}/bots`, { headers }),
+      (body) => (body.bots as Array<Record<string, unknown>>)[0]!,
+    ],
     ["get", () => fetch(`${base}/bots/bot-1`, { headers }), (body) => body],
     [
       "create",
@@ -8297,7 +8305,7 @@ test("a paused Bot reads paused only to a device holding bot:handoffs, on every 
           },
           body: JSON.stringify({ presetId: "planner" }),
         }),
-      (body) => body.bot,
+      (body) => body.bot as Record<string, unknown>,
     ],
   ];
   const routes = ["list", "get", "create", "patch", "avatar delete", "from preset"];
