@@ -57,6 +57,7 @@ import {
   AIDEN_REMOTE_BOT_ISSUE_MAX,
   AIDEN_REMOTE_HOST_CAPABILITIES,
   AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES,
+  AIDEN_REMOTE_PHONE_NEGOTIABLE_CAPABILITIES,
   AIDEN_REMOTE_HOST_FEED_EVENT_TYPES,
   AIDEN_REMOTE_RUN_EVENT_TYPES,
   AIDEN_REMOTE_RUN_STATES,
@@ -157,6 +158,24 @@ const PAIRING_CAPABILITIES = AIDEN_REMOTE_CAPABILITIES.filter(
 const MOBILE_CAPABILITIES = PAIRING_CAPABILITIES.filter(
   (capability) => !(AIDEN_REMOTE_HOST_CAPABILITIES as readonly string[]).includes(capability),
 );
+
+test("shared fixture phone negotiable capability membership matches the canonical desktop list", async () => {
+  const raw = (await json("fixtures/contract.json")) as Record<string, unknown>;
+  const listed = raw.phoneNegotiableCapabilities;
+  if (!Array.isArray(listed)) {
+    throw new Error("fixture must list phoneNegotiableCapabilities");
+  }
+  assert.equal(
+    new Set(listed).size,
+    listed.length,
+    "fixture phone vocabulary must not repeat names",
+  );
+  assert.deepEqual(
+    [...listed].sort(),
+    [...AIDEN_REMOTE_PHONE_NEGOTIABLE_CAPABILITIES].sort(),
+    "fixture phone vocabulary must match the desktop phone negotiable list by membership",
+  );
+});
 
 test("shared Aiden Remote v1 fixture is complete, ordered, and contains no unsafe wire keys", async () => {
   const fixture = parseAidenRemoteContractFixture(await json("fixtures/contract.json"));
