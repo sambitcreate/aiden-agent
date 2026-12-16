@@ -1,5 +1,3 @@
-/* global process */
-
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -198,7 +196,6 @@ test("release artifact configuration uses stable GitHub-safe names", async () =>
   for (const helper of [
     "Aiden Foundation Models Helper.app",
     "aiden-worktree-remover",
-    "aiden-bot-inbox-writer",
     "aiden-imcp-launcher",
     "aiden-lease-flock",
     "aiden-subagent-run-store",
@@ -264,7 +261,7 @@ test("release assets stay draft-only until the complete update set is uploaded",
   assert.doesNotMatch(upload, /--latest/u);
 
   const publish = publisher.slice(publishDraft);
-  assert.match(publish, /--draft=false\s+\\\s+--latest/u);
+  assert.match(publish, /--draft=false\s+\\\s+"\$latest_flag"/u);
   assert.match(publish, /release_matches_identity false/u);
 });
 
@@ -280,7 +277,10 @@ test("release publication checks deployed consumers before building", async () =
 
   assert.match(workflow, /git ls-remote --tags origin/u);
   assert.doesNotMatch(workflow, /GITHUB_RUN_NUMBER|--allow-same-version/u);
-  assert.match(workflow, /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists"/u);
+  assert.match(
+    workflow,
+    /node scripts\/prepare-ci-release\.mjs "\$base_tag_exists" --check-github-release/u,
+  );
   assert.match(workflow, /steps\.version\.outputs\.publish == 'true'/u);
   assert.ok(versionResolution >= 0 && versionResolution < dependencyInstall);
   for (const stepName of [

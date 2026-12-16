@@ -1,5 +1,3 @@
-/* global Buffer, process */
-
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
@@ -35,7 +33,6 @@ export const COMPUTER_USE_ENTITLEMENTS = path.resolve(
 );
 
 const MINIMAL_ENTITLEMENT_HELPERS = Object.freeze([
-  "aiden-bot-inbox-writer",
   "aiden-imcp-launcher",
   "aiden-lease-flock",
   "aiden-subagent-file-mutator",

@@ -2642,14 +2642,6 @@ test("legacy Bot transcripts are wiped once, keeping only an empty canonical cha
       journals.push(chatId);
     },
   };
-  const deletionGuard: string[] = [];
-  (app.deps as { assertChatDeletionAllowed?: unknown }).assertChatDeletionAllowed = async (
-    _botId: string,
-    chatId: string,
-  ) => {
-    deletionGuard.push(chatId);
-    if (chatId === "chat:telegram-backed") throw new Error("backs a Telegram binding");
-  };
   app.policies.set(owner.id, {
     botId: owner.id,
     accessMode: "full",
@@ -2670,24 +2662,13 @@ test("legacy Bot transcripts are wiped once, keeping only an empty canonical cha
     updatedAt: 5,
     messages: 3,
   });
-  const backed = seedChat(app, {
-    id: "chat:telegram-backed",
-    botId: owner.id,
-    updatedAt: 4,
-    messages: 2,
-  });
 
   await app.service.initialize();
 
   assert.deepEqual(app.chats.get(canonical.id)?.messages, []);
   assert.equal(app.chats.has(historical.id), false);
   assert.equal(app.chatPolicies.has(historical.id), false);
-  assert.deepEqual(
-    app.chats.get(backed.id)?.messages,
-    [],
-    "a chat that cannot be deleted is emptied",
-  );
-  assert.deepEqual(journals.sort(), [backed.id, canonical.id].sort());
+  assert.deepEqual(journals, [canonical.id]);
   assert.equal(done, true);
   assert.equal((await app.service.getCanonicalChat(owner.id))?.id, canonical.id);
 

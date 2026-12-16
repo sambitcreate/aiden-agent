@@ -15,7 +15,6 @@ import {
 import { Menu, Tray, nativeImage, nativeTheme, session, type IpcMainInvokeEvent } from "electron";
 import { claimDefaultSessionWebRequest } from "./services/default-session-web-request.js";
 import { claimDefaultSessionPermissions } from "./services/default-session-permissions.js";
-import * as fsp from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -200,7 +199,7 @@ import { chatStore } from "./services/chat-store.js";
 import { EmptyChatMigrationSnapshotError } from "./services/empty-chat-migration.js";
 import { ensureUserDataDir } from "./services/data-store.js";
 import { recoverStagedArtifactsAtStartup } from "./services/staged-artifact-startup-recovery.js";
-import { cleanUpRetiredModelScoring } from "./services/retired-model-scoring-cleanup.js";
+import { cleanUpRetiredData } from "./services/retired-model-scoring-cleanup.js";
 import { cleanUpRetiredDesignSystemOffers } from "./services/design-canvas/retired-design-system-offers.js";
 import {
   connectDesignAppJobs,
@@ -229,10 +228,6 @@ import { chatSurface } from "../renderer/shared/chat-visibility.js";
 import { mcpServerOffersTools } from "../renderer/shared/mcp-exposure.js";
 import { hasPlaintextMcpFields } from "./services/mcp-field-secrets-core.js";
 import { goalTurnHooks, installGoalTurnHooks } from "./services/goal/goal-turn-hooks.js";
-import {
-  listTelegramProfileNames,
-  telegramProfileFromSettings,
-} from "./services/telegram/telegram-profile-config.js";
 
 const terminalOutputTails = new Map<string, string>();
 function observeTerminalOutputForBrowser(workspaceId: string, data: string): void {
@@ -292,7 +287,6 @@ const subagentWatchdogServiceModule = createLazyModule(
   () => import("./services/subagents/watchdog/subagent-watchdog-service-main.js"),
 );
 const aidenRemoteModule = createLazyModule(() => import("./services/aiden-remote-service-main.js"));
-const telegramModule = createLazyModule(() => import("./services/telegram/telegram-service.js"));
 const scheduleModule = createLazyModule(() => import("./services/schedule-service.js"));
 const scheduledTaskTriggersModule = createLazyModule(
   () => import("./services/scheduled-task-triggers-main.js"),
@@ -362,34 +356,6 @@ const botStartupBundleModule = createLazyModule(async () => {
 
 function isAidenRemoteKeepingAppAlive(): boolean {
   return peekLoadedSubsystem("aidenRemote")?.aidenRemoteServiceKeepsApplicationAlive() === true;
-}
-
-async function pathExistsOnDisk(filePath: string): Promise<boolean> {
-  try {
-    await fsp.stat(filePath);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    return true;
-  }
-}
-
-async function shouldRestoreTelegramAtStartup(
-  settings: AppSettings,
-  userDataPath: string,
-): Promise<boolean> {
-  if (
-    listTelegramProfileNames(settings).some(
-      (profile) => telegramProfileFromSettings(settings, profile).enabled === true,
-    )
-  ) {
-    return true;
-  }
-  const [hasBindings, hasRuntime] = await Promise.all([
-    pathExistsOnDisk(path.join(userDataPath, "telegram-bot-bindings.json")),
-    pathExistsOnDisk(path.join(userDataPath, "telegram-runtime.json")),
-  ]);
-  return hasBindings || hasRuntime;
 }
 
 // Supporting Wayland compositors can register Electron global shortcuts
@@ -605,7 +571,6 @@ function cleanupApplication(): void {
   if (llmClient) llmClient.abortAll();
   const geminiLive = peekLoadedSubsystem("geminiLiveService");
   if (geminiLive) void geminiLive.shutdown();
-  peekLoadedSubsystem("telegramService")?.stop();
   const loadedBackgroundSubagent =
     peekLoadedSubsystem("backgroundSubagents") ?? backgroundSubagentModule.peek();
   if (loadedBackgroundSubagent) {
@@ -671,6 +636,7 @@ const SHUTDOWN_BUDGET_MS = {
   // 3 s for background auto-saves to finish before the run ledger closes.
   imageRuns: 5_000,
   studioAssets: 2_000,
+  piRuntimeEffects: 2_000,
   browser: 3_000,
   botComputers: 5_000,
   // Recordings get 2 s, SSH hosts 5 s and the local `daemon stop` helper 10 s.
@@ -726,6 +692,7 @@ const SHUTDOWN_HARD_CEILING_MS = (() => {
     b.subagentRunStore,
     b.terminalHistory,
     b.imageRuns + b.studioAssets,
+    b.piRuntimeEffects,
     b.browser,
     b.botComputers,
     b.devices,
@@ -1020,19 +987,9 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
       const scheduleService =
         peekLoadedSubsystem("scheduleService") ??
         (await scheduleModule.peekOrAwaitInFlight())?.scheduleService;
-      const telegramService =
-        peekLoadedSubsystem("telegramService") ??
-        (await telegramModule.peekOrAwaitInFlight())?.telegramService;
-      if (scheduleService || telegramService) {
-        await settleShutdownStep(
-          "bots",
-          "Bot schedules and Telegram",
-          SHUTDOWN_BUDGET_MS.botIngress,
-          () =>
-            Promise.all([
-              scheduleService ? scheduleService.stopAndSettle() : Promise.resolve(),
-              telegramService ? telegramService.stopAndSettle() : Promise.resolve(),
-            ]),
+      if (scheduleService) {
+        await settleShutdownStep("bots", "Bot schedules", SHUTDOWN_BUDGET_MS.botIngress, () =>
+          scheduleService.stopAndSettle(),
         );
       }
       const loadedBotSessionRuntime = peekLoadedSubsystem("botSessionRuntime");
@@ -1095,6 +1052,14 @@ async function runShutdownAndQuit(settingsPrepared: boolean): Promise<void> {
         "Studio asset store",
         SHUTDOWN_BUDGET_MS.studioAssets,
         () => studioAssetStore.close(),
+      );
+    })(),
+    (async () => {
+      await settleShutdownStep(
+        "pi",
+        "Pi runtime effect journal",
+        SHUTDOWN_BUDGET_MS.piRuntimeEffects,
+        () => piRuntimeEffectStore.close(),
       );
     })(),
     (async () => {
@@ -2928,9 +2893,9 @@ if (!ownsSingleInstanceLock) {
       void prepareLocalSpeechStorage().catch((error: unknown) => {
         logger.warn("local-speech", `Speech storage cleanup failed: ${String(error)}`);
       });
-      // Delete-only: the retired benchmark, Artificial Analysis and pace
-      // leftovers. Local, never awaited, never rejects; retried next launch.
-      void cleanUpRetiredModelScoring();
+      // Delete-only: the retired benchmark, Artificial Analysis, pace and
+      // Telegram leftovers. Local, never awaited, never rejects; retried next launch.
+      void cleanUpRetiredData();
       // Delete-only: v1's design-system offer log and its key (3d, S114). Local, never rejects.
       void cleanUpRetiredDesignSystemOffers(undefined, {
         onFailure: (file) =>
@@ -3357,7 +3322,18 @@ if (!ownsSingleInstanceLock) {
           error,
         );
       }
-      await reconcileChatScopedStores(chatStore, [piRuntimeEffectStore, piCompactionSessionStore]);
+      try {
+        await reconcileChatScopedStores(chatStore, [
+          piRuntimeEffectStore,
+          piCompactionSessionStore,
+        ]);
+      } catch (error) {
+        logger.warn(
+          "chat",
+          "Chat-scoped store reconciliation is incomplete; it will resume on the next launch.",
+          error,
+        );
+      }
       if (await hasPendingWorktreeDeletionJournals(userDataPath, startupWorkspaces)) {
         const {
           gitDeleteManagedWorktree,
@@ -3767,24 +3743,6 @@ if (!ownsSingleInstanceLock) {
         );
       }
       if (shutdownHasBegun()) return;
-      // Telegram restoration is optional to desktop availability. Bot-bound
-      // routes independently revalidate their exact managed home and access
-      // policy before queue admission whenever the binding store is healthy.
-      try {
-        if (
-          !shutdownHasBegun() &&
-          (await shouldRestoreTelegramAtStartup(settings, runtimeProfile.userDataPath))
-        ) {
-          const { telegramService } = await telegramModule.load();
-          if (!shutdownHasBegun()) await telegramService.start();
-        }
-      } catch (error) {
-        logger.error(
-          "telegram",
-          "Telegram could not restore its saved state; the desktop app will remain available for repair.",
-          error,
-        );
-      }
       if (!shutdownHasBegun()) appUpdateService.start();
     })
     .catch((error: unknown) => {

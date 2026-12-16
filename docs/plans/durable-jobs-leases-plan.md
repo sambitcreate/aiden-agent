@@ -75,7 +75,7 @@ Use WAL, foreign keys, `synchronous=FULL`, short `BEGIN IMMEDIATE` transactions,
 
 Pi effect storage remains authoritative for tool effects. **Do not introduce a second independently writable SQL effect ledger for the same tool call.** The job holds references and conservative recovery classification. Preserve required referenced evidence until the run has been resolved; if effect/session evidence is missing, fail closed. A future migration would need its own atomic ownership handoff and is not proposed here.
 
-Claim eligible work with SQL CAS and increment the fence. Heartbeat, checkpoint and completion require exact lease/fence and unexpired ownership. Public revisions change on lifecycle/control changes, not heartbeats. The same per-chat reservation must constrain desktop, Remote, and any other ingress to that ordinary workspace chat; unsupported ingress fails busy rather than bypassing ownership. (Historical note: Bot chats and Telegram ingress were originally scoped here, but Bots now run on Pi Durable — see [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) W3 — and must not be wired to this ledger.)
+Claim eligible work with SQL CAS and increment the fence. Heartbeat, checkpoint and completion require exact lease/fence and unexpired ownership. Public revisions change on lifecycle/control changes, not heartbeats. The same per-chat reservation must constrain desktop, Remote, and any other ingress to that ordinary workspace chat; unsupported ingress fails busy rather than bypassing ownership. (Historical note: Bot chats were originally scoped here, but Bots now run on Pi Durable — see [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) W3 — and must not be wired to this ledger.)
 
 Both durable lease and existing runtime/turn admission must agree. During a live-process stall, lease expiry must not launch a second runtime while the predecessor can still mutate tools or the Pi journal: revoke, abort and settle/quarantine the old owner first. A DB fencing token does not fence the existing JSONL/effect stores or external tools by itself. In production retain one main-process execution authority; use two DB connections to prove claims, not to imply multi-process Pi execution support.
 
@@ -210,7 +210,7 @@ concrete changes and validation; do not merge/release or advertise shipped jobs.
 
 ## Explicit non-goals
 
-- Wiring `main/services/durable-jobs/` into Bots, Bot turns, or Telegram ingress (superseded by Pi Durable in `main/services/bot-runtime/`; remaining suspendable Bot work is tracked in [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) W3).
+- Wiring `main/services/durable-jobs/` into Bots or Bot turns (superseded by Pi Durable in `main/services/bot-runtime/`; remaining suspendable Bot work is tracked in [`upstream-week-2026-11-11-plan.md`](upstream-week-2026-11-11-plan.md) W3).
 - Comfy workflows, image-generation adapters and Design Studio integration.
 - Hermes gateway/tickets/WebUI compatibility, bot mesh or broad gateway work.
 - Expo rewrite, CopilotKit/AG-UI/Intelligence dependency or phone execution.

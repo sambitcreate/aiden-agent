@@ -97,7 +97,7 @@ export interface PutBotAvatarInput extends BotAvatarMutationScope {
   source: BotAvatarSource;
 }
 
-export interface DeleteBotAvatarInput extends BotAvatarMutationScope {}
+export type DeleteBotAvatarInput = BotAvatarMutationScope;
 
 export interface BotAvatarContent {
   metadata: AidenRemoteBotAvatarAsset;

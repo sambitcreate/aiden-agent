@@ -185,7 +185,7 @@ test("a routine starts the computer for the routine", async () => {
   assert.deepEqual(h.reasons, ["routine"]);
 });
 
-test("on a routine or Telegram turn, a command waits for the person only so long", async () => {
+test("on an unattended turn, a command waits for the person only so long", async () => {
   for (const turn of [{ routine: true }, { unattended: true }]) {
     const h = harness(async () => ok("done"), { ...turn, unattendedWaitMs: 40 });
     h.control.takeOver("ada", "viewer");

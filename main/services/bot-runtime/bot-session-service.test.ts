@@ -295,14 +295,14 @@ test("a requestId is still deduped after a restart", async () => {
   const profile = tempProfile();
   const fauxModels = createFauxModels([fauxAssistantMessage("once")]);
   const first = await serviceFor(profile, fauxModels);
-  const { submissionId } = await first.send("bot:a", { text: "hi", requestId: "tg:1:2:0:3" });
+  const { submissionId } = await first.send("bot:a", { text: "hi", requestId: "desk-1" });
   await first.awaitReply("bot:a", submissionId, new AbortController().signal);
   await first.shutdown();
 
   const second = await serviceFor(profile, fauxModels);
   try {
-    assert.equal(await second.submissionForRequest("bot:a", "tg:1:2:0:3"), submissionId);
-    assert.deepEqual(await second.send("bot:a", { text: "hi", requestId: "tg:1:2:0:3" }), {
+    assert.equal(await second.submissionForRequest("bot:a", "desk-1"), submissionId);
+    assert.deepEqual(await second.send("bot:a", { text: "hi", requestId: "desk-1" }), {
       submissionId,
       deduped: true,
     });
@@ -755,9 +755,6 @@ test("quarantined approval evidence permits deletion and startup roll-forward th
               async () => {
                 order.push("dismissals");
               },
-              async () => {
-                order.push("telegram");
-              },
               async (id) => {
                 await rm(home, { recursive: true, force: true });
                 bots.delete(id);
@@ -811,14 +808,7 @@ test("quarantined approval evidence permits deletion and startup roll-forward th
               await service.deleteBot("bot:a");
             }
             assert.deepEqual(reports, []);
-            assert.deepEqual(order, [
-              "allowed",
-              "rules",
-              "computer",
-              "dismissals",
-              "telegram",
-              "data",
-            ]);
+            assert.deepEqual(order, ["allowed", "rules", "computer", "dismissals", "data"]);
             await assertErased();
             await service.deleteBot("bot:a");
             await assertErased();
@@ -1561,12 +1551,11 @@ test("a steer into a running Bot turn is not a new message; a queued follow-up i
   }
 });
 
-test("a person's message to a Bot counts once; a repeat, a routine, Telegram and a refused send do not", async (t) => {
+test("a person's message to a Bot counts once; a repeat, a routine and a refused send do not", async (t) => {
   const sent = captureAnalyticsEvents(t);
   const fauxModels = createFauxModels([
     fauxAssistantMessage("hi"),
     fauxAssistantMessage("[SILENT]"),
-    fauxAssistantMessage("Telegram answer"),
   ]);
   let model: ModelRef | null = FAUX_MODEL_REF;
   const service = await serviceFor(tempProfile(), fauxModels, { resolveModel: async () => model });
@@ -1595,11 +1584,6 @@ test("a person's message to a Bot counts once; a repeat, a routine, Telegram and
       label: "Inbox check",
     });
     await service.awaitReply("bot:a", routine.submissionId, new AbortController().signal);
-    const telegram = await service.send("bot:a", {
-      text: "Telegram person",
-      requestId: "tg:123:456",
-    });
-    await service.awaitReply("bot:a", telegram.submissionId, new AbortController().signal);
     model = null;
     await assert.rejects(service.send("bot:a", { text: "hi", requestId: "desk-2" }));
     await analyticsSettled();
@@ -1880,16 +1864,16 @@ test(
             );
       }),
     );
-    let service: BotSessionRuntime;
+    const serviceRef: { current?: BotSessionRuntime } = {};
     const courier = createBotMessageCourier({
       ledger,
       sessions: {
-        send: (...a) => service.send(...a),
-        awaitReply: (...a) => service.awaitReply(...a),
-        markSilent: (...a) => service.markSilent(...a),
-        appendEntry: (...a) => service.appendEntry(...a),
-        state: (...a) => service.state(...a),
-        submissionForRequest: (...a) => service.submissionForRequest(...a),
+        send: (...a) => serviceRef.current!.send(...a),
+        awaitReply: (...a) => serviceRef.current!.awaitReply(...a),
+        markSilent: (...a) => serviceRef.current!.markSilent(...a),
+        appendEntry: (...a) => serviceRef.current!.appendEntry(...a),
+        state: (...a) => serviceRef.current!.state(...a),
+        submissionForRequest: (...a) => serviceRef.current!.submissionForRequest(...a),
       },
       roster: async () => roster,
       enabled: async () => true,
@@ -1904,7 +1888,7 @@ test(
         return { cancel: () => clearTimeout(timer) };
       },
     });
-    service = await serviceFor(profile, faux, {
+    const service = await serviceFor(profile, faux, {
       knownBotIds: async () => new Set(roster.map((b) => b.id)),
       extension: {
         ...recordingDeps(),
@@ -1930,6 +1914,7 @@ test(
         for (const listener of listeners) listener(id);
       },
     });
+    serviceRef.current = service;
     try {
       await courier.start();
       await Promise.all(
@@ -2231,7 +2216,7 @@ test("stop with expectedSubmissionId stops only the intended submission and spar
     },
   );
   try {
-    const first = await service.send("bot:a", { text: "First job", requestId: "tg:bot:a:1:0:10" });
+    const first = await service.send("bot:a", { text: "First job", requestId: "desk-1" });
     await waitFor(() => hold.executions.length === 1, { what: "first turn running" });
     assert.deepEqual(await service.stop("bot:a", { expectedSubmissionId: first.submissionId }), {
       kind: "idle",
@@ -2240,7 +2225,7 @@ test("stop with expectedSubmissionId stops only the intended submission and spar
 
     const second = await service.send("bot:a", {
       text: "Second job",
-      requestId: "tg:bot:a:1:0:11",
+      requestId: "desk-2",
     });
     await waitFor(() => hold.executions.length === 2, { what: "second turn running" });
     const replayed = await service.stop("bot:a", { expectedSubmissionId: first.submissionId });
@@ -2473,22 +2458,23 @@ test("natural completion ends a real plan after a running observation and revoke
     fauxAssistantMessage([fauxToolCall("hold", { text: "wait" })], { stopReason: "toolUse" }),
     fauxAssistantMessage("Done"),
   ]);
-  let projection: BotLiveProjection | undefined;
+  const projectionRef: { current?: BotLiveProjection } = {};
   const service = await serviceFor(profile, models, {
     extension: recordingDeps({ tools: [{ tool: hold, replay: "unsafe" }] }),
     ...hooks.callbacks,
     onStateChange: (botId, state) => {
       hooks.callbacks.onStateChange(botId, state);
-      projection?.notifyState(botId, state);
+      projectionRef.current?.notifyState(botId, state);
     },
   });
-  projection = createBotLiveProjection({
+  const projection = createBotLiveProjection({
     conversation: (id) => service.conversation(id),
     state: (id) => service.state(id),
     quietInputs: (id, ids) => service.quietInputs(id, ids),
     plan: (id) => store.plans.current(id),
     onRunSettled: hooks.onRunSettled,
   });
+  projectionRef.current = projection;
   try {
     const sent = await service.send("bot:a", { text: "Work", requestId: "desk-plan-complete" });
     await waitFor(() => hold.executions.length === 1, { what: "running tool" });

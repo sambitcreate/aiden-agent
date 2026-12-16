@@ -244,7 +244,7 @@ export function botMemoryToolEntry(
   };
 }
 
-/** Whether a run serving inputs with these request ids may save memory: never on routine or self-intro turns. */
+/** Whether a run serving inputs with these request ids may save memory: never on routine, self-intro or retired-channel turns. */
 export function botMemoryAllowed(requestIds: readonly (string | undefined)[]): boolean {
   return (
     !botPeerIngress() &&
@@ -254,6 +254,8 @@ export function botMemoryAllowed(requestIds: readonly (string | undefined)[]): b
         isBotMessageRequestId(id) ||
         id?.startsWith("peer:") ||
         id?.startsWith("routine:") ||
+        // An input kept from a removed channel is never the person's.
+        id?.startsWith("tg:") ||
         id?.startsWith(BOT_INTRO_REQUEST_PREFIX),
     )
   );
