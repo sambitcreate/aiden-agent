@@ -5,6 +5,7 @@ import {
   BOT_RUN_WATCHDOG_INTERVAL_MS,
   createBotRunWatchdog,
   createBotRunStalls,
+  stopBotRunForStall,
 } from "./bot-run-watchdog.js";
 
 function setup(kind: "routine" | "attended", options: { waiting?: boolean } = {}) {
@@ -117,11 +118,120 @@ test("progress resets the timer", async () => {
   assert.deepEqual(h.stopped, []);
 });
 
-test("a stall mark is consumed once", () => {
+test("a stall mark is scoped to (botId, submissionId) and consumed once", async () => {
   const stalls = createBotRunStalls();
-  stalls.mark("bot-1");
-  assert.equal(stalls.consume("bot-1"), true);
-  assert.equal(stalls.consume("bot-1"), false);
+  stalls.mark("bot-1", "sub-1");
+  assert.equal(
+    await stalls.consume("bot-1", "sub-2"),
+    false,
+    "mismatched submissionId does not consume",
+  );
+  assert.equal(await stalls.consume("bot-2", "sub-1"), false, "mismatched botId does not consume");
+  assert.equal(await stalls.consume("bot-1", "sub-1"), true, "matching pair consumes once");
+  assert.equal(await stalls.consume("bot-1", "sub-1"), false, "consumed mark cannot be reused");
+});
+
+test("a stall stop keeps its mark only when it stopped the exact submission", async () => {
+  const stalls = createBotRunStalls();
+  const stopped = await stopBotRunForStall({
+    botId: "bot-1",
+    submissionId: "sub-1",
+    stalls,
+    stop: async (expected) => {
+      assert.equal(expected, "sub-1");
+      return "stopped";
+    },
+  });
+  assert.equal(stopped, "stopped");
+  assert.equal(await stalls.consume("bot-1", "sub-1"), true, "a committed stop leaves its mark");
+
+  const skipped = await stopBotRunForStall({
+    botId: "bot-1",
+    submissionId: "sub-1",
+    stalls,
+    stop: async () => "not_running",
+  });
+  assert.equal(skipped, "skipped");
+  assert.equal(await stalls.consume("bot-1", "sub-1"), false, "a no-op stop clears its mark");
+
+  const mixed = await stopBotRunForStall({
+    botId: "bot-1",
+    submissionId: "sub-1",
+    stalls,
+    stop: async () => "mixed_inputs",
+  });
+  assert.equal(mixed, "mixed_inputs");
+  assert.equal(
+    await stalls.consume("bot-1", "sub-1"),
+    false,
+    "a refused mixed run clears its mark",
+  );
+
+  await assert.rejects(
+    stopBotRunForStall({
+      botId: "bot-1",
+      submissionId: "sub-1",
+      stalls,
+      stop: async () => {
+        throw new Error("stop failed");
+      },
+    }),
+    /stop failed/u,
+  );
+  assert.equal(await stalls.consume("bot-1", "sub-1"), false, "a failed stop clears its mark");
+});
+
+test("a pending stall mark settles false when the person wins the stop race", async () => {
+  const stalls = createBotRunStalls();
+  let decideStop!: (outcome: "stopped" | "not_running") => void;
+  const stopOutcome = new Promise<"stopped" | "not_running">((resolve) => {
+    decideStop = resolve;
+  });
+  const stopping = stopBotRunForStall({
+    botId: "bot-1",
+    submissionId: "sub-1",
+    stalls,
+    stop: () => stopOutcome,
+  });
+  const consumed = stalls.consume("bot-1", "sub-1");
+  decideStop("not_running");
+  assert.equal(await consumed, false, "the interrupted routine waits for the stop outcome");
+  assert.equal(await stopping, "skipped");
+});
+
+test("a refused stall stop is not retried for the same run, but a newer run is checked again", async () => {
+  let now = 0;
+  let progress = 0;
+  let identity = "sub-1";
+  const calls: string[] = [];
+  const watchdog = createBotRunWatchdog({
+    running: () => ["bot-1"],
+    lastProgressAt: () => progress,
+    runKind: () => "routine",
+    isWaitingOnPerson: () => false,
+    runIdentity: () => identity,
+    stopForStall: async (botId) => {
+      calls.push(botId);
+      return "mixed_inputs";
+    },
+    now: () => now,
+    setInterval: () => ({ cancel: () => undefined }),
+  });
+  now = BOT_RUN_STALL_MS;
+  await watchdog.check();
+  for (let minute = 0; minute < 30; minute += 1) {
+    now += BOT_RUN_WATCHDOG_INTERVAL_MS;
+    await watchdog.check();
+  }
+  assert.deepEqual(calls, ["bot-1"], "the same refused run is not stopped again");
+  identity = "sub-2";
+  progress = now;
+  for (let minute = 0; minute <= 10; minute += 1) {
+    now += BOT_RUN_WATCHDOG_INTERVAL_MS;
+    await watchdog.check();
+  }
+  assert.deepEqual(calls, ["bot-1", "bot-1"], "a new run can be checked again");
+  watchdog.dispose();
 });
 
 test("time asleep is not a stall: a run gets a fresh window when the computer wakes", async () => {
