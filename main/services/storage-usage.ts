@@ -13,10 +13,10 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { ChatMeta, Workspace } from "./types.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import {
   createStorageScanBudget,
   diskBytes,
-  mapWithConcurrency,
   measurePathBytes,
   orderCategories,
   planStorageCleanup,

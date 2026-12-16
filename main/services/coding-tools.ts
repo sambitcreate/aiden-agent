@@ -14,6 +14,7 @@ import { markHostCommandObservation } from "./pi-host-command-observation.js";
 
 import { isImageAspectRatio } from "../../renderer/shared/image-generation/aspect-ratio.js";
 import { describeImageSave } from "./pi-model-tools.js";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import { processGroupStillRuns } from "../shared/process-group.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -337,26 +338,6 @@ function sameFile(left: Stats, right: Stats): boolean {
 
 const READ_BATCH_CONCURRENCY = 16;
 const GREP_BATCH_RESERVATION_BYTES = 512_001;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: limit }, async () => {
-      while (nextIndex < items.length) {
-        const index = nextIndex++;
-        results[index] = await mapper(items[index]!, index);
-      }
-    }),
-  );
-  return results;
-}
 
 /**
  * Reads at most `maxBytes` bytes from an open file handle, sizing the initial

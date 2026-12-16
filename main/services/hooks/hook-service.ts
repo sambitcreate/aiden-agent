@@ -22,6 +22,7 @@
 import { randomBytes } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
+import { mapWithConcurrency } from "../../shared/concurrency.js";
 import {
   createHookDispatcher,
   normalizeHookPayload,
@@ -393,23 +394,6 @@ function fixtureMatches(definition: HookDefinition, payload: HookPayload): boole
 
 /** How many repo hooks' scripts are read at once. */
 const REPO_SCAN_CONCURRENCY = 4;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
 
 function uncheckableScriptsReason(overLimit: string): string {
   return `Aiden can't check everything this command runs (${overLimit}), so it won't run it; move the commands into one script.`;

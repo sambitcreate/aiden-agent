@@ -14,6 +14,7 @@ import { newChatUuid } from "../../renderer/shared/chat-identity.js";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { randomUUID } from "node:crypto";
+import { mapWithConcurrency } from "../shared/concurrency.js";
 import {
   DEFAULT_CHAT_TITLE,
   isDefaultChatTitle,
@@ -155,27 +156,6 @@ const QUARANTINED_PAYLOAD =
   /^\.([A-Za-z0-9._:-]+)\.json\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.corrupt$/u;
 const CHAT_READ_CACHE_LIMIT = 32;
 const INDEX_SCAN_CONCURRENCY = 12;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  mapper: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  const workerCount = Math.min(limit, items.length);
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      for (;;) {
-        const index = nextIndex++;
-        if (index >= items.length) return;
-        results[index] = await mapper(items[index]!, index);
-      }
-    }),
-  );
-  return results;
-}
 
 function sliceCodePoints(value: string, maxCodePoints: number): string {
   if (value.length <= maxCodePoints) return value;
