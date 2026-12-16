@@ -123,6 +123,7 @@ test("CI assigns platform work conservatively and exposes one complete required 
   const gate = jobs.required.steps.find((step) => step.run === "node scripts/ci-required.mjs");
   assert.equal(gate.env.CI_NEEDS_JSON, "${{ toJSON(needs) }}");
   assert.equal(gate.env.CI_CHANGES_JSON, "${{ toJSON(needs.changes.outputs) }}");
+  assert.equal(gate.env.CI_EVENT_NAME, "${{ github.event_name }}");
   for (const [name, rule] of Object.entries(REQUIRED_JOB_RULES)) {
     assert.ok(jobs[name], name);
     if (rule.areas) {
@@ -131,6 +132,11 @@ test("CI assigns platform work conservatively and exposes one complete required 
       assert.ok([jobs[name].needs].flat().includes("changes"), name);
       const condition = rule.areas
         .map((area) => `needs.changes.outputs.${area} == 'true'`)
+        .join(" || ");
+      assert.equal(jobs[name].if, `\${{ ${condition} }}`, name);
+    } else if (rule.events) {
+      const condition = rule.events
+        .map((eventName) => `github.event_name == '${eventName}'`)
         .join(" || ");
       assert.equal(jobs[name].if, `\${{ ${condition} }}`, name);
     } else {
@@ -1818,6 +1824,7 @@ test("every release build and publisher requires main even on manual dispatch", 
     "${{ vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/main' && needs.prepare.outputs.publish == 'true' }}";
   assert.equal(jobs.prepare.if, mainEnabled);
   for (const name of [
+    "dependency-audit",
     "macos-build",
     "unit",
     "apple",
@@ -4618,4 +4625,190 @@ test("workflow failure receipts require explicit details argument and gate relea
       name,
     );
   }
+});
+
+test("dependency review, scheduled OSV-Scanner, release preflight audits, and osv-scanner.toml stay blocking and policy-compliant", async () => {
+  const dependencyAuditWorkflowUrl = new URL(
+    "../.github/workflows/dependency-audit.yml",
+    import.meta.url,
+  );
+  const osvConfigUrl = new URL("../osv-scanner.toml", import.meta.url);
+  const [
+    ciRaw,
+    depAuditRaw,
+    releaseRaw,
+    serverBundleRaw,
+    osvConfigRaw,
+    packageJsonRaw,
+    agentsDoc,
+    ciDoc,
+  ] = await Promise.all([
+    readFile(workflowUrl, "utf8"),
+    readFile(dependencyAuditWorkflowUrl, "utf8"),
+    readFile(releaseWorkflowUrl, "utf8"),
+    readFile(serverBundleWorkflowUrl, "utf8"),
+    readFile(osvConfigUrl, "utf8"),
+    readFile(packageJsonUrl, "utf8"),
+    readFile(new URL("../AGENTS.md", import.meta.url), "utf8"),
+    readFile(new URL("../docs/ci.md", import.meta.url), "utf8"),
+  ]);
+
+  const ciDocYaml = parse(ciRaw);
+  const depAuditYaml = parse(depAuditRaw);
+  const releaseYaml = parse(releaseRaw);
+  const serverBundleYaml = parse(serverBundleRaw);
+
+  // 1. PR dependency-review job in ci.yml
+  const depReview = ciDocYaml.jobs["dependency-review"];
+  assert.ok(depReview, "ci.yml must define dependency-review job");
+  assert.equal(depReview["runs-on"], "ubuntu-24.04");
+  assert.ok(depReview["timeout-minutes"] > 0, "dependency-review must declare timeout-minutes");
+  assert.equal(depReview.if, "${{ github.event_name == 'pull_request' }}");
+  assert.deepEqual(depReview.permissions, { contents: "read" });
+  assert.equal(depReview["continue-on-error"], undefined);
+  const depReviewCheckout = depReview.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(depReviewCheckout?.with?.["persist-credentials"], false);
+  const depReviewAction = depReview.steps.find((s) =>
+    s.uses?.startsWith("actions/dependency-review-action@"),
+  );
+  assert.ok(depReviewAction, "dependency-review must use actions/dependency-review-action");
+  assert.match(depReviewAction.uses, /^actions\/dependency-review-action@[0-9a-f]{40}$/u);
+  assert.equal(depReviewAction.with?.["fail-on-severity"], "high");
+  assert.match(String(depReviewAction.with?.["fail-on-scopes"] ?? ""), /\bdevelopment\b/u);
+  assert.equal(depReviewAction["continue-on-error"], undefined);
+
+  // 2. Daily & main-push dependency-audit.yml workflow
+  assertTopLevelReadOnlyPermissions(depAuditRaw, "dependency-audit.yml");
+  assert.ok(Array.isArray(depAuditYaml.on?.schedule) && depAuditYaml.on.schedule.length > 0);
+  assert.ok("workflow_dispatch" in (depAuditYaml.on ?? {}));
+  assert.deepEqual(depAuditYaml.on?.push?.branches, ["main"]);
+  const osvJob = depAuditYaml.jobs["osv-scan"];
+  assert.ok(osvJob, "dependency-audit.yml must define osv-scan job");
+  assert.equal(osvJob["runs-on"], "ubuntu-24.04");
+  assert.ok(osvJob["timeout-minutes"] > 0, "dependency-audit.yml:osv-scan must declare timeout");
+  assert.deepEqual(osvJob.permissions, { contents: "read", "security-events": "write" });
+  const osvCheckout = osvJob.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(osvCheckout?.with?.["persist-credentials"], false);
+  const exportAndroidStep = osvJob.steps.find((s) =>
+    String(s.run ?? "").includes("--export-android-lockfile"),
+  );
+  assert.ok(exportAndroidStep, "dependency-audit.yml must export Android Gradle catalog lockfile");
+  const osvScannerSteps = osvJob.steps.filter((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  assert.ok(
+    osvScannerSteps.length >= 2,
+    "dependency-audit.yml must run OSV-Scanner for SARIF and JSON",
+  );
+  for (const step of osvScannerSteps) {
+    assert.match(
+      step.uses,
+      /^google\/osv-scanner-action\/osv-scanner-action@[0-9a-f]{40}$/u,
+      "OSV-Scanner action must be 40-char SHA pinned",
+    );
+    const args = String(step.with?.["scan-args"] ?? "");
+    assert.match(args, /--config=osv-scanner\.toml/u);
+    for (const expectedTarget of [
+      "package-lock.json",
+      "packages/cli/package-lock.json",
+      "native/computer-use-broker/Cargo.lock",
+      "native/linux-managed-payload/Cargo.lock",
+      "gradle.lockfile:.osv-android-deps.lockfile",
+      "ios/AidenOnTheGo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+    ]) {
+      assert.ok(args.includes(expectedTarget), `OSV-Scanner must scan ${expectedTarget}`);
+    }
+    assert.doesNotMatch(args, /resources\/design-app-template|resources\/design-board-runner/u);
+  }
+  const uploadSarifStep = osvJob.steps.find((s) =>
+    s.uses?.startsWith("github/codeql-action/upload-sarif@"),
+  );
+  assert.ok(uploadSarifStep, "dependency-audit.yml must upload SARIF to GitHub Security");
+  assert.match(uploadSarifStep.uses, /^github\/codeql-action\/upload-sarif@[0-9a-f]{40}$/u);
+  assert.equal(uploadSarifStep["continue-on-error"], undefined);
+  const depAuditGateStep = osvJob.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  assert.ok(depAuditGateStep, "dependency-audit.yml must block on unwaived high/critical findings");
+  assert.equal(depAuditGateStep["continue-on-error"], undefined);
+
+  // 3. Release preflight audit in release.yml
+  const releaseAudit = releaseYaml.jobs["dependency-audit"];
+  assert.ok(releaseAudit, "release.yml must define dependency-audit job");
+  assert.equal(releaseAudit["runs-on"], "ubuntu-24.04");
+  assert.ok(releaseAudit["timeout-minutes"] > 0);
+  assert.deepEqual(releaseAudit.permissions, { contents: "read" });
+  const releaseAuditCheckout = releaseAudit.steps.find((s) =>
+    s.uses?.startsWith("actions/checkout@"),
+  );
+  assert.equal(releaseAuditCheckout?.with?.["persist-credentials"], false);
+  const releaseOsvStep = releaseAudit.steps.find((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  assert.ok(releaseOsvStep, "release.yml:dependency-audit must run OSV-Scanner");
+  const releaseOsvArgs = String(releaseOsvStep.with?.["scan-args"] ?? "");
+  for (const target of [
+    "package-lock.json",
+    "native/computer-use-broker/Cargo.lock",
+    "native/linux-managed-payload/Cargo.lock",
+  ]) {
+    assert.ok(releaseOsvArgs.includes(target), `release.yml must scan ${target}`);
+  }
+  const releaseGateStep = releaseAudit.steps.find((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  assert.ok(releaseGateStep, "release.yml:dependency-audit must block on high/critical findings");
+  assert.equal(releaseGateStep["continue-on-error"], undefined);
+  assert.ok([releaseYaml.jobs["macos-build"].needs].flat().includes("dependency-audit"));
+  assert.ok([releaseYaml.jobs["linux-release"].needs].flat().includes("dependency-audit"));
+
+  // 4. Server bundle preflight audit in server-bundle.yml
+  const bundleSteps = serverBundleYaml.jobs.bundle.steps;
+  const bundleOsvIdx = bundleSteps.findIndex((s) =>
+    s.uses?.startsWith("google/osv-scanner-action/osv-scanner-action@"),
+  );
+  const bundleGateIdx = bundleSteps.findIndex((s) =>
+    String(s.run ?? "").includes("node scripts/audit-deps.mjs --evaluate-json"),
+  );
+  const bundleDistIdx = bundleSteps.findIndex((s) => s.run === "npm run cli:dist");
+  assert.ok(
+    bundleOsvIdx >= 0 && bundleGateIdx > bundleOsvIdx && bundleGateIdx < bundleDistIdx,
+    "server-bundle.yml must run blocking OSV-Scanner check before npm run cli:dist",
+  );
+  assert.match(
+    String(bundleSteps[bundleOsvIdx].with?.["scan-args"] ?? ""),
+    /packages\/cli\/package-lock\.json/u,
+  );
+  assert.equal(bundleSteps[bundleGateIdx]["continue-on-error"], undefined);
+
+  // 5. osv-scanner.toml waiver discipline
+  const osvConfigWithoutComments = osvConfigRaw.replace(/^\s*#.*$/gmu, "");
+  assert.doesNotMatch(
+    osvConfigWithoutComments,
+    /group\s*=\s*"dev"/u,
+    "osv-scanner.toml must not ignore devDependencies because packages/cli bundles them",
+  );
+  const waiverBlocks = osvConfigRaw.split(/^\[\[IgnoredVulns\]\]\s*$/mu).slice(1);
+  assert.ok(waiverBlocks.length > 0, "osv-scanner.toml must declare temporary baseline waivers");
+  for (const block of waiverBlocks) {
+    assert.match(block, /^id\s*=\s*"[^"]+"/mu, "each waiver must declare id");
+    assert.match(
+      block,
+      /^effectiveUntil\s*=\s*\d{4}-\d{2}-\d{2}\b/mu,
+      "each waiver must declare YYYY-MM-DD effectiveUntil date",
+    );
+    assert.match(block, /^reason\s*=\s*"[^"]+"/mu, "each waiver must declare reason");
+  }
+
+  // 6. Local audit:deps script, offline verify:static separation, and docs parity
+  const { scripts } = JSON.parse(packageJsonRaw);
+  assert.equal(scripts["audit:deps"], "node scripts/audit-deps.mjs");
+  const { STATIC_VERIFICATION_GATES } = await import("./run-verify-static.mjs");
+  assert.equal(
+    STATIC_VERIFICATION_GATES.includes("audit:deps"),
+    false,
+    "audit:deps must not be added to offline STATIC_VERIFICATION_GATES",
+  );
+  assert.match(agentsDoc, /\bnpm run audit:deps\b/u, "AGENTS.md must document npm run audit:deps");
+  assert.match(ciDoc, /\bnpm run audit:deps\b/u, "docs/ci.md must document npm run audit:deps");
 });

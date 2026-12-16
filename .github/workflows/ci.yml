@@ -108,6 +108,25 @@ jobs:
       - name: Verify formatting
         run: npm run format:check
 
+  dependency-review:
+    name: Dependency review
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Review dependency vulnerability delta
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          fail-on-scopes: runtime, development
+          license-check: false
+
   # One macOS production build feeds the macOS E2E shards when mac-e2e is selected.
   # Desktop pull requests with no macOS-only E2E specs skip this job and share
   # linux-build instead. The tarball keeps the native helpers' executable modes,
@@ -1018,6 +1037,7 @@ jobs:
       [
         changes,
         policy,
+        dependency-review,
         static,
         build,
         linux-build,
@@ -1044,6 +1064,7 @@ jobs:
         env:
           CI_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_CHANGES_JSON: ${{ toJSON(needs.changes.outputs) }}
+          CI_EVENT_NAME: ${{ github.event_name }}
         run: node scripts/ci-required.mjs
 
   timings:

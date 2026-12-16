@@ -27,6 +27,7 @@ function needsFor(decisions = allTrue, overrides = {}) {
     catalog: { result: "success" },
     changes: { result: "success" },
     "cli-linux": { result: "success" },
+    "dependency-review": { result: "success" },
     e2e: { result: "success" },
     ios: { result: "success" },
     "linux-build": { result: "success" },
@@ -106,7 +107,7 @@ test("a job selected by several areas may skip only when all of them are false",
   );
   const skipped = Object.fromEntries(
     Object.keys(REQUIRED_JOB_RULES)
-      .filter((job) => !["changes", "policy", "catalog", "unit"].includes(job))
+      .filter((job) => !["changes", "policy", "dependency-review", "catalog", "unit"].includes(job))
       .map((job) => [job, { result: "skipped" }]),
   );
   assert.equal(evaluateRequiredGate(needsFor(catalogOnly, skipped).needs, catalogOnly).ok, true);
@@ -286,4 +287,47 @@ test("the environment adapter requires both JSON inputs and keeps failures safe"
   });
   assert.equal(malformed.ok, false);
   assert.ok(malformed.failures.length > 0);
+});
+
+test("dependency-review may skip only outside pull_request events and fails closed otherwise", () => {
+  const { needs, decisions } = needsFor(allTrue, { "dependency-review": { result: "skipped" } });
+
+  for (const eventName of ["push", "workflow_dispatch", "merge_group"]) {
+    assert.equal(
+      evaluateRequiredGate(needs, decisions, { eventName }).ok,
+      true,
+      `expected skip to be allowed on ${eventName}`,
+    );
+    assert.equal(
+      evaluateRequiredEnvironment({
+        CI_CHANGES_JSON: JSON.stringify({ outputs: decisions }),
+        CI_NEEDS_JSON: JSON.stringify(needs),
+        CI_EVENT_NAME: eventName,
+      }).ok,
+      true,
+      `expected env adapter to allow skip on ${eventName}`,
+    );
+  }
+
+  for (const [label, options] of [
+    ["pull_request", { eventName: "pull_request" }],
+    ["missing event name", {}],
+    ["empty event name", { eventName: "" }],
+  ]) {
+    const result = evaluateRequiredGate(needs, decisions, options);
+    assert.equal(result.ok, false, label);
+    assert.deepEqual(
+      result.failures,
+      [{ job: "dependency-review", reason: "unexpected-skip" }],
+      label,
+    );
+  }
+
+  const failedPr = evaluateRequiredGate(
+    needsFor(allTrue, { "dependency-review": { result: "failure" } }).needs,
+    decisions,
+    { eventName: "pull_request" },
+  );
+  assert.equal(failedPr.ok, false);
+  assert.deepEqual(failedPr.failures, [{ job: "dependency-review", reason: "result-failure" }]);
 });

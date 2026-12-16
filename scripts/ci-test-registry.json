@@ -422,6 +422,7 @@
         "scripts/ci-related-tests.test.mjs",
         "scripts/cua-space-e2e.test.mjs",
         "scripts/ci-required.test.mjs",
+        "scripts/audit-deps.test.mjs",
         "scripts/safe-test-reporter.test.mjs",
         "scripts/ci-test-registry.test.mjs",
         "scripts/run-ci-tests.test.mjs",
