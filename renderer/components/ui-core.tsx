@@ -476,26 +476,36 @@ export function FieldRowButton({
  *
  * `defaultOpen` may turn true after mount, when the state it depends on loads
  * late. The fold then opens, unless the person has already used it, and it stays
- * open if that state later clears.
+ * open if that state later clears, unless `followDefaultOpen` asks it to close
+ * again with that state.
  */
 export function SettingsDisclosure({
   title,
   summary,
+  description,
   badge,
   defaultOpen = false,
+  followDefaultOpen = false,
   className,
   children,
 }: React.PropsWithChildren<{
   title: string;
   summary: React.ReactNode;
+  /** Supporting copy at the top of the open fold. */
+  description?: React.ReactNode;
   /** A status chip after the title, shown open or closed. */
   badge?: React.ReactNode;
   defaultOpen?: boolean;
+  /** Follow `defaultOpen` clearing as well, until the person toggles the fold. */
+  followDefaultOpen?: boolean;
   className?: string;
 }>) {
   const [open, setOpen] = React.useState(defaultOpen);
   const [touched, setTouched] = React.useState(false);
-  if (defaultOpen && !open && !touched) setOpen(true);
+  if (!touched) {
+    if (defaultOpen && !open) setOpen(true);
+    else if (followDefaultOpen && !defaultOpen && open) setOpen(false);
+  }
   return (
     <details
       open={open}
@@ -524,7 +534,14 @@ export function SettingsDisclosure({
           className="size-4 shrink-0 text-tertiary transition-transform duration-(--motion-duration) ease-standard group-open:rotate-180"
         />
       </summary>
-      <div className="border-t border-separator">{children}</div>
+      <div className="border-t border-separator">
+        {description ? (
+          <div className="flex items-center gap-1.5 px-4 pt-3 text-small text-secondary">
+            {description}
+          </div>
+        ) : null}
+        {children}
+      </div>
     </details>
   );
 }

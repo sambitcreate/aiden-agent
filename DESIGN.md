@@ -690,7 +690,7 @@ Use the matching repo skill whenever working on Aiden desktop UI:
 
 Before finishing any UI change:
 
-1. Run `npm run check:aiden-rules` (enforces `no-brain-icon`, `text-input-focus-ring`, `literal-motion`, `no-dialog-dom-sniff`, `no-source-grep-test`, `network-allowlist`, `no-local-structural-guard`, `shared-ipc-contracts`, plus the Wave 5A design guardrails `no-decorative-status-border`, `no-stacked-focus-ring`, and `no-raw-color-literal`).
+1. Run `npm run check:aiden-rules` (enforces `no-brain-icon`, `text-input-focus-ring`, `literal-motion`, `no-dialog-dom-sniff`, `no-source-grep-test`, `network-allowlist`, `default-session-owner`, `loopback-listen-registered`, `no-local-structural-guard`, `shared-ipc-contracts`, plus the Wave 5A design guardrails `no-decorative-status-border`, `no-stacked-focus-ring`, and `no-raw-color-literal`).
 2. Run `npm run type-check` and `npm run lint`.
 3. Inspect the changed surface in Light, Dark, and **Monochrome Dark**, with **Reduce Motion** enabled, at `12px` and `18px` UI font size, at narrow (`280px`–`540px`) and wide container widths (`break-ui`), and via keyboard Tab navigation (`npm run dev:sink` includes live `contrast`, `reduceMotion`, `uiFontSize`, and a dev-only **"Demo data / Worst case"** stress toggle for shared primitives).
 4. See `docs/design/ui-unification-plan.md` for the 478-file audit ledger and the unification record (440 files migrated; design mode's 38 audited only).
