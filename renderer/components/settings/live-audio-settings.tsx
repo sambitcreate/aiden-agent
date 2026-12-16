@@ -16,6 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
   Text,
+  Tooltip,
 } from "../ui";
 
 import { useAppCapabilities } from "../../lib/app-capabilities";
@@ -66,14 +67,15 @@ export function LiveAudioDeviceFields({
               value={value[direction]}
               onValueChange={(id) => onChange({ ...value, [direction]: id })}
             >
-              <SelectTrigger
-                size="small"
-                className="live-audio-device-select w-56 max-w-full"
-                title={selectedLabel}
-                aria-label={direction === "input" ? "Live input device" : "Live output device"}
-              >
-                <SelectValue>{selectedLabel}</SelectValue>
-              </SelectTrigger>
+              <Tooltip content={selectedLabel}>
+                <SelectTrigger
+                  size="small"
+                  className="live-audio-device-select w-56 max-w-full"
+                  aria-label={direction === "input" ? "Live input device" : "Live output device"}
+                >
+                  <SelectValue>{selectedLabel}</SelectValue>
+                </SelectTrigger>
+              </Tooltip>
               <SelectContent>
                 <SelectItem value="default">System default</SelectItem>
                 {missing && (

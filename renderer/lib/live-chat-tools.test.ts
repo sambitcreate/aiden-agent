@@ -650,8 +650,7 @@ test("a read result main refuses leaves speech begun while it was on its way eli
 test("a chat that opens after Live gave up on the call is still reported as opened", async () => {
   // Main's broker and registry wired to the window's session bus, as in the app.
   const bus = new LiveSessionBus();
-  let broker!: LiveRendererToolBroker;
-  broker = new LiveRendererToolBroker(
+  const broker: LiveRendererToolBroker = new LiveRendererToolBroker(
     "s1",
     (event) => {
       if (event.type === "tool_cancel") bus.cancelToolRequest("s1", event.requestId);
@@ -694,7 +693,6 @@ test("a chat that opens after Live gave up on the call is still reported as open
 
 test("secrets in chat titles and workspace names never reach Live or a note", async () => {
   const secret = "DB_PASSWORD=hunter2";
-  let controls!: LiveChatControlRegistry;
   const { registry, run, speak, log } = harness({
     openNewChatIn: async () => {
       controls.register(Symbol(), controller({ chatId: "draft-1", isDraft: true }));
@@ -718,7 +716,7 @@ test("secrets in chat titles and workspace names never reach Live or a note", as
     send: async () => ({ ok: true, status: "sent", title: `Fix login ${secret}` }),
     stop: () => ({ ok: true, status: "stopping", title: `Fix login ${secret}` }),
   });
-  controls = registry;
+  const controls: LiveChatControlRegistry = registry;
   registry.register(Symbol(), open);
   const results: unknown[] = [await run("read_open_chat")];
   speak();

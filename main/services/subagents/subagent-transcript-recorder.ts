@@ -71,7 +71,7 @@ function findSafeSanitizeSplit(text: string): { baseEnd: number; commitEnd: numb
   const minCommit = INCREMENTAL_SANITIZE_MIN_CHARS;
   const maxCommit = text.length - 512;
   if (maxCommit < minCommit) return null;
-  let commitBoundary = text.lastIndexOf("\n\n", maxCommit - 2);
+  const commitBoundary = text.lastIndexOf("\n\n", maxCommit - 2);
   if (commitBoundary < minCommit) return null;
   const commitEnd = commitBoundary + 2;
   // Require an overlap region containing at least 2 non-empty lines and >= 512 non-whitespace chars
