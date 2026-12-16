@@ -1,4 +1,5 @@
 package sbtbiswas.AidenOnTheGo.features.bots
+import sbtbiswas.AidenOnTheGo.aidenTestBotUxCaps
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,7 +21,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sbtbiswas.AidenOnTheGo.features.remote.aidenBotUxCapabilitiesToRequest
 import sbtbiswas.AidenOnTheGo.models.*
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteCapability
 import sbtbiswas.AidenOnTheGo.protocol.AidenRemoteClientException
@@ -283,13 +283,13 @@ class AidenBotUxSessionControllerTest {
             deviceCapabilities = held, serverCapabilities = held, createdAt = Instant.parse("2026-11-13T09:00:00Z")
         )
         // An older Mac offers none: nothing is asked for and the Bot UX stays off.
-        assertTrue(aidenBotUxCapabilitiesToRequest(mac(emptyList()), installation(base)).isEmpty())
+        assertTrue(aidenTestBotUxCaps(mac(emptyList()), installation(base)).isEmpty())
         assertFalse(installation(base).offersBotUx)
         // The CLI server offers only approval:cards; the desktop-only four are never asked for.
-        assertEquals(listOf(AidenRemoteCapability.APPROVAL_CARDS), aidenBotUxCapabilitiesToRequest(mac(listOf(AidenRemoteCapability.APPROVAL_CARDS)), installation(base)))
+        assertEquals(listOf(AidenRemoteCapability.APPROVAL_CARDS), aidenTestBotUxCaps(mac(listOf(AidenRemoteCapability.APPROVAL_CARDS)), installation(base)))
         // Already held is not asked for again.
         val all = AidenRemoteCapability.BOT_UX
-        assertEquals(all.drop(1), aidenBotUxCapabilitiesToRequest(mac(all), installation(base + all.first())))
+        assertEquals(all.drop(1), aidenTestBotUxCaps(mac(all), installation(base + all.first())))
         // Without a capability, its session feed grant is absent too.
         assertFalse(AidenRemoteCapability.BOT_SETTINGS_CHANGES in aidenBotSessionFeedGrants(installation(base + AidenRemoteCapability.APPROVAL_CARDS)))
     }

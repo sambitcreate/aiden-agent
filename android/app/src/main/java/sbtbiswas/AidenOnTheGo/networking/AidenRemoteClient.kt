@@ -169,7 +169,6 @@ class AidenRemoteClient(
             trust: AidenPairingTrust?,
             endpoint: String
         ): OkHttpClient {
-            val expectedHost = endpoint.toHttpUrlOrNull()?.host
             val builder = OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
@@ -177,15 +176,39 @@ class AidenRemoteClient(
                 .followRedirects(false)
                 .followSslRedirects(false)
 
+            val trustManager = pairedServerTrustManager(serverSpkiSha256, trust, endpoint)
+            val sslContext = SSLContext.getInstance("TLS")
+            sslContext.init(null, arrayOf(trustManager), SecureRandom())
+            builder.sslSocketFactory(sslContext.socketFactory, trustManager)
+            return builder.build()
+        }
+
+        /**
+         * The paired-client trust manager: pinned SPKI, pinned CA or system roots, and host check.
+         * Client certificates are refused because the app never authenticates with one. Internal so
+         * the fail-closed client-certificate branch is covered directly by JVM tests.
+         *
+         * Android Lint flags custom X509TrustManager objects unless it can see the verification
+         * itself; this one delegates to [AidenServerTrust.evaluate] for pinned SPKI and CA/system
+         * roots, so the suppression is scoped to this factory.
+         */
+        @android.annotation.SuppressLint("CustomX509TrustManager")
+        internal fun pairedServerTrustManager(
+            serverSpkiSha256: String,
+            trust: AidenPairingTrust?,
+            endpoint: String
+        ): X509TrustManager {
+            val expectedHost = endpoint.toHttpUrlOrNull()?.host
             val trustPolicy = if (trust?.mode == "private-ca" && !trust.caCertificateDerBase64.isNullOrEmpty()) {
                 val caBytes = Base64.getDecoder().decode(trust.caCertificateDerBase64)
                 AidenServerTrustPolicy.PrivateCA(caBytes)
             } else {
                 AidenServerTrustPolicy.System
             }
-
-            val trustManager = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            return object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    throw CertificateException("Client certificates are not used")
+                }
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     if (chain.isNullOrEmpty()) throw CertificateException("Empty certificate chain")
                     if (expectedHost.isNullOrEmpty()) throw CertificateException("The paired address has no host")
@@ -207,11 +230,6 @@ class AidenRemoteClient(
                 }
                 override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
             }
-
-            val sslContext = SSLContext.getInstance("TLS")
-            sslContext.init(null, arrayOf(trustManager), SecureRandom())
-            builder.sslSocketFactory(sslContext.socketFactory, trustManager)
-            return builder.build()
         }
 
         /**
@@ -318,10 +336,8 @@ class AidenRemoteClient(
             if (!response.isSuccessful) {
                 val error = parseError(response.code, responseBytes)
                 if (response.code == 400 && error.isDecodedEnvelope && error.body.code == AidenRemoteErrorCode.INVALID_REQUEST) {
-                    if (deviceType == AidenDeviceType.ANDROID_PHONE || deviceType == AidenDeviceType.ANDROID_TABLET) {
-                        throw AidenPairingBootstrapException.AndroidPairingUnsupported
-                    }
-                    // Retry with legacy four-field shape
+                    // Retry with the frozen four-field shape (never dropping the Android
+                    // identity). A host that predates Android pairing still refuses it.
                     val legacyRequestObj = PairingExchangeRequest(
                         secret = bootstrap.secret,
                         deviceName = deviceName,
@@ -341,7 +357,15 @@ class AidenRemoteClient(
                     val retryResponse = client.newCall(retryRequest).await()
                     val retryBytes = retryResponse.body?.bytes() ?: throw AidenRemoteClientException.InvalidResponse()
                     if (!retryResponse.isSuccessful) {
-                        throw parseError(retryResponse.code, retryBytes)
+                        val retryError = parseError(retryResponse.code, retryBytes)
+                        if ((deviceType == AidenDeviceType.ANDROID_PHONE || deviceType == AidenDeviceType.ANDROID_TABLET) &&
+                            retryResponse.code == 400 &&
+                            retryError.isDecodedEnvelope &&
+                            retryError.body.code == AidenRemoteErrorCode.INVALID_REQUEST
+                        ) {
+                            throw AidenPairingBootstrapException.AndroidPairingUnsupported
+                        }
+                        throw retryError
                     }
                     AidenRawJsonDuplicateKeyScanner.validate(retryBytes)
                     return@withContext jsonParser.decodeFromString<AidenPairingExchange>(String(retryBytes, Charsets.UTF_8))
