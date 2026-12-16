@@ -24,6 +24,7 @@ import {
   Switch,
   Text,
   Textarea,
+  Tooltip,
   toast,
 } from "../ui";
 import { hooksApi } from "../../lib/ipc-settings";
@@ -394,9 +395,11 @@ function HookDetailSheet({
             <DetailRow label="Source">{sourceLabel(listing)}</DetailRow>
             <HookRunDetailRows listing={listing} />
             <DetailRow label="Digest">
-              <span className="font-mono" title={listing.digest}>
-                {hookShortDigest(listing.digest)}
-              </span>
+              <Tooltip content={<span className="break-all font-mono">{listing.digest}</span>}>
+                <span tabIndex={0} className="rounded-xs font-mono outline-none">
+                  {hookShortDigest(listing.digest)}
+                </span>
+              </Tooltip>
             </DetailRow>
             <DetailRow label="Runs">{enabled ? "On" : "Off"}</DetailRow>
           </dl>

@@ -2,10 +2,11 @@ import "../../main/bots/test-dom";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { installBotTestIpc } from "../../main/bots/test-dom";
 import { mountWithBotRouter } from "../../main/bots/test-providers";
 import { DISABLED_APP_CAPABILITIES, type AppCapabilities } from "../../lib/app-capabilities";
+import { TooltipProvider } from "../ui";
 import { ScheduledTasksSettings } from "./scheduled-tasks-settings";
 
 registerHooks({
@@ -63,7 +64,7 @@ async function mount(
   ) : (
     <AidenLiveSettings />
   );
-  await mountWithBotRouter(page, {
+  await mountWithBotRouter(<TooltipProvider delayDuration={0}>{page}</TooltipProvider>, {
     initialPath: "/settings",
     ...(capabilities ? { capabilities } : {}),
   });
@@ -141,4 +142,15 @@ test("Scheduled tasks reads On on a fresh install and follows the Scheduled task
 
   await within(row).findByText("Off");
   assert.equal(within(row).queryByText("On"), null);
+});
+
+test("Live audio device pickers expose the selected device name in a keyboard-focus Tooltip", async () => {
+  await mount();
+  const inputSelect = await screen.findByRole("combobox", { name: "Live input device" });
+  assert.equal(inputSelect.hasAttribute("title"), false);
+  act(() => inputSelect.focus());
+  const tooltip = await screen.findByRole("tooltip");
+  assert.equal(tooltip.textContent, "System default");
+  fireEvent.keyDown(inputSelect, { key: "Escape" });
+  await waitFor(() => assert.equal(screen.queryByRole("tooltip"), null));
 });
