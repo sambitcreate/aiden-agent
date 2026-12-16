@@ -30,13 +30,13 @@ Write user-facing paths with page titles: `Settings → Voice & Speech → Text 
 
 `InfoHint` (`renderer/components/ui-info-hint.tsx`) explains one thing in at most two short sentences. Its panel is narrow, and focus stays on the trigger and closes on blur, so a link or button inside it can't be reached by keyboard.
 
-| Content                                                                      | Where it goes                                                            |
-| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| One fact, two short sentences at most, nothing to click                      | `InfoHint`                                                               |
-| Longer steps or reference text                                               | `SettingsDisclosure` on the page, open by default when the user needs it |
-| Any button, link or control                                                  | On the page                                                              |
-| Privacy disclosure, data leaving the device, charges or unattended authority | Visible on the page, shortened where possible                            |
-| Text that changes with the current selection or status                       | Next to that control                                                     |
+| Content                                                                      | Where it goes                                                                                    |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| One fact, two short sentences at most, nothing to click                      | `InfoHint`                                                                                       |
+| Longer steps or reference text                                               | `SettingsDisclosure` on the page, open by default when the user needs it, or `Disclosure` inline |
+| Any button, link or control                                                  | On the page                                                                                      |
+| Privacy disclosure, data leaving the device, charges or unattended authority | Visible on the page, shortened where possible                                                    |
+| Text that changes with the current selection or status                       | Next to that control                                                                             |
 
 These stay on the page for those reasons: the Text to Speech cloud processing notice and **Clear generated audio**, the Computer Use data disclosure, "What leaves this device" for web pages, **Manage Bot grants** and **Manage schedule grants**, the Approvals page's locked note, Aiden Live's state, Beta badge, Scheduled tasks and Global shortcut rows, and the connector exposure help. Context & Limits keeps "may be sent to your chat model" visible while the compaction override detail sits in a hint.
 
@@ -44,11 +44,15 @@ Name a hint's `topic` so that "About <topic>" reads as a label for the trigger. 
 
 ## Folds and group actions
 
-`SettingsDisclosure` (`renderer/components/ui.tsx`) folds a group the user rarely needs behind a summary row. The `summary` states what's inside, so nobody has to open it to learn its state, and `badge` carries a status such as Update available. `description` adds supporting copy at the top of the open fold. Set `defaultOpen` when the fold holds something that needs attention. If that turns true later the fold opens unless the user has already toggled it, and it stays open when the condition clears. Pass `open` and `onOpenChange` for controlled state (Approvals' **Advanced** fold opens for the legacy routines switch this way). Its children stay mounted, so a half-filled form survives closing it. Destructive actions stay outside the fold.
+`SettingsDisclosure` (`renderer/components/ui.tsx`) folds a group the user rarely needs behind a summary row. The optional `summary` states what's inside, so nobody has to open it to learn its state, `badge` carries a status such as Update available, and `trailing` shows metadata or a badge before the chevron. `description` adds supporting copy at the top of the open fold. Set `defaultOpen` when the fold holds something that needs attention. If that turns true later the fold opens unless the user has already toggled it, and it stays open when the condition clears unless `followDefaultOpen` asks it to close again with that state. Pass `open` and `onOpenChange` for controlled state (Approvals' **Advanced** fold opens for the legacy routines switch this way). Its children stay mounted, so a half-filled form survives closing it. The default `variant="card"` is a standalone settings card; `variant="inset"` drops the card surface and margin for use inside a dialog, sheet or card, with inset separators and a 44px summary row. Destructive actions stay outside the fold.
+
+`Disclosure` (`renderer/components/ui.tsx`) is the compact inline toggle for a few lines of reference text inside a row or card, such as Fallback conditions. It renders a chevron button and unmounts its content when closed. For a disclosure whose trigger lives inside another section, compose `Collapsible`, `CollapsibleTrigger`, and `CollapsibleContent` from the same module. Controlled use passes `open` with `onOpenChange`; `open` requires `onOpenChange` in the prop types so the control can never silently freeze, and `defaultOpen` covers uncontrolled use.
+
+Folds never hold a must-stay line (see the [deslop plan's must-stay rule](plans/settings-deslop-plan.md#must-stay-visible)): privacy, data-leaving-device, billing, and authority disclosures stay visible on the first screen even when the rows they qualify move into a fold or sheet, and a sheet repeats the note next to its control.
 
 A control that acts on a whole group goes in `FieldSet`'s `action` or a `SettingsDisclosure`'s header `action` slot, at the end of the heading row before the chevron. The disclosure action sits in `[data-disclosure-action]` and activation does not toggle the fold, so Approvals keeps **Add rule** beside the **Rules** summary. Image Generation opens **Add model by ID…** from `FieldSet.action` because the page heading is shared by every page and takes no controls.
 
-Web Search → Web pages folds its Cloudflare form behind **Set up Cloudflare…** until an account ID, a key or a paused Extract switch exists. It can't use the Extract switch as the trigger, because that switch stays disabled until setup is done. "What leaves this device" appears wherever the form does.
+Web Search → Web pages folds its Cloudflare form behind **Set up Cloudflare…** until an account ID, a key or a paused Extract switch exists. It can't use the Extract switch as the trigger, because that switch stays disabled until setup is done. "What leaves this device" appears wherever the form does. The form is a controlled `Collapsible` so setup can open itself once configured and move focus between the trigger and the Account ID input.
 
 ## Provider connections
 

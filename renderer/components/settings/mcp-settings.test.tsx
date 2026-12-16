@@ -892,6 +892,16 @@ test("iMCP setup leads from download to Open, then saves a connection that runs 
   app = { supported: true, installed: true, open: false, command: IMCP_SERVER };
   fireEvent.click(within(dialog).getByRole("button", { name: "Check again" }));
   await within(dialog).findByText("Installed");
+  const detailsSummary = within(dialog).getByText("Connection details").closest("summary");
+  assert.ok(detailsSummary);
+  const details = detailsSummary.closest("details");
+  assert.ok(details);
+  assert.equal(details.open, false);
+  assert.equal(detailsSummary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+  fireEvent.click(detailsSummary);
+  assert.equal(details.open, true);
+  fireEvent.click(detailsSummary);
+  assert.equal(details.open, false);
   assert.ok(within(dialog).getByText(IMCP_SERVER), "Connection details show exactly what runs");
   fireEvent.click(within(dialog).getByRole("button", { name: "Open iMCP" }));
   await within(dialog).findByText("Open");
@@ -2232,4 +2242,72 @@ test("managing a saved self-hosted Umami connector opens directly in Self-hosted
     (within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled,
     false,
   );
+});
+
+test("preset setup dialogs never trap initial focus inside collapsed Connection details and keep edited Name mounted", async () => {
+  const presets = catalogPresetStates();
+  const httpPresets = presets.filter((entry) => !("macApp" in entry.preset));
+  const nonePreset = httpPresets.find(
+    (entry) => !("macApp" in entry.preset) && entry.preset.auth.kind === "none",
+  );
+  const apiKeyPreset = httpPresets.find(
+    (entry) =>
+      !("macApp" in entry.preset) &&
+      entry.preset.auth.kind === "apiKey" &&
+      !entry.preset.selfHosted,
+  );
+  const oauthPreset = httpPresets.find(
+    (entry) => !("macApp" in entry.preset) && entry.preset.auth.kind === "oauth",
+  );
+  const selfHostedPreset = httpPresets.find(
+    (entry) => !("macApp" in entry.preset) && Boolean(entry.preset.selfHosted),
+  );
+  assert.ok(nonePreset && apiKeyPreset && oauthPreset && selfHostedPreset);
+
+  for (const state of [nonePreset, apiKeyPreset, oauthPreset, selfHostedPreset]) {
+    const { calls } = renderPreset(state, undefined, {
+      "mcp:save": (server: unknown) => server,
+      "mcp:status": () => ({ connected: true, toolCount: 2 }),
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: new RegExp(`Set up ${state.preset.name}`, "u"),
+    });
+    const summary = within(dialog).getByText("Connection details").closest("summary");
+    assert.ok(summary, `${state.preset.id} renders Connection details summary`);
+    assert.equal(summary.querySelector("svg")?.getAttribute("aria-hidden"), "true");
+    const details = summary.closest("details");
+    assert.ok(details);
+    assert.equal(details.open, false);
+
+    const active = document.activeElement as HTMLElement | null;
+    assert.ok(active && dialog.contains(active), `${state.preset.id} focuses a dialog control`);
+    assert.equal(
+      active.closest("details:not([open])") !== null && active.tagName !== "SUMMARY",
+      false,
+      `${state.preset.id} does not trap focus inside collapsed Connection details`,
+    );
+    assert.equal(
+      (active as HTMLButtonElement | HTMLInputElement).disabled ?? false,
+      false,
+      `${state.preset.id} does not focus a disabled control`,
+    );
+    assert.doesNotMatch(
+      active.getAttribute("aria-label") ?? "",
+      /^About /u,
+      `${state.preset.id} does not focus an InfoHint button`,
+    );
+
+    if (state === nonePreset) {
+      fireEvent.click(summary);
+      assert.equal(details.open, true);
+      const nameInput = within(dialog).getByPlaceholderText(state.preset.name);
+      fireEvent.change(nameInput, { target: { value: "Custom Local Name" } });
+      fireEvent.click(summary);
+      assert.equal(details.open, false);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+      await waitFor(() => assert.equal(savedServers(calls).length, 1));
+      assert.equal(savedServers(calls)[0]?.name, "Custom Local Name");
+    }
+    cleanup();
+  }
 });
